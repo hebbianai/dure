@@ -2,21 +2,27 @@
 //!
 //! A read can wait in the kernel on the process it reads: Linux's
 //! `/proc/<pid>/cmdline` waits while that process's memory map is locked, as
-//! by a page fault on a stalled network mount. A request then waits at most
-//! its budget. The process it waited on is shown by its name from then on,
-//! and a new reader takes over from the one left waiting. Past
-//! `MAX_STUCK_READERS` readers left waiting, no command line is read at all.
+//! by a page fault on a stalled network mount. A read that has gone on past
+//! `STUCK_AFTER` is stuck. The process shows its name until that read
+//! returns, and a new reader takes over from the one left waiting. Reads
+//! that are only slow, or queued behind other requests', are never stuck.
+//! One reader serves the whole process, so at most `MAX_STUCK_READS` readers
+//! are ever left waiting; past that no command line is read until one
+//! returns.
 
-use super::Unread;
-use std::collections::HashSet;
+use super::{Unread, bounded_process_command};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How long one batch of reads may take. `ps` had a second for a whole census.
-const READ_BUDGET: Duration = Duration::from_millis(500);
-const MAX_STUCK_READERS: usize = 16;
+/// How long one read may take before it is stuck.
+const STUCK_AFTER: Duration = Duration::from_millis(500);
+const MAX_STUCK_READS: usize = 16;
+
+/// The reader of this process.
+pub(super) static READER: LazyLock<CommandReader> = LazyLock::new(CommandReader::new);
 
 /// Reads one process's command line, `None` when it can't be read.
 pub(super) type ReadOne = Arc<dyn Fn(u32, &Unread) -> Option<String> + Send + Sync>;
@@ -29,7 +35,6 @@ pub(super) struct Read {
 }
 
 enum Progress {
-    Reading(u32, Option<u64>),
     Read(Read),
     Done,
 }
@@ -41,43 +46,52 @@ struct Batch {
 
 pub(super) struct CommandReader {
     read_one: ReadOne,
-    budget: Duration,
-    state: Mutex<ReaderState>,
+    stuck_after: Duration,
+    state: Arc<Mutex<ReaderState>>,
 }
 
 #[derive(Default)]
 struct ReaderState {
-    batches: Option<mpsc::Sender<Batch>>,
-    /// Processes a reader was left waiting on.
-    stuck: HashSet<(u32, Option<u64>)>,
+    /// The reader new batches go to, by its number.
+    current: Option<(u64, mpsc::Sender<Batch>)>,
+    readers: u64,
+    /// What each reader is reading now, and since when.
+    reading: HashMap<u64, (u32, Option<u64>, Instant)>,
+    /// Reads past `stuck_after` that have not returned, by reader.
+    stuck: HashMap<u64, (u32, Option<u64>)>,
+}
+
+impl ReaderState {
+    fn is_stuck_on(&self, pid: u32, start_time: Option<u64>) -> bool {
+        self.stuck.values().any(|stuck| *stuck == (pid, start_time))
+    }
 }
 
 impl CommandReader {
-    pub(super) fn new() -> Self {
+    fn new() -> Self {
         Self::with(
             Arc::new(|pid, unread: &Unread| unread.read_command_line(pid)),
-            READ_BUDGET,
+            STUCK_AFTER,
         )
     }
 
-    pub(super) fn with(read_one: ReadOne, budget: Duration) -> Self {
+    pub(super) fn with(read_one: ReadOne, stuck_after: Duration) -> Self {
         Self {
             read_one,
-            budget,
-            state: Mutex::default(),
+            stuck_after,
+            state: Arc::default(),
         }
     }
 
-    /// The commands of `processes` that were read within the budget. One left
-    /// out is still unread, for the next batch.
-    pub(super) fn read(&self, processes: Vec<(u32, Unread)>) -> Vec<Read> {
+    /// The commands of `processes` read by `deadline`. One left out is still
+    /// unread.
+    pub(super) fn read(&self, processes: Vec<(u32, Unread)>, deadline: Instant) -> Vec<Read> {
         let mut results = Vec::new();
         let mut to_read = Vec::new();
-        let batches = {
+        let (reader, batches) = {
             let mut state = self.lock();
             for (pid, unread) in processes {
-                if state.stuck.len() >= MAX_STUCK_READERS
-                    || state.stuck.contains(&(pid, unread.start_time))
+                if state.stuck.len() >= MAX_STUCK_READS || state.is_stuck_on(pid, unread.start_time)
                 {
                     results.push(Read {
                         pid,
@@ -91,10 +105,12 @@ impl CommandReader {
             if to_read.is_empty() {
                 return results;
             }
-            state
-                .batches
-                .get_or_insert_with(|| self.spawn_reader())
-                .clone()
+            if state.current.is_none() {
+                state.readers += 1;
+                let reader = state.readers;
+                state.current = Some((reader, self.spawn_reader(reader)));
+            }
+            state.current.clone().expect("a reader was just set")
         };
         let (progress, updates) = mpsc::channel();
         if batches
@@ -104,37 +120,63 @@ impl CommandReader {
             })
             .is_err()
         {
-            // The reader could not start or has ended: the next batch starts
-            // another.
-            self.lock().batches = None;
+            // It could not start: the next batch starts another.
+            self.retire(reader);
             return results;
         }
-        let deadline = Instant::now() + self.budget;
-        let mut reading = None;
         loop {
-            match updates.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(Progress::Reading(pid, start_time)) => reading = Some((pid, start_time)),
-                Ok(Progress::Read(read)) => {
-                    reading = None;
-                    results.push(read);
-                }
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(self.stuck_after);
+            match updates.recv_timeout(wait) {
+                Ok(Progress::Read(read)) => results.push(read),
                 Ok(Progress::Done) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
-                    let mut state = self.lock();
-                    state.batches = None;
-                    if let Some(process) = reading {
-                        state.stuck.insert(process);
+                    if self.mark_if_stuck(reader) || Instant::now() >= deadline {
+                        break;
                     }
-                    break;
                 }
             }
         }
         results
     }
 
-    fn spawn_reader(&self) -> mpsc::Sender<Batch> {
+    /// Whether `reader` has been on one read past `stuck_after`. Then that
+    /// read is stuck and new batches go to a new reader.
+    fn mark_if_stuck(&self, reader: u64) -> bool {
+        let mut state = self.lock();
+        let Some(&(pid, start_time, since)) = state.reading.get(&reader) else {
+            return false;
+        };
+        if since.elapsed() < self.stuck_after {
+            return false;
+        }
+        state.stuck.insert(reader, (pid, start_time));
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|(current, _)| *current == reader)
+        {
+            state.current = None;
+        }
+        true
+    }
+
+    fn retire(&self, reader: u64) {
+        let mut state = self.lock();
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|(current, _)| *current == reader)
+        {
+            state.current = None;
+        }
+    }
+
+    fn spawn_reader(&self, reader: u64) -> mpsc::Sender<Batch> {
         let (batches, incoming) = mpsc::channel::<Batch>();
         let read_one = Arc::clone(&self.read_one);
+        let state = Arc::clone(&self.state);
         // A reader that can't start drops `incoming`, and the send fails.
         let _ = thread::Builder::new()
             .name("process-census-reader".into())
@@ -142,15 +184,20 @@ impl CommandReader {
                 // It ends once no request can send it another batch.
                 for batch in incoming {
                     for (pid, unread) in batch.processes {
-                        if batch
-                            .progress
-                            .send(Progress::Reading(pid, unread.start_time))
-                            .is_err()
+                        lock(&state)
+                            .reading
+                            .insert(reader, (pid, unread.start_time, Instant::now()));
+                        let command = read_one(pid, &unread).map_or_else(
+                            || unread.shown_without_command_line(),
+                            |command| bounded_process_command(&command),
+                        );
                         {
-                            break;
+                            let mut state = lock(&state);
+                            state.reading.remove(&reader);
+                            // A stuck read that returned holds a reader no
+                            // more.
+                            state.stuck.remove(&reader);
                         }
-                        let command = read_one(pid, &unread)
-                            .unwrap_or_else(|| unread.shown_without_command_line());
                         let read = Read {
                             pid,
                             start_time: unread.start_time,
@@ -167,8 +214,12 @@ impl CommandReader {
     }
 
     fn lock(&self) -> MutexGuard<'_, ReaderState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
+}
+
+fn lock(state: &Mutex<ReaderState>) -> MutexGuard<'_, ReaderState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

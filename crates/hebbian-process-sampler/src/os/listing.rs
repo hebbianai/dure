@@ -46,10 +46,11 @@ pub(crate) fn shown_without_command_line(name: &str, zombie: bool) -> String {
     }
 }
 
-/// Every process listed, at most `limit` of them. The rest are counted in the
-/// second value, so that a census of a larger table knows it is not complete.
+/// Every process listed, as `ps -ax` lists them, at most `limit` of them.
+/// The second value says whether there were more, so that a census of a
+/// larger table knows it is not complete.
 pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
-    let mut listed = imp::list()?;
+    let mut listed = imp::list(limit.saturating_add(1))?;
     let truncated = listed.len() > limit;
     listed.truncate(limit);
     Ok((listed, truncated))
@@ -87,11 +88,14 @@ mod imp {
     /// it.
     const READ_ATTEMPTS: usize = 4;
 
-    pub(super) fn list() -> io::Result<Vec<Listed>> {
+    pub(super) fn list(limit: usize) -> io::Result<Vec<Listed>> {
         let table = read_table()?;
         Ok(table
             .chunks_exact(KINFO_PROC_BYTES)
             .filter_map(listed)
+            // The kernel itself, which `ps -ax` does not show.
+            .filter(|process| process.pid != 0)
+            .take(limit)
             .collect())
     }
 
@@ -212,9 +216,12 @@ mod imp {
     /// A `/proc/<pid>/stat` line is well under this.
     const MAX_STAT_BYTES: u64 = 4096;
 
-    pub(super) fn list() -> io::Result<Vec<Listed>> {
+    pub(super) fn list(limit: usize) -> io::Result<Vec<Listed>> {
         let mut listed = Vec::new();
         for entry in fs::read_dir("/proc")? {
+            if listed.len() >= limit {
+                break;
+            }
             let Ok(entry) = entry else { continue };
             let Some(pid) = entry
                 .file_name()

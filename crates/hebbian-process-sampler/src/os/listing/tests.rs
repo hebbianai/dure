@@ -129,6 +129,49 @@ fn a_process_that_exits_is_skipped_rather_than_an_error() {
 }
 
 #[test]
+fn the_kernel_is_not_listed_as_a_process() {
+    assert!(
+        list(usize::MAX)
+            .unwrap()
+            .0
+            .iter()
+            .all(|process| process.pid != 0)
+    );
+}
+
+/// A child that exited and is not reaped yet is listed as a zombie, as `ps`
+/// shows it.
+#[test]
+fn an_unreaped_child_is_listed_as_a_zombie() {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let process = loop {
+        if let Some(process) = listed(pid).filter(|process| process.zombie) {
+            break process;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the child never exited"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        ps("state=", pid).first().map(|state| &state[..1]),
+        Some("Z")
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(ps("stat=", pid).first().map(|state| &state[..1]), Some("Z"));
+    assert_eq!(command_line(pid), None);
+    child.wait().unwrap();
+    assert!(listed(process.pid).is_none());
+}
+
+#[test]
 fn a_listing_past_its_limit_says_so() {
     let (listed, truncated) = list(1).unwrap();
     assert_eq!(listed.len(), 1);

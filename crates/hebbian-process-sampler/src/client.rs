@@ -34,7 +34,7 @@ pub(crate) const PEER_RECOVERY_INTERVAL: Duration = Duration::from_secs(30);
 ///
 /// Peers stop serving together when a machine is busy, so every Host falls back
 /// at once. Sampling privately at the shared freshness turned that into one
-/// full `ps` per Host per poll, which kept the machine busy. A sampler's first
+/// full census per Host per poll, which kept the machine busy. A sampler's first
 /// private census is immediate, so one-shot callers are still answered.
 const LOCAL_FALLBACK_FRESHNESS: Duration = PEER_RECOVERY_INTERVAL;
 
@@ -52,7 +52,7 @@ pub struct SharedProcessSampler {
 /// The private sampler this process falls back to when the socket peer will
 /// not serve it.
 ///
-/// The shared daemon is a *performance* optimisation — one `ps` census shared
+/// The shared daemon is a *performance* optimisation — one census shared
 /// between processes — and `SharedSamplerState` already does the whole job
 /// in-process. Correctness must therefore never depend on winning the socket:
 /// the peer holding it may be another checkout's live session, which we are

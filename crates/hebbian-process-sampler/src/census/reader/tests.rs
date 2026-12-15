@@ -1,9 +1,9 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const BUDGET: Duration = Duration::from_millis(50);
-/// A read that waits far past the budget, as one stuck in the kernel.
-const STUCK: Duration = Duration::from_secs(2);
+const STUCK_AFTER_HERE: Duration = Duration::from_millis(50);
+/// A read that waits far past `STUCK_AFTER_HERE`, as one stuck in the kernel.
+const STUCK: Duration = Duration::from_millis(1500);
 
 fn unread(start_time: u64, name: &str) -> Unread {
     Unread {
@@ -13,19 +13,23 @@ fn unread(start_time: u64, name: &str) -> Unread {
     }
 }
 
-/// A reader whose reads of `stuck_pids` never come back in time, counting
-/// every read it starts.
-fn reader(stuck_pids: &'static [u32], reads: Arc<AtomicUsize>) -> CommandReader {
+/// A reader whose reads take `delay(pid)`, counting every read it starts.
+fn reader(
+    delay: impl Fn(u32) -> Duration + Send + Sync + 'static,
+    reads: Arc<AtomicUsize>,
+) -> CommandReader {
     CommandReader::with(
         Arc::new(move |pid, _: &Unread| {
             reads.fetch_add(1, Ordering::SeqCst);
-            if stuck_pids.contains(&pid) {
-                thread::sleep(STUCK);
-            }
+            thread::sleep(delay(pid));
             Some(format!("/usr/bin/tool-{pid}"))
         }),
-        BUDGET,
+        STUCK_AFTER_HERE,
     )
+}
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(5)
 }
 
 fn commands(reads: &[Read]) -> Vec<(u32, &str)> {
@@ -35,11 +39,21 @@ fn commands(reads: &[Read]) -> Vec<(u32, &str)> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn shown(name: &str) -> String {
+    format!("({name})")
+}
+
+#[cfg(target_os = "linux")]
+fn shown(name: &str) -> String {
+    format!("[{name}]")
+}
+
 #[test]
 fn a_batch_is_read_in_order() {
     let reads = Arc::new(AtomicUsize::new(0));
-    let reader = reader(&[], Arc::clone(&reads));
-    let read = reader.read(vec![(1, unread(10, "one")), (2, unread(20, "two"))]);
+    let reader = reader(|_| Duration::ZERO, Arc::clone(&reads));
+    let read = reader.read(vec![(1, unread(10, "one")), (2, unread(20, "two"))], soon());
     assert_eq!(
         commands(&read),
         [(1, "/usr/bin/tool-1"), (2, "/usr/bin/tool-2")]
@@ -49,56 +63,145 @@ fn a_batch_is_read_in_order() {
 }
 
 #[test]
-fn a_read_stuck_in_the_kernel_costs_one_budget_once() {
+fn reads_that_are_slow_but_each_within_the_bound_are_never_stuck() {
     let reads = Arc::new(AtomicUsize::new(0));
-    let reader = reader(&[2], Arc::clone(&reads));
+    // Together far past the bound, each well within it.
+    let reader = reader(|_| Duration::from_millis(20), Arc::clone(&reads));
+    let batch = (1..=10)
+        .map(|pid| (pid, unread(u64::from(pid), "tool")))
+        .collect();
+    let read = reader.read(batch, soon());
+    assert_eq!(read.len(), 10);
+    assert!(
+        read.iter()
+            .all(|read| read.command.starts_with("/usr/bin/tool-"))
+    );
+    assert!(reader.lock().stuck.is_empty());
+}
+
+#[test]
+fn a_stuck_read_costs_one_bound_and_holds_its_process_until_it_returns() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    // Only its first read of pid 2 is stuck.
+    let stuck_once = AtomicUsize::new(0);
+    let reader = reader(
+        move |pid| {
+            if pid == 2 && stuck_once.fetch_add(1, Ordering::SeqCst) == 0 {
+                STUCK
+            } else {
+                Duration::ZERO
+            }
+        },
+        Arc::clone(&reads),
+    );
     let started = Instant::now();
-    let read = reader.read(vec![
-        (1, unread(10, "one")),
-        (2, unread(20, "nfs-tool")),
-        (3, unread(30, "three")),
-    ]);
+    let read = reader.read(
+        vec![
+            (1, unread(10, "one")),
+            (2, unread(20, "nfs-tool")),
+            (3, unread(30, "three")),
+        ],
+        soon(),
+    );
     assert!(started.elapsed() < STUCK, "{:?}", started.elapsed());
     // What came before the stuck read is kept; what came after is still
-    // unread, for the next batch.
+    // unread.
     assert_eq!(commands(&read), [(1, "/usr/bin/tool-1")]);
 
+    // The stuck process shows its name without another read, and a new
+    // reader reads the rest at once.
     let started = Instant::now();
-    let read = reader.read(vec![(2, unread(20, "nfs-tool")), (3, unread(30, "three"))]);
-    assert!(started.elapsed() < BUDGET * 10, "{:?}", started.elapsed());
-    #[cfg(target_os = "macos")]
-    let shown = "(nfs-tool)";
-    #[cfg(target_os = "linux")]
-    let shown = "[nfs-tool]";
-    // The stuck process is shown by its name without another read, and a new
-    // reader reads the rest.
-    assert_eq!(commands(&read), [(2, shown), (3, "/usr/bin/tool-3")]);
+    let read = reader.read(
+        vec![(2, unread(20, "nfs-tool")), (3, unread(30, "three"))],
+        soon(),
+    );
+    assert!(
+        started.elapsed() < STUCK_AFTER_HERE,
+        "{:?}",
+        started.elapsed()
+    );
+    let name = shown("nfs-tool");
+    assert_eq!(
+        commands(&read),
+        [(2, name.as_str()), (3, "/usr/bin/tool-3")]
+    );
     assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    // Once the stuck read returns, its process is read again.
+    let deadline = Instant::now() + STUCK * 2;
+    while !reader.lock().stuck.is_empty() {
+        assert!(Instant::now() < deadline, "the stuck read never returned");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let read = reader.read(vec![(2, unread(20, "nfs-tool"))], soon());
+    assert_eq!(commands(&read), [(2, "/usr/bin/tool-2")]);
+}
+
+#[test]
+fn a_batch_queued_behind_a_stuck_read_is_read_by_the_next_reader() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reader = Arc::new(reader(
+        |pid| if pid == 2 { STUCK } else { Duration::ZERO },
+        Arc::clone(&reads),
+    ));
+    let first = {
+        let reader = Arc::clone(&reader);
+        thread::spawn(move || reader.read(vec![(2, unread(20, "nfs-tool"))], soon()))
+    };
+    // Queue a batch behind the stuck read on the same reader.
+    while reader.lock().reading.is_empty() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let queued = reader.read(vec![(5, unread(50, "five"))], soon());
+    // Its own process is not blamed: it is still unread, for the next reader.
+    assert!(queued.is_empty());
+    assert!(!reader.lock().stuck.values().any(|stuck| stuck.0 == 5));
+    assert!(first.join().unwrap().is_empty());
+    let read = reader.read(vec![(5, unread(50, "five"))], soon());
+    assert_eq!(commands(&read), [(5, "/usr/bin/tool-5")]);
 }
 
 #[test]
 fn a_new_process_with_a_stuck_ones_pid_is_read() {
     let reads = Arc::new(AtomicUsize::new(0));
-    let reader = reader(&[], Arc::clone(&reads));
-    reader.lock().stuck.insert((7, Some(70)));
-    let read = reader.read(vec![(7, unread(71, "later"))]);
+    let reader = reader(|_| Duration::ZERO, Arc::clone(&reads));
+    reader.lock().stuck.insert(99, (7, Some(70)));
+    let read = reader.read(vec![(7, unread(71, "later"))], soon());
     assert_eq!(commands(&read), [(7, "/usr/bin/tool-7")]);
 }
 
 #[test]
-fn past_the_stuck_readers_bound_no_command_line_is_read() {
+fn with_every_reader_stuck_no_command_line_is_read() {
     let reads = Arc::new(AtomicUsize::new(0));
-    let reader = reader(&[], Arc::clone(&reads));
+    let reader = reader(|_| Duration::ZERO, Arc::clone(&reads));
     {
         let mut state = reader.lock();
-        for pid in 0..u32::try_from(MAX_STUCK_READERS).unwrap() {
-            state.stuck.insert((1000 + pid, Some(1)));
+        for stuck in 0..u32::try_from(MAX_STUCK_READS).unwrap() {
+            state
+                .stuck
+                .insert(u64::from(stuck), (1000 + stuck, Some(1)));
         }
     }
-    let read = reader.read(vec![(5, unread(50, "five"))]);
-    #[cfg(target_os = "macos")]
-    assert_eq!(commands(&read), [(5, "(five)")]);
-    #[cfg(target_os = "linux")]
-    assert_eq!(commands(&read), [(5, "[five]")]);
+    let read = reader.read(vec![(5, unread(50, "five"))], soon());
+    let name = shown("five");
+    assert_eq!(commands(&read), [(5, name.as_str())]);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_read_past_the_requests_deadline_is_left_for_later() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reader = reader(|_| Duration::from_millis(30), Arc::clone(&reads));
+    let started = Instant::now();
+    let read = reader.read(
+        vec![(1, unread(10, "one")), (2, unread(20, "two"))],
+        Instant::now() + Duration::from_millis(40),
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(60 + 40),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(commands(&read), [(1, "/usr/bin/tool-1")]);
+    assert!(reader.lock().stuck.is_empty());
 }

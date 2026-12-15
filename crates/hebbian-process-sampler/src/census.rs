@@ -18,14 +18,14 @@ use crate::{
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
-
-mod reader;
-use reader::CommandReader;
 use std::time::{Duration, Instant};
 
 /// Every command line one table holds, together. A table with more is not
 /// complete, as a longer `ps` output was not.
 pub(crate) const MAX_COMMAND_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+mod reader;
+use reader::READER;
 pub(crate) const MAX_PROCESS_RECORDS: usize = 131_072;
 pub(crate) const MAX_COMMAND_BYTES: usize = 64 * 1024;
 /// How long a peer may take over a census that only feeds periodic
@@ -36,9 +36,10 @@ pub(crate) const MAX_COMMAND_BYTES: usize = 64 * 1024;
 /// times the core count, one needing a quarter of a second of CPU took up to
 /// three seconds.
 pub(crate) const OBSERVATION_SAMPLE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How many times a request reads the command lines it needs: one level of a
-/// tree each time, or again after a census replaced the table under it.
-const COMMAND_READ_ROUNDS: usize = 64;
+/// How long one request may take over the command lines it needs. Idle
+/// retirement waits on a complete snapshot while holding the Host's attach
+/// gate, so this stays short and fails closed, as the `ps` census did.
+const COMMAND_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const COMPLETE_SNAPSHOT_WAIT_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub(crate) const MAX_COMPLETE_SNAPSHOT_AGE: Duration = Duration::from_millis(500);
 /// How long observers keep the last good table while censuses are failing.
@@ -110,7 +111,6 @@ struct SamplerState {
 pub(crate) struct SharedSamplerState {
     state: Mutex<SamplerState>,
     refresh_completed: Condvar,
-    reader: CommandReader,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -134,7 +134,6 @@ impl SharedSamplerState {
                 source,
             }),
             refresh_completed: Condvar::new(),
-            reader: CommandReader::new(),
         }
     }
 
@@ -289,11 +288,14 @@ impl SharedSamplerState {
             ));
         }
         complete_snapshot_max_age_ms(max_age)?;
+        // The census is as old as `max_age` at most when asked for; reading
+        // its command lines after that does not age it.
+        let not_before = Instant::now().checked_sub(max_age);
         let source = {
             let mut state = self.lock()?;
-            if state.has_recent_complete_table(required_pid, max_age) {
+            if state.has_recent_complete_table(required_pid, not_before) {
                 drop(state);
-                return self.complete_snapshot(required_pid, max_age);
+                return self.complete_snapshot(required_pid, not_before);
             }
             if state.refresh_in_flight {
                 let observed_generation = state.refresh_generation;
@@ -312,23 +314,23 @@ impl SharedSamplerState {
                     ));
                 }
                 drop(state);
-                return self.complete_snapshot(required_pid, max_age);
+                return self.complete_snapshot(required_pid, not_before);
             }
             state.refresh_in_flight = true;
             Arc::clone(&state.source)
         };
 
         self.run_refresh(source)?;
-        self.complete_snapshot(required_pid, max_age)
+        self.complete_snapshot(required_pid, not_before)
     }
 
     fn complete_snapshot(
         &self,
         required_pid: u32,
-        max_age: Duration,
+        not_before: Option<Instant>,
     ) -> io::Result<ProcessSnapshot> {
         self.with_command_lines(Needed::All, |state| {
-            state.require_recent_complete_snapshot(required_pid, max_age)
+            state.require_recent_complete_snapshot(required_pid, not_before)
         })
     }
 
@@ -361,17 +363,19 @@ impl SharedSamplerState {
     }
 
     /// `answer` from the state once the table holds every command line
-    /// `needed` names. They are read without the state lock and within a
-    /// budget ([`CommandReader`]), since a read may wait on the process it
-    /// reads, and each is kept only for the process listed: one that exited
-    /// or whose pid was reused meanwhile shows its name instead. A census
-    /// that replaces the table in between leaves the newer table to read.
+    /// `needed` names, within `COMMAND_READ_TIMEOUT`. They are read without
+    /// the state lock, by this process's reader ([`reader`]), since a read may
+    /// wait on the process it reads. Each is kept only for the process
+    /// listed: one that exited or whose pid was reused meanwhile shows its
+    /// name instead. A census that replaces the table in between leaves the
+    /// newer table to read.
     fn with_command_lines<T>(
         &self,
         needed: Needed,
         answer: impl Fn(&SamplerState) -> io::Result<T>,
     ) -> io::Result<T> {
-        for _ in 0..COMMAND_READ_ROUNDS {
+        let deadline = Instant::now() + COMMAND_READ_TIMEOUT;
+        while Instant::now() < deadline {
             let unread = {
                 let state = self.lock()?;
                 let unread = state
@@ -384,7 +388,7 @@ impl SharedSamplerState {
                 }
                 unread
             };
-            let read = self.reader.read(unread);
+            let read = READER.read(unread, deadline);
             let mut state = self.lock()?;
             if let Some(table) = state.table.as_mut() {
                 for read in read {
@@ -393,8 +397,8 @@ impl SharedSamplerState {
             }
         }
         Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "the process table kept changing while its command lines were read",
+            io::ErrorKind::TimedOut,
+            "the command lines a process census needed could not be read in time",
         ))
     }
 
@@ -422,11 +426,13 @@ impl SamplerState {
         }
     }
 
-    fn has_recent_complete_table(&self, required_pid: u32, max_age: Duration) -> bool {
+    /// Whether the table is complete, holds `required_pid` and was sampled no
+    /// earlier than `not_before`.
+    fn has_recent_complete_table(&self, required_pid: u32, not_before: Option<Instant>) -> bool {
         !self.last_sample_failed
-            && self
-                .sampled_at
-                .is_some_and(|sampled_at| sampled_at.elapsed() <= max_age)
+            && self.sampled_at.is_some_and(|sampled_at| {
+                not_before.is_none_or(|not_before| sampled_at >= not_before)
+            })
             && self.table.as_ref().is_some_and(|table| {
                 !table.records_truncated
                     && !table.session_ids_incomplete
@@ -440,9 +446,9 @@ impl SamplerState {
     fn require_recent_complete_snapshot(
         &self,
         required_pid: u32,
-        max_age: Duration,
+        not_before: Option<Instant>,
     ) -> io::Result<ProcessSnapshot> {
-        if self.has_recent_complete_table(required_pid, max_age) {
+        if self.has_recent_complete_table(required_pid, not_before) {
             let table = self.table.as_ref().expect("process table checked above");
             return Ok(ProcessSnapshot {
                 revision: self.revision,
@@ -1561,5 +1567,17 @@ echo $!"#,
         }
         assert!(table.records_truncated);
         assert_eq!(table.command_bytes, fits * MAX_COMMAND_BYTES);
+    }
+
+    /// A live snapshot crosses the wire: what the server sends every client.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_live_complete_snapshot_can_be_sent_to_a_client() {
+        let state = SharedSamplerState::new(Duration::from_secs(30), Arc::new(LiveProcessSource));
+        let snapshot = state
+            .complete_process_snapshot_containing(std::process::id(), MAX_COMPLETE_SNAPSHOT_AGE)
+            .unwrap();
+        assert!(snapshot.processes.iter().all(|process| process.pid != 0));
+        crate::wire::encode_response(crate::wire::SamplerResponse::Snapshot(snapshot)).unwrap();
     }
 }
