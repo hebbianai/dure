@@ -160,8 +160,9 @@ function relayKey(profileId: string, agentId: string | null): string | null {
 /** Hands a server agent's notice to this computer's backend for its phones,
  * under the key the phone lists that agent by, as this app knows it. Only
  * what the phones would take goes, since each relay spends the server's
- * budget and this computer's: not a command's (no phone takes one yet), not a
- * muted agent's, and none while messages from agents are off. All of that is
+ * budget and this computer's: not a command's (its push names no server, so
+ * it would read as this computer's), not a muted agent's, and none while
+ * messages from agents are off. All of that is
  * read again before each try, so a wait never outlives a mute or a removal.
  * One that cannot be handed over is left: the desktop showed it, and its
  * sender was answered. */

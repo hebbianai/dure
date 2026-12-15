@@ -397,7 +397,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.deployed": "配備済み",
 	"settings.notifications.event.terminalBell.desc": "バックグラウンドの terminal がベル文字を送出します。",
 	"settings.notifications.event.agentMessage.title": "エージェントからのメッセージ",
-	"settings.notifications.event.agentMessage.desc": "エージェントまたはコマンドが dure notify でメッセージを送ります。そのエージェントのパネルを表示していても通知されます。",
+	"settings.notifications.event.agentMessage.desc": "エージェントまたはコマンドが dure notify でメッセージを送ります。そのエージェントのパネルを表示していても通知され、スマートフォンにも届きます。",
 	"settings.notifications.event.teamMessages.title": "ダイレクトメッセージとメンション",
 	"settings.notifications.event.teamMessages.desc": "チームメンバーがダイレクトメッセージを送るか、チャンネルであなたをメンションします。",
 	"settings.notifications.event.managedAgentDone.title": "他のエージェントが管理するエージェントのターン完了",
