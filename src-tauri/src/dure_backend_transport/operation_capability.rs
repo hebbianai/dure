@@ -175,7 +175,17 @@ mod tests {
     fn what_windows_send_only_here_asks_nothing_of_a_backend_over_ssh() {
         let listed = &*super::OPERATIONS;
         let local: Vec<&str> = listed.local.keys().map(String::as_str).collect();
-        assert_eq!(local, ["client_link.runs"]);
+        assert_eq!(
+            local,
+            [
+                "client_link.consent.ask",
+                "client_link.consent.put",
+                "client_link.consent.remove",
+                "client_link.consent.wait",
+                "client_link.consents",
+                "client_link.runs",
+            ]
+        );
         for operation in &local {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
         }
