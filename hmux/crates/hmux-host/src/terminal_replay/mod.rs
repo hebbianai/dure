@@ -48,7 +48,7 @@ mod working_directory;
 use crate::local_protocol::{
     AGENT_STATE_REPORT_MAX_WORKING_TTL_MS, AgentIdentityProjection, AgentProvider,
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, AgentRuntimeStateSource, ExecutionLocation,
+    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, ExecutionLocation,
     ExecutionLocationProjection, ExecutionLocationSource, OutputDelta, ProgramStatusState,
     ProviderConversationIdentityProjection, ProviderConversationIdentitySource, ReconnectCursor,
     RecoveredPresentation, ReplayGap, SessionFence, TerminalDefaultColors,
@@ -1680,6 +1680,11 @@ impl TerminalReplay {
                 && (report.attention != AgentRuntimeAttention::None || report.turn_completed))
         {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
+        }
+        if report.startup_gate == Some(AgentStartupGate::FirstRunPrompt)
+            && self.provider_has_spoken()
+        {
+            return Ok(AgentStateReportFold::NoOp);
         }
         if delivered && !self.causal_report_matches(&report)? {
             return self.fold_overtaken_report(report, now);

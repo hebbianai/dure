@@ -71,8 +71,14 @@ fn present(
     previous: Option<&AgentRuntimeStateProjection>,
     reason: Option<AgentInputReason>,
 ) -> AgentRuntimeStateProjection {
+    // A gate only some readers decode stays with the Host; the others read
+    // its wait as a plain `input_required`.
+    let observed = AgentRuntimeStateProjection {
+        startup_gate: observed.startup_gate.filter(|gate| gate.is_published()),
+        ..observed.clone()
+    };
     let Some(reason) = reason else {
-        return observed.clone();
+        return observed;
     };
     let attention_id = previous
         .filter(|previous| previous.input_reason == Some(reason))
@@ -86,7 +92,7 @@ fn present(
         background_work: false,
         scheduled_only: false,
         input_reason: Some(reason),
-        ..observed.clone()
+        ..observed
     }
 }
 

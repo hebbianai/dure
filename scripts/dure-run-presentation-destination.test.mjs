@@ -368,6 +368,11 @@ describe("Run receipt summary", () => {
     expect(login).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
     const trust = runReceiptSummary({ kind: "dure.agent_spawn.apply", receipt: trustGatedNativeReceipt() });
     expect(trust).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust" });
+    // Claude asks once per account whether to turn on Code Mode (#2158).
+    const codeMode = trustGatedNativeReceipt();
+    codeMode.completed[1].evidence.startup_gate.kind = "code_mode";
+    expect(runReceiptSummary({ kind: "dure.agent_spawn.apply", receipt: codeMode }))
+      .toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "code_mode" });
 
     // A gate answered before the prompt went in no longer holds the Run up.
     const answered = succeededNativeReceipt();

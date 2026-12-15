@@ -23,7 +23,10 @@ use hmux_session_protocol::{
     MANAGED_AUTHORIZATION_GRANT_CAPABILITY, PROVIDER_CONVERSATION_IDENTITY_CAPABILITY,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY, ProviderConversationIdentityReport,
 };
-use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
+use hmux_session_protocol::{
+    AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY, AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY,
+    AgentStartupGate,
+};
 use hmux_session_protocol::{
     AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
     AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure,
@@ -149,14 +152,18 @@ impl AgentStateReport {
     /// alone, the same question without what it asks, the same error without
     /// why the turn failed, the same idle
     /// report without the gate it resolves (the Host keeps the gate until
-    /// the next turn, as before), and background work as the plain working
+    /// the next turn, as before), a predicted first-run prompt as the plain
+    /// input-required report, and background work as the plain working
     /// report.
     #[must_use]
     pub fn for_host(mut self, supports: impl Fn(&str) -> bool) -> Self {
         if !supports(AGENT_STATE_REPORT_BACKGROUND_WORK_CAPABILITY) {
             self = self.without_background_work();
         }
-        if !supports(AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY) {
+        if !supports(AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY)
+            || (self.startup_gate == Some(AgentStartupGate::FirstRunPrompt)
+                && !supports(AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY))
+        {
             self.startup_gate = None;
         }
         if !supports(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY)
@@ -555,6 +562,9 @@ impl LocalSession {
         }
         if report.startup_gate.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY);
+        }
+        if report.startup_gate == Some(AgentStartupGate::FirstRunPrompt) {
+            optional_capabilities.push(AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY);
         }
         if report.approval_request.is_some() {
             optional_capabilities.push(AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY);
@@ -1379,6 +1389,46 @@ mod tests {
                 resolved_startup_gate: None,
                 ..report
             }
+        );
+    }
+
+    /// A launcher's predicted first-run prompt reaches a Host that predates
+    /// it as the plain input-required report it always sent, which a later
+    /// turn ends; a Host with only the sign-in gate gets the same.
+    #[test]
+    fn hosts_without_the_first_run_prompt_capability_get_the_plain_input_report() {
+        let report = AgentStateReport {
+            attention: AgentRuntimeAttention::InputRequired,
+            turn_failure: None,
+            causality: None,
+            startup_gate: Some(AgentStartupGate::FirstRunPrompt),
+            ..failed_turn_report()
+        };
+        let plain = AgentStateReport {
+            startup_gate: None,
+            ..report.clone()
+        };
+        let current = report.clone().for_host(|capability| {
+            capability == AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY
+                || capability == AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY
+        });
+        assert_eq!(current, report);
+        let sign_in_only = report
+            .clone()
+            .for_host(|capability| capability == AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY);
+        assert_eq!(sign_in_only, plain);
+        assert_eq!(report.for_host(|_| false), plain);
+
+        // A sign-in gate needs only its own capability.
+        let signed_out = AgentStateReport {
+            startup_gate: Some(AgentStartupGate::Login),
+            ..plain
+        };
+        assert_eq!(
+            signed_out
+                .clone()
+                .for_host(|capability| capability == AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY),
+            signed_out
         );
     }
 

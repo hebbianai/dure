@@ -793,6 +793,9 @@ pub enum AgentSpawnStartupGateKindV1 {
     /// for the selected account, missing or expired, and shows its sign-in
     /// screen before it starts a session.
     Login,
+    /// Claude Code asks once per account whether to turn on Code Mode, which
+    /// the launch asked for, before it reads anything.
+    CodeMode,
 }
 
 /// A first-run prompt the launched provider is stopped at. Behind it the
@@ -3000,6 +3003,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AgentSpawnStartupGateKindV1::Login).unwrap(),
             serde_json::json!("login")
+        );
+        assert_eq!(
+            serde_json::to_value(AgentSpawnStartupGateKindV1::CodeMode).unwrap(),
+            serde_json::json!("code_mode")
         );
 
         let mut accepted_behind_gate = completed_events(&plan);

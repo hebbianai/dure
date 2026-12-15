@@ -46,6 +46,10 @@ mod program_dialog;
 #[path = "managed_smoke/provider_limit.rs"]
 mod provider_limit;
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/first_run_prompt.rs"]
+mod first_run_prompt;
+
 use hmux_client::recovery_journal::{
     MANAGED_STOP_RECOVERY_ACTION, ManagedRehostResolutionLookup, RecoveryJournalGcPolicy,
     garbage_collect_completed_action, managed_create_ledger, resolve_managed_rehost_current,

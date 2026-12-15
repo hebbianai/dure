@@ -946,3 +946,147 @@ fn a_stray_key_at_the_sign_in_confirmation_stays_the_persons_draft() {
         AgentPromptAdmission::Refused
     );
 }
+
+/// What a launcher reports when provider state predicts a first-run prompt
+/// that the provider shows before it reports anything, such as Claude Code's
+/// Code Mode question.
+fn first_run_prompt_report() -> AgentStateReportObservation {
+    let mut report = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::InputRequired,
+        false,
+    );
+    report.startup_gate = Some(AgentStartupGate::FirstRunPrompt);
+    report
+}
+
+/// A provider the Host started and that has said nothing of its own yet: the
+/// terminal's program is the agent, so its program status is the agent's.
+fn silent_provider() -> TerminalReplay {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+}
+
+/// The prediction stands as a person's wait, which readers that predate its
+/// kind decode as a plain `input_required`, and the provider's next report,
+/// however late, ends it: its session start says it is past the question.
+#[test]
+fn a_late_session_start_ends_a_predicted_first_run_prompt() {
+    let mut replay = silent_provider();
+    let now = Instant::now();
+    let gated = applied(
+        replay
+            .apply_agent_state_report_at(first_run_prompt_report(), now)
+            .unwrap(),
+    );
+    assert_eq!(gated.attention, AgentRuntimeAttention::InputRequired);
+    assert_eq!(gated.startup_gate, None, "the kind is never published");
+    assert_eq!(
+        replay.agent_startup_gate(),
+        Some(AgentStartupGate::FirstRunPrompt)
+    );
+
+    let started = applied(
+        replay
+            .apply_agent_state_report_at(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                now + Duration::from_secs(45),
+            )
+            .unwrap(),
+    );
+    assert_eq!(started.attention, AgentRuntimeAttention::None);
+    assert_eq!(started.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(replay.agent_startup_gate(), None);
+}
+
+/// The program reports its status only past the prompt, as Claude Code does
+/// once its prompt is drawn, and its `blocked` for a dialog of its own: the
+/// first status ends the prediction, and a dialog the program reports is the
+/// Host's own wait from then on.
+#[test]
+fn the_programs_first_status_ends_a_predicted_first_run_prompt() {
+    for status in [
+        b"\x1b]7501;state=idle:app=claude-code\x07".as_slice(),
+        b"\x1b]7501;state=blocked:app=claude-code\x07".as_slice(),
+    ] {
+        let mut replay = silent_provider();
+        replay
+            .apply_agent_state_report_at(first_run_prompt_report(), Instant::now())
+            .unwrap();
+        replay.ingest_output(status).unwrap();
+        assert_eq!(replay.agent_startup_gate(), None, "{status:?}");
+        let published = replay.agent_runtime_state().unwrap();
+        assert_eq!(published.startup_gate, None, "{status:?}");
+        assert_eq!(
+            published.attention,
+            AgentRuntimeAttention::None,
+            "{status:?}: the dialog is raised only after its grace"
+        );
+    }
+}
+
+/// A prediction that arrives after the provider said anything of its own is
+/// out of date: the provider is past any prompt it shows before that.
+#[test]
+fn a_predicted_first_run_prompt_after_the_provider_spoke_changes_nothing() {
+    for spoke_by in ["provider report", "program status"] {
+        let mut replay = silent_provider();
+        let now = Instant::now();
+        if spoke_by == "provider report" {
+            replay
+                .apply_agent_state_report_at(
+                    state_report(
+                        AgentRuntimeActivity::Waiting,
+                        AgentRuntimeAttention::None,
+                        false,
+                    ),
+                    now,
+                )
+                .unwrap();
+        } else {
+            replay
+                .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+                .unwrap();
+        }
+        let before = replay.agent_runtime_state().cloned();
+        assert!(
+            matches!(
+                replay
+                    .apply_agent_state_report_at(first_run_prompt_report(), now)
+                    .unwrap(),
+                AgentStateReportFold::NoOp
+            ),
+            "{spoke_by}"
+        );
+        assert_eq!(replay.agent_startup_gate(), None, "{spoke_by}");
+        assert_eq!(replay.agent_runtime_state().cloned(), before, "{spoke_by}");
+    }
+}
+
+/// The provider's own report of another gate, or of work, replaces the
+/// prediction like any later report.
+#[test]
+fn a_providers_own_gate_replaces_a_predicted_first_run_prompt() {
+    let mut replay = silent_provider();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(first_run_prompt_report(), now)
+        .unwrap();
+    let signed_out = applied(
+        replay
+            .apply_agent_state_report_at(sign_in_report(), now)
+            .unwrap(),
+    );
+    assert_eq!(signed_out.startup_gate, Some(AgentStartupGate::Login));
+    assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
+}
