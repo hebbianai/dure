@@ -156,19 +156,24 @@ release, `main` or merge queue job waits for such a runner.
 
 Native QA of a branch on a Mac needs that branch's `dure-control-plane` built
 for macOS. When the Mac has no room to build it,
-[a hosted Mac builds it](../../.github/workflows/control-plane-macos-artifact.yml):
+[a hosted Mac builds it](../../.github/workflows/control-plane-macos-artifact.yml).
+Dispatch it on the branch, with the full SHA of the branch's head:
 
 ```sh
-gh workflow run control-plane-macos-artifact.yml --ref main -f sha=<full SHA>
+gh workflow run control-plane-macos-artifact.yml --ref <branch> -f sha=<full SHA>
 gh run download <run id> -n dure-control-plane-macos-<full SHA>
 chmod +x dure-control-plane
 ```
 
-The SHA must be all 40 characters and the head of a branch of this repository.
-A branch name, a tag, a short SHA or a fork's commit is refused before the
-build. The run waits for its hosted macOS turn like other runs that aren't main
-or release work. It reads no secret, restores and saves no cache, and keeps the
-debug binary for one day.
+The branch must include this workflow, so merge `main` into it first. The SHA
+must be all 40 characters and the commit the run was dispatched at. A branch
+name, a tag, a short SHA or any other commit is refused before the build.
+Building on the branch keeps it in the branch's cache scope. The commit's
+build scripts run with the job's Actions token, so this way they can reach
+only that branch's caches, never `main`'s. The run waits for its hosted macOS
+turn like other runs that aren't main or release work. It reads no secret,
+restores and saves no cache itself, and keeps the debug binary, for Apple
+silicon Macs only, for one day.
 
 ## The label for urgent fixes
 

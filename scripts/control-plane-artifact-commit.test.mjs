@@ -1,15 +1,34 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { commitRefusal, exactCommitSha } from "./control-plane-artifact-commit.mjs";
 
 const SHA = "d4e3a0146c2b9f8e7a6d5c4b3a291807f6e5d4c3";
-const atBranchHead = () => ["agent/some-branch"];
+const OTHER = "0123456789abcdef0123456789abcdef01234567";
+const script = new URL("./control-plane-artifact-commit.mjs", import.meta.url).pathname;
+
+/** Runs the check as the workflow does, with a fresh GITHUB_OUTPUT file. */
+function check(sha, dispatchedSha) {
+  const directory = mkdtempSync(join(tmpdir(), "control-plane-artifact-commit-"));
+  try {
+    const output = join(directory, "output");
+    writeFileSync(output, "");
+    const env = { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_SHA: dispatchedSha };
+    if (sha !== undefined) env.SHA = sha;
+    const run = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
+    return { status: run.status, stdout: run.stdout, stderr: run.stderr, output: readFileSync(output, "utf8") };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
 
 describe("the commit a control-plane macOS artifact build takes", () => {
-  it("takes a full lowercase SHA at the head of a branch", () => {
+  it("takes the full lowercase SHA the run was dispatched at", () => {
     expect(exactCommitSha(SHA)).toBe(SHA);
-    expect(commitRefusal(SHA, atBranchHead)).toBeNull();
+    expect(commitRefusal(SHA, SHA)).toBeNull();
   });
 
   it.each([
@@ -27,22 +46,31 @@ describe("the commit a control-plane macOS artifact build takes", () => {
     ["a revision expression", `${SHA.slice(0, 38)}~1`],
     ["nothing", ""],
     ["no input", undefined],
-  ])("refuses %s without asking GitHub", (_, value) => {
-    const branchesWithHead = vi.fn(atBranchHead);
+  ])("refuses %s", (_, value) => {
     expect(exactCommitSha(value)).toBeNull();
-    expect(commitRefusal(value, branchesWithHead)).toMatch(/full 40-character lowercase commit SHA/);
-    expect(branchesWithHead).not.toHaveBeenCalled();
+    expect(commitRefusal(value, SHA)).toMatch(/full 40-character lowercase commit SHA/);
   });
 
-  it("refuses a commit that no branch of the repository has as its head", () => {
-    expect(commitRefusal(SHA, () => [])).toBe(`${SHA} is not the head of any branch of this repository.`);
+  it("refuses a commit other than the one the run was dispatched at", () => {
+    expect(commitRefusal(OTHER, SHA)).toBe(
+      `${OTHER} is not the commit this run was dispatched at (${SHA}). Dispatch it with --ref set to the branch whose head it is.`,
+    );
+    expect(commitRefusal(SHA, undefined)).toMatch(/is not the commit this run was dispatched at\. /);
   });
 
-  it("refuses when GitHub can't say", () => {
-    const unreadable = () => {
-      throw new Error("HTTP 404");
-    };
-    expect(commitRefusal(SHA, unreadable)).toMatch(/could not list the branches/);
+  it("writes the output only for the dispatched commit", () => {
+    expect(check(SHA, SHA)).toMatchObject({ status: 0, output: `sha=${SHA}\n` });
+    expect(check(OTHER, SHA)).toMatchObject({ status: 1, output: "" });
+  });
+
+  it("never writes or prints an input that tries to add an output or a workflow command", () => {
+    for (const injected of [`${SHA}\nx=y`, `${SHA}\n::warning::x`, "main\nsha=" + SHA]) {
+      const run = check(injected, SHA);
+      expect(run).toMatchObject({ status: 1, output: "" });
+      expect(run.stdout + run.stderr).not.toContain("x=y");
+      expect(run.stdout + run.stderr).not.toContain("::warning::");
+      expect(run.stderr).toMatch(/^::error::The sha input must be/);
+    }
   });
 });
 
@@ -60,9 +88,11 @@ describe("control-plane-macos-artifact.yml", () => {
   });
 
   it("reads the input only in the check, and builds only the checked commit", () => {
-    expect(source.match(/inputs\.sha/g)).toHaveLength(1);
+    // Expression property names are case-insensitive.
+    expect(source.match(/inputs\s*(\.\s*sha\b|\[)/gi)).toHaveLength(1);
+    expect(source).not.toMatch(/event\.inputs|toJSON\(/i);
     const check = commit.steps.at(-1);
-    expect(check.env.SHA).toBe("${{ inputs.sha }}");
+    expect(check.env).toEqual({ SHA: "${{ inputs.sha }}" });
     expect(check.run).toBe("node scripts/control-plane-artifact-commit.mjs");
     expect(commit.outputs.sha).toBe("${{ steps.commit.outputs.sha }}");
     expect(build.needs).toEqual(["commit", "macos-turn"]);
@@ -71,8 +101,8 @@ describe("control-plane-macos-artifact.yml", () => {
     expect(build.steps[1].run).toContain('"$(git rev-parse HEAD)" != "$SHA"');
   });
 
-  it("reads contents only, and no secret", () => {
-    expect(source).not.toMatch(/secrets\./);
+  it("reads contents only, with no secret and no token", () => {
+    expect(source).not.toMatch(/secrets\.|github\.token|GH_TOKEN/i);
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(commit.permissions).toEqual({ contents: "read" });
     expect(build.permissions).toEqual({ contents: "read" });
@@ -81,10 +111,14 @@ describe("control-plane-macos-artifact.yml", () => {
     }
   });
 
-  it("restores and saves no cache", () => {
+  it("restores and saves no cache itself", () => {
+    expect(source).not.toMatch(/SCCACHE|RUSTC_WRAPPER|ACTIONS_CACHE|cache-from|cache-to/i);
     for (const step of steps) {
-      expect(step.uses ?? "").not.toMatch(/^(actions\/cache|Swatinem\/rust-cache)[/@]/);
-      if (step.uses?.startsWith("actions/setup-node@")) expect(step.with["package-manager-cache"]).toBe(false);
+      expect(step.uses ?? "").not.toMatch(/^(actions\/cache|Swatinem\/rust-cache|mozilla-actions\/sccache-action)[/@]/);
+      if (step.uses?.startsWith("actions/setup-node@")) {
+        expect(step.with["package-manager-cache"]).toBe(false);
+        expect(step.with.cache).toBeUndefined();
+      }
     }
   });
 
@@ -98,12 +132,10 @@ describe("control-plane-macos-artifact.yml", () => {
     });
   });
 
-  it("builds on a hosted Mac only after its turn, and only from main", () => {
+  it("builds on a hosted Mac only after the check and its turn", () => {
     expect(turn.uses).toBe("./.github/workflows/hosted-macos-turn.yml");
     expect(turn.needs).toBe("commit");
     expect(build["runs-on"]).toBe("macos-15");
-    expect(commit.if).toBe("github.ref == 'refs/heads/main'");
-    expect(build.if).toBe("github.ref == 'refs/heads/main'");
     for (const step of steps.filter((step) => step.uses)) expect(step.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
   });
 });

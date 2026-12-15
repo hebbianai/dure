@@ -2,17 +2,18 @@ name: Control plane macOS artifact
 
 # A debug build of dure-control-plane for macOS from one exact commit, for
 # native QA on a Mac without room to build it (#1925). A maintainer dispatches
-# it from main with the commit's full SHA:
-#   gh workflow run control-plane-macos-artifact.yml --ref main -f sha=<sha>
-# and downloads the binary, which is kept for one day. The run is on main, so
-# the commit's build scripts run where main's caches could be written: it reads
-# no secret, restores and saves no cache, and builds only a commit that is the
-# head of a branch of this repository (scripts/control-plane-artifact-commit.mjs).
+# it on the branch whose head is the commit, with that commit's full SHA:
+#   gh workflow run control-plane-macos-artifact.yml --ref <branch> -f sha=<sha>
+# and downloads the binary, which is kept for one day. The commit's build
+# scripts run with this job's Actions runtime token, so the run builds only the
+# commit it was dispatched at, in its own ref's cache scope: a branch's build
+# can write only that branch's caches, never main's. It reads no secret and
+# restores and saves no cache itself (scripts/control-plane-artifact-commit.mjs).
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: The full 40-character SHA of a commit at the head of a branch of this repository
+        description: The full 40-character SHA of the commit at the head of the branch this run is dispatched on
         required: true
         type: string
 
@@ -22,8 +23,6 @@ permissions:
 jobs:
   commit:
     name: Check the commit
-    # Only main's own definition of this workflow runs.
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -39,10 +38,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Accept only a full SHA at the head of a branch
+      - name: Accept only the full SHA this run was dispatched at
         id: commit
         env:
-          GH_TOKEN: ${{ github.token }}
           SHA: ${{ inputs.sha }}
         run: node scripts/control-plane-artifact-commit.mjs
 
@@ -58,7 +56,6 @@ jobs:
   build:
     name: Build dure-control-plane
     needs: [commit, macos-turn]
-    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 60
     permissions:

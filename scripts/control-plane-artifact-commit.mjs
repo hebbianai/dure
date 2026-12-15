@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Checks the commit that control-plane-macos-artifact.yml is asked to build.
-// The build runs that commit's build scripts in a run on main, so it takes only
-// a full commit SHA, never a branch, tag or short SHA that could name another
-// commit by the time it is checked out, and only one that is the head of a
-// branch of this repository: code that someone with write access pushed here,
-// never a fork's commit. The input is never printed unless it passed.
-import { execFileSync } from "node:child_process";
+// A run builds the head of the ref it was dispatched on, in that ref's cache
+// scope: the commit's build scripts run with the job's Actions runtime token,
+// so a branch's build can then write only that branch's caches, never main's.
+// The sha input must therefore be a full lowercase commit SHA (never a branch,
+// tag or short SHA) and the very commit the run was dispatched at
+// (GITHUB_SHA). The input is never printed unless it passed.
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -16,43 +16,27 @@ export function exactCommitSha(value) {
   return typeof value === "string" && FULL_SHA.test(value) ? value : null;
 }
 
-/**
- * Why the commit can't be built, or null when it can. `branchesWithHead`
- * lists the names of the repository's branches whose head is the commit; it is
- * asked only about a full SHA.
- */
-export function commitRefusal(value, branchesWithHead) {
+/** Why the commit can't be built in a run dispatched at `dispatchedSha`, or null when it can. */
+export function commitRefusal(value, dispatchedSha) {
   const sha = exactCommitSha(value);
   if (!sha) {
     return "The sha input must be a full 40-character lowercase commit SHA, not a branch, tag or short SHA.";
   }
-  let branches;
-  try {
-    branches = branchesWithHead(sha);
-  } catch {
-    return `GitHub could not list the branches whose head is ${sha}.`;
-  }
-  if (!Array.isArray(branches) || branches.length === 0) {
-    return `${sha} is not the head of any branch of this repository.`;
+  const dispatched = exactCommitSha(dispatchedSha);
+  if (sha !== dispatched) {
+    return `${sha} is not the commit this run was dispatched at${dispatched ? ` (${dispatched})` : ""}. ` +
+      "Dispatch it with --ref set to the branch whose head it is.";
   }
   return null;
 }
 
-const githubBranchesWithHead = (repository) => (sha) =>
-  JSON.parse(
-    execFileSync("gh", ["api", `repos/${repository}/commits/${sha}/branches-where-head`], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }),
-  ).map((branch) => branch.name);
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { GITHUB_OUTPUT, GITHUB_REPOSITORY, SHA } = process.env;
-  const refusal = commitRefusal(SHA, githubBranchesWithHead(GITHUB_REPOSITORY));
+  const { GITHUB_OUTPUT, GITHUB_SHA, SHA } = process.env;
+  const refusal = commitRefusal(SHA, GITHUB_SHA);
   if (refusal) {
     console.error(`::error::${refusal}`);
     process.exit(1);
   }
   appendFileSync(GITHUB_OUTPUT, `sha=${SHA}\n`);
-  console.log(`Building ${SHA}, the head of a branch of ${GITHUB_REPOSITORY}.`);
+  console.log(`Building ${SHA}, the commit this run was dispatched at.`);
 }
