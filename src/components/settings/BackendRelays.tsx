@@ -194,8 +194,10 @@ export function BackendRelays({
 				);
 			})}
 			{added && (
+				// Quiet, as Turn off is: an optional grant, on every card that
+				// can give one.
 				<div className="flex justify-end">
-					<Button size="sm" variant="outline" onClick={() => setAsking(added)}>
+					<Button size="sm" variant="ghost" onClick={() => setAsking(added)}>
 						{t("settings.backends.relays.add")}
 					</Button>
 				</div>
