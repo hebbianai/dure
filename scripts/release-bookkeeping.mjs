@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
+import { gitHubApi } from "./lib/github-api.mjs";
 import { RELEASE_REPOSITORY } from "./lib/public-release-contract.mjs";
 import {
 	applyReleaseBookkeeping,
@@ -83,7 +84,7 @@ function releasesBetween({ remoteTags, publishedTags, prior, next, check }) {
 function readReservedTagRefusal({ root, remote, tag, sourceSha, records }) {
 	const api = (route) => {
 		try {
-			return JSON.parse(execFileSync("gh", ["api", route], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+			return gitHubApi(route);
 		} catch (error) {
 			if (/HTTP 404/.test(String(error.stderr ?? ""))) return null;
 			throw error;
