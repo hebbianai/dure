@@ -470,7 +470,11 @@ fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
     match reason {
         Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
         Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
-        Some(AgentInputReason::Unknown) | None => ChildOutcomeV1::InputRequired,
+        // A first-run question the child's launch asked for waits on a
+        // person like any other input.
+        Some(AgentInputReason::FirstRunPrompt | AgentInputReason::Unknown) | None => {
+            ChildOutcomeV1::InputRequired
+        }
     }
 }
 

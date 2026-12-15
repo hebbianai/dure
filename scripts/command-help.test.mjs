@@ -52,7 +52,7 @@ describe("command group help", () => {
 
     expect(help.startsWith("dure demo — a group to test with\n\nUsage:\n")).toBe(true);
     expect(help).toContain(formatCommandRows(GROUP.rows.slice(0, 4)));
-    expect(help).toContain("Every demo command says this.\nPair says this.");
+    expect(help).toContain("Every demo command says this.\n\nPair says this.");
     expect(help).not.toContain("quiet");
   });
 

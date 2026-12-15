@@ -400,15 +400,19 @@ function linuxHost({
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
+  const downgrades = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
-    // The install names its run last; the rollback and the check that follow
-    // must name the same one.
-    const token = /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})$/s.exec(command)?.[1];
-    if (token !== undefined && command === hostInstallCommand(token)) {
+    // The install names its run, then whether it may downgrade; the rollback
+    // and the check that follow must name the same run.
+    const [, token, downgrade] =
+      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})( allow-downgrade)?$/s.exec(command) ?? [];
+    const allowDowngrade = downgrade !== undefined;
+    if (token !== undefined && command === hostInstallCommand(token, { allowDowngrade })) {
       tokens.push(token);
+      downgrades.push(allowDowngrade);
       calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
@@ -448,7 +452,7 @@ function linuxHost({
       }),
     );
   };
-  return { calls, streamed, knownHosts, sshExchange };
+  return { calls, streamed, knownHosts, downgrades, sshExchange };
 }
 
 describe("dure backend install", () => {
@@ -642,19 +646,24 @@ describe("dure backend install", () => {
     expect(host.calls).toEqual(["facts"]);
   });
 
-  it("refuses to replace a newer release unless a downgrade is allowed", async () => {
+  it("refuses to replace a newer release unless a downgrade is allowed, which its activation then allows", async () => {
     const newer = factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) });
     const refused = machine(linuxHost({ facts: newer }));
-    const allowed = machine(linuxHost({ facts: newer }), { allowDowngrade: true });
+    const allowedHost = linuxHost({ facts: newer });
+    const allowed = machine(allowedHost, { allowDowngrade: true });
+    const currentHost = linuxHost();
 
     const error = await refusal(refused.run());
     const report = await allowed.run();
+    await machine(currentHost).run();
 
     expect(error.code).toBe("backend_install_downgrade_refused");
     expect(error.message).toContain("Dure 0.2.90, newer than this computer's 0.2.88; pass --allow-downgrade");
     expect(refused.requests).toEqual([]);
     expect(report.previousRelease).toBe("0.2.90");
     expect(formatBackendInstallReport(report)).toContain("(it had 0.2.90)");
+    expect(allowedHost.downgrades).toEqual([true]);
+    expect(currentHost.downgrades).toEqual([false]);
   });
 
   it("puts the previous commands back when activation fails, and pins nothing", async () => {

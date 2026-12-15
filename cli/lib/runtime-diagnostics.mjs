@@ -119,15 +119,30 @@ function installedIdentity(resolvedScriptPath) {
   ) {
     return null;
   }
-  const app = descriptor.bundle?.app;
+  const app = validAppIdentity(descriptor.bundle?.app) ? descriptor.bundle.app : null;
   return {
     packageVersion: descriptor.packageVersion,
     buildId: descriptor.buildId,
     // The build ID's suffix is a content digest; this is the Git commit.
-    sourceRevision: validAppIdentity(app) ? (app.sourceRevision ?? null) : null,
+    sourceRevision: app?.sourceRevision ?? null,
+    channel: app?.channel ?? null,
     installation: "immutable",
     installDescriptorPath: descriptorPath,
   };
+}
+
+/**
+ * The Dure release of the installed version whose `bin/` holds
+ * `executablePath` (its CLI script or its control plane), or null when that
+ * is no release. A development channel's build carries main's package
+ * version, which lags the release it follows, so only the stable channel's
+ * versions can be ordered against each other.
+ */
+export function installedRelease(executablePath) {
+  const resolvedPath = realpath(absolutePath(executablePath));
+  if (resolvedPath === null || basename(dirname(resolvedPath)) !== "bin") return null;
+  const identity = installedIdentity(resolvedPath);
+  return identity?.channel === "stable" ? identity.packageVersion : null;
 }
 
 function sourceIdentity(resolvedScriptPath) {

@@ -309,9 +309,9 @@ pub(crate) async fn decide(
         Ok(None) => return not_delivered().await,
         Err(()) => return wait(now + RETRY),
     };
-    // Each agent on B, as the backend it runs on names it, whichever
+    // Each agent on B, at the place of the backend it runs on, whichever
     // profile reaches that backend and whoever relays to it.
-    let backend = relayed.to.destination.backend_id.clone();
+    let backend = relayed.to.destination.clone();
     let ready = state
         .client_links
         .relay_recipients()

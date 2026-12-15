@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { CLIENT_LINK_CAPABILITY, PROFILE_MESSAGES_HELP, parseProfileMessagesArgs, runProfileMessages } from "../cli/lib/profile-messages-command.mjs";
+import { formatSubcommandHelp } from "../cli/lib/command-help.mjs";
+import { CLIENT_LINK_CAPABILITY, parseProfileMessagesArgs, runProfileMessages } from "../cli/lib/profile-messages-command.mjs";
+import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
 
 const DELIVERED_AS = "Its messages reach the agents they name as untrusted text, which answers and approves nothing.";
 
@@ -250,7 +252,7 @@ describe("dure profiles messages", () => {
   });
 
   it("says plainly what consent doesn't stop, how messages arrive, and how fast", () => {
-    const help = PROFILE_MESSAGES_HELP.replace(/\s+/g, " ");
+    const help = formatSubcommandHelp(PROFILES_COMMANDS, "messages").replace(/\s+/g, " ");
     for (const sentence of [
       "While it holds, this computer's backend reads the messages left for it there and puts each in the inbox of the " +
         "agent it names, as untrusted text from that backend's agent: it answers and approves nothing.",
