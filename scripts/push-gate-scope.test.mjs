@@ -101,6 +101,10 @@ describe("push-gate-scope", () => {
         "terminal-state-protocol",
       ]);
     }
+    // The phone's terminal width test compiles its recorded frames in.
+    expect(
+      classifyChangedPaths(["hmux/crates/terminal-state-protocol/fixtures/terminal-viewport-frame-part-0-v1.bin"]),
+    ).toEqual(["mobile-rust", "terminal-state-protocol"]);
   });
 
   it("includes transitive desktop and public API consumers without adding mobile", () => {
@@ -151,14 +155,23 @@ describe("push-gate-scope", () => {
       "process",
       "sampler",
     ]);
-    // The control plane links the sampler, and hmux-session-protocol re-exports
-    // its provider identity.
-    for (const path of [
-      "crates/hebbian-process-sampler/src/lib.rs",
-      "crates/hebbian-process-sampler/agent-provider/src/lib.rs",
-    ]) {
-      expect(classifyChangedPaths([path]), path).toEqual(["app-core", "desktop", "hmux-core", "sampler"]);
-    }
+    // The control plane links the sampler.
+    expect(classifyChangedPaths(["crates/hebbian-process-sampler/src/lib.rs"])).toEqual([
+      "app-core",
+      "desktop",
+      "hmux-core",
+      "sampler",
+    ]);
+    // hmux-session-protocol re-exports its provider identity, so the phone,
+    // which speaks the Hmux protocol, links that too.
+    expect(classifyChangedPaths(["crates/hebbian-process-sampler/agent-provider/src/lib.rs"])).toEqual([
+      "app-core",
+      "desktop",
+      "hmux-core",
+      "hmux-mobile-compat",
+      "mobile-rust",
+      "sampler",
+    ]);
     // The sampler and the frontend provider catalog read one executable vector.
     expect(
       classifyChangedPaths(["crates/hebbian-process-sampler/testdata/agent-executables-v1.json"]),

@@ -18,10 +18,13 @@ command its tests run is affected,
 the app core job only when the app core, a crate it links or a file its tests
 read, such as a module of the `dure` CLI, is affected, the desktop job only when `src-tauri` or
 a crate it links or tests against is affected, the relay job only when the
-relay or the shared protocol it routes is affected, and the shared-protocol job
+relay or the shared protocol it routes is affected, the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
-build is affected. Shared inputs, CI changes, uncertain comparisons and manual
-dispatches select all five. A change that selects no job on a hosted macOS
+build is affected, and the phone Rust job only when the phone's native crate
+(`mobile/src-tauri`), its lockfile or a crate or file it compiles in is affected.
+A crate's modules that the phone's build leaves out with its features, such as
+the Hmux local runtime, do not select it. Shared inputs, CI changes, uncertain
+comparisons and manual dispatches select all six. A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
 [scope classifier](../../scripts/lib/push-gate-scope.mjs) owns path classification, and
 a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
@@ -36,7 +39,7 @@ entry unless it has the label `ci: macos`, as
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
-Linux lint, shared-protocol, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+Linux lint, shared-protocol, phone Rust, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
@@ -57,7 +60,12 @@ fails, the run fails; if it finds no checked commit, the run starts from the
 oldest commit searched and runs the complete checks. Manual dispatches are never
 cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
-that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
+that speaks it are formatted, tested and linted on Linux, Windows and macOS. The
+phone's native crate is formatted, tested and linted on Linux with the commands
+of `pnpm verify:push:mobile-rust`, and compiled for iOS (`aarch64-apple-ios`) on
+macOS, the only host with the iOS SDK its build scripts need. Each merge queue
+entry runs both on the tree it puts on `main`, so two pull requests that pass on
+their own can't combine into a phone that doesn't build. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
 Hmux programs the app bundles, CI's desktop checks build only the runtime, which
@@ -75,8 +83,8 @@ a virtual display. It is not part of `Public repository checks`.
 A pull request runs no macOS checks unless it has the label `ci: macos`, or the
 repository has the label `ci: macos on every pull request`
 ([switch](ci-switches.md#leaving-macos-checks-to-the-merge-queue)). Without
-either, the Hmux and desktop jobs and the macOS part of the shared-protocol job
-run on its merge queue entry, on the commit the queue then puts on `main`, and
+either, the Hmux and desktop jobs and the macOS parts of the shared-protocol and
+phone Rust jobs run on its merge queue entry, on the commit the queue then puts on `main`, and
 the pull request shows the check `macOS checks run in the merge queue`
 ([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels
 can't be read, or the change can't be compared, it runs them. A manual dispatch on a branch,

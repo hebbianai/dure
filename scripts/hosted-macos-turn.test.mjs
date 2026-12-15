@@ -489,6 +489,7 @@ describe("hosted macOS turn wiring", () => {
       "macos-provisioning-check.yml check",
       "public-repository.yml desktop",
       "public-repository.yml hmux",
+      "public-repository.yml mobile-rust",
       "public-repository.yml shared-protocol",
       "release-build-rehearsal-build.yml build",
       "release-launch-check.yml launch",

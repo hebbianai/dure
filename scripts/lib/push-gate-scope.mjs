@@ -67,6 +67,10 @@ const TERMINAL_STATE_PROTOCOL_RUST_PREFIXES = [
   "hmux/crates/terminal-state-protocol/schema/",
   "hmux/crates/terminal-state-protocol/src/",
 ];
+// The protocol's recorded frames, which the phone's terminal width test
+// compiles in as well.
+const TERMINAL_STATE_PROTOCOL_FIXTURE_PREFIX =
+  "hmux/crates/terminal-state-protocol/fixtures/";
 const TERMINAL_STATE_PROTOCOL_TOOLING_PREFIXES = [
   "hmux/crates/terminal-state-protocol/",
   "hmux/xtask/terminal-state-protocol-codegen/",
@@ -355,6 +359,9 @@ function scopesForKnownPath(path) {
   ) {
     return ["terminal-state-protocol", "frontend"];
   }
+  if (path.startsWith(TERMINAL_STATE_PROTOCOL_FIXTURE_PREFIX)) {
+    return ["mobile-rust", "terminal-state-protocol"];
+  }
   if (
     TERMINAL_STATE_PROTOCOL_TOOLING_PREFIXES.some((prefix) =>
       path.startsWith(prefix),
@@ -460,8 +467,12 @@ function scopesForKnownPath(path) {
   if (path.startsWith("crates/hebbian-process-sampler/testdata/")) {
     return ["frontend", "sampler"];
   }
-  // The control plane reads the machine's process census with the sampler, and
-  // hmux-session-protocol re-exports its agent provider identity.
+  // hmux-session-protocol re-exports the agent provider identity, so every
+  // client of the Hmux protocol links it, the phone too.
+  if (path.startsWith("crates/hebbian-process-sampler/agent-provider/")) {
+    return ["app-core", "desktop", "hmux-core", "hmux-mobile-compat", "mobile-rust", "sampler"];
+  }
+  // The control plane reads the machine's process census with the sampler.
   if (path.startsWith("crates/hebbian-process-sampler/")) {
     return ["app-core", "desktop", "hmux-core", "sampler"];
   }

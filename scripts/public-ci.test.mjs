@@ -53,6 +53,7 @@ const codeResults = {
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
   LINUX_LINTS_RESULT: "RUN_LINUX_LINTS",
   SHARED_PROTOCOL_RESULT: "RUN_SHARED_PROTOCOL_CHECKS",
+  MOBILE_RUST_RESULT: "RUN_MOBILE_RUST_CHECKS",
   DEPENDENCY_ADVISORIES_RESULT: "RUN_CODE_CHECKS",
   HMUX_RESULT: "RUN_HMUX_CHECKS",
   APP_RESULT: "RUN_APP_CHECKS",
@@ -124,16 +125,18 @@ function results(
     desktop = runCodeChecks,
     relay = runCodeChecks,
     sharedProtocol = runCodeChecks,
+    mobileRust = runCodeChecks,
     macosInQueue = false,
     linuxLints = runCodeChecks,
   } = {},
 ) {
   const plans = {
     RUN_CODE_CHECKS: runCodeChecks,
-    RUN_MACOS_TURN: !macosInQueue && (hmux || desktop || sharedProtocol),
+    RUN_MACOS_TURN: !macosInQueue && (hmux || desktop || sharedProtocol || mobileRust),
     MACOS_IN_QUEUE: macosInQueue,
     RUN_LINUX_LINTS: linuxLints,
     RUN_SHARED_PROTOCOL_CHECKS: sharedProtocol,
+    RUN_MOBILE_RUST_CHECKS: mobileRust,
     RUN_HMUX_CHECKS: hmux,
     RUN_APP_CHECKS: app,
     RUN_DESKTOP_CHECKS: desktop,
@@ -767,16 +770,21 @@ describe("public CI workflow wiring", () => {
     expect(toolchain).toBeLessThan(job.steps.indexOf(cache));
   });
 
-  it("runs the shared protocol job, and the hosted macOS turn, only when the plan selects them", () => {
-    const { "shared-protocol": sharedProtocol, "macos-turn": turn } = workflow.jobs;
-    expect(turn.if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
+  const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  const partlyMacos = [
+    ["shared-protocol", "runSharedProtocolChecks", ["ubuntu-24.04", "windows-2025", "macos-15"]],
+    ["mobile-rust", "runMobileRustChecks", ["ubuntu-24.04", "macos-15"]],
+  ];
+
+  it.each(partlyMacos)("runs %s when the plan selects it, and its macOS part only with a hosted macOS turn", (name, key, systems) => {
+    const job = workflow.jobs[name];
     // It runs without a turn when its macOS part is left to the merge queue, but
     // never past a turn that failed, or in a cancelled run.
     const runs = (selected, planned, result, cancelled = false) =>
-      evaluateExpression(sharedProtocol.if, {
+      evaluateExpression(job.if, {
         cancelled: () => cancelled,
         needs: {
-          plan: { outputs: { run_shared_protocol_checks: selected, run_macos_turn: planned } },
+          plan: { outputs: { [planOutput(key)]: selected, run_macos_turn: planned } },
           "macos-turn": { result },
         },
       });
@@ -786,18 +794,22 @@ describe("public CI workflow wiring", () => {
     expect(runs("true", "false", "skipped", true)).toBe(false);
     expect(runs("false", "true", "success")).toBe(false);
     expect(runs("", "", "skipped")).toBe(false);
-    const { os, exclude } = sharedProtocol.strategy.matrix;
+    const { os, exclude } = job.strategy.matrix;
     const excluded = (planned) =>
       exclude.map((entry) => evaluateExpression(entry.os, { needs: { plan: { outputs: { run_macos_turn: planned } } } }));
-    expect(os).toEqual(["ubuntu-24.04", "windows-2025", "macos-15"]);
+    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(os).toEqual(systems);
     expect(excluded("false")).toEqual(["macos-15"]);
     expect(excluded("true")).toEqual(["none"]);
+  });
+
+  it("runs the hosted macOS turn only when the plan selects it, for the jobs the plan counts for it", () => {
+    expect(workflow.jobs["macos-turn"].if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
     // Every job that needs the turn is one the plan counts for it. Otherwise its
     // skipped turn would skip it too, and the required result would fail.
     const needTurn = Object.entries(workflow.jobs)
       .filter(([name, job]) => name !== "public-repository" && [job.needs].flat().includes("macos-turn"))
       .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
-    const planOutput = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
     // The others run on macOS alone, so a pull request can leave them out whole.
     for (const [name, job] of Object.entries(workflow.jobs)) {
@@ -805,6 +817,38 @@ describe("public CI workflow wiring", () => {
       const key = HOSTED_MACOS_JOBS.find((selected) => job.if.includes(`outputs.${planOutput(selected)} ==`));
       expect(/^macos-/.test(job["runs-on"]), name).toBe(!PARTLY_MACOS_JOBS.includes(key));
     }
+    expect(partlyMacos.map(([, key]) => key)).toEqual(PARTLY_MACOS_JOBS);
+  });
+
+  it("checks the phone crate on Linux with its local gate's commands, and compiles it for iOS on macOS", () => {
+    const job = workflow.jobs["mobile-rust"];
+    const on = (system) => job.steps.filter((step) => step.if === undefined || step.if === `runner.os == '${system}'`);
+    const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
+    // The local gate wraps the same commands in the build storage admission a
+    // shared computer needs, which a hosted runner doesn't.
+    expect(packageScripts["verify:push:mobile-rust"]).toBe(
+      "node scripts/run-with-build-storage.mjs mobile -- corepack pnpm verify:push:mobile-rust:implementation",
+    );
+    expect(commands("Linux")).toEqual([
+      "rustup show active-toolchain",
+      "node scripts/ci-prepare-pnpm.mjs",
+      // The libraries the desktop's lints build against, from one script.
+      workflow.jobs["linux-lints"].steps.find((step) => step.run?.includes("ci-install-tauri-libraries")).run,
+      "pnpm verify:push:mobile-rust:implementation",
+    ]);
+    expect(commands("macOS")).toEqual([
+      "rustup show active-toolchain",
+      "cargo check --locked --manifest-path mobile/src-tauri/Cargo.toml --target aarch64-apple-ios",
+    ]);
+    // rustup installs the iOS standard library with the pinned toolchain.
+    const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
+    expect(toolchain.targets).toContain("aarch64-apple-ios");
+    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'"]).toContain(step.if);
+    const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    // The crate, and the Hmux CLI its pairing tests build in the Hmux workspace.
+    expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri", "hmux"]);
+    expect(cache.with["shared-key"]).toBe("mobile-rust-${{ matrix.os }}");
+    expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
   });
 
   const LINUX_LINTS = "sh scripts/ci-rust-linux-lints.sh";
@@ -1196,11 +1240,12 @@ describe("public CI required result", () => {
     const left = { hmux: false, desktop: false, macosInQueue: true };
     expect(runRequiredCheck(results(true, left)).status).toBe(0);
     expect(runRequiredCheck({ ...results(true, left), SHARED_PROTOCOL_RESULT: "skipped" }).status).toBe(1);
+    expect(runRequiredCheck({ ...results(true, left), MOBILE_RUST_RESULT: "skipped" }).status).toBe(1);
     expect(runRequiredCheck({ ...results(true, left), MACOS_IN_QUEUE_RESULT: "failure" }).status).toBe(1);
   });
 
   it("holds each Rust workspace job to its own plan output", () => {
-    const none = { hmux: false, app: false, desktop: false, relay: false, sharedProtocol: false };
+    const none = { hmux: false, app: false, desktop: false, relay: false, sharedProtocol: false, mobileRust: false };
     for (const selected of [null, ...Object.keys(none)]) {
       const plan = selected ? { ...none, [selected]: true } : none;
       const environment = results(true, plan);
@@ -1212,6 +1257,7 @@ describe("public CI required result", () => {
         "DESKTOP_RESULT",
         "RELAY_RESULT",
         "SHARED_PROTOCOL_RESULT",
+        "MOBILE_RUST_RESULT",
         "MACOS_TURN_RESULT",
         "LINUX_LINTS_RESULT",
       ]) {
@@ -1352,8 +1398,8 @@ describe("public CI change planning", () => {
     ["crates/dure-relay/Cargo.lock", { runHmuxChecks: false, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["src/app.ts", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
     ["crates/dure-hub-protocol/src/lib.rs", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
-    ["mobile/src/App.tsx", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
-    ["mobile/src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false }],
+    ["mobile/src/App.tsx", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false, runMobileRustChecks: false }],
+    ["mobile/src-tauri/src/lib.rs", { runHmuxChecks: false, runAppChecks: false, runDesktopChecks: false, runRelayChecks: false, runMobileRustChecks: true }],
     [".github/workflows/public-repository.yml", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
     ["unrecognized/input.bin", { runHmuxChecks: true, runAppChecks: true, runDesktopChecks: true, runRelayChecks: true }],
   ])("selects the Rust workspace jobs that verify %s", (path, rust) => {
@@ -1386,10 +1432,18 @@ describe("public CI change planning", () => {
         const here = plan([path]);
         const queue = plan([path], { eventName: "merge_group" });
         expect(here, path).toMatchObject({ runHmuxChecks: false, runDesktopChecks: false, runMacosTurn: false, macosInQueue: true });
-        for (const key of ["runCodeChecks", "runAppChecks", "runRelayChecks", "runSharedProtocolChecks"]) {
+        for (const key of ["runCodeChecks", "runAppChecks", "runRelayChecks", "runSharedProtocolChecks", "runMobileRustChecks"]) {
           expect(here[key], `${path}: ${key}`).toBe(queue[key]);
         }
       }
+      // The phone's Linux checks stay on the pull request, and its iOS build,
+      // the job's macOS part, waits for the queue.
+      expect(plan(["mobile/src-tauri/src/lib.rs"])).toMatchObject({
+        runMobileRustChecks: true, runMacosTurn: false, macosInQueue: true,
+      });
+      expect(plan(["mobile/src-tauri/src/lib.rs"], { eventName: "merge_group" })).toMatchObject({
+        runMobileRustChecks: true, runMacosTurn: true, macosInQueue: false,
+      });
     });
 
     it("are left out by no other event, so every commit of main has them behind it", () => {
@@ -1471,6 +1525,38 @@ describe("public CI change planning", () => {
         runSharedProtocolChecks: sharedProtocol,
         runMacosTurn: turn,
       });
+    }
+  });
+
+  it.each([
+    // The phone's own crate and lockfile, and what it links from elsewhere.
+    ["mobile/src-tauri/src/lib.rs", true],
+    ["mobile/src-tauri/Cargo.lock", true],
+    ["crates/dure-hub-protocol/src/lib.rs", true],
+    ["hmux/crates/hmux-client/src/lib.rs", true],
+    ["hmux/crates/hmux-ssh-transport/src/lib.rs", true],
+    ["hmux/Cargo.lock", true],
+    ["crates/hebbian-process-sampler/agent-provider/src/lib.rs", true],
+    ["hmux/crates/terminal-state-protocol/fixtures/terminal-viewport-frame-part-0-v1.bin", true],
+    ["rust-toolchain.toml", true],
+    [".github/workflows/public-repository.yml", true],
+    // Modules the phone's build of these crates leaves out with their features.
+    ["hmux/crates/hmux-client/src/runtime_broker.rs", false],
+    ["hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs", false],
+    // Crates the phone doesn't link.
+    ["crates/hebbian-process-sampler/src/lib.rs", false],
+    ["crates/dure-app/src/lib.rs", false],
+    ["crates/dure-relay/src/lib.rs", false],
+    ["src-tauri/src/lib.rs", false],
+    ["mobile/src/App.tsx", false],
+  ])("for %s selects the phone Rust job, with its iOS build on a hosted macOS turn: %s", (path, mobileRust) => {
+    const fixture = repositoryFixture();
+    fixture.write(path);
+    const head = fixture.commit();
+    for (const eventName of ["merge_group", "push"]) {
+      const plan = planPublicCi({ ...fixture, head, eventName });
+      expect(plan, eventName).toMatchObject({ runCodeChecks: true, runMobileRustChecks: mobileRust });
+      if (mobileRust) expect(plan.runMacosTurn, eventName).toBe(true);
     }
   });
 
@@ -1627,7 +1713,8 @@ describe("public CI change planning", () => {
     expect(JSON.parse(stdout).runCodeChecks).toBe(false);
     expect(readFileSync(output, "utf8")).toBe(
       "run_code_checks=false\nrun_hmux_checks=false\nrun_app_checks=false\nrun_desktop_checks=false\nrun_relay_checks=false\n" +
-        "run_shared_protocol_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\nrun_linux_lints=false\n" +
+        "run_shared_protocol_checks=false\nrun_mobile_rust_checks=false\nrun_macos_turn=false\nmacos_in_queue=false\n" +
+        "run_linux_lints=false\n" +
         `comparison_base=${fixture.base}\n`,
     );
     execFileSync(process.execPath, [join(fixture.cwd, "scripts/public-ci.mjs"), "check"], {
@@ -1681,12 +1768,114 @@ describe("Rust job inputs", () => {
   const COMPILED = /(?:\binclude(?:_str|_bytes)?!\s*\(|#\[\s*(?:cfg_attr\([^\]]*?,\s*)?path\s*=)\s*r?#*"([^"]+)"/g;
   const COMPILED_FROM_CRATE =
     /\binclude(?:_str|_bytes)?!\s*\(\s*concat!\s*\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"]+)"/g;
+  // A file module, with the attributes right above its declaration.
+  const MODULE = /((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;/g;
+
+  // Whether a cfg predicate holds in a build with `features` turned on: true,
+  // false, or null when that depends on something else, such as the target.
+  function cfgHolds(predicate, features) {
+    const tokens = predicate.match(/"[^"]*"|[\w-]+|[(),=]/g) ?? [];
+    let at = 0;
+    const next = () => {
+      const name = tokens[at++];
+      if (tokens[at] === "=") {
+        const value = tokens[at + 1];
+        at += 2;
+        return name === "feature" ? features.has(value.slice(1, -1)) : null;
+      }
+      if (tokens[at] !== "(") return null;
+      at += 1;
+      const values = [];
+      while (at < tokens.length && tokens[at] !== ")") {
+        values.push(next());
+        if (tokens[at] === ",") at += 1;
+      }
+      at += 1;
+      if (name === "not") return values[0] === null ? null : !values[0];
+      // all() is settled by one false, any() by one true.
+      const settles = { all: false, any: true }[name];
+      if (settles === undefined) return null;
+      if (values.includes(settles)) return settles;
+      return values.includes(null) ? null : !settles;
+    };
+    return next();
+  }
+
+  // The modules a source file declares behind a cfg that `features` rule out,
+  // each as its file's path without ".rs", which is also its folder.
+  function modulesLeftOut(path, source, features) {
+    const parent = /\/(?:lib|main|mod)\.rs$/.test(path) ? posix.dirname(path) : path.slice(0, -".rs".length);
+    return [...source.matchAll(MODULE)]
+      .filter(([, attributes]) =>
+        attributes.match(/#\[[^\]]*\]/g).some((attribute) => {
+          const predicate = /^#\[cfg\((.*)\)\]$/.exec(attribute)?.[1];
+          return predicate !== undefined && cfgHolds(predicate, features) === false;
+        }),
+      )
+      .map(([, , name]) => `${parent}/${name}`);
+  }
+
+  // The features a build turns on in each crate of `folders`, as Cargo unifies
+  // what their path dependencies ask for. `roots` are built with their default
+  // features and their dev-dependencies. An optional dependency counts once a
+  // feature turns it on.
+  function enabledFeatures(read, folders, roots) {
+    const manifests = new Map(folders.map((folder) => [folder, parseToml(read(`${folder}/Cargo.toml`))]));
+    const enabled = new Map(folders.map((folder) => [folder, new Set()]));
+    const built = new Set();
+    const dependencies = (folder) => {
+      const manifest = manifests.get(folder);
+      return [manifest, ...Object.values(manifest.target ?? {})]
+        .flatMap((table) =>
+          Object.entries(table).filter(
+            ([key]) => key.endsWith("dependencies") && (key !== "dev-dependencies" || roots.includes(folder)),
+          ),
+        )
+        .flatMap(([, table]) => Object.entries(table))
+        .filter(([, spec]) => spec?.path)
+        .map(([name, spec]) => ({ name, spec, folder: posix.normalize(posix.join(folder, spec.path)) }))
+        .filter((dependency) => manifests.has(dependency.folder));
+    };
+    const use = ({ spec, folder }) => {
+      if (spec["default-features"] !== false) enable(folder, "default");
+      for (const feature of spec.features ?? []) enable(folder, feature);
+      build(folder);
+    };
+    function build(folder) {
+      if (built.has(folder)) return;
+      built.add(folder);
+      for (const dependency of dependencies(folder)) if (!dependency.spec.optional) use(dependency);
+    }
+    function enable(folder, feature) {
+      if (enabled.get(folder).has(feature)) return;
+      enabled.get(folder).add(feature);
+      const table = manifests.get(folder).features ?? {};
+      // "other", "dep:name", "name/feature" or "name?/feature".
+      for (const entry of table[feature] ?? []) {
+        const [, dep, name, weak, inner] = /^(dep:)?([\w-]+)(\?)?(?:\/([\w-]+))?$/.exec(entry);
+        if (!dep && !inner && Object.hasOwn(table, name)) {
+          enable(folder, name);
+          continue;
+        }
+        for (const dependency of dependencies(folder).filter((dependency) => dependency.name === name)) {
+          if (!weak) use(dependency);
+          if (inner) enable(dependency.folder, inner);
+        }
+      }
+    }
+    for (const root of roots) {
+      enable(root, "default");
+      build(root);
+    }
+    return enabled;
+  }
 
   // The repository's own files a build of `manifest` reads. Its lockfile lists
   // every crate it compiles, however the manifest names it (a target or build
   // dependency, an inherited or a patched one), the repository's own without a
   // source; the job's --locked fails on a lockfile that misses one. A crate in
-  // the manifest's own folder is built with its tests, any other without.
+  // the manifest's own folder is built with its tests, any other without, and
+  // without the modules that a cfg on a feature the build leaves off removes.
   // `compiled` are the files those sources compile in (include macros, #[path]
   // modules), and the files a Rust file among them compiles in. `opened` is what
   // else a file that uses CARGO_MANIFEST_DIR names outside its crate with "..",
@@ -1733,16 +1922,25 @@ describe("Rust job inputs", () => {
         })
       : pathClosure(workspace);
     const found = { crates: folders, inputs: [lock], compiled: [], opened: [], unresolved: [], unresolvedOpened: [] };
+    const roots = folders.filter((folder) => folder === workspace || folder.startsWith(`${workspace}/`));
+    const features = enabledFeatures(read, folders, roots);
     for (const folder of folders) {
-      const own = folder === workspace || folder.startsWith(`${workspace}/`);
+      const own = roots.includes(folder);
       // A crate inside another one's folder is listed by itself.
       const nested = [...crateFolders.values()].flat().filter((other) => other.startsWith(`${folder}/`));
-      const sources = files.filter(
+      const crateSources = files.filter(
         (path) =>
           path.startsWith(`${folder}/`) &&
           path.endsWith(".rs") &&
           !nested.some((other) => path.startsWith(`${other}/`)) &&
           (own || path === `${folder}/build.rs` || (path.startsWith(`${folder}/src/`) && !TEST_MODULE.test(path))),
+      );
+      // A linked crate is built without the modules its features leave out.
+      const leftOut = own
+        ? []
+        : crateSources.flatMap((path) => modulesLeftOut(path, read(path), features.get(folder)));
+      const sources = crateSources.filter(
+        (path) => !leftOut.some((module) => path === `${module}.rs` || path.startsWith(`${module}/`)),
       );
       found.inputs.push(`${folder}/Cargo.toml`, ...sources);
       // A crate that inherits settings reads its workspace's manifest too.
@@ -1865,11 +2063,21 @@ describe("Rust job inputs", () => {
       "crates/new/src/lib.rs",
       '#[cfg(test)]\nmod tests {\n    include!("../../unrelated/src/lib.rs");\n}\ninclude!("../../elsewhere/linked.rs");\n' +
         'const C: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../elsewhere/crate.txt"));\n' +
-        '#[cfg_attr(unix, path = "../../elsewhere/unix.rs")]\nmod os;\n',
+        '#[cfg_attr(unix, path = "../../elsewhere/unix.rs")]\nmod os;\n' +
+        // Modules behind features: only those the build turns on count.
+        '#[cfg(feature = "local")]\nmod local;\n#[cfg(all(unix, feature = "wire"))]\n#[allow(dead_code)]\npub(crate) mod wire;\n' +
+        '#[cfg(not(feature = "wire"))] mod legacy;\n',
     );
+    write("crates/new/src/local.rs", 'mod platform;\ninclude!("../../elsewhere/local.rs");\n');
+    for (const path of ["crates/new/src/local/platform.rs", "crates/new/src/wire.rs", "crates/new/src/legacy.rs", "crates/elsewhere/local.rs"]) {
+      write(path, "");
+    }
     write("crates/elsewhere/linked.rs", 'const D: &str = include_str!("further/d.txt");\n');
     write("crates/Cargo.toml", "[workspace]\n");
-    write("crates/new/Cargo.toml", '[package]\nname = "new"\nedition.workspace = true\n');
+    write(
+      "crates/new/Cargo.toml",
+      '[package]\nname = "new"\nedition.workspace = true\n[features]\ndefault = ["wire"]\nwire = []\nlocal = []\n',
+    );
     write("crates/new/build.rs", 'include!("../elsewhere/build.rs");\n');
     write(
       "crates/dure-hub-client/Cargo.lock",
@@ -1899,6 +2107,7 @@ describe("Rust job inputs", () => {
         "crates/new/Cargo.toml",
         "crates/new/build.rs",
         "crates/new/src/lib.rs",
+        "crates/new/src/wire.rs",
         "crates/Cargo.toml",
       ],
       compiled: [
@@ -1928,6 +2137,21 @@ describe("Rust job inputs", () => {
       write(vectors, source);
       expect(inputs()[list], source).toHaveLength(1);
     }
+    // A feature the build's own crate turns on in the linked one, which leaves
+    // its defaults off.
+    write(
+      "crates/dure-hub-client/Cargo.toml",
+      '[package]\nname = "dure-hub-client"\n[features]\ndefault = ["new/local"]\n' +
+        '[target."cfg(unix)".build-dependencies]\nnew = { path = "../new", default-features = false }\n',
+    );
+    const local = inputs();
+    expect(local.inputs.filter((path) => path.startsWith("crates/new/src/"))).toEqual([
+      "crates/new/src/legacy.rs",
+      "crates/new/src/lib.rs",
+      "crates/new/src/local.rs",
+      "crates/new/src/local/platform.rs",
+    ]);
+    expect(local.compiled).toContain("crates/elsewhere/local.rs");
     // A folder the classifier knows, but not as an input of this job.
     expect(
       unselected("runSharedProtocolChecks", ["crates/dure-feedback-intake/src/lib.rs", "crates/dure-relay/src/lib.rs"]),
