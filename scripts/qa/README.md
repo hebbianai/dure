@@ -89,6 +89,7 @@ Every smoke through the app runner builds it.
 | Windows desktop | `pnpm app:windows:doctor`, `pnpm app:windows:verify` | Windows x86_64 | see [Windows and Linux desktop](../../CONTRIBUTING.md#windows-and-linux-desktop) |
 | Linux desktop | `pnpm app:linux:doctor`, then `sh scripts/qa/linux-package-smoke.sh <AppImage or installed dure>` | Linux | a display (`xvfb-run -a`), `xdotool`, `setsid` and `jq`; with `DURE_LINUX_SMOKE_TERMINAL=1`, python3; with `DURE_LINUX_SMOKE_AGENT=1`, the fake `claude` first on `PATH` |
 | Frontend performance | `pnpm perf:frontend`, `pnpm perf:desktop-stress` | any OS | Playwright's Chromium |
+| Idle cost with hundreds of agents | `pnpm perf:heavy-agents` | Apple silicon, app runner in the background | nothing more: the QA stand-in plays Claude; `DURE_QA_SEED_*` sizes the seed (see the script) |
 
 A smoke that cannot run says what it is missing, and most check their platform
 first. A smoke's opening lines name the variables it reads.

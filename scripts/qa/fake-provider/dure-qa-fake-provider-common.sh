@@ -114,3 +114,20 @@ dure_qa_provider_activity() {
     print "\n";
   ' "${DURE_QA_SPIN_TICKS:-0}"
 }
+
+# One tool call of a turn that keeps working: the call and its result print
+# in the terminal, then the status line redraws for $1 seconds with the
+# turn's elapsed time counting on from $2. $3 names the file the call reads.
+# One process draws the whole step, as above.
+dure_qa_provider_work_step() {
+  perl -CO -MTime::HiRes=sleep -e '
+    $| = 1;
+    my ($seconds, $elapsed, $file) = @ARGV;
+    my @glyphs = ("\x{b7}", "\x{2722}", "\x{2733}", "\x{2736}", "\x{273b}", "\x{273d}");
+    printf "\r\e[2K\x{23fa} Read(%s)\n  \x{23bf}  Read %d lines\n", $file, 40 + ($elapsed * 37) % 400;
+    for (my $tick = 0; $tick < $seconds * 8; $tick++) {
+      printf "\r\e[2K%s Working\x{2026} (%ds \x{b7} esc to interrupt)", $glyphs[$tick % 6], $elapsed + int($tick / 8);
+      sleep 0.125;
+    }
+  ' "$1" "$2" "$3"
+}
