@@ -41,6 +41,7 @@ pub mod notice;
 pub mod open_files;
 pub mod pairing;
 pub mod pairing_codes;
+mod paste_budget;
 mod places;
 mod prompt_images;
 pub mod push;

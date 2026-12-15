@@ -302,7 +302,7 @@ exec cat > "$typed"
     fs::remove_dir(folder).unwrap();
     let stale = paste("another-terminal").await.unwrap();
     assert!(
-        matches!(&stale, SessionFileResult::Refused { detail } if detail.contains("changed")),
+        matches!(&stale, SessionFileResult::Refused { detail, .. } if detail.contains("changed")),
         "{stale:?}"
     );
 

@@ -14,7 +14,8 @@
 //!   Host then routes it to the session's process (`session_route`), so an
 //!   SSH hop in its terminal gets its own copy. The picture is checked as a
 //!   prompt's pictures are (`prompt_image`): its length, its type by its
-//!   bytes, its pixels, and it is named by that type.
+//!   bytes, its pixels, and it is named by that type. Each phone pastes
+//!   within a budget (`paste_budget`).
 //! - **`StageSessionFileV1`**: one file for a session named by its id alone.
 //!   An older phone sends it, and so does a newer one wherever the entry does
 //!   not carry `paste_images`: a session on a remote box, or a computer that
@@ -28,10 +29,11 @@
 
 use super::conversation::{BoxRoute, bounded_identifier};
 use super::host::LocalBox;
+use super::paste_budget::Spent;
 use super::roundtrip::{Deliver, deliver_or};
 use super::session_route::{NotRouted, ROUTES_FILES, route_files};
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
-use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
+use dure_hub_protocol::session_file::{self, SessionFile, SessionFileRefusal, SessionFileResult};
 use dure_private_files::PrivateFiles;
 use hmux_client::SessionLifecycle;
 use serde::Serialize;
@@ -181,18 +183,21 @@ impl SessionPastes for LocalPastes {
 }
 
 /// Read the picture the phone sends after a `StageSessionFileV2` greeting
-/// and save it for the session with `pastes`.
+/// and save it for the session with `pastes`, within the phone's budget:
+/// `take` counts a paste of the announced length (`paste_budget`).
 ///
 /// Everything decided without the picture comes first: whose session it is,
-/// its names, and its header's bounds and type. A header past its bounds is
-/// refused at once, and nothing after it is read; any other refusal reads
-/// the picture off first, without keeping it, so the phone hears why.
+/// its names, its header's bounds and type, and the budget. A header past
+/// its bounds is refused at once, and nothing after it is read; any other
+/// refusal reads the picture off first, without keeping it, so the phone
+/// hears why.
 pub(super) fn receive_picture(
     stream: &mut impl Read,
     route: BoxRoute,
     pastes: Option<&dyn SessionPastes>,
     target: &PasteTarget,
     image: &PromptImageHeader,
+    take: impl FnOnce(u64) -> Result<(), Spent>,
 ) -> SessionFileResult {
     let headers = std::slice::from_ref(image);
     if let Err(error) = prompt_image::check_bounds(headers) {
@@ -201,6 +206,9 @@ pub(super) fn receive_picture(
     let ready = admit(route, pastes, target).and_then(|pastes| {
         let kinds = prompt_image::check_types(headers)
             .map_err(|error| SessionFileResult::refused(error.to_string()))?;
+        take(image.bytes).map_err(|spent| {
+            SessionFileResult::refused_with(SessionFileRefusal::RateLimited, spent.to_string())
+        })?;
         Ok((pastes, kinds[0]))
     });
     let (pastes, kind) = match ready {

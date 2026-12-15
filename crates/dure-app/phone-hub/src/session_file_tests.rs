@@ -61,15 +61,27 @@ fn paste(
     image: &PromptImageHeader,
     picture: &[u8],
 ) -> (SessionFileResult, usize) {
+    paste_within(pastes, route, target, image, picture, |_| Ok(()))
+}
+
+/// As [`paste`], within the budget `take` keeps.
+fn paste_within(
+    pastes: Option<&dyn SessionPastes>,
+    route: BoxRoute,
+    target: &PasteTarget,
+    image: &PromptImageHeader,
+    picture: &[u8],
+    take: impl FnOnce(u64) -> Result<(), Spent>,
+) -> (SessionFileResult, usize) {
     let sent = framed(picture);
     let mut stream = sent.as_slice();
-    let result = receive_picture(&mut stream, route, pastes, target, image);
+    let result = receive_picture(&mut stream, route, pastes, target, image, take);
     (result, stream.len())
 }
 
 fn refused(result: &SessionFileResult) -> &str {
     match result {
-        SessionFileResult::Refused { detail } => detail,
+        SessionFileResult::Refused { detail, .. } => detail,
         SessionFileResult::Saved { path } => panic!("saved at {path}"),
     }
 }
@@ -130,6 +142,43 @@ fn a_paste_this_hub_does_not_save_is_refused_after_reading_it_off() {
     assert!(pastes.pastes.lock().unwrap().is_empty());
 }
 
+/// A phone past its budget is told so by code, with the picture read off
+/// and nothing saved; the paste is counted by the length its header
+/// announces, and only once everything else would take it.
+#[test]
+fn a_paste_past_the_phones_budget_is_refused_by_code() {
+    let pastes = Recorded::default();
+    let picture = png(640, 480);
+    let image = header("image/png", &picture);
+    let (result, unread) = paste_within(
+        Some(&pastes),
+        BoxRoute::Local,
+        &target(),
+        &image,
+        &picture,
+        |bytes| {
+            assert_eq!(bytes, picture.len() as u64);
+            Err(Spent::Minute)
+        },
+    );
+    assert_eq!(
+        result,
+        SessionFileResult::refused_with(SessionFileRefusal::RateLimited, Spent::Minute.to_string())
+    );
+    assert_eq!(unread, 0);
+    assert!(pastes.pastes.lock().unwrap().is_empty());
+
+    let (result, _) = paste_within(
+        Some(&pastes),
+        BoxRoute::Remote,
+        &target(),
+        &image,
+        &picture,
+        |_| panic!("a paste this hub refuses anyway is not counted"),
+    );
+    refused(&result);
+}
+
 /// A header past its bounds says nothing a frame after it could be read
 /// by: refused at once, nothing read.
 #[test]
@@ -184,28 +233,40 @@ fn a_picture_that_is_not_what_its_header_says_is_refused() {
     assert!(pastes.pastes.lock().unwrap().is_empty());
 }
 
-/// The whole way: the greeting, the picture after it, and the answer.
+/// The whole way: the greeting, the picture after it, and the answer, up to
+/// the phone's budget for a minute, which the hub keeps by its device.
 #[test]
 fn a_phone_pastes_a_picture_after_the_greeting() {
     let pastes = Arc::new(Recorded::default());
     let served = Arc::clone(&pastes);
     let hub = TestHub::start(|services| services.saving_pastes_with(served));
     let picture = png(320, 200);
-    let mut phone = hub.ask(HubRequest::StageSessionFileV2 {
-        box_id: BOX_ID.into(),
-        workspace_id: "workspace-1".into(),
-        session_id: "session-1".into(),
-        expected_terminal_epoch: "terminal-1".into(),
-        image: header("image/png", &picture),
-    });
-    write_image(&mut phone, &picture).unwrap();
-    let result: SessionFileResult =
-        frame::read(&mut phone, session_file::MAX_RESULT_BYTES).unwrap();
-    assert!(matches!(result, SessionFileResult::Saved { .. }));
-    assert_eq!(
-        *pastes.pastes.lock().unwrap(),
-        [(target(), PromptImageType::Png, picture)]
-    );
+    let send = || {
+        let mut phone = hub.ask(HubRequest::StageSessionFileV2 {
+            box_id: BOX_ID.into(),
+            workspace_id: "workspace-1".into(),
+            session_id: "session-1".into(),
+            expected_terminal_epoch: "terminal-1".into(),
+            image: header("image/png", &picture),
+        });
+        write_image(&mut phone, &picture).unwrap();
+        let result: SessionFileResult =
+            frame::read(&mut phone, session_file::MAX_RESULT_BYTES).unwrap();
+        result
+    };
+    for _ in 0..crate::paste_budget::PASTES_A_MINUTE {
+        assert!(matches!(send(), SessionFileResult::Saved { .. }));
+    }
+    assert!(matches!(
+        send(),
+        SessionFileResult::Refused {
+            code: Some(SessionFileRefusal::RateLimited),
+            ..
+        }
+    ));
+    let pasted = pastes.pastes.lock().unwrap();
+    assert_eq!(pasted.len(), crate::paste_budget::PASTES_A_MINUTE);
+    assert_eq!(pasted[0], (target(), PromptImageType::Png, picture));
 }
 
 /// This box, whose Host lists no session.

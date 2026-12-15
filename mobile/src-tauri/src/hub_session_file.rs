@@ -13,7 +13,7 @@ use dure_hub_protocol::{
     frame,
     hello::HubRequest,
     prompt_image::{self, PromptImageHeader, PromptImageType, MAX_PROMPT_IMAGE_BYTES},
-    session_file::{self, SessionFile, SessionFileResult},
+    session_file::{self, SessionFile, SessionFileRefusal, SessionFileResult},
 };
 use serde::Deserialize;
 use std::io::{Read, Write};
@@ -133,9 +133,22 @@ pub async fn hub_stage_session_file(
         code: error.code().into(),
         message: error.to_string(),
     })?;
+    answer(result)
+}
+
+/// The path to type, or why not: a refusal the computer names by code is
+/// told apart, so the screen can say it plainly.
+fn answer(result: SessionFileResult) -> Result<Vec<String>, crate::CommandError> {
     match result {
         SessionFileResult::Saved { path } => Ok(vec![path]),
-        SessionFileResult::Refused { detail } => Err(refused(detail)),
+        SessionFileResult::Refused {
+            detail,
+            code: Some(SessionFileRefusal::RateLimited),
+        } => Err(crate::CommandError {
+            code: "session_file_rate_limited".into(),
+            message: detail,
+        }),
+        SessionFileResult::Refused { detail, .. } => Err(refused(detail)),
     }
 }
 
@@ -210,6 +223,21 @@ mod tests {
         };
         let long = staging("s".into(), long, Some(at())).unwrap_err();
         assert!(long.contains("10 MB"), "{long}");
+    }
+
+    /// A computer's refusal by code keeps its code; any other keeps its words.
+    #[test]
+    fn a_refusal_by_code_is_told_apart() {
+        let limited = answer(SessionFileResult::refused_with(
+            SessionFileRefusal::RateLimited,
+            "Try again in a minute",
+        ))
+        .unwrap_err();
+        assert_eq!(limited.code, "session_file_rate_limited");
+        assert_eq!(limited.message, "Try again in a minute");
+        let other = answer(SessionFileResult::refused("No such session")).unwrap_err();
+        assert_eq!(other.code, "session_file_refused");
+        assert_eq!(other.message, "No such session");
     }
 
     /// The computer's side of one connection: what it answers, and what the
