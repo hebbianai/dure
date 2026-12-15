@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { create } from "zustand";
 import {
 	launchFeatureChange,
@@ -21,16 +21,35 @@ interface Entry {
 	readonly projection?: ProviderLaunchDefaultsProjectionV1;
 	readonly reading: boolean;
 	readonly failed: boolean;
+	/** Changes sent to the backend that have not answered yet. */
+	readonly writes: number;
+	/** What the last failed change of each `provider/feature` asked for,
+	 * until another change of it starts. */
+	readonly unwritten: Readonly<Record<string, boolean>>;
 }
 
-const EMPTY: Entry = { reading: false, failed: false };
+const EMPTY: Entry = {
+	reading: false,
+	failed: false,
+	writes: 0,
+	unwritten: {},
+};
 
 const useEntries = create<Record<string, Entry>>(() => ({}));
 
-function patch(profileId: string, next: Partial<Entry>) {
-	useEntries.setState((entries) => ({
-		[profileId]: { ...(entries[profileId] ?? EMPTY), ...next },
-	}));
+function patch(
+	profileId: string,
+	next: Partial<Entry> | ((entry: Entry) => Partial<Entry>),
+) {
+	useEntries.setState((entries) => {
+		const entry = entries[profileId] ?? EMPTY;
+		return {
+			[profileId]: {
+				...entry,
+				...(typeof next === "function" ? next(entry) : next),
+			},
+		};
+	});
 }
 
 /** The read each entry waits for: an older one answering later is dropped. */
@@ -55,19 +74,25 @@ function read(profileId: string): Promise<void> {
 					patch(profileId, { reading: false, failed: true });
 			},
 		)
-		.finally(() => inFlight.delete(profileId));
+		.finally(() => {
+			if (inFlight.get(profileId) === done) inFlight.delete(profileId);
+		});
 	inFlight.set(profileId, done);
 	return done;
 }
 
-/** A write's answer replaces what any read still out would say. */
+/** A write's answer replaces what any read still out would say, so the next
+ * read starts anew rather than join one whose answer is dropped. */
 function project(
 	profileId: string,
 	projection: ProviderLaunchDefaultsProjectionV1,
 ) {
 	latest.set(profileId, ++reads);
+	inFlight.delete(profileId);
 	patch(profileId, { projection, reading: false, failed: false });
 }
+
+const pair = (provider: Provider, feature: string) => `${provider}/${feature}`;
 
 async function write(
 	profileId: string,
@@ -75,6 +100,13 @@ async function write(
 	feature: string,
 	enabled: boolean,
 ): Promise<void> {
+	const key = pair(provider, feature);
+	patch(profileId, ({ writes, unwritten }) => ({
+		writes: writes + 1,
+		unwritten: Object.fromEntries(
+			Object.entries(unwritten).filter(([name]) => name !== key),
+		),
+	}));
 	try {
 		await updateBackendProviderLaunchDefault(
 			profileId,
@@ -85,10 +117,14 @@ async function write(
 				project: (projection) => project(profileId, projection),
 			},
 		);
-	} catch (error) {
+	} catch {
 		// A lost answer may hide a change: show what the backend holds.
 		await read(profileId).catch(() => undefined);
-		throw error;
+		patch(profileId, ({ unwritten }) => ({
+			unwritten: { ...unwritten, [key]: enabled },
+		}));
+	} finally {
+		patch(profileId, ({ writes }) => ({ writes: writes - 1 }));
 	}
 }
 
@@ -104,7 +140,7 @@ export type BackendLaunchFeatureState =
 	| "off";
 
 export function backendLaunchFeatureState(
-	entry: Entry | undefined,
+	entry: Pick<Entry, "projection" | "failed"> | undefined,
 	provider: Provider,
 	feature: string,
 ): BackendLaunchFeatureState {
@@ -118,9 +154,10 @@ export function backendLaunchFeatureState(
 
 export interface BackendLaunchFeature {
 	readonly state: BackendLaunchFeatureState;
-	/** A change this hook sent is out. */
+	/** A change sent to this backend is out, from here or another view. */
 	readonly writing: boolean;
-	/** The last change this hook sent failed. */
+	/** The last change of this feature failed, and the backend holds
+	 * something else than it asked for. */
 	readonly writeFailed: boolean;
 	set(enabled: boolean): Promise<void>;
 	retry(): void;
@@ -139,36 +176,26 @@ export function useBackendLaunchFeature(
 	const entry = useEntries((entries) =>
 		profileId ? entries[profileId] : undefined,
 	);
-	const [writing, setWriting] = useState(false);
-	const [writeFailed, setWriteFailed] = useState(false);
 	useEffect(() => {
-		setWriteFailed(false);
 		if (profileId) void read(profileId);
 	}, [profileId]);
 	const set = useCallback(
 		async (enabled: boolean) => {
-			if (!profileId) return;
-			setWriting(true);
-			setWriteFailed(false);
-			try {
-				await write(profileId, provider, feature, enabled);
-			} catch {
-				setWriteFailed(true);
-			} finally {
-				setWriting(false);
-			}
+			if (profileId) await write(profileId, provider, feature, enabled);
 		},
 		[profileId, provider, feature],
 	);
 	const retry = useCallback(() => {
 		if (profileId) void read(profileId);
 	}, [profileId]);
+	const state = profileId
+		? backendLaunchFeatureState(entry, provider, feature)
+		: "reading";
+	const asked = entry?.unwritten[pair(provider, feature)];
 	return {
-		state: profileId
-			? backendLaunchFeatureState(entry, provider, feature)
-			: "reading",
-		writing,
-		writeFailed,
+		state,
+		writing: (entry?.writes ?? 0) > 0,
+		writeFailed: asked !== undefined && state !== (asked ? "on" : "off"),
 		set,
 		retry,
 	};

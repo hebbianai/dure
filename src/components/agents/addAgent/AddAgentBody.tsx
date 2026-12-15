@@ -338,11 +338,14 @@ export function AddAgentBody({
       (!gitBlocked && (existingMode
         ? selectedExistingWorktree !== undefined
         : view.canStart)),
-    // Where the agent starts, and on whose logins, waits for the Host.
+    // Where the agent starts, and on whose logins, waits for the Host. A
+    // Run takes the Host backend's Code Mode as it starts, so it waits for a
+    // change sent there too.
     busy:
       busy ||
       repository.state?.status === "checking" ||
-      !form.hostBackendKnown,
+      !form.hostBackendKnown ||
+      form.hostCodeMode?.writing === true,
   });
 
   const recoverStaleOwnership = async (candidate: ExistingWorktreeCandidate) => {

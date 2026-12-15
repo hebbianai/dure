@@ -48,8 +48,6 @@ export function HostCodeModeLine({
 								: "agents.hostBackend.codeMode.turnOn",
 						)}
 					</Button>
-					{/* A change whose answer was lost shows as what the backend
-				    holds instead. */}
 					{writeFailed && (
 						<span role="status" className="basis-full text-destructive">
 							<KeepWhole

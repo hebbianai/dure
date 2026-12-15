@@ -885,6 +885,8 @@ describe("an SSH Host with a Dure backend", () => {
 	/** The Host backend's own launch defaults, or that it predates them. */
 	let hostDefaults: { features: string[] } | "predates";
 	let hostDefaultsPuts: Array<Record<string, unknown>>;
+	/** A write to the Host's launch defaults waits for this. */
+	let hostDefaultsPutGate: Promise<void> | undefined;
 
 	/** The Host backend's answer to a launch defaults request, as a backend
 	 * from before launch features answers when `hostDefaults` says so. */
@@ -935,6 +937,7 @@ describe("an SSH Host with a Dure backend", () => {
 		spawn = () => undefined;
 		hostDefaults = { features: [] };
 		hostDefaultsPuts = [];
+		hostDefaultsPutGate = undefined;
 		registered = () => [];
 		signedOut = [];
 		profilesAnswered = Promise.resolve();
@@ -955,6 +958,7 @@ describe("an SSH Host with a Dure backend", () => {
 				return hostBackend.invokeCommand(command, args as never);
 			}
 			if (command === "dure_backend_request" && request.operation?.startsWith("provider_launch_defaults.") && profile === profileId) {
+				if (request.operation.endsWith(".put")) await hostDefaultsPutGate;
 				return hostLaunchDefaults(request.operation, request.body ?? {});
 			}
 			if (command === "dure_backend_request" && request.operation?.startsWith("agent_spawn.")) {
@@ -1054,6 +1058,23 @@ describe("an SSH Host with a Dure backend", () => {
 			expect(screen.queryByRole("button", { name: line("turnOn") })).toBeNull();
 			// This computer's own setting is not what was written.
 			expect(useStore.getState().providerLaunchDefaultsProfileId).toBe("local");
+		});
+
+		it("holds Add agent while Code Mode is being turned on there", async () => {
+			let release = () => {};
+			hostDefaultsPutGate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			chooseHere("terminal", true);
+			renderBody({ initialHostId: host.id, initialProvider: "claude" });
+			await waitForSubmitEnabled();
+			await findLine("off");
+
+			fireEvent.click(screen.getByRole("button", { name: line("turnOn") }));
+			await waitFor(() => expect((submitButton() as HTMLButtonElement).disabled).toBe(true));
+			await act(async () => release());
+			await findLine("on");
+			await waitForSubmitEnabled();
 		});
 
 		it("says it is on there even when it is off here", async () => {

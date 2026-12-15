@@ -39,10 +39,24 @@ interface Request {
 function fakeBackend(
 	profileId: string,
 	stored: ProviderLaunchDefaultsDocumentV1,
-	{ predatesFeatures = false, refusePut = false } = {},
+	{
+		predatesFeatures = false,
+		refusePut = false,
+		loseAnswer = false,
+		holdPut,
+	}: {
+		predatesFeatures?: boolean;
+		refusePut?: boolean;
+		/** The put commits, and its answer never arrives. */
+		loseAnswer?: boolean;
+		/** The put waits for this before it commits. */
+		holdPut?: Promise<void>;
+	} = {},
 ) {
 	const requests: Request[] = [];
 	let document = stored;
+	/** The next read waits for this before it answers. */
+	let readGate: Promise<void> | undefined;
 	const route = testDureBackendRouteAuthority(
 		backend.id,
 		backend.generation,
@@ -65,9 +79,13 @@ function fakeBackend(
 			};
 		}
 		if (args.operation === "provider_launch_defaults.get") {
+			const gate = readGate;
+			readGate = undefined;
+			await gate;
 			return envelope({ schemaVersion: 1, document });
 		}
 		if (refusePut) throw { code: "backend_transport_ssh_failed" };
+		await holdPut;
 		const defaults = args.body
 			.defaults as ProviderLaunchDefaultsDocumentV1["defaults"];
 		const revision = document.revision + 1;
@@ -79,6 +97,7 @@ function fakeBackend(
 			defaults,
 			fingerprint: fingerprint(revision),
 		};
+		if (loseAnswer) throw { code: "backend_transport_ssh_failed" };
 		return envelope({
 			schemaVersion: 1,
 			receipt: {
@@ -94,6 +113,9 @@ function fakeBackend(
 	return {
 		requests,
 		document: () => document,
+		holdNextRead: (gate: Promise<void>) => {
+			readGate = gate;
+		},
 		profileOf: (request: Request) =>
 			request.route.profileId ?? request.route.authority?.profileId,
 	};
@@ -130,7 +152,7 @@ describe("where a launch feature stands on a backend", () => {
 	it("reads on and off from the backend's own document", () => {
 		const read = (features?: string[]) =>
 			backendLaunchFeatureState(
-				{ projection: projection(features), reading: false, failed: false },
+				{ projection: projection(features), failed: false },
 				"claude",
 				CODE_MODE_FEATURE,
 			);
@@ -140,7 +162,6 @@ describe("where a launch feature stands on a backend", () => {
 			backendLaunchFeatureState(
 				{
 					projection: projection([CODE_MODE_FEATURE]),
-					reading: false,
 					failed: false,
 				},
 				"codex",
@@ -152,7 +173,7 @@ describe("where a launch feature stands on a backend", () => {
 	it("is unsupported on a backend that predates launch features", () => {
 		expect(
 			backendLaunchFeatureState(
-				{ projection: projection(undefined, 1), reading: false, failed: false },
+				{ projection: projection(undefined, 1), failed: false },
 				"claude",
 				CODE_MODE_FEATURE,
 			),
@@ -164,17 +185,12 @@ describe("where a launch feature stands on a backend", () => {
 			backendLaunchFeatureState(undefined, "claude", CODE_MODE_FEATURE),
 		).toBe("reading");
 		expect(
-			backendLaunchFeatureState(
-				{ reading: false, failed: true },
-				"claude",
-				CODE_MODE_FEATURE,
-			),
+			backendLaunchFeatureState({ failed: true }, "claude", CODE_MODE_FEATURE),
 		).toBe("unreadable");
 		expect(
 			backendLaunchFeatureState(
 				{
 					projection: projection([CODE_MODE_FEATURE]),
-					reading: false,
 					failed: true,
 				},
 				"claude",
@@ -304,6 +320,79 @@ describe("a backend's launch feature, read and changed there", () => {
 
 		expect(result.current).toMatchObject({ state: "off", writeFailed: true });
 		expect(reads()).toBeGreaterThan(readsBefore + 1);
+	});
+
+	it("shows what a change whose answer was lost did, even with a read already out", async () => {
+		const fake = fakeBackend("lost-box", permissionsOnly, { loseAnswer: true });
+		const first = renderHook(() =>
+			useBackendLaunchFeature("lost-box", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(first.result.current.state).toBe("off"));
+		// A second view opens: its read is still out when the change fails.
+		let release = () => {};
+		fake.holdNextRead(
+			new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		);
+		const second = renderHook(() =>
+			useBackendLaunchFeature("lost-box", "claude", CODE_MODE_FEATURE),
+		);
+		// That read answers only once the change has failed.
+		const answered = new Promise<void>((resolve) =>
+			setTimeout(() => {
+				release();
+				resolve();
+			}, 100),
+		);
+
+		await act(async () => {
+			await second.result.current.set(true);
+			await answered;
+		});
+
+		expect(fake.document().defaults.claude?.features).toEqual([
+			CODE_MODE_FEATURE,
+		]);
+		expect(second.result.current).toMatchObject({
+			state: "on",
+			writeFailed: false,
+		});
+		expect(first.result.current.state).toBe("on");
+	});
+
+	it("keeps a change's progress and failure with its backend, not with the view", async () => {
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		fakeBackend("held-box", permissionsOnly, { holdPut: held });
+		const { result, rerender } = renderHook(
+			({ profileId }) =>
+				useBackendLaunchFeature(profileId, "claude", CODE_MODE_FEATURE),
+			{ initialProps: { profileId: "held-box" } },
+		);
+		await waitFor(() => expect(result.current.state).toBe("off"));
+		let change: Promise<void> = Promise.resolve();
+		act(() => {
+			change = result.current.set(true);
+		});
+		await waitFor(() => expect(result.current.writing).toBe(true));
+
+		// The view moves to another backend while the change is out.
+		rerender({ profileId: "other-box" });
+		expect(result.current).toMatchObject({
+			writing: false,
+			writeFailed: false,
+		});
+
+		rerender({ profileId: "held-box" });
+		expect(result.current.writing).toBe(true);
+		await act(async () => {
+			release();
+			await change;
+		});
+		expect(result.current).toMatchObject({ state: "on", writing: false });
 	});
 
 	it("reads nothing without a profile", () => {
