@@ -465,7 +465,11 @@ pub fn dial_relay(
     server_id: &str,
     budget: Duration,
 ) -> Result<TcpStream, HubClientError> {
-    let mut stream = dial_endpoint(relay_endpoint, budget)?;
+    relay_through(dial_endpoint(relay_endpoint, budget)?, server_id)
+}
+
+/// Asks the relay on `stream` to pair it with the computer `server_id`.
+fn relay_through<S: Read + Write>(mut stream: S, server_id: &str) -> Result<S, HubClientError> {
     let framed = frame::encode(
         &RelayHello {
             relay_protocol_version: RELAY_PROTOCOL_VERSION,
@@ -671,6 +675,128 @@ pub fn send_agent_setting(
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::agent_setting::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
+/// One notice's words from the computer that keeps them (`NoticeV1`), asked
+/// by its exact id over the pinned link, with the relay's pairing, the TLS
+/// handshake, the greeting and the answer all done by `deadline`: every read
+/// and write waits only for what is left ([`BeforeDeadline`]). A computer that
+/// predates notices, or keeps none, closes the connection. Resolving the
+/// relay's name is outside the budget, as for every dial ([`dial_endpoint`]).
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable or out of time, or
+/// it answers in a shape this build does not read.
+pub fn read_notice(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    notice: &str,
+    deadline: Instant,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    if !fingerprint::is_fingerprint(pinned_fingerprint) {
+        return Err(HubClientError::UnusablePin);
+    }
+    let (host, _) = split_endpoint(endpoint)?;
+    let (relay_endpoint, server_id) = relay.ok_or(HubClientError::RelayRequired)?;
+    let budget = time_left(deadline)?.min(RELAY_DIAL_TIMEOUT);
+    let socket = BeforeDeadline::new(dial_endpoint(relay_endpoint, budget)?, deadline);
+    let transport = relay_through(socket, server_id)?;
+    notice_through(transport, host, pinned_fingerprint, token, notice)
+}
+
+/// [`read_notice`] on a socket already open to the computer.
+///
+/// # Errors
+/// As [`read_notice`].
+pub fn notice_on(
+    transport: TcpStream,
+    host: &str,
+    pinned_fingerprint: &str,
+    token: &str,
+    notice: &str,
+    deadline: Instant,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    notice_through(
+        BeforeDeadline::new(transport, deadline),
+        host,
+        pinned_fingerprint,
+        token,
+        notice,
+    )
+}
+
+fn notice_through(
+    transport: BeforeDeadline,
+    host: &str,
+    pinned_fingerprint: &str,
+    token: &str,
+    notice: &str,
+) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
+    let mut tls = attach_tls(transport, pinned_fingerprint, host)?;
+    let request = HubRequest::NoticeV1 {
+        notice: notice.to_string(),
+    };
+    handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::notice::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
+/// A socket whose every read and write waits only until `deadline`, and
+/// fails once it has passed: a peer that sends a byte now and then cannot
+/// stretch a step past it, as a socket's own timeout restarts on each byte.
+struct BeforeDeadline {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl BeforeDeadline {
+    fn new(socket: TcpStream, deadline: Instant) -> Self {
+        Self { socket, deadline }
+    }
+
+    fn arm(&self) -> io::Result<()> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The time for this alert ran out",
+            ));
+        }
+        self.socket.set_read_timeout(Some(left))?;
+        self.socket.set_write_timeout(Some(left))
+    }
+}
+
+impl Read for BeforeDeadline {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.arm()?;
+        self.socket.read(buffer)
+    }
+}
+
+impl Write for BeforeDeadline {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.arm()?;
+        self.socket.write(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.arm()?;
+        self.socket.flush()
+    }
+}
+
+/// What is left until `deadline`, or the error that says it passed.
+fn time_left(deadline: Instant) -> Result<Duration, HubClientError> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(HubClientError::Unreachable(
+            "The time for this alert ran out".to_string(),
+        ));
+    }
+    Ok(left)
 }
 
 /// Redeems a one-time pairing code: the computer registers this phone under

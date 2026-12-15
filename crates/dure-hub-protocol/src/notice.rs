@@ -115,6 +115,11 @@ pub enum NoticeStatus {
         /// app gives it. The phone shows it only as "via …".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         server: Option<String>,
+        /// The key the phones list the notice's sender under: the agent its
+        /// alert named. A phone shows the words only under that agent, so an
+        /// alert cannot put one agent's words under another's name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
     Gone,
 }
@@ -134,11 +139,17 @@ impl std::fmt::Debug for HubNoticeAnswer {
 }
 
 impl HubNoticeAnswer {
+    /// The notice from the sender `key`: its text, and the server a relayed
+    /// one came from.
     #[must_use]
-    pub fn found(text: String, server: Option<String>) -> Self {
+    pub fn found(text: String, server: Option<String>, key: String) -> Self {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
-            status: NoticeStatus::Found { text, server },
+            status: NoticeStatus::Found {
+                text,
+                server,
+                key: Some(key),
+            },
         }
     }
 
@@ -172,7 +183,7 @@ pub fn read<R: Read>(reader: &mut R) -> Result<HubNoticeAnswer, FrameError> {
     if answer.hub_notice_version != HUB_NOTICE_VERSION {
         return Err(FrameError::Malformed("Another notice version"));
     }
-    if let NoticeStatus::Found { text, server } = &answer.status
+    if let NoticeStatus::Found { text, server, .. } = &answer.status
         && (check_notice_text(text).is_err()
             || server
                 .as_deref()
@@ -268,19 +279,20 @@ mod tests {
     fn a_notice_answer_round_trips_and_one_that_breaks_the_rules_is_refused() {
         let canary = "canary-7c4d";
         for answer in [
-            HubNoticeAnswer::found(canary.into(), Some("build box".into())),
-            HubNoticeAnswer::found(canary.into(), None),
+            HubNoticeAnswer::found(canary.into(), Some("build box".into()), "managed_1".into()),
+            HubNoticeAnswer::found(canary.into(), None, "agent-1".into()),
             HubNoticeAnswer::gone(),
         ] {
             let bytes = encode(&answer).unwrap();
             assert_eq!(read(&mut bytes.as_slice()).unwrap(), answer);
             assert!(!format!("{answer:?}").contains(canary));
         }
-        let longest = HubNoticeAnswer::found("한".repeat(280), Some("서".repeat(64)));
+        let longest =
+            HubNoticeAnswer::found("한".repeat(280), Some("서".repeat(64)), "k".repeat(64));
         assert!(encode(&longest).is_ok());
         for broken in [
-            HubNoticeAnswer::found("a\u{200B}b".into(), None),
-            HubNoticeAnswer::found("ok".into(), Some("two\nlines".into())),
+            HubNoticeAnswer::found("a\u{200B}b".into(), None, "agent-1".into()),
+            HubNoticeAnswer::found("ok".into(), Some("two\nlines".into()), "agent-1".into()),
         ] {
             let bytes = encode(&broken).unwrap();
             assert!(read(&mut bytes.as_slice()).is_err());

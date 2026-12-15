@@ -718,7 +718,10 @@ describe("answering from home", () => {
 			send: t("chat.composer.send"),
 			placeholder: t("chat.composer.placeholder"),
 			replyFailed: t("notifications.push.reply.failed"),
+			via: t("notifications.push.messageVia"),
 		});
+		// The extension puts the server's name in, so the line keeps its slot.
+		expect(t("notifications.push.messageVia")).toContain("{server}");
 	});
 
 	/** #625: with Face ID on, an alert's action opens the app and answers past the sheet. */

@@ -208,7 +208,15 @@ pub struct PushAlertContext {
     /// The process a reply from a finished turn's alert reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<PushReply>,
+    /// The id an agent's message (`dure notify`) is kept under on the
+    /// computer, which the phone asks for its words (`HubRequest::NoticeV1`).
+    /// Only ever an id: the words never ride in the push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<PushId>,
 }
+
+/// The longest notice id a computer mints or keeps.
+const MAX_NOTICE_ID_BYTES: usize = 64;
 
 impl PushAlertContext {
     /// Reads the context from a delivered alert's whole JSON payload, field
@@ -223,14 +231,21 @@ impl PushAlertContext {
             return Self::default();
         };
         let mut field = |name: &str| context.remove(name).unwrap_or_default();
+        let kind = serde_json::from_value(field("kind")).ok();
         Self {
             session: serde_json::from_value(field("session")).ok(),
-            kind: serde_json::from_value(field("kind")).ok(),
+            kind,
             hub: serde_json::from_value::<String>(field("hub"))
                 .ok()
                 .filter(|hub| crate::fingerprint::is_fingerprint(hub)),
             approval: serde_json::from_value(field("approval")).ok(),
             reply: serde_json::from_value(field("reply")).ok(),
+            // Only a message is about a notice.
+            notice: serde_json::from_value::<PushId>(field("notice"))
+                .ok()
+                .filter(|notice| {
+                    kind == Some(PushKind::Message) && notice.as_str().len() <= MAX_NOTICE_ID_BYTES
+                }),
         }
     }
 
@@ -370,6 +385,43 @@ mod tests {
             let context = context(&unusable);
             assert!(context.subject().is_none(), "{unusable}");
         }
+    }
+
+    /// A message names the notice its words are kept under; any other alert,
+    /// or an id that is not a short push id, names none.
+    #[test]
+    fn only_a_message_alert_names_its_notice() {
+        let hub = crate::fingerprint::of_der(b"hub certificate");
+        let notice = |kind: &str, notice: &str| {
+            PushAlertContext::from_payload(
+                format!(
+                    r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"{kind}","hub":"{hub}","notice":{notice}}}}}"#
+                )
+                .as_bytes(),
+            )
+            .notice
+            .map(String::from)
+        };
+        assert_eq!(notice("message", r#""n.7f3a""#), Some("n.7f3a".to_string()));
+        assert_eq!(
+            notice("message", &format!(r#""n.{}""#, "a".repeat(62))).map(|id| id.len()),
+            Some(64)
+        );
+        for (kind, id) in [
+            ("done", r#""n.7f3a""#.to_string()),
+            ("approval", r#""n.7f3a""#.to_string()),
+            ("message", r#""n 7f3a""#.to_string()),
+            ("message", format!(r#""n.{}""#, "a".repeat(63))),
+            ("message", "7".to_string()),
+        ] {
+            assert_eq!(notice(kind, &id), None, "{kind} {id}");
+        }
+        // The rest of the alert stays readable without it.
+        let message = PushAlertContext::from_payload(
+            format!(r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{hub}","notice":7}}}}"#)
+                .as_bytes(),
+        );
+        assert_eq!(message.subject().unwrap().2, PushKind::Message);
     }
 
     #[test]

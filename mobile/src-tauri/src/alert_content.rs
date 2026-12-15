@@ -17,13 +17,14 @@
 //! an action is pressed.
 
 use crate::{
-    alert_line::{first_line, request_line, whole_request},
+    alert_line::{first_line, notice_body, request_line, whole_request},
     hub_store,
     push::{alerted_request, AlertActions},
     HubProbe, HubProbeSession,
 };
 use dure_hub_protocol::{
     hello::HubRequest,
+    notice::{HubNoticeAnswer, NoticeStatus},
     push::{
         PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY,
         PUSH_WHOLE_APPROVAL_CATEGORY,
@@ -53,8 +54,8 @@ pub struct AlertText {
 const NO_ACTIONS: &str = "";
 
 /// Past this, most of the extension's time is spent: a finished turn's
-/// answer is not asked for, so the name still lands before the system gives
-/// up on the alert.
+/// answer is not asked for, and a notice's words not waited for, so the name
+/// still lands before the system gives up on the alert.
 const ANSWER_BUDGET: Duration = Duration::from_secs(12);
 
 /// The new text for the alert whose whole JSON payload is `payload`, read
@@ -82,17 +83,93 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .sessions
         .iter()
         .find(|row| row.session.session_id == session.as_str())?;
+    if kind == PushKind::Message {
+        let deadline = started + ANSWER_BUDGET;
+        let (subtitle, body) = message_said(&context, generic, actions.via(), |notice| {
+            ask_notice(&entry, notice, deadline)
+        });
+        return alert_saying(&probe, row, None, subtitle, body);
+    }
     let detail = match kind {
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
         PushKind::Done if row.conversation && started.elapsed() < ANSWER_BUDGET => {
             final_response(&entry, row).as_deref().and_then(answer_line)
         }
-        // A notice's text is not asked for yet: its alert keeps the relay's
-        // sentence under the agent's name.
         PushKind::Done | PushKind::Input | PushKind::Message => None,
     };
     compose(&probe, row, context.approval.as_ref(), generic, detail)
 }
+
+/// The notice `notice` as the computer that keeps it answers, asked by its
+/// exact id over the pinned link before `deadline`. None for no answer in
+/// time, or a computer that keeps no notices.
+fn ask_notice(
+    entry: &hub_store::HubEntry,
+    notice: &str,
+    deadline: Instant,
+) -> Option<HubNoticeAnswer> {
+    let relay = entry
+        .relay_endpoint
+        .as_deref()
+        .zip(entry.server_id.as_deref());
+    crate::hub_client::read_notice(
+        &entry.endpoint,
+        relay,
+        &entry.fingerprint,
+        &entry.token,
+        notice,
+        deadline,
+    )
+    .ok()
+}
+
+/// The subtitle and body of a message alert: the words of the notice it
+/// names, as `ask` gets them by that exact id, or the relay's sentence.
+fn message_said(
+    context: &PushAlertContext,
+    generic: String,
+    via: &str,
+    ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
+) -> (Option<String>, String) {
+    context
+        .notice
+        .as_ref()
+        .zip(context.session.as_ref())
+        .and_then(|(notice, session)| shown_notice(ask(notice.as_str())?, via, session.as_str()))
+        .unwrap_or((None, generic))
+}
+
+/// What an alert about the agent `session` says for a notice the computer
+/// found: its words, and for one relayed from a server, the line `via` names
+/// that server in, by the name the computer cleaned. None keeps the relay's
+/// sentence: the notice is gone, is another agent's, has no words left to
+/// show, or names a server the mirror cannot say.
+fn shown_notice(
+    answer: HubNoticeAnswer,
+    via: &str,
+    session: &str,
+) -> Option<(Option<String>, String)> {
+    let NoticeStatus::Found { text, server, key } = answer.status else {
+        return None;
+    };
+    // An alert cannot put one agent's words under another's name.
+    if key.as_deref() != Some(session) {
+        return None;
+    }
+    let body = notice_body(&text)?;
+    let subtitle = match server {
+        None => None,
+        // A relayed notice never reads as this computer's.
+        Some(server) if via.contains(SERVER_SLOT) => {
+            Some(via.replacen(SERVER_SLOT, &first_line(&server)?, 1))
+        }
+        Some(_) => return None,
+    };
+    Some((subtitle, body))
+}
+
+/// Where the mirror's "via" line takes the server's name.
+const SERVER_SLOT: &str = "{server}";
 
 /// The relay's text, which says what happened in the phone's language.
 fn generic_body(payload: &[u8]) -> Option<String> {
@@ -111,6 +188,22 @@ fn compose(
     alerted: Option<&PushApproval>,
     generic: String,
     detail: Option<String>,
+) -> Option<AlertText> {
+    let (subtitle, body) = match detail {
+        Some(detail) => (Some(generic), detail),
+        None => (None, generic),
+    };
+    alert_saying(probe, row, alerted, subtitle, body)
+}
+
+/// The alert under the agent's name and project, saying `body` under
+/// `subtitle`.
+fn alert_saying(
+    probe: &HubProbe,
+    row: &HubProbeSession,
+    alerted: Option<&PushApproval>,
+    subtitle: Option<String>,
+    body: String,
 ) -> Option<AlertText> {
     let name = row.session.session_name.as_deref().and_then(first_line);
     let project = row
@@ -131,10 +224,6 @@ fn compose(
         (Some(name), _) => name,
         (None, Some(project)) => project,
         (None, None) => return None,
-    };
-    let (subtitle, body) = match detail {
-        Some(detail) => (Some(generic), detail),
-        None => (None, generic),
     };
     let category = alerted.map(|approval| category(row, approval, &body));
     Some(AlertText {
@@ -518,6 +607,120 @@ mod tests {
         }
     }
 
+    fn found(text: &str, server: Option<&str>) -> HubNoticeAnswer {
+        HubNoticeAnswer::found(text.into(), server.map(str::to_string), "managed_1".into())
+    }
+
+    /// A notice the computer found says its words under the agent's name, and
+    /// one relayed from a server names it only in the fixed "via" line, never
+    /// in the title (the leads' decisions on #1246).
+    #[test]
+    fn a_notice_says_its_words_and_a_relayed_one_names_its_server_beneath() {
+        let via = "via {server}";
+        let shown = |answer, via| shown_notice(answer, via, "managed_1");
+        assert_eq!(
+            shown(found("Tests pass.\n\nShip it?", None), via),
+            Some((None, "Tests pass.\n\nShip it?".into()))
+        );
+        assert_eq!(
+            shown(found("Tests pass.", Some("Build box")), via),
+            Some((Some("via Build box".into()), "Tests pass.".into()))
+        );
+        assert_eq!(
+            shown(found("Tests pass.", Some("빌드 서버")), "{server}에서"),
+            Some((Some("빌드 서버에서".into()), "Tests pass.".into()))
+        );
+        // Gone, nothing left to show, a relayed one under a mirror that
+        // cannot name its server, another agent's, or a computer that does
+        // not say whose it is: the relay's sentence.
+        let unnamed = HubNoticeAnswer {
+            hub_notice_version: dure_hub_protocol::notice::HUB_NOTICE_VERSION,
+            status: NoticeStatus::Found {
+                text: "Tests pass.".into(),
+                server: None,
+                key: None,
+            },
+        };
+        for (answer, via) in [
+            (HubNoticeAnswer::gone(), via),
+            (found("\u{200B}", None), via),
+            (found("Tests pass.", Some("Build box")), ""),
+            (
+                HubNoticeAnswer::found("Tests pass.".into(), None, "managed_2".into()),
+                via,
+            ),
+            (unnamed, via),
+        ] {
+            assert_eq!(shown(answer, via), None);
+        }
+
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let probe = probe(vec![entry(
+            "managed_1",
+            Some("Fix the login"),
+            presentation,
+        )]);
+        let (subtitle, body) = shown(found("Tests pass.", Some("Build box")), via).unwrap();
+        assert_eq!(
+            alert_saying(&probe, &probe.sessions[0], None, subtitle, body),
+            Some(AlertText {
+                title: "Fix the login · dure".into(),
+                subtitle: Some("via Build box".into()),
+                body: "Tests pass.".into(),
+                category: None,
+            })
+        );
+    }
+
+    /// A message alert asks for exactly the notice it names, and keeps the
+    /// relay's sentence when it names none or the computer does not answer.
+    #[test]
+    fn a_message_alert_asks_for_the_notice_it_names() {
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub certificate");
+        let context = |notice: &str| {
+            PushAlertContext::from_payload(
+                format!(
+                    r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{hub}"{notice}}}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        let generic = || "An agent sent you a message.".to_string();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let ask = |id: &str| {
+            asked.borrow_mut().push(id.to_string());
+            Some(found("Tests pass.", None))
+        };
+        assert_eq!(
+            message_said(
+                &context(r#","notice":"n.7f3a""#),
+                generic(),
+                "via {server}",
+                ask
+            ),
+            (None, "Tests pass.".into())
+        );
+        assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
+        assert_eq!(
+            message_said(&context(""), generic(), "via {server}", |_| {
+                panic!("no notice to ask for")
+            }),
+            (None, generic())
+        );
+        assert_eq!(
+            message_said(
+                &context(r#","notice":"n.7f3a""#),
+                generic(),
+                "via {server}",
+                |_| None
+            ),
+            (None, generic())
+        );
+    }
+
     #[test]
     fn without_a_detail_the_alert_keeps_its_text_under_the_agents_name() {
         let presentation = SessionPresentation::default();
@@ -606,5 +809,176 @@ mod tests {
             // On, but this computer is not paired: still the relay's text.
             assert_eq!(read(payload.as_bytes(), root.path()), None);
         }
+    }
+
+    /// Every file under `root`, with its bytes.
+    fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// A computer behind a relay on one port, for an alert's two connections:
+    /// the session list that names the agent, then the notice. Its thread
+    /// returns what each connection asked.
+    fn computer_behind_a_relay(
+        catalog: HubCatalog,
+        notice: HubNoticeAnswer,
+    ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
+        use dure_hub_protocol::{catalog as wire, frame, hello, notice as said, relay};
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::io::Write as _;
+        let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
+        let der = CertificateDer::from(certified.cert.der().to_vec());
+        let fingerprint = dure_hub_protocol::fingerprint::of_der(&der);
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key)
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let served = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _: relay::RelayHello =
+                    frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).unwrap();
+                let paired =
+                    frame::encode(&relay::RelayAnswer::Paired, relay::MAX_RELAY_FRAME_BYTES);
+                stream.write_all(&paired.unwrap()).unwrap();
+                let connection = rustls::ServerConnection::new(std::sync::Arc::clone(&config));
+                let mut tls = rustls::StreamOwned::new(connection.unwrap(), stream);
+                let greeting = hello::read_hello(&mut tls).unwrap();
+                tls.write_all(&hello::encode_ack("device-1", "phone").unwrap())
+                    .unwrap();
+                match greeting.request {
+                    HubRequest::Catalog => {
+                        asked.push("catalog".to_string());
+                        tls.write_all(&wire::encode(&catalog).unwrap()).unwrap();
+                    }
+                    HubRequest::NoticeV1 { notice: id } => {
+                        asked.push(format!("notice {id}"));
+                        tls.write_all(&said::encode(&notice).unwrap()).unwrap();
+                    }
+                    _ => asked.push("other".to_string()),
+                }
+                tls.flush().unwrap();
+            }
+            asked
+        });
+        (relay_endpoint, fingerprint, served)
+    }
+
+    /// The extension writes nothing while it reads a notice: not the words,
+    /// nor anything else, in the shared folder it reads its configuration
+    /// from (the Dure lead's condition on #2160).
+    #[test]
+    fn reading_a_notice_for_an_alert_leaves_the_shared_folder_as_it_was() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let catalog = HubCatalog {
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+        };
+        let canary = "canary-9e1b: tests pass.";
+        let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(
+            catalog,
+            HubNoticeAnswer::found(canary.into(), None, "managed_1".into()),
+        );
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(hub_store::HUB_STORE_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "version": hub_store::HUB_STORE_VERSION,
+                "hubs": [{
+                    "id": fingerprint,
+                    "box_label": "Laptop",
+                    "endpoint": "127.0.0.1:1",
+                    "fingerprint": fingerprint,
+                    "token": "device-token",
+                    "relay_endpoint": relay_endpoint,
+                    "server_id": "server-1",
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            AlertActions::path_in(root.path()),
+            serde_json::to_vec(&serde_json::json!({
+                "ownerCheck": false,
+                "details": true,
+                "approve": "Allow once",
+                "deny": "Deny",
+                "failed": "Dure could not answer that approval.",
+                "reply": "Reply",
+                "send": "Send",
+                "placeholder": "Message the agent",
+                "replyFailed": "Dure could not send that reply.",
+                "via": "via {server}",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let before = snapshot(root.path());
+        let payload = serde_json::json!({
+            "aps": {
+                "alert": { "title": "Dure", "body": "An agent sent you a message." },
+                "mutable-content": 1,
+            },
+            "dure": {
+                "session": "managed_1",
+                "kind": "message",
+                "hub": fingerprint,
+                "notice": "n.7f3a",
+            },
+        });
+        let text = read(&serde_json::to_vec(&payload).unwrap(), root.path());
+        assert_eq!(
+            text,
+            Some(AlertText {
+                title: "Fix the login · dure".into(),
+                subtitle: None,
+                body: canary.into(),
+                category: None,
+            })
+        );
+        assert_eq!(
+            served.join().unwrap(),
+            ["catalog".to_string(), "notice n.7f3a".to_string()]
+        );
+        let after = snapshot(root.path());
+        assert_eq!(after, before, "the extension wrote to its shared folder");
+        assert!(after.iter().all(|(_, bytes)| !bytes
+            .windows(canary.len())
+            .any(|window| window == canary.as_bytes())));
     }
 }
