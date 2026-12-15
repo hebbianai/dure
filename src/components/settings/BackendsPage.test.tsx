@@ -35,8 +35,17 @@ vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
 }));
-vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
-	openTerminalPanel: vi.fn(async () => {}),
+vi.mock("@/lib/ssh/sshHostTrust", () => ({
+	askOnSshKeyCard: vi.fn(),
+}));
+// The platform comes from its one adapter, never the test machine's own
+// navigator: jsdom names the OS it runs on in its user agent.
+const platform = vi.hoisted(() => ({
+	current: "linux" as "macos" | "linux" | "windows" | "unknown",
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	detectDesktopPlatform: () => platform.current,
 }));
 const catalog = vi.hoisted(() => ({
 	read: vi.fn(async (): Promise<unknown[]> => []),
@@ -98,7 +107,7 @@ beforeEach(() => {
 	setLang("en");
 	// The Windows app lists no Host: the page reads as on Linux, wherever the
 	// test runs.
-	vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+	platform.current = "linux";
 });
 afterEach(() => {
 	cleanup();
@@ -450,6 +459,8 @@ describe("BackendsPage with SSH Hosts", () => {
 			"Downloading and verifying Dure_0.2.117_amd64.deb…",
 		);
 		expect(screen.getByRole("button", { name: "Setting up…" })).toBeTruthy();
+		// The button and the stage say it; the row's word for no backend waits.
+		expect(hostRow("ssh-gpu")?.textContent).not.toContain("No backend");
 	});
 
 	it("says why the Host can't take this release, and its row keeps the reason", async () => {
@@ -472,14 +483,38 @@ describe("BackendsPage with SSH Hosts", () => {
 			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
 		).toBe(true);
 
+		// What the host is, said plainly: no error tone and nothing to retry.
+		expect(screen.getByRole("dialog").querySelector(".text-destructive")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.textContent).toContain(refusal);
 		expect(hostRow("ssh-gpu")?.textContent).toContain("How to set one up");
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 		expect(setupDureBackend).not.toHaveBeenCalled();
 	});
 
-	it("offers to connect to a Host whose key this app doesn't trust yet", async () => {
-		const { openTerminalPanel } = await import("@/lib/workspace/dock/terminalOpen");
+	it("keeps Set up again, in the error tone, for a refusal a retry can fix", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 612_368_384,
+			freeBytes: 412_090_368,
+			refusal: {
+				code: "backend_install_disk_insufficient",
+				message: "that host does not have room for this release",
+			},
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("asks on the Host's key card when this app doesn't trust its key yet, and trusts nothing itself", async () => {
+		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue("waiting");
 		vi.mocked(checkDureBackendSetup).mockResolvedValue({
 			kind: "refused",
 			code: "backend_profiles_add_host_key_unknown",
@@ -490,14 +525,47 @@ describe("BackendsPage with SSH Hosts", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
-		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"This app doesn't trust GPU's key yet. Connect once and accept its key, then set it up.",
+		);
+		expect(dialog.textContent).not.toContain("couldn't check");
+		expect(dialog.querySelector(".text-destructive")).toBeNull();
 
-		expect(openTerminalPanel).toHaveBeenCalledWith(expect.anything(), {
-			kind: "ssh",
-			hostId: "ssh-gpu",
-			hostName: "GPU",
-		});
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await act(async () => {});
+		expect(askOnSshKeyCard).toHaveBeenCalledWith(gpu);
+		// The card waits in front with the key's fingerprint: Settings gives way.
 		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("checks again when the Host's key was trusted meanwhile", async () => {
+		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue("trusted");
+		vi.mocked(checkDureBackendSetup)
+			.mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_add_host_key_unknown",
+				message: "no key is trusted for that SSH host",
+			})
+			.mockResolvedValueOnce({
+				kind: "checked",
+				neededBytes: 612_368_384,
+				freeBytes: 137_763_823_616,
+				refusal: null,
+			});
+		const onClose = vi.fn();
+		await showRead([], [], [gpu], onClose);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await act(async () => {});
+		expect(checkDureBackendSetup).toHaveBeenCalledTimes(2);
+		expect(onClose).not.toHaveBeenCalled();
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
 	});
 
 	it("opens the confirmation Add Host asked for", async () => {
@@ -512,7 +580,7 @@ describe("BackendsPage with SSH Hosts", () => {
 	});
 
 	it("lists no Host in the Windows app", async () => {
-		vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+		platform.current = "windows";
 		await showRead([], [], [gpu]);
 		expect(hostRow("ssh-gpu")).toBeNull();
 	});

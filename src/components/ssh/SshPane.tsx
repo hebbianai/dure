@@ -403,20 +403,24 @@ export function SshPane() {
             const sessionCount = sshHostRemovalSessionCount(plan);
             const cleansUp =
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
+            const keepsBackend = removalHasBackend === plan.hostId;
             return (
               <InlineConfirmRow
                 key={h.id}
+                // A Host with a backend: no sentence may be cut, whatever
+                // its name's length, so the row grows instead.
+                wholeQuestion={keepsBackend}
                 question={[
                   // A key accepted in Dure goes with its Host: the question
                   // says so in its first words, inside the two-line clamp.
                   acceptedKeys.has(h.id)
                     ? t("ssh.removeHost.confirmWithKey", { name: h.name })
-                    : t("ssh.removeHost.confirm", { name: h.name }),
-                  // Its backend stays: said next, so it shows inside the clamp.
-                  // This computer's profile for it goes with the Host.
-                  ...(removalHasBackend === plan.hostId
-                    ? [t("ssh.removeHost.keepsBackend")]
-                    : []),
+                    : keepsBackend
+                      ? t("ssh.removeHost.confirmNamed", { name: h.name })
+                      : t("ssh.removeHost.confirm", { name: h.name }),
+                  // Its backend stays, said next. This computer's profile
+                  // for it goes with the Host.
+                  ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {

@@ -134,9 +134,22 @@ export function backendActionWaits(failure: BackendActionFailure): boolean {
 	return failure === "busy" || failure === "running";
 }
 
+/** Refusals that say what the host is, not what went wrong: the backend
+ * doesn't run on its system, which no retry changes. */
+const FACTS: ReadonlySet<BackendActionFailure> = new Set(["mac", "system"]);
+
+/** Whether a refusal states a fact about the host rather than a failure. */
+export function backendActionFailureIsFact(failure: BackendActionFailure): boolean {
+	return FACTS.has(failure);
+}
+
 /** Refusals the same action can't get past: the host runs another backend,
- * which only adding the profile again settles. */
-const DEAD_ENDS: ReadonlySet<BackendActionFailure> = new Set(["otherBackend"]);
+ * which only adding the profile again settles, or one the backend doesn't
+ * run on. */
+const DEAD_ENDS: ReadonlySet<BackendActionFailure> = new Set([
+	"otherBackend",
+	...FACTS,
+]);
 
 /** How long an ended run that only marks time stays: a refusal that says
  * another update is under way, or a success the watch has not read back yet.

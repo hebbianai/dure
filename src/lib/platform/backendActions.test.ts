@@ -10,6 +10,7 @@ import {
 	type BackendActionRun,
 	type BackendActionSubject,
 	backendActionFailure,
+	backendActionFailureIsFact,
 	backendActionWaits,
 	offeredBackendAction,
 	shownBackendAction,
@@ -354,6 +355,29 @@ describe("which action a backend offers", () => {
 				run({ phase: "failed", failure: "connection", detail: "" }),
 			),
 		).toBe("repin");
+	});
+
+	it("offers no Set up on a host the backend doesn't run on, and Set up again after a failure", () => {
+		const run = (fields: object) =>
+			({ basis: "absent", ...fields }) as BackendActionRun;
+		for (const failure of ["mac", "system"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(true);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBeNull();
+		}
+		for (const failure of ["room", "connection", "hostKey"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(false);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBe("setup");
+		}
 	});
 });
 

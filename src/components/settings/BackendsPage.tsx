@@ -19,6 +19,7 @@ import {
 	type BackendAction,
 	type BackendActionFailure,
 	type BackendActionRun,
+	backendActionFailureIsFact,
 	backendActionWaits,
 	hostRunKey,
 	offeredBackendAction,
@@ -51,8 +52,7 @@ import type { SshHostConfig } from "@/types";
  * or off, and which other backend's agents they may message through this
  * computer (#1799). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
-	const { rows, backends, settled, appVersion, connect } =
-		useBackendsPageState();
+	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -121,8 +121,7 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 					profileId={settingUp.profileId}
 					appVersion={appVersion}
 					onClose={() => setSettingUp(null)}
-					onConnect={() => {
-						connect(settingUp.host);
+					onKeyCard={() => {
 						setSettingUp(null);
 						onClose();
 					}}
@@ -210,7 +209,12 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 			return {
 				text: t(`settings.backends.${run.action}.failed.${run.failure}`),
 				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
-				tone: backendActionWaits(run.failure) ? "waiting" : "failed",
+				// What the host is, said plainly: nothing failed that a retry fixes.
+				tone: backendActionFailureIsFact(run.failure)
+					? undefined
+					: backendActionWaits(run.failure)
+						? "waiting"
+						: "failed",
 			};
 	}
 }
@@ -289,7 +293,8 @@ function RowControls({
 	running,
 	onAct,
 }: {
-	status: string;
+	/** The row's state word; none while its action's own words say it. */
+	status: string | null;
 	warns: boolean;
 	action: BackendAction | null;
 	running: boolean;
@@ -298,15 +303,17 @@ function RowControls({
 	const ui = action ? ACTION_UI[action] : null;
 	return (
 		<span className="flex items-center gap-2.5">
-			<span
-				role="status"
-				className={cn(
-					"text-xs",
-					warns ? "font-medium text-status-warn" : "text-muted-foreground",
-				)}
-			>
-				{status}
-			</span>
+			{status !== null && (
+				<span
+					role="status"
+					className={cn(
+						"text-xs",
+						warns ? "font-medium text-status-warn" : "text-muted-foreground",
+					)}
+				>
+					{status}
+				</span>
+			)}
 			{action && ui && (
 				// Legible while it runs, as a dimmed control reads as gone;
 				// the store ignores a second press.
@@ -449,13 +456,18 @@ function HostRow({
 				desc={step ? <StepLine step={step} /> : undefined}
 			>
 				<RowControls
-					status={t(
-						setup.kind === "checking"
-							? "settings.backends.status.checking"
-							: setup.kind === "offer" && setup.note
-								? `settings.backends.status.${setup.note}`
-								: "settings.backends.status.none",
-					)}
+					// While it is set up, the button and the stage say so.
+					status={
+						run?.phase === "running"
+							? null
+							: t(
+									setup.kind === "checking"
+										? "settings.backends.status.checking"
+										: setup.kind === "offer" && setup.note
+											? `settings.backends.status.${setup.note}`
+											: "settings.backends.status.none",
+								)
+					}
 					warns={false}
 					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
 					running={run?.phase === "running"}

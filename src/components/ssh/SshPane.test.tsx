@@ -50,6 +50,11 @@ vi.mock("@/lib/ipc/remotePorts", async (original) => ({
   remotePortsSupported: mocks.remotePortsSupported,
   remotePortForwards: async () => [],
 }));
+const backendHosts = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
+  ...(await original<typeof import("@/lib/agents/sshHostRemovalPlan")>()),
+  sshHostHasBackendProfile: async (hostId: string) => backendHosts.has(hostId),
+}));
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
   resolveSshConfigAlias: mocks.routeCheck,
@@ -57,6 +62,7 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
+import { t } from "@/lib/i18n";
 import { updateSshHostCredentialsDurably } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   SSH_CONFIG_HOST_DRAG_TYPE,
@@ -385,6 +391,36 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(await removal("me@web.example.com:2222")).toBe(
       "'Web' 호스트를 제거할까요? 원격 폴더와 워크트리는 삭제하지 않습니다.",
     );
+  });
+
+  it("says a Host's backend keeps running in a question the row grows to fit, whatever the Host's name", async () => {
+    const long = "build-box-".repeat(12);
+    const host: SshHostConfig = {
+      id: "build-host",
+      name: long,
+      host: "build.example.com",
+      port: 22,
+      user: "me",
+      auth: "auto",
+    };
+    useStore.setState({ sshHosts: [host] });
+    backendHosts.add(host.id);
+    try {
+      render(<SshPane />);
+      const row = await waitFor(() =>
+        document.querySelector<HTMLElement>('[data-ssh-host="me@build.example.com:22"]')!,
+      );
+      fireEvent.contextMenu(row);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "호스트 제거" }));
+      const question = `${t("ssh.removeHost.confirmNamed", { name: long })} ${t("ssh.removeHost.keepsBackend")} ${t("ssh.removeHost.keepsRemoteData")}`;
+      await waitFor(() =>
+        expect(screen.getByRole("alertdialog").getAttribute("aria-label")).toBe(question),
+      );
+      const shown = within(screen.getByRole("alertdialog")).getByText(question);
+      expect(shown.className).not.toContain("line-clamp");
+    } finally {
+      backendHosts.clear();
+    }
   });
 
   /** 구획은 기본 펼침이다 — 시안이 펼친 상태를 보여준다. 접는 캐럿은 평소

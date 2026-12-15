@@ -9,9 +9,7 @@ import {
 	backendHostRows,
 	hostsCanHaveBackends,
 } from "@/lib/platform/backendHostRows";
-import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { useStore } from "@/store";
-import type { SshHostConfig } from "@/types";
 
 const NO_HOSTS: never[] = [];
 
@@ -55,15 +53,6 @@ export function useBackendsPageState() {
 	);
 	const hosts = useBackendHosts();
 	const catalog = useBackendCatalog(backends);
-	const activeDesktopId = useStore((state) => state.activeDesktopId);
-	/** Opens a terminal on `host`, which connects to it, so its key can be
-	 * accepted. */
-	const connect = (host: SshHostConfig) =>
-		void openTerminalPanel(activeDesktopId, {
-			kind: "ssh",
-			hostId: host.id,
-			hostName: host.name,
-		});
 	const rows = useMemo(
 		() =>
 			backendHostRows(
@@ -77,7 +66,7 @@ export function useBackendsPageState() {
 	/** Whether the rows say every Host's backend: the catalog was read, or
 	 * can't be. */
 	const settled = catalog.kind !== "reading";
-	return { rows, backends, settled, appVersion, connect };
+	return { rows, backends, settled, appVersion };
 }
 
 /** Whether Settings lists Backends: while a backend is configured, or a Host

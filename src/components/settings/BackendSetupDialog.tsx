@@ -16,9 +16,11 @@ import {
 } from "@/lib/ipc/dureBackendActions";
 import {
 	backendActionFailure,
+	backendActionFailureIsFact,
 	noteBackendSetupChecked,
 	startBackendSetup,
 } from "@/lib/platform/backendActions";
+import { askOnSshKeyCard } from "@/lib/ssh/sshHostTrust";
 import { formatBytes } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
 
@@ -31,14 +33,15 @@ export function BackendSetupDialog({
 	profileId,
 	appVersion,
 	onClose,
-	onConnect,
+	onKeyCard,
 }: {
 	host: SshHostConfig;
 	profileId: string;
 	appVersion: string | undefined;
 	onClose: () => void;
-	/** Opens a terminal on the Host, so its key can be accepted. */
-	onConnect: () => void;
+	/** The Host's key waits on its card, with its fingerprint: the dialog and
+	 * Settings give way to it. */
+	onKeyCard: () => void;
 }) {
 	const [check, setCheck] = useState<BackendSetupCheck | null>(null);
 	// Only the latest check speaks, and none once the dialog has closed.
@@ -59,6 +62,16 @@ export function BackendSetupDialog({
 			latest.current += 1;
 		};
 	}, [runCheck]);
+	// Connect asks the person on the Host's key card, as a refused connection
+	// does; nothing is trusted here. A key trusted meanwhile is checked again.
+	const [asking, setAsking] = useState(false);
+	const askForKey = async () => {
+		setAsking(true);
+		const offer = await askOnSshKeyCard(host);
+		setAsking(false);
+		if (offer === "waiting") onKeyCard();
+		else runCheck();
+	};
 
 	// Why the host can't take this release, or why it couldn't be checked.
 	const failure =
@@ -108,17 +121,27 @@ export function BackendSetupDialog({
 									})}
 						</p>
 					)}
-					{unchecked && (
+					{failure === "hostKey" ? (
+						// A new Host's first step, not a failure.
+						<p className="text-foreground">
+							{t("settings.backends.setup.dialog.hostKey", values)}
+						</p>
+					) : failure !== null && backendActionFailureIsFact(failure) ? (
+						<p className="text-foreground">
+							{t(`settings.backends.setup.failed.${failure}`)}
+						</p>
+					) : unchecked ? (
 						<ErrorText>
 							{t("settings.backends.setup.dialog.checkFailed", values)}
 							{failure !== "other" &&
 								` ${t(`settings.backends.setup.failed.${failure}`)}`}
 						</ErrorText>
+					) : (
+						failure !== null && (
+							<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
+						)
 					)}
-					{!unchecked && failure !== null && (
-						<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
-					)}
-					{unchecked && check.message && (
+					{unchecked && failure !== "hostKey" && check.message && (
 						<details>
 							<summary className="cursor-pointer">{t("common.details")}</summary>
 							<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
@@ -132,7 +155,9 @@ export function BackendSetupDialog({
 					<DialogActionFooter
 						onCancel={onClose}
 						confirmLabel={t("settings.backends.setup.dialog.connect")}
-						onConfirm={onConnect}
+						busyLabel={t("settings.backends.setup.dialog.connect")}
+						busy={asking}
+						onConfirm={() => void askForKey()}
 					/>
 				) : check?.kind === "refused" ? (
 					<DialogActionFooter
