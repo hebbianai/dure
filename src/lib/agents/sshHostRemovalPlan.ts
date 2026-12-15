@@ -5,10 +5,11 @@ import {
 } from "@/lib/agents/sshHostRemovalScope";
 import { removeDureBackendProfile } from "@/lib/ipc/dureBackendActions";
 import {
-	recheckBackends,
-	useBackendCompatibilityStore,
-} from "@/lib/platform/backendCompatibilityStore";
-import { hostBackendProfileId } from "@/lib/platform/backendHostRows";
+	type HostBackend,
+	hostBackend,
+	listDureBackendProfilesIfAny,
+} from "@/lib/ipc/dureBackendProfiles";
+import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import { classifyTerminalPaneHost } from "@/lib/terminal/paneHostIdentity";
 import { desktopLayoutSnapshot } from "@/lib/workspace/desktop/desktopLifecycle";
 import {
@@ -17,13 +18,10 @@ import {
 } from "@/lib/workspace/layout/terminalSessionRefs";
 import { panelsFromLayout } from "@/lib/workspace/layout/layoutLifecycle";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, SshHostConfig } from "@/types";
 
 export interface SshHostRemovalPlan {
 	hostId: string;
-	/** This computer's profile for the Host's backend, which goes with the
-	 * Host; the backend on the host keeps running. */
-	backendProfileId?: string;
 	scope: SshHostRemovalScopeSnapshot;
 	projectIds: readonly string[];
 	agents: readonly Agent[];
@@ -87,14 +85,8 @@ export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
 		}
 	}
 
-	const backendProfileId = hostBackendProfileId(
-		hostId,
-		useBackendCompatibilityStore.getState().backends,
-		state.sshHosts,
-	);
 	return {
 		hostId,
-		...(backendProfileId === undefined ? {} : { backendProfileId }),
 		scope,
 		projectIds: [...projectIds],
 		agents,
@@ -102,15 +94,51 @@ export function planSshHostRemoval(hostId: string): SshHostRemovalPlan {
 	};
 }
 
+/** The profile that is SSH Host `hostId`'s backend, as this computer's
+ * catalog says now, or none, also when it can't be read or several reach the
+ * Host and none was chosen. `host` stands in for the Host once it is gone. */
+async function hostBackendProfileId(
+	hostId: string,
+	host: SshHostConfig | undefined,
+): Promise<string | undefined> {
+	const hosts = useStore
+		.getState()
+		.sshHosts.filter((candidate) => candidate.id !== hostId);
+	let backend: HostBackend;
+	try {
+		backend = hostBackend(
+			hostId,
+			await listDureBackendProfilesIfAny(),
+			host ? [...hosts, host] : hosts,
+		);
+	} catch {
+		return undefined;
+	}
+	return backend.kind === "one" || backend.kind === "moved"
+		? backend.profileId
+		: undefined;
+}
+
+/** Whether SSH Host `hostId` has a backend profile on this computer, which
+ * removing the Host takes out; the backend keeps running on the host. */
+export async function sshHostHasBackendProfile(hostId: string): Promise<boolean> {
+	const host = useStore.getState().sshHosts.find((candidate) => candidate.id === hostId);
+	return (await hostBackendProfileId(hostId, host)) !== undefined;
+}
+
 /** Takes the removed Host's backend profile out of this computer's backend
- * profiles, with its link to the Host; the backend on the host keeps
- * running. Answers the CLI's refusal, or nothing when it went or there was
- * none. */
+ * profiles, with its link to the Host, as the catalog says now; the backend
+ * on the host keeps running. Answers the CLI's refusal, or nothing when it
+ * went, was gone already or there was none. */
 export async function forgetSshHostBackendProfile(
 	plan: SshHostRemovalPlan,
 ): Promise<{ readonly code: string; readonly message: string } | undefined> {
-	if (plan.backendProfileId === undefined) return undefined;
-	const outcome = await removeDureBackendProfile(plan.backendProfileId);
+	const profileId = await hostBackendProfileId(plan.hostId, plan.scope.host);
+	if (profileId === undefined) return undefined;
+	const outcome = await removeDureBackendProfile(profileId);
 	recheckBackends();
-	return outcome.kind === "refused" ? outcome : undefined;
+	return outcome.kind === "refused" &&
+		outcome.code !== "backend_profiles_selection_not_found"
+		? { ...outcome, message: `${profileId}: ${outcome.message || outcome.code}` }
+		: undefined;
 }

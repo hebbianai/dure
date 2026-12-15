@@ -135,7 +135,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "SSH 호스트 제거 실패",
 	"ssh.removeHost.keepsRemoteData": "원격 폴더와 워크트리는 삭제하지 않습니다.",
 	"ssh.removeHost.keepsBackend": "백엔드는 호스트에서 계속 실행됩니다.",
-	"ssh.removeHost.profileLeft": "호스트는 제거했지만 이 컴퓨터에 백엔드 프로필 {profile} 항목이 남아 있습니다({error}). dure profiles remove {profile} 명령으로 지우세요.",
+	"ssh.removeHost.profileLeft": "호스트는 제거했지만 이 컴퓨터에 그 백엔드 프로필이 남아 있습니다({error}). dure profiles remove 명령으로 지우세요.",
 	"ssh.ports.menu": "포트…",
 	"ssh.ports.title": "{name}의 포트",
 	"ssh.ports.description": "그곳에서 내 프로세스가 열어 둔 포트입니다. 포워딩한 포트는 이 컴퓨터에서 열리고, 중지할 때까지 시작할 때마다 다시 열립니다.",

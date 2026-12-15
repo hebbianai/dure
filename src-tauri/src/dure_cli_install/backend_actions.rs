@@ -1,7 +1,8 @@
 //! What the app runs for a backend profile with its own channel CLI. Settings
-//! → Backends checks an SSH Host (`dure backend install <ID> --host <HOST>
-//! --check --json`, which says whether the install would go ahead and the
-//! room it needs), sets one up there (the same without `--check`, which
+//! → Backends checks an SSH Host (`dure backend check <ID> --host <HOST>
+//! --json`, which says whether an install would go ahead and the room it
+//! needs; a CLI from before it refuses the command instead of installing),
+//! sets one up there (`dure backend install <ID> --host <HOST> --json`, which
 //! installs this release and pins a profile linked to that Host), updates one
 //! (`dure backend update <ID> --json`, through that profile's pinned files
 //! alone) and pins one again (`dure backend repin <ID> --json`, #1932).
@@ -66,7 +67,8 @@ impl BackendAction {
     /// The CLI's words before the profile ID.
     fn command(self) -> [&'static str; 2] {
         match self {
-            Self::Check | Self::Setup => ["backend", "install"],
+            Self::Check => ["backend", "check"],
+            Self::Setup => ["backend", "install"],
             Self::Update => ["backend", "update"],
             Self::Repin => ["backend", "repin"],
             Self::Remove => ["profiles", "remove"],
@@ -76,14 +78,6 @@ impl BackendAction {
     /// Whether it acts on an app SSH Host, which it names with `--host`.
     fn takes_host(self) -> bool {
         matches!(self, Self::Check | Self::Setup)
-    }
-
-    /// Its flags after the host, before `--json`.
-    fn flags(self) -> &'static [&'static str] {
-        match self {
-            Self::Check => &["--check"],
-            _ => &[],
-        }
     }
 
     /// Whether it changes the profile, so one at a time runs for it. A check
@@ -221,15 +215,24 @@ async fn installed(
             // A window that closed stops listening; the install goes on.
             let _ = on_stage.send(stage);
         })?;
-        report
-            .release
-            .filter(|release| valid_token(&release.version))
-            .map(|release| BackendUpdated {
-                version: release.version,
-            })
-            .ok_or_else(|| exited(action, None))
+        installed_release(action, report)
     })
     .await
+}
+
+/// The release an install's report says is now running, or a failure when
+/// it names none this app can take.
+fn installed_release(
+    action: BackendAction,
+    report: Report,
+) -> Result<BackendUpdated, BackendUpdateError> {
+    report
+        .release
+        .filter(|release| valid_token(&release.version))
+        .map(|release| BackendUpdated {
+            version: release.version,
+        })
+        .ok_or_else(|| exited(action, None))
 }
 
 /// Runs `action` for `profile_id` with this channel's CLI, one at a time per
@@ -335,7 +338,6 @@ fn backend_command(
         }
     }
     command
-        .args(action.flags())
         .arg("--json")
         .env(crate::app_channel::APP_CHANNEL_ENV, channel)
         .capture_stderr(true);

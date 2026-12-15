@@ -4,9 +4,15 @@ import {
 	parseBackendPresentationTarget,
 	resolveBackendPresentationSshHost,
 } from "@/lib/cli/backendPresentationTarget";
-import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import {
+	HOST_BACKEND_MOVED_CODE,
+	resolveSelectedDureBackendRouteAuthority,
+} from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	isDureBackendProfileIdV1,
+	isDureSshHostIdV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { SshHostConfig } from "@/types";
 
@@ -50,38 +56,9 @@ function invalidProfileList(): never {
 	throw new Error("backend_profiles_response_invalid");
 }
 
-/** A Host ID as the app makes them (src-tauri `ssh::accepted::valid_host_id`). */
-const SSH_HOST_ID = /^[A-Za-z0-9_-]{1,2048}$/;
-
-/** A profile's `target` and the Host it was pinned for, as another window
- * published them; undefined unless both read whole. */
-export function parseProfileHostEvidence(
-	value: unknown,
-): ProfileHostEvidence | undefined {
-	const entry = asRecord(value);
-	if (!entry) return undefined;
-	try {
-		return {
-			target: parseBackendPresentationTarget(asRecord(entry.target) ?? {}, () => {
-				throw new Error("invalid");
-			}),
-			...linkedHostId(entry.hostId, () => {
-				throw new Error("invalid");
-			}),
-		};
-	} catch {
-		return undefined;
-	}
-}
-
-function linkedHostId(
-	value: unknown,
-	fail: () => never = invalidProfileList,
-): { hostId?: string } {
+function linkedHostId(value: unknown): { hostId?: string } {
 	if (value === undefined) return {};
-	return typeof value === "string" && SSH_HOST_ID.test(value)
-		? { hostId: value }
-		: fail();
+	return isDureSshHostIdV1(value) ? { hostId: value } : invalidProfileList();
 }
 
 /** The catalog, read once more when the CLI replaced it during the read. */
@@ -132,8 +109,8 @@ export async function listDureBackendProfiles(): Promise<
 
 /** A computer whose backend was never set up has no catalog: it has no
  * profiles. A catalog that is there and can't be read stays an error. */
-async function profilesIfAny(
-	list: typeof listDureBackendProfiles,
+export async function listDureBackendProfilesIfAny(
+	list: typeof listDureBackendProfiles = listDureBackendProfiles,
 ): Promise<DureBackendProfileSummary[]> {
 	try {
 		return await list();
@@ -145,10 +122,42 @@ async function profilesIfAny(
 }
 
 /** What tells which registered SSH Host a profile is the backend of. */
-export type ProfileHostEvidence = Pick<
+type ProfileHostEvidence = Pick<
 	DureBackendProfileSummary,
-	"target" | "hostId"
+	"id" | "target" | "hostId"
 >;
+
+/** What runs on a registered SSH Host, as the catalog says: no backend; the
+ * profile that is its backend; several profiles pinned before Hosts were
+ * recorded, none of them chosen; or the profile pinned for it, which still
+ * dials the address the Host had then. */
+export type HostBackend =
+	| { readonly kind: "none" }
+	| { readonly kind: "one" | "moved"; readonly profileId: string }
+	| { readonly kind: "ambiguous"; readonly profileIds: readonly string[] };
+
+/** What runs on SSH Host `hostId`, by `profiles`, the whole catalog. The
+ * one answer New agent, Settings → Backends and removing a Host act on. */
+export function hostBackend(
+	hostId: string,
+	profiles: readonly ProfileHostEvidence[],
+	hosts: readonly SshHostConfig[],
+): HostBackend {
+	const pinned = profiles.find((profile) => profile.hostId === hostId);
+	if (pinned)
+		return {
+			kind: pinnedForHost(pinned, hosts) ? "one" : "moved",
+			profileId: pinned.id,
+		};
+	const reaching = profiles.filter(
+		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
+	);
+	if (reaching.length === 0) return { kind: "none" };
+	return reaching.length === 1
+		? { kind: "one", profileId: reaching[0].id }
+		: { kind: "ambiguous", profileIds: reaching.map((profile) => profile.id) };
+}
+
 
 /** The registered Host `target` names, when its coordinates agree with the
  * Host's, by the rule every SSH route is checked with. */
@@ -170,9 +179,9 @@ function presentedHost(
  * pinned for while its address is still the profile's; for one pinned before
  * the CLI recorded Hosts, the one Host its address reaches, unless another
  * profile was pinned for that Host. `profiles` is the whole catalog. */
-export function sshHostOfProfile<Profile extends ProfileHostEvidence>(
-	profile: Profile,
-	profiles: readonly Profile[],
+export function sshHostOfProfile(
+	profile: ProfileHostEvidence,
+	profiles: readonly ProfileHostEvidence[],
 	hosts: readonly SshHostConfig[],
 ): SshHostConfig | undefined {
 	if (profile.hostId !== undefined) return pinnedForHost(profile, hosts);
@@ -195,10 +204,11 @@ function pinnedForHost(
 }
 
 /** The route of the one backend profile that serves a registered SSH Host
- * (`sshHostOfProfile`). Undefined when none does, or more than one profile
- * pinned before Hosts were recorded reaches it. Rejects when one does and
- * can't be used, so that a Host whose backend needs attention never reads as
- * a Host without a backend. */
+ * (`hostBackend`). Undefined when none does, or several profiles pinned
+ * before Hosts were recorded reach it and none was chosen. Rejects when the
+ * Host's profile can't be used, also when it was pinned for the Host's
+ * earlier address, so that a Host whose backend needs attention never reads
+ * as a Host without a backend. */
 export async function resolveSshHostDureBackendRouteAuthority(
 	hostId: string,
 	hosts: readonly SshHostConfig[],
@@ -210,9 +220,20 @@ export async function resolveSshHostDureBackendRouteAuthority(
 		resolve: resolveSelectedDureBackendRouteAuthority,
 	},
 ): Promise<DureBackendRouteAuthorityV1 | undefined> {
-	const profiles = await profilesIfAny(runtime.profiles);
-	const serving = profiles.filter(
-		(profile) => sshHostOfProfile(profile, profiles, hosts)?.id === hostId,
+	const backend = hostBackend(
+		hostId,
+		await listDureBackendProfilesIfAny(runtime.profiles),
+		hosts,
 	);
-	return serving.length === 1 ? runtime.resolve(serving[0].id) : undefined;
+	switch (backend.kind) {
+		case "one":
+			return runtime.resolve(backend.profileId);
+		case "moved":
+			throw Object.assign(
+				new Error("the Host's backend profile dials the Host's earlier address"),
+				{ code: HOST_BACKEND_MOVED_CODE },
+			);
+		default:
+			return undefined;
+	}
 }

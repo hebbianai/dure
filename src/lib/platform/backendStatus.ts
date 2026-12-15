@@ -12,10 +12,6 @@
 // on its host must be pinned again before anything else can be said of it
 // (#1932).
 
-import {
-	type ProfileHostEvidence,
-	parseProfileHostEvidence,
-} from "@/lib/ipc/dureBackendProfiles";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
@@ -29,9 +25,6 @@ export const MINIMUM_BACKEND_RELEASE = "0.2.95";
 
 export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
-	/** Where the profile points and the Host it was pinned for, from the
-	 * catalog: the Host it is the backend of (`sshHostOfProfile`). */
-	readonly profile: ProfileHostEvidence;
 } & (
 		| { readonly kind: "checking" | "unreachable" | "replaced" }
 		| {
@@ -49,14 +42,7 @@ export function backendStatus(
 	{ profile, remote, observation }: ObservedBackend,
 	appVersion: string,
 ): BackendStatus {
-	const base = {
-		profileId: profile.id,
-		remote,
-		profile: {
-			target: profile.target,
-			...(profile.hostId === undefined ? {} : { hostId: profile.hostId }),
-		},
-	};
+	const base = { profileId: profile.id, remote };
 	if (observation.state === "unreachable" || observation.state === "replaced")
 		return { ...base, kind: observation.state };
 	const version = observation.state === "reported" ? observation.version : null;
@@ -126,15 +112,13 @@ function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
 function parseStatus(value: unknown): BackendStatus | undefined {
 	const entry = asRecord(value);
 	const remote = parseRemote(entry?.remote);
-	const profile = parseProfileHostEvidence(entry?.profile);
 	if (
 		!entry ||
 		!isDureBackendProfileIdV1(entry.profileId) ||
-		remote === undefined ||
-		profile === undefined
+		remote === undefined
 	)
 		return undefined;
-	const base = { profileId: entry.profileId, remote, profile };
+	const base = { profileId: entry.profileId, remote };
 	switch (entry.kind) {
 		case "checking":
 		case "unreachable":

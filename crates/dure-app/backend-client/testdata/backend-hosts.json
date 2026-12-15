@@ -112,6 +112,19 @@
       }
     },
     {
+      "name": "host ID that reads as an option",
+      "catalog": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "links": [
+          {
+            "profileId": "remote-a",
+            "hostId": "--host"
+          }
+        ]
+      }
+    },
+    {
       "name": "host ID past 2048 characters",
       "catalog": {
         "schemaVersion": 1,
@@ -311,6 +324,36 @@
           }
         ]
       }
+    },
+    {
+      "name": "links as arrays",
+      "source": "{\"schemaVersion\":1,\"kind\":\"dure.backend_hosts\",\"links\":[[\"remote-a\",\"ssh-a\"]]}"
+    },
+    {
+      "name": "catalog as an array",
+      "source": "[1,\"dure.backend_hosts\",[]]"
+    }
+  ],
+  "acceptedSources": [
+    {
+      "name": "version written as 1.0",
+      "source": "{\"schemaVersion\":1.0,\"kind\":\"dure.backend_hosts\",\"links\":[{\"profileId\":\"remote-a\",\"hostId\":\"ssh-a\"}]}",
+      "links": [
+        [
+          "remote-a",
+          "ssh-a"
+        ]
+      ]
+    },
+    {
+      "name": "a repeated key takes the last",
+      "source": "{\"schemaVersion\":1,\"kind\":\"dure.backend_hosts\",\"links\":[{\"profileId\":\"remote-a\",\"hostId\":\"ssh-x\",\"hostId\":\"ssh-a\"}]}",
+      "links": [
+        [
+          "remote-a",
+          "ssh-a"
+        ]
+      ]
     }
   ]
 }

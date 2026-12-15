@@ -16,7 +16,7 @@ import {
 } from "@/lib/ipc/dureBackendActions";
 import {
 	backendActionFailure,
-	noteBackendSetupRefused,
+	noteBackendSetupChecked,
 	startBackendSetup,
 } from "@/lib/platform/backendActions";
 import { formatBytes } from "@/lib/usage/systemResources";
@@ -49,8 +49,8 @@ export function BackendSetupDialog({
 		void checkDureBackendSetup(host.id, profileId).then((checked) => {
 			if (latest.current !== mine) return;
 			setCheck(checked);
-			if (checked.kind === "checked" && checked.refusal)
-				noteBackendSetupRefused(profileId, checked.refusal);
+			if (checked.kind === "checked")
+				noteBackendSetupChecked(host.id, checked.refusal);
 		});
 	}, [host.id, profileId]);
 	useEffect(() => {
@@ -60,12 +60,14 @@ export function BackendSetupDialog({
 		};
 	}, [runCheck]);
 
+	// Why the host can't take this release, or why it couldn't be checked.
 	const failure =
 		check?.kind === "refused"
 			? backendActionFailure("setup", check.code)
 			: check?.refusal
 				? backendActionFailure("setup", check.refusal.code)
 				: null;
+	const unchecked = check?.kind === "refused";
 	const ready = check?.kind === "checked" && check.refusal === null;
 	const values = { host: host.name, user: host.user, version: appVersion ?? "" };
 	return (
@@ -106,8 +108,23 @@ export function BackendSetupDialog({
 									})}
 						</p>
 					)}
-					{failure !== null && (
+					{unchecked && (
+						<ErrorText>
+							{t("settings.backends.setup.dialog.checkFailed", values)}
+							{failure !== "other" &&
+								` ${t(`settings.backends.setup.failed.${failure}`)}`}
+						</ErrorText>
+					)}
+					{!unchecked && failure !== null && (
 						<ErrorText>{t(`settings.backends.setup.failed.${failure}`)}</ErrorText>
+					)}
+					{unchecked && check.message && (
+						<details>
+							<summary className="cursor-pointer">{t("common.details")}</summary>
+							<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
+								{check.message}
+							</pre>
+						</details>
 					)}
 					<p>{t("settings.backends.setup.dialog.account", values)}</p>
 				</div>

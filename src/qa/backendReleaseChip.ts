@@ -29,26 +29,22 @@ const VIEWS: readonly View[] = ["titlebar", "settings"];
 /** The SSH profiles the client pins for `unreachable`, in catalog order. */
 const UNREACHABLE = ["build-vm", "gpu-box"];
 
-/** A backend status's profile, its remote and where its profile points. */
-function sshBackend(profileId: string, host: string, port = 22) {
-	const remote = { host, port, user: "dure" };
-	return {
-		profileId,
-		remote,
-		profile: { target: { source: "ssh" as const, hostId: profileId, remote } },
-	};
+function remote(host: string, port = 22) {
+	return { host, port, user: "dure" };
 }
 
 function seeded(stage: Stage, appVersion: string): BackendStatus[] | null {
 	const few: BackendStatus[] = [
 		{
-			...sshBackend("build-vm", "build-vm.internal"),
+			profileId: "build-vm",
+			remote: remote("build-vm.internal"),
 			kind: "outdated",
 			reason: "features",
 			version: "0.2.90",
 		},
 		{
-			...sshBackend("gpu-box", "10.0.4.12", 2222),
+			profileId: "gpu-box",
+			remote: remote("10.0.4.12", 2222),
 			kind: "behind",
 			version: "0.2.110",
 		},
@@ -58,22 +54,26 @@ function seeded(stage: Stage, appVersion: string): BackendStatus[] | null {
 	return [
 		...few,
 		{
-			...sshBackend("old-box", "old-box.lan"),
+			profileId: "old-box",
+			remote: remote("old-box.lan"),
 			kind: "outdated",
 			reason: "fix",
 			version: "0.2.94",
 		},
 		{
-			...sshBackend("staging", "staging.internal"),
+			profileId: "staging",
+			remote: remote("staging.internal"),
 			kind: "unreachable",
 		},
 		{
-			...sshBackend("ci-runner", "ci.internal"),
+			profileId: "ci-runner",
+			remote: remote("ci.internal"),
 			kind: "current",
 			version: appVersion,
 		},
 		{
-			...sshBackend("lab-mac", "lab-mac.local"),
+			profileId: "lab-mac",
+			remote: remote("lab-mac.local"),
 			kind: "behind",
 			version: "0.2.116",
 		},

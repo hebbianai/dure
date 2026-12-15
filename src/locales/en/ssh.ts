@@ -135,7 +135,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "Failed to remove SSH host",
 	"ssh.removeHost.keepsRemoteData": "Remote folders and worktrees are not deleted.",
 	"ssh.removeHost.keepsBackend": "Its backend keeps running on the host.",
-	"ssh.removeHost.profileLeft": "The host was removed, but this computer still has its backend profile {profile} ({error}). Run dure profiles remove {profile} to take it out.",
+	"ssh.removeHost.profileLeft": "The host was removed, but this computer still has its backend profile ({error}). Remove it with dure profiles remove.",
 	"ssh.ports.menu": "Ports…",
 	"ssh.ports.title": "Ports on {name}",
 	"ssh.ports.description": "What your processes listen on there. Forward a port to open it on this computer; Dure reopens it at launch until you stop it.",

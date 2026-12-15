@@ -1,8 +1,7 @@
 import { join } from "node:path";
+import { readBackendSshCatalog } from "./backend-ssh-material.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
-import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
-import { replaceOwnerStateFile } from "./local-backend.mjs";
-import { readOwnerFile } from "./owner-file-read.mjs";
+import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 
 // Which app SSH Host each backend profile is that Host's backend for (#1949),
 // beside the profile catalog. `dure profiles add --host` and `dure backend
@@ -16,22 +15,16 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // know. A link may carry fields this release doesn't know: a later one adds
 // the backend's instance there, and this one still reads the Host.
 //
-// Only the CLI writes it, through `changeBackendHostLinks`: an owner-only
-// file replaced by a rename only while it still holds what was read, as every
-// file beside the profiles is. The app only reads it.
+// Only the CLI writes it, through `changeBackendHostLinks` in
+// backend-profile-files.mjs, as every file beside the profiles. The app only
+// reads it.
 const BACKEND_HOST_LINKS_SCHEMA_VERSION = 1;
 const BACKEND_HOST_LINKS_KIND = "dure.backend_hosts";
-const BACKEND_HOST_LINKS_FILE = "backend-hosts.json";
+export const BACKEND_HOST_LINKS_FILE = "backend-hosts.json";
 // As the app reads every catalog beside the profiles.
 const MAX_BACKEND_HOST_LINKS_BYTES = 64 * 1024;
 // As many as the profile catalog holds.
 const MAX_BACKEND_HOST_LINKS = 32;
-// A Host ID as the app makes them (src-tauri ssh/accepted.rs `valid_host_id`).
-const APP_SSH_HOST_ID = /^[A-Za-z0-9_-]{1,2048}$/;
-
-export function isAppSshHostId(value) {
-  return typeof value === "string" && APP_SSH_HOST_ID.test(value);
-}
 
 function unavailable() {
   throw new BackendTransportError("backend_transport_reference_unavailable");
@@ -66,7 +59,7 @@ export function parseBackendHostLinks(source) {
     if (
       !isObject(link) ||
       !isDureBackendProfileIdV1(link.profileId) ||
-      !isAppSshHostId(link.hostId) ||
+      !isDureSshHostIdV1(link.hostId) ||
       links.has(link.profileId) ||
       hosts.has(link.hostId)
     ) {
@@ -93,27 +86,34 @@ export function backendHostLinksSource(links) {
   return source;
 }
 
-/** `links` with profile `profileId` linked to `hostId` afresh, or to no Host
- * when that is undefined. A Host has one backend, the profile pinned for it
- * last, so another profile's link to it goes. Every other link stays as it
- * was read, with the fields a later release added. */
+/** `links` with profile `profileId` linked to `hostId`, or to no Host when
+ * that is undefined. A Host has one backend, the profile pinned for it last,
+ * so another profile's link to it goes. A link that already holds stays as
+ * it was, with the fields a later release added, so applying it twice
+ * changes nothing; so does every other link. */
 export function relinkBackendHost(links, profileId, hostId) {
-  const next = new Map(
-    [...links].filter(([id, link]) => id !== profileId && link.hostId !== hostId),
-  );
-  if (hostId !== undefined) next.set(profileId, Object.freeze({ profileId, hostId }));
+  const next = new Map();
+  for (const [id, link] of links) {
+    if (id === profileId ? link.hostId === hostId : link.hostId !== hostId) next.set(id, link);
+  }
+  if (hostId !== undefined && !next.has(profileId)) {
+    next.set(profileId, Object.freeze({ profileId, hostId }));
+  }
   return next;
 }
 
-/** Applies `change` (links → links) to the catalog in Dure home `root`, and
- * writes the result back when it differs, refusing when another writer
- * changed the file since it was read. Answers whether it wrote. */
-export function changeBackendHostLinks(root, change) {
-  const path = join(root, BACKEND_HOST_LINKS_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_HOST_LINKS_BYTES);
-  const links = source === null ? new Map() : parseBackendHostLinks(source);
-  const next = backendHostLinksSource(change(links));
-  if (next === backendHostLinksSource(links)) return false;
-  replaceOwnerStateFile(path, next, source);
-  return true;
+/** The catalog in Dure home `root`, as its source and its links, read as an
+ * owner-only file the way every catalog beside the profiles is. */
+export function readBackendHostLinkCatalog(root) {
+  const source = readBackendSshCatalog(
+    join(root, BACKEND_HOST_LINKS_FILE),
+    MAX_BACKEND_HOST_LINKS_BYTES,
+  );
+  return { source, links: source === null ? new Map() : parseBackendHostLinks(source) };
+}
+
+/** Every link the catalog in Dure home `root` holds; none where it has no
+ * `backend-hosts.json`. */
+export function readBackendHostLinks(root) {
+  return readBackendHostLinkCatalog(root).links;
 }

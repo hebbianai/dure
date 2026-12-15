@@ -35,8 +35,10 @@ export type BackendActionFailure =
 	| "release"
 	| "newer"
 	| "hostKey"
+	| "certified"
 	| "password"
 	| "keyFile"
+	| "cli"
 	| "noBackend"
 	| "otherBackend"
 	| "other";
@@ -98,8 +100,10 @@ const ACTIONS: {
 		failures: failures({
 			...INSTALL_FAILURES,
 			backend_profiles_add_host_key_unknown: "hostKey",
+			backend_profiles_add_host_key_certified_only: "certified",
 			backend_profiles_add_password_auth: "password",
 			backend_profiles_add_key_unavailable: "keyFile",
+			backend_update_cli_unavailable: "cli",
 		}),
 	},
 	update: {
@@ -221,7 +225,8 @@ export function offeredBackendAction(
 }
 
 interface BackendActionState {
-	/** Each backend's latest action from this window, by profile ID. */
+	/** Each backend's latest action from this window, by profile ID, and each
+	 * Host's latest Set up, by `hostRunKey`. */
 	readonly runs: Readonly<Record<string, BackendActionRun>>;
 }
 
@@ -237,8 +242,9 @@ function setRun(profileId: string, run: BackendActionRun) {
 
 /** Forgets each ended run once its backend stands otherwise than when the
  * run started: its status speaks from then on, and a backend that comes back
- * to that status later (replaced once more) offers its action anew. A Set up
- * stays until its backend is listed. */
+ * to that status later (replaced once more) offers its action anew. A
+ * Host's Set up has no backend to stand otherwise: it stays until the next
+ * Set up or check of that Host, or, once it succeeded, one watch pass. */
 function forgetRunsOvertaken(backends: readonly BackendStatus[]) {
 	useBackendActionStore.setState(({ runs }) => {
 		const kept = Object.entries(runs).filter(([profileId, run]) => {
@@ -283,16 +289,28 @@ function settled(
 			};
 }
 
+/** Where a Set up of SSH Host `hostId` keeps its run: by the Host, so the
+ * run stays with its Host whatever profile ID that Host's row offers next. */
+export function hostRunKey(hostId: string): string {
+	return `host:${hostId}`;
+}
+
 /** Keeps on a Host's row what a check of it found: that it can't take this
- * app's release, as a Set up refused there, until the next Set up. */
-export function noteBackendSetupRefused(
-	profileId: string,
-	refusal: { readonly code: string; readonly message: string },
+ * app's release, as a Set up refused there, or, once a check finds it can,
+ * no such refusal any more. A Set up under way stays as it is. */
+export function noteBackendSetupChecked(
+	hostId: string,
+	refusal: { readonly code: string; readonly message: string } | null,
 ): void {
-	if (useBackendActionStore.getState().runs[profileId]?.phase === "running")
+	const key = hostRunKey(hostId);
+	const run = useBackendActionStore.getState().runs[key];
+	if (run?.phase === "running") return;
+	if (refusal === null) {
+		if (run?.phase === "failed") dropRun(key, run);
 		return;
+	}
 	setRun(
-		profileId,
+		key,
 		settled("setup", backendStatusBasis(undefined), {
 			kind: "refused",
 			...refusal,
@@ -334,9 +352,9 @@ export function startBackendAction(
 }
 
 /** Sets up this app's release on SSH Host `hostId`, which has no backend, as
- * profile `profileId`, unless this window is already running an action for
- * that profile. Once it is done the backends are checked again, so the Host's
- * row turns into its backend's. */
+ * profile `profileId`, unless this window is already setting one up there.
+ * Once it is done the backends are checked again, so the Host's row turns
+ * into its backend's. */
 export function startBackendSetup(
 	hostId: string,
 	profileId: string,
@@ -359,23 +377,22 @@ async function runAction<Subject extends BackendActionSubject>(
 	run: RunAction<Subject>,
 	recheck: () => void,
 ): Promise<void> {
-	const { profileId } = subject;
-	if (useBackendActionStore.getState().runs[profileId]?.phase === "running")
-		return;
+	const key =
+		subject.hostId === undefined ? subject.profileId : hostRunKey(subject.hostId);
+	if (useBackendActionStore.getState().runs[key]?.phase === "running") return;
 	// A stage can arrive after the answer; the run has ended by then.
 	let ended = false;
-	setRun(profileId, { action, basis, phase: "running", progress: null });
+	setRun(key, { action, basis, phase: "running", progress: null });
 	const outcome = await run(subject, (progress) => {
-		if (!ended)
-			setRun(profileId, { action, basis, phase: "running", progress });
+		if (!ended) setRun(key, { action, basis, phase: "running", progress });
 	});
 	ended = true;
 	const finished = settled(action, basis, outcome);
-	setRun(profileId, finished);
+	setRun(key, finished);
 	if (
 		finished.phase === "done" ||
 		(finished.phase === "failed" && backendActionWaits(finished.failure))
 	)
-		setTimeout(() => dropRun(profileId, finished), MARKING_TIME_MS);
+		setTimeout(() => dropRun(key, finished), MARKING_TIME_MS);
 	if (outcome.kind === "done") recheck();
 }

@@ -2,25 +2,18 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { mainWindowMirrorBus } from "@/test/mainWindowMirrorBus";
-import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 const COALESCE_MS = 100;
 const remote = { host: "build.example.test", port: 22, user: "dure" };
 const OUTDATED: BackendStatus[] = [
 	{
 		profileId: "build-vm",
-		profile: testProfileEvidence("build-vm"),
 		remote,
 		kind: "outdated",
 		reason: "features",
 		version: "0.2.90",
 	},
-	{
-		profileId: "gpu-box",
-		profile: testProfileEvidence("gpu-box"),
-		remote: null,
-		kind: "unreachable",
-	},
+	{ profileId: "gpu-box", remote: null, kind: "unreachable" },
 ];
 
 /** One window's own copy of the modules: windows share no memory. */

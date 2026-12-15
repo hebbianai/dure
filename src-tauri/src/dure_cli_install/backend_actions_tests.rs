@@ -189,6 +189,42 @@ fn a_setup_refused_by_the_profile_step_keeps_that_code() {
 }
 
 #[test]
+fn an_install_answers_only_a_release_it_names_as_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = |version: &str| {
+        format!(
+            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.update","release":{{"version":"{version}"}}}}"#
+        )
+    };
+    let installed = |stdout: &str| {
+        run_command(
+            BackendAction::Update,
+            &fake_cli(dir.path(), "", stdout, 0),
+            |_| {},
+        )
+        .and_then(|report| installed_release(BackendAction::Update, report))
+    };
+    assert_eq!(
+        installed(&report("0.2.121")),
+        Ok(BackendUpdated {
+            version: "0.2.121".into(),
+        })
+    );
+    for version in ["", "0.2 121", "-1"] {
+        assert_eq!(
+            installed(&report(version)).unwrap_err().code,
+            "backend_update_failed",
+            "{version:?}"
+        );
+    }
+    let no_release = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.update"}"#;
+    assert_eq!(
+        installed(no_release).unwrap_err().code,
+        "backend_update_failed"
+    );
+}
+
+#[test]
 fn a_refusal_keeps_the_cli_code() {
     let dir = tempfile::tempdir().unwrap();
     let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.error","error":{"code":"backend_install_host_busy","message":"another computer is installing or updating Dure on that host; try again when it is done"}}"#;
@@ -323,7 +359,7 @@ fn only_a_setup_names_its_host_and_it_must_be_a_host_id_the_app_makes() {
         command_of(BackendAction::Check, "vm-1", Some("ssh-vm"))
             .unwrap()
             .arguments(),
-        ["backend", "install", "vm-1", "--host", "ssh-vm", "--check", "--json"]
+        ["backend", "check", "vm-1", "--host", "ssh-vm", "--json"]
     );
     assert_eq!(
         command_of(BackendAction::Check, "vm-1", None)

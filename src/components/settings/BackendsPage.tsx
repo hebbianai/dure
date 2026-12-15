@@ -19,6 +19,7 @@ import {
 	type BackendActionFailure,
 	type BackendActionRun,
 	backendActionWaits,
+	hostRunKey,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
@@ -48,23 +49,24 @@ import type { SshHostConfig } from "@/types";
  * whether its agents may message this computer's agents, and turns that on
  * or off (#1799). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
-	const { rows, appVersion, connect } = useBackendsPageState();
+	const { rows, settled, appVersion, connect } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
 	} | null>(null);
-	// Add Host asks for the confirmation of the Host it just added.
+	// Add Host asks for the confirmation of the Host it just added, once the
+	// rows say whether that Host has a backend.
 	const asked = useBackendSetupRequestStore((state) => state.hostId);
 	useEffect(() => {
-		if (asked === null) return;
+		if (asked === null || !settled) return;
 		const row = rows.find(
 			(candidate) => candidate.kind === "host" && candidate.host.id === asked,
 		);
-		if (row?.kind === "host" && "profileId" in row.setup)
+		if (row?.kind === "host" && row.setup.kind === "offer")
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
-	}, [asked, rows]);
+	}, [asked, rows, settled]);
 	return (
 		<>
 			<PageTitle
@@ -401,8 +403,9 @@ function BackendRow({
 	);
 }
 
-/** A Host with no backend: one quiet line with Set up…, or why it can't
- * have one; a Set up under way or refused says so below it. */
+/** A Host with no backend this app can use: one quiet line with Set up…, or
+ * why there is none to set up; a Set up under way or refused says so below
+ * it. */
 function HostRow({
 	host,
 	setup,
@@ -412,20 +415,23 @@ function HostRow({
 	setup: HostSetup;
 	onSetUp: (profileId: string) => void;
 }) {
-	const profileId = "profileId" in setup ? setup.profileId : null;
 	const run = shownBackendAction(
 		undefined,
-		useBackendActionStore((state) =>
-			profileId === null ? undefined : state.runs[profileId],
-		),
+		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
 	);
+	const note =
+		setup.kind === "blocked"
+			? setup.reason
+			: setup.kind === "offer"
+				? setup.note
+				: undefined;
 	const step =
-		"blocked" in setup
-			? { text: t(`settings.backends.host.${setup.blocked}`) }
-			: actionLine(run);
+		(setup.kind === "offer" ? actionLine(run) : null) ??
+		(note ? { text: t(`settings.backends.host.${note}`) } : null);
 	return (
 		<div
 			data-backend-host-row={host.id}
+			data-setup={setup.kind}
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"
 		>
@@ -434,12 +440,18 @@ function HostRow({
 				desc={step ? <StepLine step={step} /> : undefined}
 			>
 				<RowControls
-					status={t("settings.backends.status.none")}
+					status={t(
+						setup.kind === "checking"
+							? "settings.backends.status.checking"
+							: setup.kind === "offer" && setup.note
+								? `settings.backends.status.${setup.note}`
+								: "settings.backends.status.none",
+					)}
 					warns={false}
-					action={profileId === null ? null : offeredBackendAction(undefined, run)}
+					action={setup.kind === "offer" ? offeredBackendAction(undefined, run) : null}
 					running={run?.phase === "running"}
 					onAct={() => {
-						if (profileId !== null) onSetUp(profileId);
+						if (setup.kind === "offer") onSetUp(setup.profileId);
 					}}
 				/>
 			</SettingRow>

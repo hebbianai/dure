@@ -10,7 +10,11 @@ import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
-import { askBackendSetup, useBackendActionStore } from "@/lib/platform/backendActions";
+import {
+	askBackendSetup,
+	hostRunKey,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
@@ -44,6 +48,8 @@ const HOSTS = [
 	host("ssh-staging", "staging", "staging.example.test"),
 	host("ssh-laptop", "old-laptop", "laptop.example.test", { auth: "password" }),
 	host("ssh-ci", "ci-runner", "ci.example.test"),
+	// Its backend was set up while it answered at another address.
+	host("ssh-mini", "mac-mini", "10.0.0.9"),
 ];
 
 /** A backend status for the profile pinned for `hostOf`. */
@@ -54,12 +60,27 @@ function backend(
 		| { kind: "current" | "behind"; version: string }
 		| { kind: "replaced" | "unreachable" },
 ): BackendStatus {
-	const remote = { host: hostOf.host, port: hostOf.port, user: hostOf.user };
 	return {
 		profileId,
-		remote,
-		profile: { target: { source: "ssh", hostId: profileId, remote }, hostId: hostOf.id },
+		remote: { host: hostOf.host, port: hostOf.port, user: hostOf.user },
 		...state,
+	};
+}
+
+/** The catalog entry of the profile pinned for `hostOf`, at `address`. */
+function catalogEntry(profileId: string, hostOf: SshHostConfig, address = hostOf.host) {
+	return {
+		id: profileId,
+		default: false,
+		kind: "ssh",
+		target: {
+			source: "ssh",
+			hostId: profileId,
+			remote: { host: address, port: hostOf.port, user: hostOf.user },
+		},
+		hostId: hostOf.id,
+		missingCapabilities: [],
+		protocolSupported: true,
 	};
 }
 
@@ -91,6 +112,20 @@ bridge.invoke = (cmd, args) => {
 		return answer ? Promise.resolve(answer) : new Promise(() => {});
 	}
 	if (cmd === "dure_backend_setup") return new Promise(() => {});
+	if (cmd === "dure_backend_profiles") {
+		const [build, , , , , ci, moved] = HOSTS;
+		return Promise.resolve({
+			schemaVersion: 1,
+			profiles:
+				scene === "empty"
+					? []
+					: [
+							catalogEntry("build-box", build),
+							catalogEntry("ci-runner", ci),
+							catalogEntry("mini", moved, "10.0.0.7"),
+						],
+		});
+	}
 	// This computer's backend keeps no consent yet: every row says messages
 	// from its agents are off.
 	if (
@@ -143,13 +178,13 @@ function seed() {
 	if (scene === "page")
 		useBackendActionStore.setState({
 			runs: {
-				"gpu-rig": {
+				[hostRunKey("ssh-gpu")]: {
 					action: "setup",
 					basis: "absent",
 					phase: "running",
 					progress: { stage: "download", name: `Dure_${VERSION}_amd64.deb` },
 				},
-				staging: {
+				[hostRunKey("ssh-staging")]: {
 					action: "setup",
 					basis: "absent",
 					phase: "failed",

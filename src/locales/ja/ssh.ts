@@ -135,7 +135,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "SSH ホストの削除に失敗しました",
 	"ssh.removeHost.keepsRemoteData": "リモートフォルダとワークツリーは削除されません。",
 	"ssh.removeHost.keepsBackend": "バックエンドはホストで動き続けます。",
-	"ssh.removeHost.profileLeft": "ホストは削除しましたが、このコンピューターにバックエンドプロファイル {profile} が残っています（{error}）。dure profiles remove {profile} を実行して削除してください。",
+	"ssh.removeHost.profileLeft": "ホストは削除しましたが、このコンピューターにそのバックエンドプロファイルが残っています（{error}）。dure profiles remove で削除してください。",
 	"ssh.ports.menu": "ポート…",
 	"ssh.ports.title": "{name} のポート",
 	"ssh.ports.description": "そこであなたのプロセスが待ち受けているポートです。転送したポートはこのコンピュータで開き、停止まで起動時に開き直します。",

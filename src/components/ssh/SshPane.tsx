@@ -53,6 +53,7 @@ import {
 import {
   forgetSshHostBackendProfile,
   planSshHostRemoval,
+  sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
@@ -185,6 +186,15 @@ export function SshPane() {
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
     useState<SshHostRemovalPlan | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
+  /** The armed Host, once its backend profile, which goes with it, is known. */
+  const [removalHasBackend, setRemovalHasBackend] = useState<string | null>(null);
+  const armRemoval = (hostId: string) => {
+    setConfirmingRemoveHost(planSshHostRemoval(hostId));
+    setRemovalHasBackend(null);
+    void sshHostHasBackendProfile(hostId).then((has) => {
+      if (has) setRemovalHasBackend(hostId);
+    });
+  };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
   const [dropActive, setDropActive] = useState(false);
 
@@ -404,9 +414,9 @@ export function SshPane() {
                     : t("ssh.removeHost.confirm", { name: h.name }),
                   // Its backend stays: said next, so it shows inside the clamp.
                   // This computer's profile for it goes with the Host.
-                  ...(plan.backendProfileId === undefined
-                    ? []
-                    : [t("ssh.removeHost.keepsBackend")]),
+                  ...(removalHasBackend === plan.hostId
+                    ? [t("ssh.removeHost.keepsBackend")]
+                    : []),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {
@@ -428,10 +438,7 @@ export function SshPane() {
                       const left = await forgetSshHostBackendProfile(plan);
                       if (left)
                         await messageDialog(
-                          t("ssh.removeHost.profileLeft", {
-                            profile: plan.backendProfileId ?? "",
-                            error: left.message || left.code,
-                          }),
+                          t("ssh.removeHost.profileLeft", { error: left.message }),
                           { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
                         );
                     } catch (error) {
@@ -535,7 +542,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => setConfirmingRemoveHost(planSshHostRemoval(h.id))}
+                    onClick={() => armRemoval(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>

@@ -24,7 +24,7 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
-import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
@@ -37,6 +37,13 @@ vi.mock("@/lib/ipc/dureBackendActions", () => ({
 }));
 vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
 	openTerminalPanel: vi.fn(async () => {}),
+}));
+const catalog = vi.hoisted(() => ({
+	read: vi.fn(async (): Promise<unknown[]> => []),
+}));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: catalog.read,
 }));
 
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
@@ -110,7 +117,6 @@ describe("BackendsPage", () => {
 		show([
 			{
 				profileId: "build-vm",
-				profile: testProfileEvidence("build-vm"),
 				remote,
 				kind: "outdated",
 				reason: "features",
@@ -118,7 +124,6 @@ describe("BackendsPage", () => {
 			},
 			{
 				profileId: "old-box",
-				profile: testProfileEvidence("old-box"),
 				remote,
 				kind: "outdated",
 				reason: "fix",
@@ -126,33 +131,28 @@ describe("BackendsPage", () => {
 			},
 			{
 				profileId: "gpu-box",
-				profile: testProfileEvidence("gpu-box"),
 				remote,
 				kind: "behind",
 				version: "0.2.110",
 			},
 			{
 				profileId: "staging",
-				profile: testProfileEvidence("staging"),
 				remote: null,
 				kind: "unreachable",
 			},
 			{
 				profileId: "ci",
-				profile: testProfileEvidence("ci"),
 				remote,
 				kind: "current",
 				version: "0.2.117",
 			},
 			{
 				profileId: "new",
-				profile: testProfileEvidence("new"),
 				remote,
 				kind: "checking",
 			},
 			{
 				profileId: "lab",
-				profile: testProfileEvidence("lab"),
 				remote,
 				kind: "replaced",
 			},
@@ -201,7 +201,6 @@ describe("BackendsPage", () => {
 		show([
 			{
 				profileId: "gpu-box",
-				profile: testProfileEvidence("gpu-box"),
 				remote,
 				kind: "behind",
 				version: "0.2.110",
@@ -226,7 +225,6 @@ describe("BackendsPage", () => {
 		show([
 			{
 				profileId: "lab",
-				profile: testProfileEvidence("lab"),
 				remote,
 				kind: "replaced",
 			},
@@ -267,13 +265,11 @@ describe("BackendsPage", () => {
 		show([
 			{
 				profileId: "lab",
-				profile: testProfileEvidence("lab"),
 				remote,
 				kind: "replaced",
 			},
 			{
 				profileId: "vm",
-				profile: testProfileEvidence("vm"),
 				remote,
 				kind: "replaced",
 			},
@@ -317,7 +313,6 @@ describe("BackendsPage", () => {
 		});
 		const replaced: BackendStatus = {
 			profileId: "lab",
-			profile: testProfileEvidence("lab"),
 			remote,
 			kind: "replaced",
 		};
@@ -350,27 +345,34 @@ describe("BackendsPage with SSH Hosts", () => {
 	const build = sshHost("ssh-build", "Build box");
 	const gpu = sshHost("ssh-gpu", "GPU");
 	const laptop = sshHost("ssh-laptop", "Laptop", { auth: "password" });
+	const pinned = (address = build.host) =>
+		testDureBackendProfile("build", "ssh", {
+			target: {
+				source: "ssh",
+				hostId: "build",
+				remote: { host: address, port: 22, user: "dure" },
+			},
+			hostId: build.id,
+		});
 	const linked: BackendStatus = {
 		profileId: "build",
-		profile: { ...testProfileEvidence("build"), hostId: build.id },
 		remote,
 		kind: "current",
 		version: "0.2.117",
 	};
-	const linkedHere = {
-		...linked,
-		profile: {
-			target: {
-				source: "ssh" as const,
-				hostId: "build",
-				remote: { host: build.host, port: 22, user: "dure" },
-			},
-			hostId: build.id,
-		},
-	};
+	/** Shows the page over `profiles`, once the catalog is read. */
+	async function showRead(
+		profiles: unknown[],
+		...args: Parameters<typeof show>
+	) {
+		catalog.read.mockResolvedValue(profiles);
+		const view = show(...args);
+		await act(async () => {});
+		return view;
+	}
 
-	it("names each backend after its Host, then lists the Hosts without one on a quiet line", () => {
-		show([linkedHere], [laptop, gpu, build]);
+	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
+		await showRead([pinned()], [linked], [laptop, gpu, build]);
 
 		expect(row("build")?.textContent).toContain("Build box");
 		expect(
@@ -386,10 +388,31 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
 	});
 
-	it("keeps a backend whose Host's address moved under its own name", () => {
-		show([linked], [build]);
+	it("offers Set up again where the backend was set up for the Host's earlier address", async () => {
+		await showRead([pinned("old.example.test")], [linked], [build]);
+
 		expect(row("build")?.textContent).toContain("build");
-		expect(hostRow("ssh-build")).toBeTruthy();
+		expect(hostRow("ssh-build")?.textContent).toContain("Moved");
+		expect(hostRow("ssh-build")?.textContent).toContain(
+			"Its backend was set up for the address it had before.",
+		);
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
+		catalog.read.mockReturnValue(new Promise(() => {}));
+		show([linked], [build, gpu]);
+		await act(async () => {});
+		expect(document.querySelector("[data-backend-host-row]")).toBeNull();
+		cleanup();
+
+		catalog.read.mockRejectedValue({ code: "backend_transport_reference_unavailable" });
+		show([linked], [build, gpu]);
+		await act(async () => {});
+		expect(hostRow("ssh-gpu")?.textContent).toContain(
+			"This computer's backend profiles can't be read now",
+		);
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 	});
 
 	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {
@@ -406,7 +429,7 @@ describe("BackendsPage with SSH Hosts", () => {
 					stage = onStage;
 				}),
 		);
-		show([], [gpu]);
+		await showRead([], [], [gpu]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		expect(screen.getByText("Checking GPU…")).toBeTruthy();
@@ -439,7 +462,7 @@ describe("BackendsPage with SSH Hosts", () => {
 				message: "dure backend install sets up Linux hosts",
 			},
 		});
-		show([], [gpu]);
+		await showRead([], [], [gpu]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
@@ -463,7 +486,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			message: "no key is trusted for that SSH host",
 		});
 		const onClose = vi.fn();
-		show([], [gpu], onClose);
+		await showRead([], [], [gpu], onClose);
 
 		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
 		await act(async () => {});
@@ -480,8 +503,7 @@ describe("BackendsPage with SSH Hosts", () => {
 	it("opens the confirmation Add Host asked for", async () => {
 		vi.mocked(checkDureBackendSetup).mockReturnValue(new Promise(() => {}));
 		askBackendSetup("ssh-gpu");
-		show([], [build, gpu]);
-		await act(async () => {});
+		await showRead([], [], [build, gpu]);
 
 		expect(screen.getByRole("dialog").textContent).toContain(
 			"Set up a Dure backend on GPU?",
@@ -489,9 +511,9 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
 	});
 
-	it("lists no Host in the Windows app", () => {
+	it("lists no Host in the Windows app", async () => {
 		vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
-		show([], [gpu]);
+		await showRead([], [], [gpu]);
 		expect(hostRow("ssh-gpu")).toBeNull();
 	});
 });

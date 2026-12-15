@@ -8,10 +8,7 @@ import {
 	MINIMUM_BACKEND_RELEASE,
 	parseBackendStatuses,
 } from "@/lib/platform/backendStatus";
-import {
-	testDureBackendProfile,
-	testProfileEvidence,
-} from "@/test/dureBackendRouteFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 const APP = "0.2.117";
 const REMOTE = { host: "build.example.test", port: 22, user: "dure" };
@@ -28,7 +25,6 @@ function observed(
 }
 
 const reported = (version: string) => ({ state: "reported", version }) as const;
-const PROFILE = testProfileEvidence("vm");
 const LACKS = { missingCapabilities: ["agent_manager.v1"] };
 
 describe("backendStatus", () => {
@@ -37,7 +33,6 @@ describe("backendStatus", () => {
 			expect(backendStatus(observed(reported(version)), APP)).toEqual({
 				profileId: "vm",
 				remote: REMOTE,
-				profile: PROFILE,
 				kind: "current",
 				version,
 			});
@@ -86,7 +81,6 @@ describe("backendStatus", () => {
 		expect(backendStatus(observed(reported("0.2.94")), APP)).toEqual({
 			profileId: "vm",
 			remote: REMOTE,
-			profile: PROFILE,
 			kind: "outdated",
 			reason: "fix",
 			version: "0.2.94",
@@ -97,12 +91,7 @@ describe("backendStatus", () => {
 		for (const profile of [{}, LACKS]) {
 			expect(
 				backendStatus(observed({ state: "unreachable" }, profile), APP),
-			).toEqual({
-				profileId: "vm",
-				remote: REMOTE,
-				profile: PROFILE,
-				kind: "unreachable",
-			});
+			).toEqual({ profileId: "vm", remote: REMOTE, kind: "unreachable" });
 		}
 	});
 
@@ -110,22 +99,8 @@ describe("backendStatus", () => {
 		for (const profile of [{}, LACKS]) {
 			expect(
 				backendStatus(observed({ state: "replaced" }, profile), APP),
-			).toEqual({
-				profileId: "vm",
-				remote: REMOTE,
-				profile: PROFILE,
-				kind: "replaced",
-			});
+			).toEqual({ profileId: "vm", remote: REMOTE, kind: "replaced" });
 		}
-	});
-
-	it("says which Host the profile was pinned for, even when it can't be reached", () => {
-		expect(
-			backendStatus(
-				observed({ state: "unreachable" }, { hostId: "ssh-build" }),
-				APP,
-			).profile,
-		).toEqual({ ...PROFILE, hostId: "ssh-build" });
 	});
 
 	it("is still being checked when an answer without a release leaves nothing to judge", () => {
@@ -136,34 +111,20 @@ describe("backendStatus", () => {
 });
 
 describe("parseBackendStatuses", () => {
-	const profile = (profileId: string) => testProfileEvidence(profileId);
 	const statuses = [
 		{
 			profileId: "a",
 			remote: REMOTE,
-			profile: profile("a"),
 			kind: "outdated",
 			reason: "fix",
 			version: "0.2.94",
 		},
-		{ profileId: "b", remote: null, profile: profile("b"), kind: "unreachable" },
-		{
-			profileId: "e",
-			remote: REMOTE,
-			profile: { ...profile("e"), hostId: "ssh-V1StGXR8_Z5jdHi6B-myT" },
-			kind: "replaced",
-		},
-		{
-			profileId: "c",
-			remote: REMOTE,
-			profile: profile("c"),
-			kind: "behind",
-			version: "0.2.110",
-		},
+		{ profileId: "b", remote: null, kind: "unreachable" },
+		{ profileId: "e", remote: REMOTE, kind: "replaced" },
+		{ profileId: "c", remote: REMOTE, kind: "behind", version: "0.2.110" },
 		{
 			profileId: "d",
 			remote: REMOTE,
-			profile: profile("d"),
 			kind: "outdated",
 			reason: "features",
 			version: null,
@@ -181,20 +142,7 @@ describe("parseBackendStatuses", () => {
 			{ profileId: "a", remote: { ...REMOTE, port: 0 }, kind: "checking" },
 			{ profileId: "", remote: REMOTE, kind: "checking" },
 			{ profileId: "a", remote: REMOTE, kind: "gone" },
-			{ profileId: "a", remote: REMOTE, kind: "checking", profile: undefined },
-			{
-				profileId: "a",
-				remote: REMOTE,
-				kind: "checking",
-				profile: { ...profile("a"), hostId: "ssh.a" },
-			},
-			{
-				profileId: "a",
-				remote: REMOTE,
-				kind: "checking",
-				profile: { target: { source: "ssh", hostId: "a" } },
-			},
-		].map((status) => ({ profile: profile("a"), ...status }))) {
+		]) {
 			expect(parseBackendStatuses([...statuses, broken])).toBeUndefined();
 		}
 		expect(parseBackendStatuses({})).toBeUndefined();

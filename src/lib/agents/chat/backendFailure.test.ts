@@ -4,7 +4,6 @@ import {
 	backendFailureOver,
 	olderBackend,
 } from "@/lib/agents/chat/backendFailure";
-import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 describe("backendFailureCause", () => {
 	it("tells a backend the app could not reach from one that is older, and from everything else", () => {
@@ -67,11 +66,7 @@ describe("backendFailureOver", () => {
 });
 
 describe("olderBackend", () => {
-	const local = {
-		profileId: "local",
-		profile: testProfileEvidence("local"),
-		remote: null,
-	} as const;
+	const local = { profileId: "local", remote: null } as const;
 
 	it("reads this computer's backend as older when it is behind this app's release or outdated", () => {
 		expect(

@@ -135,7 +135,7 @@ export const ssh: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "移除 SSH 主机失败",
 	"ssh.removeHost.keepsRemoteData": "远程文件夹和 Worktree 不会被删除。",
 	"ssh.removeHost.keepsBackend": "它的后端会继续在主机上运行。",
-	"ssh.removeHost.profileLeft": "已移除主机，但这台计算机上仍有它的后端配置 {profile}（{error}）。请运行 dure profiles remove {profile} 将其删除。",
+	"ssh.removeHost.profileLeft": "已移除主机，但这台计算机上仍有它的后端配置（{error}）。请用 dure profiles remove 将其删除。",
 	"ssh.ports.menu": "端口…",
 	"ssh.ports.title": "{name} 上的端口",
 	"ssh.ports.description": "你的进程在那里监听的端口。转发的端口会在这台电脑上打开，并在每次启动时重新打开，直到你停止它。",

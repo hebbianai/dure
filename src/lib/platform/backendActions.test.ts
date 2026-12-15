@@ -19,7 +19,6 @@ import {
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
-import { testProfileEvidence } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
@@ -42,7 +41,6 @@ const run = (id: string) => useBackendActionStore.getState().runs[id];
 const remote = { host: "vm.example.test", port: 22, user: "dure" };
 const behind = (profileId: string, version = "0.2.116"): BackendStatus => ({
 	profileId,
-	profile: testProfileEvidence(profileId),
 	remote,
 	kind: "behind",
 	version,
@@ -237,14 +235,12 @@ describe("the run a row shows", () => {
 			behind("vm-1", "0.2.118"),
 			{
 				profileId: "vm-1",
-				profile: testProfileEvidence("vm-1"),
 				remote,
 				kind: "current",
 				version: "0.2.121",
 			},
 			{
 				profileId: "vm-1",
-				profile: testProfileEvidence("vm-1"),
 				remote,
 				kind: "unreachable",
 			},
@@ -263,7 +259,6 @@ describe("the run a row shows", () => {
 			shownBackendAction(
 				{
 					profileId: "vm-1",
-					profile: testProfileEvidence("vm-1"),
 					remote,
 					kind: "unreachable",
 				},
@@ -366,7 +361,6 @@ describe("the status a row shows", () => {
 	it("is being checked once an action succeeded, until the watch reads it anew", () => {
 		const replaced: BackendStatus = {
 			profileId: "vm-1",
-			profile: testProfileEvidence("vm-1"),
 			remote,
 			kind: "replaced",
 		};
@@ -386,7 +380,6 @@ describe("the status a row shows", () => {
 describe("ended runs", () => {
 	const replaced: BackendStatus = {
 		profileId: "vm-1",
-		profile: testProfileEvidence("vm-1"),
 		remote,
 		kind: "replaced",
 	};
@@ -406,7 +399,6 @@ describe("ended runs", () => {
 		watchReads([
 			{
 				profileId: "vm-1",
-				profile: testProfileEvidence("vm-1"),
 				remote,
 				kind: "current",
 				version: "0.2.124",
@@ -458,7 +450,6 @@ describe("ended runs", () => {
 describe("re-pinning a backend from Settings", () => {
 	const replaced: BackendStatus = {
 		profileId: "vm-1",
-		profile: testProfileEvidence("vm-1"),
 		remote,
 		kind: "replaced",
 	};

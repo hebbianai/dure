@@ -1,8 +1,18 @@
 // The rows of Settings → Backends (#1949): every SSH backend this app reaches,
 // named after the Host it is the backend of, then every registered SSH Host
-// that has none, with whether this app can set one up there.
+// that has none, with whether this app can set one up there. Which Host has
+// which backend is the catalog's answer (`hostBackend`), the one New agent
+// and removing a Host act on; how each backend stands is the watch's.
 
-import { sshHostOfProfile } from "@/lib/ipc/dureBackendProfiles";
+import {
+	canonicalAgentNameCandidate,
+	uniqueAgentName,
+} from "@/lib/agents/agentName";
+import {
+	type DureBackendProfileSummary,
+	hostBackend,
+	sshHostOfProfile,
+} from "@/lib/ipc/dureBackendProfiles";
 import {
 	type BackendStatus,
 	backendsByAttention,
@@ -18,13 +28,29 @@ export function hostsCanHaveBackends(
 	return platform !== "windows";
 }
 
-/** Whether a Host without a backend can have one set up from this app: as
- * backend profile `profileId`, or not, and why. A Host that signs in with a
- * password can't: only this app holds the password, and the CLI and this
+/** This computer's backend profiles, as the page read them. Until they are
+ * read no Host is said to have no backend. */
+export type BackendCatalog =
+	| { readonly kind: "reading" | "unreadable" }
+	| {
+			readonly kind: "read";
+			readonly profiles: readonly DureBackendProfileSummary[];
+	  };
+
+/** A Host row's offer: Set up as backend profile `profileId`, saying when
+ * the Host's backend was set up for its earlier address, or when several
+ * profiles reach it and none was chosen; no Set up, and why; or its backend
+ * is there and its state not read yet. A Host that signs in with a password
+ * can't have one: only this app holds the password, and the CLI and this
  * computer's backend reach a Host's backend without the app. */
 export type HostSetup =
-	| { readonly profileId: string }
-	| { readonly blocked: "password" };
+	| {
+			readonly kind: "offer";
+			readonly profileId: string;
+			readonly note?: "moved" | "ambiguous";
+	  }
+	| { readonly kind: "blocked"; readonly reason: "password" | "unreadable" }
+	| { readonly kind: "checking" };
 
 export type BackendHostRow =
 	| {
@@ -41,74 +67,66 @@ export type BackendHostRow =
 
 /** The rows, in the order a person deals with them: backends by what they
  * need (`backendsByAttention`), then the Hosts without one by name.
- * `takenProfileIds` are every profile ID this computer has, its own
- * backend's among them. */
+ * `takenProfileIds` are the profile IDs this computer has besides the
+ * catalog's, its own backend's among them. */
 export function backendHostRows(
 	backends: readonly BackendStatus[],
+	catalog: BackendCatalog,
 	hosts: readonly SshHostConfig[],
 	takenProfileIds: readonly string[],
 ): BackendHostRow[] {
-	const evidence = backends.map((backend) => backend.profile);
-	const served = new Set<string>();
+	const profiles = catalog.kind === "read" ? catalog.profiles : [];
+	const backendOf = (host: SshHostConfig) =>
+		hostBackend(host.id, profiles, hosts);
 	const backendRows = backendsByAttention(backends).map(
 		(backend): BackendHostRow => {
-			const host = sshHostOfProfile(backend.profile, evidence, hosts);
-			if (host) served.add(host.id);
-			return { kind: "backend", backend, host };
+			const profile = profiles.find(({ id }) => id === backend.profileId);
+			const host = profile && sshHostOfProfile(profile, profiles, hosts);
+			return {
+				kind: "backend",
+				backend,
+				host: host && backendOf(host).kind === "one" ? host : undefined,
+			};
 		},
 	);
-	const taken = new Set(takenProfileIds);
+	if (catalog.kind === "reading") return backendRows;
+	const listed = new Set(backends.map(({ profileId }) => profileId));
+	const taken = [
+		...takenProfileIds,
+		...profiles.map(({ id }) => id),
+		...listed,
+	];
+	const row = (host: SshHostConfig, setup: HostSetup): BackendHostRow => ({
+		kind: "host",
+		host,
+		setup,
+	});
 	const hostRows = [...hosts]
-		.filter((host) => !served.has(host.id))
 		.sort((left, right) => left.name.localeCompare(right.name))
-		.map((host): BackendHostRow => {
+		.flatMap((host): BackendHostRow[] => {
+			if (catalog.kind === "unreadable")
+				return [row(host, { kind: "blocked", reason: "unreadable" })];
+			const backend = backendOf(host);
+			if (backend.kind === "one")
+				return listed.has(backend.profileId)
+					? []
+					: [row(host, { kind: "checking" })];
 			if (host.auth === "password")
-				return { kind: "host", host, setup: { blocked: "password" } };
-			const profileId = backendProfileIdFor(host, taken);
-			taken.add(profileId);
-			return { kind: "host", host, setup: { profileId } };
+				return [row(host, { kind: "blocked", reason: "password" })];
+			const profileId = uniqueAgentName(
+				canonicalAgentNameCandidate(host.name) ??
+					canonicalAgentNameCandidate(host.host) ??
+					"host",
+				taken,
+			);
+			taken.push(profileId);
+			return [
+				row(host, {
+					kind: "offer",
+					profileId,
+					...(backend.kind === "none" ? {} : { note: backend.kind }),
+				}),
+			];
 		});
 	return [...backendRows, ...hostRows];
-}
-
-/** The profile whose backend SSH Host `hostId` has, if any: the one its
- * Host's row shows. */
-export function hostBackendProfileId(
-	hostId: string,
-	backends: readonly BackendStatus[],
-	hosts: readonly SshHostConfig[],
-): string | undefined {
-	const evidence = backends.map((backend) => backend.profile);
-	return backends.find(
-		(backend) => sshHostOfProfile(backend.profile, evidence, hosts)?.id === hostId,
-	)?.profileId;
-}
-
-const MAX_PROFILE_ID = 64;
-
-/** A backend profile ID for `host` that none of `taken` has: its name as a
- * slug (lowercase letters, digits, `.`, `_` and `-`, starting and ending with
- * a letter or digit), with `-2`, `-3`… where that is taken. The CLI's
- * `--backend` takes it. */
-function backendProfileIdFor(
-	host: Pick<SshHostConfig, "name" | "host">,
-	taken: ReadonlySet<string>,
-): string {
-	const slug = (text: string) =>
-		text
-			.normalize("NFKD")
-			// Accents go; their letters stay.
-			.replace(/\p{M}/gu, "")
-			.toLowerCase()
-			.replace(/[^a-z0-9._-]+/g, "-")
-			.replace(/[-._]{2,}/g, "-")
-			.replace(/^[^a-z0-9]+/, "")
-			.slice(0, MAX_PROFILE_ID - 4)
-			.replace(/[^a-z0-9]+$/, "");
-	const base = slug(host.name) || slug(host.host) || "host";
-	if (!taken.has(base)) return base;
-	for (let suffix = 2; ; suffix += 1) {
-		const candidate = `${base}-${suffix}`;
-		if (!taken.has(candidate)) return candidate;
-	}
 }

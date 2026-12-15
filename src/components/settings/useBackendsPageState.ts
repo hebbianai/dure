@@ -1,8 +1,11 @@
 // Settings → Backends' store wiring: the rows it shows, from the backends
-// the watch reads and the registered SSH Hosts.
-import { useMemo } from "react";
+// the watch reads, this computer's profile catalog and the registered SSH
+// Hosts.
+import { useEffect, useMemo, useState } from "react";
+import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import {
+	type BackendCatalog,
 	backendHostRows,
 	hostsCanHaveBackends,
 } from "@/lib/platform/backendHostRows";
@@ -19,6 +22,29 @@ function useBackendHosts() {
 	);
 }
 
+/** The profile catalog, read when the page opens and again after each pass
+ * of the backends watch, which follows every change to it. A read keeps
+ * showing the one before it until it answers. */
+function useBackendCatalog(pass: unknown): BackendCatalog {
+	const [catalog, setCatalog] = useState<BackendCatalog>({ kind: "reading" });
+	useEffect(() => {
+		void pass;
+		let current = true;
+		void listDureBackendProfilesIfAny().then(
+			(profiles) => {
+				if (current) setCatalog({ kind: "read", profiles });
+			},
+			() => {
+				if (current) setCatalog({ kind: "unreadable" });
+			},
+		);
+		return () => {
+			current = false;
+		};
+	}, [pass]);
+	return catalog;
+}
+
 export function useBackendsPageState() {
 	const backends = useBackendCompatibilityStore((state) => state.backends);
 	const localProfileId = useBackendCompatibilityStore(
@@ -28,6 +54,7 @@ export function useBackendsPageState() {
 		(state) => state.compatibility?.backend?.packageVersion,
 	);
 	const hosts = useBackendHosts();
+	const catalog = useBackendCatalog(backends);
 	const activeDesktopId = useStore((state) => state.activeDesktopId);
 	/** Opens a terminal on `host`, which connects to it, so its key can be
 	 * accepted. */
@@ -39,13 +66,18 @@ export function useBackendsPageState() {
 		});
 	const rows = useMemo(
 		() =>
-			backendHostRows(backends, hosts, [
-				...backends.map((backend) => backend.profileId),
-				...(localProfileId === undefined ? [] : [localProfileId]),
-			]),
-		[backends, hosts, localProfileId],
+			backendHostRows(
+				backends,
+				catalog,
+				hosts,
+				localProfileId === undefined ? [] : [localProfileId],
+			),
+		[backends, catalog, hosts, localProfileId],
 	);
-	return { rows, appVersion, connect };
+	/** Whether the rows say every Host's backend: the catalog was read, or
+	 * can't be. */
+	const settled = catalog.kind !== "reading";
+	return { rows, settled, appVersion, connect };
 }
 
 /** Whether Settings lists Backends: while a backend is configured, or a Host

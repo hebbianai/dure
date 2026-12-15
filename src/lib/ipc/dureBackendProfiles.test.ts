@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	type DureBackendProfileSummary,
 	listDureBackendProfiles,
+	hostBackend,
 	resolveSshHostDureBackendRouteAuthority,
 	sshHostOfProfile,
 } from "@/lib/ipc/dureBackendProfiles";
@@ -147,6 +148,36 @@ describe("SSH Host backend routes", () => {
 		// A profile pinned for a Host that is gone has none.
 		const gone = sshProfile("profile-gone", B, { hostId: "host-gone" });
 		expect(sshHostOfProfile(gone, [gone], hosts)).toBeUndefined();
+	});
+
+	it("rejects for a Host whose pinned backend dials its earlier address, never finding none", async () => {
+		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { hostId: "host-a" });
+		const backends = runtime([moved], { "profile-pinned": route("profile-pinned", A) });
+
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-a", hosts, backends),
+		).rejects.toMatchObject({ code: "backend_host_moved" });
+		expect(backends.resolve).not.toHaveBeenCalled();
+		expect(hostBackend("host-a", [moved], hosts)).toEqual({
+			kind: "moved",
+			profileId: "profile-pinned",
+		});
+	});
+
+	it("answers what runs on each Host by one rule", () => {
+		const pinned = sshProfile("profile-pinned", A, { hostId: "host-a" });
+		const old = sshProfile("profile-old", B);
+		const twinOld = sshProfile("profile-old-2", B);
+
+		expect(hostBackend("host-a", [pinned], hosts)).toEqual({
+			kind: "one",
+			profileId: "profile-pinned",
+		});
+		expect(hostBackend("host-b", [pinned, old, twinOld], hosts)).toEqual({
+			kind: "ambiguous",
+			profileIds: ["profile-old", "profile-old-2"],
+		});
+		expect(hostBackend("host-b", [pinned], hosts)).toEqual({ kind: "none" });
 	});
 
 	it("says why the Host's backend has no route instead of finding nothing", async () => {
