@@ -7,7 +7,7 @@
 //! user it points at, and the host key it pins. A profile that now points
 //! elsewhere, or pins another key, has no consent. It also says how the
 //! person gave it: at the system's prompt, which the backend showed itself,
-//! or at a terminal, on Linux and Windows.
+//! or at a terminal, on Linux.
 //!
 //! Each consent carries a MAC under the backend's consent key, replaced at
 //! every change, so a row written into the backend's store by hand, or saved
@@ -58,7 +58,7 @@ pub enum ClientLinkGrantedViaV1 {
     /// which this computer's backend showed itself.
     Presence,
     /// At an interactive terminal, outside any agent, by typing the host.
-    /// Only on Linux and Windows; a Mac never honours it.
+    /// Only on Linux; a Mac never honours it.
     Terminal,
 }
 
@@ -174,7 +174,7 @@ impl ClientLinkDestinationV1 {
 }
 
 /// `client_link.consent.put`: give consent for one SSH profile at a
-/// terminal, on Linux and Windows. The backend reads where the profile
+/// terminal, on Linux. The backend reads where the profile
 /// points and what it pins itself; the request only names the profile, the
 /// scope and the host the person typed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -222,6 +222,193 @@ impl ClientLinkConsentAskV1 {
             return Err(invalid("schemaVersion", "unsupported"));
         }
         profile_id(&self.profile_id)
+    }
+}
+
+/// One end of a relay consent: a backend profile, where it pointed and the
+/// host key it pinned when the person gave it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayEndV1 {
+    pub profile_id: String,
+    pub destination: ClientLinkDestinationV1,
+    /// The SHA-256 of the known-hosts material the profile pinned, in hex.
+    pub host_key_pin: String,
+}
+
+impl ClientLinkRelayEndV1 {
+    fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        profile_id(&self.profile_id)?;
+        self.destination.validate()?;
+        hex("hostKeyPin", &self.host_key_pin, 64)
+    }
+
+    /// Whether the profile still points at `destination` and pins
+    /// `host_key_pin`.
+    #[must_use]
+    pub fn holds_for(&self, destination: &ClientLinkDestinationV1, host_key_pin: &str) -> bool {
+        &self.destination == destination && self.host_key_pin == host_key_pin
+    }
+}
+
+/// Consent that agents on the backend `from` may message agents on the
+/// backend `to`, through this computer (#1799). It goes one way: `to` to
+/// `from` is a consent of its own. It holds only while each profile's own
+/// consent holds too, and the person gives it as they give those.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayConsentV1 {
+    pub schema_version: u16,
+    /// 128 random bits in hex, new each time consent is given.
+    pub consent_id: String,
+    pub from: ClientLinkRelayEndV1,
+    pub to: ClientLinkRelayEndV1,
+    pub granted_via: ClientLinkGrantedViaV1,
+    pub granted_at_ms: i64,
+    /// HMAC-SHA256 of [`Self::sealed_fields`] under the backend's consent
+    /// key, in hex. A row without a valid one never holds.
+    #[serde(default)]
+    pub mac: String,
+}
+
+/// What a relay consent's MAC covers, with a label of its own, so that no
+/// profile's consent can pass for a relay's or the other way round.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedRelayFieldsV1<'a> {
+    kind: &'static str,
+    consent_id: &'a str,
+    from: &'a ClientLinkRelayEndV1,
+    to: &'a ClientLinkRelayEndV1,
+    granted_via: ClientLinkGrantedViaV1,
+    granted_at_ms: i64,
+}
+
+impl ClientLinkRelayConsentV1 {
+    /// The bytes its MAC covers: every field but the MAC itself.
+    #[must_use]
+    pub fn sealed_fields(&self) -> Vec<u8> {
+        serde_json::to_vec(&SealedRelayFieldsV1 {
+            kind: "dure.client_link.relay_consent.v1",
+            consent_id: &self.consent_id,
+            from: &self.from,
+            to: &self.to,
+            granted_via: self.granted_via,
+            granted_at_ms: self.granted_at_ms,
+        })
+        .expect("a relay consent's fields serialize")
+    }
+
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        hex("consentId", &self.consent_id, 32)?;
+        self.from.validate()?;
+        self.to.validate()?;
+        if self.from.profile_id == self.to.profile_id {
+            return Err(invalid("to", "must be another profile than from"));
+        }
+        if self.granted_at_ms < 0 {
+            return Err(invalid("grantedAtMs", "must be nonnegative"));
+        }
+        if !self.mac.is_empty() {
+            hex("mac", &self.mac, 64)?;
+        }
+        Ok(())
+    }
+
+    /// Whether it names the pair `from` to `to`.
+    #[must_use]
+    pub fn is_pair(&self, from: &str, to: &str) -> bool {
+        self.from.profile_id == from && self.to.profile_id == to
+    }
+
+    /// Whether either end is `profile_id`.
+    #[must_use]
+    pub fn names(&self, profile_id: &str) -> bool {
+        self.from.profile_id == profile_id || self.to.profile_id == profile_id
+    }
+}
+
+/// The pair a relay request names: messages from agents on `from_profile_id`
+/// to agents on `to_profile_id`, through this computer.
+fn relay_pair(from: &str, to: &str) -> Result<(), DomainStoreErrorV1> {
+    profile_id(from)?;
+    profile_id(to)?;
+    if from == to {
+        return Err(invalid(
+            "toProfileId",
+            "must be another profile than fromProfileId",
+        ));
+    }
+    Ok(())
+}
+
+/// `client_link.relay.ask`: on macOS, have the backend show the system's
+/// prompt for a relay consent, as `client_link.consent.ask` does for a
+/// profile's; `client_link.consent.wait` gives the answer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayAskV1 {
+    pub schema_version: u16,
+    pub from_profile_id: String,
+    pub to_profile_id: String,
+}
+
+impl ClientLinkRelayAskV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        relay_pair(&self.from_profile_id, &self.to_profile_id)
+    }
+}
+
+/// `client_link.relay.put`: on Linux, a relay consent with the
+/// host of `to`, the backend written into, as the person typed it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayPutV1 {
+    pub schema_version: u16,
+    pub from_profile_id: String,
+    pub to_profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_host: Option<String>,
+}
+
+impl ClientLinkRelayPutV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        relay_pair(&self.from_profile_id, &self.to_profile_id)?;
+        if self
+            .typed_host
+            .as_ref()
+            .is_some_and(|host| host.is_empty() || host.len() > MAX_HOST_BYTES)
+        {
+            return Err(invalid("typedHost", "must be a host name"));
+        }
+        Ok(())
+    }
+}
+
+/// `client_link.relay.remove`: withdraws a relay consent, from anywhere.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayRemoveV1 {
+    pub schema_version: u16,
+    pub from_profile_id: String,
+    pub to_profile_id: String,
+}
+
+impl ClientLinkRelayRemoveV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        relay_pair(&self.from_profile_id, &self.to_profile_id)
     }
 }
 

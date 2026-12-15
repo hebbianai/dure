@@ -8,6 +8,7 @@
 //! against the current ask. Team members never reach any of it: their link
 //! answers only team kinds (`team_gate`).
 
+use super::shown_text::is_shown_word;
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::ssh_key_ask::{
     HubSshKeyAnswerResult, HubSshKeyAsk, MAX_SSH_KEY_ASK_LABEL_CODE_POINTS, MAX_SSH_KEY_ASKS,
@@ -105,7 +106,6 @@ impl KeyAsks {
 /// no character that reorders text or draws nothing, as for an approval's
 /// text (`is_drawn_as_written`).
 fn shown(ask: HubSshKeyAsk) -> Option<HubSshKeyAsk> {
-    let fact = |text: &str| is_drawn_as_written(text) && !text.contains([' ', '\n']);
     let named = [
         &ask.host_id,
         &ask.name,
@@ -114,7 +114,7 @@ fn shown(ask: HubSshKeyAsk) -> Option<HubSshKeyAsk> {
         &ask.since,
     ]
     .into_iter()
-    .all(|text| fact(text));
+    .all(|text| is_shown_word(text));
     if !named || !ask.fingerprint.starts_with("SHA256:") {
         return None;
     }

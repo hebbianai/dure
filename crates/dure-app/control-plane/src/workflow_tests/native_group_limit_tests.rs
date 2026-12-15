@@ -1,0 +1,563 @@
+//! An agy terminal Agent whose turn its model's quota group ran out on (#1925).
+//! agy reports such a turn as an error with no reason; the account's usage
+//! reading says whether it was the group's limit and when the group runs
+//! again. With recovery on, the Agent waits for that reset on its own
+//! account and is continued there; with recovery off, the limit is listed
+//! until the group runs again or the episode ends.
+
+use std::collections::BTreeSet;
+
+use dure_app::{
+    AgentNativeRecoveryContinuationV1, AgentNativeRecoveryRecordV1, AgentNativeTurnFailureV1,
+    AgentRecoveryAttemptV1, AgentRecoveryStore, AgentTurnFailureReasonV1,
+    ProviderCredentialProfileV1, ProviderRecoveryAccountV1, ProviderRecoveryPolicyPutV1,
+    ProviderRecoveryStore,
+};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::agent_recovery::{self, AgentRecoveryHoldV1};
+use crate::host_pass::tests::{FakeHosts, resting};
+
+const AGY: &str = "antigravity";
+
+struct Agy {
+    hosts: FakeHosts,
+    agent_id: AgentIdV1,
+    login: ProviderCredentialProfileV1,
+    prompts: FakePromptDeliverer,
+    home: std::path::PathBuf,
+}
+
+/// An agy terminal Agent `g` running `model` on its Dure account A, whose
+/// usage the app reads into the application home.
+async fn agy(model: &str) -> Agy {
+    let mut hosts = FakeHosts::new().await;
+    let home = hosts
+        .state
+        .descriptor
+        .database_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    hosts.state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.clone(),
+            Arc::clone(&hosts.state.store),
+            Arc::new(
+                provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
+                    home.clone(),
+                    Some(home.clone()),
+                ),
+            ),
+        ),
+    );
+    let accounts = home.join("accounts");
+    let folder = accounts.join("antigravity-account-a");
+    fs::create_dir_all(&folder).unwrap();
+    for directory in [&accounts, &folder] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let login = hosts
+        .state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: AGY.into(),
+                reference_id: "account-a".into(),
+                profile_directory_name: "antigravity-account-a".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent_id = hosts
+        .add_on(
+            "g",
+            AGY,
+            AgentExecutionProfileV1::CredentialReference {
+                reference_id: login.reference_id.clone(),
+                credential_generation: Some(login.credential_generation.clone()),
+            },
+            Some(model),
+        )
+        .await;
+    let prompts = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+    hosts.state.workflow_prompt_deliverer = Arc::new(prompts.clone());
+    Agy {
+        hosts,
+        agent_id,
+        login,
+        prompts,
+        home,
+    }
+}
+
+/// A turn agy ended on an error it gave no reason for, as episode
+/// `attention`.
+fn error_without_a_reason(attention: &str) -> Value {
+    let mut state = resting(3);
+    state["attention"] = "error".into();
+    state["attention_id"] = attention.into();
+    state
+}
+
+impl Agy {
+    fn state(&self) -> &ServiceState {
+        &self.hosts.state
+    }
+
+    /// The Host of `g` shows `runtime`, to the pass and to an exact look.
+    fn show(&mut self, runtime: Value) {
+        self.hosts.inspect("g", AGY, &runtime);
+        self.hosts.show("g", runtime);
+    }
+
+    /// The app read account A's quotas at `captured_at_s`: each group window
+    /// with its share used and its reset, in seconds.
+    fn read_usage(&self, captured_at_s: i64, buckets: &[(&str, &str, f64, Option<i64>)]) {
+        let buckets = buckets
+            .iter()
+            .map(|(group, window, used, resets_at)| {
+                json!({"id": format!("{group}-{window}"), "name": "Quota", "group": group,
+                    "window": window, "usedPercent": used, "resetsAt": resets_at})
+            })
+            .collect::<Vec<_>>();
+        fs::write(
+            self.home.join("antigravity-usage-snapshots.json"),
+            json!({"schemaVersion": 1, "snapshots": [{"credentialId": "account-a",
+                "capturedAt": captured_at_s, "attemptedAt": captured_at_s, "error": null,
+                "buckets": buckets}]})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    /// Recovery for agy, from long before any failure.
+    async fn recover(&self, enabled: bool, continue_after_reset: bool) {
+        let provider_id = ProviderIdV1::new(AGY).unwrap();
+        let account_b = ProviderCredentialProfileV1 {
+            reference_id: "account-b".into(),
+            credential_generation: "account-b-generation".into(),
+            ..self.login.clone()
+        };
+        self.state()
+            .store
+            .put_provider_recovery_policy(
+                &ProviderRecoveryPolicyPutV1 {
+                    schema_version: 1,
+                    provider_id,
+                    expected_revision: 0,
+                    idempotency_key: "agy-policy".into(),
+                    enabled,
+                    accounts: [self.login.clone(), account_b]
+                        .into_iter()
+                        .map(|profile| ProviderRecoveryAccountV1 {
+                            name: profile.reference_id.clone(),
+                            profile,
+                        })
+                        .collect(),
+                    continue_after_reset,
+                    groups: Vec::new(),
+                },
+                100,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The Agents one Host pass woke the owner for, with `sent` the
+    /// episodes earlier passes sent.
+    async fn scan(&self, sent: &mut BTreeSet<(AgentIdV1, String, String)>) -> Vec<String> {
+        let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel();
+        agent_recovery::scan(self.state(), &wake, sent)
+            .await
+            .unwrap();
+        std::iter::from_fn(|| woken.try_recv().ok())
+            .map(|agent_id| agent_id.as_str().to_owned())
+            .collect()
+    }
+
+    async fn advance(&self) -> Result<AgentRecoveryHoldV1, &'static str> {
+        agent_recovery::advance(self.state(), &self.agent_id).await
+    }
+
+    /// What `agent_recovery.waits` serves.
+    async fn waits(&self) -> Value {
+        crate::provider_recovery_api::invoke(
+            self.state(),
+            "agent_recovery.waits",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn attempts(&self) -> Vec<AgentNativeRecoveryRecordV1> {
+        self.state()
+            .store
+            .agent_recovery_attempts(&self.agent_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|attempt| match attempt {
+                AgentRecoveryAttemptV1::Native(record) => *record,
+                other => panic!("expected a native attempt, got {other:?}"),
+            })
+            .collect()
+    }
+}
+
+/// What the store holds for each of the Agent's attempts, as written.
+async fn stored_records(state: &ServiceState) -> Vec<Value> {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let records = sqlx::query_scalar::<_, String>(
+        "SELECT record_json FROM agent_recoveries WHERE agent_id = 'g'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    records
+        .iter()
+        .map(|record| serde_json::from_str(record).unwrap())
+        .collect()
+}
+
+/// Runs `body` while another connection holds the store's write lock, so
+/// any write `body` starts waits and fails instead of passing unseen.
+async fn without_writes<T>(state: &ServiceState, body: impl std::future::Future<Output = T>) -> T {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new().filename(state.store.database_path()),
+    )
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), body)
+        .await
+        .expect("nothing waits for the write lock");
+    sqlx::query("ROLLBACK")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    drop(connection);
+    pool.close().await;
+    outcome
+}
+
+/// Now, and an hour from now on a whole second, as agy reports resets.
+fn now_and_an_hour() -> (i64, i64) {
+    let now_s = now_ms().unwrap() / 1000;
+    (now_s, now_s + 60 * 60)
+}
+
+const NOBODY: [&str; 0] = [];
+
+#[tokio::test]
+async fn with_recovery_off_a_groups_limit_is_listed_until_its_episode_ends() {
+    let mut agy = agy("gemini-4-neon").await;
+    let (now_s, resets_s) = now_and_an_hour();
+    agy.read_usage(
+        now_s - 60,
+        &[
+            ("Gemini Models", "5h", 100.0, Some(resets_s)),
+            ("Gemini Models", "weekly", 40.0, Some(resets_s + 3_600)),
+            ("Claude and GPT models", "5h", 10.0, Some(resets_s)),
+        ],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    // The pass reads agy without any recovery policy, and the error wakes
+    // the owner once.
+    let mut sent = BTreeSet::new();
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(agy.hosts.inspections(), 1);
+    let waits = agy.waits().await;
+    assert_eq!(
+        waits["limitsReached"],
+        json!([{"agentId": "g", "terminalEpoch": "g-terminal", "attentionId": "attention-3",
+            "resetsAtMs": resets_s * 1000}])
+    );
+    // Shown, never acted on: nothing waits, moves or types.
+    assert_eq!(waits["waits"], json!([]));
+    assert!(agy.attempts().await.is_empty());
+    assert!(agy.prompts.requests().is_empty());
+    // Decided on the latest reading: the pass does not wake the owner
+    // again, and a wake from elsewhere neither looks at the Host nor writes.
+    assert_eq!(agy.scan(&mut sent).await, NOBODY);
+    assert_eq!(
+        without_writes(agy.state(), agy.advance()).await,
+        Ok(AgentRecoveryHoldV1::Released)
+    );
+    assert_eq!(agy.hosts.inspections(), 0);
+    // A newer reading moves the reset: the weekly window filled too.
+    agy.read_usage(
+        now_s - 1,
+        &[
+            ("Gemini Models", "5h", 100.0, Some(resets_s)),
+            ("Gemini Models", "weekly", 100.0, Some(resets_s + 3_600)),
+        ],
+    );
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(agy.hosts.inspections(), 1);
+    assert_eq!(
+        agy.waits().await["limitsReached"][0]["resetsAtMs"],
+        json!((resets_s + 3_600) * 1000)
+    );
+    assert_eq!(agy.scan(&mut sent).await, NOBODY);
+
+    // A person continued the agent: the episode ended, and so did the fact.
+    agy.show(resting(5));
+    assert_eq!(agy.scan(&mut sent).await, NOBODY);
+    assert_eq!(agy.waits().await["limitsReached"], json!([]));
+}
+
+/// Only a model with no family word belongs to no group for good. A model no
+/// group of the reading names waits for a newer reading, like a group with
+/// room.
+#[tokio::test]
+async fn only_a_model_without_a_family_word_is_never_a_limit() {
+    let (now_s, resets_s) = now_and_an_hour();
+    let full = [
+        ("Gemini Models", "5h", 100.0, Some(resets_s)),
+        ("Claude and GPT models", "5h", 100.0, Some(resets_s)),
+    ];
+    for (model, decided_again) in [("o3", false), ("llama-5", true)] {
+        let mut agy = agy(model).await;
+        agy.read_usage(now_s - 60, &full);
+        agy.recover(false, true).await;
+        agy.show(error_without_a_reason("attention-3"));
+        let mut sent = BTreeSet::new();
+        assert_eq!(agy.scan(&mut sent).await, ["g"], "{model}");
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert_eq!(agy.waits().await["limitsReached"], json!([]), "{model}");
+        assert!(agy.attempts().await.is_empty());
+        // The same reading changes nothing: no wake, no look at the Host.
+        assert_eq!(agy.scan(&mut sent).await, NOBODY, "{model}");
+        agy.hosts.inspections();
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert_eq!(agy.hosts.inspections(), 0, "{model}");
+        // A newer reading asks again only for a model with a family word,
+        // and still finds no group of its own.
+        agy.read_usage(now_s - 1, &full);
+        let woken = agy.scan(&mut sent).await;
+        assert_eq!(!woken.is_empty(), decided_again, "{model}: {woken:?}");
+        assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+        assert_eq!(agy.waits().await["limitsReached"], json!([]), "{model}");
+        assert!(agy.attempts().await.is_empty());
+    }
+}
+
+/// An episode no reading decided is decided again once a newer reading
+/// arrives: the pass wakes the owner only after the app wrote its readings,
+/// and the owner looks at the Host only when the account's reading is newer.
+#[tokio::test]
+async fn a_newer_usage_reading_decides_an_open_error_again() {
+    let mut agy = agy("gemini-4-neon").await;
+    let (now_s, resets_s) = now_and_an_hour();
+    agy.read_usage(
+        now_s - 900,
+        &[("Gemini Models", "5h", 30.0, Some(resets_s))],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(agy.hosts.inspections(), 1);
+    assert_eq!(agy.waits().await["limitsReached"], json!([]));
+    // The same reading neither wakes the owner, nor, woken from elsewhere,
+    // makes it look at the Host or write to the store.
+    for _ in 0..2 {
+        assert_eq!(agy.scan(&mut sent).await, NOBODY);
+        assert_eq!(
+            without_writes(agy.state(), agy.advance()).await,
+            Ok(AgentRecoveryHoldV1::Released)
+        );
+        assert_eq!(agy.hosts.inspections(), 0);
+    }
+    // The app's next reading finds the group used up: the error was its
+    // limit, though that reading came after it.
+    agy.read_usage(now_s - 1, &[("Gemini Models", "5h", 100.0, Some(resets_s))]);
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(agy.hosts.inspections(), 1);
+    assert_eq!(
+        agy.waits().await["limitsReached"][0]["resetsAtMs"],
+        json!(resets_s * 1000)
+    );
+    assert_eq!(agy.scan(&mut sent).await, NOBODY);
+}
+
+/// A reading taken before the error may no longer show the model's group at
+/// all: its only window reset since. That is no answer, so the next reading
+/// decides it.
+#[tokio::test]
+async fn a_group_a_stale_reading_no_longer_shows_is_decided_by_a_newer_one() {
+    let mut agy = agy("gemini-4-neon").await;
+    let (now_s, resets_s) = now_and_an_hour();
+    agy.read_usage(
+        now_s - 5 * 60 * 60,
+        &[
+            ("Gemini Models", "5h", 100.0, Some(now_s - 60)),
+            ("Claude and GPT models", "weekly", 20.0, Some(resets_s)),
+        ],
+    );
+    agy.show(error_without_a_reason("attention-3"));
+    let mut sent = BTreeSet::new();
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(agy.waits().await["limitsReached"], json!([]));
+    assert_eq!(agy.scan(&mut sent).await, NOBODY);
+    agy.read_usage(
+        now_s - 1,
+        &[
+            ("Gemini Models", "5h", 100.0, Some(resets_s)),
+            ("Claude and GPT models", "weekly", 20.0, Some(resets_s)),
+        ],
+    );
+    assert_eq!(agy.scan(&mut sent).await, ["g"]);
+    assert_eq!(agy.advance().await, Ok(AgentRecoveryHoldV1::Released));
+    assert_eq!(
+        agy.waits().await["limitsReached"][0]["resetsAtMs"],
+        json!(resets_s * 1000)
+    );
+}
+
+/// The conversation cannot move to another account, so with recovery on a
+/// group's limit waits for its reset on the same account, even when the
+/// policy lists another account to switch to.
+#[tokio::test]
+async fn with_recovery_on_a_groups_limit_waits_on_its_own_account() {
+    let mut agy = agy("gemini-4-neon").await;
+    let (now_s, resets_s) = now_and_an_hour();
+    agy.read_usage(
+        now_s - 60,
+        &[("Gemini Models", "weekly", 100.0, Some(resets_s))],
+    );
+    agy.recover(true, true).await;
+    agy.show(error_without_a_reason("attention-3"));
+    let hold = agy.advance().await.unwrap();
+    let AgentRecoveryHoldV1::WaitsUntil(resume_at_ms) = hold else {
+        panic!("expected a wait for the group's reset: {hold:?}");
+    };
+    let resets_at_ms = resets_s * 1000;
+    assert!(
+        (resets_at_ms + 60_000..=resets_at_ms + 180_000).contains(&resume_at_ms),
+        "{resume_at_ms} vs {resets_at_ms}"
+    );
+    let [attempt] = agy.attempts().await.try_into().unwrap();
+    assert_eq!(attempt.target, None);
+    assert_eq!(attempt.stopped, None);
+    assert_eq!(attempt.resume_at_ms, Some(resume_at_ms));
+    assert_eq!(
+        attempt.native_failure.reason,
+        AgentTurnFailureReasonV1::UsageLimit
+    );
+    assert_eq!(
+        attempt.native_failure.limit_resets_at_ms,
+        Some(resets_at_ms)
+    );
+    // Stored in the shape a typed limit has, which an older backend reads.
+    let [stored] = stored_records(agy.state()).await.try_into().unwrap();
+    assert_eq!(stored["nativeFailure"]["reason"], "usage_limit");
+    assert!(
+        stored["nativeFailure"].get("limitGroup").is_none(),
+        "{stored}"
+    );
+    // No runtime change was ever started for it.
+    let operation_id = AgentRecoveryAttemptV1::Native(Box::new(attempt.clone()))
+        .runtime_operation_id()
+        .unwrap();
+    assert!(
+        agy.state()
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Clients read it as a wait, not as a limit nothing continues.
+    let waits = agy.waits().await;
+    assert_eq!(waits["waits"][0]["resumeAtMs"], json!(resume_at_ms));
+    assert_eq!(waits["limitsReached"], json!([]));
+    assert_eq!(
+        agy.advance().await,
+        Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms))
+    );
+    assert!(agy.prompts.requests().is_empty());
+}
+
+/// Once the group's reset passed, the same conversation, on the same
+/// account, gets the one continuation prompt while its Host still shows the
+/// error with no reason. The attempt is the shape a typed limit stores, as
+/// one an older backend wrote would be.
+#[tokio::test]
+async fn a_groups_passed_reset_continues_the_same_conversation_once() {
+    let mut agy = agy("gemini-4-neon").await;
+    agy.recover(false, true).await;
+    agy.show(error_without_a_reason("attention-4"));
+    let now = now_ms().unwrap();
+    let failure = AgentNativeTurnFailureV1 {
+        terminal_epoch: "g-terminal".into(),
+        attention_id: "attention-4".into(),
+        reason: AgentTurnFailureReasonV1::UsageLimit,
+        observed_at_ms: now - 30 * 60 * 1000,
+        turn_completed_count: Some(1),
+        limit_resets_at_ms: Some(now - 10 * 60 * 1000),
+        source_credential_generation: None,
+    };
+    let Some(AgentRecoveryAttemptV1::Native(waiting)) = agy
+        .state()
+        .store
+        .prepare_agent_recovery(&agy.agent_id, failure.observed_at_ms, Some(&failure))
+        .await
+        .unwrap()
+    else {
+        panic!("the group's limit prepares a native attempt");
+    };
+    assert!(waiting.resume_at_ms.is_some_and(|at| at <= now));
+    assert!(agy.advance().await.unwrap().owns());
+    let [attempt] = agy.attempts().await.try_into().unwrap();
+    assert!(
+        matches!(
+            attempt.continuation,
+            AgentNativeRecoveryContinuationV1::Delivered { .. }
+        ),
+        "{attempt:?}"
+    );
+    let typed = agy.prompts.requests();
+    assert_eq!(typed.len(), 1);
+    assert_eq!(typed[0].session.session_id, "g-session");
+    assert_eq!(typed[0].session.terminal_epoch, "g-terminal");
+    assert_eq!(
+        typed[0].intent,
+        WorkflowPromptDeliveryIntentV1::ExistingConversation {
+            provider_conversation_id: "g-conversation".into(),
+        }
+    );
+    assert_eq!(
+        typed[0].handoff,
+        "Your previous turn stopped at a usage limit, which has now reset; continue where you \
+         left off."
+    );
+    let operation_id = AgentRecoveryAttemptV1::Native(Box::new(attempt))
+        .runtime_operation_id()
+        .unwrap();
+    assert!(
+        agy.state()
+            .store
+            .agent_runtime_transition(&operation_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

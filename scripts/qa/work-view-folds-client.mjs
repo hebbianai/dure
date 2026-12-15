@@ -27,7 +27,8 @@ function capture(name) {
 const folds = (facts) => facts.folds.map(({ label, open, section }) => [section, label, open]);
 const foldRows = (facts, section, label) =>
   facts.folds.find((fold) => fold.section === section && fold.label.startsWith(label))?.rows;
-const open = (facts) => facts.rows.filter((row) => !row.folded).map((row) => row.key);
+// The rows at a group's top level outside its folds; an open lead's agents stand a level in.
+const open = (facts) => facts.rows.filter((row) => !row.folded && row.level === 0).map((row) => row.key);
 
 // A cold worktree spends minutes in Vite dependency reloads before the probe runs.
 await receipt("ready", 600_000);

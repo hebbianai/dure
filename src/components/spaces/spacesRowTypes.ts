@@ -39,6 +39,7 @@ export type SpaceRowView = Pick<
 			| "heldReason"
 			| "heldAccount"
 			| "switchingAccount"
+			| "limitResetsAtMs"
 		>
 	>;
 

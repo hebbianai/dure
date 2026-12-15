@@ -1,0 +1,35 @@
+/**
+ * What a chat-owned agent's conversation shows now, as the paired computer
+ * sends it (Rust `AgentChatTimeline`, `dure_hub_protocol::agent_chat`, #562).
+ */
+
+import type { AgentChatItem } from "./agentChatItemWire";
+import type { AgentChatPending } from "./agentChatPendingWire";
+
+/**
+ * The conversation's latest turn failed at this status row and nothing has
+ * started since. `user_input`: the person's message that opened it, whole,
+ * which the phone may send again.
+ */
+export interface AgentChatLatestFailure {
+  sequence: number;
+  user_input?: string | null;
+}
+
+export interface AgentChatTimeline {
+  provider_id: string;
+  items: AgentChatItem[];
+  /** Older rows exist: read them with this as `before`. */
+  older?: number | null;
+  history_complete: boolean;
+  /** The newest timeline position. */
+  latest: number;
+  /** The running turn. `held`: the agent has not taken up its own message yet. */
+  turn?: { turn_id: string; held?: boolean } | null;
+  /** Missing from older computers. */
+  latest_failure?: AgentChatLatestFailure | null;
+  /** What the agent is writing in the running turn. */
+  live_text?: string | null;
+  pending: AgentChatPending[];
+  queued: { preview: string }[];
+}

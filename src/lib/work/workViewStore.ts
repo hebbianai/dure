@@ -23,6 +23,7 @@ import {
 	serializeWorkViewState,
 	type WorkViewState,
 	withFoldOpen,
+	withManagerRowOpen,
 	withoutColumn,
 	withPinMoved,
 } from "@/lib/work/workViewState";
@@ -43,6 +44,8 @@ export interface WorkViewStore extends WorkViewState {
 	/** Keep only the picks still on screen (`order`). */
 	keepPicksWithin: (order: readonly string[]) => void;
 	clearPicks: () => void;
+	/** Choose how managers' rows open: a different depth puts every row the
+	 * person opened or closed back to its default. */
 	setDepth: (depth: WorkDepth) => void;
 	setGrouping: (grouping: WorkGrouping) => void;
 	/** Open or close the fold with this key (WorkListFold.key); `listFolds`
@@ -51,6 +54,13 @@ export interface WorkViewStore extends WorkViewState {
 		foldKey: string,
 		open: boolean,
 		listFolds: readonly string[],
+	) => void;
+	/** Open or close the row of the manager with this key; `listManagers`
+	 * are the managers the list has now. */
+	setManagerRowOpen: (
+		key: string,
+		open: boolean,
+		listManagers: Pick<ReadonlySet<string>, "has">,
 	) => void;
 	setManagedOpen: (open: boolean) => void;
 	pin: (agentId: string) => void;
@@ -93,11 +103,23 @@ export function createWorkViewStore(
 					? current
 					: { picks: { ...current.picks, keys: new Set() } },
 			),
-		setDepth: (depth) => set({ depth }),
+		setDepth: (depth) =>
+			set((current) =>
+				current.depth === depth ? current : { depth, managerRowsOpen: {} },
+			),
 		setGrouping: (grouping) => set({ grouping }),
 		setFoldOpen: (foldKey, open, listFolds) =>
 			set((current) => ({
 				openFolds: withFoldOpen(current.openFolds, foldKey, open, listFolds),
+			})),
+		setManagerRowOpen: (key, open, listManagers) =>
+			set((current) => ({
+				managerRowsOpen: withManagerRowOpen(
+					current.managerRowsOpen,
+					key,
+					open,
+					listManagers,
+				),
 			})),
 		setManagedOpen: (managedOpen) => set({ managedOpen }),
 		pin: (agentId) =>
@@ -115,6 +137,7 @@ export function createWorkViewStore(
 				current.depth === previous.depth &&
 				current.grouping === previous.grouping &&
 				current.openFolds === previous.openFolds &&
+				current.managerRowsOpen === previous.managerRowsOpen &&
 				current.managedOpen === previous.managedOpen &&
 				current.pinned === previous.pinned
 			) {
@@ -125,6 +148,7 @@ export function createWorkViewStore(
 				depth: current.depth,
 				grouping: current.grouping,
 				openFolds: current.openFolds,
+				managerRowsOpen: current.managerRowsOpen,
 				managedOpen: current.managedOpen,
 				pinned: current.pinned,
 			});

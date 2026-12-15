@@ -43,11 +43,15 @@ export interface TurnFailureCause {
 	readonly requiredRuntimeVersion: string | null;
 }
 
+/** What a person can do about a failed turn. A surface offers the ones it
+ * can perform and leaves the others out. */
 export type TurnFailureRecovery =
 	| "switch_account"
 	| "sign_in"
 	| "choose_model"
-	| "check_updates";
+	| "check_updates"
+	/** Send the failed turn's message again: the cause may pass by itself. */
+	| "retry";
 
 /** How a failed turn reads: Dure's sentence first (an i18n key), the
  * provider's own words beneath it, and the recoveries it justifies. */
@@ -117,7 +121,7 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 	{
 		matches: ({ error, status }) => error === "server_error" && status === null,
 		copy: "agents.chat.turnFailure.connectionLost",
-		recoveries: [],
+		recoveries: ["retry"],
 	},
 	{
 		matches: ({ error, status }) =>
@@ -125,7 +129,7 @@ const PROVIDER_ERROR_CAUSES: readonly (FailureCopy & {
 			error === "overloaded" ||
 			(status ?? 0) >= 500,
 		copy: "agents.chat.turnFailure.providerUnavailable",
-		recoveries: [],
+		recoveries: ["retry"],
 	},
 ];
 

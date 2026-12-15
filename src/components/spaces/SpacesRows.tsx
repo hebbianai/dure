@@ -111,6 +111,7 @@ const SPACE_ROW_VIEW_KEYS: readonly (keyof SpaceRowView)[] = [
   "heldReason",
   "heldAccount",
   "switchingAccount",
+  "limitResetsAtMs",
   "hidden",
   "unread",
   "agentId",
@@ -580,11 +581,20 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
   const switchingAccount = useAgentAttention(
     (state) => state.switchingAccount[agent.id],
   );
+  const limitResetsAtMs = useAgentAttention(
+    (state) => state.recoveryLimits[agent.id],
+  );
   const listed = useNeedsPerson().has(agent.id);
   const recoveryText =
     agentRecoveryText(
       agentRecoveryNote(
-        { continuesAtMs, heldReason, heldAccount, switchingAccount },
+        {
+          continuesAtMs,
+          heldReason,
+          heldAccount,
+          switchingAccount,
+          limitResetsAtMs,
+        },
         displayState,
         listed,
       ),

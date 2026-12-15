@@ -376,8 +376,9 @@ impl HostPass {
                 .await
             {
                 Ok(authority) => authority,
-                // An Agent only the widening lists costs only its own reading,
-                // so recovery's candidates are read as without the widening.
+                // An Agent only the widening, or its provider's quota groups,
+                // lists costs only its own reading, so recovery's candidates
+                // are read as without them.
                 Err(error) if !agent.recovery_candidate => {
                     eprintln!(
                         "Dure Host pass skipped Agent {}: its checkpoint authority is unreadable: \
@@ -672,7 +673,9 @@ impl ProbeReceipt {
 }
 
 /// Probes one batch of exact Hosts and returns what each shows of its agent.
-/// A Host the batch cannot reach shows nothing.
+/// A Host the batch cannot reach shows nothing. Agents bound to one session,
+/// such as legacy duplicates, share one target: Hmux refuses a batch that
+/// names a session twice.
 async fn probe<'a>(
     state: &ServiceState,
     batch: &'a [Target],
@@ -680,13 +683,19 @@ async fn probe<'a>(
     if batch.is_empty() {
         return Ok(Vec::new());
     }
+    // In the batch's order, which the rotation sets.
+    let mut named = BTreeSet::new();
     let selectors = batch
         .iter()
         .map(|target| {
-            serde_json::json!({
-                "sessionId": target.authority.binding.session_id,
-                "workspaceId": target.authority.runtime_workspace_id,
-            })
+            (
+                target.authority.binding.session_id.as_str(),
+                target.authority.runtime_workspace_id.as_str(),
+            )
+        })
+        .filter(|session| named.insert(*session))
+        .map(|(session_id, workspace_id)| {
+            serde_json::json!({ "sessionId": session_id, "workspaceId": workspace_id })
         })
         .collect::<Vec<_>>();
     let Ok(value) = query_hmux_sessions(

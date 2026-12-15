@@ -2,6 +2,7 @@ import {
 	type AgentRecoveryRead,
 	isRecoveryHold,
 	parseRecoveryHeld,
+	parseRecoveryLimitsReached,
 	parseRecoveryMoves,
 	parseRecoveryPin,
 	parseRecoveryAgentList,
@@ -143,9 +144,10 @@ export function createAccountRecoveryClient(
 			return policy;
 		},
 		/** Every Agent this backend continues on its own once its usage limit
-		 * resets, and every terminal Agent whose expired sign-in it moves to
-		 * another account. A backend without the list fails with its
-		 * capability. */
+		 * resets, every terminal Agent whose expired sign-in it moves to
+		 * another account, and every terminal Agent a quota group's limit
+		 * stopped that nothing continues by itself. A backend without the
+		 * list fails with its capability. */
 		async waits(): Promise<RecoveryWaits> {
 			const response = await request(
 				"agent_recovery.waits",
@@ -159,12 +161,16 @@ export function createAccountRecoveryClient(
 			const held = parseRecoveryHeld(response.result.held);
 			const pinned = parseRecoveryAgentList(response.result.pinned);
 			const kept = parseRecoveryAgentList(response.result.kept);
+			const limitsReached = parseRecoveryLimitsReached(
+				response.result.limitsReached,
+			);
 			if (
 				!waits ||
 				!signedOutSwitches ||
 				!held ||
 				pinned === undefined ||
-				kept === undefined
+				kept === undefined ||
+				!limitsReached
 			)
 				invalid();
 			return {
@@ -173,6 +179,7 @@ export function createAccountRecoveryClient(
 				held,
 				...(pinned ? { pinned } : {}),
 				...(kept ? { kept } : {}),
+				...(limitsReached.length ? { limitsReached } : {}),
 			};
 		},
 		/** Why recovery keeps one Agent on its account, and every account
