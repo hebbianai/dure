@@ -153,23 +153,17 @@ function prepareInvocation() {
   }
 }
 
-/** The app's whole agent registry. Its callers take a name's one match as
- * the Agent, so a registry read only in part is no registry for them. */
+// Callers take a name's one match as the Agent: a registry read in part is none.
 function loadRegistry() {
-  const read = readAgentRegistryFile(REG);
-  if (read.state === "available") return read.registry;
-  fail(
-    read.state === "partial"
-      ? `The agent registry could only be read in part: ${REG}\n` +
-          `Restart the Dure app so it writes it again.`
-      : `Cannot read the agent registry: ${REG}\n` +
-          `Launch the Dure app once to create it.`,
-  );
+  const { state, registry } = readAgentRegistryFile(REG);
+  if (state === "available") return registry;
+  fail(state === "partial" ? `The agent registry could only be read in part: ${REG}\nRestart the Dure app so it writes it again.`
+    : `Cannot read the agent registry: ${REG}\nLaunch the Dure app once to create it.`);
 }
 
 function loadRegistryOptional() {
-  const read = readAgentRegistryFile(REG);
-  return read.state === "available" ? read.registry : undefined;
+  const { state, registry } = readAgentRegistryFile(REG);
+  return state === "available" ? registry : undefined;
 }
 
 /** Ends the command with status 1. It unwinds to the entry point instead of
