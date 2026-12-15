@@ -1,5 +1,6 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	useClientLinkConsents,
@@ -54,7 +55,8 @@ import type { SshHostConfig } from "@/types";
  * check kept it from that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
- * computer (#1799). */
+ * computer (#1799). Each also has its own launch features, such as Code
+ * Mode (#2263). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
@@ -112,6 +114,10 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 										/>
 									</>
 								)}
+								<BackendLaunchFeatures
+									backend={row.backend}
+									name={row.host?.name ?? row.backend.profileId}
+								/>
 							</BackendRow>
 						) : (
 							<HostRow

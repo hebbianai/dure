@@ -28,7 +28,7 @@ If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SS
 - Chat there doesn't take attached files yet. To send files, open the agent as a terminal.
 - Your phone reaches Chat agents there only through your computer, while Dure is open on it.
 - These agents use the `gh` sign-in on the server, not the desktop connection described below.
-- Code Mode in your settings doesn't apply there.
+- A Claude agent in a terminal there uses Code Mode by that backend's own setting, not this computer's. Turn it on or off for that backend in **Settings → Backends**. When it is on here and off there, **New agent** offers to turn it on there. A backend too old for Code Mode starts agents without it.
 - These agents still start as on a host without a backend: forks, agents you start from your phone, SSH sessions you import or continue that no agent in Dure runs yet, and agents with a chosen account of a provider other than Claude Code or Codex.
 - So do all agents on a host that more than one backend profile reaches, or that is in Dure twice with the same address, port and user.
 - Dure finds the backend by the host's address, port and user. If you change one of them in Dure, add the backend again.
