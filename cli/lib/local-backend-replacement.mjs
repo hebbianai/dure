@@ -15,11 +15,14 @@ import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
+import { LocalBackendError } from "./local-backend-error.mjs";
 import {
   LOCAL_EXECUTABLE_IDENTITY_KEYS,
   parseLocalExecutableIdentity,
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
+import { comparePackageVersions } from "./package-version.mjs";
+import { installedRelease } from "./runtime-diagnostics.mjs";
 
 const INTENT_DIRECTORY = "replacement-intents";
 const INTENT_KIND = "dure.local_backend_replacement_intent";
@@ -39,31 +42,8 @@ const HMUX_IDENTITY_KEYS = [
 ];
 const DECIMAL_IDENTITY = /^[0-9]{1,64}$/;
 
-const MESSAGES = Object.freeze({
-  local_backend_replacement_downgrade:
-    "the local backend replacement target is older than the running service",
-  local_backend_replacement_intent_changed:
-    "the local backend replacement intent changed while it was read",
-  local_backend_replacement_intent_conflict:
-    "a different local backend replacement intent already exists",
-  local_backend_replacement_intent_invalid:
-    "the local backend replacement intent is invalid",
-  local_backend_replacement_intent_unavailable:
-    "the local backend replacement intent is unavailable",
-  local_backend_replacement_intent_unsafe:
-    "the local backend replacement intent is not owner-only",
-});
-
-export class LocalBackendReplacementError extends Error {
-  constructor(code, options = {}) {
-    super(MESSAGES[code] ?? "the local backend replacement intent failed", options);
-    this.code = code;
-    this.name = "LocalBackendReplacementError";
-  }
-}
-
 function fail(code, options) {
-  throw new LocalBackendReplacementError(code, options);
+  throw new LocalBackendError(code, options);
 }
 
 // Build IDs and paths here are bounded in UTF-16 code units.
@@ -78,7 +58,7 @@ export function controlPlaneBuildSequence(buildId) {
   return Number.isSafeInteger(sequence) ? sequence : null;
 }
 
-function assertReplacementDirection(sourceBuildId, targetBuildId) {
+function assertBuildDirection(sourceBuildId, targetBuildId) {
   const sourceSequence = controlPlaneBuildSequence(sourceBuildId);
   if (sourceSequence === null) return;
   const targetSequence = controlPlaneBuildSequence(targetBuildId);
@@ -88,6 +68,20 @@ function assertReplacementDirection(sourceBuildId, targetBuildId) {
     (targetSequence === sourceSequence && targetBuildId !== sourceBuildId)
   ) {
     fail("local_backend_replacement_downgrade");
+  }
+}
+
+// Several releases share one control-plane build, so the build alone lets an
+// older release replace a newer one. That only goes ahead when the caller
+// allows a downgrade. A side that is no release (a source or development
+// build) can't be ordered, and is not refused.
+function assertReleaseDirection(sourceDescriptor, targetControlPlaneIdentity) {
+  const releases = {
+    running: installedRelease(sourceDescriptor.controlPlaneIdentity?.executablePath),
+    target: installedRelease(targetControlPlaneIdentity.executablePath),
+  };
+  if (comparePackageVersions(releases.target, releases.running) < 0) {
+    fail("local_backend_release_downgrade", { releases });
   }
 }
 
@@ -128,7 +122,7 @@ function intentDirectory(root, { create = true } = {}) {
     ownerDirectory(directory);
     return directory;
   } catch (error) {
-    if (error instanceof LocalBackendReplacementError) throw error;
+    if (error instanceof LocalBackendError) throw error;
     if (error?.code === "ENOENT" && !create) return null;
     if (error?.code === "EEXIST") {
       const directory = join(backendRoot, INTENT_DIRECTORY);
@@ -173,7 +167,7 @@ function readOwnerSource(path) {
     }
     return text;
   } catch (error) {
-    if (error instanceof LocalBackendReplacementError) throw error;
+    if (error instanceof LocalBackendError) throw error;
     if (error?.code === "ENOENT") return null;
     fail("local_backend_replacement_intent_unavailable", { cause: error });
   } finally {
@@ -426,7 +420,7 @@ function writeIntent(root, intent) {
       if (error?.code !== "EEXIST") throw error;
     }
   } catch (error) {
-    if (error instanceof LocalBackendReplacementError) throw error;
+    if (error instanceof LocalBackendError) throw error;
     fail("local_backend_replacement_intent_unavailable", { cause: error });
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
@@ -484,12 +478,14 @@ export function ensureLocalBackendReplacementIntent({
   targetBuildId,
   targetControlPlaneIdentity,
   targetHmuxIdentity,
+  allowDowngrade = false,
   now = Date.now,
 }) {
   if (sourceDescriptor.generation !== sourceGeneration) {
     fail("local_backend_replacement_intent_conflict");
   }
-  assertReplacementDirection(sourceDescriptor.buildId ?? null, targetBuildId);
+  assertBuildDirection(sourceDescriptor.buildId ?? null, targetBuildId);
+  if (!allowDowngrade) assertReleaseDirection(sourceDescriptor, targetControlPlaneIdentity);
   const target = targetEndpoint(
     sourceGeneration,
     targetBuildId,

@@ -509,25 +509,18 @@ async function cmdBackend(subcommand, opts) {
   const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
-    if (
-      opts.rest.length !== 1 ||
-      (opts.backendSpecified && !opts.backend) ||
-      opts.timeoutMs !== undefined ||
-      opts.probeBudgetMs !== undefined
-    ) {
-      fail(usage);
-    }
-    const { runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
+    const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
     const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
+    const { explicitId, activation } = backendReconcileRequest(subcommand, opts, () => fail(usage));
     process.exitCode = await runBackendReconcileFromCli({
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
+      explicitId,
       json: Boolean(opts.json),
       prepareBackendProfile: (explicitId) =>
         selectBackendProfileForRequest({
           cliScriptPath: CLI_SCRIPT_PATH,
           environment: process.env,
           explicitId,
-          activateCurrentBundle: subcommand === "activate",
+          activation,
         }),
     });
     return;

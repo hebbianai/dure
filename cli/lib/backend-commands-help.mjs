@@ -27,8 +27,11 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "activate",
-      usage: ["dure backend activate [--backend ID] [--json]"],
-      summary: ["Activate this verified bundle through the managed replacement transaction"],
+      usage: ["dure backend activate [--backend ID] [--allow-downgrade] [--json]"],
+      summary: [
+        "Activate this verified bundle through the managed replacement transaction;",
+        "refuses to replace a newer release unless --allow-downgrade",
+      ],
     },
     {
       name: "install",

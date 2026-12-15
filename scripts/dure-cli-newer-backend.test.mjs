@@ -35,6 +35,25 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+/** A Dure release on `channel`, as an installed version's `install.json` names it. */
+const release = (packageVersion, channel = "stable") => ({ packageVersion, channel });
+
+/** The `bin/` of installed version `name` under `root`, which is `release`;
+ * `root` itself when there is no release. */
+function versionBin(root, name, installed) {
+  if (installed === undefined) return root;
+  const version = join(root, "versions", name);
+  mkdirSync(join(version, "bin"), { recursive: true });
+  writeFileSync(join(version, "install.json"), JSON.stringify({
+    schemaVersion: 3,
+    buildId: name,
+    packageVersion: installed.packageVersion,
+    command: "dure",
+    bundle: { app: { schemaVersion: 1, channel: installed.channel } },
+  }));
+  return join(version, "bin");
+}
+
 async function fixture({
   capabilities = [...CONTROL_PLANE_CAPABILITIES, "future.operation"],
   protocol = { major: 1, minor: 0 },
@@ -46,6 +65,7 @@ async function fixture({
   identicalClientExecutable = false,
   published = true,
   serveMs,
+  releases,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -55,7 +75,9 @@ async function fixture({
   mkdirSync(discovery, { mode: 0o700 });
   const hmux = join(root, "hmux");
   writeFileSync(hmux, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
-  const controlPlane = join(root, "control-plane");
+  // With `releases`, each control plane is installed in a version of that
+  // release, `recorded` for the running one and `client` for this CLI's.
+  const controlPlane = join(versionBin(root, "recorded", releases?.recorded), "control-plane");
   const environment = {
     HOME: root,
     DURE_HOME: root,
@@ -186,7 +208,7 @@ if (process.argv[2] === 'serve' && serveMs) {
   await listen();
   cleanups.push(() => new Promise((resolve) => server.close(resolve)));
   if (differentClientExecutable) {
-    environment.DURE_CONTROL_PLANE_BIN = join(root, "client-control-plane");
+    environment.DURE_CONTROL_PLANE_BIN = join(versionBin(root, "client", releases?.client), "client-control-plane");
     writeFileSync(
       environment.DURE_CONTROL_PLANE_BIN,
       readFileSync(controlPlane, "utf8") +
@@ -211,11 +233,11 @@ if (process.argv[2] === 'serve' && serveMs) {
       env: environment,
       timeout: 10_000,
     }),
-    select: (activateCurrentBundle = false) =>
+    select: (activation = null) =>
       selectBackendProfileForRequest({
         cliScriptPath: join(root, "dure.mjs"),
         environment,
-        activateCurrentBundle,
+        activation,
       }),
   };
 }
@@ -516,7 +538,7 @@ describe("compatible same-build backend reuse", () => {
     });
     writeFileSync(catalogPath, JSON.stringify(catalog), { mode: 0o600 });
     const requestsBefore = state.requests.length;
-    await expect(state.select(true)).rejects.toMatchObject({ code: "local_backend_activation_not_managed" });
+    await expect(state.select({ allowDowngrade: false })).rejects.toMatchObject({ code: "local_backend_activation_not_managed" });
     expect(state.requests).toHaveLength(requestsBefore);
     expect(readFileSync(state.log, "utf8")).toBe("");
   });
@@ -667,6 +689,84 @@ describe("compatible same-build backend reuse", () => {
 
 // While every request slot is in use, the control plane refuses even
 // backend.ping at admission (admit_request), and frees a slot within seconds.
+describe("activating another release of the same build", () => {
+  async function releasesFixture(recorded, client) {
+    return fixture({
+      sameBuild: true,
+      differentClientExecutable: true,
+      capabilities: CONTROL_PLANE_CAPABILITIES,
+      releases: { recorded, client },
+    });
+  }
+
+  function staged(state) {
+    const launches = state.serveLaunches();
+    return launches.length === 1 &&
+      launches[0].includes("--staged") &&
+      existsSync(join(state.root, "backend", "replacement-intents", `${state.descriptor.generation}.json`));
+  }
+
+  it.each([
+    ["answers", () => {}],
+    ["has stopped", (state) => state.closeBackend()],
+  ])("refuses to put an older release in place of a newer one that %s, naming both", async (_, stop) => {
+    const state = await releasesFixture(release("0.2.200"), release("0.2.100"));
+    await stop(state);
+    const before = readFileSync(state.descriptorPath);
+
+    const refused = state.runCli("backend", "activate", "--json");
+
+    await expect(refused).rejects.toMatchObject({ code: 2 });
+    const receipt = JSON.parse((await refused.catch((error) => error)).stderr);
+    expect(receipt.error).toEqual({
+      code: "local_backend_release_downgrade",
+      message: "the local backend runs Dure 0.2.200, newer than this CLI's 0.2.100; " +
+        "pass --allow-downgrade to activate 0.2.100 in its place anyway",
+    });
+    expect(state.serveLaunches()).toEqual([]);
+    expect(existsSync(join(state.root, "backend", "replacement-intents", `${state.descriptor.generation}.json`)))
+      .toBe(false);
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
+  }, 10_000);
+
+  it("puts the older release in place when the downgrade is allowed", async () => {
+    const state = await releasesFixture(release("0.2.200"), release("0.2.100"));
+
+    // The bounded executable records serve and exits; it never runs a real service.
+    await expect(state.runCli("backend", "activate", "--allow-downgrade", "--json")).rejects.toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining('"code":"recovering"'),
+    });
+
+    expect(staged(state)).toBe(true);
+  }, 10_000);
+
+  it.each([
+    ["a newer release", release("0.2.100"), release("0.2.200")],
+    ["the same release", release("0.2.200"), release("0.2.200")],
+    ["a development build, whose version is main's", release("0.2.200"), release("0.2.100", "dev-qa")],
+    ["over a development build", release("0.2.200", "dev-qa"), release("0.2.100")],
+    ["over an installation that names no release", undefined, release("0.2.100")],
+  ])("activates %s", async (_, recorded, client) => {
+    const state = await releasesFixture(recorded, client);
+
+    await expect(state.runCli("backend", "activate", "--json")).rejects.toMatchObject({
+      stderr: expect.stringContaining('"code":"recovering"'),
+    });
+
+    expect(staged(state)).toBe(true);
+  }, 10_000);
+
+  it("takes --allow-downgrade only for an activation", async () => {
+    const state = await releasesFixture(release("0.2.200"), release("0.2.100"));
+
+    await expect(state.runCli("backend", "reconcile", "--allow-downgrade")).rejects.toMatchObject({
+      stderr: expect.stringContaining("Usage: dure backend reconcile [--backend ID] [--json]"),
+    });
+    expect(state.serveLaunches()).toEqual([]);
+  });
+});
+
 describe("joining a backend whose request slots are all in use", () => {
   /** onRequest for an owner that refuses `busy.pings` more requests as busy. */
   function busyOwner() {

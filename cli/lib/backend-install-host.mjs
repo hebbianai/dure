@@ -246,11 +246,12 @@ const INSTALL_STEPS = Object.freeze([
   },
   {
     // Only the last answer is printed, so the step reads as one activation.
+    // A run the client allowed to downgrade lets it replace a newer release.
     name: "activate",
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${2:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -266,7 +267,8 @@ const INSTALL_STEPS = Object.freeze([
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
- * lives under the home, not a possibly noexec /tmp. `$1` is the run's token.
+ * lives under the home, not a possibly noexec /tmp. `$1` is the run's token;
+ * `$2`, when present, allows the activation to downgrade.
  * What the install starts keeps no copy of the lock's descriptor.
  */
 export const HOST_INSTALL_SCRIPT = [
@@ -280,10 +282,11 @@ export const HOST_INSTALL_SCRIPT = [
   ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
 
-/** The install for one run, by the token the client makes for it. */
-export function hostInstallCommand(token) {
+/** The install for one run, by the token the client makes for it. One the
+ * client allowed to downgrade activates even over a newer release. */
+export function hostInstallCommand(token, { allowDowngrade = false } = {}) {
   if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
-  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}`;
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}${allowDowngrade ? " allow-downgrade" : ""}`;
 }
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and
