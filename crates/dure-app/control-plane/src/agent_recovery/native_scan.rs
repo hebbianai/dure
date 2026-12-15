@@ -326,6 +326,8 @@ mod tests {
     /// archived, so the pass still probes its Host while the owner watches it.
     #[tokio::test]
     async fn an_archived_agent_with_an_unfinished_attempt_is_still_probed() {
+        use dure_app::DomainStore;
+
         let mut hosts = FakeHosts::new().await;
         let agent_id = hosts.add("a", RECOVERING).await;
         hosts.show("a", resting(3));
