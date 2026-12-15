@@ -211,23 +211,29 @@ impl FakeHosts {
         );
     }
 
-    /// Binds `name` to the session of `other`, as a legacy duplicate is.
+    /// Binds `name` to the session of `other`, as a legacy duplicate is,
+    /// keeping its own Host generation.
     pub(crate) async fn share_session(&self, name: &str, other: &str) {
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
         )
         .await
         .unwrap();
-        sqlx::query(
-            "UPDATE agent_checkpoint_binding_authorities SET session_id = ?2, \
-             runtime_workspace_id = ?3 WHERE agent_id = ?1",
-        )
-        .bind(name)
-        .bind(format!("{other}-session"))
-        .bind(format!("{other}-workspace"))
-        .execute(&pool)
-        .await
-        .unwrap();
+        for statement in [
+            "UPDATE session_bindings SET session_id = \
+             (SELECT session_id FROM session_bindings WHERE agent_id = ?2) WHERE agent_id = ?1",
+            "UPDATE agent_checkpoint_binding_authorities SET (session_id, \
+             runtime_workspace_id) = (SELECT session_id, runtime_workspace_id \
+             FROM agent_checkpoint_binding_authorities WHERE agent_id = ?2) \
+             WHERE agent_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(name)
+                .bind(other)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
         pool.close().await;
     }
 
@@ -534,12 +540,21 @@ async fn agents_bound_to_one_session_are_probed_as_one_target() {
         hosts.add(name, OTHER).await;
     }
     hosts.share_session("b", "a").await;
+    let shared = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("b").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.binding.session_id, "a-session");
     hosts.show("a", resting(1));
     let mut recorder = Recorder::widening();
     HostPass::default()
         .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
+    // Both are targets, under one name: unlike `[a, a]`, hmux takes it.
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     // The Host answers for its own generation only.
     assert_eq!(recorder.last(), (true, names(&["a"])));
