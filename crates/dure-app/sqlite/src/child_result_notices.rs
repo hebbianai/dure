@@ -1,4 +1,6 @@
-use dure_app::{AgentInteractionSessionIdV1, ChildResultNoticeV1, DomainStoreErrorV1};
+use dure_app::{
+    AgentInteractionSessionIdV1, ChildResultNoticeV1, DomainStoreErrorV1, OperationIdV1,
+};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -40,23 +42,23 @@ impl SqliteDomainStore {
         .collect()
     }
 
-    /// The parent conversations in which a child's outcome waits.
-    pub async fn child_result_notice_conversations(
+    /// One child Run's part, in whichever parent conversation holds it.
+    pub async fn child_result_notice(
         &self,
-    ) -> Result<Vec<AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
+        operation_id: &OperationIdV1,
+    ) -> Result<Option<ChildResultNoticeV1>, DomainStoreErrorV1> {
         sqlx::query_scalar::<_, String>(
-            "SELECT DISTINCT interaction_session_id FROM child_result_notices \
-             WHERE json_extract(record_json, '$.pending') IS NOT NULL ORDER BY interaction_session_id",
+            "SELECT record_json FROM child_result_notices WHERE operation_id = ?1",
         )
-        .fetch_all(&self.pool)
+        .bind(operation_id.as_str())
+        .fetch_optional(&self.pool)
         .await
-        .map_err(|error| map_sqlx("read_child_result_notices", error))?
-        .into_iter()
-        .map(|id| {
-            AgentInteractionSessionIdV1::new(id)
-                .map_err(|error| crate::error::corrupt_identifier("child result notice", error))
+        .map_err(|error| map_sqlx("read_child_result_notice", error))?
+        .map(|source| {
+            serde_json::from_str(&source)
+                .map_err(|error| serialization("child result notice", error))
         })
-        .collect()
+        .transpose()
     }
 
     /// Replaces each child's part, together: a notice that changes changes

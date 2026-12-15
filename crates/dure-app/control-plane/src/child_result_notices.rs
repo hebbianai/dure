@@ -29,7 +29,9 @@ use dure_app::{
     ChildResultPendingNoticeV1, OperationIdV1,
 };
 
-use crate::agent_conversation_api::{AgentConversationApiErrorV1, InputState};
+use crate::agent_conversation_api::{
+    AgentConversationApiErrorV1, InputState, refused_steer_requeue_id,
+};
 use crate::agent_inbox::input_intent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
@@ -99,6 +101,8 @@ struct Notice<'a> {
     fresh: BTreeSet<OperationIdV1>,
     /// Whether what waits differs from what the waiting notice says.
     changed: bool,
+    /// The ID a new notice that waits takes in this pass.
+    next_id: AgentClientMessageIdV1,
     now: i64,
 }
 
@@ -124,6 +128,7 @@ impl<'a> Notice<'a> {
             others: Vec::new(),
             fresh: BTreeSet::new(),
             changed: false,
+            next_id: new_notice_id()?,
             now: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
         })
     }
@@ -141,7 +146,18 @@ impl<'a> Notice<'a> {
             })
             .collect();
         for id in ids {
-            match self.input_state(&id).await? {
+            let (id, state) = match self.input_state(&id).await? {
+                // A steer its provider refused, which a crash kept from being
+                // recorded under the ID it was queued under then.
+                InputState::SteerRefused => {
+                    let queued = refused_steer_requeue_id(&id).map_err(failed)?;
+                    let state = self.input_state(&queued).await?;
+                    self.repoint(&id, &queued);
+                    (queued, state)
+                }
+                state => (id, state),
+            };
+            match state {
                 InputState::Queued if self.waiting.is_none() => self.waiting = Some(id),
                 InputState::Queued => {
                     self.others.push(id);
@@ -156,54 +172,45 @@ impl<'a> Notice<'a> {
     }
 
     async fn apply(&mut self, update: NoticeUpdate) -> Result<(), BackendDispatchError> {
-        let part = self.parts.get(&update.operation_id);
-        let new = update.outcome.as_ref().filter(|outcome| {
-            !part.is_some_and(|part| {
-                heard(part, &outcome.marker)
-                    || part
-                        .pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.marker == outcome.marker)
-            })
-        });
-        let delivered_alone = match new {
+        let NoticeUpdate {
+            operation_id,
+            outcome,
+        } = update;
+        let known = self.parts.get(&operation_id);
+        // Nothing to report, or back at what its parent heard: nothing of it
+        // waits.
+        let outcome =
+            outcome.filter(|outcome| !known.is_some_and(|part| heard(part, &outcome.marker)));
+        let waiting = known.and_then(|part| part.pending.as_ref());
+        if let (Some(outcome), Some(waiting)) = (&outcome, waiting)
+            && waiting.marker == outcome.marker
+        {
+            return Ok(());
+        }
+        let delivered_alone = match &outcome {
             Some(outcome) => self.delivered_alone(&outcome.earlier_input_id).await?,
             None => false,
         };
-        let holder = match &self.waiting {
-            Some(waiting) => waiting.clone(),
-            None => new_notice_id()?,
-        };
+        let holder = self.waiting.clone().unwrap_or_else(|| self.next_id.clone());
         let conversation = &self.binding.interaction_session_id;
         let now = self.now;
         let part = self
             .parts
-            .entry(update.operation_id.clone())
+            .entry(operation_id.clone())
             .or_insert_with(|| ChildResultNoticeV1 {
                 schema_version: CHILD_RESULT_NOTICE_SCHEMA_VERSION_V1,
-                operation_id: update.operation_id.clone(),
+                operation_id: operation_id.clone(),
                 interaction_session_id: conversation.clone(),
                 heard: None,
                 heard_turn: None,
                 pending: None,
                 updated_at_ms: now,
             });
-        let Some(outcome) = update
-            .outcome
-            .filter(|outcome| !heard(part, &outcome.marker))
-        else {
-            // Nothing to report, or back at what its parent heard: nothing
-            // of it waits.
-            self.changed |= part.pending.take().is_some();
+        let replaced = part.pending.take().is_some();
+        self.changed |= replaced;
+        let Some(outcome) = outcome else {
             return Ok(());
         };
-        if part
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.marker == outcome.marker)
-        {
-            return Ok(());
-        }
         part.pending = Some(ChildResultPendingNoticeV1 {
             marker: outcome.marker,
             outcome: outcome.outcome,
@@ -214,7 +221,7 @@ impl<'a> Notice<'a> {
         if delivered_alone {
             part.hear_pending();
         } else {
-            self.fresh.insert(update.operation_id);
+            self.fresh.insert(operation_id);
             self.changed = true;
         }
         Ok(())
@@ -229,16 +236,19 @@ impl<'a> Notice<'a> {
         if !self.changed {
             return Ok(());
         }
-        if let Some(waiting) = self.waiting.clone() {
+        if self.waiting.is_some() {
             let fresh = std::mem::take(&mut self.fresh);
             self.steer(&fresh).await?;
+        }
+        while let Some(waiting) = self.waiting.take() {
             if self.revise(&waiting).await? {
                 return Ok(());
             }
             // A turn took it, or it was withdrawn, just now: what it said is
-            // heard, and the rest goes in a notice of its own.
+            // heard. Another notice a crash left queued takes the rest in
+            // its place, or a new one does.
             self.hear_said_by(&waiting);
-            self.waiting = None;
+            self.waiting = (!self.others.is_empty()).then(|| self.others.remove(0));
         }
         self.send_new().await
     }
@@ -272,32 +282,40 @@ impl<'a> Notice<'a> {
     }
 
     /// Gives the notice that waits the words for every waiting part, or
-    /// withdraws it when none waits. False when a turn took it, or it was
-    /// withdrawn, before.
+    /// withdraws it, once recorded, when none waits. False when a turn took
+    /// it, or it was withdrawn, before.
     async fn revise(
         &mut self,
         waiting: &AgentClientMessageIdV1,
     ) -> Result<bool, BackendDispatchError> {
         let entries = self.entries(|_| true);
         if entries.is_empty() {
-            self.withdraw(waiting).await?;
-            self.waiting = None;
+            self.others.push(waiting.clone());
             return Ok(true);
         }
-        let revised = self
-            .state
-            .agent_conversations
-            .revise_queued(
-                &self.binding.interaction_session_id,
-                waiting,
-                &notice_text(&entries),
-            )
-            .await
-            .map_err(failed)?;
-        if revised != InputState::Queued {
-            return Ok(false);
+        let says_it = self.said_by(waiting, &self.recorded) == self.said_by(waiting, &self.parts)
+            && self.parts.values().all(|part| {
+                part.pending
+                    .as_ref()
+                    .is_none_or(|pending| &pending.input_id == waiting)
+            });
+        if !says_it {
+            let revised = self
+                .state
+                .agent_conversations
+                .revise_queued(
+                    &self.binding.interaction_session_id,
+                    waiting,
+                    &notice_text(&entries),
+                )
+                .await
+                .map_err(failed)?;
+            if revised != InputState::Queued {
+                return Ok(false);
+            }
         }
         self.hold(waiting);
+        self.waiting = Some(waiting.clone());
         Ok(true)
     }
 
@@ -310,7 +328,7 @@ impl<'a> Notice<'a> {
         }
         let intent = input_intent(
             self.binding,
-            new_notice_id()?.to_string(),
+            self.next_id.to_string(),
             notice_text(&entries),
         )?;
         // Recorded first, so a crash before it reaches the conversation
@@ -345,16 +363,41 @@ impl<'a> Notice<'a> {
     /// Every part that still says what the store recorded in this notice is
     /// heard: the notice said it.
     fn hear_said_by(&mut self, notice: &AgentClientMessageIdV1) {
+        let said = self.said_by(notice, &self.recorded);
         for part in self.parts.values_mut() {
-            let said = self
-                .recorded
-                .get(&part.operation_id)
-                .and_then(|recorded| recorded.pending.as_ref())
-                .filter(|recorded| &recorded.input_id == notice);
-            if let (Some(said), Some(pending)) = (said, &part.pending)
-                && said.marker == pending.marker
-            {
+            if part.pending.as_ref().is_some_and(|pending| {
+                said.contains(&(part.operation_id.clone(), pending.marker.clone()))
+            }) {
                 part.hear_pending();
+            }
+        }
+    }
+
+    /// The outcomes these parts hold in this notice.
+    fn said_by(
+        &self,
+        notice: &AgentClientMessageIdV1,
+        parts: &BTreeMap<OperationIdV1, ChildResultNoticeV1>,
+    ) -> BTreeSet<(OperationIdV1, String)> {
+        parts
+            .values()
+            .filter_map(|part| {
+                let pending = part.pending.as_ref()?;
+                (&pending.input_id == notice)
+                    .then(|| (part.operation_id.clone(), pending.marker.clone()))
+            })
+            .collect()
+    }
+
+    /// Points the parts held by one notice at another.
+    fn repoint(&mut self, from: &AgentClientMessageIdV1, to: &AgentClientMessageIdV1) {
+        for pending in self
+            .parts
+            .values_mut()
+            .filter_map(|part| part.pending.as_mut())
+        {
+            if &pending.input_id == from {
+                pending.input_id = to.clone();
             }
         }
     }

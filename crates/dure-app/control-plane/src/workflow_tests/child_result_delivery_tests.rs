@@ -1355,6 +1355,13 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     assert!(busy.queue(&state).await.is_empty());
     assert_eq!(busy.provider.steered().len(), 2);
     assert_eq!(busy.provider.inputs().len(), 1);
+    let part = state
+        .store
+        .child_result_notice(&busy.child.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(part.pending, None);
     assert!(prompt_deliverer.requests().is_empty());
 }
 
@@ -2146,4 +2153,46 @@ async fn a_heard_dialog_that_closes_on_the_heard_turn_repeats_nothing_nor_after_
     }
     assert_eq!(lead.provider.steered().len(), 2);
     assert!(lead.queue(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_restarted_control_plane_keeps_a_waiting_dialog_in_its_place() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let mut lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.provider.lack_steering();
+    let lead_id = lead.lead.binding.agent_id.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    lead.end_turn(&state).await;
+    crate::agent_conversation::continuation::advance(&state, &lead_id, None)
+        .await
+        .unwrap();
+    lead.open_dialog(&state, 0);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-5** has a dialog open")
+    );
+
+    // A restarted control plane knows the turn the lead heard before it
+    // looks at the child, so the dialog keeps its place and its notice.
+    let mut restarted = ChildResultDeliveries::new(&state);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut restarted)
+            .await
+            .unwrap();
+    }
+    assert_eq!(lead.queue(&state).await, queue);
+    assert_eq!(lead.provider.inputs().len(), 1);
 }

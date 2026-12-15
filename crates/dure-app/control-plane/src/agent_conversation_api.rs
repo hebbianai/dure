@@ -334,13 +334,21 @@ fn held(intent: &AgentStartTurnIntentV1, state: InputState) -> HeldInput {
 fn refused_steer_requeue(
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentStartTurnIntentV1, AgentConversationApiErrorV1> {
-    let id = format!("{}-queued", intent.client_message_id.as_str());
+    let id = refused_steer_requeue_id(&intent.client_message_id)?;
     let invalid = |_| AgentConversationApiErrorV1::RequestInvalid;
     Ok(AgentStartTurnIntentV1 {
-        turn_id: dure_app::AgentTurnIdV1::new(id.clone()).map_err(invalid)?,
-        client_message_id: dure_app::AgentClientMessageIdV1::new(id).map_err(invalid)?,
+        turn_id: dure_app::AgentTurnIdV1::new(id.as_str()).map_err(invalid)?,
+        client_message_id: id,
         ..intent.clone()
     })
+}
+
+/// The ID input is queued under after its provider refused it as a steer.
+pub(crate) fn refused_steer_requeue_id(
+    id: &dure_app::AgentClientMessageIdV1,
+) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
+    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+        .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
 impl<S> AgentConversationApi<S>

@@ -96,9 +96,6 @@ pub(crate) struct ChildResultDeliveries {
     seen_links: usize,
     /// Which chat conversations changed since they were last read.
     changes: broadcast::Receiver<AgentConversationNotificationV1>,
-    /// Whether the conversations whose notices an earlier control plane
-    /// left waiting were read, so their children are followed again.
-    waiting_read: bool,
 }
 
 impl ChildResultDeliveries {
@@ -110,7 +107,6 @@ impl ChildResultDeliveries {
             children: BTreeMap::new(),
             seen_links: 0,
             changes: state.agent_conversations.notifications(),
-            waiting_read: false,
         }
     }
 
@@ -243,12 +239,6 @@ pub(crate) async fn tick(
     deliveries.forget_changed_conversations();
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
-    if !deliveries.waiting_read
-        && let Ok(waiting) = state.store.child_result_notice_conversations().await
-    {
-        notices.extend(waiting.into_iter().map(|id| (id, Default::default())));
-        deliveries.waiting_read = true;
-    }
     for (operation_id, child) in &mut deliveries.children {
         if !child.finished && child.retry_at_ms <= now {
             match deliver_outcome(state, operation_id, child).await {
@@ -375,23 +365,40 @@ async fn refresh_children(
 ) -> Result<(), BackendDispatchError> {
     state.run_links.refresh(state).await?;
     let (links, seen) = state.run_links.since(deliveries.seen_links);
+    // What a Chat parent heard of each child, and what waits for it, as an
+    // earlier control plane recorded it, before the child is observed.
+    let mut parts = Vec::with_capacity(links.len());
+    for link in &links {
+        parts.push(
+            state
+                .store
+                .child_result_notice(&link.operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?,
+        );
+    }
     deliveries.seen_links = seen;
-    for link in links {
-        deliveries
-            .children
-            .entry(link.operation_id)
-            .or_insert(LinkedChild {
-                agent_id: link.agent_id,
-                name: link.name,
-                parent: link.parent,
-                delivered: None,
-                heard_turn: None,
-                waiting_in: None,
-                failures: 0,
-                retry_at_ms: 0,
-                finished: false,
-                conversation: None,
-            });
+    for (link, part) in links.into_iter().zip(parts) {
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            deliveries.children.entry(link.operation_id)
+        else {
+            continue;
+        };
+        let child = entry.insert(LinkedChild {
+            agent_id: link.agent_id,
+            name: link.name,
+            parent: link.parent,
+            delivered: None,
+            heard_turn: None,
+            waiting_in: None,
+            failures: 0,
+            retry_at_ms: 0,
+            finished: false,
+            conversation: None,
+        });
+        if let Some(part) = part {
+            child.take_in(&part);
+        }
     }
     Ok(())
 }
@@ -1850,7 +1857,6 @@ mod tests {
                 .collect(),
             seen_links: 0,
             changes,
-            waiting_read: true,
         };
         let change = |id: &str, kinds: Vec<AgentConversationNotificationKindV1>| {
             AgentConversationNotificationV1 {

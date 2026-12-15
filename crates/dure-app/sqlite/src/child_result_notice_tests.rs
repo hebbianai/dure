@@ -46,8 +46,18 @@ async fn the_parts_of_one_notice_are_replaced_together() {
         first
     );
     assert_eq!(
-        store.child_result_notice_conversations().await.unwrap(),
-        std::slice::from_ref(&conversation)
+        store
+            .child_result_notice(&first[1].operation_id)
+            .await
+            .unwrap(),
+        Some(first[1].clone())
+    );
+    assert_eq!(
+        store
+            .child_result_notice(&OperationIdV1::new("work-9").unwrap())
+            .await
+            .unwrap(),
+        None
     );
 
     let mut heard = notice("work-5", None);
@@ -58,19 +68,6 @@ async fn the_parts_of_one_notice_are_replaced_together() {
         store.child_result_notices(&conversation).await.unwrap(),
         replaced
     );
-
-    // Nothing waits once every part is heard.
-    let mut quiet = replaced.clone();
-    quiet[1].hear_pending();
-    store.put_child_result_notices(&quiet).await.unwrap();
-    assert!(
-        store
-            .child_result_notice_conversations()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    store.put_child_result_notices(&replaced).await.unwrap();
 
     // An invalid part refuses the whole write.
     let mut invalid = notice("work-7", Some("notice-3"));
