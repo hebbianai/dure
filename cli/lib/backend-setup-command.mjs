@@ -1,4 +1,3 @@
-import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
@@ -13,6 +12,7 @@ import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
+import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
@@ -23,8 +23,6 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 // another computer. `backend prepare` runs on the backend's own host.
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
-export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
-const PROFILES_REMOVE_USAGE = "dure profiles remove <ID> [--json]";
 const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
 const PROGRESS = Object.freeze({
@@ -34,8 +32,6 @@ const PROGRESS = Object.freeze({
   check: () =>
     "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
 });
-
-const HELP_ARGUMENTS = new Set(["-h", "--help"]);
 
 /** Run `perform` and print its report, or its error report and exit 2. */
 async function reportOutcome(opts, perform, { format, errorReport }) {
@@ -79,7 +75,7 @@ export function backendSetupProgress({ stage, name }) {
 }
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.
- * `help` is the command's own, which a refusal prints too. `flags` are the
+ * `help` is the command's own, which a refusal prints. `flags` are the
  * boolean options this command takes besides `--json`. A command that
  * `readsOnly` changes nothing here: it reads the profiles as they are, with
  * none where there is no catalog, and never starts this computer's backend. */
@@ -90,10 +86,6 @@ async function runHostCommand(
   { perform, format, errorReport, flags = [], readsOnly = false },
 ) {
   const args = opts.rest.slice(1);
-  if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
-    process.stdout.write(`${help}\n`);
-    return;
-  }
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
   // `--check` belongs to the command that reads only.
   if (!request || opts.backendSpecified || (opts.check && !readsOnly)) context.fail(help);
@@ -138,8 +130,7 @@ function optionName(flag) {
 
 /** `dure profiles add <ID> --host <HOST>`: pin a backend already running there. */
 export function runProfilesAddCommand(opts, context) {
-  const help = `Usage: ${PROFILES_ADD_USAGE}\n${APP_SSH_HOST_ID_SOURCE}\n${providerSignInNext()}`;
-  return runHostCommand(opts, context, help, {
+  return runHostCommand(opts, context, formatSubcommandHelp(PROFILES_COMMANDS, "add"), {
     perform: addSshBackendProfile,
     format: formatBackendProfileAddReport,
     errorReport: backendProfileAddErrorReport,
@@ -180,7 +171,7 @@ function profileIdArgument(opts, context, usage) {
 /** `dure profiles remove <ID>`: take SSH profile `<ID>` out, with the host
  * keys it pinned. It needs no app and connects to nothing. */
 export async function runProfilesRemoveCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, PROFILES_REMOVE_USAGE);
+  const profileId = profileIdArgument(opts, context, commandUsage(PROFILES_COMMANDS, "remove"));
   await reportOutcome(
     opts,
     async () => ({
