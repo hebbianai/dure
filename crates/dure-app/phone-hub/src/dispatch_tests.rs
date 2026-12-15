@@ -391,17 +391,27 @@ fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
     assert!(ask(&TestHub::start(|services| services), "n.1").is_empty());
 
     let store = Arc::new(crate::notice::NoticeStore::default());
+    let hub = TestHub::start({
+        let store = Arc::clone(&store);
+        move |services| services.keeping_notices(store)
+    });
+    // Kept for this phone, and one for another phone only.
     store.keep(
         "n.1",
         "Build is green",
         Some("build box"),
         "managed_1",
+        vec![hub.phone_id().to_string()],
         std::time::Instant::now(),
     );
-    let hub = TestHub::start({
-        let store = Arc::clone(&store);
-        move |services| services.keeping_notices(store)
-    });
+    store.keep(
+        "n.2",
+        "Build is green",
+        None,
+        "managed_1",
+        vec!["another-phone".to_string()],
+        std::time::Instant::now(),
+    );
     let read = |id: &str| notice::read(&mut ask(&hub, id).as_slice()).unwrap();
     assert_eq!(
         read("n.1"),
@@ -412,4 +422,5 @@ fn a_phone_reads_a_kept_notice_and_a_hub_without_notices_answers_nothing() {
         )
     );
     assert_eq!(read("n.unknown"), HubNoticeAnswer::gone());
+    assert_eq!(read("n.2"), HubNoticeAnswer::gone(), "another phone's");
 }

@@ -810,4 +810,175 @@ mod tests {
             assert_eq!(read(payload.as_bytes(), root.path()), None);
         }
     }
+
+    /// Every file under `root`, with its bytes.
+    fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// A computer behind a relay on one port, for an alert's two connections:
+    /// the session list that names the agent, then the notice. Its thread
+    /// returns what each connection asked.
+    fn computer_behind_a_relay(
+        catalog: HubCatalog,
+        notice: HubNoticeAnswer,
+    ) -> (String, String, std::thread::JoinHandle<Vec<String>>) {
+        use dure_hub_protocol::{catalog as wire, frame, hello, notice as said, relay};
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::io::Write as _;
+        let certified = rcgen::generate_simple_self_signed(vec!["hub.invalid".into()]).unwrap();
+        let der = CertificateDer::from(certified.cert.der().to_vec());
+        let fingerprint = dure_hub_protocol::fingerprint::of_der(&der);
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key)
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let relay_endpoint = listener.local_addr().unwrap().to_string();
+        let served = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _: relay::RelayHello =
+                    frame::read(&mut stream, relay::MAX_RELAY_FRAME_BYTES).unwrap();
+                let paired =
+                    frame::encode(&relay::RelayAnswer::Paired, relay::MAX_RELAY_FRAME_BYTES);
+                stream.write_all(&paired.unwrap()).unwrap();
+                let connection = rustls::ServerConnection::new(std::sync::Arc::clone(&config));
+                let mut tls = rustls::StreamOwned::new(connection.unwrap(), stream);
+                let greeting = hello::read_hello(&mut tls).unwrap();
+                tls.write_all(&hello::encode_ack("device-1", "phone").unwrap())
+                    .unwrap();
+                match greeting.request {
+                    HubRequest::Catalog => {
+                        asked.push("catalog".to_string());
+                        tls.write_all(&wire::encode(&catalog).unwrap()).unwrap();
+                    }
+                    HubRequest::NoticeV1 { notice: id } => {
+                        asked.push(format!("notice {id}"));
+                        tls.write_all(&said::encode(&notice).unwrap()).unwrap();
+                    }
+                    _ => asked.push("other".to_string()),
+                }
+                tls.flush().unwrap();
+            }
+            asked
+        });
+        (relay_endpoint, fingerprint, served)
+    }
+
+    /// The extension writes nothing while it reads a notice: not the words,
+    /// nor anything else, in the shared folder it reads its configuration
+    /// from (the Dure lead's condition on #2160).
+    #[test]
+    fn reading_a_notice_for_an_alert_leaves_the_shared_folder_as_it_was() {
+        let presentation = SessionPresentation {
+            project_name: Some("dure".into()),
+            ..SessionPresentation::default()
+        };
+        let catalog = HubCatalog {
+            hub_catalog_version: HUB_CATALOG_VERSION,
+            sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+        };
+        let canary = "canary-9e1b: tests pass.";
+        let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(
+            catalog,
+            HubNoticeAnswer::found(canary.into(), None, "managed_1".into()),
+        );
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(hub_store::HUB_STORE_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "version": hub_store::HUB_STORE_VERSION,
+                "hubs": [{
+                    "id": fingerprint,
+                    "box_label": "Laptop",
+                    "endpoint": "127.0.0.1:1",
+                    "fingerprint": fingerprint,
+                    "token": "device-token",
+                    "relay_endpoint": relay_endpoint,
+                    "server_id": "server-1",
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            AlertActions::path_in(root.path()),
+            serde_json::to_vec(&serde_json::json!({
+                "ownerCheck": false,
+                "details": true,
+                "approve": "Allow once",
+                "deny": "Deny",
+                "failed": "Dure could not answer that approval.",
+                "reply": "Reply",
+                "send": "Send",
+                "placeholder": "Message the agent",
+                "replyFailed": "Dure could not send that reply.",
+                "via": "via {server}",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let before = snapshot(root.path());
+        let payload = serde_json::json!({
+            "aps": {
+                "alert": { "title": "Dure", "body": "An agent sent you a message." },
+                "mutable-content": 1,
+            },
+            "dure": {
+                "session": "managed_1",
+                "kind": "message",
+                "hub": fingerprint,
+                "notice": "n.7f3a",
+            },
+        });
+        let text = read(&serde_json::to_vec(&payload).unwrap(), root.path());
+        assert_eq!(
+            text,
+            Some(AlertText {
+                title: "Fix the login · dure".into(),
+                subtitle: None,
+                body: canary.into(),
+                category: None,
+            })
+        );
+        assert_eq!(
+            served.join().unwrap(),
+            ["catalog".to_string(), "notice n.7f3a".to_string()]
+        );
+        let after = snapshot(root.path());
+        assert_eq!(after, before, "the extension wrote to its shared folder");
+        assert!(after.iter().all(|(_, bytes)| !bytes
+            .windows(canary.len())
+            .any(|window| window == canary.as_bytes())));
+    }
 }

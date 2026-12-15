@@ -2049,7 +2049,7 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
         to_phones(&service, "n.1", Some("managed_1")),
         NotSent("no_phone")
     );
-    phone_with_alerts(&service, "bb", PushPreference::Approvals).await;
+    let approvals_only = phone_with_alerts(&service, "bb", PushPreference::Approvals).await;
     assert_eq!(
         to_phones(&service, "n.1", Some("managed_1")),
         NotSent("no_phone")
@@ -2139,11 +2139,20 @@ async fn a_notice_is_queued_for_a_phone_only_when_something_can_send_it() {
             "notice": "n.2",
         }))
     );
+    // Only the phone it was pushed to reads it; one whose alerts take no
+    // messages is told it is gone.
     assert_eq!(
         service
             .notices
             .store
-            .answer("n.2", std::time::Instant::now()),
+            .answer("n.2", &approvals_only, std::time::Instant::now()),
+        dure_hub_protocol::notice::HubNoticeAnswer::gone()
+    );
+    assert_eq!(
+        service
+            .notices
+            .store
+            .answer("n.2", &phone, std::time::Instant::now()),
         dure_hub_protocol::notice::HubNoticeAnswer::found(
             "canary-phone-7d2e".into(),
             None,

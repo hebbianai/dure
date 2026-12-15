@@ -956,18 +956,20 @@ impl PhoneHubService {
     /// registered with it.
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
-        let (alerting, subject) = match self.notice_route(notice.key, agent_id) {
+        let (alerting, subject, phones) = match self.notice_route(notice.key, agent_id) {
             Ok(route) => route,
             Err(not_sent) => return not_sent,
         };
         let Ok(notice_id) = PushId::try_from(notice.id.to_string()) else {
             return PhonePart::NotSent("no_agent");
         };
+        // Only the phones it is pushed to may read it.
         self.notices.store.keep(
             notice.id,
             notice.text,
             notice.server,
             subject.as_str(),
+            phones,
             Instant::now(),
         );
         let alert = Alert {
@@ -1000,15 +1002,15 @@ impl PhoneHubService {
         self.notice_route(key, None).map(drop)
     }
 
-    /// The phones a notice from the sender `key` would go to now and the
-    /// key they list it under, or why it would go to none. `agent_id` is the
+    /// The phones a notice from the sender `key` would go to now, the key
+    /// they list it under and those phones' ids, or why it would go to none. `agent_id` is the
     /// agent's own id when the sender is one of this backend's; a muted
     /// seat holds either.
     fn notice_route(
         &self,
         key: Option<&str>,
         agent_id: Option<&str>,
-    ) -> Result<(Alerting, PushId), PhonePart> {
+    ) -> Result<(Alerting, PushId, Vec<String>), PhonePart> {
         let Some(key) = key else {
             return Err(PhonePart::NotSent("no_agent"));
         };
@@ -1045,7 +1047,8 @@ impl PhoneHubService {
         let Ok(subject) = PushId::try_from(key.to_string()) else {
             return Err(PhonePart::NotSent("no_agent"));
         };
-        Ok((alerting, subject))
+        let phones = takers.into_iter().map(|device| device.device_id).collect();
+        Ok((alerting, subject, phones))
     }
 }
 

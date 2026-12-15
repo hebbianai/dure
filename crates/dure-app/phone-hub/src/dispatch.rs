@@ -55,15 +55,18 @@ pub(super) fn serve(
         | HubRequest::TeamJoinV1 { .. }
         | HubRequest::RedeemOfferV1 { .. } => {}
 
-        // A notice's text, by the id its alert named. A hub that keeps none
-        // answers it as one that predates the question.
+        // A notice's text, by the id its alert named, for a phone it was
+        // sent to. A hub that keeps none answers it as one that predates the
+        // question.
         HubRequest::NoticeV1 { notice } => {
             if let Some(notices) = hub.notices {
                 write_frame(
                     &mut tls,
-                    dure_hub_protocol::notice::encode(
-                        &notices.answer(&notice, std::time::Instant::now()),
-                    ),
+                    dure_hub_protocol::notice::encode(&notices.answer(
+                        &notice,
+                        &device.device_id,
+                        std::time::Instant::now(),
+                    )),
                     "the notice",
                 );
             }

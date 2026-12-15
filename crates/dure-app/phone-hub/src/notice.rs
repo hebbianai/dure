@@ -209,6 +209,9 @@ struct Kept {
     server: Option<String>,
     /// The key the phones list its sender under.
     key: String,
+    /// The paired phones it is for: those whose alerts take messages when it
+    /// was kept. No other phone reads it.
+    phones: Vec<String>,
     at: Instant,
 }
 
@@ -238,15 +241,24 @@ impl NoticeStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keep the notice `id` for its phones from `now`, dropping the oldest
-    /// past [`MAX_KEPT`].
-    pub fn keep(&self, id: &str, text: &str, server: Option<&str>, key: &str, now: Instant) {
+    /// Keep the notice `id` from the sender `key` for the paired `phones`
+    /// from `now`, dropping the oldest past [`MAX_KEPT`].
+    pub fn keep(
+        &self,
+        id: &str,
+        text: &str,
+        server: Option<&str>,
+        key: &str,
+        phones: Vec<String>,
+        now: Instant,
+    ) {
         let mut kept = self.kept();
         kept.push_back(Kept {
             id: id.to_string(),
             text: text.to_string(),
             server: server.map(str::to_string),
             key: key.to_string(),
+            phones,
             at: now,
         });
         while kept.len() > MAX_KEPT {
@@ -254,9 +266,9 @@ impl NoticeStore {
         }
     }
 
-    /// What a phone asking for `id` at `now` is told. One answer for every
-    /// miss.
-    pub fn answer(&self, id: &str, now: Instant) -> HubNoticeAnswer {
+    /// What the paired phone `phone` asking for `id` at `now` is told: the
+    /// notice only if it was for that phone. One answer for every miss.
+    pub fn answer(&self, id: &str, phone: &str, now: Instant) -> HubNoticeAnswer {
         let mut kept = self.kept();
         while kept
             .front()
@@ -265,7 +277,7 @@ impl NoticeStore {
             kept.pop_front();
         }
         kept.iter()
-            .find(|notice| notice.id == id)
+            .find(|notice| notice.id == id && notice.phones.iter().any(|kept| kept == phone))
             .map_or_else(HubNoticeAnswer::gone, |notice| {
                 HubNoticeAnswer::found(
                     notice.text.clone(),
@@ -285,13 +297,49 @@ impl NoticeStore {
 mod tests {
     use super::*;
 
+    const PHONE: &str = "device-1";
+
+    /// A notice is read only by the phones it was for: another paired phone,
+    /// one whose alerts take no messages included, is told it is gone.
+    #[test]
+    fn a_kept_notice_is_read_only_by_the_phones_it_was_for() {
+        let store = NoticeStore::default();
+        let now = Instant::now();
+        store.keep(
+            "n.1",
+            "canary-1",
+            None,
+            "managed_1",
+            vec![PHONE.into(), "device-2".into()],
+            now,
+        );
+        for phone in [PHONE, "device-2"] {
+            assert_eq!(
+                store.answer("n.1", phone, now),
+                HubNoticeAnswer::found("canary-1".into(), None, "managed_1".into())
+            );
+        }
+        for other in ["device-3", ""] {
+            assert_eq!(store.answer("n.1", other, now), HubNoticeAnswer::gone());
+        }
+        store.keep("n.2", "canary-2", None, "managed_1", Vec::new(), now);
+        assert_eq!(store.answer("n.2", PHONE, now), HubNoticeAnswer::gone());
+    }
+
     #[test]
     fn a_kept_notice_is_read_for_ten_minutes_and_among_the_newest_sixty_four() {
         let store = NoticeStore::default();
         let start = Instant::now();
-        store.keep("n.1", "canary-1", Some("build box"), "managed_1", start);
+        store.keep(
+            "n.1",
+            "canary-1",
+            Some("build box"),
+            "managed_1",
+            vec![PHONE.into()],
+            start,
+        );
         assert_eq!(
-            store.answer("n.1", start + KEPT_FOR - Duration::from_millis(1)),
+            store.answer("n.1", PHONE, start + KEPT_FOR - Duration::from_millis(1)),
             HubNoticeAnswer::found(
                 "canary-1".into(),
                 Some("build box".into()),
@@ -299,10 +347,13 @@ mod tests {
             )
         );
         assert_eq!(
-            store.answer("n.1", start + KEPT_FOR),
+            store.answer("n.1", PHONE, start + KEPT_FOR),
             HubNoticeAnswer::gone()
         );
-        assert_eq!(store.answer("n.unknown", start), HubNoticeAnswer::gone());
+        assert_eq!(
+            store.answer("n.unknown", PHONE, start),
+            HubNoticeAnswer::gone()
+        );
 
         for id in 0..=MAX_KEPT {
             store.keep(
@@ -310,21 +361,22 @@ mod tests {
                 "text",
                 None,
                 "agent-1",
+                vec![PHONE.into()],
                 start + KEPT_FOR,
             );
         }
         assert_eq!(
-            store.answer("n.0", start + KEPT_FOR),
+            store.answer("n.0", PHONE, start + KEPT_FOR),
             HubNoticeAnswer::gone()
         );
         assert_eq!(
-            store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
+            store.answer(&format!("n.{MAX_KEPT}"), PHONE, start + KEPT_FOR),
             HubNoticeAnswer::found("text".into(), None, "agent-1".into())
         );
         assert!(!format!("{store:?}").contains("text"));
         store.clear();
         assert_eq!(
-            store.answer(&format!("n.{MAX_KEPT}"), start + KEPT_FOR),
+            store.answer(&format!("n.{MAX_KEPT}"), PHONE, start + KEPT_FOR),
             HubNoticeAnswer::gone()
         );
     }

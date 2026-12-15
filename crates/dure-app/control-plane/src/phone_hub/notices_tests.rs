@@ -342,9 +342,14 @@ fn nothing_that_holds_a_notice_prints_its_text() {
     .unwrap();
     let home = tempfile::tempdir().unwrap();
     let notices = notices(home.path());
-    notices
-        .store
-        .keep("n.1", CANARY, Some(CANARY), "managed_1", Instant::now());
+    notices.store.keep(
+        "n.1",
+        CANARY,
+        Some(CANARY),
+        "managed_1",
+        vec!["device-1".into()],
+        Instant::now(),
+    );
     for printed in [
         format!("{request:?}"),
         format!("{notify:?}"),
