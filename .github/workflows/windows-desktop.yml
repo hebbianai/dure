@@ -1,8 +1,8 @@
 name: Windows desktop installer
 
-# A pull request builds it only when it changes what is particular to Windows
-# (the plan job). Nothing else checks the Windows app, the merge queue included, so
-# a scheduled run builds main every night and opens an issue when that fails.
+# A pull request builds it only with the label "ci: macos" (the plan job). Nothing
+# else checks the Windows app, the merge queue included, so a scheduled run builds
+# main every night and opens an issue when that fails.
 on:
   schedule:
     # 03:17 in Seoul, off the hour.
@@ -46,8 +46,9 @@ env:
   BUILD_REF: ${{ inputs.ref || github.sha }}
 
 jobs:
-  # The supply takes a hosted macOS runner for 17 minutes, so most pull requests
-  # leave the build to the nightly run (scripts/lib/windows-installer-paths.mjs).
+  # The supply takes a hosted macOS runner for 17 minutes, which the merge queue
+  # would wait for, so a pull request leaves the build to the nightly run unless
+  # it has the label "ci: macos" (scripts/windows-installer-plan.mjs).
   # A Dependabot pull request skips the whole build when it opens or updates: the
   # nightly Dependabot batch (dependabot-windows-batch.yml) dispatches it on the
   # pull request's branch. That batch knows by a skipped run of this workflow that
@@ -248,12 +249,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           TITLE: The nightly Windows installer build of main failed
         run: |
-          body="The [nightly build]($RUN_URL) of $GITHUB_SHA did not finish with a working Windows installer. Pull requests build it only for changes particular to Windows, so any change since the last good night can be the cause."
+          body="The [nightly build]($RUN_URL) of $GITHUB_SHA did not finish with a working Windows installer. Pull requests build it only with the label \"ci: macos\", so any change since the last good night can be the cause."
           # Only an issue that this workflow's own token opened.
           issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
             --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
           if [ -n "$issue" ]; then
             gh issue comment "$issue" --body "$body"
           else
-            gh issue create --title "$TITLE" --body "$body"
+            gh issue create --title "$TITLE" --body "$body" --label bug --label platform:windows
           fi

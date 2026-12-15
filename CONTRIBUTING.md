@@ -886,10 +886,9 @@ The [Windows installer workflow](.github/workflows/windows-desktop.yml) builds
 the installer and starts the packaged app. It is not part of
 `Public repository checks` either, and the merge queue does not run it. It
 builds `main` every night, opening an issue when that fails, and a pull request
-only when that changes [what is particular to
-Windows](scripts/lib/windows-installer-paths.mjs) or has the label `ci: macos`,
-because its inputs take a hosted macOS runner for 17 minutes. For a risky
-change, start it on the branch:
+only when that has the label `ci: macos`, because its inputs take a hosted macOS
+runner for 17 minutes that the merge queue would otherwise wait for. For a
+change to Windows code, set the label before the push or start it on the branch:
 `gh workflow run windows-desktop.yml --ref <branch>`.
 
 Hosted macOS runners are the account's scarcest runners, and main and release

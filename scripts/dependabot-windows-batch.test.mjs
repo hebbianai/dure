@@ -208,6 +208,9 @@ describe("the Windows desktop installer on Dependabot pull requests", () => {
       const first = run("");
       expect(first).toContain(`issue create --title ${step.env.TITLE} --body`);
       expect(first).toContain("https://example.invalid/run/1");
+      // Labelled, so it shows up with the other Windows defects.
+      expect(first).toContain("--label bug --label platform:windows");
+      expect(first).toContain('only with the label "ci: macos"');
       // A stranger's issue of the same title doesn't count.
       expect(first).toContain(`api repos/${repository}/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100 --jq`);
       const next = run("12");
