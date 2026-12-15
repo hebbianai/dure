@@ -6,7 +6,8 @@
 //! connections ask again; open ones stay until they close. Backend profiles
 //! that pinned a copy keep it (#1935), and the Host's key details name them.
 //!
-//! These answer the app's windows only, never the CLI's control server.
+//! Only the app's windows change them. The CLI's control server reads the
+//! lines for `dure client host key --wait`, and changes nothing.
 
 use super::{read_bounded, replace, DureKeys, Locked, Said};
 use serde::Serialize;
@@ -122,11 +123,7 @@ impl DureKeys {
     /// Every key Dure's known_hosts trusts, each with the backend profiles
     /// that pinned a copy.
     pub(crate) fn accepted(&self) -> Result<Vec<AcceptedKey>, String> {
-        let Some(bytes) = read_bounded(&self.known_hosts())? else {
-            return Ok(Vec::new());
-        };
-        let mut keys: Vec<AcceptedKey> =
-            String::from_utf8_lossy(&bytes).lines().filter_map(parse).collect();
+        let mut keys = self.accepted_lines()?;
         if !keys.is_empty() {
             let pins = self.dir.parent().map(profile_pins).unwrap_or_default();
             for key in &mut keys {
@@ -138,6 +135,15 @@ impl DureKeys {
             }
         }
         Ok(keys)
+    }
+
+    /// Every key Dure's known_hosts trusts, without the profiles. The file is
+    /// only ever replaced whole, so this needs no lock.
+    pub(super) fn accepted_lines(&self) -> Result<Vec<AcceptedKey>, String> {
+        let Some(bytes) = read_bounded(&self.known_hosts())? else {
+            return Ok(Vec::new());
+        };
+        Ok(String::from_utf8_lossy(&bytes).lines().filter_map(parse).collect())
     }
 
     /// Takes back what `goes` picks, under the lock. Where the lock can't be
@@ -161,6 +167,15 @@ impl DureKeys {
         self.forget_host(host_id)
     }
 
+    /// Whether the Host `host_id` was removed while this app runs. Its mark
+    /// is kept in memory, so this needs no lock.
+    pub(super) fn removed(&self, host_id: &str) -> bool {
+        REMOVED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&(self.dir.clone(), host_id.to_string()))
+    }
+
     /// The Host `host_id` is registered: newly, or still, after a removal that
     /// failed. Its keys may be accepted again.
     pub(crate) fn host_registered(&self, host_id: &str) {
@@ -170,10 +185,10 @@ impl DureKeys {
             .remove(&(self.dir.clone(), host_id.to_string()));
     }
 
-    /// Takes back every key accepted for the Host `host_id`, and ends the ask
-    /// it waits on, as it is removed or dialled elsewhere. A decline stays
-    /// with its name. Answers how many lines went.
-    fn forget_host(&self, host_id: &str) -> Result<usize, String> {
+    /// Takes back every key accepted for the Host `host_id`, and ends its
+    /// asks, as it is removed or dialled elsewhere. A decline stays with its
+    /// name. Answers how many lines went.
+    pub(super) fn forget_host(&self, host_id: &str) -> Result<usize, String> {
         let locked = match self.lock() {
             Ok(locked) => locked,
             Err(_) if !self.known_hosts().exists() && !self.dir.join("key-asks.json").exists() => {
@@ -183,7 +198,7 @@ impl DureKeys {
         };
         let gone = locked.take_out(|key| key.host_id == host_id)?;
         // A card left for it is never shown without its Host, nor answered.
-        if let Err(failure) = locked.forget_waiting(host_id) {
+        if let Err(failure) = locked.forget_asks(host_id) {
             eprintln!("[ssh] the ask of a Host that went was not ended: {failure}");
         }
         Ok(gone.len())
@@ -193,10 +208,7 @@ impl DureKeys {
 impl Locked<'_> {
     /// Whether the Host `host_id` was removed while this app runs.
     pub(in crate::ssh) fn host_removed(&self, host_id: &str) -> bool {
-        REMOVED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(self.keys.dir.clone(), host_id.to_string()))
+        self.keys.removed(host_id)
     }
 
     /// Takes out of Dure's known_hosts every line of its own that `goes`
