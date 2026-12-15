@@ -16,7 +16,6 @@ members = ["agent-provider"]
 [dependencies]
 fs2 = "0.4"
 hebbian-agent-provider = { path = "agent-provider" }
-hebbian-bounded-process = { path = "../hebbian-bounded-process" }
 libc = "0.2"
 
 [dev-dependencies]

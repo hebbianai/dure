@@ -60,21 +60,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "hebbian-bounded-process"
-version = "0.1.0"
-dependencies = [
- "libc",
- "tempfile",
- "windows-sys",
-]
-
-[[package]]
 name = "hebbian-process-sampler"
 version = "0.1.0"
 dependencies = [
  "fs2",
  "hebbian-agent-provider",
- "hebbian-bounded-process",
  "libc",
  "serde",
  "serde_json",
