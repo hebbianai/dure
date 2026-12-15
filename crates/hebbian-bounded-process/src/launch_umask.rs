@@ -28,8 +28,9 @@ pub fn keep_own_files_private() {
 }
 
 /// Has `command` run with the umask this process was started with. A process
-/// that never kept its files private launches its programs unchanged.
-pub fn restore(command: &mut Command) {
+/// that never kept its files private launches its programs unchanged. Launches
+/// take it through [`crate::person_launch::restore`].
+pub(crate) fn restore(command: &mut Command) {
     let Some(&umask) = LAUNCH_UMASK.get() else {
         return;
     };

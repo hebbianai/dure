@@ -11,6 +11,8 @@ const SENTENCES: Record<DureBackendReachFailure, string> = {
 	unreachable: "agents.hostBackend.unreachable",
 	replaced: "agents.hostBackend.replaced",
 	outdated: "agents.hostBackend.outdated",
+	moved: "agents.hostBackend.moved",
+	shared: "agents.hostBackend.shared",
 };
 
 /** A Host's backend never took the request. It says so in words that name the

@@ -34,8 +34,9 @@ function managedSettings(root) {
     { mode: 0o755 });
   const settings = path.join(root, "settings.json");
   fs.writeFileSync(settings, fs.readFileSync(settingsVector, "utf8").replaceAll(VECTOR_HOOK, hook));
+  // Complete lines only: a hook may still be writing the last one.
   const events = () => (fs.existsSync(record) ? fs.readFileSync(record, "utf8") : "")
-    .split("\n").filter(Boolean).map((line) => {
+    .split("\n").slice(0, -1).filter(Boolean).map((line) => {
       const [args, event] = line.split("\t");
       return { args, ...JSON.parse(event) };
     });
@@ -67,6 +68,8 @@ function startFakeClaude(root, settings) {
       HMUX_SESSION_ID: "readiness-session",
     },
     stdio: ["pipe", "pipe", "pipe"],
+    // Its own process group, so a test can stop it with the tool it runs.
+    detached: true,
   });
   const state = { output: "", stderr: "", listeners: new Set() };
   child.stdout.setEncoding("utf8");
@@ -96,7 +99,7 @@ function startFakeClaude(root, settings) {
     child.once("error", reject);
     child.once("close", resolve);
   });
-  return { child, until, exited };
+  return { child, until, exited, output: () => state.output };
 }
 
 describe("the QA fake Claude's readiness", () => {
@@ -124,5 +127,35 @@ describe("the QA fake Claude's readiness", () => {
       expect(event.session_id).toBe("readiness-session");
     }
     expect(reported[1].prompt).toBe("ok the brief");
+  });
+});
+
+describe("the QA fake Claude's endless turn", () => {
+  test("keeps working: each tool call reports PreToolUse and prints its lines, and no Stop ends the turn", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-fake-claude-work-"));
+    roots.push(root);
+    const { settings, events } = managedSettings(root);
+    const fake = startFakeClaude(root, settings);
+    try {
+      await fake.until(PROMPT_DRAWN, 15_000);
+      fake.child.stdin.write("work 1\n");
+      // A tool call a second, after the turn's first.
+      await fake.until("Read(src/module-03.ts)", 20_000);
+      await fake.until("Working\u2026 (2s", 5_000);
+    } finally {
+      // The process group this test started, by the ID it recorded.
+      process.kill(-fake.child.pid, "SIGTERM");
+    }
+    await fake.exited;
+
+    const names = events().map((event) => event.hook_event_name);
+    expect(names.slice(0, 2)).toEqual(["SessionStart", "UserPromptSubmit"]);
+    expect(names.slice(2).length).toBeGreaterThanOrEqual(3);
+    expect(new Set(names.slice(2))).toEqual(new Set(["PreToolUse"]));
+    const tools = events().filter((event) => event.hook_event_name === "PreToolUse");
+    expect(tools.slice(0, 3).map((event) => [event.tool_name, event.tool_input.file_path])).toEqual([
+      ["Read", "src/module-01.ts"], ["Read", "src/module-02.ts"], ["Read", "src/module-03.ts"],
+    ]);
+    expect(fake.output()).toContain("\u23bf  Read ");
   });
 });

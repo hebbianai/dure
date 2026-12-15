@@ -61,7 +61,7 @@ function explicitSpace(presentation, rawSelector) {
 function presentationAvailable(registry, presentation) {
   return (
     presentation !== null &&
-    (registry?.state === "available" || registry?.state === "truncated")
+    (registry?.state === "available" || registry?.state === "partial")
   );
 }
 
@@ -103,7 +103,7 @@ export function resolveClientSpaceTarget({
   }
   if (
     presentation === null &&
-    (registry?.state === "available" || registry?.state === "truncated")
+    (registry?.state === "available" || registry?.state === "partial")
   ) {
     fail(
       "client_source_projection_invalid",

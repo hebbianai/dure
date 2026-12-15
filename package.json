@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.131",
+  "version": "0.2.134",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -79,6 +79,7 @@
     "media:capture:list": "node tools/media-capture/capture.mjs --list",
     "perf:frontend": "sh scripts/qa/frontend-perf.sh",
     "perf:desktop-stress": "sh scripts/qa/desktop-switch-stress.sh",
+    "perf:heavy-agents": "sh scripts/qa/heavy-agent-seed-smoke.sh",
     "test:desk-switch-reconnect": "sh scripts/qa/desk-switch-reconnect-smoke.sh",
     "app:dev": "node scripts/run-dev-app.mjs",
     "app:worktree:release": "node scripts/run-worktree-release.mjs",

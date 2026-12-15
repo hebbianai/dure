@@ -209,6 +209,11 @@ if (import.meta.env.DEV) {
 			probe.runRunNameTitlesProbe(),
 		);
 	}
+	if (qaParams.has("qaHeavyAgentSeed")) {
+		void import("./qa/heavyAgentSeed").then((probe) =>
+			probe.runHeavyAgentSeedProbe(),
+		);
+	}
 	if (qaParams.has("qaWorkLargeWindow")) {
 		void import("./qa/workLargeWindow").then((probe) =>
 			probe.runWorkLargeWindowProbe(),

@@ -84,6 +84,7 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_host_key_changed:
     "the keys Dure trusts for that SSH host changed while Dure connected to it, " +
     "so the profile was not added or refreshed",
+  backend_profiles_add_host_invalid: "that is not an SSH host ID the Dure app makes",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
@@ -99,12 +100,24 @@ const MESSAGES = Object.freeze({
     "this computer's own backend keeps its profile",
   backend_profiles_repin_other_backend:
     "that host now runs another backend than the one this profile pins",
+  backend_profiles_repin_other_install:
+    "that host now runs another install of Dure than the one this profile pinned",
+  backend_profiles_repin_older_release:
+    "the backend that host runs now is an older Dure release than the one this profile pinned",
+  backend_profiles_repin_unrecorded:
+    "this computer has no record of which backend this profile pinned",
+  backend_profiles_repin_unchecked:
+    "could not read which install and release that host runs now",
   backend_profiles_update_not_ssh:
     "dure backend update and dure backend repin work on a backend that a profile reaches over SSH with its own known_hosts file",
 });
 
 export const BACKEND_SETUP_GUIDE =
   "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
+
+/** An automatic re-pin refused: the person decides. */
+const PIN_IF_TRUSTED = "if you trust it, pin it with `dure backend repin` and the same ID";
+const REPIN_BY_PERSON = `Nothing was written. ${PIN_IF_TRUSTED[0].toUpperCase()}${PIN_IF_TRUSTED.slice(1)}`;
 
 /** What to do about a refusal. It follows the message and its detail, so the
  * reason is read first and the remedy last. */
@@ -121,6 +134,12 @@ const NEXT_STEPS = Object.freeze({
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_other_backend:
     "If you trust it, add this profile again with `dure profiles add` with the same ID and --host",
+  backend_profiles_repin_other_install: REPIN_BY_PERSON,
+  backend_profiles_repin_older_release: REPIN_BY_PERSON,
+  backend_profiles_repin_unrecorded:
+    `${REPIN_BY_PERSON}. A profile that is no Host's backend yet gets a record only from ` +
+    "`dure profiles add` with the same ID and --host",
+  backend_profiles_repin_unchecked: `Nothing was written. Try again, or ${PIN_IF_TRUSTED}`,
 });
 
 export class BackendProfileError extends Error {
@@ -606,13 +625,18 @@ export function reachesSshDestination(transport, { host, port, user }) {
 }
 
 /** The profiles that reach an app SSH host, as `dure profiles add` and
- * `dure backend install` pin it. Like the app's route owner, a caller treats
- * the host as served only when exactly one does: an older profile for the
- * same host can name a backend generation that has since been replaced. */
-export function backendProfilesForSshHost(catalog, host) {
-  return catalog.profiles.filter((profile) =>
+ * `dure backend install` pin it: the one pinned for that Host when `links`
+ * (`readBackendHostLinks`) records one, otherwise those pinned before Hosts
+ * were recorded, never one pinned for another Host at the same address. Like
+ * the app's route owner, a caller treats the host as served only when
+ * exactly one does: an older profile for the same host can name a backend
+ * generation that has since been replaced. */
+export function backendProfilesForSshHost(catalog, host, links = new Map()) {
+  const reaching = catalog.profiles.filter((profile) =>
     reachesSshDestination(profile.transport, host),
   );
+  const pinned = reaching.filter((profile) => links.get(profile.id)?.hostId === host.id);
+  return pinned.length > 0 ? pinned : reaching.filter((profile) => !links.has(profile.id));
 }
 
 function failUnknownSelector(code, selector) {

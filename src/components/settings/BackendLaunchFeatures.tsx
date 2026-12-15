@@ -17,7 +17,14 @@ import type { Provider } from "@/types";
  * Only the features this app offers show, as in Settings → General. A
  * backend that can't be reached or must be pinned again has nothing to read
  * here: its row says so. */
-export function BackendLaunchFeatures({ backend }: { backend: BackendStatus }) {
+export function BackendLaunchFeatures({
+	backend,
+	name,
+}: {
+	backend: BackendStatus;
+	/** What the backend's row is titled: its Host's name, or its profile. */
+	name: string;
+}) {
 	const offered = useOfferedLaunchFeatures();
 	if (backend.kind === "unreachable" || backend.kind === "replaced")
 		return null;
@@ -25,6 +32,7 @@ export function BackendLaunchFeatures({ backend }: { backend: BackendStatus }) {
 		<BackendLaunchFeatureLine
 			key={`${provider}:${feature}`}
 			profileId={backend.profileId}
+			name={name}
 			provider={provider}
 			feature={feature}
 		/>
@@ -40,10 +48,12 @@ function descKey(feature: string, state: BackendLaunchFeatureState): string {
 
 function BackendLaunchFeatureLine({
 	profileId,
+	name,
 	provider,
 	feature,
 }: {
 	profileId: string;
+	name: string;
 	provider: Provider;
 	feature: string;
 }) {
@@ -91,7 +101,7 @@ function BackendLaunchFeatureLine({
 				>
 					<span className="break-words">
 						{t("settings.backends.launchFeature.failed", {
-							backend: profileId,
+							backend: name,
 						})}{" "}
 						<span className="text-destructive">
 							{t(`settings.backends.launchFeature.refusal.${writeFailure}`)}

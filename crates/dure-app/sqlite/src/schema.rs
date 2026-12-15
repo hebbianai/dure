@@ -3615,6 +3615,22 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            78 => {
+                // A Message's sender can be an agent on another backend, as
+                // a link to that backend read it (#1799). The table keeps its
+                // shape; the version tells an older host, which cannot read
+                // such a sender, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    78,
+                    79,
+                    &[],
+                    "migrate_v78_to_v79",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

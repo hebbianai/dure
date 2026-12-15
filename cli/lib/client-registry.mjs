@@ -1,11 +1,6 @@
-import { closeSync, fstatSync, openSync } from "node:fs";
-import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
+import { readAgentRegistryFile } from "./agent-registry-file.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
-import { record } from "./contracts/wire-validation.mjs";
 import { paneAgentIds, parseClientPresentation } from "./client-presentation-state.mjs";
-
-const MAX_CLIENT_REGISTRY_BYTES = 512 * 1024;
-const MAX_CLIENT_AGENTS = 512;
 
 export function agentDisplayName(agent) {
   const displayName = typeof agent?.displayName === "string" ? agent.displayName.trim() : "";
@@ -122,47 +117,32 @@ function inCallerProject(registry, matches, callerSessionId) {
   return own.length === 1 ? own : matches;
 }
 
+/** The app's Agent list for the CLI, read through `readAgentRegistryFile`.
+ * `partial` lists what could be read: a listed Agent exists, but one missing
+ * from it may exist too. */
 export function loadSessionClientProjection({
   registryPath,
   clientId = null,
 } = {}) {
-  const unavailable = (state) => ({
-    state,
-    clientId,
-    updatedAtMs: null,
-    agents: [],
-    clientPresentation: null,
-  });
-  let descriptor;
-  try {
-    descriptor = openSync(registryPath, "r");
-    const before = fstatSync(descriptor, { bigint: true });
-    if (
-      !before.isFile() ||
-      before.size < 1n ||
-      before.size > BigInt(MAX_CLIENT_REGISTRY_BYTES)
-    ) {
-      return unavailable("invalid");
-    }
-    const text = readVerifiedDescriptorText(descriptor, before);
-    if (text === null) {
-      return unavailable("invalid");
-    }
-    const value = JSON.parse(text);
-    if (!record(value) || !Array.isArray(value.agents)) return unavailable("invalid");
+  const read = readAgentRegistryFile(registryPath);
+  if (read.state !== "available" && read.state !== "partial") {
     return {
-      state: value.agents.length > MAX_CLIENT_AGENTS ? "truncated" : "available",
+      state: read.state === "absent" ? "absent" : "invalid",
       clientId,
-      updatedAtMs:
-        Number.isSafeInteger(value.updatedAt) && value.updatedAt >= 0
-          ? value.updatedAt
-          : null,
-      agents: value.agents.slice(0, MAX_CLIENT_AGENTS).filter(record),
-      clientPresentation: value.clientPresentation ?? null,
+      updatedAtMs: null,
+      agents: [],
+      clientPresentation: null,
     };
-  } catch (error) {
-    return unavailable(error?.code === "ENOENT" ? "absent" : "invalid");
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
   }
+  const value = read.registry;
+  return {
+    state: read.state,
+    clientId,
+    updatedAtMs:
+      Number.isSafeInteger(value.updatedAt) && value.updatedAt >= 0
+        ? value.updatedAt
+        : null,
+    agents: value.agents,
+    clientPresentation: value.clientPresentation ?? null,
+  };
 }

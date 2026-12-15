@@ -103,7 +103,7 @@ function show(kind: "current" | "unreachable" = "current"): string {
 		kind === "current"
 			? { profileId, remote, kind, version: "0.2.131" }
 			: { profileId, remote, kind };
-	render(<BackendLaunchFeatures backend={backend} />);
+	render(<BackendLaunchFeatures backend={backend} name="Build box" />);
 	return profileId;
 }
 
@@ -180,14 +180,14 @@ describe("a backend's own launch features in Settings → Backends", () => {
 	});
 
 	it("puts the switch back when the backend refuses, says why, and tries the same change again", async () => {
-		const profileId = show();
+		show();
 		const control = await screen.findByRole("switch", { name: title() });
 		refuseWrite = "provider_launch_defaults_revision_conflict";
 
 		fireEvent.click(control);
 		const failure = await screen.findByRole("status");
 		expect(failure.textContent).toContain(
-			t("settings.backends.launchFeature.failed", { backend: profileId }),
+			t("settings.backends.launchFeature.failed", { backend: "Build box" }),
 		);
 		expect(failure.textContent).toContain(
 			t("settings.backends.launchFeature.refusal.conflict"),

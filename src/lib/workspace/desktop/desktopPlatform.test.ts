@@ -12,6 +12,16 @@ describe("desktop platform detection", () => {
     );
   });
 
+  it("reads jsdom's identity as the OS the tests run on", () => {
+    // jsdom's navigator.platform is empty, and its user agent names
+    // process.platform: `Mozilla/5.0 (${process.platform}) ... jsdom/<v>`.
+    const jsdom = (os: string) =>
+      ` Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/30.1.3`;
+    expect(detectDesktopPlatform(jsdom("linux"))).toBe("linux");
+    expect(detectDesktopPlatform(jsdom("darwin"))).toBe("macos");
+    expect(detectDesktopPlatform(jsdom("win32"))).toBe("windows");
+  });
+
   it("does not expose macOS-only surfaces on Linux or unknown platforms", () => {
     expect(isMacPlatform("Linux x86_64")).toBe(false);
     expect(isMacPlatform("")).toBe(false);

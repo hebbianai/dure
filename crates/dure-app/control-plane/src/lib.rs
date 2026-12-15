@@ -158,11 +158,11 @@ use agent_orchestration::contract::{
 };
 use agent_orchestration::domain::{
     Audience, AudienceGrant, CapabilityRef, ChannelEpochRef, DecisionAnswer, HostInstanceRef,
-    IntegrationCapabilityReceipt, InteractionId, InteractionTarget, MembershipRef, MessagePurpose,
-    ParticipantRef, ProviderRef, Revision, RoleRef, RunTaskSpec, RunnerInstanceRef,
-    RunnerPrincipalRef, RuntimeRef, SessionIdentityRef, SessionRef, TargetReferenceRef,
-    TerminalEpochRef, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
-    WorkflowKindRef, WorkspaceId,
+    IntegrationCapabilityReceipt, InteractionId, InteractionSender, InteractionTarget,
+    MembershipRef, MessagePurpose, ParticipantRef, ProviderRef, Revision, RoleRef, RunTaskSpec,
+    RunnerInstanceRef, RunnerPrincipalRef, RuntimeRef, SessionIdentityRef, SessionRef,
+    TargetReferenceRef, TerminalEpochRef, WorkerEndpointFence, WorkerEndpointRef,
+    WorkerSessionGeneration, WorkflowKindRef, WorkspaceId,
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
@@ -3524,6 +3524,18 @@ async fn open_exact_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
 ) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
+    open_session_message(state, body, None).await
+}
+
+/// Opens a Message in a managed Session's inbox. Its sender is the one this
+/// backend `recorded` itself, an agent on another backend as a link read it
+/// (#1799), else the body's claim, resolved here: a request never names a
+/// recorded sender.
+pub(crate) async fn open_session_message(
+    state: &ServiceState,
+    body: ExactSessionMessageOpenBody,
+    recorded: Option<InteractionSender>,
+) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
     if body.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION {
         return Err(BackendDispatchError::terminal(
             "orchestration_request_invalid",
@@ -3544,7 +3556,10 @@ async fn open_exact_session_message(
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
     let worker_grant = worker_audience_grant(&context)
         .map_err(|error| error.with_disposition(BackendFailureDispositionV1::Terminal))?;
-    let sender = message_sender::resolve(state, body.sender).await?;
+    let sender = match recorded {
+        Some(sender) => Some(sender),
+        None => message_sender::resolve(state, body.sender).await?,
+    };
     let mut receipt = state
         .store
         .interaction_service()

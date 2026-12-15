@@ -69,6 +69,8 @@ mod launch_features;
 #[cfg(test)]
 mod disposable_launch_home;
 mod launch_environment;
+#[cfg(any(target_os = "linux", test))]
+mod appimage_launcher;
 mod login_shell;
 mod login_identity;
 #[cfg(target_os = "macos")]
@@ -2089,6 +2091,10 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
+    // The AppImage launcher's values stay with the app's own libraries; the
+    // Hmux Hosts and the Dure CLI the app starts get the person's back.
+    #[cfg(target_os = "linux")]
+    appimage_launcher::record_person_environment();
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
@@ -2427,8 +2433,11 @@ pub fn run() {
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
-            dure_cli_install::backend_update::dure_backend_update,
-            dure_cli_install::backend_update::dure_backend_repin,
+            dure_cli_install::backend_actions::dure_backend_setup_check,
+            dure_cli_install::backend_actions::dure_backend_setup,
+            dure_cli_install::backend_actions::dure_backend_update,
+            dure_cli_install::backend_actions::dure_backend_repin,
+            dure_cli_install::backend_actions::dure_backend_profile_remove,
             run_shell,
             provision_worktree,
             provision_worktree_command,

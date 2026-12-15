@@ -33,12 +33,15 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "install",
-      usage: [
-        "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--check] [--json]",
-      ],
+      usage: ["dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]"],
+      summary: ["Install this release's backend on that Linux host and add profile ID"],
+    },
+    {
+      name: "check",
+      usage: ["dure backend check <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]"],
       summary: [
-        "Install this release's backend on that Linux host and add profile ID;",
-        "--check only says whether it would, and the room it needs there",
+        "Say whether dure backend install would go ahead there, and the room it",
+        "needs; changes nothing",
       ],
     },
     {
@@ -48,8 +51,11 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "repin",
-      usage: ["dure backend repin <ID> [--json]"],
-      summary: ["Pin profile ID to the backend now running on its host"],
+      usage: ["dure backend repin <ID> [--if-updated] [--json]"],
+      summary: [
+        "Pin profile ID to the backend now running on its host;",
+        "--if-updated only when it is the same instance, same or newer release",
+      ],
     },
     {
       name: "prepare",

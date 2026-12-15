@@ -26,8 +26,9 @@ use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
     BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, exact_orchestration_context,
-    now_ms, open_exact_session_message, query_hmux_sessions,
+    now_ms, open_session_message, query_hmux_sessions,
 };
+use agent_orchestration::domain::InteractionSender;
 
 /// The recipient can't receive now: it is stopped, changing runtime, or its
 /// Session exited while the Agent lives on. It may receive again, so the
@@ -39,9 +40,10 @@ pub(crate) struct InboxMessage {
     pub(crate) ids: InboxMessageIds,
     pub(crate) title: String,
     pub(crate) markdown: String,
-    /// Who it is from, as a Session inbox shows it, when not Dure itself:
-    /// words this backend chose, never the sender's own.
-    pub(crate) from: Option<String>,
+    /// Who it is from when not Dure itself, as this backend records it: an
+    /// agent on another backend as its link there read it, or a relay's
+    /// claimed sender (#1799). Never a request's claim.
+    pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
 }
 
@@ -216,9 +218,8 @@ async fn open_message(
         ..
     } = message;
     let interaction_id = ids.interaction_id;
-    let sender = from.map(crate::message_sender::MessageSenderClaimV1::labelled);
     let context = exact_orchestration_context(state, &session).await?;
-    let opened = open_exact_session_message(
+    let opened = open_session_message(
         state,
         ExactSessionMessageOpenBody {
             schema_version: agent_orchestration::domain::INTERACTION_SCHEMA_VERSION,
@@ -230,8 +231,9 @@ async fn open_message(
             description_markdown: markdown,
             opened_at_ms: now_ms()
                 .map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
-            sender,
+            sender: None,
         },
+        from,
     )
     .await;
     match opened {

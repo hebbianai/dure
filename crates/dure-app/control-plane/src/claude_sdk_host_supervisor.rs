@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod lease;
-use hebbian_bounded_process::launch_umask;
+use hebbian_bounded_process::person_launch;
 use hmux_client::{ProcessDescriptor, exact_local_process_generation};
 pub use lease::{
     ClaudeSdkHostLease, ClaudeSdkHostPredecessor, ClaudeSdkHostPredecessors,
@@ -322,6 +322,8 @@ impl ClaudeSdkHostSupervisor {
             .map(Stdio::from)
             .unwrap_or_else(|_| Stdio::null());
         let mut command = Command::new(&self.configuration.node);
+        // Before its own environment replaces the inherited one.
+        person_launch::restore(&mut command);
         command
             .arg(&self.configuration.entrypoint)
             .args([
@@ -352,7 +354,6 @@ impl ClaudeSdkHostSupervisor {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(stderr_sink);
-        launch_umask::restore(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {
