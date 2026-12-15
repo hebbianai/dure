@@ -62,6 +62,7 @@ import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
 import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { HostRail } from "./HostRail";
 import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
 import { LocationSection } from "./LocationSection";
@@ -324,6 +325,9 @@ export function AddAgentBody({
   );
 
   const worktreeOn = Boolean(project?.isRepo) && useWorktree;
+  /** The setup a Run takes along: only for a worktree it creates. */
+  const setupLine =
+    (form.runSetup && worktreeOn && !existingMode && form.setupCommand) || null;
   const ready = canSubmit({
     project,
     name,
@@ -453,10 +457,7 @@ export function AddAgentBody({
           ? { existingCheckout: selectedExistingWorktree.reference }
           : worktreeOn ? { worktreePlan: view.plan } : {}),
         ...(permissionOverride ? { permissionOverride } : {}),
-        setupCommand:
-          form.runSetup && worktreeOn && !existingMode && form.setupCommand
-            ? setupShellCommand(form.setupCommand)
-            : null,
+        setupCommand: setupLine && setupShellCommand(setupLine),
         ...(interactionPreference ? { interactionPreference } : {}),
         actionId: crypto.randomUUID(),
       };
@@ -658,6 +659,12 @@ export function AddAgentBody({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Chat agents never use Code Mode, and setup needs a terminal.
+  const codeModeUnusedOn =
+    form.hostLacksCodeMode &&
+    (setupLine !== null || agentSpawnRuntime(form.provider, uiPrefs) === "terminal")
+      ? sshHosts.find((host) => host.id === form.hostId)
+      : undefined;
   // A retry continues what was sent, so nothing may suggest it goes elsewhere.
   const retained = directCreationRef.current ?? canonicalActionRef.current;
   const choicesLocked = busy || retained !== null;
@@ -792,6 +799,11 @@ export function AddAgentBody({
                 </SelectOption>
               ))}
             </SelectField>
+            {codeModeUnusedOn && (
+              <p className="text-meta leading-4 break-words text-muted-foreground">
+                {t("agents.hostBackend.codeModeUnused", { host: codeModeUnusedOn.name })}
+              </p>
+            )}
           </div>
 
           {(interfaceMode === "pro" ||

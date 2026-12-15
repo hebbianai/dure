@@ -391,6 +391,7 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.unreachable": "Não foi possível conectar ao backend do Dure em {host}. Configurações → Backends mostra o estado dele.",
 	"agents.hostBackend.replaced": "Outro backend está em execução em {host} agora. Fixe-o novamente em Configurações → Backends e tente de novo.",
 	"agents.hostBackend.outdated": "O backend do Dure em {host} é antigo demais para iniciar este agente. Atualize-o em Configurações → Backends e tente de novo.",
+	"agents.hostBackend.codeModeUnused": "O Code Mode ainda não é usado em agentes iniciados pelo backend de {host}.",
 	"agents.remote.cliNotFound": "{provider} não está instalado em {host}, ou {command} não está no PATH.",
 	"agents.add.submit": "Adicionar agente",
 	"agents.add.title": "Adicionar agente",

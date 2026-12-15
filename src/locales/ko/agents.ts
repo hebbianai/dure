@@ -391,6 +391,7 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.unreachable": "{host}의 Dure 백엔드에 연결할 수 없습니다. 설정 → 백엔드에서 상태를 볼 수 있습니다.",
 	"agents.hostBackend.replaced": "{host}에서 지금 다른 백엔드가 실행 중입니다. 설정 → 백엔드에서 다시 고정한 뒤 다시 시도하세요.",
 	"agents.hostBackend.outdated": "{host}의 Dure 백엔드가 오래되어 이 에이전트를 시작할 수 없습니다. 설정 → 백엔드에서 업데이트한 뒤 다시 시도하세요.",
+	"agents.hostBackend.codeModeUnused": "{host}의 백엔드로 시작하는 에이전트에는 아직 Code Mode가 적용되지 않습니다.",
 	"agents.remote.cliNotFound": "{host}에서 {provider}의 {command} 명령을 찾을 수 없습니다. 설치되어 있지 않거나 PATH에 없습니다.",
 	"agents.add.submit": "새 에이전트 추가하기",
 	"agents.add.title": "에이전트 추가",

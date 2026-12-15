@@ -926,6 +926,40 @@ describe("an SSH Host with a Dure backend", () => {
 		expect(mocks.beginManagedRuntimeEnsure).not.toHaveBeenCalled();
 	});
 
+	it("says when a terminal agent there starts without the Code Mode this app has on", async () => {
+		const line = t("agents.hostBackend.codeModeUnused", { host: host.name });
+		const previous = useStore.getState();
+		const choose = (defaultAgentPane: "chat" | "terminal", features: string[]) =>
+			act(() => {
+				useStore.setState({
+					uiPrefs: { ...previous.uiPrefs, defaultAgentPane },
+					providerLaunchDefaultsProfileId: "local",
+					providerLaunchDefaults: { defaults: { claude: { features } } } as never,
+				});
+			});
+		choose("terminal", ["experimental_code_mode"]);
+		renderBody({ initialHostId: host.id, initialProvider: "claude" });
+		await screen.findByText(line);
+
+		choose("chat", ["experimental_code_mode"]);
+		expect(screen.queryByText(line)).toBeNull();
+		choose("terminal", []);
+		expect(screen.queryByText(line)).toBeNull();
+
+		// On this computer the setting applies.
+		choose("terminal", ["experimental_code_mode"]);
+		await screen.findByText(line);
+		fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${t("common.local")}`) }));
+		expect(screen.queryByText(line)).toBeNull();
+		act(() => {
+			useStore.setState({
+				uiPrefs: previous.uiPrefs,
+				providerLaunchDefaultsProfileId: previous.providerLaunchDefaultsProfileId,
+				providerLaunchDefaults: previous.providerLaunchDefaults,
+			});
+		});
+	});
+
 	it("says that the Host's backend can't be reached and starts nothing beside it", async () => {
 		spawn = () => {
 			throw { code: "backend_transport_ssh_failed", message: "ssh: exit 255" };

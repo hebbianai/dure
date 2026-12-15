@@ -32,6 +32,7 @@ import { initialAgentLaunchAccountId } from "@/lib/agents/agentLaunchCredential"
 import { providerSupportsAccountProfiles } from "@/lib/agents/providerCredentials";
 import { supportsStructuredChat } from "@/lib/agents/providers";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import { providerLaunchFeaturesTurnedOn } from "@/lib/settings/providerLaunchFeatures";
 import { projectAtPath } from "@/lib/spaces/projectAdd";
 import { useHostRunsBackend } from "./useHostRunsBackend";
 
@@ -105,7 +106,14 @@ export function useAddAgentForm(
   }
   // Setup needs a terminal, so it starts off where the agent can open as Chat:
   // a backend runs it and its provider has Chat.
-  const opensAsChat = useHostRunsBackend(hostId) && supportsStructuredChat(provider);
+  const hostRunsBackend = useHostRunsBackend(hostId);
+  const opensAsChat = hostRunsBackend && supportsStructuredChat(provider);
+  // An SSH Host's backend can't be asked for the Code Mode this app has on:
+  // a Run has no field for it (#2263).
+  const codeModeOn = useStore((state) =>
+    providerLaunchFeaturesTurnedOn(provider, state).includes("experimental_code_mode"),
+  );
+  const hostLacksCodeMode = hostId !== null && hostRunsBackend && codeModeOn;
   const [runSetup, setRunSetup] = useState(!opensAsChat);
   const [ghState, setGhState] = useState<GhAuthState | null>(null);
   const [ghItems, setGhItems] = useState<GhWorkItem[]>([]);
@@ -277,6 +285,7 @@ export function useAddAgentForm(
     setWorktreeRoot,
     permission,
     setPermission: choosePermission,
+    hostLacksCodeMode,
     runSetup,
     setRunSetup,
     setupCommand,
