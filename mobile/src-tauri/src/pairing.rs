@@ -516,6 +516,24 @@ impl PairedHost {
         self.installed && self.host_key_fingerprint.is_some()
     }
 
+    /// An address on the computer that listed it, such as a port forward
+    /// there: a loopback or unspecified address, or a `localhost` name.
+    fn is_loopback(&self) -> bool {
+        let host = self
+            .host
+            .trim()
+            .trim_end_matches('.')
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let name = host.to_ascii_lowercase();
+        name == "localhost"
+            || name.ends_with(".localhost")
+            || host.parse::<std::net::IpAddr>().is_ok_and(|address| {
+                let address = address.to_canonical();
+                address.is_loopback() || address.is_unspecified()
+            })
+    }
+
     /// The sentence the phone shows for a server it cannot use.
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
@@ -545,7 +563,9 @@ pub struct PairingAnswer {
     ///
     /// Never filtered. A server that silently disappears reads exactly like a
     /// server that does not exist, and the one machine the owner came to the
-    /// desk for is the one that will have failed.
+    /// desk for is the one that will have failed. Only adoption leaves a host
+    /// out, and only a loopback one through a computer ([`Self::adopted`]),
+    /// whose sessions that computer lists.
     pub hosts: Vec<PairedHost>,
 }
 
@@ -556,6 +576,15 @@ impl PairingAnswer {
     /// `double_must_use` is right that a second says nothing.
     pub fn usable(&self) -> impl Iterator<Item = &PairedHost> {
         self.hosts.iter().filter(|host| host.is_usable())
+    }
+
+    /// The servers this phone keeps. Through a paired computer, an address on
+    /// that computer itself (a loopback port forward) is left out: a phone
+    /// cannot reach it, and that computer lists its sessions anyway. A direct
+    /// pairing keeps it, for a simulator on the same machine can.
+    pub fn adopted(&self, through_computer: bool) -> impl Iterator<Item = &PairedHost> {
+        self.usable()
+            .filter(move |host| !(through_computer && host.is_loopback()))
     }
 }
 

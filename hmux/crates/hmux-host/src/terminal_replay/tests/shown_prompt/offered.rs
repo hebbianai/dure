@@ -111,7 +111,7 @@ fn a_dialog_drawn_after_its_status_is_offered_as_it_is_drawn() {
 
 /// The dialog of command 2 as the program draws it when `waiting` requests
 /// wait for a dialog.
-fn counted_dialog_of_2(waiting: usize) -> Vec<u8> {
+pub(super) fn counted_dialog_of_2(waiting: usize) -> Vec<u8> {
     let drawn = String::from_utf8(drawing("command 2")).unwrap().replace(
         " Bash command",
         &format!(" Bash command                    1 of {waiting}"),

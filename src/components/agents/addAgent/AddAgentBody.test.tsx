@@ -18,7 +18,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentRunPresentationWorktree, projectAgentRunWorkspace } from "@/lib/agents/agentRunWorkspacePresentation";
 import { t } from "@/lib/i18n";
-import { providerInstallCommand } from "@/lib/agents/providerInstallCommand";
+import { providerInstallCommand, providerInstallExecutionCommand } from "@/lib/agents/providerInstallCommand";
 import { createAgentRunBackendFixture } from "@/test/dureAgentRunFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
@@ -748,6 +748,109 @@ describe("managed runtime creation", () => {
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(register).toHaveBeenCalledOnce();
 		expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce();
+	});
+
+	it("installs a CLI the SSH Host cannot find on that Host, then Try again starts the same agent", async () => {
+		// This computer's platform does not pick the Host's installer.
+		const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+		const host: SshHostConfig = {
+			id: "host-install", name: "build-box", host: "build.example.test",
+			port: 22, user: "dev", auth: "auto",
+		};
+		const project: Project = {
+			...repo, id: "remote-install", kind: "ssh", sshHostId: host.id,
+			path: "/srv/repo", isRepo: false,
+		};
+		const agent: Agent = {
+			...createdAgent, projectId: project.id, provider: "claude",
+			worktreePath: project.path, sessionKind: "ssh",
+		};
+		const register = vi.fn().mockResolvedValue(agent);
+		addAgent = register;
+		const create = deferred<unknown>();
+		mocks.ensureProjectForPath.mockResolvedValue(project);
+		mocks.beginManagedRuntimeEnsure.mockReturnValue({ source: "ssh", receipt: create.promise });
+		useStore.setState({ projects: [project], sshHosts: [host], agents: [] });
+		const onClose = vi.fn();
+		try {
+			renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+			await waitForSubmitEnabled();
+			fireEvent.click(submitButton());
+			await waitFor(() => expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce());
+			const message = t("agents.remote.cliNotFound", {
+				provider: "Claude Code", host: host.name, command: "claude",
+			});
+			await act(async () => create.reject(Object.assign(new Error(message), {
+				code: "remote_provider_preflight_failed",
+				reason: "executable_not_found",
+				provider: "claude",
+				status: 127,
+			})));
+			await screen.findByText(message);
+			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
+			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
+			const command = providerInstallCommand("claude", "linux")!;
+			screen.getByRole("button", { name: t("onboarding.checklist.copyCommand", { command }) });
+			expect(submitButton().textContent).toContain(t("common.retry"));
+			expect(mocks.openTerminal).not.toHaveBeenCalled();
+
+			fireEvent.click(screen.getByRole("button", { name: `Claude Code ${t("common.install")}` }));
+
+			expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(expect.anything(), {
+				kind: "ssh",
+				hostId: host.id,
+				hostName: host.name,
+				commandLine: providerInstallExecutionCommand("claude", command, "linux"),
+				title: `Claude Code ${t("common.install")}`,
+			});
+			expect(mocks.openCommandTerminalPanel).not.toHaveBeenCalled();
+			// The agent is already registered: the dialog stays for Try again.
+			expect(onClose).not.toHaveBeenCalled();
+			expect(submitButton().textContent).toContain(t("common.retry"));
+
+			mocks.beginManagedRuntimeEnsure.mockReturnValue({
+				source: "ssh", receipt: Promise.resolve({ agent }),
+			});
+			fireEvent.click(submitButton());
+			await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+			expect(register).toHaveBeenCalledOnce();
+			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledTimes(2);
+			expect(mocks.beginManagedRuntimeEnsure).toHaveBeenLastCalledWith(agent, { columns: 120, rows: 30 });
+			expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledExactlyOnceWith(expect.anything(), agent);
+			expect(mocks.openTerminal).toHaveBeenCalledOnce();
+		} finally {
+			platform.mockRestore();
+		}
+	});
+
+	it("offers no install guide for other SSH start failures", async () => {
+		const host: SshHostConfig = {
+			id: "host-cwd", name: "build-box", host: "build.example.test",
+			port: 22, user: "dev", auth: "auto",
+		};
+		const project: Project = {
+			...repo, id: "remote-cwd", kind: "ssh", sshHostId: host.id,
+			path: "/srv/repo", isRepo: false,
+		};
+		addAgent = vi.fn().mockResolvedValue({
+			...createdAgent, projectId: project.id, worktreePath: project.path, sessionKind: "ssh",
+		});
+		const create = deferred<unknown>();
+		mocks.ensureProjectForPath.mockResolvedValue(project);
+		mocks.beginManagedRuntimeEnsure.mockReturnValue({ source: "ssh", receipt: create.promise });
+		useStore.setState({ projects: [project], sshHosts: [host], agents: [] });
+		renderBody({ initialHostId: host.id, initialProvider: "claude" });
+		await waitForSubmitEnabled();
+		fireEvent.click(submitButton());
+		await waitFor(() => expect(mocks.beginManagedRuntimeEnsure).toHaveBeenCalledOnce());
+		await act(async () => create.reject(Object.assign(new Error("cd: /srv/repo: No such file or directory"), {
+			code: "remote_provider_preflight_failed",
+			reason: "cwd_unavailable",
+			provider: "claude",
+			status: 1,
+		})));
+		await screen.findByText("cd: /srv/repo: No such file or directory");
+		expect(screen.queryByText(t("agents.add.installationGuide"))).toBeNull();
 	});
 });
 

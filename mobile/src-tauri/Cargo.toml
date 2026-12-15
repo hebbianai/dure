@@ -128,10 +128,18 @@ tauri-plugin-barcode-scanner = "2"
 # crate is `#![cfg(mobile)]`, so on macOS there is no `init()` to register.
 tauri-plugin-biometric = "2"
 
+# The phone's credentials on Android: sealed files under a Keystore key,
+# reached through JNI (`credential_store/android.rs`). The versions tao
+# already brings, so no new crate is built.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
 # The interfaces this device is on, compared between censuses (`networks.rs`).
-# The version and features the desktop already uses for the same call.
+# `getifaddrs` straight from libc: nix's `net` feature does not build for
+# aarch64-apple-ios (its socket module names macOS-only libc constants).
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["net"] }
+libc = "0.2"
 
 # UIKit clipboard reads are explicit user actions on the main thread.
 # UserNotifications: responses to remote alerts and the notice an answer

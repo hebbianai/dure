@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * iTerm2-Color-Schemes(upstream, MIT)의 Windows Terminal export를 canonical
- * ThemeDefinition으로 변환해 번들 산출물을 갱신한다.
+ * Converts the Windows Terminal export of iTerm2-Color-Schemes (upstream, MIT)
+ * into canonical ThemeDefinitions and refreshes the bundled output.
  *
  *   node scripts/themes/convert-schemes.mjs
  *
- * 산출물(커밋 대상 — 일반 빌드는 네트워크 없이 재현된다):
- *   - src/lib/theme/bundledThemes.ts   생성 코드 (편집 금지)
- *   - scripts/themes/manifest.json     upstream 커밋·원본 파일·라이선스 기록
- *   - scripts/themes/UPSTREAM-LICENSE  upstream 라이선스 원문 (MIT 고지)
+ * Output (committed, so an ordinary build needs no network):
+ *   - src/lib/theme/bundledThemes.ts   generated code (do not edit)
+ *   - scripts/themes/manifest.json     upstream commit, source files and license
+ *   - scripts/themes/UPSTREAM-LICENSE  the upstream license text (MIT notice)
  *
- * upstream 갱신은 이 스크립트의 UPSTREAM_COMMIT을 올리고 재실행하는 명시적
- * 작업으로만 한다 (codex 설계 검토 D).
+ * Moving to a newer upstream is a deliberate step: raise UPSTREAM_COMMIT in this
+ * script and run it again.
  */
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -72,7 +72,7 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 
 function hexOrThrow(value, context) {
   if (typeof value !== "string" || !HEX.test(value)) {
-    throw new Error(`${context}: #rrggbb가 아님 — ${JSON.stringify(value)}`);
+    throw new Error(`${context}: not #rrggbb: ${JSON.stringify(value)}`);
   }
   return value.toLowerCase();
 }
@@ -151,7 +151,7 @@ function convert(entry, wt) {
 async function fetchUpstream(pathname) {
   const url = `https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_COMMIT}/${encodeURIComponent(pathname).replaceAll("%2F", "/")}`;
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`fetch 실패 ${response.status}: ${url}`);
+  if (!response.ok) throw new Error(`fetch failed with ${response.status}: ${url}`);
   return response.text();
 }
 
@@ -164,16 +164,16 @@ for (const entry of CURATED) {
 }
 
 const ids = new Set(themes.map(({ theme }) => theme.id));
-if (ids.size !== themes.length) throw new Error("중복 id");
+if (ids.size !== themes.length) throw new Error("duplicate theme id");
 themes.sort(
   (a, b) =>
     a.theme.appearance.localeCompare(b.theme.appearance) ||
     a.theme.name.localeCompare(b.theme.name),
 );
 
-const generated = `// 자동 생성 파일 — 편집 금지. 갱신: node scripts/themes/convert-schemes.mjs
-// upstream: ${UPSTREAM_REPO}@${UPSTREAM_COMMIT.slice(0, 12)} (MIT) — 출처·라이선스는
-// scripts/themes/manifest.json, scripts/themes/UPSTREAM-LICENSE 참조.
+const generated = `// Generated file; do not edit. Regenerate: node scripts/themes/convert-schemes.mjs
+// upstream: ${UPSTREAM_REPO}@${UPSTREAM_COMMIT.slice(0, 12)} (MIT). Source and license:
+// scripts/themes/manifest.json, scripts/themes/UPSTREAM-LICENSE.
 import type { ThemeDefinition } from "./themeDefinition";
 
 export const BUNDLED_THEMES: ThemeDefinition[] = ${JSON.stringify(
@@ -207,4 +207,4 @@ await writeFile(
   await fetchUpstream("LICENSE"),
 );
 
-console.log(`변환 완료: ${themes.length}개 스킴 (${manifest.upstreamCommit.slice(0, 12)})`);
+console.log(`Converted ${themes.length} schemes (${manifest.upstreamCommit.slice(0, 12)})`);

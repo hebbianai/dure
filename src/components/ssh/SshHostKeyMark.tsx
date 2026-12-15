@@ -1,25 +1,115 @@
 import { KeyRound } from "lucide-react";
 import { Popover } from "radix-ui";
-import { useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
-import { type SshAcceptedKey, sshHostKeyWithdraw } from "@/lib/ipc";
+import {
+	type SshAcceptedKey,
+	type SshKeyAsk,
+	sshHostKeyAskAgain,
+	sshHostKeyWithdraw,
+} from "@/lib/ipc";
 import { errorMessage } from "@/lib/payloadGuards";
 import { acceptedOn, acceptedViaKey } from "@/lib/ssh/dureAcceptedKeys";
+import type { SshHostKeyState } from "@/lib/ssh/sshKeyAsks";
 import { MENU_SIDE_OFFSET } from "@/lib/ui/menuSurface";
+import { cn } from "@/lib/utils";
 
-/** The mark on a Host's row whose key was accepted in Dure, and what it
- *  opens: the key, how and when it was accepted, and Stop trusting. */
-export function SshAcceptedKeyMark({
-	keys,
+const MARK =
+	"flex shrink-0 items-center rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+/** The one key mark on a Host's row, in the state its key is in: accepted in
+ *  Dure (it opens the key and Stop trusting), waiting for the person (amber;
+ *  the corner's card answers it), or declined (crossed out; it opens the key
+ *  and Ask again, the only way a card comes back for it). */
+export function SshHostKeyMark({ state }: { state: SshHostKeyState }) {
+	if (state.kind === "waiting") {
+		const title = t("ssh.keyAsk.waitingMark");
+		return (
+			<Titled title={title}>
+				<span
+					role="img"
+					data-slot="ssh-key-mark"
+					data-key-state="waiting"
+					aria-label={title}
+					className={cn(MARK, "text-status-warn")}
+				>
+					<KeyRound className="size-3" aria-hidden />
+				</span>
+			</Titled>
+		);
+	}
+	if (state.kind === "accepted") {
+		return (
+			<KeyMarkPopover
+				state="accepted"
+				title={t("ssh.acceptedKey.title")}
+				icon={<KeyRound className="size-3" aria-hidden />}
+				contentSlot="ssh-accepted-key"
+			>
+				{(close) =>
+					state.keys.map((key) => (
+						<AcceptedKeyFacts
+							key={`${key.name} ${key.fingerprint}`}
+							accepted={key}
+							onTakenBack={() => {
+								if (state.keys.length === 1) close();
+							}}
+						/>
+					))
+				}
+			</KeyMarkPopover>
+		);
+	}
+	return (
+		<KeyMarkPopover
+			state="declined"
+			title={t("ssh.keyAsk.declinedMark")}
+			icon={<CrossedKey />}
+			contentSlot="ssh-key-declined"
+		>
+			{(close) => <DeclinedKeyFacts ask={state.ask} onAskedAgain={close} />}
+		</KeyMarkPopover>
+	);
+}
+
+/** The key, crossed out: one symbol with the accepted and waiting marks. */
+function CrossedKey() {
+	return (
+		<span className="relative flex size-3" aria-hidden>
+			<KeyRound className="size-3" />
+			<svg
+				viewBox="0 0 12 12"
+				className="absolute inset-0 size-3"
+				fill="none"
+				stroke="currentColor"
+				strokeWidth="1.1"
+				strokeLinecap="round"
+			>
+				<path d="M1.25 1.25 10.75 10.75" />
+			</svg>
+		</span>
+	);
+}
+
+/** A mark that opens what the row knows about its key. */
+function KeyMarkPopover({
+	state,
+	title,
+	icon,
+	contentSlot,
+	children,
 }: {
-	keys: readonly SshAcceptedKey[];
+	state: "accepted" | "declined";
+	title: string;
+	icon: ReactNode;
+	contentSlot: string;
+	children: (close: () => void) => ReactNode;
 }) {
 	const [open, setOpen] = useState(false);
 	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
-	const title = t("ssh.acceptedKey.title");
 	return (
 		<Popover.Root open={open} onOpenChange={setOpen}>
 			<Titled title={title}>
@@ -27,20 +117,21 @@ export function SshAcceptedKeyMark({
 					<button
 						ref={setTrigger}
 						type="button"
-						data-slot="ssh-accepted-key-mark"
+						data-slot="ssh-key-mark"
+						data-key-state={state}
 						aria-label={title}
-						className="flex shrink-0 items-center rounded-sm text-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-ring"
+						className={cn(MARK, "text-muted-foreground hover:text-sidebar-foreground")}
 						// The row opens a terminal on click and Enter.
 						onClick={(event) => event.stopPropagation()}
 						onKeyDown={(event) => event.stopPropagation()}
 					>
-						<KeyRound className="size-3" aria-hidden />
+						{icon}
 					</button>
 				</Popover.Trigger>
 			</Titled>
 			<Popover.Portal container={trigger?.ownerDocument.body}>
 				<Popover.Content
-					data-slot="ssh-accepted-key"
+					data-slot={contentSlot}
 					aria-label={title}
 					side="bottom"
 					align="start"
@@ -53,18 +144,18 @@ export function SshAcceptedKeyMark({
 					className="z-50 flex w-80 max-w-[calc(100vw-16px)] origin-(--radix-popover-content-transform-origin) flex-col gap-3 rounded-lg bg-popover p-3 text-popover-foreground shadow-menu inset-ring-1 inset-ring-border outline-none duration-150 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 motion-reduce:animate-none motion-reduce:transform-none motion-reduce:duration-0"
 				>
 					<p className="text-xs font-medium">{title}</p>
-					{keys.map((key) => (
-						<AcceptedKeyFacts
-							key={`${key.name} ${key.fingerprint}`}
-							accepted={key}
-							onTakenBack={() => {
-								if (keys.length === 1) setOpen(false);
-							}}
-						/>
-					))}
+					{children(() => setOpen(false))}
 				</Popover.Content>
 			</Popover.Portal>
 		</Popover.Root>
+	);
+}
+
+function KeyLine({ keyType, fingerprint }: { keyType: string; fingerprint: string }) {
+	return (
+		<p className="font-mono text-meta leading-4 break-all select-text">
+			<span className="text-muted-foreground">{keyType}</span> {fingerprint}
+		</p>
 	);
 }
 
@@ -102,10 +193,7 @@ function AcceptedKeyFacts({
 	};
 	return (
 		<div data-slot="ssh-accepted-key-facts" className="flex flex-col gap-1.5">
-			<p className="font-mono text-meta leading-4 break-all select-text">
-				<span className="text-muted-foreground">{accepted.keyType}</span>{" "}
-				{accepted.fingerprint}
-			</p>
+			<KeyLine keyType={accepted.keyType} fingerprint={accepted.fingerprint} />
 			<p className="text-meta text-muted-foreground">
 				{day ? t("ssh.acceptedKey.when", { via, date: day }) : via}
 			</p>
@@ -167,6 +255,54 @@ function AcceptedKeyFacts({
 					{t("ssh.acceptedKey.stop")}
 				</Button>
 			)}
+		</div>
+	);
+}
+
+function DeclinedKeyFacts({
+	ask,
+	onAskedAgain,
+}: {
+	ask: SshKeyAsk;
+	onAskedAgain: () => void;
+}) {
+	const [busy, setBusy] = useState(false);
+	const [failure, setFailure] = useState<string>();
+	const day = acceptedOn(ask.since);
+	const askAgain = async () => {
+		setBusy(true);
+		setFailure(undefined);
+		try {
+			await sshHostKeyAskAgain(ask.hostId, ask.name, ask.fingerprint);
+			onAskedAgain();
+		} catch (error) {
+			setFailure(t("ssh.keyAsk.askAgainFailed", { error: errorMessage(error) }));
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<div data-slot="ssh-key-declined-facts" className="flex flex-col gap-1.5">
+			<KeyLine keyType={ask.keyType} fingerprint={ask.fingerprint} />
+			{day && (
+				<p className="text-meta text-muted-foreground">
+					{t("ssh.keyAsk.declinedOn", { date: day })}
+				</p>
+			)}
+			<p className="text-meta text-muted-foreground">
+				{t("ssh.keyAsk.declinedEffect")}
+			</p>
+			<ErrorText className="text-meta">{failure}</ErrorText>
+			<Button
+				type="button"
+				variant="ghost"
+				size="xs"
+				className="self-end text-meta"
+				disabled={busy}
+				onClick={() => void askAgain()}
+			>
+				{t("ssh.keyAsk.askAgain")}
+			</Button>
 		</div>
 	);
 }

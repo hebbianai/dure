@@ -43,10 +43,10 @@ import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import {
 	agentLaunchPlan,
 	defaultLaunchDirectory,
-	displayLaunchPath,
 	type LaunchDirectory,
 	terminalLaunchPlan,
 } from "@/lib/workspace/emptySpaceLauncher";
+import { pathFromHome } from "@/lib/ui/homePath";
 import { useStore } from "@/store";
 import type { Provider } from "@/types";
 
@@ -173,7 +173,7 @@ export function DesktopWatermark() {
 							<FolderOpen className="size-3.5 shrink-0" />
 							<span data-slot="select-value" className="font-mono">
 								{directory.path
-									? displayLaunchPath(directory.path, home)
+									? pathFromHome(directory.path, home)
 									: t("agents.location.home")}
 							</span>
 						</SelectButton>
@@ -188,7 +188,7 @@ export function DesktopWatermark() {
 							>
 								<span className="truncate text-xs">{project.name}</span>
 								<span className="ml-auto truncate pl-3 font-mono text-[11px] opacity-60">
-									{displayLaunchPath(project.path, home)}
+									{pathFromHome(project.path, home)}
 								</span>
 							</DropdownMenuItem>
 						))}
@@ -212,7 +212,7 @@ export function DesktopWatermark() {
 									>
 										<span className="truncate text-xs">{suggestion.name}</span>
 										<span className="ml-auto truncate pl-3 font-mono text-[11px] opacity-60">
-											{displayLaunchPath(suggestion.path, home)}
+											{pathFromHome(suggestion.path, home)}
 										</span>
 									</DropdownMenuItem>
 								))}

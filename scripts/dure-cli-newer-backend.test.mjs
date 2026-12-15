@@ -44,6 +44,8 @@ async function fixture({
   sameBuild = false,
   differentClientExecutable = false,
   identicalClientExecutable = false,
+  published = true,
+  serveMs,
 } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/dure-bc-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -67,10 +69,11 @@ async function fixture({
   const hmuxIdentity = resolveHmuxToolchainIdentity(environment);
   const log = join(root, "commands.jsonl");
   writeFileSync(log, "");
+  const serveExit = join(root, "serve-exited");
   writeFileSync(
     controlPlane,
     `#!${process.execPath}
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 const receipts = ${JSON.stringify({
       identity: {
@@ -88,8 +91,17 @@ const receipts = ${JSON.stringify({
         hmuxIdentity,
       },
     })};
-console.log(JSON.stringify(receipts[process.argv[2]]));
-process.exit(receipts[process.argv[2]] ? 0 : 9);
+const serveMs = ${JSON.stringify(serveMs ?? null)};
+if (process.argv[2] === 'serve' && serveMs) {
+  // A service that runs without answering, as one opening a slow store does.
+  setTimeout(() => {
+    try { writeFileSync(${JSON.stringify(serveExit)}, ''); } catch {}
+    process.exit(0);
+  }, serveMs);
+} else {
+  console.log(JSON.stringify(receipts[process.argv[2]]));
+  process.exit(receipts[process.argv[2]] ? 0 : 9);
+}
 `,
     { mode: 0o700 },
   );
@@ -131,7 +143,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
   const descriptorPath = join(backend, "control-plane.json");
   const writeDescriptor = () =>
     writeFileSync(descriptorPath, JSON.stringify(descriptor), { mode: 0o600 });
-  writeDescriptor();
+  if (published) writeDescriptor();
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -192,6 +204,7 @@ process.exit(receipts[process.argv[2]] ? 0 : 9);
     reopenBackend: listen,
     serveLaunches: () => readFileSync(log, "utf8").split("\n").filter(Boolean)
       .map((line) => JSON.parse(line)).filter((args) => args[0] === "serve"),
+    serveExited: () => existsSync(serveExit),
     runCli: (...args) => execFileAsync(process.execPath, [cliPath, ...args], {
       env: environment,
       timeout: 10_000,
@@ -648,4 +661,59 @@ describe("compatible same-build backend reuse", () => {
     expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
     expect(readFileSync(state.log, "utf8")).toBe("");
   }, 10_000);
+});
+
+// A slower machine's new control plane can take longer than 4 s to open or
+// migrate its store (#1976). Each fixture service runs without answering
+// until the test publishes it. The bounds themselves are in
+// dure-cli-local-backend-service-wait.test.mjs.
+describe("a service this CLI started", () => {
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const settled = (promise) => promise.then((value) => ({ value }), (error) => ({ error }));
+
+  it("waits past 4 s for the first service of a new home while its process runs", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, published: false, serveMs: 14_000,
+    });
+    const selection = settled(state.select());
+    await waitUntil(() => state.serveLaunches().length === 1);
+    await sleep(4_500);
+    state.writeDescriptor();
+    expect(await selection).toMatchObject({
+      value: { profile: { expected: { generation: state.descriptor.generation } } },
+    });
+    expect(state.serveLaunches()[0]).not.toContain("--expected-generation");
+    expect(state.serveExited()).toBe(false);
+  });
+
+  it("waits past 4 s for a restarted owner while its process runs", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, serveMs: 14_000,
+    });
+    await state.closeBackend();
+    const selection = settled(state.select());
+    await waitUntil(() => state.serveLaunches().length === 1);
+    await sleep(4_500);
+    await state.reopenBackend();
+    expect(await selection).toMatchObject({
+      value: { profile: { expected: { generation: state.descriptor.generation } } },
+    });
+    expect(state.serveExited()).toBe(false);
+  });
+
+  it("stops waiting 4 s after the process it started exits", async () => {
+    const state = await fixture({
+      sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, published: false, serveMs: 4_500,
+    });
+    const selection = state.select().then(
+      (value) => ({ value }),
+      (error) => ({ error, afterExit: state.serveExited() }),
+    );
+    await waitUntil(state.serveExited, 20_000);
+    // Later than those 4 s, and earlier than the 15 s a running one gets: a CLI
+    // that kept waiting would join this descriptor.
+    await sleep(6_000);
+    state.writeDescriptor();
+    expect(await selection).toMatchObject({ error: { code: "recovering" }, afterExit: true });
+  });
 });

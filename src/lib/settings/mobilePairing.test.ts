@@ -9,6 +9,7 @@ import {
 	pairingCodeSettled,
 	pairingCodeState,
 	preferredPairingAddress,
+	pushServiceLine,
 	splitAroundPlaceholder,
 } from "./mobilePairing";
 
@@ -181,6 +182,47 @@ describe("mobilePageBody", () => {
 			for (const id of ids.filter((id) => id !== undefined)) {
 				expect(en[id], id).toBeTypeOf("string");
 			}
+		}
+	});
+});
+
+describe("pushServiceLine", () => {
+	const home = "/Users/dev";
+
+	it("says nothing of the official service, or of one a host does not name", () => {
+		for (const inUse of [{ kind: "official" } as const, null, undefined]) {
+			expect(pushServiceLine(inUse, home)).toBeUndefined();
+		}
+	});
+
+	it("names a custom service by its origin, as a note", () => {
+		expect(
+			pushServiceLine({ kind: "custom", origin: "https://push.example.org" }, home),
+		).toEqual({
+			id: "settings.mobile.pushService.custom",
+			values: { origin: "https://push.example.org" },
+			fault: false,
+		});
+	});
+
+	it("names a file that can't be used from home, as the one fault", () => {
+		const file = "/Users/dev/.dure/hub-push-service.json";
+		expect(pushServiceLine({ kind: "unusable", file }, home)).toEqual({
+			id: "settings.mobile.pushService.unusable",
+			values: { file: "~/.dure/hub-push-service.json" },
+			fault: true,
+		});
+		// Without a home the path stays whole.
+		expect(pushServiceLine({ kind: "unusable", file }, null)?.values).toEqual({ file });
+	});
+
+	it("names only IDs the catalog has", () => {
+		for (const inUse of [
+			{ kind: "custom", origin: "https://a" } as const,
+			{ kind: "unusable", file: "/a" } as const,
+		]) {
+			const id = pushServiceLine(inUse, home)?.id ?? "";
+			expect(en[id], id).toBeTypeOf("string");
 		}
 	});
 });
