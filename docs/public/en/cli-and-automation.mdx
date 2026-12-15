@@ -213,7 +213,7 @@ A relay from A to B may pass 20 messages at once, then one every 5 seconds and 5
 
 ## Update a backend
 
-`dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend runs the Dure release installed on its host, whatever version the computers that use it run, until that installation is updated. Step 1 below updates it: from your computer for a Linux host, and on the host itself for any other host.
+`dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend runs the Dure release last activated on its host, whatever version the computers that use it run. Step 1 below updates it: from your computer with `dure backend update` for a Linux host that `dure backend install` can set up, and on the host itself for a Mac or any other host.
 
 In the app, **Settings → Backends** lists each SSH backend with its release and says whether it is up to date, has an update available, is outdated, was replaced or can't be reached. The title bar shows **Backend replaced** when a backend must be pinned again, or else **Backend outdated** when a backend lacks something this app uses or misses a fix the app needs, and it opens that page. A backend on an older release has **Update** there: it runs `dure backend update <ID>` (step 1 below) and shows each stage, then the release the backend runs or why the host refused. A backend that another computer replaced, for example by updating it, shows **Replaced** and has **Pin again**: it runs `dure backend repin <ID>` (step 2 below).
 
