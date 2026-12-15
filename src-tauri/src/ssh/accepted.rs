@@ -583,6 +583,8 @@ pub(super) enum Via {
     Fingerprint,
     /// A person accepted it on the app's card.
     App,
+    /// A person accepted it on their own paired phone.
+    Phone,
 }
 
 impl Via {
@@ -590,6 +592,7 @@ impl Via {
         match self {
             Self::Fingerprint => "fingerprint",
             Self::App => "app",
+            Self::Phone => "phone",
         }
     }
 }

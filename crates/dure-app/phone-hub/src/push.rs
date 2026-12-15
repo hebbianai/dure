@@ -1672,6 +1672,8 @@ mod tests {
                         push_registration: None,
                         sessions: vec![],
                         unreachable: vec![],
+                        ssh_key_asks: Vec::new(),
+                        ssh_key_answer: false,
                     }
                 }
             }

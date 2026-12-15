@@ -2415,6 +2415,7 @@ pub fn run() {
             ssh::accepted::asks::ssh_host_key_asks,
             ssh::accepted::asks::ssh_host_key_ask_again,
             ssh::trust::ssh_host_key_answer,
+            ssh::phone::ssh_host_key_ask_hosts,
             git_status,
             git_availability::git_availability,
             git_repository::local_repository_status,

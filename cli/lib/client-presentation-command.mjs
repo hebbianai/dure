@@ -6,7 +6,7 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { addHostAsker, CLIENT_HOST_ADD_HELP, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { addHostAsker, CLIENT_HOST_ADD_HELP, formatHostReport, HOST_ACTIONS, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
 import { waitForHostKey } from "./app-ssh-host-key-wait.mjs";
 import {
   boundedIdentity, boundedPath, ClientPresentationCommandError, containsControlCharacter,
@@ -44,6 +44,7 @@ Usage:
                        [--identity-file PATH] [--name NAME] [--fingerprint SHA256:...] [--json]
   dure client host key <SSH_HOST_ID> [--fingerprint SHA256:...] [--json]
   dure client host key <SSH_HOST_ID> --wait [--timeout SECONDS] [--json]
+  dure client host ports <SSH_HOST_ID> [--forward PORT | --stop PORT] [--json]
   dure client pane open mobile (--space ID_OR_NAME | --space-id ID) [--json]
   dure client pane open file PATH [--space ID_OR_NAME | --space-id ID] [--json]
   dure client pane open file PATH --window [--json]
@@ -157,7 +158,7 @@ export function clientPresentationRequestedCommand(args) {
   if (args[0] === "project" && args[1] === "add") {
     return { domain: "project", action: "add" };
   }
-  if (args[0] === "host" && (args[1] === "add" || args[1] === "key")) return { domain: "host", action: args[1] };
+  if (args[0] === "host" && HOST_ACTIONS.has(args[1])) return { domain: "host", action: args[1] };
   return null;
 }
 
@@ -461,7 +462,7 @@ export function parseClientPresentationCommand(args) {
   if (domain === "project" && action === "add") {
     return { help: false, ...parseProjectAddCommand(tail) };
   }
-  if (domain === "host" && (action === "add" || action === "key")) return { help: false, ...parseHostCommand(action, tail) };
+  if (domain === "host" && HOST_ACTIONS.has(action)) return { help: false, ...parseHostCommand(action, tail) };
   if (domain === "pane" && action === "open") {
     return { help: false, ...parsePaneOpenCommand(tail) };
   }

@@ -7,6 +7,10 @@ import { useStore } from "@/store";
 import type { Project, Space, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
+// Basic offers Antigravity on macOS and Linux; jsdom's own platform varies.
+vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
+	detectDesktopPlatform: () => "linux",
+}));
 vi.mock("@/lib/workspace/window/windows", () => ({
 	isMainWindow: mocks.isMainWindow,
 }));
@@ -160,5 +164,5 @@ it("replaces the phone catalog when Basic hides an installed Pro provider", () =
 	);
 	expect(
 		send.mock.lastCall?.[1].map((kind: { id: string }) => kind.id),
-	).toEqual(["claude", "codex", "kimi"]);
+	).toEqual(["claude", "codex", "kimi", "antigravity"]);
 });

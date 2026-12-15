@@ -263,6 +263,8 @@ impl CatalogSource for OneSession {
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
             push_registration: None,
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
             chat_sessions: Vec::new(),
             sessions: vec![HubCatalogEntry {
                 launch_program: None,

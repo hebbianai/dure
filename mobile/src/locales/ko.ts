@@ -230,6 +230,7 @@ export const ko: Record<string, string> = {
   "chat.approval.title": "{tool} 사용을 허용할까요?",
   "chat.approval.approve": "이번만 허용",
   "chat.approval.approve_always": "항상 허용",
+  "chat.approval.alwaysSaves": "항상 허용하면 이 프로젝트에 다음 규칙이 저장됩니다:",
   "chat.approval.deny": "거부",
   "chat.approval.inTerminal": "이 요청은 터미널에서 답하세요.",
   "chat.approval.unshown.file_change": "파일 경로만 표시됩니다. 변경 내용은 터미널에 있습니다.",

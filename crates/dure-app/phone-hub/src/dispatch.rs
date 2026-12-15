@@ -69,11 +69,25 @@ pub(super) fn serve(
             }
         }
 
-        HubRequest::Catalog => write_frame(
-            &mut tls,
-            catalog::encode(&hub.source.catalog()),
-            "the session list",
-        ),
+        HubRequest::Catalog => {
+            let mut catalog = hub.source.catalog();
+            if let Some(key_asks) = hub.key_asks {
+                key_asks.serve(&mut catalog);
+            }
+            write_frame(&mut tls, catalog::encode(&catalog), "the session list");
+        }
+
+        // A server key that waits on the person. A hub where no desktop app
+        // publishes asks answers it as one that predates the question.
+        HubRequest::SshKeyAnswerV1 { answer } => {
+            if let Some(key_asks) = hub.key_asks {
+                write_frame(
+                    &mut tls,
+                    dure_hub_protocol::ssh_key_ask::encode(&key_asks.answer(&answer)),
+                    "the key answer",
+                );
+            }
+        }
         HubRequest::Attach { writable, box_id } => attach::serve(tls, hub, writable, &box_id),
 
         // Push

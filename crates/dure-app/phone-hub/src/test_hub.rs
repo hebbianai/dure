@@ -30,6 +30,8 @@ impl CatalogSource for NoSessions {
             push_registration: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         }
     }
 }

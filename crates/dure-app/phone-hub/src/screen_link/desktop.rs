@@ -11,9 +11,11 @@
 use super::screen::Attachment;
 use crate::alerts::AlertRules;
 use crate::layout::{LayoutState, SidebarLayout};
+use crate::ssh_key_asks::KeyAskState;
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[derive(Default)]
@@ -24,6 +26,7 @@ struct State {
     /// What the main window has published since the app started.
     layout_published: bool,
     offer_published: bool,
+    key_asks_published: bool,
     /// The person's alert rules, once the app read them.
     alert_rules: Option<AlertRules>,
     /// The task that decides who hosts owns it.
@@ -62,6 +65,17 @@ impl DesktopScreen {
         }
     }
 
+    /// The same for the server keys that wait on the person. `asks` keeps
+    /// what this app's own hub serves.
+    pub fn publish_ssh_key_asks(&self, asks: &KeyAskState, published: Vec<HubSshKeyAsk>) {
+        let mut state = self.state();
+        asks.set(published.clone());
+        state.key_asks_published = true;
+        if let Some(attachment) = state.attachment.upgrade() {
+            attachment.publish_ssh_key_asks(published);
+        }
+    }
+
     /// The same for the person's alert rules, to a hub that takes them.
     pub fn publish_alert_rules(&self, rules: AlertRules) {
         let mut state = self.state();
@@ -88,6 +102,7 @@ impl DesktopScreen {
         attachment: &Arc<Attachment>,
         layout: &LayoutState,
         offer: &LaunchOfferState,
+        asks: &KeyAskState,
         takes_alert_rules: bool,
     ) {
         let mut state = self.state();
@@ -96,6 +111,9 @@ impl DesktopScreen {
         }
         if state.offer_published {
             attachment.publish_launch_offer(offer.get());
+        }
+        if state.key_asks_published {
+            attachment.publish_ssh_key_asks(asks.get());
         }
         if let Some(rules) = state.alert_rules.filter(|_| takes_alert_rules) {
             attachment.publish_alert_rules(rules);

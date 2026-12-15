@@ -19,6 +19,12 @@ pub struct AllowShown {
     /// The card said that it does not show the whole request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// With "Always allow", the rule the card showed it saves: the Host's
+    /// `AgentApprovalRequest::always`, relayed to the phone with the agent's
+    /// state. The computer takes that answer only for this rule, and a phone
+    /// that predates it sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 #[cfg(test)]
@@ -31,6 +37,7 @@ mod tests {
         let once = AllowShown {
             scope: ALLOW_ONCE.to_string(),
             partial: false,
+            rule: None,
         };
         assert_eq!(
             serde_json::to_value(&once).unwrap(),
@@ -43,7 +50,20 @@ mod tests {
             AllowShown {
                 scope: "turn".to_string(),
                 partial: true,
+                rule: None,
             }
         );
+    }
+
+    #[test]
+    fn always_allow_names_the_rule_its_card_showed() {
+        let always = AllowShown {
+            scope: "always".to_string(),
+            partial: false,
+            rule: Some("Bash(*)".to_string()),
+        };
+        let sent = serde_json::to_value(&always).unwrap();
+        assert_eq!(sent, json!({"scope": "always", "rule": "Bash(*)"}));
+        assert_eq!(serde_json::from_value::<AllowShown>(sent).unwrap(), always);
     }
 }

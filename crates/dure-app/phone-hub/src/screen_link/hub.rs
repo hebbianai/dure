@@ -56,6 +56,9 @@ pub trait Published: Send + Sync {
     fn launch_offer(&self, offer: HubLaunchOffer);
     /// The person's alert rules. They stay when the screen leaves.
     fn alert_rules(&self, rules: AlertRules);
+    /// Every server key that waits on the person. They go when the screen
+    /// leaves, since only the app answers them.
+    fn ssh_key_asks(&self, asks: Vec<dure_hub_protocol::ssh_key_ask::HubSshKeyAsk>);
     /// The screen left. What it published no longer follows the desktop.
     fn screen_left(&self);
 }
@@ -294,6 +297,7 @@ impl HubLink {
                 FromScreen::Layout { layout } => self.published.layout(layout),
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
                 FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
+                FromScreen::SshKeyAsks { asks } => self.published.ssh_key_asks(asks),
                 FromScreen::RemoteRows { id, rows } => screen.listed(&id, rows),
                 FromScreen::Unknown => {}
             }

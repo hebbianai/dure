@@ -80,7 +80,10 @@ pub struct HubState {
     /// The task that decides that (`host.rs`).
     pub(super) task: OnceLock<HostTask>,
     /// What this app keeps as the screen of a hub the backend hosts.
-    pub(super) screen: DesktopScreen,
+    pub(crate) screen: DesktopScreen,
+    /// The server keys that wait on the person, as this app's own hub serves
+    /// them (`ssh::phone`).
+    pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -122,6 +125,10 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
+    .asking_keys(dure_phone_hub::ssh_key_asks::KeyAsks::new(
+        Arc::clone(&state.key_asks),
+        Arc::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
+    ))
     .registering_push_with(Arc::new(push_service()?));
     // A phone's pictures go with the app's own chat attachments, and the
     // pictures a message attached as files are read back from there.

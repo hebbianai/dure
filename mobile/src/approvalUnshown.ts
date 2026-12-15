@@ -48,6 +48,8 @@ export interface AllowShown {
 	readonly scope: "once" | "always";
 	/** The card had the line above. */
 	readonly partial?: true;
+	/** With "Always allow", the rule the card showed it saves. */
+	readonly rule?: string;
 }
 
 /**
@@ -63,5 +65,8 @@ export function allowShown(
 	return {
 		scope: choice === "approve" ? "once" : "always",
 		...(approvalUnshown(request) ? { partial: true as const } : {}),
+		...(choice === "approve_always" && request.alwaysRule
+			? { rule: request.alwaysRule }
+			: {}),
 	};
 }
