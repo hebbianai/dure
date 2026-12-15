@@ -310,9 +310,9 @@ const UNMATCHABLE_KEY_BODY: &str = "none";
 ///
 /// A password is here for one job and one only — installing this phone's key
 /// on a host that has never seen it ([`crate::install_authorized_key`]). It is
-/// never stored: the app's storage is plaintext, an account password opens far
-/// more than one box, and a key that *is* stored does the same job afterwards
-/// without ever leaving the phone again.
+/// never stored: an account password opens far more than one box, and a key
+/// that *is* stored does the same job afterwards without ever leaving the
+/// phone again.
 pub enum RelayCredential {
     PrivateKey {
         openssh_pem: String,

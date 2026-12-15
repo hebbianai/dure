@@ -278,17 +278,10 @@ export function renderPaste(model: PasteModel, actions: PasteActions): HTMLEleme
 
   if (model.notice) form.append(element("p", "banner banner--warn paste__notice", t(model.notice)));
 
-  // Not pretending to be hardware-backed storage is part of the point of this
-  // screen, and the mockup gives the sentence its own box.
-  form.append(
-    element(
-      "p",
-      "pair-warning",
-      t(
-        "개인키는 이 기기를 떠나지 않지만, 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다.",
-      ),
-    ),
-  );
+  // Not passing a software key off as hardware-backed is part of the point of
+  // this screen, and the mockup gives the sentence its own box. The SSH key
+  // screen says the same, from the same message.
+  form.append(element("p", "pair-warning", t("sshKey.storage")));
   body.append(form);
 
   const submit = solidButton(

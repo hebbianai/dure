@@ -1820,15 +1820,11 @@ describe("페어링", () => {
     expect(root.querySelector(".scan")).toBeNull();
   });
 
-  /** 개인키가 기기를 떠나지 않는다는 사실과, 그럼에도 평문이라는 사실 둘 다. */
-  it("페어링 화면이 키가 평문으로 저장된다는 것을 숨기지 않는다", async () => {
+  /** Where the private key is kept, and that it is a software key. */
+  it("the pairing screen says where the key is kept", async () => {
     const root = await openPairing();
 
-    expect(root.querySelector(".pair-warning")?.textContent).toContain(
-      t(
-        "개인키는 이 기기를 떠나지 않지만, 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다.",
-      ),
-    );
+    expect(root.querySelector(".pair-warning")?.textContent).toBe(t("sshKey.storage"));
   });
 });
 
@@ -6926,9 +6922,7 @@ describe("설정 › 호스트", () => {
     await settle();
 
     expect(root.querySelector(".host-keys")).not.toBeNull();
-    expect(pick(root, ".host-keys .banner--warn").textContent).toBe(
-      t("개인키는 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다."),
-    );
+    expect(pick(root, ".host-keys .banner--warn").textContent).toBe(t("sshKey.storage"));
     expect(root.querySelectorAll("textarea")).toHaveLength(2);
     expect(pick(root, ".host-keys__public-key").textContent).toBe(PUBLIC_KEY_LINE);
   });

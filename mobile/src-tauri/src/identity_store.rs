@@ -1,21 +1,23 @@
 //! The SSH private keys this device authenticates with.
 //!
-//! # This is not secure storage, and the UI says so
+//! # A software key, and the screens say so
 //!
 //! On iOS the key is a Keychain item kept to this device, in the app's own
 //! access group; on Android it is a file sealed under a key that cannot
 //! leave this device's Keystore ([`crate::credential_store`]). Either way a
-//! backup cannot carry it to another device. Elsewhere, and where the store
-//! did not give it back, it is an ordinary file in the app's config
-//! directory, left out of device backups ([`crate::device_backup`]). Other
-//! apps cannot read it — but anything running as this app can, and it is a
-//! software key.
+//! backup cannot carry it to another device. Elsewhere, in a run where the
+//! store is not available, and where the store did not give a key back, it
+//! is an ordinary file in the app's config directory, left out of device
+//! backups ([`crate::device_backup`]). Other apps cannot read it — but
+//! anything running as this app can, because in every case it is a software
+//! key, not one held in the Secure Enclave or the Keystore.
 //!
 //! That is a deliberate, temporary trade and it is written into the product,
 //! not just into this comment: [`crate::device_identity`] still reports
-//! `NotProvisioned`, and the key screen carries a warning string. A demo that
-//! quietly stored a private key in app storage and called itself secure is the
-//! specific outcome this module refuses to produce.
+//! `NotProvisioned`, and the pairing and SSH key screens say both where the
+//! key is kept and that it is a software key (`sshKey.storage` in the phone's
+//! catalogs). A screen that passed a software key off as hardware-backed is
+//! the specific outcome this module refuses to produce.
 //!
 //! The real answer — a Secure Enclave / Keystore-bound `ecdsa-sha2-nistp256`
 //! key that russh signs through, behind a Tauri mobile plugin that does not
