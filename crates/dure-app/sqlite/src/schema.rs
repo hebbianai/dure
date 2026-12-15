@@ -2216,6 +2216,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::client_outbox::CREATE_CHILD_RUNS,
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
+    crate::client_link_consents::CREATE_RELAY_CONSENTS,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3548,6 +3549,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     74,
                     &crate::child_result_notices::CREATE_ALL,
                     "migrate_v73_to_v74",
+                )
+                .await?;
+            }
+            74 => {
+                // The person's consents that agents on one remote backend
+                // may message agents on another through this computer
+                // (#1799), which an older host cannot read.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    74,
+                    75,
+                    &[crate::client_link_consents::CREATE_RELAY_CONSENTS],
+                    "migrate_v74_to_v75",
                 )
                 .await?;
             }
