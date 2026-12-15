@@ -2260,6 +2260,58 @@ async fn nothing_is_relayed_without_the_relays_consent() {
     keeper.abort();
 }
 
+/// A relay holds only while its two profiles expect two backends. Once B's
+/// profile is repinned to A's generation, one backend under two host names
+/// at a fixed TCP endpoint the two consents still hold for, the relay lists
+/// as not holding, and every relay settles not delivered without reaching
+/// B. No gate is left held: a withdrawal after them, which closes A's, B's
+/// and the relay's gates, completes.
+#[tokio::test]
+async fn a_relay_settles_not_delivered_once_a_repin_makes_a_and_b_one_backend() {
+    use crate::client_link::Relayed;
+    use dure_app::{ClientLinkRelayOutcomeV1, ClientOutboxOutcomeV1};
+    let (_root, state, log, inboxes) = relaying(
+        Remote::Relaying,
+        true,
+        Relayed::Outcome(ClientLinkRelayOutcomeV1::Delivered),
+        FAST,
+    )
+    .await;
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), true)]
+    );
+    let mut repinned = remote_profile("remote-b", false);
+    repinned["transport"]["host"] = json!(GPU);
+    repinned["expected"]["generation"] = json!("generation-remote-a");
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            repinned,
+        ],
+    );
+    let listing = listed(&state).await;
+    for consent in listing["consents"].as_array().unwrap() {
+        assert_eq!(consent["holds"], true, "{consent}");
+    }
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+    let keeper = tokio::spawn(crate::client_link::keep_links(Arc::clone(&state)));
+    eventually(|| settled_as(&log, ClientOutboxOutcomeV1::NotDelivered) == 20).await;
+    assert!(inboxes.given().is_empty());
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        withdraw_relay(&state, "remote-a", "remote-b"),
+    )
+    .await
+    .expect("no gate is left held");
+    keeper.abort();
+}
+
 /// Withdrawing B's consent, or the relay's, while relays are held settles
 /// them not delivered, and nothing more goes to B.
 #[tokio::test]
