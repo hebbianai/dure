@@ -758,6 +758,9 @@ struct ServiceState {
     consent_asking: client_link::ConsentAsking,
     /// Where this backend keeps the key it seals each consent with.
     consent_keys: client_link::ConsentKeys,
+    /// The links to the remote backends this computer consented to.
+    client_links: Arc<client_link::Links>,
+    remote_outboxes: Arc<dyn client_link::RemoteOutboxes>,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,

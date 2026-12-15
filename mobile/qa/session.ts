@@ -16,10 +16,12 @@ import { CHAT_QUEUE_STORAGE_KEY } from "../src/chatQueue";
 import { createChatFixture } from "./chatFixture";
 import { paintPicture } from "./pictures";
 import { applyQaLanguage } from "./language";
+import { watchTextSize } from "../src/textSize";
 
 const query = new URLSearchParams(location.search);
 // `&lang=en|ko` sets the phone's language before anything draws.
 applyQaLanguage(query);
+watchTextSize();
 const model = createHomeFixture();
 const options = loadHomeViewOptions();
 const groups = projectHome(model, options, Date.now()).groups;

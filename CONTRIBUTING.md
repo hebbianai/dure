@@ -61,7 +61,9 @@ Then follow the [development installation](#development-installation) and
 
 ## Development installation
 
-Start with Git, the exact Node version in [.node-version](.node-version), and
+Start with Git, Node 24 (24.15.0 or a later 24 release installs the
+dependencies and runs the checks; the development app, CI and app packaging use
+exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
@@ -76,14 +78,19 @@ git clone https://github.com/hebbianai/dure.git
 cd dure
 corepack enable
 pnpm install --frozen-lockfile
-pnpm hooks:install
+git config worktree.useRelativePaths true
 rustup show active-toolchain
 ```
+
+`worktree.useRelativePaths` (Git 2.48 or later) links the worktrees of this
+checkout, such as those under `.worktrees/`, with relative paths, so they keep
+working when the checkout moves or is mounted at another path. The repository
+installs no Git hooks; run the [checks](#checks-and-review) yourself.
 
 If `corepack` is unavailable, install it with `npm install --global corepack`,
 then retry `corepack enable`; see the
 [Corepack installation guide](https://github.com/nodejs/corepack#how-to-install).
-Check `node --version` against `.node-version` and `pnpm --version` against
+Check `node --version` against `engines` and `pnpm --version` against
 `packageManager` in `package.json`. Run Rust commands inside this checkout so
 rustup uses its pinned toolchain.
 
@@ -253,7 +260,8 @@ xcode-select --install
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
-links only the C and C++ runtime). Complete the [shared setup](#development-installation).
+links only the C and C++ runtime). `pnpm build:app` checks the Node it runs
+with before it builds and says which download to use. Complete the [shared setup](#development-installation).
 Install and sign in to a supported coding-agent CLI to use agents in the app;
 provider accounts and subscriptions are your own.
 
@@ -415,11 +423,10 @@ pnpm app:linux:doctor
 
 The Linux doctor prints the missing commands/packages and its Ubuntu install
 command. A successful doctor verifies host prerequisites, not the complete
-native artifact supply. The pinned Ghostty proof builder currently
-requires a macOS ARM64 build host; a cold Windows/Linux desktop build needs the
-matching prepared proof. Windows packaging also consumes prepared Linux remote
-checkout helpers. Preserve the artifact receipts and digest checks when supplying
-these inputs. Once those inputs are prepared, run the matching
+native artifact supply. A Windows or Linux desktop build also needs native
+inputs that only a Mac with Apple silicon builds; see
+[without a Mac with Apple silicon](#without-a-mac-with-apple-silicon) for the
+prepared ones to use. Once those inputs are in place, run the matching
 `pnpm app:windows:verify` / `pnpm app:windows:build` commands. The build command
 creates the NSIS installer; it does not install it. The
 [Windows desktop workflow](.github/workflows/windows-desktop.yml) prepares the
@@ -439,15 +446,80 @@ runs the build), builds the AppImage and Debian packages, adds the CLI payload
 to both and restores the static executables that the AppImage tooling rewrites.
 It does not install them. The packaged desktop executable is `dure-desktop`;
 `dure` is the CLI the app installs into `~/.local/share/hebbian-ide-cli` on its first start, and `dure install --global` from there adds it to `~/.local/bin`. `pnpm app:linux:verify` still
-needs a Ghostty proof that a Linux host cannot prepare. A maintainer can get the
-same unsigned packages for any commit from the
-[Linux package workflow](.github/workflows/linux-desktop.yml) instead.
+needs a Ghostty proof that a Linux host cannot prepare. The
+[Linux package workflow](.github/workflows/linux-desktop.yml) builds the same
+unsigned packages, and the supply, for any commit.
 
 The source entrypoints do not yet constitute a verified standalone Windows/Linux
 bootstrap; report missing prerequisites with the target and commit. Use
 [the frontend in a browser](#frontend-in-a-browser) and the
 [public source checks](#checks-and-review) for frontend and shared-code contributions
 that do not require a native desktop build.
+
+### Without a Mac with Apple silicon
+
+Hmux links the Ghostty VT core, and only a Mac with Apple silicon builds its
+proof: [ensure-ghostty-vt-proof.mjs](scripts/ensure-ghostty-vt-proof.mjs)
+hash-checks a pinned Zig toolchain and, for Windows, a reviewed `rust-objcopy`,
+and both are macOS ARM64 executables. The Linux remote checkout helpers and the
+Linux desktop supply are built with that toolchain too:
+
+| Command | Without a Mac with Apple silicon |
+| --- | --- |
+| `pnpm app:windows:verify`, `pnpm app:windows:build` | On Windows x86_64, with a Windows supply |
+| `pnpm app:linux:build` | On Linux, with a Linux supply of the same commit |
+| `pnpm app:linux:verify` | Not on Linux yet |
+| `pnpm app:dev`, `pnpm build:app`, `node scripts/linux-desktop-supply.mjs supply` | Only on a Mac with Apple silicon |
+
+On another host, the step that prepares the proof stops and says which prepared
+input works there. The [Windows desktop workflow](.github/workflows/windows-desktop.yml)
+and the [Linux package workflow](.github/workflows/linux-desktop.yml) build
+these inputs on a hosted Mac and upload them as workflow artifacts, kept for 7
+days. The Windows workflow runs every night on `main`. Download an artifact with
+the [GitHub CLI](https://cli.github.com/), signed in to any GitHub account, into
+a folder outside your checkout:
+
+```sh
+# The Windows supply of the latest nightly run that passed, and the commit it built
+run=$(gh run list -R hebbianai/dure --workflow windows-desktop.yml --event schedule \
+  --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run view "$run" -R hebbianai/dure --json headSha --jq .headSha
+gh run download "$run" -R hebbianai/dure -n "windows-desktop-supply-$run" -D windows-supply
+```
+
+On Windows, in Git Bash, unpack its two archives into their own folders and name
+them in the build's environment, as the workflow's own build does:
+
+```sh
+mkdir ghostty-proof checkout-helper
+tar -xzf windows-supply/ghostty-proof.tar.gz -C ghostty-proof
+tar -xzf windows-supply/checkout-helper.tar.gz -C checkout-helper
+# pwd -W prints the folder as a Windows path (C:/...), which native programs read
+export HMUX_GHOSTTY_VT_PROOF_PREFIX="$(pwd -W)/ghostty-proof"
+export DURE_CHECKOUT_HELPER_ARTIFACT_ROOT="$(pwd -W)/checkout-helper"
+cd <your checkout>
+pnpm app:windows:verify
+```
+
+The checkout must be clean, so keep those folders outside it. Each input is
+checked against its receipt before it is used. The proof stays valid until the
+pinned Ghostty recipe changes. The checkout helpers are valid for the commit the
+run built and for a commit that changes only `src/`, `src-tauri/` or `docs/`
+after it, so start your branch from that commit.
+
+A Linux supply is valid only for the commit it was built from, which its
+`receipt.json` names as `sourceCommit`. A run of the Linux package workflow
+uploads it as `linux-packages-<run>-supply`, holding `linux-supply.tar.gz`,
+beside the finished packages. Unpack it, check out that commit cleanly and run
+`DURE_LINUX_SUPPLY_DIR=<folder> pnpm app:linux:build`. A run for a pull request
+builds the pull request merged into `main`, a commit you may not be able to
+fetch, so use a run started by hand for the commit you want.
+
+To build your own branch, enable Actions on your fork and start a workflow there,
+for example `gh workflow run windows-desktop.yml -R <owner>/dure --ref <branch>`
+or `gh workflow run linux-desktop.yml -R <owner>/dure --ref <branch>`. Both take a
+hosted macOS runner for their inputs. Frontend and shared-code checks need none
+of this. In your pull request, say which native checks you could not run.
 
 ### iOS and Android
 
@@ -541,11 +613,42 @@ language are also welcome. Do not claim availability for unreleased source,
 platforms or features. The user documentation in [docs/public/](docs/public/) has
 its own four languages, described in its [README](docs/public/README.md).
 
-App text is different: each message ID needs an entry in all seven catalogs in
-[src/locales/](src/locales/), or the frontend tests fail, and phone text goes in
+App text is different: English is enough, as
+[Changing UI text](#changing-ui-text) describes. Desktop text goes in
+[src/locales/](src/locales/) and phone text in
 [mobile/src/locales/](mobile/src/locales/). Follow the
 [writing rules](design/WRITING.md), and name in the pull request any language
 whose entries need a check by a native speaker.
+
+## Changing UI text
+
+The app's words live in translation catalogs, not in components. English is
+canonical, and it is the only language a pull request needs: maintainers add
+the other six after merge, and until then the app shows the English text.
+
+- Show text with `t()` and a semantic ID: dotted lowerCamel segments named
+  after the feature, such as `t("agents.heldPrompts.send")`. Values fill
+  placeholders: `t("agents.chat.draftMovePending", { name })` with `{name}` in
+  the text. Never use English sentences or Korean text as a key.
+- Add an ID with `pnpm i18n:add <id> "<English text>"`. It writes the entry
+  into the file under `src/locales/en/` that holds the ID's nearest neighbours
+  and lists the ID in `src/locales/pending-translations.json`, which the checks
+  accept in place of the other six catalogs. When no file has an ID with the
+  same first segment yet, name one with `--file src/locales/en/<file>.ts`.
+- Edit an entry's English in its file to reword it. When the meaning changes,
+  add a new ID instead and remove the old one, so no language keeps the old
+  meaning.
+- Remove an ID nothing uses any more with `pnpm i18n:remove <id>`. It deletes
+  the ID from all seven catalogs and from the pending list.
+- The phone app keeps its English and Korean in `mobile/src/locales/`; add
+  `--phone` to either command.
+- Check the catalogs with `pnpm exec vitest run --project src src/locales`, and
+  the phone's with `pnpm --dir mobile exec vitest run src/locales`. A failure
+  names the file to edit and the command to run.
+
+If you write one of the other languages, add its entries in the same pull
+request. An ID stays in the pending list until every language has it; the check
+tells you when to take it out.
 
 ## Code design
 
@@ -638,16 +741,15 @@ pnpm verify:push:mobile-web
 pnpm hub-protocol:verify
 pnpm hub-client:verify
 pnpm team-qa:verify
-pnpm verify:push:hmux-core
 pnpm app:verify
+pnpm verify:push:rust-linux   # on Linux
+pnpm verify:push:hmux-core    # on a Mac with Apple silicon
 ```
 
-`verify:frontend` checks the dependency installation, architecture fitness,
-design token coverage, types, lint, dependency graph and unused code, runs
-frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. The architecture baseline only shrinks: when a change removes debt it
-lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
-rejects growth of a file over 900 lines relative to the change's base.
+`verify:frontend` checks the dependency installation, [architecture
+fitness](#architecture-fitness), design token coverage, types, lint, dependency
+graph and unused code, runs frontend tests and builds the web UI; CI splits the
+frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
 suites with the repository's existing project boundaries; CI runs them in one
 job, and the files whose project requires an invocation of their own in a few
@@ -660,7 +762,14 @@ and the CLI link. It also lints the Windows Hmux runtime for
 Windows SDK. `app:verify` checks the generated extension contracts and formats,
 tests and lints the `crates/dure-app` workspace and its provider driver.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. None of these commands proves a native app or live
+desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+build the Ghostty core, so they need a Mac with Apple silicon.
+`verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
+with the same script as the job `Rust lints on Linux`: it formats and lints the
+Hmux workspace without the Ghostty core, lints the desktop crate, and lints the
+Windows Hmux runtime and file writer when the `x86_64-pc-windows-msvc` target is
+installed. It needs the libraries that `pnpm app:linux:doctor` checks. None of
+these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
@@ -705,7 +814,8 @@ jobs and the macOS part of the shared-protocol job run on its queue entry, on
 the commit the queue then puts on `main`. Its page then shows the check
 `macOS checks run in the merge queue`. The job `Rust lints on Linux` runs their
 formatting check and lints without a Mac, except for code that only macOS builds
-and what links the Ghostty core. It also reports what only Linux sees: mark code
+and what links the Ghostty core; `pnpm verify:push:rust-linux` runs the same
+script in a checkout. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
 with `#[cfg(target_os = "macos")]`. Every pull request leaves its macOS checks
@@ -731,8 +841,9 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 ```
 
 Say in the pull request's text which of them passed, and on which commit.
-Without a Mac, say so: its queue entry runs them, and a maintainer sets the
-label `ci: macos` when the change is particular to macOS.
+Without a Mac, run `pnpm verify:push:rust-linux` on Linux instead and say so:
+its queue entry runs the Mac checks, and a maintainer sets the label `ci: macos`
+when the change is particular to macOS.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
@@ -760,7 +871,10 @@ cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
+Hmux programs the app bundles, CI's desktop checks build only the runtime, which
+some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
+with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
@@ -869,6 +983,40 @@ Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
 limits. Maintainers may request a smaller scope or further evidence before
 accepting a change.
+
+### Architecture fitness
+
+`pnpm architecture:check`, part of `verify:frontend`, holds the code to the
+committed [baseline](scripts/architecture-fitness-baseline.json), which only
+shrinks. When a change removes debt the baseline lists, run
+`pnpm architecture:ratchet` to drop the allowance it no longer needs.
+
+A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
+`mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,
+and a change may not add lines to it. The check counts one more line than
+`wc -l`, so a file that `wc -l` puts at 900 is already over. Move what the
+change adds into a module of its own instead:
+
+- a `dure` command goes in `cli/lib/<name>-command.mjs`, as
+  `cli/lib/send-command.mjs` does, not in `cli/dure.mjs`;
+- a phone view or flow goes in its own `mobile/src/<name>.ts`, as
+  `mobile/src/censusView.ts` does, not in `mobile/src/app.ts`;
+- anything else goes in a module beside the code that calls it.
+
+CI compares the line counts with the commit the pull request is based on.
+Locally, the check compares them with the commit where your branch left the
+`main` of the remote whose URL is `hebbianai/dure`, and otherwise with
+`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
+then, so the local check matches CI:
+
+```sh
+git remote add upstream https://github.com/hebbianai/dure.git
+git fetch upstream
+```
+
+The check prints the commit it compared with. To compare with another commit,
+set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;
+an empty value skips the comparison.
 
 ## Terms used in this guide
 

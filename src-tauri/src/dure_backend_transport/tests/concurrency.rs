@@ -2,6 +2,34 @@ use super::*;
 use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinSet;
 
+/// `profile` reaching its backend over SSH through the host's gateway, where
+/// `ssh_command` stands in for ssh.
+fn through_gateway(root: &Path, profile: &mut Value, ssh_command: PathBuf) -> RuntimeConfig {
+    let socket = profile["transport"]["endpoint"]["path"].clone();
+    profile["transport"] = json!({
+        "kind": "ssh", "host": "build.example.test", "port": 22,
+        "user": "dure_runner",
+        "endpoint": { "kind": "unix_socket", "path": socket }
+    });
+    profile["auth"] = json!({ "kind": "ssh_agent" });
+    profile["trust"] = json!({
+        "kind": "known_hosts", "reference": "known-hosts-profile:local"
+    });
+    profile["expected"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(SSH_GATEWAY_CAPABILITY));
+    let known_hosts = root.join("known-hosts");
+    write_owner_file(&known_hosts, b"disposable fixture\n", false);
+    RuntimeConfig {
+        ssh_command,
+        profile_selector_override: Some("local".into()),
+        ssh_reference_profile_override: Some("local".into()),
+        known_hosts_override: Some(known_hosts),
+        identity_override: None,
+    }
+}
+
 async fn independent_request_progress(operation: &'static str, ssh: bool) {
     let temporary = tempfile::Builder::new()
         .prefix("dure-independent-request-")
@@ -16,21 +44,6 @@ async fn independent_request_progress(operation: &'static str, ssh: bool) {
         .unwrap()
         .push(json!("browser.resource.v1"));
     let config = if ssh {
-        profile["transport"] = json!({
-            "kind": "ssh", "host": "build.example.test", "port": 22,
-            "user": "dure_runner",
-            "endpoint": { "kind": "unix_socket", "path": socket }
-        });
-        profile["auth"] = json!({ "kind": "ssh_agent" });
-        profile["trust"] = json!({
-            "kind": "known_hosts", "reference": "known-hosts-profile:local"
-        });
-        profile["expected"]["capabilities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!(SSH_GATEWAY_CAPABILITY));
-        let known_hosts = root.join("known-hosts");
-        write_owner_file(&known_hosts, b"disposable fixture\n", false);
         let bridge = root.join("ssh-fixture");
         write_owner_file(
             &bridge,
@@ -53,13 +66,7 @@ with socket.socket(socket.AF_UNIX) as peer:
             .as_bytes(),
             true,
         );
-        RuntimeConfig {
-            ssh_command: bridge,
-            profile_selector_override: Some("local".into()),
-            ssh_reference_profile_override: Some("local".into()),
-            known_hosts_override: Some(known_hosts),
-            identity_override: None,
-        }
+        through_gateway(root, &mut profile, bridge)
     } else {
         RuntimeConfig::default()
     };
@@ -197,4 +204,47 @@ async fn client_view_read_can_progress_while_another_view_waits() {
 #[tokio::test]
 async fn concurrent_ssh_exchange_closes_without_interrupting_the_cached_request() {
     independent_request_progress("client_view.authority.read", true).await;
+}
+
+#[tokio::test]
+async fn a_replaced_backend_is_asked_once_per_request() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-replaced-backend-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut profile = local_profile(&root.join("backend.sock"));
+    // The host's gateway refuses the generation the profile pins.
+    let calls = root.join("ssh-calls");
+    let gateway = root.join("ssh-replaced");
+    write_owner_file(
+        &gateway,
+        format!(
+            "#!/bin/sh\necho call >> {calls:?}\nexit {}\n",
+            include!("../../../../cli/lib/backend-gateway-replaced-status.json")
+        )
+        .as_bytes(),
+        true,
+    );
+    let config = through_gateway(root, &mut profile, gateway);
+    write_catalog(root, profile);
+    let state = DureBackendTransportState {
+        config,
+        ..DureBackendTransportState::default()
+    };
+
+    let error = state
+        .request(
+            root,
+            &selected_route("local"),
+            "client_view.authority.read",
+            json!({ "schemaVersion": 1 }),
+        )
+        .await
+        .unwrap_err();
+    state.close().await;
+
+    assert_eq!(error.code, BACKEND_REPLACED_CODE);
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "call\n");
 }
