@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/plugin-biometric", () => ({
 
 import type { HubSessions } from "./allSessions";
 import { startApp } from "./app";
-import { keyAskCards, keyAskKey, type KeyAskCard } from "./homeKeyAsk";
+import { keyAskCards, keyAskKey, type KeyAskCard, readableName } from "./homeKeyAsk";
 import { answerHomeKeyAsk, type HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import { renderNeedsYou } from "./homeNeedsYou";
 import { t } from "./i18n";
@@ -106,10 +106,20 @@ describe("the key card", () => {
 		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
 	});
 
-	it("names a server with no label by the name its key is filed under", () => {
+	it("names a server with no label as people read its address, and keeps the known_hosts name in the block", () => {
 		const section = draw([ask({ host_label: null, asked_by: null })]);
-		expect(section?.querySelector(".home-card__agent")?.textContent).toBe("[db.example]:2222");
+		expect(section?.querySelector(".home-card__agent")?.textContent).toBe("db.example:2222");
+		expect(section?.querySelector(".key-ask__name")?.textContent).toBe("[db.example]:2222");
 		expect(section?.querySelector(".key-ask__asker")).toBeNull();
+	});
+
+	it.each([
+		["[db.example]:2222", "db.example:2222"],
+		["db.example", "db.example"],
+		["[2001:db8::1]:2222", "[2001:db8::1]:2222"],
+		["build-alias", "build-alias"],
+	])("reads %s as %s", (name, shown) => {
+		expect(readableName(name)).toBe(shown);
 	});
 
 	it("sends a key the computer's card asks twice about to the computer: Decline only", () => {
@@ -123,6 +133,18 @@ describe("the key card", () => {
 		const named = buttonsOf(document);
 		draw([ask({ asked_by: null })]);
 		expect(buttonsOf(document)).toEqual(named);
+	});
+
+	it("offers Decline alone once the computer refused the key or wants a closer look", () => {
+		const card = keyAskCards([hub("a", [ask()])])[0]!;
+		for (const problem of ["home.keyAsk.notTrusted", "home.keyAsk.checkOnComputer"]) {
+			draw([ask()], { [keyAskKey(card)]: { state: "failed", problem } });
+			expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline")]);
+			expect(document.querySelector(".key-ask__effect")).toBeNull();
+		}
+		// An answer that never reached the computer may be given again.
+		draw([ask()], { [keyAskKey(card)]: { state: "failed", problem: "home.keyAsk.failed" } });
+		expect(buttonsOf(document)).toEqual([t("home.keyAsk.decline"), t("home.keyAsk.accept")]);
 	});
 
 	it("says why an answer did not land, and leaves once one did", () => {
@@ -265,7 +287,8 @@ describe("answering a key from home", () => {
 	});
 
 	it("asks for the owner again on each accept", async () => {
-		native.hubSshKeyAnswer.mockResolvedValue({ hub_ssh_key_answer_version: 1, outcome: "refused" });
+		// The first answer never reaches the computer, so Accept stays.
+		native.hubSshKeyAnswer.mockRejectedValueOnce(new Error("unreachable"));
 		dispose = startApp(root);
 		await settle();
 		press(t("home.keyAsk.accept"));

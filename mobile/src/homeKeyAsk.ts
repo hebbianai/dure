@@ -60,6 +60,22 @@ export function keyAskKey({ hubId, ask }: KeyAskCard): string {
 
 export type KeyAskPresses = ReturnType<typeof createRequestPresses>;
 
+/** The answers after which the computer is where the key is accepted. */
+const REFUSED: ReadonlySet<string> = new Set([
+	"home.keyAsk.checkOnComputer",
+	"home.keyAsk.notTrusted",
+]);
+
+/** A known_hosts name as people read it: `[db.example]:2222` as
+ * `db.example:2222`, with brackets kept only around an IPv6 address. The
+ * code block keeps the known_hosts form, which is what gets written. */
+export function readableName(name: string): string {
+	const bracketed = /^\[(.+)\]:(\d+)$/.exec(name);
+	if (!bracketed) return name;
+	const [, host, port] = bracketed;
+	return host.includes(":") ? name : `${host}:${port}`;
+}
+
 /** The card: which server, the key, who asked, and the answers this phone
  * may give. */
 export function renderKeyAskCard(
@@ -70,6 +86,9 @@ export function renderKeyAskCard(
 ): HTMLElement {
 	const { ask } = card;
 	const key = keyAskKey(card);
+	// A key the computer refused, or wants a closer look at, is accepted
+	// there: Accept here would only be refused again.
+	const acceptable = ask.plain && !(answer?.problem && REFUSED.has(answer.problem));
 	const item = element("li", "needs-you__card key-ask");
 	item.dataset.keyAsk = ask.host_id;
 	item.dataset.request = key;
@@ -77,7 +96,7 @@ export function renderKeyAskCard(
 	const head = element("div", "home-card__head");
 	const who = element("span", "home-card__who");
 	const names = element("span", "home-card__names");
-	names.append(element("span", "home-card__agent", ask.host_label ?? ask.name));
+	names.append(element("span", "home-card__agent", ask.host_label ?? readableName(ask.name)));
 	names.append(element("span", "home-card__project", card.hubLabel));
 	who.append(names);
 	head.append(who);
@@ -96,11 +115,9 @@ export function renderKeyAskCard(
 		item.append(
 			element("p", "key-ask__asker", t("home.keyAsk.askedBy", { name: ask.asked_by })),
 		);
-	item.append(
-		ask.plain
-			? element("p", "key-ask__effect", t("home.keyAsk.effect"))
-			: element("p", "needs-you__elsewhere", t("home.keyAsk.checkOnComputer")),
-	);
+	if (acceptable) item.append(element("p", "key-ask__effect", t("home.keyAsk.effect")));
+	else if (!ask.plain)
+		item.append(element("p", "needs-you__elsewhere", t("home.keyAsk.checkOnComputer")));
 	if (answer?.problem) {
 		const problem = element("p", "needs-you__problem", t(answer.problem));
 		problem.setAttribute("role", "alert");
@@ -125,7 +142,7 @@ export function renderKeyAskCard(
 		return button;
 	};
 	buttons.append(choice(false));
-	if (ask.plain) buttons.append(choice(true));
+	if (acceptable) buttons.append(choice(true));
 	item.append(buttons);
 	return item;
 }

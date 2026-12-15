@@ -24,7 +24,13 @@
   font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
 }
 
-.key-ask__asker,
+/* Who asked is context only, in the secondary tone of the computer's
+ * label, not the card's attention colour. */
+.key-ask__asker {
+  margin: 6px 0 0;
+  color: var(--muted-foreground);
+}
+
 .key-ask__effect {
   margin: 6px 0 0;
   opacity: 0.8;
