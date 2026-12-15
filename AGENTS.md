@@ -71,7 +71,8 @@ in the repository and commands defined in [package.json](package.json).
   check. Update lockfiles through the appropriate package manager, and regenerate
   build output and staged runtimes through their existing commands.
 - Run runtime QA with disposable `HOME`, `DURE_HOME` and a unique
-  `HMUX_DISCOVERY_ROOT` through the existing QA runners. An app channel alone is
+  `HMUX_DISCOVERY_ROOT` through the existing [QA runners](scripts/qa/README.md),
+  which name the smoke for each kind of change. An app channel alone is
   not a sandbox. Do not replace a user's live app or steal desktop focus.
   Foreground interaction tests need an isolated environment or an explicitly
   arranged test window.
