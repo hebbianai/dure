@@ -233,6 +233,35 @@ mod tests {
         assert!(older.ssh_key_asks.is_empty() && !older.ssh_key_answer);
     }
 
+    /// What an older peer does with the new wire, read through stand-ins that
+    /// have the older types' serde attributes and none of the new names: an
+    /// older hub reads the answer as a question it doesn't know, and an older
+    /// phone reads the catalog without the asks.
+    #[test]
+    fn an_older_peer_reads_the_new_wire_as_unknown() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum OlderRequest {
+            Catalog,
+            #[serde(other)]
+            Unsupported,
+        }
+        #[derive(Deserialize)]
+        struct OlderCatalog {
+            hub_catalog_version: u16,
+            sessions: Vec<Value>,
+        }
+        let vector = vector();
+        let older: OlderRequest = serde_json::from_value(vector["request"].clone()).unwrap();
+        assert_eq!(older, OlderRequest::Unsupported);
+        let older: OlderCatalog = serde_json::from_value(vector["catalog"].clone()).unwrap();
+        assert_eq!(
+            older.hub_catalog_version,
+            crate::catalog::HUB_CATALOG_VERSION
+        );
+        assert!(older.sessions.is_empty());
+    }
+
     /// A result round trips as a frame; an outcome a newer app adds reads as
     /// unknown, and another version is refused.
     #[test]

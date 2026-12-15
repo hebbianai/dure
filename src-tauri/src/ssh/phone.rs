@@ -94,8 +94,12 @@ impl Described {
             .into_iter()
             .filter_map(|ask| {
                 let host = hosts.get(&ask.host_id)?;
+                // A label Dure gave an unnamed Host says who logs in: the
+                // phone shows the ask's name instead.
+                let label = Some(host.label.clone())
+                    .filter(|label| !label.trim().is_empty() && !host.question.is_default_label(label));
                 Some(HubSshKeyAsk {
-                    host_label: Some(host.label.clone()).filter(|label| !label.trim().is_empty()),
+                    host_label: label,
                     asked_by: host.asked_by.clone(),
                     host_id: ask.host_id,
                     name: ask.name,

@@ -79,7 +79,7 @@
     {
       "hub_ssh_key_answer_version": 1,
       "outcome": "refused",
-      "advice": "Dure could not keep the key of Build box (eu), so nothing was trusted."
+      "advice": "Dure could not keep the key of [db.example]:2222, so nothing was trusted."
     }
   ]
 }

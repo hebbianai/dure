@@ -2179,3 +2179,46 @@ fn the_main_window_describes_each_host_by_its_id() {
     let many = (0..65).map(|_| described_host(&opts)).collect();
     assert!(described.replace(many).is_err());
 }
+
+/// What a phone is told about a Host names it only by the known_hosts name
+/// it showed: never the SSH config alias or the address the main window keeps
+/// (the lead's 2c-1 gate). A label Dure gave an unnamed Host, `user@host` or
+/// `user@host:port`, is not passed on either.
+#[test]
+fn a_phone_is_never_told_the_alias_or_the_user_that_logs_in() {
+    use dure_hub_protocol::ssh_key_ask::SshKeyAnswerOutcome as Outcome;
+    let lab = Lab::start();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let opts = lab.direct();
+    let unknown = checked(&lab, &opts);
+    let since = unknown["ask"]["since"].as_str().unwrap();
+    let shown = json!({ "host_id": "host-1", "name": name, "fingerprint": lab.pin("host_key"), "since": since });
+
+    // An alias that leads nowhere the Host was saved: its configuration
+    // can't be followed, and the advice names the ask, not the alias.
+    let mut aliased = asked(&opts);
+    aliased["hostId"] = json!("host-1");
+    aliased["sshConfigAlias"] = json!("alias-only-the-desktop-knows");
+    let described = super::phone::Described::default();
+    described
+        .replace(vec![super::phone::KeyAskHost {
+            question: serde_json::from_value(aliased).unwrap(),
+            label: "Lab box".to_string(),
+            asked_by: None,
+        }])
+        .unwrap();
+    let refused = described.answer(&lab.local(), &phone_answer(&shown, true));
+    assert_eq!(refused.outcome, Outcome::Refused, "{refused:?}");
+    let advice = refused.advice.unwrap();
+    assert!(advice.contains(&name) && !advice.contains("alias-only"), "{advice}");
+    assert!(lab.dure_keys().accepted().unwrap().is_empty());
+
+    for label in [format!("{}@127.0.0.1", opts.user), format!("{}@127.0.0.1:{}", opts.user, lab.port)] {
+        described
+            .replace(vec![super::phone::KeyAskHost { label: label.clone(), ..described_host(&opts) }])
+            .unwrap();
+        let asks = serde_json::to_value(described.asks(&lab.dure_keys())).unwrap();
+        assert!(asks[0].get("host_label").is_none(), "{label}: {asks}");
+        assert_eq!(asks[0]["name"], json!(name));
+    }
+}

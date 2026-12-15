@@ -748,6 +748,27 @@ impl KeyQuestion {
     pub(crate) fn host_id(&self) -> Option<&str> {
         self.host_id.as_deref()
     }
+
+    /// Whether `label` is one Dure gives a Host the person didn't name,
+    /// `user@host` or `user@host:port`: it says who logs in, not what the
+    /// Host is.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn is_default_label(&self, label: &str) -> bool {
+        let at = format!("{}@{}", self.user, self.host);
+        label == at || label == format!("{at}:{}", self.port)
+    }
+}
+
+impl Answerer<'_> {
+    /// How an answer's advice names the Host. A phone is told the
+    /// known_hosts name it showed, never the SSH config alias or the address
+    /// the main window keeps.
+    fn names<'a>(&'a self, question: &'a KeyQuestion) -> &'a str {
+        match self {
+            Self::Card => question.name(),
+            Self::Phone { name, .. } => name,
+        }
+    }
 }
 
 impl Local {
@@ -805,7 +826,7 @@ impl Local {
                     advice: format!(
                         "Dure could not follow the SSH configuration of {} to its server, so \
                          nothing was trusted.",
-                        question.name()
+                        answerer.names(question)
                     ),
                 };
             }
@@ -818,7 +839,10 @@ impl Local {
         answer.unwrap_or_else(|failure| {
             eprintln!("[ssh] a key accepted for {} was not kept: {failure}", question.name());
             AskAnswer::Refused {
-                advice: format!("Dure could not keep the key of {}, so nothing was trusted.", question.name()),
+                advice: format!(
+                    "Dure could not keep the key of {}, so nothing was trusted.",
+                    answerer.names(question)
+                ),
             }
         })
     }
