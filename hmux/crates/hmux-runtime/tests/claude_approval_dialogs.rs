@@ -14,8 +14,8 @@ use hmux_host::local_protocol::{
     AgentStateReportCausality, SessionFence,
 };
 use hmux_host::terminal_replay::{
-    AgentRuntimeObservation, AgentStateReportObservation, AttentionResponse, ProgramStatusRead,
-    TerminalReplay, TerminalReplayLimits,
+    ALWAYS_RULE_SETTLE, AgentRuntimeObservation, AgentStateReportObservation, AttentionResponse,
+    ProgramStatusRead, TerminalReplay, TerminalReplayLimits,
 };
 use serde_json::{Map, Value};
 
@@ -127,6 +127,11 @@ fn asks_a_question(recording: &Value) -> bool {
 
 /// The keys the Host would write as the answer to the approval that waits.
 fn admitted_keys(replay: &TerminalReplay) -> Vec<&'static str> {
+    admitted_keys_at(replay, Instant::now())
+}
+
+/// Those keys at `now`.
+fn admitted_keys_at(replay: &TerminalReplay, now: Instant) -> Vec<&'static str> {
     let state = replay.agent_runtime_state().unwrap();
     assert_eq!(
         (state.activity, state.attention),
@@ -142,12 +147,9 @@ fn admitted_keys(replay: &TerminalReplay) -> Vec<&'static str> {
             let response = AttentionResponse {
                 expected_attention_id: attention_id.clone(),
                 key: Some((*key).into()),
+                arrived_at: now,
             };
-            replay.attention_response_admitted(
-                &response,
-                ProgramStatusRead::Settled,
-                Instant::now(),
-            )
+            replay.attention_response_admitted(&response, ProgramStatusRead::Settled, now)
         })
         .collect()
 }
@@ -162,10 +164,26 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
                 continue;
             }
             let event = recording["event"].as_object().unwrap();
-            let replay = host_after(&recording, event);
-            let keys = admitted_keys(&replay);
+            let mut replay = host_after(&recording, event);
+            // Once a rule its option saves has stood long enough to be
+            // offered (#2078).
+            let later = Instant::now() + ALWAYS_RULE_SETTLE;
+            replay.expire_agent_runtime_state(later).unwrap();
+            let keys = admitted_keys_at(&replay, later);
             let takes = recording["takesKeys"].as_bool().unwrap();
-            let expected: &[&str] = if takes { &["1", "Escape"] } else { &[] };
+            // What pressing `2` saved, where the Host offers it: one rule its
+            // option shows on one row.
+            let saved = recording["savedRules"]
+                .as_array()
+                .and_then(|rules| match &rules[..] {
+                    [rule] if recording["offersAlways"] == true && takes => rule.as_str(),
+                    _ => None,
+                });
+            let expected: &[&str] = match (takes, saved) {
+                (false, _) => &[],
+                (true, None) => &["1", "Escape"],
+                (true, Some(_)) => &["1", "2", "Escape"],
+            };
             if keys != expected {
                 wrong.push(format!(
                     "{case} of Claude Code {}: {keys:?}, not {expected:?}",
@@ -181,6 +199,23 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
                 wrong.push(format!(
                     "{case} of Claude Code {}: names {named:?}, takes keys {takes}",
                     recording["claude"]
+                ));
+            }
+            let always = replay.agent_runtime_state().and_then(|state| {
+                Some(
+                    state
+                        .approval_request
+                        .as_ref()?
+                        .always
+                        .as_ref()?
+                        .rule
+                        .clone(),
+                )
+            });
+            if always.as_deref() != saved {
+                wrong.push(format!(
+                    "{case} of Claude Code {}: always allows {always:?}, but saves {:?}",
+                    recording["claude"], recording["savedRules"]
                 ));
             }
         }

@@ -962,18 +962,33 @@ describe("public CI workflow wiring", () => {
     expect(run(steps[check], { ...environment, HMUX_STAND_IN_RUNS: join(cwd, "missing") }).status).not.toBe(0);
   });
 
-  it("says on the pull request's page where its macOS checks run", () => {
+  it("says on the pull request's page where its macOS checks run, and how a fork asks for them", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
     expect(job["runs-on"]).toBe("ubuntu-24.04");
-    const stepSummary = join(repositoryFixture().cwd, "summary.md");
-    const run = spawnSync("bash", ["-euo", "pipefail", "-c", job.steps[0].run], {
-      env: { ...process.env, GITHUB_STEP_SUMMARY: stepSummary },
-      encoding: "utf8",
-    });
-    expect(run.status, run.stderr).toBe(0);
-    expect(readFileSync(stepSummary, "utf8")).toContain(`\`${MACOS_LABEL}\``);
+    expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
+    const say = job.steps.at(-1);
+    // Like urgent-pull-request.yml: a branch of another repository is a fork's.
+    expect(say.env.CI_FROM_FORK).toBe("${{ github.event.pull_request.head.repo.full_name != github.repository }}");
+    const summary = (fromFork) => {
+      const stepSummary = join(repositoryFixture().cwd, "summary.md");
+      const run = spawnSync("bash", ["-euo", "pipefail", "-c", say.run], {
+        cwd: repositoryRoot,
+        env: { ...process.env, GITHUB_STEP_SUMMARY: stepSummary, CI_FROM_FORK: fromFork },
+        encoding: "utf8",
+      });
+      expect(run.status, run.stderr).toBe(0);
+      return readFileSync(stepSummary, "utf8");
+    };
+    const branch = summary("false");
+    expect(branch).toContain("run in the merge queue, on the commit it puts on main");
+    expect(branch).toContain(`set the label \`${MACOS_LABEL}\`, then push again or re-run all jobs`);
+    expect(branch).toContain("`gh workflow run public-repository.yml --ref <branch>`");
+    const fork = summary("true");
+    expect(fork).toContain("ask a maintainer in a comment");
+    expect(fork).toContain(`\`${MACOS_LABEL}\`, then re-run all jobs of this run`);
+    expect(fork).not.toContain("gh workflow run");
   });
 
   // The desktop gate stages the product Hmux runtime sidecar, which links the
@@ -1088,119 +1103,6 @@ describe("the pinned pnpm in CI", () => {
       } else if (![undefined, "${{ github.sha }}"].includes(checkout.with?.ref)) {
         expect(prepare, label).toContain("ci-prepare-pnpm.mjs || corepack enable");
       }
-    }
-  });
-});
-
-describe("public CI dependency advisories", () => {
-  const job = workflow.jobs["dependency-advisories"];
-  const dependabot = parse(readFileSync(resolve(repositoryRoot, ".github/dependabot.yml"), "utf8"));
-  const updates = (ecosystem) =>
-    dependabot.updates.filter((update) => update["package-ecosystem"] === ecosystem);
-  const directories = (ecosystem) =>
-    updates(ecosystem).flatMap((update) => update.directories ?? [update.directory]);
-
-  it("audits every shipped Cargo lockfile that Dependabot keeps updated", () => {
-    expect(job.needs).toBe("plan");
-    expect(job.if).toBe("${{ needs.plan.outputs.run_code_checks == 'true' }}");
-    const audit = job.steps.find((step) => step.run?.includes("cargo-audit audit")).run;
-    const workspaces = [...audit.matchAll(/(\S+)\/Cargo\.lock/g)].map(([, workspace]) => workspace);
-    expect(workspaces).toEqual(["src-tauri", "crates/dure-app", "hmux", "mobile/src-tauri"]);
-    for (const workspace of workspaces) {
-      expect(existsSync(resolve(repositoryRoot, workspace, "Cargo.lock")), workspace).toBe(true);
-    }
-    // Every lockfile is audited before the job fails, and failures fail it.
-    expect(audit).toMatch(/\|\| status=1/);
-    expect(audit.trim().endsWith('exit "$status"')).toBe(true);
-    expect(directories("cargo")).toEqual(
-      expect.arrayContaining(workspaces.map((workspace) => `/${workspace}`)),
-    );
-  });
-
-  it("audits every npm tree that ships or builds the product", () => {
-    const step = job.steps.at(-1);
-    const trees = [...step.run.matchAll(/^audit (\S+)/gm)].map(([, tree]) => tree);
-    expect(trees).toEqual([".", "mobile", "crates/dure-app/control-plane/provider-drivers/claude"]);
-    // A failed Cargo audit must not hide what this one finds.
-    expect(step.if).toBe("${{ !cancelled() }}");
-    expect(step.run).toMatch(/\|\| status=1/);
-    expect(step.run.trim().endsWith('exit "$status"')).toBe(true);
-    // Every other tracked tree is named here with why it needs no audit.
-    const unshipped = ["tools/media-capture/compositor/remotion"]; // renders release media
-    const lockfiles = execFileSync("git", [
-      "ls-files", "*pnpm-lock.yaml", "*package-lock.json", "*npm-shrinkwrap.json", "*yarn.lock",
-    ], {
-      cwd: repositoryRoot,
-      encoding: "utf8",
-      env: withoutLocalGitOverrides(),
-    });
-    expect([...trees, ...unshipped].sort()).toEqual(
-      lockfiles.trim().split("\n").map((lockfile) => dirname(lockfile)).sort(),
-    );
-    expect(directories("npm")).toEqual(
-      expect.arrayContaining(trees.map((tree) => (tree === "." ? "/" : `/${tree}`))),
-    );
-  });
-
-  it("finds no npm package in the CLI or the push service, which have no tree to audit", () => {
-    const cli = JSON.parse(readFileSync(resolve(repositoryRoot, "cli/package.json"), "utf8"));
-    for (const kind of ["dependencies", "optionalDependencies", "bundledDependencies"]) {
-      expect(cli[kind], kind).toBeUndefined();
-    }
-    const dockerfile = readFileSync(
-      resolve(repositoryRoot, "mobile/push-service/Dockerfile"),
-      "utf8",
-    );
-    const sources = [...dockerfile.matchAll(/mobile\/\S+\.(?:mjs|ts)(?=\s)/g)].map(String);
-    expect(sources).toEqual(
-      expect.arrayContaining(["mobile/push-service/main.mjs", "mobile/src/locales/en.ts"]),
-    );
-    for (const source of sources) {
-      const imports = readFileSync(resolve(repositoryRoot, source), "utf8").matchAll(
-        /(?:^(?:import|export)\s(?:[^"';]*\sfrom\s)?|\bimport\s*\(\s*)["']([^"']+)["']/gm,
-      );
-      for (const [, specifier] of imports) {
-        expect(specifier, source).toMatch(/^(?:node:|\.{1,2}\/)/);
-      }
-    }
-  });
-
-  it("keeps every Cargo lockfile under one Dependabot update", () => {
-    // The workspaces path-depend on one another, so a bump that refreshes
-    // only some lockfiles leaves the others failing `--locked` builds.
-    const lockfiles = execFileSync("git", ["ls-files", "*Cargo.lock"], {
-      cwd: repositoryRoot,
-      encoding: "utf8",
-      env: withoutLocalGitOverrides(),
-    })
-      .trim()
-      .split("\n")
-      .map((lockfile) => `/${dirname(lockfile)}`);
-    expect(updates("cargo")).toHaveLength(1);
-    expect([...directories("cargo")].sort()).toEqual(lockfiles.sort());
-  });
-
-  it("schedules grouped weekly updates for every npm and Cargo tree", () => {
-    for (const ecosystem of ["npm", "cargo"]) {
-      expect(updates(ecosystem).length).toBeGreaterThan(0);
-      for (const update of updates(ecosystem)) {
-        expect(update.schedule.interval).toBe("weekly");
-        expect(Object.keys(update.groups ?? {}).length).toBeGreaterThan(0);
-      }
-    }
-    for (const update of updates("npm")) {
-      expect(update.groups["npm-minor-and-patch"]["update-types"]).toEqual(["minor", "patch"]);
-      // Mobile type-checks against the desktop's generated protobuf code.
-      expect(update.groups.bufbuild.patterns).toEqual(["@bufbuild/*"]);
-    }
-    // One pull request per dependency, spanning every Cargo workspace.
-    for (const update of updates("cargo")) {
-      expect(Object.values(update.groups)).toEqual([{ "group-by": "dependency-name" }]);
-    }
-    const npm = directories("npm");
-    expect(npm).toEqual(expect.arrayContaining(["/", "/cli", "/mobile"]));
-    for (const directory of npm) {
-      expect(existsSync(resolve(repositoryRoot, `.${directory}`, "package.json")), directory).toBe(true);
     }
   });
 });

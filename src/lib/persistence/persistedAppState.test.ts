@@ -20,6 +20,31 @@ describe("resource monitor preference", () => {
   });
 });
 
+describe("kept port forwards", () => {
+  const host = {
+    id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me", auth: "key",
+    registrationGeneration: "g1",
+  };
+  const web = { hostId: "dev", hostGeneration: "g1", remotePort: 3000, remoteAddress: "127.0.0.1" };
+
+  it("come back for a Host saved as it was, and not for one removed or saved again", () => {
+    const restored = normalizePersistedState({
+      sshHosts: [host],
+      savedPortForwards: {
+        "dev:3000": web,
+        "dev:8000": { ...web, remotePort: 8000, hostGeneration: "g0" },
+        "removed:3000": { ...web, hostId: "removed" },
+      },
+    });
+    expect(restored.savedPortForwards).toEqual({ "dev:3000": web });
+    expect(persistedSlice(restored).savedPortForwards).toEqual({ "dev:3000": web });
+  });
+
+  it("are none in state saved before they were kept", () => {
+    expect(normalizePersistedState({ sshHosts: [host] }).savedPortForwards).toEqual({});
+  });
+});
+
 describe("saved language", () => {
   it.each([
     {},

@@ -32,6 +32,7 @@ pub mod browser_recording;
 pub mod browser_resource;
 pub mod browser_tracing;
 pub mod browser_workspace;
+mod capability_limits;
 pub mod discovery;
 pub mod exit;
 pub mod provider_exit_diagnostic;
@@ -49,6 +50,7 @@ mod terminal_frames;
 mod validation;
 mod wire_frame;
 
+pub use capability_limits::{MAX_ACCEPTED_CAPABILITIES_V1, MAX_ADVERTISED_CAPABILITIES_V1};
 pub use frame_codec::{DecodedFrame, FrameCodec, FrameCodecError};
 pub use handshake::{AttachMode, AuthorizationPosture, Hello, HelloAck, LifecycleState};
 pub use session_identity::{
@@ -59,18 +61,18 @@ pub use terminal_default_colors::{InvalidRgbColor, TerminalDefaultColors};
 pub use terminal_frames::{
     AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES,
     AGENT_APPROVAL_REQUEST_MAX_TOOL_NAME_BYTES, AGENT_STATE_REPORT_MAX_WORKING_TTL_MS,
-    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
-    AgentIdentityProjection, AgentIdentitySource, AgentInputReason, AgentProvider,
-    AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate, AgentStateReport,
-    AgentStateReportCausality, AgentStateReportObservationFence, AgentStateReportOutcome,
-    AgentStateReportReceipt, AgentTurnFailure, ControlReceipt, ControlReceiptState, ControlRelease,
-    ControlRequest, Detach, ErrorCode, ErrorFrame, ExecutionLocation, ExecutionLocationProjection,
-    ExecutionLocationSource, Exit, HeldAgentPromptsProjection, HeldDraftProjection,
-    HeldMessageSender, HeldMessages, Input, InputReceipt, InputReceiptState,
-    MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES, MAX_HELD_MESSAGE_SENDERS,
-    ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest, ManagedProviderStop,
-    ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
+    AgentApprovalAlways, AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
+    AgentApprovalDialogDrawing, AgentApprovalRequest, AgentIdentityProjection, AgentIdentitySource,
+    AgentInputReason, AgentProvider, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection, AgentRuntimeStateSource, AgentStartupGate,
+    AgentStateReport, AgentStateReportCausality, AgentStateReportObservationFence,
+    AgentStateReportOutcome, AgentStateReportReceipt, AgentTurnFailure, ControlReceipt,
+    ControlReceiptState, ControlRelease, ControlRequest, Detach, ErrorCode, ErrorFrame,
+    ExecutionLocation, ExecutionLocationProjection, ExecutionLocationSource, Exit,
+    HeldAgentPromptsProjection, HeldDraftProjection, HeldMessageSender, HeldMessages, Input,
+    InputReceipt, InputReceiptState, MAX_HELD_DRAFT_PREVIEW_CHARS, MAX_HELD_MESSAGE_SENDER_BYTES,
+    MAX_HELD_MESSAGE_SENDERS, ManagedAuthorizationGrantReceipt, ManagedAuthorizationGrantRequest,
+    ManagedProviderStop, ManagedProviderStopConversationFence, ManagedProviderStopQuiescenceFence,
     ManagedProviderStopReceipt, ManagedProviderStopReceiptState, OperationReceiptReason,
     OutputDelta, ProcessLoadProjection, ProviderConversationIdentityProjection,
     ProviderConversationIdentityReport, ProviderConversationIdentitySource, RecoveredPresentation,

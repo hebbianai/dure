@@ -438,7 +438,7 @@ pub fn create_account_profile_directory_at_app_root(
     platform_home: &Path,
     name: &str,
 ) -> Result<PathBuf, String> {
-    if !matches!(provider, "codex" | "claude" | "kimi") {
+    if !matches!(provider, "codex" | "claude" | "kimi" | "antigravity") {
         return Err(typed_error(
             "credential_alias_unsupported",
             "provider has no reviewed per-process credential root",
@@ -485,6 +485,49 @@ pub fn create_account_profile_directory_at_app_root(
         _ => {}
     }
     Ok(account_directory)
+}
+
+/// Deletes the account folder `name` of `provider` from the accounts root
+/// under `app_root`, login included, as removing the account does. Only an
+/// owned folder that is directly in that root and carries the provider's
+/// prefix is deleted; a link there is refused. False when there was none.
+pub fn remove_account_profile_directory_at_app_root(
+    provider: &str,
+    app_root: &Path,
+    name: &str,
+) -> Result<bool, String> {
+    if !name.starts_with(&format!("{provider}-")) || name.contains('/') || name.contains("..") {
+        return Err(typed_error(
+            "credential_directory_untrusted",
+            "the account folder is not one of this provider's",
+        ));
+    }
+    let directory = app_root.join("accounts").join(name);
+    match std::fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(typed_error(
+                "credential_directory_untrusted",
+                format!("inspect profile directory: {error}"),
+            ));
+        }
+        Ok(_) => {}
+    }
+    let account_root = require_owned_real_directory(&app_root.join("accounts"), "account root")?;
+    let directory = require_owned_real_directory(&directory, "profile directory")?;
+    if directory.parent() != Some(account_root.as_path()) {
+        return Err(typed_error(
+            "credential_directory_untrusted",
+            "profile is outside the provider account root",
+        ));
+    }
+    std::fs::remove_dir_all(&directory).map_err(|error| {
+        typed_error(
+            "credential_directory_remove_failed",
+            format!("remove profile directory: {}", error.kind()),
+        )
+    })?;
+    Ok(true)
 }
 
 fn resolve_account_directory(
@@ -1914,6 +1957,13 @@ fn prepare_provider_profile_directory(
     account_directory: &Path,
     codex_notify_command: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    // A provider that keeps the account's login in its folder starts only
+    // while no other user can read that login.
+    if let Some(invocation) = dure_app::provider_account_invocation_v1(provider) {
+        invocation
+            .require_private_login(account_directory)
+            .map_err(|refusal| typed_error(refusal.code(), refusal.message()))?;
+    }
     match provider {
         "codex" => prepare_codex_overlay(home, account_directory, None, codex_notify_command),
         "claude" => prepare_claude_overlay(home, account_directory, None),
@@ -2441,7 +2491,7 @@ command = "/unchanged/server"
         std::fs::create_dir(home.join(".dure")).unwrap();
         std::os::unix::fs::symlink(".dure", home.join(".hebbian")).unwrap();
 
-        for provider in ["codex", "claude", "kimi"] {
+        for provider in ["codex", "claude", "kimi", "antigravity"] {
             let profile =
                 create_account_profile_directory(provider, home.to_str().unwrap(), "work").unwrap();
             assert_eq!(
@@ -2460,6 +2510,109 @@ command = "/unchanged/server"
             create_account_profile_directory("codex", absolute_home.to_str().unwrap(), "migrated",)
                 .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_antigravity_account_launches_on_its_folder_only_while_its_login_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let profile =
+            create_account_profile_directory("antigravity", home.to_str().unwrap(), "work")
+                .unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&profile), 0o700);
+        // Nothing of the person's own agy state is touched or created.
+        assert!(!home.join(".gemini").exists());
+        let launch = || {
+            prepare_provider_profile_launch(
+                "antigravity",
+                &home.join(".dure"),
+                &home,
+                &profile,
+                None,
+            )
+        };
+        assert_eq!(
+            serde_json::to_value(launch().unwrap().into_environment()).unwrap(),
+            serde_json::json!({
+                "AGY_ADC_AUTH": null,
+                "DURE_ANTIGRAVITY_CONFIG_DIR": profile,
+                "GEMINI_API_KEY": null,
+                "GOOGLE_API_KEY": null,
+                "GOOGLE_APPLICATION_CREDENTIALS": null,
+                "GOOGLE_GENAI_USE_VERTEXAI": null,
+            })
+        );
+        let login = profile.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        let token = login.join("antigravity-oauth-token-unified");
+        std::fs::write(&token, b"token").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(launch().is_ok());
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let refused = launch().err().unwrap();
+        assert!(
+            refused.starts_with("provider_account_login_exposed: "),
+            "{refused}"
+        );
+        assert!(!refused.contains("token") && !refused.contains(".gemini"));
+        assert_eq!(mode(&token), 0o644);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_an_account_deletes_only_its_own_folder_with_its_login() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let dure = home.join(".dure");
+        let profile =
+            create_account_profile_directory("antigravity", home.to_str().unwrap(), "work")
+                .unwrap();
+        let other = create_account_profile_directory("antigravity", home.to_str().unwrap(), "home")
+            .unwrap();
+        let login = profile.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(login.join("antigravity-oauth-token-unified"), b"token").unwrap();
+        // The folder's own links are removed, never followed.
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, profile.join("linked")).unwrap();
+
+        for refused in ["codex-work", "antigravity-../x", "antigravity-a/b"] {
+            assert!(
+                remove_account_profile_directory_at_app_root("antigravity", &dure, refused)
+                    .is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            remove_account_profile_directory_at_app_root("antigravity", &dure, "antigravity-work"),
+            Ok(true)
+        );
+        assert!(!profile.exists());
+        assert!(other.is_dir());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"keep");
+        assert_eq!(
+            remove_account_profile_directory_at_app_root("antigravity", &dure, "antigravity-work"),
+            Ok(false)
+        );
+        // A link in the account root is refused, and what it names is kept.
+        std::os::unix::fs::symlink(&outside, dure.join("accounts/antigravity-linked")).unwrap();
+        assert!(
+            remove_account_profile_directory_at_app_root(
+                "antigravity",
+                &dure,
+                "antigravity-linked"
+            )
+            .is_err()
+        );
+        assert!(outside.join("keep").exists());
     }
 
     #[cfg(unix)]

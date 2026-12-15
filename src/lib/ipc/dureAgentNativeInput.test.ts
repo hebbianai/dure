@@ -207,6 +207,40 @@ describe("native agent approval answer", () => {
 				invokeCommand,
 			}),
 		).rejects.toMatchObject({ code: "agent_runtime_native_request_invalid" });
+		// "Always allow" goes with the rule it saves, and nothing else does.
+		for (const [choice, alwaysRule] of [
+			["approve_always", undefined],
+			["approve_always", ""],
+			["approve", "Bash(npm run *)"],
+		] as const) {
+			await expect(
+				answerNativeAgentApproval(target, "attention-3", choice, {
+					alwaysRule,
+					invokeCommand,
+				}),
+			).rejects.toMatchObject({ code: "agent_runtime_native_request_invalid" });
+		}
 		expect(invokeCommand).not.toHaveBeenCalled();
+	});
+
+	it("sends Always allow with the rule the card showed", async () => {
+		const invokeCommand = vi
+			.fn()
+			.mockResolvedValueOnce(projection())
+			.mockResolvedValueOnce(
+				inputResponse({
+					terminalEpoch: "terminal-1",
+					attentionId: "attention-3",
+					state: "written_to_pty",
+				}),
+			);
+		await answerNativeAgentApproval(target, "attention-3", "approve_always", {
+			alwaysRule: "Bash(npm run *)",
+			invokeCommand,
+		});
+		expect(invokeCommand.mock.calls[1][1].body).toMatchObject({
+			choice: "approve_always",
+			alwaysRule: "Bash(npm run *)",
+		});
 	});
 });

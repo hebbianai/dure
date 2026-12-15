@@ -112,10 +112,18 @@ export function AgentCredentialSwitcher({
 			onSwitch={switchAccount}
 			onManageAccounts={onManageAccounts}
 			header={
-				label.state !== "ready" && (
+				label.state !== "ready" ? (
 					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
 						{label.description}
 					</DropdownMenuLabel>
+				) : (
+					// Why the accounts below can't be chosen, before anyone tries.
+					disabled &&
+					disabledTitle && (
+						<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
+							{disabledTitle}
+						</DropdownMenuLabel>
+					)
 				)
 			}
 			trigger={

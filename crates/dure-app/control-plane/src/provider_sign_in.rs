@@ -19,7 +19,8 @@
 //! client reads for [`CALLER_LEASE`] is canceled: the command that followed
 //! it is gone, and a login it finished would never be registered.
 //!
-//! A backend advertises these operations as
+//! A backend advertises these operations, and removing an account whose
+//! login stays in its folder ([`REMOVE_OPERATION`]), as
 //! `provider_credential_profile.sign_in.v1` in its build identity.
 
 mod prompt;
@@ -43,6 +44,9 @@ pub(crate) const START_OPERATION: &str = "provider_credential_profile.sign_in.st
 pub(crate) const READ_OPERATION: &str = "provider_credential_profile.sign_in.read";
 pub(crate) const ANSWER_OPERATION: &str = "provider_credential_profile.sign_in.answer";
 pub(crate) const CANCEL_OPERATION: &str = "provider_credential_profile.sign_in.cancel";
+/// Removing an account whose login stays in its folder, which the provider
+/// signs out first (`ProviderCredentialProfileRegistry::remove`).
+pub(crate) const REMOVE_OPERATION: &str = "provider_credential_profile.remove";
 
 /// How long the person has: Codex's device code lasts as long.
 const SIGN_IN_LIFETIME: Duration = Duration::from_secs(15 * 60);
@@ -287,6 +291,35 @@ pub(crate) struct SignInLaunch {
     program: &'static SignInProgram,
     executable: PathBuf,
     environment: ProviderStateEnvironment,
+    account: Option<SignInAccount>,
+}
+
+/// The account folder a provider signs in on through its account invocation.
+pub(crate) struct SignInAccount {
+    invocation: &'static dure_app::ProviderAccountInvocationV1,
+    directory: PathBuf,
+}
+
+impl SignInAccount {
+    /// The folder `environment` selects for a provider with an account
+    /// invocation. A sign-in that selects none is refused, so it never runs
+    /// on the person's own login.
+    fn of(
+        provider_id: &ProviderIdV1,
+        environment: &ProviderStateEnvironment,
+    ) -> Result<Option<Self>, SignInFailureV1> {
+        let Some(invocation) = dure_app::provider_account_invocation_v1(provider_id.as_str())
+        else {
+            return Ok(None);
+        };
+        let directory = invocation
+            .selected_account(environment.values())
+            .ok_or_else(|| SignInFailureV1::new("provider_sign_in_unavailable", None))?;
+        Ok(Some(Self {
+            invocation,
+            directory: directory.to_path_buf(),
+        }))
+    }
 }
 
 #[derive(Default)]
@@ -404,6 +437,16 @@ impl ProviderSignIns {
             inner.sessions.remove(oldest);
         }
         Ok(session.current())
+    }
+
+    /// Whether a sign-in still runs in the folder `directory` of `provider_id`.
+    pub(crate) async fn running_in(&self, provider_id: &str, directory: &str) -> bool {
+        let inner = self.inner.lock().await;
+        inner.sessions.iter().any(|session| {
+            session.provider_id == provider_id
+                && session.current().profile_directory_name == directory
+                && session.running()
+        })
     }
 
     /// The sign-in `id` names, for a client that also names its provider.
@@ -720,10 +763,12 @@ where
                     .map_err(|failure| {
                         SignInFailureV1::new(failure.error.code(), failure.detail)
                     })?;
+                let account = SignInAccount::of(&target.provider_id, &environment)?;
                 Ok(SignInLaunch {
                     program,
                     executable,
                     environment,
+                    account,
                 })
             })
             .await;

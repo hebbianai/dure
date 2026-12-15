@@ -136,9 +136,10 @@ through its durable inbox: every send to it is a tracked message, as with --trac
 terminal-only options and provider commands such as /compact are refused for it, a target
 without an inbox refuses, a Chat agent also with --track, and nothing falls back to terminal
 input. Before each send without --track, and each tracked send to a Chat agent, the CLI
-reads the target's Run records from its backend; if it cannot, nothing is sent. The choice
-belongs to the Run and nothing changes it later. dure send-keys still
-writes keys to a terminal.
+reads the target's Run records from its backend. A backend that refuses the read because it
+is busy or switching to a new generation is asked again for about four seconds; if the read
+still fails, nothing is sent. The choice belongs to the Run and nothing changes it later.
+dure send-keys still writes keys to a terminal.
 When the target's wake is held (unsubmitted input or a turn in progress), the output says
 why; --json reports it as diagnostic. The message stays in the inbox; do not resend.
 When the backend refuses a tracked message or does not answer in time, the send reads it

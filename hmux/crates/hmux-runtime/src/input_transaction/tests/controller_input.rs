@@ -951,6 +951,7 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
             expected_attention_id: "attention-1".into(),
             key: Some("1".into()),
+            arrived_at: std::time::Instant::now(),
         }),
     ] {
         for text_before_submit in [false, true] {

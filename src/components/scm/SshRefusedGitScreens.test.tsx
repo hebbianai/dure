@@ -11,7 +11,7 @@ import type { SshHostConfig } from "@/types";
 const backend = vi.hoisted(() => ({ invoke: vi.fn(), refused: true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: backend.invoke, Channel: class {}, isTauri: () => true }));
 vi.mock("@/components/workspace/usePaneFirstReveal", () => ({ usePaneFirstReveal: () => true }));
-vi.mock("@/lib/workspace/window/windows", () => ({ openSourceControlWindow: vi.fn() }));
+vi.mock("@/lib/workspace/window/windows", () => ({ openSourceControlWindow: vi.fn(), isMainWindow: () => true }));
 vi.mock("@/lib/workspace/dock/openScmPanel", () => ({ openGitPanel: vi.fn() }));
 vi.mock("@/lib/scm/scmDetailRelay", () => ({ openScmDetailInWindow: vi.fn() }));
 
@@ -46,6 +46,9 @@ afterEach(cleanup);
 const expectNotice = async () => {
 	expect(await screen.findByText(REASON)).toBeTruthy();
 	expect(screen.getByRole("button", { name: `Copy ${COMMAND}` })).toBeTruthy();
+	// The Host is listed, so its key can wait on the main window's card.
+	expect(screen.getByRole("button", { name: t("ssh.refusal.checkInDure") })).toBeTruthy();
+	expect(screen.getByText(t("ssh.refusal.acceptInDure"))).toBeTruthy();
 	expect(screen.queryByText(t("scm.hostUnreachable", { host: "H" }))).toBeNull();
 	expect(screen.queryByText(/remote_hmux_host_untrusted/)).toBeNull();
 };

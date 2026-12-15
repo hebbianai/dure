@@ -6,13 +6,22 @@
 //   node scripts/gate-scope.mjs                 # upstream main fork point + working tree
 //   node scripts/gate-scope.mjs --base <ref>
 //   node scripts/gate-scope.mjs --json
+//
+// Each suite comes with what it needs besides Node (PUSH_GATE_NEEDS), and a
+// suite this computer can't run says so. `pnpm verify:changed` runs the quick
+// checks of a change and lists the rest.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { classifyChangedPaths } from "./lib/push-gate-scope.mjs";
-import { PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
+import {
+  PUSH_GATE_ORDER,
+  describePushGateNeeds,
+  pushGatePlan,
+  pushGateRunsOn,
+} from "./lib/push-gate-contract.mjs";
 import { upstreamMainRef } from "./lib/upstream-main.mjs";
 
 // Shown, and compared as the working tree only, when no upstream main is fetched.
@@ -124,11 +133,36 @@ export function describeScope(changedPaths, evidence = {}) {
   return {
     changedPaths,
     scopes,
-    commands: pushGatePlan(scopes).map(({ scope, script }) => ({
+    commands: pushGatePlan(scopes).map(({ scope, script, needs }) => ({
       scope,
       command: `pnpm ${script}`,
+      needs,
     })),
   };
+}
+
+const THIS_COMPUTER = Object.freeze({ platform: process.platform, arch: process.arch });
+
+/**
+ * The lines that list these suites: each command, then what it needs besides
+ * Node, and whether this computer (`here`, a Node platform and arch) can run it.
+ */
+export function suiteLines(commands, here = THIS_COMPUTER) {
+  const indent = " ".repeat(29);
+  return commands.flatMap(({ scope, command, needs }) => {
+    const phrase = describePushGateNeeds(needs);
+    const lines = [`  ${scope.padEnd(24)} → ${command}`];
+    if (!pushGateRunsOn(needs, here)) {
+      const instead =
+        here.platform === "linux" && needs.onLinux
+          ? `; \`pnpm ${needs.onLinux}\` lints it here`
+          : "";
+      lines.push(`${indent}needs ${phrase}: not this computer${instead}`);
+    } else if (phrase) {
+      lines.push(`${indent}needs ${phrase}`);
+    }
+    return lines;
+  });
 }
 
 function render(result, base, baseResolved, forkPoint, evidence) {
@@ -170,9 +204,7 @@ function render(result, base, baseResolved, forkPoint, evidence) {
     `\n${scopes.length} affected diagnostic suite(s) ` +
       "(optional; not a landing gate):",
   );
-  for (const { scope, command } of commands) {
-    console.log(`  ${scope.padEnd(24)} → ${command}`);
-  }
+  for (const line of suiteLines(commands)) console.log(line);
   if (scopes.length === PUSH_GATE_ORDER.length) {
     console.log(
       "\nNote: every gate was selected. Unknown paths or insufficient semantic\n" +

@@ -41,6 +41,7 @@ vi.mock("@/lib/i18n", () => ({
 		params ? `${key} ${JSON.stringify(params)}` : key,
 }));
 
+import { useStore } from "@/store";
 import { RemotePortsDialog } from "./RemotePortsDialog";
 
 const host: SshHostConfig = {
@@ -93,11 +94,13 @@ describe("a Host's Ports", () => {
 			ports: [python, vite],
 		});
 		mocks.remotePortForwards.mockResolvedValue([]);
+		useStore.setState({ sshHosts: [host], savedPortForwards: {} });
 	});
 
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
+		useStore.setState({ sshHosts: [], savedPortForwards: {} });
 	});
 
 	it("lists the Host's ports by number with what holds them", async () => {
@@ -134,9 +137,35 @@ describe("a Host's Ports", () => {
 		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
 			"http://localhost:5174/",
 		);
+		expect(Object.values(useStore.getState().savedPortForwards)).toEqual([
+			{ hostId: "dev", remotePort: 5173, remoteAddress: "127.0.0.1" },
+		]);
 	});
 
-	it("stops a forward", async () => {
+	it("opens the Host's kept forwards that are not open", async () => {
+		useStore.setState({
+			savedPortForwards: {
+				"dev:8000": { hostId: "dev", remotePort: 8000, remoteAddress: "127.0.0.1" },
+			},
+		});
+		mocks.openRemotePortForward.mockImplementation(async () => {
+			mocks.remotePortForwards.mockResolvedValue([forward(8000, 8000)]);
+			return forward(8000, 8000);
+		});
+		render(<RemotePortsDialog host={host} onClose={() => {}} />);
+		await waitFor(() => row(8000).getByText("localhost:8000"));
+		expect(mocks.openRemotePortForward).toHaveBeenCalledWith(target, {
+			port: 8000,
+			forwardAddress: "127.0.0.1",
+		});
+	});
+
+	it("stops a forward, and forgets it", async () => {
+		useStore.setState({
+			savedPortForwards: {
+				"dev:8000": { hostId: "dev", remotePort: 8000, remoteAddress: "127.0.0.1" },
+			},
+		});
 		mocks.remotePortForwards.mockResolvedValue([forward(8000, 8000)]);
 		mocks.closeRemotePortForward.mockImplementation(async () => {
 			mocks.remotePortForwards.mockResolvedValue([]);
@@ -153,6 +182,7 @@ describe("a Host's Ports", () => {
 			row(8000).getByRole("button", { name: /ssh\.ports\.forwardPort/ }),
 		);
 		expect(mocks.closeRemotePortForward).toHaveBeenCalledWith("dev", 8000);
+		expect(useStore.getState().savedPortForwards).toEqual({});
 	});
 
 	it("says why a forward's last connection failed, at its row", async () => {
@@ -172,12 +202,17 @@ describe("a Host's Ports", () => {
 		mocks.listRemotePorts.mockResolvedValue({
 			schemaVersion: 1,
 			hostId: "dev",
-			ports: [],
+			ports: [python],
 		});
 		mocks.remotePortForwards.mockResolvedValue([forward(3000, 3000)]);
 		render(<RemotePortsDialog host={host} onClose={() => {}} />);
 		await waitFor(() => row(3000).getByText("ssh.ports.notListening"));
 		expect(row(3000).getByText("localhost:3000")).toBeTruthy();
+		// The state wraps where a process name is cut short.
+		expect(row(3000).getByText("ssh.ports.notListening").className).not.toMatch(
+			/\btruncate\b/,
+		);
+		expect(row(8000).getByText("python3").className).toMatch(/\btruncate\b/);
 	});
 
 	it("says so when nothing listens, and when the ports can't be read", async () => {

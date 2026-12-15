@@ -121,7 +121,13 @@ function PortRow({
 				<span className="w-12 shrink-0 font-mono text-xs tabular-nums text-foreground">
 					{row.port}
 				</span>
-				<span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+				{/* A process name may be cut; the port's state is always whole. */}
+				<span
+					className={cn(
+						"min-w-0 flex-1 text-xs text-muted-foreground",
+						stopped ? "break-words" : "truncate",
+					)}
+				>
 					{stopped ? t("ssh.ports.notListening") : row.processName}
 				</span>
 				{forward && (

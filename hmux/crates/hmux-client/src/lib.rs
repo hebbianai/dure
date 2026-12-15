@@ -224,8 +224,9 @@ pub use hmux_session_protocol::{
 };
 pub use hmux_session_protocol::{
     AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY,
-    AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY, AgentApprovalChoice, AgentApprovalDialog,
-    AgentApprovalDialogDrawing, AgentApprovalRequest,
+    AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY, AgentApprovalAlways, AgentApprovalChoice,
+    AgentApprovalDialog, AgentApprovalDialogAlways, AgentApprovalDialogDrawing,
+    AgentApprovalRequest,
 };
 pub use hmux_session_protocol::{
     AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY, AgentQuestion, AgentQuestionOption,

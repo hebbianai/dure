@@ -1,0 +1,43 @@
+name: Report a failed night
+
+# A red night run on its own is easy to miss. The nightly runs of main call this
+# when they fail: it opens one issue with the title it is given, and while that
+# issue stays open, every further failed night adds a comment to it.
+on:
+  workflow_call:
+    inputs:
+      title:
+        description: The title of the issue; one issue is open per title
+        required: true
+        type: string
+      body:
+        description: What failed, with a link to the run
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: Open an issue, or comment on the open one
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or comment on the open one
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ inputs.title }}
+          BODY: ${{ inputs.body }}
+        run: |
+          # Only an issue that this workflow's own token opened.
+          issue="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi

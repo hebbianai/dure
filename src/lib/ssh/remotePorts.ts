@@ -38,14 +38,14 @@ export interface RemotePortRow {
 	readonly forward?: RemotePortForwardV1;
 }
 
-const isPort = (value: unknown): value is number =>
+export const isTcpPort = (value: unknown): value is number =>
 	Number.isSafeInteger(value) && Number(value) >= 1 && Number(value) <= 65_535;
 
 function parseListeningPort(value: unknown): RemoteListeningPortV1 | undefined {
 	if (
 		!isRecord(value) ||
 		!hasOnlyKeys(value, ["port", "addresses", "forwardAddress", "process"]) ||
-		!isPort(value.port) ||
+		!isTcpPort(value.port) ||
 		!Array.isArray(value.addresses) ||
 		!value.addresses.every(nonEmptyString) ||
 		!nonEmptyString(value.forwardAddress)
@@ -106,9 +106,9 @@ export function parseRemotePortForward(
 			"failure",
 		]) ||
 		value.hostId !== hostId ||
-		!isPort(value.remotePort) ||
+		!isTcpPort(value.remotePort) ||
 		!nonEmptyString(value.remoteAddress) ||
-		!isPort(value.localPort)
+		!isTcpPort(value.localPort)
 	) {
 		return undefined;
 	}

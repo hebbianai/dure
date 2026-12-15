@@ -292,7 +292,8 @@ export function renderSettingsScreen(model: SettingsModel, actions: SettingsActi
 
   // Above help and beside the version it replaces, only while the store lists
   // a later one: a quiet row, never a badge (#1923).
-  const { page, newer } = phoneUpdateSource();
+  const { page, store } = phoneUpdateSource();
+  const newer = store?.newer;
   const help = section(
     "도움말",
     ...(page && newer

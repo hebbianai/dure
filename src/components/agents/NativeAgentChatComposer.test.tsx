@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
 import type { AgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import { t } from "@/lib/i18n";
+import { answerNativeAgentApproval } from "@/lib/ipc/dureAgentNativeInput";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { NativeAgentChatComposer } from "./NativeAgentChatComposer";
 
@@ -101,5 +108,52 @@ describe("what an approval card does not show", () => {
 			screen.getByText(t("agents.nativeChat.approval.inTerminal")),
 		).toBeTruthy();
 		expect(shown()).toEqual([]);
+	});
+});
+
+describe("always allow", () => {
+	afterEach(() => {
+		cleanup();
+		vi.useRealTimers();
+	});
+
+	it("answers with the rule the card showed", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.mocked(answerNativeAgentApproval).mockResolvedValue({
+			terminalEpoch: "epoch-one",
+			attentionId: "attention-7",
+		});
+		asking({
+			toolName: "Bash",
+			summary: "npm run build",
+			...answers,
+			whole: true,
+			alwaysRule: "Bash(npm run *)",
+		});
+		act(() => vi.advanceTimersByTime(500));
+		expect(screen.getByText("Bash(npm run *)")).toBeTruthy();
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", { name: t("agents.chat.allowAlways") }),
+			);
+		});
+		expect(answerNativeAgentApproval).toHaveBeenCalledWith(
+			expect.objectContaining({ expectedTerminalEpoch: "epoch-one" }),
+			"attention-7",
+			"approve_always",
+			{ alwaysRule: "Bash(npm run *)" },
+		);
+	});
+
+	it("is not offered without its rule", () => {
+		asking({
+			toolName: "Bash",
+			summary: "npm run build",
+			...answers,
+			whole: true,
+		});
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.allowAlways") }),
+		).toBeNull();
 	});
 });

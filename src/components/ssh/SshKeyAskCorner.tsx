@@ -2,7 +2,8 @@ import { useMemo } from "react";
 import { SshKeyAskCard } from "@/components/ssh/SshKeyAskCard";
 import type { SshKeyAsk } from "@/lib/ipc";
 import { useSshKeyAskHosts } from "@/components/ssh/useSshKeyAskState";
-import { useSshKeyAsks, waitingKeyAsks } from "@/lib/ssh/sshKeyAsks";
+import { useSshKeyAsks, waitingKeyAsks, withCardInFront } from "@/lib/ssh/sshKeyAsks";
+import { useSshKeyCardInFront } from "@/lib/ssh/sshKeyCardState";
 
 /** The keys waiting for the person, oldest first, of the Hosts this app
  *  lists, while `reading`. */
@@ -16,8 +17,9 @@ export function useWaitingSshKeyAsks(reading: boolean): readonly SshKeyAsk[] {
 }
 
 /** The corner's card for the oldest key waiting for the person, one at a
- *  time. `hidden` keeps the corner for a modal or a card that outranks it;
- *  the card is mounted again when it comes back, and holds again. */
+ *  time, or the one the person brought to the front. `hidden` keeps the
+ *  corner for a modal or a card that outranks it; the card is mounted again
+ *  when it comes back, and holds again. */
 export function SshKeyAskCorner({
 	waiting,
 	hidden,
@@ -26,7 +28,7 @@ export function SshKeyAskCorner({
 	hidden: boolean;
 }) {
 	const hosts = useSshKeyAskHosts();
-	const first = waiting[0];
+	const first = withCardInFront(waiting, useSshKeyCardInFront())[0];
 	const host = first && hosts.find((candidate) => candidate.id === first.hostId);
 	if (hidden || !first || !host) return null;
 	return (

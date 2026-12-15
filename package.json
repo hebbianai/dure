@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.2.124",
+  "version": "0.2.128",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -68,6 +68,7 @@
     "verify:push:mobile-rust": "node scripts/run-with-build-storage.mjs mobile -- corepack pnpm verify:push:mobile-rust:implementation",
     "verify:push:mobile-rust:implementation": "cargo fmt --manifest-path mobile/src-tauri/Cargo.toml --all --check && cargo test --locked --manifest-path mobile/src-tauri/Cargo.toml --all-targets && cargo clippy --locked --manifest-path mobile/src-tauri/Cargo.toml --all-targets -- -D warnings",
     "gate:scope": "node scripts/gate-scope.mjs",
+    "verify:changed": "node scripts/verify-changed.mjs",
     "verify:frontend": "node scripts/run-with-build-storage.mjs frontend -- corepack pnpm verify:frontend:implementation",
     "verify:frontend:implementation": "pnpm verify:dependencies && pnpm architecture:check && pnpm design:coverage:check && pnpm design:coverage:test && pnpm typecheck && pnpm lint && pnpm depcruise && pnpm knip && pnpm test:src && pnpm test:frontend-contracts && pnpm build:frontend",
     "worktree:sync": "node scripts/sync-worktree.mjs",

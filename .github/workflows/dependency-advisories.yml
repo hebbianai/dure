@@ -1,0 +1,96 @@
+name: Dependency advisories
+
+# The audit of the shipped lockfiles: the Dependency advisories check of the
+# public checks (public-repository.yml), and the nightly audit of main
+# (dependency-advisories-of-main.yml). A new advisory against a shipped
+# dependency fails every code pull request until main is fixed, also the pull
+# requests that don't touch it, so a pull request's run says when its failure
+# comes from main.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit the shipped lockfiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's merge commit and both its parents, to tell what the
+          # pull request changes on top of main.
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned cargo-audit
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: cargo-audit@0.22.2
+      - name: Audit the shipped Cargo lockfiles
+        # The prebuilt binary reads each lockfile directly, so the job needs no
+        # Rust toolchain. Every lockfile is audited before the job fails. An
+        # advisory is ignored only per lockfile, by id, with the reason it does
+        # not reach the shipped product or cannot be fixed yet:
+        # - RUSTSEC-2023-0071: rsa (Marvin timing attack) reaches the SSH
+        #   transport through russh and ssh-key; no patched rsa release exists.
+        # - RUSTSEC-2026-0194, RUSTSEC-2026-0195: quick-xml under plist, which
+        #   tauri uses for the app's own bundled property lists; no plist
+        #   release on quick-xml 0.41 exists yet.
+        # - RUSTSEC-2026-0459: SQLite before 3.54 bundled by libsqlite3-sys
+        #   0.37 (SQLite 3.51) under sqlx 0.9.0 can return stale memory for a
+        #   database opened with a crafted -wal file. Dure opens only the
+        #   user's own local databases (its own, and a provider CLI's state
+        #   read-only), never files a less trusted party wrote. sqlx 0.9.0
+        #   admits libsqlite3-sys below 0.38 only; the fix is the next sqlx
+        #   release, which admits the patched 0.39 (SQLite 3.54), tracked in
+        #   issue 442.
+        # Each failed audit is recorded for the last step.
+        run: |
+          status=0
+          audit() {
+            local lock="$1"
+            shift
+            echo "::group::cargo audit $lock"
+            cargo-audit audit --file "$lock" "$@" || { status=1; echo "cargo $lock" >> "$RUNNER_TEMP/failed-audits"; }
+            echo "::endgroup::"
+          }
+          audit src-tauri/Cargo.lock \
+            --ignore RUSTSEC-2023-0071 \
+            --ignore RUSTSEC-2026-0194 --ignore RUSTSEC-2026-0195 \
+            --ignore RUSTSEC-2026-0459
+          audit crates/dure-app/Cargo.lock --ignore RUSTSEC-2026-0459
+          audit hmux/Cargo.lock --ignore RUSTSEC-2023-0071
+          audit mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2023-0071
+          exit "$status"
+      - name: Audit the shipped npm packages
+        # Also reports when a Cargo lockfile failed above.
+        if: ${{ !cancelled() }}
+        # The npm trees of the product: the desktop app, the phone app and the
+        # Claude driver staged with the CLI, without their devDependencies. The
+        # CLI and the push service ship no npm packages
+        # (scripts/dependency-advisories.test.mjs). Reads the lockfiles, so
+        # nothing is installed. An advisory is ignored only per lockfile, by id,
+        # with the reason it does not reach the shipped product or cannot be
+        # fixed yet, as above. None is today.
+        run: |
+          status=0
+          audit() {
+            echo "::group::pnpm audit $1"
+            node scripts/audit-shipped-npm-packages.mjs "$@" || { status=1; echo "npm $1" >> "$RUNNER_TEMP/failed-audits"; }
+            echo "::endgroup::"
+          }
+          audit .
+          audit mobile
+          audit crates/dure-app/control-plane/provider-drivers/claude
+          exit "$status"
+      - name: Say whether the failure comes from main
+        # Only a pull request's author needs to know, and only a pull request
+        # has the merge commit this compares.
+        if: ${{ failure() && github.event_name == 'pull_request' }}
+        run: node scripts/dependency-advisory-origin.mjs "$RUNNER_TEMP/failed-audits"

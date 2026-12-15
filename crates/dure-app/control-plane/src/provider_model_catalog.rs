@@ -167,6 +167,12 @@ pub(crate) async fn read(
         .kill_on_drop(true)
         .process_group(0);
     crate::provider_executable::apply_provider_environment(&mut command, &environment);
+    // A listing for a Dure account reads that account's models.
+    crate::provider_account_process::apply_account_invocation(
+        &mut command,
+        provider.as_str(),
+        &environment,
+    );
     command.args(source.arguments());
     launch_umask::restore(command.as_std_mut());
     let mut process = CatalogProcess(

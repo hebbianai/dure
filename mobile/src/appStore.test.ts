@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import tauriConfig from "../src-tauri/tauri.conf.json";
 import { phoneUpdateSource, readAppStore, watchAppStore } from "./appStore";
-import { APP_STORE_URL } from "./openExternal";
+import { APP_STORE_URL, TESTFLIGHT_URL } from "./openExternal";
 
 const IPHONE =
 	"Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
 const ANDROID = "Mozilla/5.0 (Linux; Android 16; SM-S928N Build/BP2A; wv) AppleWebKit/537.36";
 const DAY = 24 * 60 * 60 * 1000;
+/** The App Store, listing nothing later than this phone. */
+const NOTHING_NEWER = { page: APP_STORE_URL, store: {} };
 const HOUR = 60 * 60 * 1000;
 
 function memoryStorage(): Pick<Storage, "getItem" | "setItem"> {
@@ -57,7 +59,7 @@ describe("readAppStore", () => {
 		});
 
 		expect(await readAppStore({ fetch: offline, storage, now: DAY, userAgent: IPHONE })).toBe(false);
-		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage }).newer).toBe("0.1.13");
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage }).store?.newer).toBe("0.1.13");
 		await readAppStore({ fetch: offline, storage, now: DAY + HOUR - 1, userAgent: IPHONE });
 		expect(offline).toHaveBeenCalledTimes(1);
 		await readAppStore({ fetch: lookup("0.1.13"), storage, now: DAY + HOUR, userAgent: IPHONE });
@@ -78,7 +80,7 @@ describe("readAppStore", () => {
 	])("reads %s as a failed read", async (_name, answer) => {
 		const storage = memoryStorage();
 		expect(await readAppStore({ fetch: vi.fn(answer), storage, now: 0, userAgent: IPHONE })).toBe(false);
-		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual(NOTHING_NEWER);
 	});
 
 	it("gives up on a read after ten seconds, silently, and waits an hour", async () => {
@@ -94,7 +96,7 @@ describe("readAppStore", () => {
 			const read = readAppStore({ fetch: hanging, storage, now: 0, userAgent: IPHONE });
 			await vi.advanceTimersByTimeAsync(10_000);
 			expect(await read).toBe(false);
-			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
+			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual(NOTHING_NEWER);
 			await readAppStore({ fetch: hanging, storage, now: HOUR - 1, userAgent: IPHONE });
 			expect(hanging).toHaveBeenCalledTimes(1);
 		} finally {
@@ -111,7 +113,7 @@ describe("readAppStore", () => {
 	])("reads an answer that %s as a failed read", async (_name, answer) => {
 		const storage = memoryStorage();
 		expect(await readAppStore({ fetch: vi.fn(async () => answer()), storage, now: 0, userAgent: IPHONE })).toBe(false);
-		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: APP_STORE_URL });
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual(NOTHING_NEWER);
 	});
 
 	it("keeps only a short dotted version from an answer, and never its links", async () => {
@@ -123,15 +125,13 @@ describe("readAppStore", () => {
 		await readAppStore({ fetch: answer("0.1.13"), storage, now: 0, userAgent: IPHONE });
 		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({
 			page: APP_STORE_URL,
-			newer: "0.1.13",
+			store: { newer: "0.1.13" },
 		});
 		expect(storage.getItem("dure.appStore.v1")).not.toContain("example.invalid");
 		for (const [index, version] of ["12345.1", "1.2.3.4.5", "0.1.13 beta", "<b>1</b>"].entries()) {
 			const odd = memoryStorage();
 			await readAppStore({ fetch: answer(version), storage: odd, now: index, userAgent: IPHONE });
-			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.0.1", storage: odd }), version).toEqual({
-				page: APP_STORE_URL,
-			});
+			expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.0.1", storage: odd }), version).toEqual(NOTHING_NEWER);
 		}
 	});
 
@@ -153,20 +153,16 @@ describe("phoneUpdateSource", () => {
 		const storage = await listed("0.1.10");
 		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.9", storage })).toEqual({
 			page: APP_STORE_URL,
-			newer: "0.1.10",
+			store: { newer: "0.1.10" },
 		});
 		for (const installed of ["0.1.10", "0.1.12", "0.2"]) {
-			expect(phoneUpdateSource({ userAgent: IPHONE, installed, storage }), installed).toEqual({ page: APP_STORE_URL });
+			expect(phoneUpdateSource({ userAgent: IPHONE, installed, storage }), installed).toEqual(NOTHING_NEWER);
 		}
 	});
 
 	it("knows of nothing newer before a read, or when the store lists nothing", async () => {
-		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage: memoryStorage() })).toEqual({
-			page: APP_STORE_URL,
-		});
-		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage: await listed() })).toEqual({
-			page: APP_STORE_URL,
-		});
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage: memoryStorage() })).toEqual(NOTHING_NEWER);
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage: await listed() })).toEqual(NOTHING_NEWER);
 	});
 
 	it("has no store on Android", async () => {
@@ -195,6 +191,8 @@ describe("watchAppStore", () => {
 		fetch.mockImplementation(() => new Promise<Response>((resolve) => { answer = resolve; }));
 		document.dispatchEvent(new Event("visibilitychange"));
 		document.dispatchEvent(new Event("visibilitychange"));
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(fetch).toHaveBeenCalledTimes(3);
 		answer(Response.json({ results: [{ version: "0.1.14" }] }));
 		await new Promise((resolve) => setTimeout(resolve, 10));
@@ -206,6 +204,93 @@ describe("watchAppStore", () => {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 		expect(fetch).toHaveBeenCalledTimes(3);
 		expect(changed).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("a build from TestFlight", () => {
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+	it("opens TestFlight, waits for no store, and never asks Apple's lookup", async () => {
+		const storage = memoryStorage();
+		const fetch = lookup("0.1.13");
+		const changed = vi.fn();
+		const stop = watchAppStore(changed, {
+			fetch,
+			storage,
+			now: 0,
+			userAgent: IPHONE,
+			installedFrom: async () => "testflight",
+		});
+		await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+		stop();
+
+		expect(fetch).not.toHaveBeenCalled();
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: TESTFLIGHT_URL });
+		expect(await readAppStore({ fetch, storage, now: 0, userAgent: IPHONE })).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+	});
+
+	it("goes back to the App Store when the phone says it came from there, keeping what it reads", async () => {
+		const storage = memoryStorage();
+		const fetch = lookup("0.1.13");
+		const watch = (installedFrom: () => Promise<"app_store" | "testflight">) => {
+			const stop = watchAppStore(() => {}, { fetch, storage, now: 0, userAgent: IPHONE, installedFrom });
+			return settle().then(stop);
+		};
+		await watch(async () => "testflight");
+		await watch(async () => "app_store");
+
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({
+			page: APP_STORE_URL,
+			store: { newer: "0.1.13" },
+		});
+		expect(storage.getItem("dure.appStore.v1")).toContain('"installedFrom":"app_store"');
+	});
+
+	it("learns it again after Reset device wiped what was kept, before any read", async () => {
+		const values = new Map<string, string>();
+		const storage = {
+			getItem: (key: string) => values.get(key) ?? null,
+			setItem: (key: string, value: string) => {
+				values.set(key, value);
+			},
+		};
+		const fetch = lookup("0.1.13");
+		const stop = watchAppStore(() => {}, {
+			fetch,
+			storage,
+			now: 0,
+			userAgent: IPHONE,
+			installedFrom: async () => "testflight",
+		});
+		await settle();
+		values.clear();
+		document.dispatchEvent(new Event("visibilitychange"));
+		await settle();
+		stop();
+
+		expect(fetch).not.toHaveBeenCalled();
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage })).toEqual({ page: TESTFLIGHT_URL });
+	});
+
+	it("keeps what it knew when the phone cannot say where it came from", async () => {
+		const storage = memoryStorage();
+		const fetch = lookup("0.1.13");
+		const stop = watchAppStore(() => {}, {
+			fetch,
+			storage,
+			now: 0,
+			userAgent: IPHONE,
+			installedFrom: async () => {
+				throw new Error("not a native shell");
+			},
+		});
+		await settle();
+		stop();
+
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(phoneUpdateSource({ userAgent: IPHONE, installed: "0.1.12", storage }).page).toBe(APP_STORE_URL);
 	});
 });
 

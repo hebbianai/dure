@@ -39,6 +39,7 @@ describe("sshRefusalOf", () => {
 			message:
 				"This computer has no trusted key for “db.corp”, so Dure didn't log in.",
 			steps: [expect.objectContaining({ command: CONNECT })],
+			askName: "db.corp",
 		});
 		expect(mocks.sshHostRefusal).toHaveBeenCalledWith(text);
 	});
@@ -179,5 +180,14 @@ describe("sshRefusalView", () => {
 	it("tells a jump host from the Host itself", () => {
 		const { message } = sshRefusalView({ ...unknown, name: "gate", jumpHost: true });
 		expect(message).toContain("“gate” (jump host)");
+	});
+
+	it("names a key Dure can ask about on a card only for the Host's own unknown key", () => {
+		expect(sshRefusalView(unknown).askName).toBe("db.corp");
+		// A jump host's key, and one a certificate authority or a command
+		// vouches for, stay with the terminal.
+		expect(sshRefusalView({ ...unknown, jumpHost: true }).askName).toBeUndefined();
+		expect(sshRefusalView({ ...unknown, reason: "certificateAuthority" }).askName).toBeUndefined();
+		expect(sshRefusalView({ ...unknown, reason: "knownHostsCommand" }).askName).toBeUndefined();
 	});
 });
