@@ -85,9 +85,11 @@ impl SqliteDomainStore {
     }
 
     /// Replaces each child's part, together, only while each is still what
-    /// its writer read (`None`: no part yet). A turn that took a notice, or a
-    /// person who withdrew one, may have heard parts since; then nothing is
-    /// written, and the writer reads again.
+    /// its writer read (`None`: no part yet) and no part is put in a queued
+    /// notice that has left the queue. A turn that took a notice, or a
+    /// person who withdrew one, may have heard parts since, or would never
+    /// read one added now; then nothing is written, and the writer reads
+    /// again.
     pub async fn replace_child_result_notices(
         &self,
         changes: &[(Option<ChildResultNoticeV1>, ChildResultNoticeV1)],
@@ -103,6 +105,16 @@ impl SqliteDomainStore {
                     entity: "child_result_notice",
                     id: written.operation_id.to_string(),
                     reason: "the part changed since it was read".into(),
+                });
+            }
+            if let Some(pending) = &written.pending
+                && left_the_queue_on(&mut tx, &written.interaction_session_id, &pending.input_id)
+                    .await?
+            {
+                return Err(DomainStoreErrorV1::IdentityConflict {
+                    entity: "child_result_notice",
+                    id: written.operation_id.to_string(),
+                    reason: "its notice left the queue".into(),
                 });
             }
         }
@@ -200,6 +212,25 @@ async fn put_on(
     Ok(())
 }
 
+/// Whether this input was queued and a turn took it or it was withdrawn
+/// since. Input that was never queued, such as a steer, has not.
+async fn left_the_queue_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    input: &AgentClientMessageIdV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT state FROM agent_queued_turns WHERE interaction_session_id = ?1 \
+         AND client_message_id = ?2",
+    )
+    .bind(session.as_str())
+    .bind(input.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_queued_turn", error))?
+    .is_some_and(|state| state != "queued"))
+}
+
 /// The parts whose outcomes wait in one input of the conversation: Dure's
 /// notice, when there are any.
 async fn held_by_on(
@@ -295,11 +326,32 @@ pub(crate) async fn withdraw_notice_on(
     put_on(connection, &parts).await
 }
 
-/// The notices that wait in the conversation's queue, by input.
+/// A queued input as it reads now: Dure's notice says what waits in it, as
+/// the outcomes that wait in it render, and any other input what it was
+/// queued with. Every record and receipt of queued input is written or read
+/// through this, so none keeps words of a notice's own.
+pub(crate) async fn as_it_reads_on(
+    connection: &mut SqliteConnection,
+    mut intent: AgentStartTurnIntentV1,
+) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
+    let parts = held_by_on(
+        connection,
+        &intent.interaction_session_id,
+        &intent.client_message_id,
+    )
+    .await?;
+    if let Some((_, text)) = child_results_notice(&parts.iter().collect::<Vec<_>>()) {
+        intent.input = text;
+    }
+    Ok(intent)
+}
+
+/// The notices that wait in the conversation's queue, by input, each with
+/// what it says now.
 pub(crate) async fn waiting_notices_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
-) -> Result<BTreeMap<AgentClientMessageIdV1, AgentNoticeV1>, DomainStoreErrorV1> {
+) -> Result<BTreeMap<AgentClientMessageIdV1, (AgentNoticeV1, String)>, DomainStoreErrorV1> {
     let parts: Vec<ChildResultNoticeV1> = sqlx::query_scalar::<_, String>(
         "SELECT record_json FROM child_result_notices WHERE interaction_session_id = ?1 \
          AND json_extract(record_json, '$.pending') IS NOT NULL ORDER BY operation_id",
@@ -324,6 +376,6 @@ pub(crate) async fn waiting_notices_on(
     }
     Ok(by_input
         .into_iter()
-        .filter_map(|(input, parts)| Some((input, child_results_notice(&parts)?.0)))
+        .filter_map(|(input, parts)| Some((input, child_results_notice(&parts)?)))
         .collect())
 }

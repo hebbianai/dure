@@ -9,7 +9,9 @@
 //! again, or is back at what its parent heard, leaves it. What is new
 //! reaches a running turn that takes it at its next step; what already
 //! waited stays queued, since a steer is lost when the person stops the turn
-//! before that step. The notice that waits gets its new words in its place.
+//! before that step. The notice that waits says what its children's records
+//! hold whenever it is read or taken, so it keeps its place while they
+//! change.
 //!
 //! What the parent heard and what waits are durable per child
 //! ([`ChildResultNoticeV1`]). A restarted control plane neither repeats an
@@ -89,6 +91,12 @@ async fn pass(
     }
     notice.deliver().await?;
     notice.record().await?;
+    if notice.revised {
+        state
+            .agent_conversations
+            .announce_queue_change(&binding.interaction_session_id)
+            .await;
+    }
     // Only once no part points at them any more.
     for other in std::mem::take(&mut notice.others) {
         notice.withdraw(&other).await?;
@@ -206,6 +214,9 @@ struct Notice<'a> {
     next_id: AgentClientMessageIdV1,
     steering: Steering,
     now: i64,
+    /// The notice that waits says something new once recorded: its readers
+    /// are told.
+    revised: bool,
 }
 
 impl<'a> Notice<'a> {
@@ -235,6 +246,7 @@ impl<'a> Notice<'a> {
             next_id: new_notice_id()?,
             steering,
             now: now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?,
+            revised: false,
         })
     }
 
@@ -258,6 +270,8 @@ impl<'a> Notice<'a> {
                     let queued = refused_steer_requeue_id(&id).map_err(failed)?;
                     let state = self.input_state(&queued).await?;
                     self.repoint(&id, &queued);
+                    // Its copy in the queue reads as Dure's notice from now.
+                    self.revised = true;
                     (queued, state)
                 }
                 state => (id, state),
@@ -336,9 +350,9 @@ impl<'a> Notice<'a> {
 
     /// Delivers what changed. What is new in this pass reaches a running
     /// turn that takes it at its next step; what already waited stays in the
-    /// notice that waits, which gets its new words in its place, since a
-    /// steer is lost when the person stops the turn before that step. With
-    /// no notice waiting, all of it is delivered as a new one.
+    /// notice that waits, since a steer is lost when the person stops the
+    /// turn before that step. With no notice waiting, all of it is delivered
+    /// as a new one.
     async fn deliver(&mut self) -> Result<(), BackendDispatchError> {
         if !self.changed {
             return Ok(());
@@ -348,12 +362,8 @@ impl<'a> Notice<'a> {
             self.steer(&fresh).await?;
         }
         if let Some(waiting) = self.waiting.clone() {
-            if self.revise(&waiting).await? {
-                return Ok(());
-            }
-            // A turn took it, or a person withdrew it, just now, and heard
-            // what it held then. The next pass delivers the rest.
-            return Err("child_result_notice_moved_on".into());
+            self.revise(&waiting);
+            return Ok(());
         }
         self.send_new().await
     }
@@ -396,36 +406,17 @@ impl<'a> Notice<'a> {
         Ok(())
     }
 
-    /// Gives the notice that waits the words for every waiting part, or
-    /// withdraws it, once recorded, when none waits. False when a turn took
-    /// it, or it was withdrawn, before.
-    async fn revise(
-        &mut self,
-        waiting: &AgentClientMessageIdV1,
-    ) -> Result<bool, BackendDispatchError> {
-        let Some(text) = self.text(|_| true) else {
+    /// Puts every waiting part in the notice that waits, or withdraws it,
+    /// once recorded, when none waits. A turn that takes it, or a person who
+    /// withdraws it, before the parts are recorded leaves them unrecorded
+    /// (`replace_child_result_notices`), and the next pass reads again.
+    fn revise(&mut self, waiting: &AgentClientMessageIdV1) {
+        if self.text(|_| true).is_none() {
             self.others.push(waiting.clone());
-            return Ok(true);
-        };
-        let says_it = self.said_by(waiting, &self.read) == self.said_by(waiting, &self.parts)
-            && self.parts.values().all(|part| {
-                part.pending
-                    .as_ref()
-                    .is_none_or(|pending| &pending.input_id == waiting)
-            });
-        if !says_it {
-            let revised = self
-                .state
-                .agent_conversations
-                .revise_queued(&self.binding.interaction_session_id, waiting, &text)
-                .await
-                .map_err(failed)?;
-            if revised != InputState::Queued {
-                return Ok(false);
-            }
+            return;
         }
         self.hold(waiting);
-        Ok(true)
+        self.revised |= self.said_by(waiting, &self.read) != self.said_by(waiting, &self.parts);
     }
 
     /// Delivers every waiting part as a new notice: into a running turn that
@@ -528,7 +519,16 @@ impl<'a> Notice<'a> {
             .store
             .replace_child_result_notices(&changes)
             .await
-            .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?;
+            .map_err(|error| {
+                BackendDispatchError::from(match error {
+                    // A turn took the notice, a person withdrew it, or
+                    // another pass wrote first: the next pass reads again.
+                    dure_app::DomainStoreErrorV1::IdentityConflict { .. } => {
+                        "child_result_notice_moved_on"
+                    }
+                    _ => "child_result_notice_store_failed",
+                })
+            })?;
         self.recorded = self.parts.clone();
         Ok(())
     }
