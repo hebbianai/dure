@@ -863,6 +863,15 @@ describe("Dure backend profiles", () => {
     expect(runCli(root, ["profiles", "show", "remote-c"]).stdout).toContain(
       "  host keys: pins no host key; add it again with dure profiles add remote-c --host <SSH host ID>",
     );
+    // Its connections are refused before anything dials, with the same words.
+    for (const profile of ["remote-b", "remote-c"]) {
+      const tested = runCli(root, ["profiles", "test", profile, "--json"]);
+      expect(tested.status, tested.stderr).not.toBe(0);
+      expect(JSON.parse(tested.stdout).error).toMatchObject({
+        code: "backend_transport_host_key_not_pinned",
+        message: expect.stringContaining(`dure profiles add ${profile} --host <SSH host ID>`),
+      });
+    }
   });
 
   it("tests exactly one remote profile with its isolated SSH references", () => {
