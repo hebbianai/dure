@@ -20,8 +20,13 @@ esac
 
 dure_qa_capture_provider_start claude
 
+# The fake's helpers run Python isolated (-I): the environment an app hands
+# its terminals can carry the app's own Python settings, as an AppImage's
+# launcher sets PYTHONHOME and PYTHONPATH to its bundle, and with those the
+# system python3 cannot start. Real Claude runs no Python of its own, so
+# nothing the agent inherits may keep the fake from reporting.
 # Bounded, non-secret launch evidence for the durable Run smoke only.
-python3 - <<'PYENV'
+python3 -I - <<'PYENV'
 import json, os, pathlib
 root = pathlib.Path(os.environ.get("DURE_QA_CAPTURE_DIR", os.environ.get("HEBBIAN_QA_CAPTURE_DIR", "/nonexistent")))
 if (root / "enable-transcript").is_file():
@@ -42,18 +47,25 @@ for argument in "$@"; do
   previous=$argument
 done
 
-# Exercise the same managed settings hook that real Claude invokes. This gives
-# the Host provider-owned conversation/runtime facts before initial-prompt
-# admission instead of relying on terminal text inference.
+# Exercise the same managed settings hooks that real Claude invokes. Their
+# SessionStart is the report the Host types a fresh agent's brief after (#2177),
+# and the turn's reports give it provider-owned conversation/runtime facts
+# instead of terminal text inference. Like Claude, run every command hook the
+# settings list for the event: one with args directly, one without through sh.
 run_managed_hook() { # $1 = event, $2 = prompt (optional)
   [ -n "$managed_settings" ] || return 0
-  python3 - "$managed_settings" "$1" "${2:-}" <<'PYEOF' 2>/dev/null || true
+  python3 -I - "$managed_settings" "$1" "${2:-}" <<'PYEOF' 2>/dev/null || true
 import json, os, pathlib, subprocess, sys
 
 settings_path, event, prompt = sys.argv[1:4]
 try:
     settings = json.load(open(settings_path, encoding="utf-8"))
-    handler = settings["hooks"][event][0]["hooks"][0]
+    handlers = [
+        handler
+        for group in settings.get("hooks", {}).get(event, [])
+        for handler in group.get("hooks", [])
+        if handler.get("type") == "command" and isinstance(handler.get("command"), str)
+    ]
     payload = {
         "hook_event_name": event,
         "session_id": os.environ["DURE_QA_FAKE_CONVERSATION_ID"],
@@ -72,15 +84,21 @@ try:
         payload["prompt"] = prompt
     if event == "Stop":
         payload["prompt_id"] = "qa-turn-complete"
-    subprocess.run(
-        [handler["command"], *handler.get("args", [])],
-        input=json.dumps(payload).encode("utf-8"),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=5,
-        check=False,
-        env=os.environ,
-    )
+    for handler in handlers:
+        command = handler["command"]
+        argv = [command, *handler["args"]] if "args" in handler else ["/bin/sh", "-c", command]
+        try:
+            subprocess.run(
+                argv,
+                input=json.dumps(payload).encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+                env=os.environ,
+            )
+        except Exception:
+            pass
 except Exception:
     pass
 PYEOF
