@@ -448,6 +448,10 @@ async fn resolve(
             return reachable_in_scope(state, consent, agent_id.clone()).await;
         }
         ClientOutboxRecipientV1::Name(name) => name,
+        // This computer relays nothing yet: it doesn't name the relay
+        // feature, so a remote hands it none, and one handed anyway reaches
+        // no agent here.
+        ClientOutboxRecipientV1::Relay(_) => return Ok(Recipient::NotHere),
     };
     if let Ok(agent_id) = AgentIdV1::new(named.clone())
         && let Recipient::Agent(agent_id) = reachable_in_scope(state, consent, agent_id).await?

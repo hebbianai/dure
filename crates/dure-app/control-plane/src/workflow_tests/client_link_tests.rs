@@ -2036,3 +2036,46 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
         "client_link_consent_paused"
     );
 }
+
+/// Two profiles that reach one backend are no pair to relay between: by
+/// the backend each expects, through another host, or by the same place.
+#[tokio::test]
+async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let mut alias = remote_profile("remote-b", false);
+    alias["transport"]["host"] = json!(GPU);
+    alias["expected"]["backendId"] = json!("backend-remote-a");
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            alias,
+        ],
+    );
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    give(&state, put("remote-b", Some(GPU))).await.unwrap();
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_relay_same_backend"
+    );
+
+    // The same host, port, user and endpoint under another ID, whichever
+    // backend it expects there.
+    let same = remote_profile("remote-b", false);
+    replace_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            same,
+        ],
+    );
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(HOST)).await),
+        "client_link_relay_same_backend"
+    );
+    assert!(relays(&state).await.is_empty());
+}

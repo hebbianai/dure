@@ -3,6 +3,10 @@
  * for an agent on a computer that uses this backend (#1799). An agent that an
  * agent of a computer started here sends to that computer unless --client
  * names another, and `--to-client --parent` sends to that agent itself.
+ * `--to-client --via PROFILE AGENT_ID` leaves it for the computer to relay to
+ * the agent with that Agent ID on another backend it reaches by PROFILE; this
+ * backend hands it only to a computer that relays, and settles it
+ * unsupported when one that doesn't reads.
  *
  * The message goes into this backend's client outbox (`client_outbox.v1`).
  * The computer reads it over the backend profile it holds, delivers it to
@@ -21,23 +25,41 @@ const MAX_TEXT_BYTES = 16 * 1024;
 // checks it (crates/dure-app/src/client_outbox.rs `agent_name`).
 const AGENT = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/;
 const CLIENT_ID = /^[a-z0-9-]{16,64}$/;
+// A backend profile ID, as the computer's catalog spells it
+// (crates/dure-app/protocol/src/backend_profile.rs).
+const PROFILE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
+// An Agent ID, as every backend checks it
+// (crates/dure-app/protocol/src/domain_id.rs).
+const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
- * [--client ID] <text...>`, or `--to-client --parent` for the agent of a
- * computer that started this one. Any other send is left exactly as it was,
- * so a message's own words may still say `--client` or `--to-client`.
- * `toClient` is `{ agent }` or `{ parent: true }`, and undefined for an
- * ordinary send. */
+ * [--client ID] <text...>`, `--to-client --parent` for the agent of a
+ * computer that started this one, or `--to-client --via PROFILE AGENT_ID`
+ * for an agent on another backend that computer reaches. Any other send is
+ * left exactly as it was, so a message's own words may still say `--client`
+ * or `--to-client`. `toClient` is `{ agent }`, `{ parent: true }` or
+ * `{ relay: { profileId, agentId } }`, and undefined for an ordinary send. */
 export function extractToClient(args) {
   if (args[0] !== "--to-client") return { toClient: undefined, clientId: undefined, remaining: args };
   const named = args[1];
-  if (!named || (named.startsWith("-") && named !== "--parent")) {
-    throw new Error("--to-client requires an agent name or Agent ID, or --parent");
+  let toClient;
+  let start = 2;
+  if (named === "--via") {
+    const [profileId, agentId] = args.slice(2, 4);
+    if (!profileId || profileId.startsWith("-") || !agentId || agentId.startsWith("-")) {
+      throw new Error("--to-client --via requires the computer's profile ID for the other backend and an Agent ID there");
+    }
+    toClient = { relay: { profileId, agentId } };
+    start = 4;
+  } else {
+    if (!named || (named.startsWith("-") && named !== "--parent")) {
+      throw new Error("--to-client requires an agent name or Agent ID, --parent, or --via PROFILE AGENT_ID");
+    }
+    toClient = named === "--parent" ? { parent: true } : { agent: named };
   }
-  const toClient = named === "--parent" ? { parent: true } : { agent: named };
   const remaining = [];
   let clientId;
-  for (let index = 2; index < args.length; index += 1) {
+  for (let index = start; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--") {
       remaining.push(...args.slice(index));
@@ -46,6 +68,8 @@ export function extractToClient(args) {
     // `--parent` names the recipient, so it goes nowhere but first: elsewhere
     // the shared parser would take the next word of the message as its value.
     if (argument === "--parent") throw new Error("--parent goes right after --to-client, in place of the agent");
+    // So does `--via`: elsewhere it would be read as the message's words.
+    if (argument === "--via") throw new Error("--via goes right after --to-client, in place of the agent");
     if (argument !== "--client") {
       remaining.push(argument);
       continue;
@@ -82,14 +106,22 @@ async function linkedClients(backend, request) {
   }
 }
 
-/** Leaves `text` on a computer for `to`, `{ agent }` or `{ parent: true }`,
- * and returns the backend's receipt: the entry, the computer it is for and
- * `queued`. */
+/** Leaves `text` on a computer for `to`, `{ agent }`, `{ parent: true }` or
+ * `{ relay: { profileId, agentId } }`, and returns the backend's receipt:
+ * the entry, the computer it is for and `queued`. */
 export async function sendToClient({
   to, text, clientId, backend, environment = process.env, request = performBackendProfileRequest,
 }) {
   const agent = to?.agent;
-  if (!to?.parent && !AGENT.test(agent ?? "")) {
+  const relay = to?.relay;
+  if (relay) {
+    if (!PROFILE.test(relay.profileId ?? "")) {
+      throw refusal(`--via takes a backend profile ID as the computer names it: 1 to 64 lowercase letters, digits, '.', '_' or '-'; '${String(relay.profileId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
+    }
+    if (!AGENT_ID.test(relay.agentId ?? "")) {
+      throw refusal(`--via takes the Agent ID of the agent on that backend: 1 to 160 letters, digits, '.', '_', ':' or '-'; '${String(relay.agentId).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
+    }
+  } else if (!to?.parent && !AGENT.test(agent ?? "")) {
     throw refusal(`--to-client takes an agent name or Agent ID of 1 to 64 letters, digits, '.', '_', '-' or '/'; '${String(agent).slice(0, 80)}' isn't one.`, "dure_send_to_client_invalid");
   }
   if (clientId !== undefined && !CLIENT_ID.test(clientId)) {
@@ -118,7 +150,7 @@ export async function sendToClient({
       body: {
         schemaVersion: 1,
         ...(clientId === undefined ? {} : { clientId }),
-        ...(to.parent ? { parent: true } : { recipient: { name: agent } }),
+        ...(to.parent ? { parent: true } : { recipient: relay ? { relay } : { name: agent } }),
         content: { kind: "message", text },
         sender,
       },
@@ -140,9 +172,12 @@ export async function sendToClient({
           ? "No computer with that ID takes messages from this backend."
           : "The computer whose agent started this one doesn't read messages from this backend now. Its person turns that on there with dure profiles messages" +
             (to.parent ? "." : ", or --client ID names another computer."), "client_outbox_client_unknown");
-      // Only a backend from before --parent refuses a message for the parent
-      // as invalid: the CLI sends nothing else it would refuse.
+      // Only a backend from before --parent or --via refuses those as
+      // invalid: the CLI sends nothing else it would refuse.
       case "client_outbox_request_invalid":
+        if (relay) {
+          throw refusal("This host's backend can't leave a message for a computer to relay yet. Update Dure on this host.", "dure_send_to_client_unsupported");
+        }
         if (!to.parent) throw error;
         throw refusal("This host's backend can't send to the agent that started this one yet. Update Dure on this host.", "dure_send_to_client_unsupported");
       case "client_outbox_no_parent_client":
@@ -160,8 +195,13 @@ export async function sendToClient({
 /** The stdout report of a message left for a computer, for `to`. */
 export function formatToClient(to, receipt, { json = false } = {}) {
   if (json) {
-    const recipient = to.parent ? { parent: true } : { agent: to.agent };
+    const recipient = to.parent ? { parent: true } : to.relay ? { relay: to.relay } : { agent: to.agent };
     return `${JSON.stringify({ schemaVersion: 1, kind: "dure.send.to_client", ...recipient, receipt })}\n`;
+  }
+  if (to.relay) {
+    return `Left for ${to.relay.agentId} on ${to.relay.profileId}, through computer ${receipt.clientId}: entry ` +
+      `${receipt.entryId}, ${receipt.state}. That computer passes it on only if it relays messages from this ` +
+      "backend to that one; for one that doesn't, this backend settles it unsupported.\n";
   }
   const whom = to.parent ? "the agent that started this one" : to.agent;
   return `Left for ${whom} on computer ${receipt.clientId}: entry ${receipt.entryId}, ${receipt.state}. ` +
