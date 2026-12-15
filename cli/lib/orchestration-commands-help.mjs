@@ -37,7 +37,8 @@ export const ORCH_COMMANDS = Object.freeze({
   notes: [
     {
       about: ["events-canary"],
-      text: `The file must contain WorkflowSessionGenerationV1 from the selected session receipt.
+      text: `events-canary's --session-file must contain WorkflowSessionGenerationV1 from the
+selected session receipt.
 Defaults: after=0, limit=10 (maximum 128), timeout-ms=10000 (maximum 30000).
 An empty window does not certify prompt delivery or a usable pane.`,
     },

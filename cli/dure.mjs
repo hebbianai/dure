@@ -185,12 +185,13 @@ function fail(msg) {
 }
 
 /** The subcommand `args` run in command group `group` (the command-help.mjs
- * shape), or undefined once the help they ask for is printed. A name the group
- * doesn't run is refused with the group's listing. */
-function groupSubcommand(group, args) {
+ * shape), or undefined once the help they ask for is printed. `runs` names the
+ * subcommands the caller runs; any other name, listed in the table or not, is
+ * refused with the group's listing, so none runs as another. */
+function groupSubcommand(group, args, runs) {
   const help = commandGroupHelp(group, args);
   if (help !== undefined) return void process.stdout.write(`${help}\n`);
-  if (!hasCommand(group, args[0])) fail(unknownCommand(group, args[0]));
+  if (!hasCommand(group, args[0]) || !runs.includes(args[0])) fail(unknownCommand(group, args[0]));
   return args[0];
 }
 
@@ -507,10 +508,10 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest);
+  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
-  const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
@@ -529,8 +530,7 @@ async function cmdBackend(opts) {
     });
     return;
   }
-  // A subcommand the table lists but nothing here runs is refused, never run as status.
-  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  // status and health
   if (opts.rest.length !== 1) fail(usage);
   const deadlineMs = parseBackendMilliseconds(opts.timeoutMs, {
     name: "--timeout-ms",
@@ -1680,7 +1680,7 @@ async function cmdProjects(sub, opts) {
 }
 
 async function cmdProviderLaunchDefaults(opts) {
-  const sub = groupSubcommand(PROVIDER_DEFAULTS_COMMANDS, opts.rest);
+  const sub = groupSubcommand(PROVIDER_DEFAULTS_COMMANDS, opts.rest, ["get", "set", "feature"]);
   if (sub === undefined) return;
   const {
     collectProviderLaunchDefaults,
@@ -2517,7 +2517,7 @@ async function cmdWorkflow(sub, opts) {
 }
 
 async function cmdSpaces(opts) {
-  const action = groupSubcommand(SPACES_COMMANDS, opts.rest);
+  const action = groupSubcommand(SPACES_COMMANDS, opts.rest, ["list", "show"]);
   if (action === undefined) return;
   const spaceId = opts.rest[1];
   if (opts.rest.length !== (action === "show" ? 2 : 1) || (action === "show" && !spaceId)) {
@@ -2956,20 +2956,20 @@ function nowMs() {
 
 /** `dure orchestration` (or `dure orch`) with the words after it. */
 async function cmdOrch(args) {
-  const retired = retiredMailboxCommand(args[0]);
+  const opts = parseOpts(args);
+  const retired = retiredMailboxCommand(opts.rest[0]);
   if (retired !== undefined) fail(retired);
-  const subcommand = groupSubcommand(ORCH_COMMANDS, args);
+  const subcommand = groupSubcommand(ORCH_COMMANDS, opts.rest, ["events-canary", "invoke", "tool", "status", "health"]);
   if (subcommand === undefined) return;
   if (subcommand === "events-canary") {
+    // It reads its own options, before or after it.
     const { runEventCanaryCommand } = await import("./lib/orchestration-event-canary.mjs");
-    process.exitCode = await runEventCanaryCommand(args.slice(1), CLI_SCRIPT_PATH);
+    const at = args.indexOf(subcommand);
+    process.exitCode = await runEventCanaryCommand(args.filter((_, index) => index !== at), CLI_SCRIPT_PATH);
     return;
   }
-  const opts = parseOpts(args);
   if (subcommand === "invoke") return await cmdOrchestrationInvoke(opts);
   if (subcommand === "tool") return await cmdOrchestrationTool(opts);
-  // A subcommand the table lists but nothing here runs is refused, never run as status.
-  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(ORCH_COMMANDS, subcommand));
   return cmdOrchestrationStatus(subcommand, opts);
 }
 
@@ -4027,7 +4027,7 @@ async function cmdProfiles(opts) {
   } = await import("./lib/backend-profiles.mjs");
   const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
-  const action = groupSubcommand(PROFILES_COMMANDS, opts.rest);
+  const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
   if (action === undefined) return;
   const profileId = opts.rest[1];
   if (action === "add" || action === "remove") return await cmdBackendSetup(action === "add" ? "runProfilesAddCommand" : "runProfilesRemoveCommand", opts);
@@ -4036,8 +4036,6 @@ async function cmdProfiles(opts) {
     process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
     return;
   }
-  // A subcommand the table lists but nothing here runs is refused, never run as another.
-  if (!new Set(["list", "show", "resolve", "test"]).has(action)) fail(unknownCommand(PROFILES_COMMANDS, action));
   if (action === "show" && !profileId) fail(`Usage: ${commandUsage(PROFILES_COMMANDS, "show")}`);
   if (opts.rest.length > (new Set(["show", "test"]).has(action) ? 2 : 1)) {
     fail(`Usage: ${commandUsage(PROFILES_COMMANDS, action)}`);

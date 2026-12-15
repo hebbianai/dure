@@ -146,6 +146,19 @@ describe("dure orch", () => {
     }
   });
 
+  // The CLI's options may come before the subcommand, as they could before the table.
+  it.each([
+    { name: "status", args: ["--json", "status", "extra"], code: 1, stream: "stderr", says: usageOf(ORCH_COMMANDS, "status") },
+    { name: "invoke", args: ["--backend", "nosuch", "invoke"], code: 2, stream: "stderr", says: usageOf(ORCH_COMMANDS, "invoke") },
+    { name: "tool", args: ["--json", "tool"], code: 2, stream: "stderr", says: '"code":"orchestration_usage_invalid"' },
+    { name: "events-canary", args: ["--json", "events-canary"], code: 2, stream: "stdout", says: "event_canary_arguments_invalid" },
+  ])("runs $name with options before it", ({ args, code, stream, says }) => {
+    const result = runCli(["orch", ...args]);
+    expect(result.status).toBe(code);
+    expect(result[stream]).toContain(says);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("Unknown command");
+  });
+
   it.each(["send", "inbox", "check", "ask", "task", "gate", "reset", "dispatch"])(
     "refuses %s, retired with the file mailbox, as retired rather than unknown",
     (name) => {
