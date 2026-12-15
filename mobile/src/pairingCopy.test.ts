@@ -65,6 +65,17 @@ describe("pairedNotice", () => {
     });
   });
 
+  /**
+   * A list from a newer computer is no failure of the pairing: Home's update
+   * line says what to do, so the notice only confirms, with no code under it.
+   */
+  it("only confirms the pairing when the computer lists in a newer format", () => {
+    speak("en");
+    expect(
+      pairedNotice({ ...paired, list_error: { code: "hub_phone_outdated", message: "newer" } }),
+    ).toEqual({ tone: "neutral", title: "Studio is paired." });
+  });
+
   /** One lost connection often costs both, and only the list comes back on its own. */
   it("says the servers that were not added before a list that will load", () => {
     expect(
