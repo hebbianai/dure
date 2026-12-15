@@ -10,6 +10,7 @@ import { formatCommandRows } from "../cli/lib/command-help.mjs";
 import { ORCH_COMMANDS } from "../cli/lib/orchestration-commands-help.mjs";
 import { PROFILES_COMMANDS } from "../cli/lib/profiles-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "../cli/lib/provider-defaults-commands-help.mjs";
+import { SESSIONS_COMMANDS } from "../cli/lib/sessions-commands-help.mjs";
 import { SPACES_COMMANDS } from "../cli/lib/spaces-commands-help.mjs";
 
 const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
@@ -58,6 +59,7 @@ const GROUPS = [
         : orchRefusal(name),
   },
   { group: SPACES_COMMANDS, words: ["spaces"], topLevel: "all", refused: usageRefusal(SPACES_COMMANDS) },
+  { group: SESSIONS_COMMANDS, words: ["sessions"], topLevel: "all", refused: usageRefusal(SESSIONS_COMMANDS) },
   {
     group: PROVIDER_DEFAULTS_COMMANDS,
     words: ["provider-defaults"],

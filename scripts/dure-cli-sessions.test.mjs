@@ -9,10 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { formatGroupHelp, formatSubcommandHelp } from "../cli/lib/command-help.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { sessionCursor } from "../cli/lib/session-cursor.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
+import { SESSIONS_COMMANDS } from "../cli/lib/sessions-commands-help.mjs";
 import {
   hmuxSession,
   hostGeneration,
@@ -125,14 +127,16 @@ describe("dure sessions list/show/read", () => {
   });
 
   it.each([
-    ["inspect", "--help"], ["inspect", "-h"],
-    ["sessions", "show", "--help"], ["sessions", "list", "--help"],
-    ["ls", "--help"], ["list", "-h"],
-  ])("shows help for %j without looking up a session or backend", (...args) => {
+    [["inspect", "--help"], "show"], [["inspect", "-h"], "show"], [["help", "inspect"], "show"],
+    [["sessions", "show", "--help"], "show"], [["sessions", "list", "--help"], "list"],
+    [["ls", "--help"], "list"], [["list", "-h"], "list"], [["ls", "help"], "list"], [["help", "ls"], "list"],
+    [["help", "sessions"], undefined], [["sessions"], undefined],
+  ])("shows help for %j without looking up a session or backend", (args, name) => {
     const root = temporaryRoot();
     const result = runCli(root, join(root, "absent-hmux"), args);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("Usage: dure");
+    const help = name ? formatSubcommandHelp(SESSIONS_COMMANDS, name) : formatGroupHelp(SESSIONS_COMMANDS);
+    expect(result.stdout).toBe(`${help}\n`);
     expect(result.stderr).toBe("");
   });
 
