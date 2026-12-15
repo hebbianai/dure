@@ -406,9 +406,11 @@ A target started with `dure run --send-delivery inbox` takes `dure send` only
 through its durable inbox: a plain `dure send` becomes a tracked message and
 says so on stderr. `--no-enter`, `--idempotency-key`, `--window-label`,
 `--draft-wait`, `--ignore-draft` and provider commands such as `/compact` are
-refused for it, and nothing falls back to terminal input. When the CLI cannot
-read the target's Run records from its backend, it sends nothing; retry, or pass
-`--track` to a target with an inbox (a Chat agent's tracked send reads them too).
+refused for it, and nothing falls back to terminal input. A backend that is
+busy or switching generations is asked for the target's Run records again for
+about four seconds. When the CLI still cannot read them, it sends nothing; retry,
+or pass `--track` to a target with an inbox (a Chat agent's tracked send reads
+them too).
 
 After a restart or `runs switch-account`, the app's registry can still list the
 Agent's exited Session until the app re-projects it. `read` and `send` by Agent
