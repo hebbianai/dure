@@ -1,7 +1,8 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { AgentDiffBadge } from "@/components/agents/AgentDiffBadge";
 import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import { useNowTick } from "@/components/spaces/useNowTick";
+import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type {
 	AgentRecoveryNote,
@@ -179,6 +180,13 @@ export type AgentRowVariant = "list" | "compact" | "card" | "line";
 /** The variants that lay a row out over several lines. */
 export type AgentListRowVariant = Exclude<AgentRowVariant, "line">;
 
+/** A list row that holds the agents it manages, as a tree does: whether it
+ * shows them, and the person opening or closing it. */
+export interface AgentRowManagedFold {
+	readonly open: boolean;
+	readonly onOpenChange: (open: boolean) => void;
+}
+
 /** How many lines the activity takes in each variant that shows it. */
 const ACTIVITY_CLAMP: Record<AgentListRowVariant, string> = {
 	list: "line-clamp-2",
@@ -200,6 +208,7 @@ export function AgentRow({
 	onSelect,
 	name,
 	actions,
+	managedFold,
 }: {
 	row: AgentRowModel;
 	variant?: AgentRowVariant;
@@ -211,6 +220,10 @@ export function AgentRow({
 	/** A card's controls, at its trailing edge beside the title. They use the
 	 * card's top corner, not a line of their own. Cards only. */
 	actions?: ReactNode;
+	/** On a list or compact row that manages agents: its chevron, in the
+	 * leading column on the line that says what it manages, opens and closes
+	 * them. */
+	managedFold?: AgentRowManagedFold;
 } & (
 	| {
 			onSelect?: (agentId: string, event: MouseEvent<HTMLButtonElement>) => void;
@@ -361,8 +374,97 @@ export function AgentRow({
 			</span>
 		</AgentRowRoot>
 	);
-	if (!card) return rowElement;
-	return <AgentCardFrame actions={actions}>{rowElement}</AgentCardFrame>;
+	if (card) {
+		return <AgentCardFrame actions={actions}>{rowElement}</AgentCardFrame>;
+	}
+	if (!managedFold || !row.managed) return rowElement;
+	// The lines above the managed one: the path, the title and the meta.
+	const linesAbove = (path ? 1 : 0) + 1 + (meta ? 1 : 0);
+	return (
+		<div className="relative min-w-0">
+			{rowElement}
+			<ManagedFoldToggle
+				fold={managedFold}
+				count={row.managed.count}
+				title={row.title}
+				linesAbove={linesAbove}
+			/>
+		</div>
+	);
+}
+
+/** Where a list row's line starts, in rem: below the row's 6px padding,
+ * each line 16px tall with 2px between. The lines above the managed one keep
+ * to one line each (the path, title and meta truncate), so its place is
+ * fixed. */
+function listLineTopRem(linesAbove: number): number {
+	return 0.375 + linesAbove * 1.125;
+}
+
+/** What a managing row's chevron is called: what pressing it does to the
+ * agents it manages, and how many they are, the count its line shows. */
+const MANAGED_FOLD_LABEL = {
+	closed: {
+		one: "agents.row.showManaged.one",
+		other: "agents.row.showManaged.other",
+	},
+	open: {
+		one: "agents.row.hideManaged.one",
+		other: "agents.row.hideManaged.other",
+	},
+} as const;
+
+/** A managing row's chevron, beside the row (a button cannot hold buttons)
+ * in its leading column, on the line that says what it manages: the dot's
+ * column, as a fold's chevron stands on the rows' dot column. It is 24px
+ * tall around that line and as wide as the column and its gap. Right opens
+ * it and Left closes it. */
+function ManagedFoldToggle({
+	fold,
+	count,
+	title,
+	linesAbove,
+}: {
+	fold: AgentRowManagedFold;
+	/** How many agents the row manages, at any depth. */
+	count: number;
+	/** The row's title, which the chevron's name says. */
+	title: string;
+	linesAbove: number;
+}) {
+	const words = MANAGED_FOLD_LABEL[fold.open ? "open" : "closed"];
+	const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+		const open =
+			event.key === "ArrowRight"
+				? true
+				: event.key === "ArrowLeft"
+					? false
+					: undefined;
+		if (open === undefined) return;
+		event.preventDefault();
+		if (open !== fold.open) fold.onOpenChange(open);
+	};
+	return (
+		<button
+			type="button"
+			data-slot="agent-row-managed-toggle"
+			aria-expanded={fold.open}
+			aria-label={t(count === 1 ? words.one : words.other, {
+				n: count,
+				name: title,
+			})}
+			className="group/managed-toggle absolute start-0 flex h-6 w-[1.4375rem] items-center justify-center rounded-md outline-none focus-visible:inset-ring-1 focus-visible:inset-ring-ring"
+			// 4px above the line, so the 24px box centers on it.
+			style={{ top: `${listLineTopRem(linesAbove) - 0.25}rem` }}
+			onClick={() => fold.onOpenChange(!fold.open)}
+			onKeyDown={onKeyDown}
+		>
+			<DisclosureChevron
+				open={fold.open}
+				className="group-hover/managed-toggle:text-foreground group-focus-visible/managed-toggle:text-foreground"
+			/>
+		</button>
+	);
 }
 
 /** The title line's text, or the control that stands for it (`name`), which

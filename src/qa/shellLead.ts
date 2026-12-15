@@ -14,6 +14,7 @@ import {
 	getDockview,
 	mountedDockviewEntries,
 } from "@/lib/workspace/dock/dockRegistry";
+import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
@@ -184,6 +185,8 @@ function workFacts(shellKey: string) {
 			// Needs you, a project group, or a fold within one.
 			section: row.closest("section")?.querySelector("h3")?.textContent?.trim(),
 			folded: Boolean(row.closest("details")),
+			// 0 at its group's top level; a row under an open lead is deeper.
+			level: workListLevel(row),
 			text: row.textContent?.trim(),
 			tone: dot?.getAttribute("data-agent-tone") ?? null,
 			fill: dot?.getAttribute("data-agent-fill") ?? null,

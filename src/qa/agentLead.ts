@@ -7,6 +7,7 @@ import { readAgentRunParents } from "@/lib/ipc/dureAgentRunParents";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { workListLevel } from "@/lib/work/workListFocus";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import {
@@ -314,6 +315,8 @@ function workFacts(leadAgentId: string) {
 		// Needs you, a project group, or a fold within one.
 		section: row.closest("section")?.querySelector("h3")?.textContent?.trim(),
 		folded: Boolean(row.closest("details")),
+		// 0 at its group's top level; a row under an open lead is deeper.
+		level: workListLevel(row),
 		text: row.textContent?.trim(),
 	}));
 	const detail = document.querySelector<HTMLElement>(

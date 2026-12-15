@@ -156,6 +156,87 @@ describe("AgentRow", () => {
 		).toBe("");
 	});
 
+	it("puts a managing row's chevron in its leading column, on the line that says what it manages", () => {
+		const onOpenChange = vi.fn();
+		const { rerender } = render(
+			<AgentRow
+				row={row}
+				onSelect={() => {}}
+				managedFold={{ open: false, onOpenChange }}
+			/>,
+		);
+		const toggle = screen.getByRole("button", {
+			name: t("agents.row.showManaged.other", { n: 4, name: "Fix the build" }),
+		});
+		// A row is a button, and a button cannot hold buttons: they stand side
+		// by side in one frame.
+		expect(agentRow().contains(toggle)).toBe(false);
+		expect(toggle.parentElement).toBe(agentRow().parentElement);
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		// The path, title and meta lines stand above the managed line.
+		expect(toggle.style.top).toBe("3.5rem");
+		// That place is computed from the row's own metrics: 6px above the
+		// lines, lines 16px tall, one line each above the managed one, 2px
+		// between. Change them and the place must change with them.
+		expect(agentRow().className).toContain("py-1.5");
+		const lines = agentRow().lastElementChild as HTMLElement;
+		expect(lines.className).toContain("gap-0.5");
+		const managedLine = Array.from(lines.children).find((line) =>
+			line.textContent?.startsWith(t("agents.row.manages", { n: 4 })),
+		);
+		const above = Array.from(lines.children).slice(
+			0,
+			Array.from(lines.children).indexOf(managedLine as Element),
+		);
+		expect(above).toHaveLength(3);
+		for (const line of [...above, managedLine as Element]) {
+			// One 16px line: a truncated text line, or the title's line, which is
+			// as tall as its title.
+			const text = line.className.includes("truncate")
+				? line
+				: (line.firstElementChild as Element);
+			expect(text.className).toMatch(/\bleading-4\b/);
+			expect(text.className).toMatch(/\btruncate\b/);
+		}
+		fireEvent.click(toggle);
+		expect(onOpenChange).toHaveBeenLastCalledWith(true);
+		fireEvent.keyDown(toggle, { key: "ArrowRight" });
+		expect(onOpenChange).toHaveBeenLastCalledWith(true);
+		onOpenChange.mockClear();
+		// Left on a closed one has nothing to close.
+		fireEvent.keyDown(toggle, { key: "ArrowLeft" });
+		expect(onOpenChange).not.toHaveBeenCalled();
+
+		const one = agentRowModel({
+			agentId: "lead",
+			title: "Lead",
+			managed: { count: 1, needsPerson: 0, working: 0 },
+		});
+		rerender(
+			<AgentRow row={one} onSelect={() => {}} managedFold={{ open: true, onOpenChange }} />,
+		);
+		const open = screen.getByRole("button", {
+			name: t("agents.row.hideManaged.one", { n: 1, name: "Lead" }),
+		});
+		expect(open.getAttribute("aria-expanded")).toBe("true");
+		// Only the title stands above it.
+		expect(open.style.top).toBe("1.25rem");
+		fireEvent.keyDown(open, { key: "ArrowLeft" });
+		expect(onOpenChange).toHaveBeenLastCalledWith(false);
+
+		// A row that manages none draws no chevron, whatever it is given.
+		rerender(
+			<AgentRow
+				row={agentRowModel({ agentId: "solo", title: "Solo" })}
+				onSelect={() => {}}
+				managedFold={{ open: false, onOpenChange }}
+			/>,
+		);
+		expect(
+			document.querySelector('[data-slot="agent-row-managed-toggle"]'),
+		).toBeNull();
+	});
+
 	it("adds nothing for facts it lacks", () => {
 		render(<AgentRow row={agentRowModel({ agentId: "a", title: "Plain" })} />);
 		expect(agentRow().textContent).toBe("Plain");
