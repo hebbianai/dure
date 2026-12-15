@@ -3,6 +3,8 @@ import { resolveProjectBackend } from "@/lib/agents/projectBackend";
 
 /** The backend that runs the agents started on the chosen machine. */
 export interface HostBackend {
+	/** Whether the answer is there: always for this computer (`null`). */
+	readonly known: boolean;
 	/** Always on this computer (`null`), and on an SSH Host that has one. A
 	 * Host whose backend can't be used counts too, since its agents never
 	 * start outside it. False until the answer is there. */
@@ -13,7 +15,9 @@ export interface HostBackend {
 }
 
 export function useHostBackend(hostId: string | null): HostBackend {
-	const [answer, setAnswer] = useState<HostBackend & { hostId: string }>();
+	const [answer, setAnswer] = useState<
+		Omit<HostBackend, "known"> & { hostId: string }
+	>();
 	useEffect(() => {
 		if (hostId === null) return;
 		let disposed = false;
@@ -30,6 +34,8 @@ export function useHostBackend(hostId: string | null): HostBackend {
 			disposed = true;
 		};
 	}, [hostId]);
-	if (hostId === null) return { runs: true };
-	return answer?.hostId === hostId ? answer : { runs: false };
+	if (hostId === null) return { known: true, runs: true };
+	return answer?.hostId === hostId
+		? { known: true, ...answer }
+		: { known: false, runs: false };
 }

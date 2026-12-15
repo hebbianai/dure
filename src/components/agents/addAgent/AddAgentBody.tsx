@@ -337,7 +337,11 @@ export function AddAgentBody({
       (!gitBlocked && (existingMode
         ? selectedExistingWorktree !== undefined
         : view.canStart)),
-    busy: busy || repository.state?.status === "checking",
+    // Where the agent starts, and on whose logins, waits for the Host.
+    busy:
+      busy ||
+      repository.state?.status === "checking" ||
+      !form.hostBackendKnown,
   });
 
   const recoverStaleOwnership = async (candidate: ExistingWorktreeCandidate) => {
@@ -538,7 +542,7 @@ export function AddAgentBody({
               }
             : {}),
           permissionMode: skipPermissions ? "skip-permissions" : "default",
-          accountId: form.accountId,
+          accountId: form.selectedAccount?.id ?? null,
         });
         const setupDesktopId = desktopId ?? activeSpaceId;
         const runSetup = form.runSetup;
@@ -588,7 +592,7 @@ export function AddAgentBody({
         name: agentName,
         provider: form.provider,
         skipPermissions,
-        accountId: form.accountId,
+        accountId: form.selectedAccount?.id ?? null,
         useWorktree: worktreeOn,
         worktreePlan: worktreeOn ? view.plan : undefined,
       });
@@ -804,7 +808,9 @@ export function AddAgentBody({
           </div>
 
           {(interfaceMode === "pro" ||
-            (form.credentialOptions?.length ?? 0) > 1) && (
+            (form.credentialOptions?.length ?? 0) > 1 ||
+            form.hostLoginsNote?.failed ||
+            form.hostLoginsNote?.empty) && (
           <AdvancedSection
             open={form.advancedOpen}
             onToggle={() => form.setAdvancedOpen(!form.advancedOpen)}

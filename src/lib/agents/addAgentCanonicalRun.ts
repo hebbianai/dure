@@ -50,8 +50,9 @@ export interface CanonicalAddAgentRunPolicy {
 	agentName: string;
 	provider: Provider;
 	/** The login to start on. In a project on this computer, the account
-	 * `account` names; in an SSH project, a login its Host's backend
-	 * registered (#1432), so `account` is absent. */
+	 * `account` names. In an SSH project, a login its Host's backend
+	 * registered (#1432); an `account` there is this computer's, which a
+	 * caller attached before it knew the route (see `prepareRunCredential`). */
 	accountId: string | null;
 	account?: AccountProfile;
 	useWorktree: boolean;
@@ -89,11 +90,12 @@ export function supportsCanonicalAddAgentRun(
 		(input.accountId === null && input.account !== undefined) ||
 		(input.accountId !== null &&
 			(!supportsDureProviderCredentialSpawn(input.provider) ||
-				(input.project.kind === "ssh"
-					? input.account !== undefined
-					: !input.account ||
+				// Whether a Host's backend takes the launch is its route's to
+				// say, never the account a caller attached.
+				(input.project.kind === "local" &&
+					(!input.account ||
 						input.account.id !== input.accountId ||
-						input.account.provider !== input.provider))) ||
+						input.account.provider !== input.provider)))) ||
 		(input.setupCommand !== null && !input.useWorktree)
 	) {
 		return false;
@@ -202,12 +204,22 @@ function prepareRunCredential(
 		agent: undefined,
 		accounts: input.account ? [input.account] : [],
 	});
-	return prepare({
+	const prepared = prepare({
 		routeAuthority,
 		checkpoint: () => {},
 		assertRouteAuthority: async () => {
 			await assertDureBackendRouteAuthority(routeAuthority);
 		},
+	});
+	if (routeAuthority.target.source !== "ssh" || !input.account) return prepared;
+	// This computer's account, attached before the route was known (quick add
+	// and quick dispatch take the active one): on a Host's backend its ID
+	// names that backend's login of the same name, or else the Run starts on
+	// the Host's default login. Nothing is copied there (#1432).
+	return prepared.catch((error: unknown) => {
+		if (error instanceof Error && error.message === "credential_reference_unavailable")
+			return { kind: "provider_default" } as const;
+		throw error;
 	});
 }
 

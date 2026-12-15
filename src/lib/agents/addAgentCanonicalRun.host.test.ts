@@ -66,6 +66,7 @@ vi.mock("@/lib/agents/structuredRunPresentation", async (importOriginal) => ({
 import {
 	type CanonicalAddAgentRunPolicy,
 	prepareCanonicalAddAgentRun,
+	supportsCanonicalAddAgentRun,
 	runCanonicalAddAgentPresenting,
 } from "@/lib/agents/addAgentCanonicalRun";
 import { t } from "@/lib/i18n";
@@ -258,6 +259,34 @@ describe("a new agent in an SSH project", () => {
 			reference_id: "claude-work",
 			credential_generation: "generation-3",
 		});
+	});
+
+	it("takes a launch that carries this computer's account through the Host's backend, on its login of that ID or its default", async () => {
+		// Quick add and quick dispatch attach the active account before the route is known.
+		const account: AccountProfile = {
+			id: "claude-work",
+			name: "work",
+			provider: "claude",
+			dir: "/home/me/.dure/accounts/claude-work",
+		};
+		const launch = { ...policy, accountId: account.id, account };
+		expect(supportsCanonicalAddAgentRun(launch)).toBe(true);
+
+		mocks.registry.mockResolvedValueOnce({
+			profiles: [
+				{ schemaVersion: 1, providerId: "claude", referenceId: "claude-work", credentialGeneration: "generation-9" },
+			],
+		});
+		expect((await prepareCanonicalAddAgentRun(launch))?.request.executionProfile).toEqual({
+			kind: "credential_reference",
+			reference_id: "claude-work",
+			credential_generation: "generation-9",
+		});
+		mocks.registry.mockResolvedValueOnce({ profiles: [] });
+		expect((await prepareCanonicalAddAgentRun({ ...launch, actionId: "quick-2" }))?.request.executionProfile).toEqual({
+			kind: "provider_default",
+		});
+		expect(mocks.register).not.toHaveBeenCalled();
 	});
 
 	it("does not start on a login the Host's backend did not register", async () => {

@@ -151,14 +151,15 @@ export function useAddAgentForm(
     [projects, hostId],
   );
   // On an SSH Host's backend a new agent starts on that backend's own
-  // logins (#1432), read and observed again each time the picker opens;
-  // elsewhere on this computer's accounts, which a Host without a backend is
-  // given a copy of.
-  const onHostBackend = hostId !== null && hostRunsBackend;
+  // logins (#1432), observed while the dialog is open; elsewhere on this
+  // computer's accounts, which a Host without a backend is given a copy of.
+  // Until a Host has said which it is, nothing is offered.
+  const onHostBackend =
+    hostId !== null && (!hostBackend.known || hostRunsBackend);
   const hostLogins = useBackendLogins(
     hostId === null ? undefined : hostBackend.profileId,
     provider,
-    { open: advancedOpen, observe: true },
+    { open: true, observe: true },
   );
   const credentialAccounts = useMemo(
     () =>
@@ -351,6 +352,8 @@ export function useAddAgentForm(
     permission,
     setPermission: choosePermission,
     hostLacksCodeMode,
+    /** The chosen Host has said whether a backend runs its agents. */
+    hostBackendKnown: hostBackend.known,
     runSetup,
     setRunSetup,
     setupCommand,

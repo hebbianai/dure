@@ -872,12 +872,13 @@ describe("an SSH Host with a Dure backend", () => {
 		...repo, id: "remote-repo", kind: "ssh", sshHostId: host.id, path: "/srv/repo",
 	};
 	let spawn: (operation: string) => unknown;
-	let overlay: () => Promise<unknown>;
 	let requests: Array<{ operation: string; route: unknown; body: Record<string, unknown> }>;
 	/** The logins the Host's backend registered; a throw is a failed read. */
 	let registered: () => string[];
 	/** The logins it observed signed out, when asked to observe them. */
 	let signedOut: string[];
+	/** Until it settles, the Host has not said whether a backend runs it. */
+	let profilesAnswered: Promise<void>;
 	/** A backend of its own for each test: what a window read of one stays. */
 	let profileId = "";
 	let backends = 0;
@@ -885,15 +886,16 @@ describe("an SSH Host with a Dure backend", () => {
 	beforeEach(() => {
 		requests = [];
 		spawn = () => undefined;
-		overlay = async () => ({});
 		registered = () => [];
 		signedOut = [];
+		profilesAnswered = Promise.resolve();
 		profileId = `build-${++backends}`;
 		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId });
 		const localInvoke = invokeMock.getMockImplementation()!;
 		invokeMock.mockImplementation(async (command, args) => {
 			const request = args as { operation?: string; route?: { profileId?: string; authority?: { profileId: string } }; body?: Record<string, unknown> };
 			if (command === "dure_backend_profiles") {
+				await profilesAnswered;
 				return { schemaVersion: 1, profiles: [testDureBackendProfile(profileId, "ssh")] };
 			}
 			if (command === "ssh_exec_once") {
@@ -930,7 +932,6 @@ describe("an SSH Host with a Dure backend", () => {
 			}
 			return localInvoke(command, args);
 		});
-		mocks.preflightRemoteAccountLaunch.mockImplementation(() => overlay());
 		mocks.ensureProjectForPath.mockResolvedValue(project);
 		mocks.listRemoteDir.mockResolvedValue([{ name: "pnpm-lock.yaml", isDir: false }]);
 		useStore.setState({ projects: [project], sshHosts: [host], agents: [], activeAccounts: {} });
@@ -1043,6 +1044,30 @@ describe("an SSH Host with a Dure backend", () => {
 		});
 		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
 		expect(invokeMock).not.toHaveBeenCalledWith("dure_backend_request", expect.objectContaining({ operation: "provider_credential_profile.register" }));
+	});
+
+	it("waits for the Host to say whether a backend runs it before offering accounts or starting", async () => {
+		let answer!: () => void;
+		profilesAnswered = new Promise((resolve) => {
+			answer = resolve;
+		});
+		useStore.setState({ activeAccounts: { claude: claudeWork.id } });
+		const onClose = vi.fn();
+		renderBody({ initialHostId: host.id, initialProvider: "claude", onClose });
+		await screen.findByRole("button", { name: t("common.advanced") });
+		// Nothing of this computer's is offered meanwhile, and nothing starts.
+		expect(submitButton().disabled).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: t("common.advanced") }));
+		expect(
+			screen.getByRole("combobox", { name: t("agents.account.credential") }).textContent,
+		).toBe(t("agents.account.defaultCli"));
+		await act(async () => answer());
+		await waitForSubmitEnabled();
+		await act(async () => { fireEvent.click(submitButton()); });
+		await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+		expect(addAgent).not.toHaveBeenCalled();
+		expect(mocks.preflightRemoteAccountLaunch).not.toHaveBeenCalled();
+		expect(requests.some(({ operation }) => operation === "agent_spawn.preview")).toBe(true);
 	});
 
 	it("never preselects a login that backend found signed out", async () => {
