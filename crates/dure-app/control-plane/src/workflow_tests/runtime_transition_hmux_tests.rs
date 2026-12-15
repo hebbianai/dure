@@ -519,6 +519,7 @@ async fn launch_provider(
                 initial_prompt: None,
                 working_directory: hmux.root.to_str().unwrap().into(),
                 prelaunch_command: None,
+                first_run_prompts: Vec::new(),
             },
             ProviderStateEnvironment::default(),
             None,

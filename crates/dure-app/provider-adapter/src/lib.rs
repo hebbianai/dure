@@ -756,6 +756,7 @@ pub fn native_provider_session_launch_plan(
     Ok(Some(AgentProviderSessionLaunchPlanV1 {
         launch,
         resume_arguments: resume.map(|plan| plan.arguments),
+        first_run_prompts: Vec::new(),
     }))
 }
 

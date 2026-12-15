@@ -66,6 +66,11 @@ fn prompt(provider: &str, feature: &str) -> Option<&'static FirstRunPrompt> {
         .find(|prompt| prompt.provider == provider && prompt.feature == feature)
 }
 
+/// Whether `provider` asks about launch `feature` once before it turns it on.
+pub fn asks_first_run_prompt(provider: &str, feature: &str) -> bool {
+    prompt(provider, feature).is_some()
+}
+
 /// The launch features of `provider` that it asks about once before it turns
 /// them on, in the order given: the launch's first-run prompts.
 pub fn first_run_prompts<'a>(
@@ -74,7 +79,7 @@ pub fn first_run_prompts<'a>(
 ) -> Vec<String> {
     features
         .into_iter()
-        .filter(|feature| prompt(provider, feature).is_some())
+        .filter(|feature| asks_first_run_prompt(provider, feature))
         .map(str::to_owned)
         .collect()
 }
