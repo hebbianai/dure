@@ -178,15 +178,17 @@ export function createPushServer({ allowedHubs = [], audiences = [], sender, now
       if (pending.size >= MAX_PENDING) return answer(429, "busy");
       // Per token a day; on v2 also per computer a minute, so one computer
       // cannot spend another's alerts. Only approvals spend what each keeps
-      // in reserve, so other alerts never hold one back. A message spends its
-      // own bucket alone, so messages hold back no other alert.
+      // in reserve, so other alerts never hold one back. Messages spend
+      // buckets of their own the same two ways, so they hold back no other
+      // alert.
       const options = { priority: event.kind === "approval" };
-      const wait = event.kind === "message"
-        ? charge([limits.tokenMessages, id])
-        : charge(
-          [limits.tokenSends, id, options],
-          ...(version === 2 ? [[limits.hubSends, `${id}\0${hub}`, options]] : []),
-        );
+      const [perToken, perComputer] = event.kind === "message"
+        ? [limits.tokenMessages, limits.hubMessages]
+        : [limits.tokenSends, limits.hubSends];
+      const wait = charge(
+        [perToken, id, options],
+        ...(version === 2 ? [[perComputer, `${id}\0${hub}`, options]] : []),
+      );
       if (wait) return limited(wait);
       const delivery = Promise.resolve().then(() => sender.send(message, hub)).catch(() => ({ status: "unavailable" })).then(async (result) => {
         if (result.status === "accepted") {

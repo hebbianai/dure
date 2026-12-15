@@ -109,5 +109,12 @@ export function createLimits({ now = Date.now } = {}) {
      * back (#1246 S3).
      */
     tokenMessages: per(MESSAGES_PER_DAY, DAY),
+    /**
+     * And per proven binding and computer, as `hubSends` keeps for other
+     * alerts but apart from it: a burst of 10 refilling one a minute, so one
+     * computer cannot spend a phone's messages from all its others at once.
+     * A computer's own backend admits 6 at once, then one a minute.
+     */
+    hubMessages: createBuckets({ capacity: 10, refillMs: MINUTE, now }),
   };
 }

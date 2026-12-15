@@ -517,10 +517,14 @@ test("v2: the challenge and alerts reach APNs as fixed text and identifiers, nev
     assert.equal(delivered.length, 4);
     assert.deepEqual(delivered[3].body, { aps: { alert: { title: "Dure", body: ko["notifications.push.commandMessageBody"] }, sound: "default" } });
     assert.equal(en["notifications.push.commandMessageBody"], "A command sent you a message.");
+    // An agent's message keeps the agent sentence, with or without a notice.
+    const named = { kind: "message", eventId: "notify:n.0011", sessionId: "managed_1" };
+    assert.equal((await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: named }))).status, 202);
+    assert.equal(delivered[4].body.aps.alert.body, ko["notifications.push.messageBody"]);
     // A notice belongs to a message alone, even from the bound key.
     const misplaced = { ...approval("hmux:pane-1:7:attention:4"), notice: message.notice };
     assert.deepEqual(await post("/v2/send", v2(now, "send", grantFor(phone, now, { subscription }), { subscription, event: misplaced })), { status: 403, body: { status: "refused" }, retryAfter: null });
-    assert.equal(delivered.length, 4);
+    assert.equal(delivered.length, 5);
   } finally {
     apnsSender.close();
     for (const session of sessions) session.destroy();
@@ -818,7 +822,12 @@ test("v2: after a burst of other alerts, a computer's approval still goes at onc
 test("v2: messages spend a bucket of their own, 100 a day per phone, and never what approvals and finished turns are sent from", async () => {
   const now = clock();
   const sender = recorder();
-  const post = await service({ sender, now, limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 52, refillMs: 24 * 3600_000, reserve: 50, now }) } });
+  // Each computer's own burst of messages is wide here: the test below holds it.
+  const post = await service({ sender, now, limits: {
+    ...createLimits({ now }),
+    tokenSends: createBuckets({ capacity: 52, refillMs: 24 * 3600_000, reserve: 50, now }),
+    hubMessages: createBuckets({ capacity: 1000, refillMs: 60_000, now }),
+  } });
   const phone = phoneKey();
   await bind(post, sender, phone, now);
   const send = (event, by = hubA) => post("/v2/send", v2(now, "send", grantFor(phone, now, { by }), { by, event }));
@@ -844,6 +853,27 @@ test("v2: messages spend a bucket of their own, 100 a day per phone, and never w
   // bucket has room.
   now.advance(864_000);
   assert.equal((await send(notice(102))).status, 202);
+});
+
+test("v2: one computer cannot spend a phone's messages from its others, nor any approval", async () => {
+  const now = clock();
+  const sender = recorder();
+  const post = await service({ sender, now });
+  const phone = phoneKey();
+  await bind(post, sender, phone, now);
+  const send = (event, by = hubA) => post("/v2/send", v2(now, "send", grantFor(phone, now, { by }), { by, event }));
+  const notice = (index) => ({ kind: "message", eventId: `notify:n.${index}`, sessionId: "managed_1", notice: `n.${index}` });
+  // A burst of 10 from one computer, then one a minute.
+  for (let index = 0; index < 10; index++) assert.equal((await send(notice(index))).status, 202, `message ${index}`);
+  assert.deepEqual(await send(notice(10)), { status: 429, body: { status: "rate_limited" }, retryAfter: "60" });
+  // Another computer of the phone still reaches it, and the first computer's
+  // approvals and finished turns are untouched.
+  assert.equal((await send(notice(11), hubB)).status, 202);
+  assert.equal((await send(approval("a0"))).status, 202);
+  assert.equal((await send({ kind: "done", eventId: "d0", sessionId: "managed_1" })).status, 202);
+  now.advance(60_000);
+  assert.equal((await send(notice(12))).status, 202);
+  assert.equal((await send(notice(13))).status, 429);
 });
 
 test("pre-verification limits: repeated failures and registers from one client wait", async () => {
@@ -927,12 +957,23 @@ test("v1 lasts while an allowlist is set, padded or not; without one only v2 is 
 test("v1: the per-token daily budget keeps its last alerts for approvals", async () => {
   const now = clock();
   const sender = recorder();
-  const post = await service({ sender, now, allowedHubs: [fingerprint], limits: { ...createLimits({ now }), tokenSends: createBuckets({ capacity: 51, refillMs: 24 * 3600_000, reserve: 50, now }) } });
+  const post = await service({ sender, now, allowedHubs: [fingerprint], limits: {
+    ...createLimits({ now }),
+    tokenSends: createBuckets({ capacity: 51, refillMs: 24 * 3600_000, reserve: 50, now }),
+    tokenMessages: createBuckets({ capacity: 2, refillMs: 24 * 3600_000, now }),
+  } });
   const alert = (kind, eventId) => signedBy(hubA, { ...baseMessage(), issuedAt: seconds(now), event: { kind, eventId } }, "dure-push-request-v1\0");
   assert.equal((await post("/v1/send", alert("done", "d0"))).status, 202);
   assert.equal((await post("/v1/send", alert("done", "d1"))).status, 429);
   assert.equal((await post("/v1/send", alert("approval", "a0"))).status, 202);
   assert.equal(sender.sends.length, 2);
+  // A message spends its own bucket over v1 too: past the others', and only
+  // as far as its own goes.
+  assert.equal((await post("/v1/send", alert("message", "m0"))).status, 202);
+  assert.equal((await post("/v1/send", alert("message", "m1"))).status, 202);
+  assert.equal((await post("/v1/send", alert("message", "m2"))).status, 429);
+  assert.equal((await post("/v1/send", alert("approval", "a1"))).status, 202);
+  assert.equal(sender.sends.length, 5);
 });
 
 test("startup refuses a missing or unwritable state directory and a missing audience, naming only the field", () => {
