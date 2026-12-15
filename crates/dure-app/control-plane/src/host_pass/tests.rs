@@ -832,7 +832,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
     ]);
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
-    let mut read = async |pass: &mut HostPass, recorder: &mut Recorder| {
+    let read = async |pass: &mut HostPass, recorder: &mut Recorder| {
         pass.read(&hosts.state, &mut [recorder as &mut dyn HostReader])
             .await
             .unwrap();
