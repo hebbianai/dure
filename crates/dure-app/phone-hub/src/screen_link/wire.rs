@@ -19,6 +19,7 @@ use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::session_file::MAX_FILE_FRAME_BYTES;
+use dure_hub_protocol::ssh_key_ask::{HubSshKeyAsk, SshKeyAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
@@ -40,6 +41,8 @@ pub const MAX_CHAT_ANSWER_BYTES: usize = MAX_CATALOG_BYTES;
 pub const REMOTE_ATTACH: &str = "remote-attach";
 pub const CHAT_REQUEST: &str = "chat-request";
 pub const CHAT_WATCH: &str = "chat-watch";
+/// A phone's answer to a server key that waits on the person.
+pub const SSH_KEY_ANSWER: &str = "ssh-key-answer";
 
 /// The first frame on every stream, from the screen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +113,10 @@ pub enum FromScreen {
     /// Replaces the hub's whole. Sent only to a hub whose status lists
     /// `alerts.v1`; a hub before it reads it as [`FromScreen::Unknown`].
     AlertRules { rules: AlertRules },
+    /// Every server key that waits on the person, as the app built them from
+    /// its own files. Replaces the hub's whole. A hub before it reads it as
+    /// [`FromScreen::Unknown`].
+    SshKeyAsks { asks: Vec<HubSshKeyAsk> },
     /// The answer to [`ToScreen::RemoteRowsAsk`].
     RemoteRows {
         id: String,
@@ -220,6 +227,14 @@ pub enum ChatAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename = "changed")]
 pub struct ChatChanged {}
+
+/// The first frame on an [`SSH_KEY_ANSWER`] stream. The screen answers with
+/// one `ssh_key_ask::HubSshKeyAnswerResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKeyAnswerRequest {
+    pub answer: SshKeyAnswer,
+    pub within_ms: u64,
+}
 
 /// Why a hello was not read.
 #[derive(Debug, PartialEq, Eq)]

@@ -685,7 +685,11 @@ describe("a pending approval in the chat", () => {
   const request = { toolName: "Bash", summary: "ls", choices: ["approve", "approve_always", "deny"] } as const;
 
   it("offers the provider's answers, least committal first", () => {
-    expect(approvalButtons(request)).toEqual(["deny", "approve_always", "approve"]);
+    // "Always allow" only beside the rule it saves (#2078).
+    expect(approvalButtons(request)).toEqual(["deny", "approve"]);
+    const always = { ...request, choices: ["approve", "deny"] as const, alwaysRule: "Bash(npm test *)" };
+    expect(approvalButtons(always)).toEqual(["deny", "approve_always", "approve"]);
+    expect(approvalButtons({ ...always, choices: [] })).toEqual([]);
     expect(approvalButtons({ ...request, choices: ["approve", "deny"] })).toEqual(["deny", "approve"]);
   });
 

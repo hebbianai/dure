@@ -421,6 +421,14 @@ pub struct HubCatalog {
     /// ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_registration: Option<u16>,
+    /// Server keys that wait on the person, for this hub's own paired phones
+    /// only (`ssh_key_ask.rs`, #1787). An older phone ignores the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh_key_asks: Vec<crate::ssh_key_ask::HubSshKeyAsk>,
+    /// Whether this hub takes [`crate::hello::HubRequest::SshKeyAnswerV1`]:
+    /// the desktop app that keeps the asks is there to answer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ssh_key_answer: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1026,6 +1034,8 @@ mod tests {
                 box_label: "gate1".to_string(),
                 detail: "시간이 초과되었습니다".to_string(),
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         }
     }
 

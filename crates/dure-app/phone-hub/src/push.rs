@@ -16,7 +16,8 @@ pub mod test_grant;
 mod test_service;
 
 pub use address::{OVERRIDE_FILE, ServiceInUse};
-pub use record::{AlertRoute, PushApi};
+pub(crate) use record::expires_at as grant_expires_at;
+pub use record::{AlertRoute, AlertState, PushApi};
 use registration::ask_v1;
 pub use registration::{Registration, register_again};
 pub(crate) use registration::{answer_registration, answer_subscription};
@@ -378,6 +379,13 @@ impl PushService {
         self.address.resolve().is_ok()
     }
 
+    /// The origin of the service alerts go to now. None when there is no
+    /// service to use.
+    #[must_use]
+    pub fn origin(&self) -> Option<String> {
+        self.address.resolve().ok().map(|service| service.origin())
+    }
+
     /// The service alerts go to now, as Settings names it. None for a
     /// service given outright, which no Dure home speaks for.
     #[must_use]
@@ -527,7 +535,7 @@ fn deliver(
         // Over the API the phone registered with: a phone that spoke V2 is
         // never sent to over v1, which it could not take back.
         let delivery = match &device.push_api {
-            None | Some(PushApi::V1Fallback) => {
+            None | Some(PushApi::V1Fallback { .. }) => {
                 deliver_v1(registry, push, &certificate, event, &device, &subscription)?
             }
             Some(PushApi::V2 {
@@ -579,8 +587,25 @@ fn deliver_v1(
     if (registered && !now.registered) || !now.asked_by_computer() {
         return Ok(Some(Delivery::not_taken()));
     }
+    // A phone registered over v1 instead of v2 is sent to only by the custom
+    // service that took it. Another one has not: its own V2 sync registers it
+    // there.
+    let service = push.address.resolve()?;
+    if !now.v1_reaches(&service.origin()) {
+        registry
+            .note_registration(&device.device_id, subscription, false)
+            .map_err(|error| error.to_string())?;
+        return Ok(Some(Delivery::not_taken()));
+    }
     let answer = push
-        .post(certificate, Route::Send, subscription, Some(event), None)?
+        .post_to(
+            service,
+            certificate,
+            Route::Send,
+            subscription,
+            Some(event),
+            None,
+        )?
         .answer;
     // It may no longer take this computer, or not this one alert: a bare 403
     // does not say. Refused as a whole, the phone is sent nothing more until
@@ -589,9 +614,12 @@ fn deliver_v1(
         push.ask_once(&device.device_id, || {
             // The one before may have learned it.
             let taken = current()?.is_some_and(|now| now.registered);
-            if taken && let Registration::Refused(_) = ask_v1(registry, Some(push), subscription)? {
+            if taken
+                && let Registration::Refused(_) =
+                    ask_v1(registry, Some(push), device, subscription)?
+            {
                 registry
-                    .note_registration(&device.device_id, subscription, false)
+                    .note_refusal(&device.device_id, subscription)
                     .map_err(|error| error.to_string())?;
             }
             Ok(())
@@ -1672,6 +1700,8 @@ mod tests {
                         push_registration: None,
                         sessions: vec![],
                         unreachable: vec![],
+                        ssh_key_asks: Vec::new(),
+                        ssh_key_answer: false,
                     }
                 }
             }

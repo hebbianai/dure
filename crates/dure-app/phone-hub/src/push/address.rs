@@ -103,6 +103,12 @@ impl Resolved {
     pub(super) fn official(&self) -> bool {
         self.official
     }
+
+    /// The service's origin, as Settings names a custom one and a phone
+    /// registered over `/v1` instead of `/v2` is tied to it.
+    pub(super) fn origin(&self) -> String {
+        self.base.origin().ascii_serialization()
+    }
 }
 
 impl Address {
@@ -125,7 +131,7 @@ impl Address {
         Some(match (self, resolved) {
             (_, Ok(service)) if service.official => ServiceInUse::Official,
             (_, Ok(service)) => ServiceInUse::Custom {
-                origin: service.base.origin().ascii_serialization(),
+                origin: service.origin(),
             },
             (Self::Home(home), Err(_)) => ServiceInUse::Unusable {
                 file: home.join(OVERRIDE_FILE),

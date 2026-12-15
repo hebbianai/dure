@@ -187,6 +187,8 @@ fn empty_catalog() -> HubCatalog {
         sessions: Vec::new(),
         chat_sessions: Vec::new(),
         unreachable: Vec::new(),
+        ssh_key_asks: Vec::new(),
+        ssh_key_answer: false,
     }
 }
 

@@ -316,6 +316,8 @@ mod tests {
             push_registration: None,
             sessions: vec![entry_from(&descriptor(), "this-laptop", "이 노트북")],
             unreachable: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
 
         let framed = encode(&catalog).expect("직렬화");
@@ -370,6 +372,8 @@ mod tests {
                 box_label: "Gate1".into(),
                 detail: "연결하지 못했습니다".into(),
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
 
         let rendered = String::from_utf8_lossy(&encode(&catalog).unwrap()).into_owned();
@@ -387,6 +391,8 @@ mod tests {
             push_registration: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
 
         let framed = encode(&catalog).unwrap();

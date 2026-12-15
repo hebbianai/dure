@@ -80,7 +80,10 @@ pub struct HubState {
     /// The task that decides that (`host.rs`).
     pub(super) task: OnceLock<HostTask>,
     /// What this app keeps as the screen of a hub the backend hosts.
-    pub(super) screen: DesktopScreen,
+    pub(crate) screen: DesktopScreen,
+    /// The server keys that wait on the person, as this app's own hub serves
+    /// them (`ssh::phone`).
+    pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -122,6 +125,10 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))
     .redeeming(Arc::clone(&state.codes))
+    .asking_keys(dure_phone_hub::ssh_key_asks::KeyAsks::new(
+        Arc::clone(&state.key_asks),
+        Arc::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
+    ))
     .registering_push_with(Arc::new(push_service()?));
     // A phone's pictures go with the app's own chat attachments, and the
     // pictures a message attached as files are read back from there.
@@ -625,7 +632,10 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
-        self.registry()?.list().map_err(|error| error.to_string())
+        let origin = push_service()?.origin();
+        self.registry()?
+            .list(origin.as_deref())
+            .map_err(|error| error.to_string())
     }
 
     async fn alert(
@@ -650,6 +660,45 @@ impl PhoneHost for InAppHub<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A notice's receipt reaches the backend only as short tokens, so a
+    /// window cannot hand it a text or a field the backend does not know.
+    #[test]
+    fn a_notice_receipt_is_sent_only_as_tokens() {
+        let receipt = |notice: &str, status: &str, reason: Option<&str>| HubNoticeReceipt {
+            notice: notice.into(),
+            subscriber: format!("s.{}", "a".repeat(32)),
+            status: status.into(),
+            reason: reason.map(str::to_string),
+        };
+        assert_eq!(
+            receipt("n.1", "not_sent", Some("muted")).body(),
+            Some(serde_json::json!({
+                "schemaVersion": 1,
+                "notice": "n.1",
+                "subscriber": format!("s.{}", "a".repeat(32)),
+                "desktop": { "status": "not_sent", "reason": "muted" },
+            }))
+        );
+        assert_eq!(
+            receipt("n.1", "shown", None).body().unwrap()["desktop"],
+            serde_json::json!({ "status": "shown" })
+        );
+        for refused in [
+            receipt("n 1", "shown", None),
+            receipt("n.1", "", None),
+            receipt("n.1", "failed", Some("could not \n show")),
+            receipt(&"n".repeat(65), "shown", None),
+        ] {
+            assert_eq!(refused.body(), None);
+        }
+        assert!(
+            serde_json::from_value::<HubNoticeReceipt>(serde_json::json!({
+                "notice": "n.1", "subscriber": "s.1", "status": "shown", "text": "x"
+            }))
+            .is_err()
+        );
+    }
 
     #[tokio::test]
     async fn the_team_space_is_the_hub_s_team_link_and_only_then_what_it_hosts() {
@@ -1466,6 +1515,71 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
             phones::push_service_in_use(&phones::AppHubs(&app), route).await
         })
         .await
+}
+
+/// What the window that shows the app's alerts did with a notice its own
+/// backend told it (`dure notify`, #1246 S3 PR 8b), under the subscriber the
+/// feed named. The backend counts it only for a notice it told that
+/// subscriber, within its wait, and reads the status and reason in a closed
+/// set of its own.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HubNoticeReceipt {
+    notice: String,
+    subscriber: String,
+    status: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+impl HubNoticeReceipt {
+    /// The receipt's body, when each field is a short token as the backend
+    /// names them.
+    fn body(&self) -> Option<serde_json::Value> {
+        let token = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        };
+        let valid = token(&self.notice)
+            && token(&self.subscriber)
+            && token(&self.status)
+            && self.reason.as_deref().is_none_or(token);
+        valid.then(|| {
+            let mut desktop = serde_json::json!({ "status": self.status });
+            if let Some(reason) = &self.reason {
+                desktop["reason"] = serde_json::json!(reason);
+            }
+            serde_json::json!({
+                "schemaVersion": 1,
+                "notice": self.notice,
+                "subscriber": self.subscriber,
+                "desktop": desktop,
+            })
+        })
+    }
+}
+
+/// Tell this app's own backend what became of one notice on the desktop.
+#[tauri::command]
+pub async fn hub_notice_receipt(
+    app: tauri::AppHandle,
+    receipt: HubNoticeReceipt,
+) -> Result<(), String> {
+    let Some(body) = receipt.body() else {
+        return Err("The notice receipt is invalid".into());
+    };
+    app.state::<crate::dure_backend_transport::DureBackendTransportState>()
+        .request_result(
+            dure_phone_hub::host::LOCAL_PROFILE,
+            "phone_hub.notice_receipt",
+            body,
+        )
+        .await
+        .map(|_| ())
+        .map_err(|error| error.code().to_owned())
 }
 
 /// Send one agent's alert to the paired phones (`push.rs`).

@@ -21,6 +21,8 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.requestFailed": "エージェント会話のリクエストに失敗しました。",
 	"ipc.agentRuntime.invalidResponse": "エージェントランタイムの応答が無効です。",
 	"ipc.agentRuntime.requestFailed": "エージェントランタイムのリクエストに失敗しました。",
+	"ipc.agentNotices.invalidResponse": "エージェントのメッセージの応答が正しくありません。",
+	"ipc.agentNotices.requestFailed": "エージェントのメッセージのリクエストに失敗しました。",
 	"ipc.agentConversation.deliveryUnconfirmed": "メッセージの送信を確認できませんでした。再送信する前に会話を確認してください。",
 	"ipc.dureBackend.generationChanged": "Dureバックエンドの世代が変更されました。同じリクエストで再試行してください。",
 	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",

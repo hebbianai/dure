@@ -979,6 +979,8 @@ mod tests {
                 box_label: "Gate1".to_string(),
                 detail: "시간이 초과되었습니다".to_string(),
             }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         };
         let mut stream = Duplex::new(catalog::encode(&sent).expect("encodes"));
 
@@ -999,6 +1001,8 @@ mod tests {
                 push_registration: None,
                 sessions: Vec::new(),
                 unreachable: Vec::new(),
+                ssh_key_asks: Vec::new(),
+                ssh_key_answer: false,
             };
             let mut stream = Duplex::new(catalog::encode(&catalog).expect("encodes"));
             read_catalog(&mut stream)

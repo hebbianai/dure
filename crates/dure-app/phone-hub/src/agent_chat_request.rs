@@ -329,10 +329,12 @@ mod tests {
         let once = |partial| AllowShown {
             scope: ALLOW_ONCE.to_string(),
             partial,
+            rule: None,
         };
         let turn = AllowShown {
             scope: "turn".to_string(),
             partial: false,
+            rule: None,
         };
         let bash = json!({ "toolName": "Bash", "input": { "command": "ls" }, "presentation": { "whole": true } });
         assert!(takes_phone_allow("claude", &bash, Some(&once(false))));

@@ -19,6 +19,8 @@ import { approvalUnshownLine } from "./approvalUnshown";
 import type { ApprovalAnswer } from "./chat";
 import { element, withMessageLang } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
+import { type KeyAskCard, keyAskKey, renderKeyAskCard } from "./homeKeyAsk";
+import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { createRequestPresses } from "./requestPress";
@@ -41,7 +43,17 @@ export interface NeedsYouActions {
 		card: NeedsYouCard,
 		choice: AgentApprovalChoice,
 	) => void;
+	/** Accept or decline a server key. Without it the card only shows it. */
+	readonly answerKey?: (card: KeyAskCard, accept: boolean) => void;
 }
+
+/** The server keys that wait on the person, and the answers given to them. */
+export interface NeedsYouKeys {
+	readonly cards: readonly KeyAskCard[];
+	readonly answers: HomeKeyAskAnswers;
+}
+
+const NO_KEYS: NeedsYouKeys = { cards: [], answers: {} };
 
 /**
  * The cards still waiting on this phone: an approval whose answer reached the
@@ -75,20 +87,27 @@ export function needsYouKey({ view: { row }, approval }: NeedsYouCard): string {
 	]);
 }
 
-/** The section, or nothing when no agent waits. */
+/** The section, or nothing when no agent and no server key waits. A server
+ * key comes first: an agent may be waiting on it. */
 export function renderNeedsYou(
 	cards: readonly NeedsYouCard[],
 	answers: Readonly<Record<string, ApprovalAnswer>>,
 	actions: NeedsYouActions,
+	keys: NeedsYouKeys = NO_KEYS,
 ): HTMLElement | undefined {
 	const shown = shownNeedsYou(cards, answers);
-	presses.place(shown.map(needsYouKey));
-	if (shown.length === 0) return undefined;
-	return homeCardSection(
-		"needs-you",
-		t("home.needsYou.title"),
-		shown.map((card) => renderCard(card, answers, actions)),
+	// An answered key leaves before the computer's next list says so.
+	const keyCards = keys.cards.filter(
+		(card) => keys.answers[keyAskKey(card)]?.state !== "sent",
 	);
+	presses.place([...keyCards.map(keyAskKey), ...shown.map(needsYouKey)]);
+	if (shown.length + keyCards.length === 0) return undefined;
+	return homeCardSection("needs-you", t("home.needsYou.title"), [
+		...keyCards.map((card) =>
+			renderKeyAskCard(card, keys.answers[keyAskKey(card)], actions.answerKey, presses),
+		),
+		...shown.map((card) => renderCard(card, answers, actions)),
+	]);
 }
 
 /**

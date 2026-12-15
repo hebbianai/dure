@@ -178,6 +178,51 @@ export const forwardMoved = (forward: RemotePortForwardV1) =>
 export const forwardedUrl = (forward: RemotePortForwardV1) =>
 	`http://${forwardedAddress(forward)}/`;
 
+/** Where a forward of `remotePort` connects on the Host: where the Host
+ *  user's own process listens on it, or where an open forward to it does.
+ *  None for any other port, so only the person's own ports are forwarded. */
+export function ownForwardAddress(
+	remotePort: number,
+	listed: readonly RemoteListeningPortV1[],
+	forwards: readonly RemotePortForwardV1[],
+): string | undefined {
+	return (
+		listed.find((port) => port.port === remotePort)?.forwardAddress ??
+		forwards.find((forward) => forward.remotePort === remotePort)
+			?.remoteAddress
+	);
+}
+
+/** The TCP port an http(s) address names, or its scheme's own. */
+export function addressPort(url: string): number | undefined {
+	let address: URL;
+	try {
+		address = new URL(url);
+	} catch {
+		return undefined;
+	}
+	if (address.protocol !== "http:" && address.protocol !== "https:")
+		return undefined;
+	const port = address.port
+		? Number(address.port)
+		: address.protocol === "https:"
+			? 443
+			: 80;
+	return isTcpPort(port) ? port : undefined;
+}
+
+/** The Host's page `url` as this computer opens it, through `forward`: the
+ *  same page at the forward's port here. A loopback name stays, since the
+ *  forward listens on this computer's loopback and a dev server may route by
+ *  it; the address that means every interface becomes `localhost`. */
+export function forwardedPageUrl(url: string, forward: RemotePortForwardV1): string {
+	const page = new URL(url);
+	if (page.hostname === "0.0.0.0" || page.hostname === "[::]")
+		page.hostname = "localhost";
+	page.port = String(forward.localPort);
+	return page.href;
+}
+
 /** The app's words in a failure, without the code its commands put first
  *  (`hmux_ssh_unreachable: could not reach …`). */
 export const failureWords = (error: string) =>

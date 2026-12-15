@@ -698,7 +698,7 @@ impl PhoneHubService {
                 expect_schema(body)?;
                 let devices = hosted(hosting)?
                     .registry
-                    .list()
+                    .list(self.push.origin().as_deref())
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
             }
@@ -1009,7 +1009,11 @@ impl PhoneHubService {
             deadline: self.chat_deadline,
         }))
         .observing_terminal_widths(Arc::clone(&screen.widths))
-        .asking_screen(&screen.link, Arc::clone(&screen.published.launch))
+        .asking_screen(
+            &screen.link,
+            Arc::clone(&screen.published.launch),
+            Arc::clone(&screen.published.key_asks),
+        )
         .redeeming(Arc::clone(&hosting.codes))
         .registering_push_with(Arc::clone(&self.push))
         .saving_attachments_in(self.attachments.clone());
@@ -1117,7 +1121,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         "serverId": identity.map(|identity| identity.server_id.clone()),
         "ownerChannel": hosting.owner_channel(),
         "screen": hosting.screen.status(),
-        "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
+        "devices": identity.and_then(|identity| identity.registry.list(None).ok()).map(|devices| devices.len()),
         "relay": relay,
         // Read again each time: the person may name another service, or
         // break the file that does, while this backend runs.

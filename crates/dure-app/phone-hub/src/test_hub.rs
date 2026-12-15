@@ -30,6 +30,8 @@ impl CatalogSource for NoSessions {
             push_registration: None,
             sessions: Vec::new(),
             unreachable: Vec::new(),
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
         }
     }
 }
@@ -117,7 +119,7 @@ impl TestHub {
     /// The labels of the devices registered now.
     pub fn devices(&self) -> Vec<String> {
         self.registry()
-            .list()
+            .list(None)
             .unwrap()
             .into_iter()
             .map(|device| device.label)

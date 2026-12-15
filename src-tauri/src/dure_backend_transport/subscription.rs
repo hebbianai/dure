@@ -28,6 +28,9 @@ struct BackendFeed {
     capability: &'static str,
     topic: &'static str,
     reconnect: FeedReconnect,
+    /// Whether the app needs it of every backend it reaches, so a profile
+    /// whose backend lacks it is out of date (`profile_fit.rs`).
+    every_backend: bool,
 }
 
 /// What a reconnected feed subscriber is told.
@@ -45,6 +48,7 @@ const ACTIVITY_FEED: BackendFeed = BackendFeed {
     capability: "agent_conversation.activity.v1",
     topic: "agent_conversation.activity",
     reconnect: FeedReconnect::Snapshot("agents"),
+    every_backend: true,
 };
 
 /// Which Agents' runtime another client changed, such as a CLI rehost.
@@ -53,6 +57,7 @@ const RUNTIME_CHANGES_FEED: BackendFeed = BackendFeed {
     capability: "agent_runtime.changes.v1",
     topic: "agent_runtime.changes",
     reconnect: FeedReconnect::Resync,
+    every_backend: true,
 };
 
 /// Which Agents' manager choice another client changed, such as
@@ -62,16 +67,38 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
     capability: "agent_manager.v1",
     topic: "agent_manager.changes",
     reconnect: FeedReconnect::Resync,
+    every_backend: true,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 3] =
-    [ACTIVITY_FEED, RUNTIME_CHANGES_FEED, MANAGER_CHANGES_FEED];
+/// The notices (`dure notify`) this app's own backend admits, for the window
+/// that shows the app's alerts. Each event names the subscriber it is for,
+/// so a reconnect needs no snapshot: a notice missed while it was away is
+/// gone (#1246 S3 PR 8b).
+const NOTICES_FEED: BackendFeed = BackendFeed {
+    operation: "phone_hub.notices.subscribe",
+    capability: "phone_hub.v1",
+    topic: "phone_hub.notices",
+    reconnect: FeedReconnect::Resync,
+    // Only a backend that hosts a phone hub takes notices.
+    every_backend: false,
+};
 
-/// Every capability a subscription can need: one conversation's, and each
-/// feed's.
+const BACKEND_FEEDS: [BackendFeed; 4] = [
+    ACTIVITY_FEED,
+    RUNTIME_CHANGES_FEED,
+    MANAGER_CHANGES_FEED,
+    NOTICES_FEED,
+];
+
+/// Every capability a subscription can need of every backend: one
+/// conversation's, and each feed's that every backend serves.
 pub(super) fn subscription_capabilities() -> impl Iterator<Item = &'static str> {
-    std::iter::once(SUBSCRIBE_CAPABILITY)
-        .chain(BACKEND_FEEDS.into_iter().map(|feed| feed.capability))
+    std::iter::once(SUBSCRIBE_CAPABILITY).chain(
+        BACKEND_FEEDS
+            .into_iter()
+            .filter(|feed| feed.every_backend)
+            .map(|feed| feed.capability),
+    )
 }
 
 /// What a subscription watches: one conversation's changes, or a feed about
@@ -1146,6 +1173,18 @@ mod tests {
         assert_eq!(manager_changes.capability(), "agent_manager.v1");
         assert!(manager_changes.accepts(Some("agent_manager.changes")));
         assert!(!manager_changes.accepts(Some("agent_runtime.changes")));
+        // The notices of a backend that hosts a phone hub: not asked of every
+        // backend a profile names.
+        let notices = SubscriptionKind::of(
+            "phone_hub.notices.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(notices, SubscriptionKind::Feed(NOTICES_FEED));
+        assert_eq!(notices.capability(), "phone_hub.v1");
+        assert!(notices.accepts(Some("phone_hub.notices")));
+        assert!(!notices.accepts(Some("agent_manager.changes")));
+        assert!(!subscription_capabilities().any(|capability| capability == "phone_hub.v1"));
         assert!(SubscriptionKind::of(SUBSCRIBE_OPERATION, &json!({ "schemaVersion": 1 })).is_err());
         assert!(SubscriptionKind::of("agent_conversation.read", &json!({})).is_err());
 

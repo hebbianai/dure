@@ -19,6 +19,8 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.requestFailed": "代理对话请求失败。",
 	"ipc.agentRuntime.invalidResponse": "代理运行时的响应无效。",
 	"ipc.agentRuntime.requestFailed": "代理运行时请求失败。",
+	"ipc.agentNotices.invalidResponse": "智能体消息的响应无效。",
+	"ipc.agentNotices.requestFailed": "智能体消息请求失败。",
 	"ipc.agentConversation.deliveryUnconfirmed": "无法确认消息是否已送达。再次发送前请查看对话。",
 	"ipc.dureBackend.generationChanged": "Dure 后端世代已变化。请使用同一请求重试。",
 	"ipc.dureBackend.operationNotListed": "此版本的 Dure 无法执行此操作。请更新 Dure 后重试。",

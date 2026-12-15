@@ -176,6 +176,50 @@ fn only_the_main_windows_own_page_answers_a_key_card() {
     assert!(reached.contains("ssh_host_key_answer_invalid"), "{reached}");
 }
 
+/// Only the main window's own page says how the Hosts whose keys wait on the
+/// person are reached, for their phones. No page from elsewhere reaches the
+/// command in any window, and the app's own page in another window is refused
+/// by the command itself (#1787).
+#[test]
+fn only_the_main_windows_own_page_describes_the_hosts_for_the_phones() {
+    let app = test_support::app(
+        tauri::test::mock_builder().invoke_handler(tauri::generate_handler![crate::ssh::phone::ssh_host_key_ask_hosts]),
+    );
+    let main = app.get_webview_window("main").unwrap();
+    let pages = [
+        main.clone(),
+        window(&app, crate::design_mode::DESIGN_MODE_WINDOW_LABEL),
+        window(&app, "win-popout-desk-a"),
+        window(&app, "win-session-agent-a"),
+    ];
+    let question = json!({ "host": "db.example", "port": 22, "user": "dev", "auth": "auto", "hostId": "host-1" });
+    let hosts = json!({ "hosts": [{ "question": question, "label": "Build box" }] });
+    for page in &pages {
+        let label = page.label();
+        for url in [
+            "https://example.com/",
+            "http://localhost:3000/",
+            "https://tauri.localhost.example.com/",
+            "file:///tmp/page.html",
+            "about:srcdoc",
+        ] {
+            let refused = invoke_from(page, url, "ssh_host_key_ask_hosts", hosts.clone())
+                .expect_err(&format!("from {url} in {label}"));
+            assert!(refused.contains("not allowed"), "from {url} in {label}: {refused}");
+        }
+    }
+    // The app's own page in any other window: the command refuses it before it
+    // keeps anything.
+    for page in &pages[1..] {
+        let refused = invoke(page, "ssh_host_key_ask_hosts", hosts.clone()).unwrap_err();
+        assert!(refused.contains("ssh_host_key_ask_hosts_refused"), "{}: {refused}", page.label());
+    }
+    // In main, the call reaches the command, which checks what it is given.
+    let without_id = json!({ "hosts": [{ "question": { "host": "db.example", "port": 22, "user": "dev", "auth": "auto" }, "label": "Build box" }] });
+    let reached = invoke(&main, "ssh_host_key_ask_hosts", without_id).unwrap_err();
+    assert!(reached.contains("ssh_host_key_ask_hosts_invalid"), "{reached}");
+}
+
 /// No window shows a second page beside the app's own, such as another site
 /// in a pane of the main window: the window-label checks of commands like
 /// the key card's answer rely on one page per window. Tauri's API for it

@@ -305,7 +305,7 @@ test("get lists each login once with its local profile name, usage windows and r
         weekly: { usedPercent: 61.4, resetsAtMs: NOW + 99 * HOUR,
           pace: { percentPerHour: (61.4 * HOUR) / (4128 * MINUTE),
             fillsAtMs: NOW - 12 * MINUTE + Math.round((38.6 / ((61.4 * HOUR) / (4128 * MINUTE))) * HOUR) } },
-        modelWeekly: [], otherWindows: [], resetWindows: [],
+        modelWeekly: [], otherWindows: [], groupWindows: [], resetWindows: [],
         observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null,
         lastRenewal: null },
       organization: null, agentRan: null },
@@ -390,7 +390,7 @@ test("each window's pace is measured from the reading that reported it", async (
       { model: "Opus", usedPercent: 7, resetsAtMs: null, pace: null },
     ],
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: NOW + 2 * HOUR, pace: null }],
-    resetWindows: [],
+    groupWindows: [], resetWindows: [],
     observedAtMs: checked, credits: null, usageResetsAvailable: null,
     lastCheck: { checkedAtMs: NOW - 5 * MINUTE, error: "claude_usage_login_expired" }, lastRenewal: null,
   });
@@ -537,7 +537,7 @@ test("a remote backend's usage and sign-in come from its host without this compu
       name: null, profileName: null, signedIn: false, usage: {
         fiveHour: { usedPercent: 5, resetsAtMs: NOW + 5 * HOUR - 10 * MINUTE, pace: null }, weekly: null,
         modelWeekly: [],
-        otherWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null,
+        otherWindows: [], groupWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null,
         lastRenewal: null },
       organization: null, agentRan: null },
   ]);
@@ -616,7 +616,7 @@ test("unreadable or ambiguous markers and malformed observations leave the name 
     // Two directories claiming one generation are ambiguous.
     { referenceId: "acc-work", profileName: null, signedIn: true, usage: { fiveHour: null,
       weekly: { usedPercent: 30, resetsAtMs: null, pace: null }, modelWeekly: [], otherWindows: [],
-      resetWindows: [], observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null,
+      groupWindows: [], resetWindows: [], observedAtMs: null, credits: null, usageResetsAvailable: null, lastCheck: null,
       lastRenewal: null } },
   ]);
 });
@@ -712,7 +712,7 @@ test("the login the backend serves is presented as the control plane's test tabl
     fiveHour: null, weekly: { usedPercent: 40, resetsAtMs: null, pace: null },
     modelWeekly: [{ model: "Fable", usedPercent: 100, resetsAtMs: now + MINUTE, pace: null }],
     otherWindows: [{ name: "seven_day_lantern", usedPercent: 3, resetsAtMs: now + MINUTE, pace: null }],
-    resetWindows: [{ kind: "modelWeekly", name: "Opus", resetAtMs: now - 30_000 }],
+    groupWindows: [], resetWindows: [{ kind: "modelWeekly", name: "Opus", resetAtMs: now - 30_000 }],
     observedAtMs: now - MINUTE, credits: { unlimited: true, balance: null }, usageResetsAvailable: 1,
     lastCheck: { checkedAtMs: now, error: "claude_usage_rate_limited" },
     lastRenewal: { requestedAtMs: now - 30_000, outcome: "stillExpired", exitCode: 0, error: null } });
@@ -786,11 +786,44 @@ test("codex usage explains a full weekly window that keeps working and a failed 
   const usage = JSON.parse(await run(["--json"])).registeredAccounts.map((account) => account.usage);
   assert.deepEqual(usage[0], { fiveHour: null,
     weekly: { usedPercent: 100, resetsAtMs: NOW + 110 * HOUR, pace: null },
-    modelWeekly: [], otherWindows: [], resetWindows: [],
+    modelWeekly: [], otherWindows: [], groupWindows: [], resetWindows: [],
     observedAtMs: read, credits: { unlimited: false, balance: 40147.943681 },
     usageResetsAvailable: 2, lastCheck: { checkedAtMs: read, error: null }, lastRenewal: null });
   assert.deepEqual(usage[2], { fiveHour: null, weekly: null, modelWeekly: [], otherWindows: [],
-    resetWindows: [], observedAtMs: null, credits: null,
+    groupWindows: [], resetWindows: [], observedAtMs: null, credits: null,
     usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" },
     lastRenewal: null });
+});
+
+test("an Antigravity account lists each quota by its group of models and window", async () => {
+  const { home, environment } = localAccountsFixture({ profiles: { "antigravity-gem": "credential-v2-gem" } });
+  const read = NOW - 3 * MINUTE;
+  const result = { schemaVersion: 1, policy: null, profiles: [
+    { schemaVersion: 1, providerId: "antigravity", referenceId: "acc-gem", credentialGeneration: "credential-v2-gem" },
+  ], logins: [
+    { credentialGeneration: "credential-v2-gem", signedIn: null, usage: {
+      ...servedUsage({ capturedAtMs: read, lastCheck: { checkedAtMs: read, error: null } }),
+      groupWindows: [
+        { group: "Gemini Models", window: "5h", ...served(30, NOW + HOUR, read) },
+        { group: "Claude and GPT models", window: "weekly", ...served(0, null, read) },
+        { group: 7, window: "5h", ...served(1, null, read) },
+      ] } },
+  ] };
+  const run = async (args) => {
+    const command = accountsCommand({ result, home, environment, args, provider: "antigravity" });
+    assert.equal(await command.run(), true);
+    return command.output.join("\n");
+  };
+  // Only names a backend serves fit to show reach the line; a malformed
+  // window is left out.
+  assert.deepEqual((await run([])).split("\n").slice(1, 2), [
+    "  acc-gem  antigravity-gem  Gemini Models 5h 30% (resets in 1h, 7.6%/h) · Claude and GPT models weekly 0% " +
+      "(reset time unknown) · observed 3m ago",
+  ]);
+  assert.deepEqual(JSON.parse(await run(["--json"])).registeredAccounts[0].usage.groupWindows, [
+    // A known window is paced like the 5h one: 30% over the 3h 57m it had run when read.
+    { group: "Gemini Models", window: "5h", usedPercent: 30, resetsAtMs: NOW + HOUR,
+      pace: { percentPerHour: (30 * HOUR) / (237 * MINUTE), fillsAtMs: null } },
+    { group: "Claude and GPT models", window: "weekly", usedPercent: 0, resetsAtMs: null, pace: null },
+  ]);
 });

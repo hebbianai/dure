@@ -1,6 +1,9 @@
 import { Titled } from "@/components/ui/tooltip";
 import { currentLang, t } from "@/lib/i18n";
-import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	type AccountUsageMeter,
+	tightestSeparateLimit,
+} from "@/lib/usage/accountUsageMeter";
 import {
 	type AccountLimitLine,
 	accountLimitLines,
@@ -8,6 +11,7 @@ import {
 	usageDurationLabel,
 	usageResetLabel,
 } from "@/lib/usage/usageLabels";
+import { separateLimitReading } from "@/lib/usage/usageMeter";
 
 export interface AccountMenuLimit {
 	pct: number | null;
@@ -22,6 +26,31 @@ export interface AccountMenuLimit {
 
 const percent = (pct: number) => `${Math.round(pct)}%`;
 
+/** An account with no limit over every model, such as Antigravity's: its
+ * tightest quota as one line (`Gemini Models · 5 hours · 23% · resets in
+ * 2h 10m`). Null for an account with such a limit, or with no quota read. */
+function tightestQuotaLine(
+	meter: AccountUsageMeter,
+	fallbackName: string,
+): string | null {
+	const limit = tightestSeparateLimit(meter);
+	if (!limit) return null;
+	const tightest = separateLimitReading(limit);
+	const reset = usageDurationLabel(tightest.resetLabel);
+	return [
+		tightest.limitName ?? fallbackName,
+		tightest.window === "weekly"
+			? t("usage.window.weekly")
+			: tightest.window === "5h"
+				? t("usage.window.fiveHour")
+				: null,
+		percent(tightest.pct),
+		reset ? t("usage.reset.inlineShort", { reset }) : null,
+	]
+		.filter((part): part is string => part != null)
+		.join(" · ");
+}
+
 /** An account's meter as its menu row shows it. `fallbackName` names a
  * separate limit the provider gave no name. A general window that reset
  * with no reading since takes the reset phrase's place, without a share. */
@@ -32,6 +61,11 @@ export function accountMenuLimit(
 ): AccountMenuLimit | null {
 	if (!meter) return null;
 	const language = currentLang();
+	const note = meter.unchecked
+		? { note: uncheckedUsageNote(meter.unchecked, nowSec, language) }
+		: {};
+	const tightest = tightestQuotaLine(meter, fallbackName);
+	if (tightest) return { pct: null, reset: tightest, ...note };
 	const lines = accountLimitLines(meter, fallbackName, nowSec, language);
 	return {
 		pct: meter.pct,
@@ -39,9 +73,7 @@ export function accountMenuLimit(
 			lines.generalReset?.label ??
 			usageResetLabel(usageDurationLabel(meter.resetLabel)),
 		separate: lines.separate,
-		...(meter.unchecked
-			? { note: uncheckedUsageNote(meter.unchecked, nowSec, language) }
-			: {}),
+		...note,
 	};
 }
 

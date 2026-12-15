@@ -95,7 +95,9 @@ import {
 } from "./servers";
 import { type RemoteSession, currentSession, sessionTitle } from "./sessions";
 import { type StructuredTerminalSurface, mountStructuredTerminal } from "./structuredTerminal";
-import { type ApprovalGate, createApprovalGate } from "./approvalGate";
+import type { ApprovalGate } from "./approvalGate";
+import { ownerGate } from "./ownerGate";
+import { createHomeKeyAnswering } from "./homeKeyAskAnswer";
 import {
   type BiometricBridge,
   type BiometryKind,
@@ -828,6 +830,16 @@ export function startApp(root: HTMLElement): () => void {
   let approvalGate: ApprovalGate | undefined;
   /** The same gate for home's Needs you cards, which name the approval they answer. */
   let homeApprovalGate: ApprovalGate | undefined;
+  const say = (banner: string) => setState({ banner });
+  // A key's accept asks for the owner every time, whatever the setting (#1787).
+  const keyAnswering = createHomeKeyAnswering({
+    changed: () => !disposed && setState({}),
+    approvalGate: () => (homeApprovalGate ??= newApprovalGate()),
+    acceptGate: () => ownerGate({ enabled: () => true, bridge: biometricBridge, say,
+      reason: "home.keyAsk.ownerReason", unavailable: "home.keyAsk.noOwnerCheck",
+      cancelled: "home.keyAsk.ownerCancelled", failed: "home.keyAsk.ownerFailed" }),
+    readAgain: () => void (!disposed && readHubs({ fresh: true })),
+  });
   /**
    * The node the transcript is drawn into, and which attach it belongs to.
    *
@@ -2612,7 +2624,7 @@ export function startApp(root: HTMLElement): () => void {
         desktop: state.desktop,
         viewOptions: state.homeOptions ?? loadHomeViewOptions(),
         viewMenu: state.homeMenu,
-        approvalAnswers: state.homeApprovals,
+        approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
         finishedAnswers: finalResponses.lines(),
         seenResults: seenResults.current(),
         foldsOpen: state.homeFoldsOpen,
@@ -2644,7 +2656,7 @@ export function startApp(root: HTMLElement): () => void {
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
-        answerApproval: (card, choice) => void answerHomeCard(card, choice),
+        answerApproval: (card, choice) => void answerHomeCard(card, choice), answerKey: keyAnswering.answer,
         readFinished: (cards) => finalResponses.observe(cards),
         dismissFinished: (card) => { seenResults.dismiss(card); setState({}); },
         setFoldOpen: (fold, open) =>
@@ -4593,22 +4605,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {
-    return createApprovalGate({
-      enabled: () => state.settings.approvalBiometric,
-      confirm: async () =>
-        confirmOwner(await biometricBridge(), t("approval.biometricRequired")),
-      // Named by outcome: a sheet the system could not show, or a face it did
-      // not accept, is not something the owner cancelled.
-      refused: (check) =>
-        setState({
-          banner:
-            check === "cancelled"
-              ? t("approval.biometricCancelled")
-              : check === "unavailable"
-                ? t("approval.biometricUnavailable")
-                : t("approval.biometricFailedToSend"),
-        }),
-    });
+    return ownerGate({ enabled: () => state.settings.approvalBiometric, bridge: biometricBridge, say });
   }
 
   /**

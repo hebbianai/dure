@@ -2,13 +2,19 @@ import { sameSshHostOperationalIdentity } from "@/lib/agents/resourceOperational
 import {
 	closeRemotePortForward,
 	closeRemotePortForwardsOf,
+	listRemotePorts,
 	openRemotePortForward,
 	remotePortForwards,
 	remotePortsSupported,
 } from "@/lib/ipc/remotePorts";
 import { prepareTrustedSshTarget } from "@/lib/ipc/sessions";
 import { errorMessage } from "@/lib/payloadGuards";
-import type { RemotePortForwardV1 } from "@/lib/ssh/remotePorts";
+import {
+	addressPort,
+	forwardedPageUrl,
+	ownForwardAddress,
+	type RemotePortForwardV1,
+} from "@/lib/ssh/remotePorts";
 import {
 	isPortForwardSaved,
 	type SavedPortForwardV1,
@@ -95,6 +101,37 @@ export async function stopRemotePortForward(
 ): Promise<void> {
 	useStore.getState().forgetPortForward(hostId, remotePort);
 	await closeRemotePortForward(hostId, remotePort);
+}
+
+/** The Host's page `url`, an address that names the Host itself, as this
+ *  computer opens it: through the open forward of its port, or through one
+ *  forwarded now when the Host user's own process listens there. When none
+ *  of theirs does, `notListening` names the port and nothing opens. */
+export async function forwardHostPage(
+	hostId: string,
+	url: string,
+): Promise<{ readonly page: string } | { readonly notListening: number }> {
+	const remotePort = addressPort(url);
+	if (remotePort === undefined) {
+		throw new Error(`remote_port_forward_invalid: ${url} names no TCP port`);
+	}
+	const { hosts, host } = savedHost(hostId);
+	const forwards = await remotePortForwards(hostId);
+	const open = forwards.find((forward) => forward.remotePort === remotePort);
+	if (open) return { page: forwardedPageUrl(url, open) };
+	const target = await prepareTrustedSshTarget(hosts, hostId);
+	const listed = (await listRemotePorts(target)).ports;
+	// The port is the person's own on the Host the listing read, so it is
+	// forwarded only while that Host is the one saved.
+	if (!host || !hostUnchanged(host)) {
+		throw new Error(
+			"remote_port_forward_host_changed: the Host changed while its ports were read",
+		);
+	}
+	const remoteAddress = ownForwardAddress(remotePort, listed, forwards);
+	if (remoteAddress === undefined) return { notListening: remotePort };
+	const forward = await forwardRemotePort(hostId, { remotePort, remoteAddress });
+	return { page: forwardedPageUrl(url, forward) };
 }
 
 /** Opens the Host's kept forwards that are not open: at launch, and again

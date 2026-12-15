@@ -821,6 +821,8 @@ dure client host add --hostname db.example.com --user deploy \
 dure client host add db-prod --fingerprint SHA256:... --json   # a key the person gave you
 dure client host key HOST_ID --json          # check a registered host's key again
 dure client host key HOST_ID --wait          # wait for the person's answer on the app's card
+dure client host ports HOST_ID --json        # ports your processes listen on there
+dure client host ports HOST_ID --forward 3000  # open one here; --stop 3000 ends it
 # host add prints registration.host.id, the host ID. Then, as needed:
 dure backend install db --host HOST_ID       # Linux: install this release's backend there as profile db
 dure profiles add db --host HOST_ID          # pin a Dure backend already running there
@@ -860,6 +862,14 @@ asks again from the host's row.
 Adding a host evaluates the person's SSH config for it as `ssh` would,
 `Match exec` and a `ProxyCommand` included. `dure client host key HOST_ID` checks
 a registered host's key again and prints the same `trust`.
+
+`dure client host ports HOST_ID` lists the TCP ports the host user's own
+processes listen on, and this computer's forwards to them. `--forward PORT`
+forwards one of those ports to a loopback port here, the same number when it is
+free: `forwarded.url` is where it opens. The app opens it again at every launch
+until `--stop PORT`, so stop a forward you opened once you are done with it. To
+check a dev server an agent started on that host, forward its port once it
+listens and fetch the URL.
 
 When the person, or the provider that created the server, gives you the
 server's key fingerprint, pass it on the first `host add` with

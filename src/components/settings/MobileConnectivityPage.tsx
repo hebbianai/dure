@@ -25,19 +25,19 @@
  * the three states (`PhoneConnectionNotice`). `mobilePageBody` decides which.
  */
 
-import { ArrowRight, Plus, Smartphone, TriangleAlert } from "lucide-react";
+import { ArrowRight, TriangleAlert } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { useCopyFeedback } from "@/components/common/useCopyFeedback";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { DeviceList } from "@/components/settings/PairedDeviceList";
 import {
 	MobileNotice,
 	PhoneConnectionNotice,
 } from "@/components/settings/PhoneConnectionNotice";
 import { PairingCodePanel, QrPanel } from "@/components/settings/PairingCodePanel";
 import { usePairingCodeState } from "@/components/settings/usePairingCodeState";
-import { useClockValue } from "@/components/spaces/useNowTick";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -76,7 +76,6 @@ import {
 	pushServiceLine,
 	splitAroundPlaceholder,
 } from "@/lib/settings/mobilePairing";
-import { formatRelativeAge } from "@/lib/ui/relativeAge";
 import { cn } from "@/lib/utils";
 
 /**
@@ -794,74 +793,6 @@ function PairStep({
 					{t("common.done")}
 				</Button>
 			</div>
-		</>
-	);
-}
-
-/** When a phone used its one-time code. Phones give themselves the same name,
- *  so this is what tells two of them, or a stranger's, apart. */
-function RedeemedAt({ redeemed }: { redeemed: NonNullable<PairedDevice["redeemed"]> }) {
-	const age = useClockValue((nowMs) => formatRelativeAge(redeemed.at_ms, nowMs));
-	return (
-		<span className="shrink-0 text-xs text-muted-foreground">
-			{redeemed.connected
-				? t("settings.mobile.devices.paired", { age })
-				: t("settings.mobile.devices.neverConnected", { age })}
-		</span>
-	);
-}
-
-/** 등록된 기기. 한 줄에 하나, 마지막 줄만 아래 테두리가 없다. */
-function DeviceList({
-	devices,
-	onAdd,
-	onRevoke,
-	revoking,
-}: {
-	devices: readonly PairedDevice[];
-	onAdd: () => void;
-	onRevoke: (deviceId: string) => void;
-	revoking: string | undefined;
-}) {
-	return (
-		<>
-			<div className="flex items-center justify-between pt-6">
-				<h3 className="text-sm font-medium text-foreground">
-					{t("settings.mobile.devices.title")}
-				</h3>
-				<Button variant="outline" onClick={onAdd}>
-					<Plus data-icon="inline-start" />
-					{t("settings.mobile.devices.add")}
-				</Button>
-			</div>
-			<ul className="flex list-none flex-col rounded-xl border border-border">
-				{devices.map((device) => (
-					<li
-						key={device.device_id}
-						className="flex items-center gap-3 border-b border-border px-4 py-3.5 last:border-b-0"
-					>
-						<Smartphone className="size-4 shrink-0 text-muted-foreground" />
-						{/* A long id is no help where a name will do (#1351), so it stays
-						    only in the Remove call. */}
-						<span className="flex min-w-0 flex-1 items-baseline gap-2">
-							<span className="truncate text-sm font-medium text-foreground">
-								{device.label}
-							</span>
-							{device.redeemed && <RedeemedAt redeemed={device.redeemed} />}
-						</span>
-						<button
-							type="button"
-							onClick={() => onRevoke(device.device_id)}
-							disabled={revoking !== undefined}
-							className="shrink-0 text-xs text-muted-foreground underline-offset-4 hover:underline disabled:opacity-50 disabled:hover:no-underline"
-						>
-							{revoking === device.device_id
-								? t("settings.mobile.devices.revoking")
-								: t("settings.mobile.devices.revoke")}
-						</button>
-					</li>
-				))}
-			</ul>
 		</>
 	);
 }

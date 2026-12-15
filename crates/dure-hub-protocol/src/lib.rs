@@ -49,6 +49,7 @@ pub mod redemption;
 pub mod relay;
 pub mod session_account;
 pub mod session_file;
+pub mod ssh_key_ask;
 pub mod start_agent;
 pub mod team;
 #[cfg(feature = "tls")]

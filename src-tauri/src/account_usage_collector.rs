@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::antigravity_usage_reader::AntigravityUsage;
 use crate::claude_usage_reader::ClaudeUsage;
 use crate::codex_usage_collector::CodexUsage;
 use crate::usage::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome, UsageReport};
@@ -75,6 +76,8 @@ pub(crate) trait AccountUsageReader: Send + Sync + 'static {
     const HOME_UNAVAILABLE: &'static str;
     /// The account's registered profile directory did not validate.
     const CREDENTIAL_UNAVAILABLE: &'static str;
+    /// Whether the person's own login, outside any Dure account, is read too.
+    const READS_DEFAULT_LOGIN: bool = true;
     /// The failure codes that mean the provider's service could not be
     /// reached, as when the network is down. They clear when it comes back.
     const UNREACHABLE: &'static [&'static str] = &[];
@@ -686,6 +689,9 @@ fn validate_accounts<R: AccountUsageReader>(
             return Err("account_usage_duplicate_credential".to_string());
         }
         let directory = match (&profile.credential_id, &profile.directory) {
+            (None, None) if !R::READS_DEFAULT_LOGIN => {
+                return Err("account_usage_default_login_unread".to_string());
+            }
             (None, None) => Some(R::default_directory(Path::new(home))),
             (Some(credential_id), Some(directory)) => {
                 crate::accounts::resolve_account_profile_directory(
@@ -733,12 +739,17 @@ pub(crate) fn apply_check<T>(
 struct CollectorShared {
     codex: ProviderAccounts<CodexUsage>,
     claude: ProviderAccounts<ClaudeUsage>,
+    antigravity: ProviderAccounts<AntigravityUsage>,
     started: AtomicBool,
 }
 
 impl CollectorShared {
-    fn signals(&self) -> [&ScheduleSignals; 2] {
-        [&self.codex.signals, &self.claude.signals]
+    fn signals(&self) -> [&ScheduleSignals; 3] {
+        [
+            &self.codex.signals,
+            &self.claude.signals,
+            &self.antigravity.signals,
+        ]
     }
 }
 
@@ -754,6 +765,7 @@ impl AccountUsageCollector {
         match provider {
             UsageRefreshProvider::Codex => self.shared.codex.refresh().await,
             UsageRefreshProvider::Claude => self.shared.claude.refresh().await,
+            UsageRefreshProvider::Antigravity => self.shared.antigravity.refresh().await,
         }
     }
 
@@ -763,6 +775,7 @@ impl AccountUsageCollector {
         match provider {
             UsageRefreshProvider::Codex => self.shared.codex.behind(now),
             UsageRefreshProvider::Claude => self.shared.claude.behind(now),
+            UsageRefreshProvider::Antigravity => self.shared.antigravity.behind(now),
         }
     }
 
@@ -770,12 +783,17 @@ impl AccountUsageCollector {
     pub(crate) fn attach_snapshots(&self, report: &mut UsageReport) {
         report.codex_account_snapshots = self.shared.codex.snapshots();
         report.claude_account_snapshots = self.shared.claude.snapshots();
+        report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
     }
 
     fn sync_profiles(&self, profiles: Vec<AccountUsageProfileInput>) -> Result<(), String> {
         let home =
             std::env::var("HOME").map_err(|_| "account_usage_home_unavailable".to_string())?;
-        let providers = [CodexUsage::PROVIDER, ClaudeUsage::PROVIDER];
+        let providers = [
+            CodexUsage::PROVIDER,
+            ClaudeUsage::PROVIDER,
+            AntigravityUsage::PROVIDER,
+        ];
         if profiles
             .iter()
             .any(|profile| !providers.contains(&profile.provider_id.as_str()))
@@ -790,8 +808,12 @@ impl AccountUsageCollector {
         };
         let codex = validate_accounts::<CodexUsage>(&home, &of(CodexUsage::PROVIDER))?;
         let claude = validate_accounts::<ClaudeUsage>(&home, &of(ClaudeUsage::PROVIDER))?;
+        let antigravity =
+            validate_accounts::<AntigravityUsage>(&home, &of(AntigravityUsage::PROVIDER))?;
         let (codex_changed, codex_persisted) = self.shared.codex.sync(codex);
         let (claude_changed, claude_persisted) = self.shared.claude.sync(claude);
+        let (antigravity_changed, antigravity_persisted) =
+            self.shared.antigravity.sync(antigravity);
         // A schedule that just started checks its catalog first anyway.
         if !self.start() {
             if codex_changed {
@@ -800,8 +822,13 @@ impl AccountUsageCollector {
             if claude_changed {
                 self.shared.claude.signals.wake.notify_one();
             }
+            if antigravity_changed {
+                self.shared.antigravity.signals.wake.notify_one();
+            }
         }
-        codex_persisted.and(claude_persisted)
+        codex_persisted
+            .and(claude_persisted)
+            .and(antigravity_persisted)
     }
 
     fn start(&self) -> bool {
@@ -817,6 +844,8 @@ impl AccountUsageCollector {
         tauri::async_runtime::spawn(async move { shared.codex.run(&shared.signals()).await });
         let shared = self.shared.clone();
         tauri::async_runtime::spawn(async move { shared.claude.run(&shared.signals()).await });
+        let shared = self.shared.clone();
+        tauri::async_runtime::spawn(async move { shared.antigravity.run(&shared.signals()).await });
         true
     }
 }
@@ -1103,6 +1132,9 @@ mod tests {
             shared: Arc::new(CollectorShared {
                 codex: ProviderAccounts::with_cache_path(root.join("codex-usage-snapshots.json")),
                 claude: ProviderAccounts::with_cache_path(root.join("claude-usage-snapshots.json")),
+                antigravity: ProviderAccounts::with_cache_path(
+                    root.join("antigravity-usage-snapshots.json"),
+                ),
                 ..CollectorShared::default()
             }),
         }
@@ -1176,6 +1208,7 @@ mod tests {
             }])
         );
         assert_eq!(wire["codexAccountSnapshots"], serde_json::json!([]));
+        assert_eq!(wire["antigravityAccountSnapshots"], serde_json::json!([]));
     }
 
     /// A manual Claude refresh checks the Claude accounts, not Codex's.
@@ -1247,6 +1280,40 @@ mod tests {
         );
         let half = [input("claude", Some("acc-a"), None)];
         assert!(validate_accounts::<ClaudeUsage>(home, &half.iter().collect::<Vec<_>>()).is_err());
+    }
+
+    /// Antigravity's catalog holds Dure accounts only: the person's own agy
+    /// login is in their keychain, which the check never has agy use.
+    #[cfg(unix)]
+    #[test]
+    fn antigravity_reads_dure_accounts_and_never_the_person_s_own_login() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dure = home.path().join(".dure");
+        let account = dure.join("accounts").join("antigravity-work");
+        std::fs::create_dir_all(&account).unwrap();
+        for directory in [&dure, &dure.join("accounts"), &account] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let home = home.path().to_str().unwrap();
+        let input = |id: Option<&str>, directory: Option<&str>| AccountUsageProfileInput {
+            provider_id: "antigravity".into(),
+            credential_id: id.map(str::to_owned),
+            directory: directory.map(str::to_owned),
+        };
+        let registered = [input(Some("acc-g"), account.to_str())];
+        let accounts =
+            validate_accounts::<AntigravityUsage>(home, &registered.iter().collect::<Vec<_>>())
+                .unwrap();
+        assert_eq!(
+            accounts["credential:acc-g"].directory.as_deref(),
+            Some(std::fs::canonicalize(&account).unwrap().as_path())
+        );
+        let own = [input(None, None)];
+        assert_eq!(
+            validate_accounts::<AntigravityUsage>(home, &own.iter().collect::<Vec<_>>()),
+            Err("account_usage_default_login_unread".to_string())
+        );
     }
 
     #[test]

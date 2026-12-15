@@ -344,3 +344,127 @@ async fn the_sender_is_keyed_as_the_phone_lists_it() {
         assert_eq!(named, key.map(|_| agent), "{agent}");
     }
 }
+
+/// Opens the notice feed over the socket, as an app does, and returns the
+/// subscriber its opening named, with the connection to read events from.
+async fn subscribe(state: &Arc<ServiceState>) -> (String, tokio::io::BufReader<UnixStream>) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    let request = json!({
+        "schemaVersion": 1,
+        "apiVersion": BACKEND_PROTOCOL_API,
+        "kind": BACKEND_REQUEST_KIND,
+        "requestId": "notice-feed-1",
+        "operation": notices::SUBSCRIBE_OPERATION,
+        "expected": {
+            "backendId": state.descriptor.backend_id,
+            "generation": state.descriptor.generation,
+            "protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "requiredCapabilities": ["phone_hub.v1", crate::PERSISTENT_CONNECTION_CAPABILITY]
+        },
+        "body": { "schemaVersion": 1 },
+        "connection": { "mode": "persistent_v1" },
+    });
+    let (client, server) = UnixStream::pair().unwrap();
+    tokio::spawn(handle_connection(Arc::clone(state), server));
+    let mut client = tokio::io::BufReader::new(client);
+    let mut line = serde_json::to_vec(&request).unwrap();
+    line.push(b'\n');
+    client.get_mut().write_all(&line).await.unwrap();
+    let mut opening = String::new();
+    client.read_line(&mut opening).await.unwrap();
+    let opening: Value = serde_json::from_str(&opening).unwrap();
+    let subscriber = opening["result"]["subscriber"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{opening}"))
+        .to_owned();
+    (subscriber, client)
+}
+
+async fn next_event(feed: &mut tokio::io::BufReader<UnixStream>) -> Value {
+    use tokio::io::AsyncBufReadExt as _;
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(10), feed.read_line(&mut line))
+        .await
+        .expect("an event within 10 s")
+        .unwrap();
+    serde_json::from_str::<Value>(&line).unwrap()["event"].clone()
+}
+
+async fn receipt(state: &Arc<ServiceState>, notice: &str, subscriber: &str) -> Value {
+    request_over_test_connection(
+        Arc::clone(state),
+        notices::RECEIPT,
+        "phone_hub.v1",
+        json!({ "schemaVersion": 1, "notice": notice, "subscriber": subscriber,
+                "desktop": { "status": "shown" } }),
+    )
+    .await
+}
+
+/// An app on the feed is told each notice with the subscriber it is, and
+/// answers under it. Only that subscriber's answer counts, and only within
+/// the notice's wait; a closed connection leaves the feed (#1246 S3 PR 8b,
+/// the lead's conditions on `subscriber`).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_answers_a_notice_under_the_subscriber_it_was_told() {
+    let (_root, state) = backend().await;
+    let (subscriber, mut feed) = subscribe(&state).await;
+    assert!(
+        subscriber.starts_with("s.") && subscriber.len() == 34,
+        "{subscriber}"
+    );
+    let forged = format!("s.{}", "0".repeat(32));
+
+    let first = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move { notify(&state, text(CANARY)).await }
+    });
+    let event = next_event(&mut feed).await;
+    assert_eq!(event["topic"], "phone_hub.notices");
+    assert_eq!(event["subscriber"], subscriber);
+    assert_eq!(event["notice"]["text"], CANARY);
+    let id = event["notice"]["id"].as_str().unwrap().to_owned();
+    receipt(&state, &id, &forged).await;
+    receipt(&state, &id, &subscriber).await;
+    assert_eq!(
+        first.await.unwrap()["result"]["desktop"],
+        json!({ "status": "shown" })
+    );
+
+    // Another subscriber's answer alone counts for nothing.
+    let second = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move { notify(&state, text("second")).await }
+    });
+    let event = next_event(&mut feed).await;
+    let id = event["notice"]["id"].as_str().unwrap().to_owned();
+    receipt(&state, &id, &forged).await;
+    assert_eq!(
+        second.await.unwrap()["result"]["desktop"],
+        json!({ "status": "not_sent", "reason": "no_answer" })
+    );
+    // An answer after the wait is taken, and nothing waits for it any longer.
+    assert_eq!(state.phone_hub.notices.waiting(), 0);
+    assert_eq!(
+        receipt(&state, &id, &subscriber).await["result"],
+        json!({ "schemaVersion": 1 })
+    );
+    assert_eq!(state.phone_hub.notices.waiting(), 0);
+
+    // Closed, the app leaves the feed, and the next notice tells no app.
+    drop(feed);
+    for _ in 0..200 {
+        if state.phone_hub.notices.subscribers() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(state.phone_hub.notices.subscribers(), 0);
+    assert_eq!(
+        notify(&state, text("third")).await["result"]["desktop"],
+        json!({ "status": "not_sent", "reason": "no_app" })
+    );
+}

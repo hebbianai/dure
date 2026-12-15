@@ -1,9 +1,15 @@
 // The corner key card's store-wiring point (cluster wiring hook): the SSH
 // Hosts the app lists, which a card stands for, and the Agents that ask.
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { type SshKeyAsk, sshHostKeyAskHosts } from "@/lib/ipc";
+import { keyAskHostsForPhones } from "@/lib/ssh/sshKeyAskPhones";
 import { hostsFiledUnder } from "@/lib/ssh/sshKeyAsks";
-import { useSshKeyAsker } from "@/lib/ssh/sshKeyCardState";
+import {
+	sshKeyAskerOf,
+	useSshKeyAsker,
+	useSshKeyAskersChanged,
+} from "@/lib/ssh/sshKeyCardState";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -37,4 +43,26 @@ export function useSshHostFiledUnder(
 		const filed = hostsFiledUnder(hosts, name);
 		return filed.length === 1 ? filed[0] : undefined;
 	}, [hosts, name]);
+}
+
+/** Tells the app every Host whose key waits on the person in `waiting`, for
+ *  their own paired phones, each time that changes. Only the main window
+ *  calls it. An app that serves no phones, such as the Windows build, has no
+ *  such command, and nothing more is said. */
+export function usePublishSshKeyAskHosts(waiting: readonly SshKeyAsk[]): void {
+	const hosts = useStore((state) => state.sshHosts);
+	const agents = useStore((state) => state.agents);
+	const askersChanged = useSshKeyAskersChanged();
+	const described = useMemo(() => {
+		const askerName = (ask: SshKeyAsk) => {
+			const agentId = sshKeyAskerOf(ask);
+			const agent = agentId && agents.find((candidate) => candidate.id === agentId);
+			return agent ? agentDisplayName(agent) : undefined;
+		};
+		return JSON.stringify(keyAskHostsForPhones(waiting, hosts, askerName));
+		// `askersChanged`: a newly noted asker names the same cards anew.
+	}, [waiting, hosts, agents, askersChanged]);
+	useEffect(() => {
+		sshHostKeyAskHosts(JSON.parse(described)).catch(() => {});
+	}, [described]);
 }

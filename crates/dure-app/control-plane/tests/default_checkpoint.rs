@@ -7,6 +7,11 @@ use recovery_output::{is_recovering_output, output_with_recovery};
 
 #[path = "default_checkpoint/build_upgrade.rs"]
 mod build_upgrade;
+// Consent is given at a terminal on Linux; elsewhere the system's own prompt
+// asks the person, which a test never shows.
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/client_link_ssh.rs"]
+mod client_link_ssh;
 #[path = "default_checkpoint/launch_features.rs"]
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]
@@ -23,6 +28,9 @@ mod schedule_tests;
 mod selected_account;
 #[path = "default_checkpoint/slow_service_start.rs"]
 mod slow_service_start;
+#[cfg(target_os = "linux")]
+#[path = "../../backend-client/tests/support/sshd.rs"]
+mod sshd;
 #[path = "default_checkpoint/unanswered_owner.rs"]
 mod unanswered_owner;
 
@@ -878,8 +886,11 @@ fn descriptor_hmux_identity(descriptor: &Value) -> Value {
     })
 }
 
+/// Waits for the service to exit, up to 15 s: its stop ends with the store's
+/// last close, whose SQLite file work has taken more than 3 s on a busy disk
+/// (#2048).
 fn wait_owned_service_exit(descriptor: &Descriptor) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let alive = unsafe { libc::kill(descriptor.process_id, 0) } == 0;
         if !alive {
@@ -962,7 +973,7 @@ fn stop_owned_service(root: &Path, descriptor: &Descriptor) {
         &[],
         shutdown_body(descriptor),
     );
-    assert_eq!(response["result"]["status"], "stopping");
+    assert_eq!(response["result"]["status"], "stopping", "{response}");
     wait_owned_service_exit(descriptor);
 }
 
