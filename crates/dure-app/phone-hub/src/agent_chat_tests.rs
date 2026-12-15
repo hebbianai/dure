@@ -530,6 +530,8 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
             AgentChatItem::Status {
                 sequence: 11,
                 state: AgentChatStatus::TurnCanceled,
+                reason: None,
+                client_message_id: None,
             },
         ]
     );
@@ -616,6 +618,119 @@ fn tool_inputs_and_reasoning_never_cross() {
             },
         ]
     );
+}
+
+/// A backend whose newest page holds `rows` and names `latest_failure` (an
+/// item id) as the conversation's latest failure, with no turn running.
+fn backend_with_rows(rows: Vec<Value>, latest_failure: Option<&'static str>) -> Arc<Scripted> {
+    Scripted::new(move |operation, _| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => {
+            let mut read = page(false);
+            read["page"]["rows"] = Value::Array(rows.clone());
+            read["page"]["latestFailure"] = latest_failure.map_or(Value::Null, |item_id| {
+                json!({
+                    "itemId": item_id, "createdAtMs": 1, "reason": "provider_error",
+                    "userInput": "Fix the build",
+                })
+            });
+            Ok(json!({"schemaVersion": 1, "read": read}))
+        }
+        other => unreachable!("{other}"),
+    })
+}
+
+/// A failed turn crosses as the desktop records it (#2010): its reason, what
+/// the provider reported and its words, all under the prompt's id, so the
+/// phone words the failure with the desktop's own sentence; and which failure
+/// is the conversation's latest. Only a reason of the shared vocabulary
+/// crosses, and only for a failed turn.
+#[test]
+fn a_failed_turn_crosses_with_its_reason_and_cause() {
+    let cause = json!({
+        "type": "provider_evidence", "namespace": "provider.claude", "kind": "turn_failure_cause",
+        "value": {"error": "unknown", "status": 400, "requiredRuntimeVersion": "2.1.290"},
+    });
+    let rows = vec![
+        of_prompt(4, "message-a", said("user", "Fix the build")),
+        of_prompt(5, "message-a", cause),
+        of_prompt(
+            6,
+            "message-a",
+            json!({"type": "error", "code": "provider_assistant_error", "message": "API Error: 400"}),
+        ),
+        of_prompt(
+            7,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "provider_error"}),
+        ),
+        of_prompt(
+            8,
+            "message-b",
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "Claude said no"}),
+        ),
+        of_prompt(
+            9,
+            "message-c",
+            json!({"type": "lifecycle", "state": "turn_canceled", "detail": "rate_limit"}),
+        ),
+    ];
+    let timeline = shown(read(
+        &chats(&backend_with_rows(rows.clone(), Some("item-7"))),
+        "agent-1",
+        None,
+        None,
+    ));
+    let prompt = |id: &str| Some(id.to_string());
+    assert_eq!(
+        timeline.items[1..],
+        [
+            AgentChatItem::TurnFailureCause {
+                sequence: 5,
+                client_message_id: prompt("message-a"),
+                error: Some("unknown".to_string()),
+                status: Some(400),
+                required_runtime_version: Some("2.1.290".to_string()),
+            },
+            AgentChatItem::Error {
+                sequence: 6,
+                message: "API Error: 400".to_string(),
+                code: Some("provider_assistant_error".to_string()),
+                client_message_id: prompt("message-a"),
+            },
+            AgentChatItem::Status {
+                sequence: 7,
+                state: AgentChatStatus::TurnFailed,
+                reason: Some("provider_error".to_string()),
+                client_message_id: prompt("message-a"),
+            },
+            AgentChatItem::Status {
+                sequence: 8,
+                state: AgentChatStatus::TurnFailed,
+                reason: None,
+                client_message_id: prompt("message-b"),
+            },
+            AgentChatItem::Status {
+                sequence: 9,
+                state: AgentChatStatus::TurnCanceled,
+                reason: None,
+                client_message_id: prompt("message-c"),
+            },
+        ]
+    );
+    assert_eq!(
+        timeline.latest_failure,
+        Some(AgentChatLatestFailure { sequence: 7 })
+    );
+
+    // A latest failure whose row is not on the page is not named.
+    let timeline = shown(read(
+        &chats(&backend_with_rows(rows, Some("item-1"))),
+        "agent-1",
+        None,
+        None,
+    ));
+    assert_eq!(timeline.latest_failure, None);
 }
 
 /// A row of the running turn, `turn-a`, about `message`, one of its prompts.

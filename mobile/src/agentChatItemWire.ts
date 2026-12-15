@@ -21,8 +21,31 @@ export type AgentChatItem =
     }
   /** A tool call, by name and state only: its input never leaves the computer. */
   | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }
-  | { kind: "status"; sequence: number; state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown" }
-  | { kind: "error"; sequence: number; message: string }
+  /**
+   * A turn or session that ended other than by completing. A failed turn's
+   * `reason` is the computer's `AgentTurnFailureReasonV1` token, and
+   * `client_message_id` names its prompt, under which its
+   * `turn_failure_cause` and its provider's words come. Both are absent from
+   * older computers.
+   */
+  | {
+      kind: "status";
+      sequence: number;
+      state: "turn_failed" | "turn_canceled" | "session_failed" | "session_exited" | "unknown";
+      reason?: string | null;
+      client_message_id?: string | null;
+    }
+  /** `code` (`provider_assistant_error`: the provider's own words about a failed turn) and `client_message_id` are absent from older computers. */
+  | { kind: "error"; sequence: number; message: string; code?: string | null; client_message_id?: string | null }
+  /** What a failed turn's provider reported about it: its class, the failed request's HTTP status and the runtime version it required. */
+  | {
+      kind: "turn_failure_cause";
+      sequence: number;
+      client_message_id?: string | null;
+      error?: string | null;
+      status?: number | null;
+      required_runtime_version?: string | null;
+    }
   /**
    * A compaction, one folded row nobody said: its Markdown (none when the
    * provider kept it), whether the provider did it by itself, the command

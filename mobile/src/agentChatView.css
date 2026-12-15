@@ -1,6 +1,7 @@
 /* The chat of a chat-owned agent (`agentChatView.ts`). It reuses the session
  * chat's surface (`chatView.css`) and adds what only a chat-owned agent has:
- * tool rows by name, status rows, request cards and a stop button. */
+ * tool rows by name, status rows, failed turns, request cards and a stop
+ * button. */
 
 .agent-chat__older {
   align-self: center;
@@ -45,6 +46,43 @@
 .agent-chat__error-row {
   color: var(--error);
   overflow-wrap: anywhere;
+}
+
+/* A failed turn the computer said why of, as the desktop draws it: Dure's
+ * sentence in the error ink, the provider's own words quieter and
+ * selectable beneath it, then what the phone can do about it. */
+.agent-chat__failure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+}
+
+.agent-chat__failure-sentence,
+.agent-chat__failure-detail {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.agent-chat__failure-sentence {
+  color: var(--error);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+}
+
+.agent-chat__failure-detail {
+  color: var(--muted-foreground);
+  font: 400 calc(12 * var(--type))/1.3334 var(--font-ui);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.agent-chat__failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .agent-chat__live .chat__bubble {

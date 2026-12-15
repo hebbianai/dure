@@ -20,7 +20,10 @@
 //!
 //! The privacy ruling of #359: tool inputs and outputs stay on the desktop.
 //! A tool row carries its name and state only ([`AgentChatItem::Tool`]).
-//! Reasoning, plans and provider evidence stay too.
+//! Reasoning, plans and provider evidence stay too, except what a failed
+//! turn's provider reported about it: its error class, HTTP status and
+//! required runtime version ([`AgentChatItem::TurnFailureCause`]), so the
+//! phone can say why the turn failed.
 //!
 //! What the person is asked crosses while it waits, because it cannot be
 //! answered unseen: a question with its choices, and a permission request with
@@ -203,10 +206,51 @@ pub enum AgentChatItem {
     Status {
         sequence: u64,
         state: AgentChatStatus,
+        /// Why the turn failed: a `dure_app::AgentTurnFailureReasonV1` token,
+        /// such as `rate_limit`, which the phone words with the desktop's own
+        /// sentence for it (`src/lib/agents/chat/turnFailureReason.ts`).
+        /// Absent for any other state and from older desktops; an older phone
+        /// ignores it and says only that the turn failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The id of the prompt whose turn ended here. A failed turn's
+        /// [`Self::TurnFailureCause`] and its provider's words
+        /// ([`Self::Error`]) carry the same id. Absent from older desktops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_message_id: Option<String>,
     },
     Error {
         sequence: u64,
         message: String,
+        /// What the error is, such as `provider_assistant_error`: the
+        /// provider's own words about a failed turn
+        /// (`dure_app::AGENT_PROVIDER_ERROR_CODE_V1`), which a phone that
+        /// knows the turn's reason shows beneath its sentence. Absent from
+        /// older desktops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// The id of the prompt it happened in. Absent from older desktops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_message_id: Option<String>,
+    },
+    /// What the provider itself reported about a failed turn
+    /// (`dure_app::AgentTurnFailureCauseV1`): its class for the failure and
+    /// the HTTP status of the request that failed, each absent when it gave
+    /// none, and the runtime version it required when it refused the model
+    /// for the one Dure pinned. Nothing of the conversation is in it. It
+    /// comes before the turn's [`Self::Status`] of the same
+    /// `client_message_id`, which a phone words by it. An older phone reads
+    /// it as [`Self::Unknown`] and leaves it out.
+    TurnFailureCause {
+        sequence: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_message_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_runtime_version: Option<String>,
     },
     /// Where the agent's provider summarized the conversation to go on with
     /// less of it (`dure_app::AgentConversationSummaryV1`): one folded row,
@@ -251,6 +295,7 @@ impl AgentChatItem {
             | Self::Tool { sequence, .. }
             | Self::Status { sequence, .. }
             | Self::Error { sequence, .. }
+            | Self::TurnFailureCause { sequence, .. }
             | Self::ConversationSummary { sequence, .. } => Some(*sequence),
             Self::Unknown => None,
         }
@@ -267,6 +312,15 @@ pub struct AgentChatTurn {
     /// and an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+}
+
+/// The conversation's latest turn failed, and nothing has started since. A
+/// phone offers what to do next on this failure only, as the desktop does on
+/// its latest one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentChatLatestFailure {
+    /// The failed turn's [`AgentChatItem::Status`].
+    pub sequence: u64,
 }
 
 /// One choice of a question.
@@ -389,6 +443,10 @@ pub struct AgentChatTimeline {
     pub latest: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<AgentChatTurn>,
+    /// Absent while the failure's row is not on this page, and from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_failure: Option<AgentChatLatestFailure>,
     /// What the agent is writing in the running turn, before it is a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_text: Option<String>,
@@ -681,8 +739,11 @@ fn bound_item(item: &mut AgentChatItem) {
         AgentChatItem::Tool { name, .. } => {
             truncate_on_char_boundary(name, MAX_AGENT_CHAT_LABEL_BYTES);
         }
-        AgentChatItem::Error { message, .. } => {
+        AgentChatItem::Error { message, code, .. } => {
             truncate_on_char_boundary(message, MAX_AGENT_CHAT_LABEL_BYTES);
+            if let Some(code) = code {
+                truncate_on_char_boundary(code, MAX_AGENT_CHAT_LABEL_BYTES);
+            }
         }
         AgentChatItem::ConversationSummary {
             text,
@@ -696,7 +757,9 @@ fn bound_item(item: &mut AgentChatItem) {
                 truncate_on_char_boundary(command, MAX_AGENT_CHAT_TEXT_BYTES);
             }
         }
-        AgentChatItem::Status { .. } | AgentChatItem::Unknown => {}
+        AgentChatItem::Status { .. }
+        | AgentChatItem::TurnFailureCause { .. }
+        | AgentChatItem::Unknown => {}
     }
 }
 
@@ -796,6 +859,7 @@ mod tests {
                 turn_id: "turn-1".to_string(),
                 held: false,
             }),
+            latest_failure: None,
             live_text: None,
             pending: vec![
                 AgentChatPending {
@@ -844,6 +908,8 @@ mod tests {
             AgentChatItem::Status {
                 sequence: 3,
                 state: AgentChatStatus::TurnCanceled,
+                reason: None,
+                client_message_id: None,
             },
         ]));
         let framed = encode_timeline(&result).expect("encodes");
@@ -1198,6 +1264,66 @@ mod tests {
         }))
         .expect("an unknown field is ignored");
         assert_eq!(later.sequence(), Some(4));
+    }
+
+    /// A failed turn reaches the phone with its reason, its provider's cause
+    /// and words under the turn's prompt id, and which failure is the latest.
+    /// An older desktop's rows read as before, and an older phone, which
+    /// ignores the new fields and reads the cause as `Unknown`, shows the
+    /// status and the words as it does today.
+    #[test]
+    fn a_failed_turn_carries_its_reason_and_cause_both_ways() {
+        let newer = serde_json::to_value(AgentChatTimeline {
+            items: vec![
+                AgentChatItem::TurnFailureCause {
+                    sequence: 5,
+                    client_message_id: Some("prompt-1".to_string()),
+                    error: Some("server_error".to_string()),
+                    status: Some(529),
+                    required_runtime_version: None,
+                },
+                AgentChatItem::Error {
+                    sequence: 6,
+                    message: "Overloaded".to_string(),
+                    code: Some("provider_assistant_error".to_string()),
+                    client_message_id: Some("prompt-1".to_string()),
+                },
+                AgentChatItem::Status {
+                    sequence: 7,
+                    state: AgentChatStatus::TurnFailed,
+                    reason: Some("provider_error".to_string()),
+                    client_message_id: Some("prompt-1".to_string()),
+                },
+            ],
+            turn: None,
+            latest_failure: Some(AgentChatLatestFailure { sequence: 7 }),
+            ..timeline(Vec::new())
+        })
+        .expect("to value");
+        assert_eq!(
+            newer["items"],
+            serde_json::json!([
+                {"kind": "turn_failure_cause", "sequence": 5, "client_message_id": "prompt-1",
+                 "error": "server_error", "status": 529},
+                {"kind": "error", "sequence": 6, "message": "Overloaded",
+                 "code": "provider_assistant_error", "client_message_id": "prompt-1"},
+                {"kind": "status", "sequence": 7, "state": "turn_failed",
+                 "reason": "provider_error", "client_message_id": "prompt-1"},
+            ])
+        );
+        assert_eq!(newer["latest_failure"], serde_json::json!({"sequence": 7}));
+
+        let older = serde_json::json!([
+            {"kind": "error", "sequence": 6, "message": "Overloaded"},
+            {"kind": "status", "sequence": 7, "state": "turn_failed"},
+        ]);
+        let read: Vec<AgentChatItem> = serde_json::from_value(older.clone()).expect("reads");
+        assert_eq!(serde_json::to_value(&read).expect("to value"), older);
+        let timeline: AgentChatTimeline = serde_json::from_value(serde_json::json!({
+            "provider_id": "claude", "latest": 7,
+        }))
+        .expect("reads");
+        assert_eq!(timeline.latest_failure, None);
     }
 
     #[test]

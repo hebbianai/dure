@@ -28,7 +28,9 @@ import {
   AGENT_CHAT_IDLE_POLL_MS,
   type AgentChatFallback,
   type AgentChatNotice,
+  type AgentChatRecovery,
   type AgentChatStep,
+  type AgentChatTurnFailure,
   type AgentChatWait,
   actionError,
   actionNotice,
@@ -42,6 +44,7 @@ import {
   statusKey,
   timelineFailure,
   toolStateKey,
+  turnFailures,
 } from "./agentChat";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
 import iconChevronLeft from "./assets/icon-chevron-left.svg";
@@ -54,13 +57,8 @@ import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type { AgentChatItem } from "./agentChatItemWire";
 import type { AgentChatPending } from "./agentChatPendingWire";
-import type {
-  AgentChatAction,
-  AgentChatActionAnswer,
-  AgentChatTimeline,
-  AgentChatTimelineAnswer,
-  WatchNotice,
-} from "./ipc";
+import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import type { AgentChatAction, AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from "./ipc";
 import { newActionId } from "./launch";
 import { keepReadingCards } from "./requestCardsScroll";
 import { createRequestPresses } from "./requestPress";
@@ -116,8 +114,46 @@ function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLElement {
   return row;
 }
 
-function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<string>): LogRow | undefined {
-  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify(item), draw });
+/** What each recovery a failed turn offers is called. */
+const RECOVERY_LABELS: Record<AgentChatRecovery["kind"], string> = {
+  retry: "chat.retry",
+};
+
+/**
+ * A failed turn the computer said why of, as the desktop draws it: Dure's
+ * sentence first, the provider's own words quieter beneath it, and what the
+ * phone can do about it.
+ */
+function failureRow(failure: AgentChatTurnFailure, recover: (recovery: AgentChatRecovery) => void): HTMLElement {
+  const block = element("div", "agent-chat__failure");
+  block.append(element("p", "agent-chat__failure-sentence", t(failure.copy)));
+  if (failure.detail) {
+    block.append(withMessageLang(element("p", "agent-chat__failure-detail", failure.detail), failure.detail));
+  }
+  if (failure.recoveries.length > 0) {
+    const actions = element("div", "agent-chat__failure-actions");
+    for (const recovery of failure.recoveries) {
+      const button = element("button", "chat__meta-action", t(RECOVERY_LABELS[recovery.kind]));
+      button.type = "button";
+      button.addEventListener("click", () => recover(recovery));
+      actions.append(button);
+    }
+    block.append(actions);
+  }
+  return block;
+}
+
+/** How one item draws. `failure`: the turn it ends failed, and the computer said why. */
+interface ItemRowContext {
+  readonly copyText: CopyText;
+  readonly opened: Set<string>;
+  readonly failure?: AgentChatTurnFailure;
+  readonly recover: (recovery: AgentChatRecovery) => void;
+}
+
+function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefined {
+  const { copyText, opened, failure, recover } = context;
+  const row = (draw: () => HTMLElement): LogRow => ({ key: JSON.stringify([item, failure]), draw });
   switch (item.kind) {
     case "message":
       return item.text.trim() === ""
@@ -138,7 +174,9 @@ function itemRow(item: AgentChatItem, copyText: CopyText, opened: Set<string>): 
         return tool;
       });
     case "status":
-      return row(() => element("p", "agent-chat__status-row", t(statusKey(item.state))));
+      return row(() =>
+        failure ? failureRow(failure, recover) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
+      );
     case "error":
       return row(() => element("p", "agent-chat__error-row", item.message));
     case "conversation_summary":
@@ -214,13 +252,28 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   const paintRows = () => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
-    const drawn = JSON.stringify([timeline?.items, timeline?.live_text, timeline?.turn, timeline?.queued, sending]);
+    const drawn = JSON.stringify([
+      timeline?.items,
+      timeline?.live_text,
+      timeline?.turn,
+      timeline?.latest_failure,
+      timeline?.queued,
+      sending,
+    ]);
     if (drawn === rowsDrawn) return;
     rowsDrawn = drawn;
+    const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     frame.keepPlace(() =>
       frame.showRows(
         shownItems(timeline?.items ?? []).flatMap((item) => {
-          const row = itemRow(item, options.copyText, openedSummaries);
+          const failed = item.kind === "status" ? failures.get(item.sequence) : undefined;
+          const row = itemRow(item, {
+            copyText: options.copyText,
+            opened: openedSummaries,
+            // Nothing to offer while a message is on its way.
+            failure: failed && sending !== undefined ? { ...failed, recoveries: [] } : failed,
+            recover,
+          });
           return row ? [row] : [];
         }),
       ),
@@ -437,7 +490,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 
   const paintComposer = () => {
     fitInput();
-    send.disabled = sending !== undefined || input.value.trim() === "" || fallback !== undefined;
+    send.disabled = !canSend(input.value);
     stop.hidden = !timeline?.turn || fallback !== undefined;
     stop.disabled = interrupting;
     composerNote.hidden = notice === undefined;
@@ -530,11 +583,13 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     input.value = input.value.trim() === "" ? text : `${text}\n${input.value}`;
   };
 
-  const submit = async () => {
-    const text = input.value;
-    if (sending !== undefined || text.trim() === "" || fallback) return;
+  function canSend(text: string): boolean {
+    return sending === undefined && text.trim() !== "" && fallback === undefined;
+  }
+
+  /** Send `text` as the person's message: the composer's, or a failed turn's again. */
+  const sendMessage = async (text: string) => {
     sending = text;
-    input.value = "";
     notice = undefined;
     frame.pin();
     paint();
@@ -552,11 +607,20 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     paint();
     void refresh();
   };
-  send.addEventListener("click", () => void submit());
+  send.addEventListener("click", () => {
+    const text = input.value;
+    if (!canSend(text)) return;
+    input.value = "";
+    void sendMessage(text);
+  });
   input.addEventListener("input", () => {
-    send.disabled = sending !== undefined || input.value.trim() === "" || fallback !== undefined;
+    send.disabled = !canSend(input.value);
     fitInput();
   });
+
+  function recover(recovery: AgentChatRecovery): void {
+    if (recovery.kind === "retry" && canSend(recovery.text)) void sendMessage(recovery.text);
+  }
 
   stop.addEventListener("click", async () => {
     const turn = timeline?.turn;

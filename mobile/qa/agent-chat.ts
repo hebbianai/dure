@@ -1,0 +1,134 @@
+/**
+ * The chat of a chat-owned agent with fixture timelines, for design captures
+ * (`agent-chat.html`, #2010): `&lang=en|ko` as the other pages, and `?case=`
+ * a failed turn as a computer sends it:
+ * - `overloaded` (default) and `connection`: a cause that may pass, which
+ *   offers Try again;
+ * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `older`: a computer that does not say why, as today;
+ * - `none`: a turn that went well;
+ * - `history`: several failures, only the latest offering what to do.
+ */
+import "../src/styles.css";
+import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
+import type { AgentChatItem } from "../src/agentChatItemWire";
+import type { AgentChatTimeline } from "../src/agentChatTimelineWire";
+import { watchTextSize } from "../src/textSize";
+import { applyQaLanguage } from "./language";
+
+const query = new URLSearchParams(location.search);
+applyQaLanguage(query);
+watchTextSize();
+
+interface Failure {
+  readonly reason?: string;
+  readonly cause?: { error?: string; status?: number; required_runtime_version?: string };
+  readonly words?: string;
+}
+
+const FAILURES: Record<string, Failure> = {
+  overloaded: {
+    reason: "provider_error",
+    cause: { error: "server_error", status: 529 },
+    words: 'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+  },
+  connection: {
+    reason: "provider_error",
+    cause: { error: "server_error" },
+    words: "API Error: Connection error. (ECONNRESET)",
+  },
+  runtime: {
+    reason: "provider_error",
+    cause: { error: "unknown", status: 400, required_runtime_version: "2.1.290" },
+    words:
+      "API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required. Run 'claude update' to update.",
+  },
+  model: {
+    reason: "provider_error",
+    cause: { error: "model_not_found", status: 404 },
+    words: "There's an issue with the selected model (claude-qa). It may not exist or you may not have access to it.",
+  },
+  "signed-out": {
+    reason: "authentication_failed",
+    cause: { error: "authentication_failed", status: 401 },
+    words: "Failed to authenticate. API Error: 401 OAuth token has expired.",
+  },
+  older: { words: "API Error: 529 Overloaded." },
+};
+
+let sequence = 0;
+const said = (role: "user" | "agent", text: string, prompt?: string): AgentChatItem => ({
+  kind: "message",
+  sequence: ++sequence,
+  role,
+  text,
+  ...(prompt ? { client_message_id: prompt } : {}),
+});
+
+/** One turn of `prompt`: the person's message, and its failure when it failed. */
+function turn(prompt: string, text: string, failure?: Failure, answer?: string): AgentChatItem[] {
+  const items = [said("user", text, prompt)];
+  if (!failure) return [...items, said("agent", answer ?? "Done.")];
+  const named = failure.reason !== undefined;
+  if (failure.cause && named) {
+    items.push({ kind: "turn_failure_cause", sequence: ++sequence, client_message_id: prompt, ...failure.cause });
+  }
+  if (failure.words) {
+    items.push({
+      kind: "error",
+      sequence: ++sequence,
+      message: failure.words,
+      ...(named ? { code: "provider_assistant_error", client_message_id: prompt } : {}),
+    });
+  }
+  items.push({
+    kind: "status",
+    sequence: ++sequence,
+    state: "turn_failed",
+    ...(named ? { reason: failure.reason, client_message_id: prompt } : {}),
+  });
+  return items;
+}
+
+const shown = query.get("case") ?? "overloaded";
+const items: AgentChatItem[] = [
+  ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
+    "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
+];
+if (shown === "history") {
+  items.push(
+    ...turn("prompt-2", "Run the suite with the new model.", FAILURES.model),
+    ...turn("prompt-3", "Try it again on the default model.", FAILURES.connection),
+    ...turn("prompt-4", "Run the login suite now.", FAILURES.overloaded),
+  );
+} else if (shown === "none") {
+  items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
+} else {
+  items.push(...turn("prompt-2", "Run the login suite now.", FAILURES[shown] ?? FAILURES.overloaded));
+}
+const last = [...items].reverse().find((item) => item.kind === "status");
+const timeline: AgentChatTimeline = {
+  provider_id: "claude",
+  items,
+  older: null,
+  history_complete: true,
+  latest: sequence,
+  turn: null,
+  latest_failure: last?.kind === "status" && last.reason ? { sequence: last.sequence } : null,
+  live_text: null,
+  pending: [],
+  queued: [],
+};
+
+const chat = createAgentChatView({
+  fetch: async () => ({ outcome: "timeline", timeline }),
+  act: async () => ({ state: "done", delivery: "started" }),
+  copyText: async () => true,
+});
+document.querySelector("#root")?.replaceChildren(
+  renderAgentChatScreen(
+    { title: "login-flake", machine: "MacBook Pro" },
+    { back: () => {}, chat: (container) => chat.mount(container) },
+  ),
+);
+chat.setVisible(true);

@@ -12,10 +12,13 @@ import {
   questionAnswers,
   shownItems,
   timelineFailure,
+  turnFailures,
 } from "./agentChat";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
 import type { AgentChatItem } from "./agentChatItemWire";
-import type { AgentChatTimeline } from "./ipc";
+import type { AgentChatTimeline } from "./agentChatTimelineWire";
+import { en } from "./locales/en";
+import { ko } from "./locales/ko";
 
 function message(sequence: number, text = `message ${sequence}`): AgentChatItem {
   return { kind: "message", sequence, role: "agent", text };
@@ -36,6 +39,9 @@ function timeline(items: AgentChatItem[], older: number | null = null): AgentCha
 }
 
 const commandError = (code: string) => ({ code, message: code });
+
+const sequences = (items: readonly AgentChatItem[]) =>
+  items.map((item) => (item.kind === "unknown" ? undefined : item.sequence));
 
 describe("agent chat timeline", () => {
   it("shows a timeline and says when it changed", () => {
@@ -154,9 +160,6 @@ describe("a compaction's summary in the chat", () => {
     command,
     client_message_id: prompt,
   });
-  const sequences = (items: readonly AgentChatItem[]) =>
-    items.map((item) => (item.kind === "unknown" ? undefined : item.sequence));
-
   it("draws a typed /compact as its summary's row, and keeps every other message", () => {
     const items = [
       typed(1, "prompt-a", "Fix the menu"),
@@ -180,6 +183,124 @@ describe("a compaction's summary in the chat", () => {
     const before = timeline([message(18), typed(20, "prompt-a", "/compact")], 18);
     const after = mergeNewest(before, timeline([typed(20, "prompt-a", "/compact"), summary(22, "prompt-a", "/compact")], 20));
     expect(sequences(shownItems(after.items))).toEqual([18, 22]);
+  });
+});
+
+/** A turn of `prompt` from `start`: the person's message, what its provider
+ * reported and said, and its failure, as a computer since #2010 sends it. */
+function failedTurn(
+  prompt: string,
+  start: number,
+  failure: {
+    reason?: string;
+    cause?: { error?: string; status?: number; required_runtime_version?: string };
+    words?: string;
+    text?: string;
+  },
+): AgentChatItem[] {
+  return [
+    { kind: "message", sequence: start, role: "user", text: failure.text ?? "Fix the build", client_message_id: prompt },
+    ...(failure.cause
+      ? [{ kind: "turn_failure_cause" as const, sequence: start + 1, client_message_id: prompt, ...failure.cause }]
+      : []),
+    ...(failure.words
+      ? [{
+          kind: "error" as const,
+          sequence: start + 2,
+          message: failure.words,
+          code: "provider_assistant_error",
+          client_message_id: prompt,
+        }]
+      : []),
+    { kind: "status", sequence: start + 3, state: "turn_failed", reason: failure.reason, client_message_id: prompt },
+  ];
+}
+
+/** The newest failure of `items`, as the computer names it. */
+function failedTimeline(items: AgentChatItem[], overrides: Partial<AgentChatTimeline> = {}): AgentChatTimeline {
+  const status = [...items].reverse().find((item) => item.kind === "status");
+  return {
+    ...timeline(items),
+    latest_failure: status && status.kind === "status" ? { sequence: status.sequence } : null,
+    ...overrides,
+  };
+}
+
+describe("a failed turn in the chat", () => {
+  const overloaded = "API Error: 529 Overloaded.";
+  const tooNew =
+    "API Error: 400 Claude Code 2.1.234 does not support this model; version 2.1.290 or newer is required.";
+
+  it.each([
+    ["usage_limit", undefined, undefined, "agents.chat.turnFailure.usageLimit", null],
+    ["rate_limit", { error: "rate_limit", status: 429 }, "Rate limited", "agents.chat.turnFailure.rateLimit", "HTTP 429 · Rate limited"],
+    ["authentication_failed", { error: "authentication_failed", status: 401 }, "API Error: 401 OAuth token has expired.",
+      "agents.chat.turnFailure.authenticationFailed", "API Error: 401 OAuth token has expired."],
+    ["context_window_exceeded", undefined, undefined, "agents.chat.turnFailure.contextWindowExceeded", null],
+    ["provider_error", { error: "unknown", status: 400, required_runtime_version: "2.1.290" }, tooNew,
+      "agents.chat.turnFailure.runtimeOutdated", tooNew],
+    ["provider_error", { error: "model_not_found", status: 404 }, "No such model",
+      "agents.chat.turnFailure.modelUnavailable", "HTTP 404 · No such model"],
+    ["provider_error", { error: "unknown", status: 400 }, "API Error: 400 bad request",
+      "agents.chat.turnFailure.requestRejected", "API Error: 400 bad request"],
+    ["provider_error", { error: "server_error" }, "Connection dropped", "agents.chat.turnFailure.connectionLost",
+      "Connection dropped"],
+    ["provider_error", { error: "server_error", status: 529 }, overloaded, "agents.chat.turnFailure.providerUnavailable",
+      overloaded],
+    ["provider_error", { error: "unknown" }, "socket hang up", "agents.chat.turnFailure.providerError", "socket hang up"],
+    ["runtime_replaced", undefined, undefined, "agents.chat.turnFailure.runtimeReplaced", null],
+  ] as const)("words %s (%j) with the desktop's sentence and the provider's words beneath it", (reason, cause, words, copy, detail) => {
+    const items = failedTurn("prompt-a", 1, { reason, cause, words });
+    const failure = turnFailures(failedTimeline(items)).get(4);
+    expect(failure).toMatchObject({ copy, detail });
+    expect(en[copy]).toBeDefined();
+    expect(ko[copy]).toBeDefined();
+    // What the provider reported and said is drawn with the failure.
+    expect(sequences(shownItems(items))).toEqual([1, 4]);
+  });
+
+  it("keeps today's rows from a computer that sends no reason, or one this phone does not know", () => {
+    const older: AgentChatItem[] = [
+      { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+      { kind: "error", sequence: 3, message: "unknown" },
+      { kind: "status", sequence: 4, state: "turn_failed" },
+    ];
+    expect(turnFailures(timeline(older)).size).toBe(0);
+    expect(sequences(shownItems(older))).toEqual([1, 3, 4]);
+    const later = failedTurn("prompt-a", 1, { reason: "quota_frozen", cause: { error: "unknown" }, words: "frozen" });
+    expect(turnFailures(failedTimeline(later)).size).toBe(0);
+    expect(sequences(shownItems(later))).toEqual([1, 2, 3, 4]);
+  });
+
+  it("offers Try again only on the latest failure, while no turn runs, for a cause that may pass", () => {
+    const transient = failedTurn("prompt-a", 1, { reason: "provider_error", cause: { error: "server_error", status: 529 },
+      words: overloaded });
+    const retry = (value: AgentChatTimeline) => turnFailures(value).get(4)?.recoveries;
+    expect(retry(failedTimeline(transient))).toEqual([{ kind: "retry", text: "Fix the build" }]);
+    // An earlier failure, a running turn, an older computer: nothing to offer.
+    expect(retry(failedTimeline(transient, { latest_failure: { sequence: 9 } }))).toEqual([]);
+    expect(retry(failedTimeline(transient, { turn: { turn_id: "turn-2" } }))).toEqual([]);
+    expect(retry(failedTimeline(transient, { latest_failure: undefined }))).toEqual([]);
+    // Signing in and choosing a model are the computer's to do.
+    const signedOut = failedTurn("prompt-a", 1, { reason: "authentication_failed", cause: { status: 401 } });
+    expect(retry(failedTimeline(signedOut))).toEqual([]);
+    // Only the person's whole message is sent again.
+    const cut = failedTimeline(transient).items.map((item) =>
+      item.kind === "message" ? { ...item, truncated: true } : item);
+    expect(retry(failedTimeline(cut))).toEqual([]);
+    expect(retry(failedTimeline(transient.slice(1)))).toEqual([]);
+  });
+
+  it("draws a cause with its failure across the pages the chat holds", () => {
+    const [message, cause, words, failed] = failedTurn("prompt-a", 1, { reason: "provider_error",
+      cause: { error: "model_not_found", status: 404 }, words: "No such model" });
+    const newest = failedTimeline([failed!], { older: 4 });
+    const shown = mergeOlder(newest, timeline([message!, cause!, words!]));
+    expect(sequences(shownItems(shown.items))).toEqual([1, 4]);
+    expect(turnFailures(shown).get(4)).toMatchObject({
+      copy: "agents.chat.turnFailure.modelUnavailable",
+      detail: "HTTP 404 · No such model",
+    });
   });
 });
 

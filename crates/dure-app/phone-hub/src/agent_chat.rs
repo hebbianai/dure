@@ -32,11 +32,11 @@ use dure_app::{
     AgentPendingAnswerStateV1, AgentPendingRequestKindV1, AgentPendingRequestV1,
     AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
     AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    waiting_prompts,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
-    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatOption, AgentChatPending,
-    AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
+    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatLatestFailure, AgentChatOption,
+    AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
     AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
     AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
     MAX_AGENT_CHAT_ITEMS, encode_action, encode_timeline, encode_watch_event, valid_action_id,
@@ -777,6 +777,15 @@ fn project(
         .has_more
         .then(|| page.rows.first().map(|row| sequence(row.cursor.sequence)))
         .flatten();
+    // The store's latest failure, by the row the phone shows it as.
+    let latest_failure = page.latest_failure.as_ref().and_then(|failure| {
+        page.rows
+            .iter()
+            .find(|row| row.item.item_id == failure.item_id)
+            .map(|row| AgentChatLatestFailure {
+                sequence: sequence(row.cursor.sequence),
+            })
+    });
     let mut items: Vec<AgentChatItem> = Vec::new();
     // A tool call's later rows report its later state; the phone shows one row
     // per call, where it started.
@@ -798,6 +807,18 @@ fn project(
                 at_ms: u64::try_from(row.item.created_at_ms)
                     .ok()
                     .filter(|at_ms| *at_ms > 0),
+            });
+            continue;
+        }
+        // What the provider said about a failed turn crosses as its class,
+        // status and required version only.
+        if let Some(cause) = AgentTurnFailureCauseV1::read(&row.item.body) {
+            items.push(AgentChatItem::TurnFailureCause {
+                sequence: at,
+                client_message_id: prompt,
+                error: cause.error,
+                status: cause.status,
+                required_runtime_version: cause.required_runtime_version,
             });
             continue;
         }
@@ -845,7 +866,7 @@ fn project(
                     state,
                 });
             }
-            AgentTimelineItemBodyV1::Lifecycle { state, .. } => {
+            AgentTimelineItemBodyV1::Lifecycle { state, detail } => {
                 let state = match state {
                     AgentTimelineLifecycleStateV1::TurnFailed => AgentChatStatus::TurnFailed,
                     AgentTimelineLifecycleStateV1::TurnCanceled => AgentChatStatus::TurnCanceled,
@@ -853,15 +874,25 @@ fn project(
                     AgentTimelineLifecycleStateV1::SessionExited => AgentChatStatus::SessionExited,
                     _ => continue,
                 };
+                // Only a reason of the shared vocabulary crosses, never prose.
+                let reason = detail
+                    .as_deref()
+                    .filter(|_| state == AgentChatStatus::TurnFailed)
+                    .and_then(AgentTurnFailureReasonV1::from_token)
+                    .map(|reason| reason.as_token().to_string());
                 items.push(AgentChatItem::Status {
                     sequence: at,
                     state,
+                    reason,
+                    client_message_id: prompt,
                 });
             }
-            AgentTimelineItemBodyV1::Error { message, .. } => {
+            AgentTimelineItemBodyV1::Error { code, message } => {
                 items.push(AgentChatItem::Error {
                     sequence: at,
                     message,
+                    code: Some(code),
+                    client_message_id: prompt,
                 });
             }
             // Reasoning, plans, tool inputs, answers already given and the
@@ -889,6 +920,7 @@ fn project(
         history_complete: binding.history_complete,
         latest: sequence(page.final_cursor.sequence),
         turn,
+        latest_failure,
         live_text,
         pending: page
             .pending_requests

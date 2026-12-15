@@ -17,7 +17,7 @@ use dure_app::{
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -1206,11 +1206,7 @@ fn map_event(
                         identity,
                         event.sequence,
                         "turn-failure-cause",
-                        AgentTimelineItemBodyV1::ProviderEvidence {
-                            namespace: "provider.claude".into(),
-                            kind: dure_app::AGENT_TURN_FAILURE_CAUSE_EVIDENCE_KIND_V1.into(),
-                            value: cause,
-                        },
+                        cause.into_body("provider.claude"),
                         Some(client_message_id.clone()),
                         None,
                         observed_at_ms,
@@ -1475,12 +1471,14 @@ fn object<'a>(
 const MAX_FAILURE_WORDS_BYTES: usize = 4 * 1024;
 
 /// Claude's own cause of a failed turn as the host forwarded it: the evidence
-/// value (its error class, the failed request's HTTP status and, when the
+/// (its error class, the failed request's HTTP status and, when the
 /// provider refused the model for the pinned Claude Code, the version it
 /// required) and its words, or the bare class when it gave none. A malformed
 /// part is dropped and never fails the turn's terminal, which is the fact the
 /// timeline keeps.
-fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<String>) {
+fn turn_failure_cause(
+    payload: &Map<String, Value>,
+) -> (Option<AgentTurnFailureCauseV1>, Option<String>) {
     let Some(cause) = payload.get("cause").and_then(Value::as_object) else {
         return (None, None);
     };
@@ -1493,7 +1491,8 @@ fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<St
     let status = cause
         .get("status")
         .and_then(Value::as_u64)
-        .filter(|status| (100..=599).contains(status));
+        .filter(|status| (100..=599).contains(status))
+        .and_then(|status| u16::try_from(status).ok());
     let required_runtime_version = cause
         .get("requiredRuntimeVersion")
         .and_then(Value::as_str)
@@ -1503,12 +1502,10 @@ fn turn_failure_cause(payload: &Map<String, Value>) -> (Option<Value>, Option<St
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|words| !words.is_empty() && words.len() <= MAX_FAILURE_WORDS_BYTES);
-    let evidence = (error.is_some() || status.is_some()).then(|| {
-        let mut value = json!({ "error": error, "status": status });
-        if let Some(version) = required_runtime_version {
-            value["requiredRuntimeVersion"] = json!(version);
-        }
-        value
+    let evidence = (error.is_some() || status.is_some()).then(|| AgentTurnFailureCauseV1 {
+        error: error.map(str::to_owned),
+        status,
+        required_runtime_version: required_runtime_version.map(str::to_owned),
     });
     (evidence, words.or(error).map(str::to_owned))
 }

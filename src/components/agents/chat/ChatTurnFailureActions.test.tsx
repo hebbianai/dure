@@ -340,6 +340,27 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
+	// The shared table offers to send a transient failure's message again; a
+	// surface offers only what it performs, and this one has no retry yet.
+	it("offer nothing of their own for a transient failure the desktop cannot retry", () => {
+		render(
+			<AgentChatSurface
+				session={failedSession(
+					failedTurns({
+						reason: "provider_error",
+						cause: { error: "server_error", status: 529 },
+						words: "API Error: 529 Overloaded.",
+					}),
+				)}
+				recovery={recoveryHandlers()}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.turnFailure.providerUnavailable")),
+		).toBeTruthy();
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
+	});
+
 	it("say where a handoff moved the conversation and resend the failed message on request", async () => {
 		const resend = vi
 			.fn()
