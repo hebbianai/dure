@@ -1,14 +1,11 @@
 import { agentLocation } from "@/lib/agents/agentHostReferences";
 import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import {
-	type DroppedFilePayload,
 	ExternalFileDropError,
 	describeExternalFileDropError,
-	preparedFilePaths,
 } from "@/lib/files/externalFileDrop";
-import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { t } from "@/lib/i18n";
-import { saveChatAttachments } from "@/lib/ipc";
+import { failureWords } from "@/lib/ssh/remotePorts";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 /** Where the files attached to a Chat agent's message are saved for its
@@ -53,36 +50,20 @@ export function sameChatAttachmentTarget(
 		: left.kind === right.kind;
 }
 
-/** Saves a message's files at `target` and answers the absolute paths the
- * message references them by. On this computer they go to
- * `<app_root>/chat-attachments/<interactionSessionId>/`, where the
- * conversation reads its thumbnails back; on a Host, each message's files
- * get a fresh private directory there, as quick dispatch and a terminal on
- * that Host take them (`saveSessionFiles`). */
-export async function saveChatAttachmentFiles(
-	target: Exclude<ChatAttachmentTarget, { kind: "unavailable" }>,
-	interactionSessionId: string,
-	files: DroppedFilePayload[],
-): Promise<string[]> {
-	const saved =
-		target.kind === "host"
-			? await saveSessionFiles(target.hostId, files)
-			: await saveChatAttachments(interactionSessionId, files);
-	return preparedFilePaths(saved, files.length);
-}
-
 /** Why a message's files were not saved: a refused file in its own words;
- * an upload to a Host as a sentence naming the Host, with what failed as
- * the detail. */
+ * an upload to a Host as a sentence naming the Host, with what the system
+ * said as its cause, without the code the command puts first. A bare code
+ * says nothing to a person, so it leaves no cause. */
 export function presentChatAttachmentFailure(
 	target: ChatAttachmentTarget,
-	cause: unknown,
+	failure: unknown,
 ): ActionErrorPresentation {
-	const raw = describeExternalFileDropError(cause, t);
-	if (cause instanceof ExternalFileDropError || target.kind !== "host")
+	const raw = describeExternalFileDropError(failure, t);
+	if (failure instanceof ExternalFileDropError || target.kind !== "host")
 		return { message: raw };
+	const words = failureWords(raw).trim();
 	return {
 		message: t("agents.chat.attachmentUploadFailed", { host: target.hostName }),
-		detail: raw,
+		...(words && !/^[a-z][a-z0-9_]*$/.test(words) ? { cause: words } : {}),
 	};
 }

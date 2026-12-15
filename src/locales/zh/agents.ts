@@ -207,6 +207,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "打开 {name}",
 	"agents.chat.image.unavailable": "无法显示图片",
 	"agents.chat.image.unavailableCount": "{count} 张图片无法显示",
+	"agents.chat.image.sentToHost": "已发送到 {host} 的图片",
+	"agents.chat.image.sentToHostCount": "已发送到 {host} 的 {count} 张图片",
 	"agents.chat.image.count": "{count} 张图片",
 	"agents.chat.queuedHint": "当前回合结束后发送",
 	"agents.chat.queuedRemove": "删除排队消息",

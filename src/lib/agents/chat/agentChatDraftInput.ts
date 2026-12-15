@@ -3,6 +3,7 @@ import type { PreparedAgentChatDraftTarget } from "./agentChatDraftTypes";
 
 export type { PreparedAgentChatDraftTarget } from "./agentChatDraftTypes";
 
+import { chatAttachmentTarget } from "@/lib/agents/chat/chatAttachmentTarget";
 import { PROVIDERS } from "@/lib/agents/providerCatalog";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { isRecord, nonEmptyString } from "@/lib/payloadGuards";
@@ -140,6 +141,15 @@ export function revalidateAgentChatDraftTarget(
 	return agent;
 }
 
+/** A Chat draft carries files only where its composer can save them for
+ * the Agent: on this computer or on the Host it runs on
+ * (`chatAttachmentTarget`). */
+export function assertChatDraftTakesFiles(agent: Agent): void {
+	const { projects, sshHosts } = useStore.getState();
+	if (chatAttachmentTarget(agent, projects, sshHosts).kind === "unavailable")
+		throw new Error("capture_chat_attachments_unavailable");
+}
+
 export function appendAgentChatDraft(
 	target: PreparedAgentChatDraftTarget,
 	text: string,
@@ -147,8 +157,7 @@ export function appendAgentChatDraft(
 	pane?: PaneOwner,
 ): Agent {
 	const agent = revalidateAgentChatDraftTarget(target, pane);
-	if (attachments.length && target.project?.kind !== "local")
-		throw new Error("capture_chat_attachments_unavailable");
+	if (attachments.length) assertChatDraftTakesFiles(agent);
 	useStore.getState().updateChatDraft(target.identity, (current) => ({
 		text: parseAgentChatInput(
 			current.text ? `${current.text}\n\n${text}` : text,

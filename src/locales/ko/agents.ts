@@ -206,6 +206,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "{name} 열기",
 	"agents.chat.image.unavailable": "이미지를 불러올 수 없음",
 	"agents.chat.image.unavailableCount": "이미지 {count}개를 불러올 수 없음",
+	"agents.chat.image.sentToHost": "{host}에 보낸 이미지",
+	"agents.chat.image.sentToHostCount": "{host}에 보낸 이미지 {count}개",
 	"agents.chat.image.count": "이미지 {count}개",
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",

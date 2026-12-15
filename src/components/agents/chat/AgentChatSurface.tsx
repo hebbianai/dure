@@ -58,6 +58,7 @@ export function AgentChatSurface({
 			shimmer={!switching}
 			recovery={recovery}
 			offersModelPicker={launchSelection !== undefined}
+			attachmentTarget={attachmentTarget}
 		>
 			<AgentTeamLine agentId={session.draftIdentity.agentId} />
 			<AgentGoalBar

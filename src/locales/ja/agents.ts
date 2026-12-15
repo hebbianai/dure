@@ -207,6 +207,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "{name} を開く",
 	"agents.chat.image.unavailable": "画像を表示できません",
 	"agents.chat.image.unavailableCount": "{count} 枚の画像を表示できません",
+	"agents.chat.image.sentToHost": "{host} に送った画像",
+	"agents.chat.image.sentToHostCount": "{host} に送った画像 {count} 枚",
 	"agents.chat.image.count": "画像 {count} 枚",
 	"agents.chat.queuedHint": "現在のターンが終わると送信されます",
 	"agents.chat.queuedRemove": "待機メッセージを削除",

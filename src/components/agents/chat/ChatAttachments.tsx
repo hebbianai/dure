@@ -117,12 +117,15 @@ export function ChatComposerAttachments<T extends Pick<DroppedFilePayload, "file
 }
 
 /** The files a sent message references that show by name, not as an image:
- * the same chips, quiet, under its thumbnails. */
+ * the same chips, quiet, under its thumbnails. Images it sent to a Host stay
+ * there, so they are one quiet line first: how many, and where they went. */
 export function ChatMessageFiles({
 	files,
+	imagesOnHost,
 	align,
 }: {
 	files: readonly PresentedMessageFile[];
+	imagesOnHost?: { host: string; count: number };
 	align: "start" | "end";
 }) {
 	return (
@@ -130,6 +133,17 @@ export function ChatMessageFiles({
 			data-slot="message-files"
 			className={`flex max-w-full flex-wrap items-center gap-1 ${align === "end" ? "justify-end" : ""}`}
 		>
+			{imagesOnHost && (
+				<span
+					data-slot="message-images-on-host"
+					className="inline-flex items-center gap-1 text-[0.85em] text-muted-foreground"
+				>
+					<File aria-hidden="true" className="size-3.5 shrink-0" />
+					{imagesOnHost.count === 1
+						? t("agents.chat.image.sentToHost", { host: imagesOnHost.host })
+						: t("agents.chat.image.sentToHostCount", imagesOnHost)}
+				</span>
+			)}
 			{files.map((file) => (
 				<AttachmentChip key={file.path} fileName={file.fileName} />
 			))}

@@ -36,8 +36,8 @@ import {
 	type ChatAttachmentTarget,
 	presentChatAttachmentFailure,
 	sameChatAttachmentTarget,
-	saveChatAttachmentFiles,
 } from "@/lib/agents/chat/chatAttachmentTarget";
+import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
@@ -174,6 +174,11 @@ export function ChatComposer({
 	const replacementInFlight = launch?.switching === true;
 	const submissionInFlight =
 		authority !== null && submittingAuthority === authority;
+	// The Host the in-flight send's files are uploading to, by name.
+	const [uploadingTo, setUploadingTo] = useState<{
+		authority: string;
+		host: string;
+	} | null>(null);
 	// The conversation shows its provider exited and no Resume relaunched it:
 	// nothing is running to receive input, so the composer says so, keeps
 	// what is written and offers Resume.
@@ -316,13 +321,18 @@ export function ChatComposer({
 			if (attachments.length > 0 && target.kind !== "unavailable") {
 				if (!binding) return;
 				let paths: string[];
+				if (target.kind === "host")
+					setUploadingTo({ authority, host: target.hostName });
 				try {
-					paths = await saveChatAttachmentFiles(
+					paths = await saveChatSessionAttachments(
 						target,
 						binding.interactionSessionId,
 						attachments,
 					);
 				} catch (cause) {
+					// The person sees the sentence and the system's words; the
+					// log keeps the command's code too.
+					console.warn("[chat] attachments not saved", cause);
 					if (authorityRef.current === authority) {
 						setAttachmentError(presentChatAttachmentFailure(target, cause));
 					}
@@ -380,6 +390,9 @@ export function ChatComposer({
 				});
 			}
 		} finally {
+			setUploadingTo((current) =>
+				current?.authority === authority ? null : current,
+			);
 			if (submissionRef.current === submission) {
 				submissionRef.current = null;
 				setSubmittingAuthority((current) =>
@@ -637,9 +650,9 @@ export function ChatComposer({
 						// A send keeps its files in the draft until they are saved
 						// where the Agent runs; then the message takes them.
 						status={
-							submissionInFlight && attachmentTarget.kind === "host"
+							submissionInFlight && uploadingTo?.authority === authority
 								? t("agents.chat.attachmentUploading", {
-										host: attachmentTarget.hostName,
+										host: uploadingTo.host,
 									})
 								: undefined
 						}

@@ -4,6 +4,7 @@ import {
 	type ChatTurnFailureRecovery,
 	ChatTurnFailureSurfaceProvider,
 } from "@/components/agents/chat/ChatTurnFailureActions";
+import { ChatAttachmentTargetContext } from "@/components/agents/chat/ChatAttachmentTargetContext";
 import {
 	type ProviderHistoryGaps,
 	ProviderHistoryGapContext,
@@ -17,6 +18,10 @@ import { LoadingRow } from "@/components/common/StatusBlocks";
 import { Button } from "@/components/ui/button";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
+import {
+	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
+	type ChatAttachmentTarget,
+} from "@/lib/agents/chat/chatAttachmentTarget";
 import {
 	chatPageWithProviderHistory,
 	type ProviderHistoryPages,
@@ -38,6 +43,7 @@ export function AgentChatTranscript({
 	shimmer = true,
 	recovery,
 	offersModelPicker = false,
+	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	children,
 }: {
 	session: AgentChatSessionView;
@@ -55,6 +61,9 @@ export function AgentChatTranscript({
 	/** Whether the composer below can open a model picker, so a failure that
 	 * asks for another model may offer it. */
 	offersModelPicker?: boolean;
+	/** Where the conversation's attached files went, so a message sent to a
+	 * Host says so instead of reading them here. */
+	attachmentTarget?: ChatAttachmentTarget;
 	children?: ReactNode;
 }) {
 	const readyReported = useRef(false);
@@ -180,22 +189,24 @@ export function AgentChatTranscript({
 				offersModelPicker={offersModelPicker}
 			>
 				<ProviderHistoryGapContext.Provider value={gaps}>
-					<TranscriptContents
-						page={page}
-						active={Boolean(session.activeTurn)}
-						shimmerTurn={shimmerTurn}
-						loadingOlder={session.loadingOlder || (older?.loading ?? false)}
-						olderHistoryError={
-							session.olderHistoryError ??
-							(older?.failed ? t("agents.chat.historyBoundary") : undefined)
-						}
-						// The store's own older rows come first; past them, the
-						// provider transcript's.
-						onLoadOlder={
-							storePage?.hasMore ? session.loadOlder : loadOlderHistory
-						}
-						renderPending={renderPending}
-					/>
+					<ChatAttachmentTargetContext.Provider value={attachmentTarget}>
+						<TranscriptContents
+							page={page}
+							active={Boolean(session.activeTurn)}
+							shimmerTurn={shimmerTurn}
+							loadingOlder={session.loadingOlder || (older?.loading ?? false)}
+							olderHistoryError={
+								session.olderHistoryError ??
+								(older?.failed ? t("agents.chat.historyBoundary") : undefined)
+							}
+							// The store's own older rows come first; past them, the
+							// provider transcript's.
+							onLoadOlder={
+								storePage?.hasMore ? session.loadOlder : loadOlderHistory
+							}
+							renderPending={renderPending}
+						/>
+					</ChatAttachmentTargetContext.Provider>
 				</ProviderHistoryGapContext.Provider>
 				{children}
 			</ChatTurnFailureSurfaceProvider>

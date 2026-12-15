@@ -69,12 +69,28 @@ vi.mock("@/lib/platform/clipboardImagePaste", () => ({
 vi.mock("@/lib/ipc", () => ({
 	readClipboardImage: vi.fn(async () => null),
 	saveChatAttachments: vi.fn(async () => ["/saved/pasted-1.png"]),
+	prepareTrustedSshTarget: vi.fn(async () => ({
+		schemaVersion: 1,
+		hostId: "host-1",
+		host: "devbox.test",
+		port: 22,
+		user: "dev",
+		auth: "key",
+		hostKeyFingerprints: ["SHA256:fixture"],
+	})),
+	uploadSshFilesToTempDirectory: vi.fn(async () => [
+		"/tmp/dure-drop-1/pasted-1.png",
+	]),
 }));
 
-vi.mock("@/lib/files/sessionFileTransfer", () => ({
-	saveSessionFiles: vi.fn(async () => ["/tmp/dure-drop-1/pasted-1.png"]),
-}));
-
+const devboxHost = {
+	id: "host-1",
+	name: "devbox",
+	host: "devbox.test",
+	port: 22,
+	user: "dev",
+	auth: "key" as const,
+};
 const onDevbox: ChatAttachmentTarget = {
 	kind: "host",
 	hostId: "host-1",
@@ -141,7 +157,7 @@ describe("ChatComposer foreground scheduling", () => {
 describe("ChatComposer attachments", () => {
 	afterEach(() => cleanup());
 
-	it.each(["runtime", "attachment target"])("retires a pending image capture when its %s changes", async (change) => {
+	it.each(["its runtime changes", "the conversation stops taking files"])("retires a pending image capture when %s", async (change) => {
 		const { resolvePaste } = await import("@/lib/platform/clipboardImagePaste");
 		let finish!: (value: Awaited<ReturnType<typeof resolvePaste>>) => void;
 		vi.mocked(resolvePaste).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -153,12 +169,12 @@ describe("ChatComposer attachments", () => {
 		fireEvent.change(screen.getByRole("textbox"), { target: { value: "Describe" } });
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		const next = session("claude");
-		if (change === "runtime") next.page!.binding.runtime.runtimeGeneration = "replacement";
+		if (change === "its runtime changes") next.page!.binding.runtime.runtimeGeneration = "replacement";
 		view.rerender(
 			<ChatComposer
 				session={next}
 				disabled={false}
-				attachmentTarget={change === "runtime" ? undefined : CHAT_ATTACHMENTS_UNAVAILABLE}
+				attachmentTarget={change === "its runtime changes" ? undefined : CHAT_ATTACHMENTS_UNAVAILABLE}
 			/>,
 		);
 		await act(async () => { finish({ kind: "image", dataB64: "QUJD", ext: "png" }); });
@@ -366,10 +382,10 @@ describe("ChatComposer attachments", () => {
 
 describe("ChatComposer attachments for an agent on a Host", () => {
 	beforeEach(async () => {
-		const { saveChatAttachments } = await import("@/lib/ipc");
-		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		const { saveChatAttachments, uploadSshFilesToTempDirectory } = await import("@/lib/ipc");
 		vi.mocked(saveChatAttachments).mockClear();
-		vi.mocked(saveSessionFiles).mockClear();
+		vi.mocked(uploadSshFilesToTempDirectory).mockClear();
+		useStore.setState({ sshHosts: [{ ...devboxHost }] });
 	});
 	afterEach(() => cleanup());
 
@@ -391,14 +407,14 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 	}
 
 	it("uploads the files to the Host and sends their paths there", async () => {
-		const { saveChatAttachments } = await import("@/lib/ipc");
-		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		const { saveChatAttachments, uploadSshFilesToTempDirectory } = await import("@/lib/ipc");
 		const value = session("claude");
 		await attachAndSend(value, "look at this");
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalled());
-		expect(saveSessionFiles).toHaveBeenCalledWith("host-1", [
-			expect.objectContaining({ fileName: expect.stringMatching(/pasted-.*\.png/) }),
-		]);
+		expect(uploadSshFilesToTempDirectory).toHaveBeenCalledWith(
+			expect.objectContaining({ host: "devbox.test", user: "dev" }),
+			[expect.objectContaining({ fileName: expect.stringMatching(/pasted-.*\.png/) })],
+		);
 		expect(saveChatAttachments).not.toHaveBeenCalled();
 		expect(vi.mocked(value.send).mock.calls[0]?.[0]).toBe(
 			"look at this\n\nRead the attached image 1 before starting: /tmp/dure-drop-1/pasted-1.png",
@@ -406,9 +422,9 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 	});
 
 	it("says the files are uploading, and keeps them in place, until they are there", async () => {
-		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		const { uploadSshFilesToTempDirectory: upload } = await import("@/lib/ipc");
 		let finish!: (paths: string[]) => void;
-		vi.mocked(saveSessionFiles).mockImplementationOnce(
+		vi.mocked(upload).mockImplementationOnce(
 			() => new Promise<string[]>((resolve) => { finish = resolve; }),
 		);
 		const value = session("claude");
@@ -430,18 +446,27 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 	});
 
 	it("names the Host when an upload fails and keeps the message and its files to send again", async () => {
-		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
-		vi.mocked(saveSessionFiles).mockRejectedValueOnce(
-			"ssh: connect to host devbox port 22: Connection refused",
+		const { uploadSshFilesToTempDirectory: upload } = await import("@/lib/ipc");
+		vi.mocked(upload).mockRejectedValueOnce(
+			"dropped_files_remote_directory_create_failed: mktemp: Permission denied",
 		);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const value = session("claude");
 		await attachAndSend(value, "look at this");
 		const sentence = await screen.findByText(
 			t("agents.chat.attachmentUploadFailed", { host: "devbox" }),
 		);
-		expect(sentence.textContent).toContain(
-			"ssh: connect to host devbox port 22: Connection refused",
+		// Only the sentence is the alert's; the system's words follow it,
+		// quieter, and the command's code stays in the log.
+		const cause = screen.getByText("mktemp: Permission denied");
+		expect(sentence.contains(cause)).toBe(true);
+		expect(cause.className).toContain("text-muted-foreground");
+		expect(sentence.textContent).not.toContain("dropped_files_");
+		expect(warn).toHaveBeenCalledWith(
+			"[chat] attachments not saved",
+			"dropped_files_remote_directory_create_failed: mktemp: Permission denied",
 		);
+		warn.mockRestore();
 		expect(value.send).not.toHaveBeenCalled();
 		expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
 			"look at this",
@@ -453,18 +478,18 @@ describe("ChatComposer attachments for an agent on a Host", () => {
 
 		fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 		await vi.waitFor(() => expect(value.send).toHaveBeenCalledTimes(1));
-		expect(saveSessionFiles).toHaveBeenCalledTimes(2);
+		expect(upload).toHaveBeenCalledTimes(2);
 	});
 
 	it("does not send files uploaded to a Host the agent no longer runs on", async () => {
-		const { saveSessionFiles } = await import("@/lib/files/sessionFileTransfer");
+		const { uploadSshFilesToTempDirectory: upload } = await import("@/lib/ipc");
 		let finish!: (paths: string[]) => void;
-		vi.mocked(saveSessionFiles).mockImplementationOnce(
+		vi.mocked(upload).mockImplementationOnce(
 			() => new Promise<string[]>((resolve) => { finish = resolve; }),
 		);
 		const value = session("claude");
 		const view = await attachAndSend(value, "look at this");
-		await vi.waitFor(() => expect(saveSessionFiles).toHaveBeenCalled());
+		await vi.waitFor(() => expect(upload).toHaveBeenCalled());
 		view.rerender(
 			<ChatComposer
 				session={value}

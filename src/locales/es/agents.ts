@@ -206,6 +206,8 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.open": "Abrir {name}",
 	"agents.chat.image.unavailable": "Imagen no disponible",
 	"agents.chat.image.unavailableCount": "{count} imágenes no disponibles",
+	"agents.chat.image.sentToHost": "Imagen enviada a {host}",
+	"agents.chat.image.sentToHostCount": "{count} imágenes enviadas a {host}",
 	"agents.chat.image.count": "{count} imágenes",
 	"agents.chat.queuedHint": "Se envía al terminar el turno actual",
 	"agents.chat.queuedRemove": "Descartar mensaje en cola",

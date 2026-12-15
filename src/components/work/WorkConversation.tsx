@@ -92,6 +92,7 @@ function WorkChatConversation({
 		<AgentChatTranscript
 			session={session}
 			typography={{ fontSize, lineHeight }}
+			attachmentTarget={attachmentTarget}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}

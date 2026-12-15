@@ -206,6 +206,8 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.image.open": "Open {name}",
 	"agents.chat.image.unavailable": "Image unavailable",
 	"agents.chat.image.unavailableCount": "{count} images unavailable",
+	"agents.chat.image.sentToHost": "Image sent to {host}",
+	"agents.chat.image.sentToHostCount": "{count} images sent to {host}",
 	"agents.chat.image.count": "{count} images",
 	"agents.chat.queuedHint": "Sends when the current turn finishes",
 	"agents.chat.queuedRemove": "Discard queued message",

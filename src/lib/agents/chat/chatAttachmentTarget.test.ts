@@ -1,21 +1,15 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
 	CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	CHAT_ATTACHMENTS_UNAVAILABLE,
 	chatAttachmentTarget,
 	presentChatAttachmentFailure,
 	sameChatAttachmentTarget,
-	saveChatAttachmentFiles,
 } from "@/lib/agents/chat/chatAttachmentTarget";
 import { ExternalFileDropError } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
-import { saveChatAttachments } from "@/lib/ipc";
-import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Project } from "@/types";
-
-vi.mock("@/lib/ipc", () => ({ saveChatAttachments: vi.fn() }));
-vi.mock("@/lib/files/sessionFileTransfer", () => ({ saveSessionFiles: vi.fn() }));
 
 const local: Project = {
 	id: "local-project",
@@ -34,10 +28,6 @@ const onServer: Project = {
 };
 const hosts = [{ id: "host-1", name: "devbox" }];
 const devbox = { kind: "host", hostId: "host-1", hostName: "devbox" } as const;
-const files = [
-	{ fileName: "before.png", dataB64: "AQI=" },
-	{ fileName: "build.log", dataB64: "Aw==" },
-];
 
 describe("where a Chat agent's attachments go", () => {
 	it("goes where the agent runs: this computer, or the Host of its server project", () => {
@@ -82,49 +72,26 @@ describe("where a Chat agent's attachments go", () => {
 	});
 });
 
-describe("saving a Chat message's files", () => {
-	beforeEach(() => {
-		vi.mocked(saveChatAttachments).mockReset();
-		vi.mocked(saveSessionFiles).mockReset();
-	});
-
-	it("keeps them with this app's chat attachments on this computer", async () => {
-		vi.mocked(saveChatAttachments).mockResolvedValue([
-			"/home/a/.dure/chat-attachments/interaction-1/0-before.png",
-			"/home/a/.dure/chat-attachments/interaction-1/1-build.log",
-		]);
-		await expect(
-			saveChatAttachmentFiles(CHAT_ATTACHMENTS_ON_THIS_COMPUTER, "interaction-1", files),
-		).resolves.toHaveLength(2);
-		expect(saveChatAttachments).toHaveBeenCalledWith("interaction-1", files);
-		expect(saveSessionFiles).not.toHaveBeenCalled();
-	});
-
-	it("uploads them to the agent's Host and answers their paths there", async () => {
-		const paths = ["/tmp/dure-drop-1/before.png", "/tmp/dure-drop-1/build.log"];
-		vi.mocked(saveSessionFiles).mockResolvedValue(paths);
-		await expect(
-			saveChatAttachmentFiles(devbox, "interaction-1", files),
-		).resolves.toEqual(paths);
-		expect(saveSessionFiles).toHaveBeenCalledWith("host-1", files);
-		expect(saveChatAttachments).not.toHaveBeenCalled();
-	});
-
-	it("refuses an answer that is not one absolute path per file", async () => {
-		vi.mocked(saveSessionFiles).mockResolvedValue(["relative/before.png"]);
-		await expect(
-			saveChatAttachmentFiles(devbox, "interaction-1", files),
-		).rejects.toBeInstanceOf(ExternalFileDropError);
-	});
-});
-
 describe("a failed save", () => {
-	it("names the Host an upload failed to and keeps what failed as the detail", () => {
+	it("names the Host an upload failed to, with the system's words as the cause and no command code", () => {
+		const message = t("agents.chat.attachmentUploadFailed", { host: "devbox" });
 		expect(
-			presentChatAttachmentFailure(devbox, "ssh: Connection refused"),
+			presentChatAttachmentFailure(
+				devbox,
+				"dropped_files_remote_directory_create_failed: mktemp: failed to create directory via template '/tmp/dure-drop.XXXXXX': Permission denied",
+			),
 		).toEqual({
-			message: t("agents.chat.attachmentUploadFailed", { host: "devbox" }),
-			detail: "ssh: Connection refused",
+			message,
+			cause: "mktemp: failed to create directory via template '/tmp/dure-drop.XXXXXX': Permission denied",
+		});
+		expect(
+			presentChatAttachmentFailure(devbox, "Authentication failed for 'dev'; attempted: ssh-agent (none)"),
+		).toEqual({
+			message,
+			cause: "Authentication failed for 'dev'; attempted: ssh-agent (none)",
+		});
+		expect(presentChatAttachmentFailure(devbox, "session_file_host_changed")).toEqual({
+			message,
 		});
 	});
 
