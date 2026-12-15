@@ -92,7 +92,7 @@ describe("dure send --track to a Chat agent the app lists", () => {
       expect(c.failures).toEqual([]);
       expect(c.send).not.toHaveBeenCalled();
       expect(c.sendTracked).not.toHaveBeenCalled();
-      expect(c.sendDelivery).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-chat", chat: true }));
+      expect(c.sendDelivery).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-chat", chat: true }), c.f.backend);
       expect(c.targetBackend).toHaveBeenCalledWith(expect.objectContaining({ id: "agent-chat",
         interactionProfile: expect.objectContaining({ backendProfileId: "local" }) }));
       const [start] = c.f.writes();
