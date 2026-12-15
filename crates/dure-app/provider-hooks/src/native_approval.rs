@@ -12,8 +12,8 @@
 use std::path::{Component, Path};
 
 use hmux_session_protocol::{
-    AgentApprovalDialog, AgentApprovalDialogDrawing, AgentQuestionRequest,
-    is_program_status_format_char,
+    AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentApprovalRequest,
+    AgentQuestionRequest, is_program_status_format_char,
 };
 use serde_json::{Map, Value};
 
@@ -27,6 +27,10 @@ pub enum ClaudePermissionPrompt {
     Question(Option<AgentQuestionRequest>),
     /// An approval, with its content when it is a plain approve/deny prompt.
     Approval(Option<NativeApprovalPrompt>),
+    /// `ExitPlanMode`, the plan review: Claude asks it with options of its own,
+    /// and the request names only the dialog it is asked in, where a person
+    /// answers it.
+    Plan(AgentApprovalRequest),
 }
 
 /// A plain approve/deny prompt a chat can show and answer.
@@ -42,9 +46,10 @@ pub struct NativeApprovalPrompt {
     pub dialog: Option<AgentApprovalDialog>,
 }
 
-/// Tools whose permission prompt is not a plain approve/deny question: the
-/// plan review has its own options.
-const CLAUDE_UNANSWERABLE_TOOLS: &[&str] = &["ExitPlanMode"];
+/// The tool whose permission prompt is the plan review, and the name Claude
+/// Code 2.1.346 gives its dialog in plan mode.
+const CLAUDE_PLAN_TOOL: &str = "ExitPlanMode";
+const CLAUDE_PLAN_DIALOG_NAME: &str = "approve plan";
 
 /// The input field that says what each tool acts on. Other tools show their
 /// whole input.
@@ -103,6 +108,7 @@ fn claude_dialog(
             .flatten()
             .filter(AgentApprovalDialogDrawing::is_valid)
             .map(Box::new),
+        terminal_only: false,
     };
     dialog.is_valid().then_some(dialog)
 }
@@ -326,7 +332,10 @@ pub fn claude_permission_prompt(
     if tool_name == "AskUserQuestion" {
         return ClaudePermissionPrompt::Question(claude_question_request(event));
     }
-    if tool_name.is_empty() || CLAUDE_UNANSWERABLE_TOOLS.contains(&tool_name) {
+    if tool_name == CLAUDE_PLAN_TOOL {
+        return ClaudePermissionPrompt::Plan(claude_plan_request());
+    }
+    if tool_name.is_empty() {
         return ClaudePermissionPrompt::Approval(None);
     }
     let input = event.get("tool_input");
@@ -354,6 +363,23 @@ pub fn claude_permission_prompt(
         whole,
         dialog: claude_dialog(event, tool_name, &text),
     }))
+}
+
+/// The plan review as the Host follows it: by its dialog, which says all of
+/// it. What the plan says is in the terminal, or in a file Claude saved it to.
+fn claude_plan_request() -> AgentApprovalRequest {
+    AgentApprovalRequest {
+        tool_name: CLAUDE_PLAN_TOOL.into(),
+        summary: String::new(),
+        choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        whole: false,
+        dialog: Some(AgentApprovalDialog {
+            name: CLAUDE_PLAN_DIALOG_NAME.into(),
+            drawing: None,
+            terminal_only: true,
+        }),
+        dialog_name: None,
+    }
 }
 
 /// Whether `field` says all of `tool_name`'s input but its asides.
@@ -834,11 +860,31 @@ mod tests {
             prompt(serde_json::json!({ "tool_name": "AskUserQuestion" })),
             ClaudePermissionPrompt::Question(None)
         );
-        for event in [
-            serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": "p" } }),
-            serde_json::json!({ "tool_input": { "command": "ls" } }),
+        assert_eq!(
+            prompt(serde_json::json!({ "tool_input": { "command": "ls" } })),
+            ClaudePermissionPrompt::Approval(None)
+        );
+    }
+
+    /// Claude Code 2.1.346 reports the plan with no input at all, and names
+    /// its dialog `approve plan` (`scripts/qa/claude-approval-dialogs.py`).
+    #[test]
+    fn the_plan_review_names_only_the_dialog_it_is_asked_in() {
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({ "plan": "# Plan" }),
         ] {
-            assert_eq!(prompt(event), ClaudePermissionPrompt::Approval(None));
+            let ClaudePermissionPrompt::Plan(request) =
+                prompt(serde_json::json!({ "tool_name": "ExitPlanMode", "tool_input": input }))
+            else {
+                panic!("the plan review is its own prompt");
+            };
+            assert!(request.is_valid());
+            assert_eq!(request.tool_name, "ExitPlanMode");
+            assert_eq!((request.summary.as_str(), request.whole), ("", false));
+            let dialog = request.dialog.unwrap();
+            assert_eq!(dialog.name, "approve plan");
+            assert!(dialog.terminal_only && dialog.drawing.is_none());
         }
     }
 

@@ -5215,6 +5215,7 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
                 })),
+                terminal_only: false,
             }),
             dialog_name: None,
         }),
@@ -7374,7 +7375,15 @@ exit "$?"
             !output.status.success(),
             "lost receipt became success: {output:?}"
         );
-        assert!(output.stdout.is_empty(), "{output:?}");
+        // A lost receipt is reported as a failure whose outcome is unknown,
+        // never as nothing sent.
+        let failure: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(failure["apiVersion"], "dure.send/v1", "{failure}");
+        assert_eq!(failure["ok"], false, "{failure}");
+        assert_eq!(
+            failure["error"]["deliveryState"], "outcome_unknown",
+            "{failure}"
+        );
         assert!(!output.stderr.is_empty(), "{output:?}");
         let receipt: serde_json::Value =
             serde_json::from_slice(&fs::read(&dropped).unwrap()).unwrap();

@@ -2,8 +2,8 @@
  * `dure profiles messages <ID> [on [--scope any] | off]` (#1799): the
  * person's consent that agents on the backend a profile reaches may leave
  * messages for agents on this computer. This computer's backend keeps the
- * consent (`client_link.v1`). Nothing reads a remote backend's messages yet;
- * what does will read them only while the consent holds.
+ * consent (`client_link.v1`), and while it holds keeps a link to that
+ * backend that reads the messages left there. Nothing delivers them yet.
  *
  * The backend asks the person itself. On macOS it always shows the system's
  * prompt (Touch ID or the account password), naming the server, the agents
@@ -34,8 +34,9 @@ Records your consent that agents on the backend profile <ID> reaches may leave
 messages for agents on this computer: by default only for the agents this
 computer introduced to that backend, with --scope any for any of yours. This
 computer's backend keeps the consent, and it holds only while the profile
-points at the same host, port and user and pins the same host key. Nothing
-reads a remote backend's messages yet, so no message arrives because of it.
+points at the same host, port and user and pins the same host key. While it
+holds, this computer's backend reads the messages left for it there, but
+nothing delivers them yet, so no message arrives because of it.
 On a Mac, this computer's backend asks you itself, at the system's prompt
 (Touch ID or your password), naming the server's host, port and user, which of
 your agents it opens up, and a code this command shows you once the prompt is
@@ -162,7 +163,34 @@ function reachOf(scope) {
   return scope === "any" ? "any of your agents" : "the agents this computer introduced to it";
 }
 
-const NOTHING_READS = "Nothing reads that backend's messages yet.";
+const NOTHING_DELIVERS = "Nothing delivers that backend's messages yet.";
+
+/** What a consent's link is doing, in this computer's words. */
+const LINK_FAILURES = {
+  unsupported: "that backend can't keep messages for this computer; update Dure there, then add the profile again",
+  refused: "that backend refused this computer's reads",
+  unreachable: "that backend couldn't be reached",
+  malformed: "that backend answered with something this computer won't read",
+  stale: "that backend didn't match its profile; if it was updated since the profile was added, add the profile again",
+  moved: "the profile points elsewhere than the consent was given for",
+  local: "this computer couldn't keep what the link needs",
+};
+
+function describeLink(link) {
+  if (!link) return "Not linked yet.";
+  const why = LINK_FAILURES[link.lastFailure] ?? "it failed";
+  if (link.phase === "parked") {
+    return `Not linked: ${why}. It tries again in a few minutes, or when a consent changes.`;
+  }
+  if (link.phase === "retrying") {
+    return `Not linked now: ${why} (${link.failuresInARow} in a row). It tries again by itself.`;
+  }
+  if (link.phase !== "reading" || link.lastReadAtMs === null || link.lastReadAtMs === undefined) {
+    return "Linking to that backend.";
+  }
+  return `Linked: last read ${new Date(link.lastReadAtMs).toISOString()}; ${link.readUndelivered} ` +
+    `message${link.readUndelivered === 1 ? "" : "s"} read there since the link began.`;
+}
 
 function describe(profileId, entry, keyUsable) {
   if (!entry) return `No consent to messages from agents on ${profileId}.\n`;
@@ -173,7 +201,8 @@ function describe(profileId, entry, keyUsable) {
     : "the profile now points elsewhere or pins another host key, it was given at a terminal and this Mac takes " +
       "consent only at its prompt, or it wasn't sealed by this computer's backend";
   return holds
-    ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ${NOTHING_READS}\n`
+    ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ` +
+      `${describeLink(entry.link)} ${NOTHING_DELIVERS}\n`
     : `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)} was given at ${given}, but no ` +
       `longer holds: ${why}. Give it again with dure profiles messages ${profileId} on.\n`;
 }
@@ -244,7 +273,7 @@ export async function runProfileMessages(rest, {
     body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
     recorded = await call(backend, request, "client_link.consent.put", body);
   }
-  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_READS}\n` +
+  stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${NOTHING_DELIVERS}\n` +
     (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
   return 0;
 }

@@ -67,7 +67,8 @@ pub use execution_location::ExecutionLocationObservation;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
 pub use process_load::ProcessLoadObservation;
-use provider_prompt::{AskedRequest, ProviderPrompt};
+pub use provider_prompt::APPROVAL_ANSWER_DELAY;
+use provider_prompt::{AnswerableSince, AskedRequest, ProviderPrompt};
 use reported_prompt::PromptRequest;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use terminal_dialog::SignInConfirmation;
@@ -644,6 +645,10 @@ pub struct TerminalReplay {
     // on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
     attention_input_since_raised: bool,
+    // Since when the raised approval's dialog takes an answer from outside
+    // the terminal, for the attention it is raised as. Host-owned and not on
+    // the wire. See `attention_response_waits`.
+    answerable_since: Option<AnswerableSince>,
     // The question or approval prompt the provider last reported: waiting for
     // the program to show it, open, left once its dialog closed, or closed.
     // Host-owned and not on the wire: it follows the attention episode like
@@ -992,6 +997,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
+            answerable_since: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1053,6 +1059,7 @@ impl TerminalReplay {
             fresh_agent_prompt_consumed: false,
             interrupt_requested: false,
             attention_input_since_raised: false,
+            answerable_since: None,
             provider_prompt: ProviderPrompt::default(),
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
@@ -1220,6 +1227,7 @@ impl TerminalReplay {
             self.line_view.program_drew();
         }
         let line_changed = self.read_person_line(received_at);
+        self.follow_answerable_dialog(received_at, false);
         let agent_runtime_state = if program_status.records_changed {
             self.program_status_changed(program_status.dialog_closed, received_at)?
         } else if line_changed || self.offered_dialog_appears() {

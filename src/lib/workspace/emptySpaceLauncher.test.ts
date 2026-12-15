@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
 	agentLaunchPlan,
 	defaultLaunchDirectory,
-	displayLaunchPath,
 	providerLaunchRows,
 	terminalLaunchPlan,
 } from "@/lib/workspace/emptySpaceLauncher";
@@ -128,19 +127,5 @@ describe("launch plans", () => {
 				"/Users/dev",
 			),
 		).toEqual({ kind: "agent-dialog", provider: "claude" });
-	});
-});
-
-describe("displayLaunchPath", () => {
-	it("홈 아래 경로는 ~로 줄인다", () => {
-		expect(displayLaunchPath("/Users/dev/repo", "/Users/dev")).toBe("~/repo");
-		expect(displayLaunchPath("/Users/dev", "/Users/dev")).toBe("~");
-	});
-
-	it("홈을 모르거나 경계가 어긋나면 원본 그대로다", () => {
-		expect(displayLaunchPath("/Users/dev/repo", null)).toBe("/Users/dev/repo");
-		expect(displayLaunchPath("/Users/devx/repo", "/Users/dev")).toBe(
-			"/Users/devx/repo",
-		);
 	});
 });

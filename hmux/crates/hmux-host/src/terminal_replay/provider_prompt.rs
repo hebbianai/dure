@@ -77,6 +77,21 @@ const MAX_WAITING_PROMPTS: usize = 16;
 /// More names than this of requests nothing waits for are not told apart.
 const MAX_FORGOTTEN_NAMES: usize = 1024;
 
+/// How long an answer waits after the Host first saw its dialog take one.
+/// Claude Code drops a key typed into a dialog it drew moments before: in
+/// 2.1.346, `1` sent within about 125 ms of the drawing is lost, and from
+/// about 150 ms on it is taken.
+pub const APPROVAL_ANSWER_DELAY: Duration = Duration::from_millis(500);
+
+/// Since when the raised approval's dialog takes an answer, and for which
+/// attention.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AnswerableSince {
+    attention_id: String,
+    dialog: String,
+    since: Instant,
+}
+
 /// What a fold knows of the request a prompt asks.
 #[derive(Clone, Debug)]
 pub(super) enum AskedRequest {
@@ -228,7 +243,8 @@ impl ProviderPrompt {
     /// `asked`, reported at `now`, waits for its dialog. So does a raised
     /// prompt that this leaves unsure: the dialog on the terminal may be
     /// either's. An approval that says nothing of itself, beside a raised one,
-    /// is the provider's own notice of that.
+    /// is the provider's own notice of that. One that names only its dialog,
+    /// such as Claude Code's plan review, is its own.
     fn wait(&mut self, asked: ReportedPrompt, until: Option<Instant>, now: Instant) {
         if let PromptEpisode::Open {
             prompt: Some(raised),
@@ -361,6 +377,50 @@ impl TerminalReplay {
             .then_some(dialog)
     }
 
+    /// The attention and the dialog that would take an answer now.
+    fn answerable_attention(&self) -> Option<(&str, &str)> {
+        let dialog = self.answerable_dialog()?;
+        let attention_id = self.agent_runtime_state.as_ref()?.attention_id.as_deref()?;
+        Some((attention_id, &dialog.name))
+    }
+
+    /// Follows, at `now`, since when the raised approval's dialog takes an
+    /// answer. Output only starts that, as a frame drawn in several reads may
+    /// show the dialog in part for a moment; a projection the program, the
+    /// provider or the poll leads to (`may_end`) also ends it. Nothing is
+    /// read in the middle of an update.
+    pub(super) fn follow_answerable_dialog(&mut self, now: Instant, may_end: bool) {
+        if self.synchronized_update.is_open() {
+            return;
+        }
+        let followed = match (self.answerable_attention(), &self.answerable_since) {
+            (Some((attention_id, dialog)), Some(since))
+                if since.attention_id == attention_id && since.dialog == dialog =>
+            {
+                return;
+            }
+            (Some((attention_id, dialog)), _) => Some(AnswerableSince {
+                attention_id: attention_id.into(),
+                dialog: dialog.into(),
+                since: now,
+            }),
+            (None, _) if may_end => None,
+            (None, _) => return,
+        };
+        self.answerable_since = followed;
+    }
+
+    /// When an answer to `attention_id` may be written: `APPROVAL_ANSWER_DELAY`
+    /// after its dialog first took one, as the program might drop a key
+    /// before. None where it is not that attention's dialog that takes one,
+    /// or the Host did not follow since when: nothing waits then.
+    pub(super) fn answer_ready_at(&self, attention_id: &str) -> Option<Instant> {
+        let (current, dialog) = self.answerable_attention()?;
+        let since = self.answerable_since.as_ref()?;
+        (current == attention_id && since.attention_id == current && since.dialog == dialog)
+            .then(|| since.since + APPROVAL_ANSWER_DELAY)
+    }
+
     fn screen_shows(&self, drawing: &AgentApprovalDialogDrawing) -> bool {
         let (rows, _) = self.terminal.size();
         (0..rows)
@@ -409,7 +469,7 @@ impl TerminalReplay {
             .map_or_else(
                 || {
                     // Nothing says the request's dialog is on the terminal.
-                    let request = report.request().map(PromptRequest::unshown);
+                    let request = report.request().and_then(PromptRequest::unshown);
                     (report.clone().asking(request), None)
                 },
                 |(seen, prompt)| (seen, Some(prompt)),

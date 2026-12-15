@@ -825,6 +825,24 @@ impl TerminalReplay {
                         .is_some_and(|key| self.takes_answer(key))))
     }
 
+    /// Whether `response` waits at `now` before its key is written: the
+    /// dialog it answers took an answer only a moment ago, and the program
+    /// could drop the key (`APPROVAL_ANSWER_DELAY`). It is admitted again
+    /// once it waited (`attention_response_admitted`).
+    #[must_use]
+    pub fn attention_response_waits(&self, response: &AttentionResponse, now: Instant) -> bool {
+        self.attention_response_ready_at(response)
+            .is_some_and(|ready_at| now < ready_at)
+    }
+
+    /// When `response` may be written, if it waits for that at all; see
+    /// `attention_response_waits`.
+    #[must_use]
+    pub fn attention_response_ready_at(&self, response: &AttentionResponse) -> Option<Instant> {
+        response.key.as_ref()?;
+        self.answer_ready_at(&response.expected_attention_id)
+    }
+
     fn observed_attention(&self) -> AgentRuntimeAttention {
         self.agent_runtime_state
             .as_ref()

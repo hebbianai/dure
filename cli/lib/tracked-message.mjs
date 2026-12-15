@@ -7,6 +7,7 @@ import { BackendTransportError, backendTransportErrorReport, performBackendProfi
 import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts/orchestration-envelope.mjs";
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
+import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { sessionExitedError } from "./send-target-exited.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
@@ -33,6 +34,7 @@ function refusalReason(error) {
 }
 
 export const MESSAGE_NOT_STORED = "message_not_stored";
+const CONTEXT_UNAVAILABLE = "dure_send_context_unavailable";
 
 /** One exact read that settles a failed open, as long as one default
  * `dure wait --message` read. The open may have taken the backend's whole
@@ -79,14 +81,21 @@ export function readMessageTracking(file) {
 
 /** Keeps a tracked send's exact read authority in a new private file (0600)
  * among the CLI's message receipts, and returns its path. */
+/** Keeps a message's private tracking file, before the message is sent: a
+ * file that cannot be kept sends nothing. */
 export function writeMessageTracking({ environment, name, value }) {
-  const root = path.dirname(resolveBackendProfilesPath({ environment }));
-  ensureAppRoot(root);
-  const directory = path.join(root, "message-receipts");
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const receiptPath = path.join(directory, `${name}.json`);
-  fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });
-  return receiptPath;
+  try {
+    const root = path.dirname(resolveBackendProfilesPath({ environment }));
+    ensureAppRoot(root);
+    const directory = path.join(root, "message-receipts");
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const receiptPath = path.join(directory, `${name}.json`);
+    fs.writeFileSync(receiptPath, JSON.stringify(value), { flag: "wx", mode: 0o600 });
+    return receiptPath;
+  } catch (error) {
+    throw new SendFailure("dure_send_untracked",
+      `Could not keep the message's tracking file (${error?.code ?? "write_failed"}). Nothing was sent.`, { cause: error });
+  }
 }
 
 const MESSAGE_SENDER_CAPABILITY = "orchestration.interaction.sender_v1";
@@ -113,13 +122,13 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   // A sender that asked to replace must never believe it did: an older
   // backend would keep both messages' wakes.
   if (sender?.replaceKey !== undefined && !advertises(backend, MESSAGE_REPLACE_KEY_CAPABILITY)) {
-    throw Object.assign(new Error("The backend does not record replace keys, so --replaces cannot take effect. Update Dure where the backend runs, or send without --replaces. Nothing was sent."), { code: "dure_send_replace_key_unsupported" });
+    throw new SendFailure("dure_send_replace_key_unsupported", "The backend does not record replace keys, so --replaces cannot take effect. Update Dure where the backend runs, or send without --replaces. Nothing was sent.");
   }
   const report = await querySession({ action: "show", ...target, backend, hmuxCommand });
   const live = report.session;
   // An exited Session keeps its exact generation but can no longer resolve a message context.
   if (!report.error && live?.liveness?.state === "exited") throw sessionExitedError(live.sessionId);
-  if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw new Error("Tracked send requires an observable exact managed Session. Nothing was sent.");
+  if (report.error || !live?.liveness?.exactGeneration || live.runtime?.sessionClass !== "managed") throw sendTargetUnavailable("Tracked send requires an observable exact managed Session. Nothing was sent.");
   const session = { sessionId: live.sessionId, workspaceId: live.workspaceId, providerId: live.provider.id, ...live.runtime.generation };
   let context;
   try {
@@ -130,12 +139,12 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     const detail = orchestrationFailureDetail(error);
     const guided = detail.message !== backendTransportErrorReport(error).error.message;
     const next = guided ? `. ${detail.message}` : "; check the target with dure ls --alive.";
-    throw Object.assign(new Error(`The message context of Session ${session.sessionId} is unavailable (${refusalReason(error)}). Nothing was sent${next}`), { code: "dure_send_context_unavailable", cause: error });
+    throw new SendFailure(CONTEXT_UNAVAILABLE, `The message context of Session ${session.sessionId} is unavailable (${refusalReason(error)}). Nothing was sent${next}`, { cause: error });
   }
   const interactionId = `message.${randomUUID()}`;
   const query = { schemaVersion: 1, authority: context.target.authority, interactionId,
     participant: context.coordinatorGrant.participant, readCapability: context.interactionCapability };
-  if (!query.readCapability || !context.endpointFence?.endpointRef) throw new Error("Exact message context unavailable. Nothing was sent.");
+  if (!query.readCapability || !context.endpointFence?.endpointRef) throw new SendFailure(CONTEXT_UNAVAILABLE, "Exact message context unavailable. Nothing was sent.");
   const receiptPath = writeMessageTracking({ environment, name: interactionId,
     value: { apiVersion: "dure.message-tracking/v1", backendId: backend.profile.id, session, query } });
   const accepted = (deliveries) => ({ sessionId: session.sessionId, workspaceId: session.workspaceId,
@@ -161,9 +170,9 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
   // in time keeps working on the request and may still store it.
   if (stored === false && failure instanceof BackendTransportError && failure.code === "backend_transport_remote_error") {
     fs.rmSync(receiptPath, { force: true });
-    throw Object.assign(new Error(`The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`), { cause: failure, code: "message_submission_refused" });
+    throw new SendFailure("message_submission_refused", `The backend refused the message (${refusalReason(failure)}). Nothing was stored, so it is safe to send again once the cause is resolved.`, { cause: failure });
   }
-  throw Object.assign(new Error(`Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json.`), { cause: failure, code: "message_submission_unknown", receiptPath });
+  throw new SendFailure("message_submission_unknown", `Message submission outcome is unknown (${refusalReason(failure)}): the message may be delivered, so do not resend. Read its state now with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json.`, { deliveryState: OUTCOME_UNKNOWN, cause: failure, receiptPath });
 }
 
 /** One exact read of a message whose open failed: its deliveries when the

@@ -254,6 +254,12 @@ export interface Agent {
    * phones (`agentNotificationMute.ts`). Absent means not muted. */
   notificationsMuted?: true;
   provider: Provider;
+  /** SSH Agents: the provider launch features (Claude Code's experimental
+   * Code Mode) this computer's launch defaults turned on when the Agent was
+   * registered. Every create and rehost of it on its host sends these, so a
+   * create sent again matches the request its Host started with. Absent:
+   * none, as for Agents registered before. */
+  launchFeatures?: readonly string[];
   projectId: string;
   /** cwd of the agent — its dedicated worktree, or the project root */
   worktreePath: string;
