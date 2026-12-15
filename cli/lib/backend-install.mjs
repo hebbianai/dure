@@ -13,9 +13,9 @@ import {
   hostReadinessScript,
   hostRollbackScript,
   hostSteps,
+  installSpace,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
   stepOutput,
   stepRefusal,
   stepRollsBack,
@@ -28,11 +28,12 @@ import {
 } from "./backend-profile-add.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
-import { debDataArchive, debInstalledSizeKiB } from "./deb-archive.mjs";
+import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
 import { linuxDebPackage } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
+  readReleaseAssetRange,
 } from "./release-download.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
@@ -53,6 +54,10 @@ import {
 //
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
+//
+// `dure backend install --check` makes the same refusals without changing the
+// host or downloading the package: it reads the host and the package's first
+// bytes, and says how much room the install needs there and how much is free.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -61,6 +66,8 @@ const ROLLBACK_DEADLINE_MS = 60_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+// The package's head that holds its control member, as the release builds it.
+const PACKAGE_HEAD_BYTES = 64 * 1024;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 const SOURCE_BUILD_FALLBACK =
   `To set this host up anyway, build the Dure CLI from source there and run dure backend activate: ${SOURCE_BUILD_GUIDE}`;
@@ -236,7 +243,7 @@ async function installRelease(
       ...(publicKey === undefined ? {} : { publicKey }),
     });
     const contents = readPackage(asset.file);
-    const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.installedSizeKiB);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
@@ -247,6 +254,30 @@ async function installRelease(
     return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** What release package `name` unpacks to, in KiB, as `readPackage` reads it
+ * from the downloaded package, read here from the package's first bytes
+ * alone. */
+async function releaseInstalledSizeKiB({ packageVersion, fetchImpl }, name) {
+  const read = (bytes) =>
+    readReleaseAssetRange({
+      version: packageVersion,
+      name,
+      range: () => [0, bytes - 1],
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+    });
+  try {
+    let found = debInstalledSizeFromHead(await read(PACKAGE_HEAD_BYTES));
+    if (found.needBytes !== undefined) {
+      found = debInstalledSizeFromHead(await read(found.needBytes));
+    }
+    if (found.sizeKiB === undefined) throw new Error("deb_archive_invalid");
+    return found.sizeKiB;
+  } catch (error) {
+    if (error instanceof ReleaseDownloadError) throw error;
+    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
   }
 }
 
@@ -297,6 +328,62 @@ export function installSshBackend(request, given) {
   return withRegisteredSshHost(request, hostDependencies, async (host) =>
     reportInstall("dure.backend.install", host, await installRelease(host, options), options),
   );
+}
+
+/**
+ * Whether `installSshBackend` would install this CLI's release on the host:
+ * the same refusals before the download, and the room it needs there,
+ * without changing the host or downloading the package. Resolves a report
+ * with `refusal` null when it would, and the refusal otherwise.
+ */
+export function checkSshBackendInstall(request, given) {
+  const [options, hostDependencies] = releaseOptions(given);
+  return withRegisteredSshHost(request, hostDependencies, async (host) => {
+    const assessed = assessHost(await readHostFacts(host.run), options);
+    const report = {
+      schemaVersion: 1,
+      apiVersion: API_VERSION,
+      kind: "dure.backend.install.check",
+      hostId: request.hostId,
+      release: { version: options.packageVersion },
+      space: null,
+      refusal: null,
+    };
+    const refused = (refusal) => {
+      const error = new BackendInstallError(refusal.code, { detail: refusal.detail });
+      return { code: error.code, message: error.message };
+    };
+    if (assessed.refusal) return { ...report, refusal: refused(assessed.refusal) };
+    const name = linuxDebPackage(assessed.arch, options.packageVersion);
+    const space = installSpace(assessed.freeKiB, await releaseInstalledSizeKiB(options, name));
+    return {
+      ...report,
+      release: { version: options.packageVersion, package: name },
+      space: {
+        neededBytes: space.neededKiB * 1024,
+        freeBytes: assessed.freeKiB === null ? null : assessed.freeKiB * 1024,
+      },
+      refusal: space.refusal ? refused(space.refusal) : null,
+    };
+  });
+}
+
+export function formatBackendInstallCheckReport({ hostId, release, space, refusal }) {
+  const megabytes = (bytes) => `${Math.ceil(bytes / (1024 * 1024))} MB`;
+  const room =
+    space === null
+      ? []
+      : [
+          `  needs ${megabytes(space.neededBytes)} there; ${
+            space.freeBytes === null ? "its free space is unknown" : `${megabytes(space.freeBytes)} free`
+          }`,
+        ];
+  return [
+    refusal === null
+      ? `Dure ${release.version} can be installed on SSH host ${hostId}`
+      : `Dure ${release.version} can't be installed on SSH host ${hostId}: ${refusal.message}`,
+    ...room,
+  ].join("\n");
 }
 
 /**

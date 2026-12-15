@@ -10,6 +10,12 @@
 //! working agents at the quick pace only while no screen is attached and a
 //! phone takes alerts or asked in the last two minutes. It leaves nudged
 //! reads to the alert watch.
+//!
+//! The alert watch writes the same rows, of every reading it is handed
+//! (`RowsWriter`), and reads the pass for them while its own task is behind:
+//! the approvals a phone answers from its alerts come from there in every
+//! build. While the watch keeps up, a nudged read after a phone answered
+//! takes the request away at once; otherwise the next pass does.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -17,7 +23,7 @@ use std::sync::Arc;
 use dure_app::AgentCheckpointBindingAuthorityV1;
 use dure_app_sqlite::NativeTerminalAgentV1;
 use dure_phone_hub::attention::Reading;
-use dure_phone_hub::watched_rows::{Read, WatchedRows};
+use dure_phone_hub::watched_rows::{self, Read, WatchedRows, Writer};
 use serde::Deserialize;
 
 use super::Alerting;
@@ -53,16 +59,110 @@ struct Revision {
     revision: u64,
 }
 
+/// What one reader of the pass writes of the hub's rows, in the pass's task:
+/// each reading it is handed, at once, so a row never waits on what the
+/// reader does next, and which agents a complete pass listed.
+pub(super) struct RowsWriter {
+    by: Writer,
+    /// The rows it writes in this pass, while its reader runs.
+    rows: Option<Arc<WatchedRows>>,
+    /// The agents this pass listed, by phone key.
+    listed: BTreeSet<String>,
+    /// The pass could not read the binding of an agent it listed: which
+    /// session it is bound to is not known, so nothing is let go.
+    unread: bool,
+}
+
+impl RowsWriter {
+    pub(super) fn new(by: Writer) -> Self {
+        Self {
+            by,
+            rows: None,
+            listed: BTreeSet::new(),
+            unread: false,
+        }
+    }
+
+    /// A pass starts, in which its reader writes `rows`, or, with none, no
+    /// longer writes.
+    pub(super) fn begin(&mut self, rows: Option<&Arc<WatchedRows>>) {
+        self.again();
+        if let (Some(before), Some(now)) = (&self.rows, rows)
+            && Arc::ptr_eq(before, now)
+        {
+            return;
+        }
+        if let Some(before) = self.rows.take() {
+            before.leaves(self.by);
+        }
+        if let Some(now) = rows {
+            now.joins(self.by);
+            self.rows = Some(Arc::clone(now));
+        }
+    }
+
+    /// A pass starts, in which its reader writes the same rows as in the
+    /// last.
+    pub(super) fn again(&mut self) {
+        self.listed.clear();
+        self.unread = false;
+    }
+
+    pub(super) fn writes(&self) -> bool {
+        self.rows.is_some()
+    }
+
+    /// The pass listed the agent bound to `key`.
+    pub(super) fn listed(&mut self, key: &str) {
+        self.listed.insert(key.to_owned());
+    }
+
+    /// The pass listed an agent whose binding it could not read.
+    pub(super) fn unread(&mut self) {
+        self.unread = true;
+    }
+
+    /// What `host` shows of an agent: a reading the rule cannot read lets
+    /// go of what was held of it.
+    pub(super) fn read(&self, host: &HostReading) {
+        let Some(rows) = &self.rows else {
+            return;
+        };
+        let key = &host.authority.binding.session_id;
+        let read = Reading::deserialize(&host.reported)
+            .ok()
+            .zip(Revision::deserialize(&host.reported).ok());
+        let Some((reading, Revision { revision })) = read else {
+            rows.forget(key);
+            return;
+        };
+        let approval = watched_rows::pending(&reading, &host.reported)
+            .map(|(attention_id, request)| watched_rows::approval(attention_id, &request));
+        rows.read(Read {
+            key,
+            workspace_id: &host.authority.runtime_workspace_id,
+            terminal_epoch: host.terminal_epoch(),
+            revision,
+            reading,
+            approval,
+            now_ms: watched_rows::now_ms(),
+        });
+    }
+
+    /// The pass ended: a complete one that read every listed binding keeps
+    /// only the agents it listed.
+    pub(super) fn finish(&self, complete: bool) {
+        if let Some(rows) = self.rows.as_ref().filter(|_| complete && !self.unread) {
+            rows.keep_only(&self.listed);
+        }
+    }
+}
+
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
     on: bool,
     now_ms: Clock,
-    /// The hub it reads for in this pass, while it runs.
-    reading: Option<Alerting>,
-    /// The rows it wrote last, to clear once it stops.
-    rows: Option<Arc<WatchedRows>>,
-    /// The agents this pass listed, by phone key.
-    listed: BTreeSet<String>,
+    rows: RowsWriter,
 }
 
 impl LiveStates {
@@ -75,16 +175,7 @@ impl LiveStates {
         Self {
             on,
             now_ms,
-            reading: None,
-            rows: None,
-            listed: BTreeSet::new(),
-        }
-    }
-
-    fn stop(&mut self) {
-        self.reading = None;
-        if let Some(rows) = self.rows.take() {
-            rows.clear();
+            rows: RowsWriter::new(Writer::Rows),
         }
     }
 }
@@ -100,23 +191,9 @@ impl HostReader for LiveStates {
             .then(|| state.phone_hub.alerting())
             .flatten()
             .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS, now));
-        self.listed.clear();
-        match alerting {
-            Some(alerting) => {
-                if let Some(rows) = &self.rows
-                    && !Arc::ptr_eq(rows, &alerting.rows)
-                {
-                    rows.clear();
-                }
-                self.rows = Some(Arc::clone(&alerting.rows));
-                self.reading = Some(alerting);
-                true
-            }
-            None => {
-                self.stop();
-                false
-            }
-        }
+        self.rows
+            .begin(alerting.as_ref().map(|alerting| &alerting.rows));
+        self.rows.writes()
     }
 
     fn wants(
@@ -125,37 +202,23 @@ impl HostReader for LiveStates {
         _: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        let Some(authority) = authority.filter(|_| self.reading.is_some()) else {
+        let Some(authority) = authority.filter(|_| self.rows.writes()) else {
             return false;
         };
-        self.listed.insert(authority.binding.session_id.clone());
+        self.rows.listed(&authority.binding.session_id);
         true
     }
 
+    fn unread(&mut self, _: &ServiceState, _: &NativeTerminalAgentV1) {
+        self.rows.unread();
+    }
+
     fn read(&mut self, _: &ServiceState, host: &HostReading) {
-        let Some(alerting) = &self.reading else {
-            return;
-        };
-        let key = &host.authority.binding.session_id;
-        let read = Reading::deserialize(&host.reported)
-            .ok()
-            .zip(Revision::deserialize(&host.reported).ok());
-        match read {
-            Some((reading, Revision { revision })) => alerting.rows.read(Read {
-                key,
-                workspace_id: &host.authority.runtime_workspace_id,
-                revision,
-                reading,
-                now_ms: (self.now_ms)(),
-            }),
-            None => alerting.rows.forget(key),
-        }
+        self.rows.read(host);
     }
 
     fn finish(&mut self, complete: bool) {
-        if complete && let Some(alerting) = &self.reading {
-            alerting.rows.keep_only(&self.listed);
-        }
+        self.rows.finish(complete);
     }
 
     /// Between two passes it reads the working agents while no screen is
@@ -164,7 +227,7 @@ impl HostReader for LiveStates {
     /// wait for the alert watch to look, and a read the watch sat out would
     /// answer that the session is not here (`Nudges::here`).
     fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
-        if self.reading.is_none() || between != Between::Quick {
+        if !self.rows.writes() || between != Between::Quick {
             return false;
         }
         state.phone_hub.alerting().is_some_and(|alerting| {
@@ -173,7 +236,7 @@ impl HostReader for LiveStates {
     }
 
     fn reads_working(&self) -> bool {
-        self.reading.is_some()
+        self.rows.writes()
     }
 }
 

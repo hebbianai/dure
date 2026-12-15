@@ -192,17 +192,22 @@ export function assessHost(
 }
 
 /** Room to stage the payload and install it, with the Claude chat runtime:
- * twice the package's installed size. */
-export function spaceRefusal(freeKiB, installedSizeKiB) {
+ * twice the package's installed size. Answers `neededKiB`, and a `refusal`
+ * when the host's home has less free, or did not say how much. The install
+ * refuses with it; `--check` reports both. */
+export function installSpace(freeKiB, installedSizeKiB) {
   const neededKiB = 2 * installedSizeKiB;
-  if (freeKiB !== null && freeKiB >= neededKiB) return null;
+  if (freeKiB !== null && freeKiB >= neededKiB) return { neededKiB, refusal: null };
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
-    code: "backend_install_disk_insufficient",
-    detail:
-      freeKiB === null
-        ? "the host did not report the free space in its home"
-        : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    neededKiB,
+    refusal: {
+      code: "backend_install_disk_insufficient",
+      detail:
+        freeKiB === null
+          ? "the host did not report the free space in its home"
+          : `the host's home has ${megabytes(freeKiB)} MB free; installing needs ${megabytes(neededKiB)} MB`,
+    },
   };
 }
 

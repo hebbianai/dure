@@ -20,12 +20,17 @@ read, such as a module of the `dure` CLI, is affected, the desktop job only when
 a crate it links or tests against is affected, the relay job only when the
 relay or the shared protocol it routes is affected, the shared-protocol job
 only when that protocol, the hub client, the team scenarios or a crate they
-build is affected, and the phone Rust job only when the phone's native crate
+build is affected, the phone Rust job only when the phone's native crate
 (`mobile/src-tauri`), its lockfile, a crate or file it compiles in, or the
-`hmux pair start` code its pairing tests run is affected. The Hmux local
+`hmux pair start` code its pairing tests run is affected, and the sampler job
+only when the process sampler (`crates/hebbian-process-sampler`, with its agent
+provider crate and the executable vector its tests read) or the bounded process
+crate it links is affected. The Hmux local
 runtime modules the classifier lists, which the phone's build leaves out with
-its features, do not select it. Shared inputs, CI changes, uncertain
-comparisons and manual dispatches select all six. A change that selects no job on a hosted macOS
+its features, do not select the phone Rust job. The desktop job also runs the
+sampler's tests on macOS, so a change that selects the sampler job selects it
+too. Shared inputs, CI changes, uncertain
+comparisons and manual dispatches select all seven. A change that selects no job on a hosted macOS
 runner, such as a frontend change, waits for none. The existing
 [scope classifier](../../scripts/lib/push-gate-scope.mjs) owns path classification, and
 a test holds it to each Rust job's `Cargo.lock`: when a job starts to link another
@@ -40,7 +45,7 @@ entry unless it has the label `ci: macos`, as
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
-Linux lint, shared-protocol, phone Rust, Windows compile, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+Linux lint, shared-protocol, phone Rust, Windows compile, sampler, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
@@ -73,6 +78,12 @@ Windows program is compiled on a Windows runner with `pnpm app:windows:check`
 checks would test, on the pull request too: the desktop checks build that code
 for macOS only, and its Windows program has its own module tree. Empty files
 stand in for the sidecars, which tauri-build copies and the check never runs.
+The process sampler, which Hmux, the app core and the desktop app link without
+its tests, is formatted, tested and linted on Linux with `pnpm sampler:verify`,
+the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
+code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
+`pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
+anyway, instead of a job that would take another.
 Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
@@ -99,7 +110,8 @@ a virtual display. It is not part of `Public repository checks`.
 A pull request runs no macOS checks unless it has the label `ci: macos`, or the
 repository has the label `ci: macos on every pull request`
 ([switch](ci-switches.md#leaving-macos-checks-to-the-merge-queue)). Without
-either, the Hmux and desktop jobs and the macOS parts of the shared-protocol and
+either, the Hmux and desktop jobs (with the desktop job's tests of the process
+sampler) and the macOS parts of the shared-protocol and
 phone Rust jobs run on its merge queue entry, on the commit the queue then puts on `main`, and
 the pull request shows the check `macOS checks run in the merge queue`
 ([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels

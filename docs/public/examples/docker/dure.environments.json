@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "environments": [
+    {
+      "id": "docker",
+      "name": "Local Docker container",
+      "create": ".dure/docker.sh",
+      "destroy": ".dure/docker.sh",
+      "suspend": ".dure/docker.sh",
+      "resume": ".dure/docker.sh"
+    }
+  ]
+}
