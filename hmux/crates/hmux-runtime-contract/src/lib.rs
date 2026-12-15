@@ -1863,7 +1863,9 @@ pub struct ManagedCreateRequest {
     /// The launch's first-run prompts: launch features its provider asks
     /// about once before it turns them on. The Host reads the provider's own
     /// answer where the provider runs and raises `first_run_prompt` while the
-    /// provider is silent behind one. Runtimes that predate it ignore it.
+    /// provider is silent behind one. Advisory: it changes no launch, so it
+    /// is no create identity and no Host is required to know it; runtimes
+    /// that predate it ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     first_run_prompts: Vec<String>,
 }
@@ -2100,6 +2102,20 @@ impl ManagedCreateRequest {
         &self.first_run_prompts
     }
 
+    /// The request without what launches nothing: its presentation defaults
+    /// and the first-run prompts the Host watches for. A retry that differs
+    /// only in these is the same create, so identities are bound without
+    /// them.
+    pub fn without_advisory_fields(&self) -> Result<Self, RuntimeContractError> {
+        self.validate()?;
+        let mut request = self.clone();
+        request.terminal_default_colors = None;
+        request.first_run_prompts = Vec::new();
+        request.refresh_schema();
+        request.validate()?;
+        Ok(request)
+    }
+
     /// Rebinds only the logical create identity. Every launch, provider,
     /// credential-selection, lifecycle, and presentation field remains byte
     /// equivalent in the serialized request.
@@ -2120,11 +2136,8 @@ impl ManagedCreateRequest {
     /// separately, so none invalidates an exact retry: the provider launches
     /// the same either way.
     pub fn canonical_create_identity_json(&self) -> Result<String, RuntimeContractError> {
-        self.validate()?;
-        let mut identity = self.clone();
+        let mut identity = self.without_advisory_fields()?;
         identity.managed_rehost_recipe = None;
-        identity.terminal_default_colors = None;
-        identity.first_run_prompts = Vec::new();
         identity.refresh_schema();
         identity.validate()?;
         serde_json::to_string(&identity)
@@ -2154,8 +2167,6 @@ impl ManagedCreateRequest {
                 .then_some(PROVIDER_STATE_ENVIRONMENT_CAPABILITY),
             (!self.provider_state_environment.removals().is_empty())
                 .then_some(PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY),
-            (!self.first_run_prompts.is_empty())
-                .then_some(MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY),
         ]
         .into_iter()
         .flatten()
@@ -8421,10 +8432,11 @@ mod tests {
                 .get("firstRunPrompts")
                 .is_none()
         );
-        assert_eq!(
-            named.required_host_capabilities().collect::<Vec<_>>(),
-            [MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY]
+        assert!(
+            named.required_host_capabilities().next().is_none(),
+            "a Host that predates it serves the same launch"
         );
+        assert_eq!(named.without_advisory_fields().unwrap(), plain);
         assert_eq!(
             named.canonical_create_identity_json().unwrap(),
             plain.canonical_create_identity_json().unwrap()

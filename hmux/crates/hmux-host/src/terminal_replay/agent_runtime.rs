@@ -1044,7 +1044,6 @@ impl TerminalReplay {
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
         self.person_answered_dialog(now);
-        self.end_first_run_prompt();
         let provider_reports_turns = self.pending_turn_completion.is_some()
             || self.agent_runtime_state.as_ref().is_some_and(|state| {
                 matches!(

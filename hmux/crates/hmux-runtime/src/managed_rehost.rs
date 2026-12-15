@@ -2273,5 +2273,76 @@ mod tests {
             replacement.required_managed_stop_request_version(),
             Some(hmux_runtime_contract::MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION)
         );
+        assert!(replacement.first_run_prompts().is_empty());
+    }
+
+    /// A successor, after an account switch or a recovery, keeps the
+    /// first-run prompts its source's launch named, so its Host reads the
+    /// new account's answer where the provider runs.
+    #[test]
+    fn a_successor_keeps_its_sources_first_run_prompts() {
+        let recipe = ManagedRehostRecipe::new(
+            vec![
+                "claude".into(),
+                "--resume".into(),
+                hmux_runtime_contract::MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+            ],
+            None,
+        )
+        .unwrap();
+        let source_create = ManagedCreateRequest::new(
+            "named-create",
+            "named-session",
+            "workspace",
+            "claude",
+            PermissionMode::Default,
+            "/tmp",
+            vec!["claude".into()],
+            24,
+            80,
+        )
+        .unwrap()
+        .with_required_managed_stop_request_version(
+            hmux_runtime_contract::MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
+        )
+        .unwrap()
+        .with_managed_rehost_recipe(recipe)
+        .unwrap()
+        .with_first_run_prompts(vec!["experimental_code_mode".into()])
+        .unwrap();
+        let source = ManagedRehostSourceRecipe::from_create_request(&source_create)
+            .unwrap()
+            .unwrap();
+        let request = ManagedRehostRequest::new(
+            "switch-operation",
+            source.session_id(),
+            source.workspace_id(),
+            "principal",
+            "runner",
+            1,
+            "host",
+            "terminal",
+            true,
+        )
+        .unwrap();
+        let replacement = replacement_request(
+            &request,
+            ReplacementLaunch {
+                provider_id: source.provider_id(),
+                permission_mode: source.permission_mode(),
+                provider_cwd: source.provider_cwd(),
+                initial_rows: source.initial_rows(),
+                initial_columns: source.initial_columns(),
+                terminal_environment: source.terminal_environment().clone(),
+                recipe: source.rehost(),
+                provider_state_environment: source.provider_state_environment().clone(),
+                conversation_id: Some("conversation-1"),
+                fresh_command: None,
+                terminal_default_colors: source.terminal_default_colors(),
+                first_run_prompts: source.first_run_prompts().to_vec(),
+            },
+        )
+        .unwrap();
+        assert_eq!(replacement.first_run_prompts(), ["experimental_code_mode"]);
     }
 }

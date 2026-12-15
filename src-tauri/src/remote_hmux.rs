@@ -2408,6 +2408,11 @@ mod tests {
                 dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
             ])
         );
+        // The remote Host reads the account's answer where Claude runs.
+        let create = remote_managed_create_request(&kept.request, vec!["claude".into()]).unwrap();
+        assert_eq!(create.first_run_prompts(), ["experimental_code_mode"]);
+        let plain = remote_managed_create_request(&older.request, vec!["codex".into()]).unwrap();
+        assert!(plain.first_run_prompts().is_empty());
         value["launchFeatures"] = serde_json::json!(["Not A Feature"]);
         assert!(
             serde_json::from_value::<RemoteHmuxManagedCreateCommand>(value).is_err(),

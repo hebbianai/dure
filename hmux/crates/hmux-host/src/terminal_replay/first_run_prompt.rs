@@ -8,11 +8,18 @@
 //! started and stayed silent through a grace, the Host raises
 //! `input_required` with the reason `first_run_prompt` (see `person_wait`),
 //! so every view shows the person's wait instead of a merely waiting agent.
-//! The provider's first report or program status ends it for good, and so
-//! does the person's own submit in the terminal: either says the provider is
-//! past the question, or that the person is at it.
+//!
+//! The provider's first report ends it for good, and so does a program
+//! status that says the provider is at work or at rest: Claude Code reports
+//! its status only once its prompt is up. A dialog the program reports open
+//! (`blocked`) only sets it aside, since it may be another first-run question
+//! shown before this one: Claude Code 2.1.347 reports its folder-trust
+//! question `blocked`, clears its status once it is answered, and then shows
+//! the Code Mode question without a word. The person's keys end nothing by
+//! themselves, as they may answer that other question; the provider's own
+//! report after an answer to this one does.
 use super::TerminalReplay;
-use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource};
+use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::time::{Duration, Instant};
 
 /// How long a started provider may stay silent before the Host raises the
@@ -64,21 +71,37 @@ impl TerminalReplay {
         }
     }
 
-    /// The provider spoke, or the person submitted: the question is behind
-    /// them, or theirs to answer in the terminal.
+    /// The provider spoke: the question is behind it.
     pub(super) fn end_first_run_prompt(&mut self) {
         self.first_run_prompt = FirstRunPrompt::Unexpected;
     }
 
-    /// Whether the expected question is due to be raised at `now`.
+    /// The program reported its status: one at work or at rest says it is
+    /// past every first-run question; a dialog it reports open leaves the
+    /// expectation for after that dialog.
+    pub(super) fn program_reported_past_first_run_prompt(&mut self) {
+        if self
+            .program_state()
+            .is_some_and(|state| state != ProgramStatusState::Blocked)
+        {
+            self.end_first_run_prompt();
+        }
+    }
+
+    /// Whether the expected question is due to be raised at `now`. While the
+    /// program reports a dialog of its own, that dialog is the wait.
     pub(super) fn first_run_prompt_due(&self, now: Instant) -> bool {
-        self.first_run_prompt.due(now) && !self.provider_has_spoken()
+        self.first_run_prompt.due(now)
+            && !self.provider_has_spoken()
+            && !self.program_reports_blocked()
     }
 
     /// Whether the provider said anything of its own in this terminal: a
-    /// report the Host folded, or its program status.
+    /// report the Host folded, or a program status past its first-run
+    /// questions.
     fn provider_has_spoken(&self) -> bool {
-        self.program_state().is_some()
+        self.program_state()
+            .is_some_and(|state| state != ProgramStatusState::Blocked)
             || self
                 .agent_runtime_state
                 .as_ref()

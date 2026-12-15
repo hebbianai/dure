@@ -51,12 +51,16 @@ const FIRST_RUN_PROMPTS: &[FirstRunPrompt] = &[FirstRunPrompt {
     },
 }];
 
-/// Claude Code's global config for the account its environment selects.
+/// Claude Code's global config for the account its environment selects: in
+/// its config folder, or else in the home folder it resolves.
 fn claude_global_config(environment: Environment<'_>) -> Option<PathBuf> {
-    let directory = |name| environment(name).filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    const HOME_VARIABLES: [&str; 2] = ["USERPROFILE", "HOME"];
+    #[cfg(not(windows))]
+    const HOME_VARIABLES: [&str; 1] = ["HOME"];
+    let directory = |name: &str| environment(name).filter(|value| !value.is_empty());
     directory("CLAUDE_CONFIG_DIR")
-        .or_else(|| directory("HOME"))
-        .or_else(|| directory("USERPROFILE"))
+        .or_else(|| HOME_VARIABLES.iter().find_map(|name| directory(name)))
         .map(|root| PathBuf::from(root).join(".claude.json"))
 }
 
@@ -118,10 +122,22 @@ fn read_owned_document(path: &Path, owner: Option<u32>) -> Option<Value> {
     }
     #[cfg(not(unix))]
     let _ = owner;
+    let file = fs::File::open(path).ok()?;
+    // What was opened is the file checked above, not a link put in its place
+    // since.
+    let opened = file.metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+            return None;
+        }
+    }
+    if !opened.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(MAX_CONFIG_BYTES + 1)
+    file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
     if u64::try_from(bytes.len()).ok()? > MAX_CONFIG_BYTES {

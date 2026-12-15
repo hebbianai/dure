@@ -520,8 +520,7 @@ fn allocate_successor(
 ) -> Result<ManagedCreateSuccessorIdentity, ManagedCreateAdmissionError> {
     source_request.validate().map_err(|error| error.to_string())?;
     let request_without_colors = source_request
-        .clone()
-        .with_terminal_default_colors_option(None)
+        .without_advisory_fields()
         .map_err(|error| format!("managed create successor identity failed: {error}"))?;
     let serialized_request = serde_json::to_string(&request_without_colors)
         .map_err(|error| format!("managed create successor identity failed: {error}"))?;
@@ -634,8 +633,7 @@ fn successor_policy_digests(
 ) -> Result<SuccessorPolicyDigests, ManagedCreateAdmissionError> {
     request.validate().map_err(|error| error.to_string())?;
     let request_without_colors = request
-        .clone()
-        .with_terminal_default_colors_option(None)
+        .without_advisory_fields()
         .map_err(|error| format!("managed create successor digest failed: {error}"))?;
     let serialized_request = serde_json::to_string(&request_without_colors)
         .map_err(|error| format!("managed create successor digest failed: {error}"))?;

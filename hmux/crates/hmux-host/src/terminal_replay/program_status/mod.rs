@@ -369,11 +369,7 @@ impl TerminalReplay {
         if self.program_state() == Some(ProgramStatusState::Working) {
             self.program_works_past_sign_in_confirmation();
         }
-        // The program reports its status only past a first-run question it
-        // shows before it reports anything.
-        if self.program_state().is_some() {
-            self.end_first_run_prompt();
-        }
+        self.program_reported_past_first_run_prompt();
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.
         let projection = match self.follow_provider_prompt(dialog_closed, now)? {

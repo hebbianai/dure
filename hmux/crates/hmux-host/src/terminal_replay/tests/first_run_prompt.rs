@@ -68,28 +68,54 @@ fn a_silent_provider_is_raised_after_its_grace_and_a_late_session_start_ends_it(
     assert_eq!(published(&replay), PLAIN, "it never comes back");
 }
 
-/// The program reports its status only past the question: the first status
-/// ends the wait, and a dialog it reports then is its own.
+/// The program reports its status only once its prompt is up: the first
+/// status at rest ends the wait at once.
 #[test]
-fn the_programs_first_status_ends_the_wait() {
-    for status in [
-        b"\x1b]7501;state=idle:app=claude-code\x07".as_slice(),
-        b"\x1b]7501;state=blocked:app=claude-code\x07".as_slice(),
-    ] {
-        let (mut replay, started) = expecting_provider();
-        replay
-            .expire_agent_runtime_state(
-                started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50),
-            )
-            .unwrap();
-        assert_eq!(published(&replay), RAISED, "{status:?}");
-        replay.ingest_output(status).unwrap();
-        assert_ne!(
-            replay.agent_runtime_state().unwrap().input_reason,
-            Some(AgentInputReason::FirstRunPrompt),
-            "{status:?}"
-        );
-    }
+fn the_programs_status_at_rest_ends_the_wait() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    assert_eq!(published(&replay), PLAIN);
+}
+
+/// Claude Code 2.1.347 asks about the folder first and reports that dialog
+/// `blocked`; once it is answered it clears its status and shows the Code
+/// Mode question without a word. The dialog is the wait while it is open,
+/// and the Code Mode question is raised after it.
+#[test]
+fn a_dialog_the_program_reports_first_sets_the_wait_aside_until_it_closes() {
+    let (mut replay, started) = expecting_provider();
+    replay
+        .ingest_output(
+            b"\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        )
+        .unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(
+        published(&replay),
+        (
+            AgentRuntimeAttention::InputRequired,
+            Some(AgentInputReason::TerminalDialog)
+        ),
+        "the program's own dialog is the wait"
+    );
+
+    // The person trusts the folder; the program clears its status.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE * 2)
+        .unwrap();
+    assert_eq!(published(&replay), RAISED, "now the Code Mode question");
 }
 
 /// A provider that speaks within the grace showed no question, and the Host
@@ -127,11 +153,11 @@ fn a_provider_that_speaks_first_is_never_raised() {
     assert_eq!(published(&replay), PLAIN);
 }
 
-/// The person answering in the terminal ends the wait at once, and the
-/// provider's own ordered reports that follow land as usual: its session
-/// start and the turn its brief starts.
+/// The person's keys alone end nothing, as they may answer another
+/// question; the provider's own ordered reports after the answer end the
+/// wait and land as usual: its session start and the turn its brief starts.
 #[test]
-fn the_persons_answer_ends_the_wait_and_the_providers_reports_follow() {
+fn the_providers_report_after_the_persons_answer_ends_the_wait() {
     let (mut replay, started) = expecting_provider();
     replay
         .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
@@ -140,10 +166,6 @@ fn the_persons_answer_ends_the_wait_and_the_providers_reports_follow() {
     replay
         .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
         .unwrap();
-    assert_ne!(
-        replay.agent_runtime_state().unwrap().input_reason,
-        Some(AgentInputReason::FirstRunPrompt)
-    );
 
     let sequenced = |mut report: AgentStateReportObservation, sequence, work_id: Option<&str>| {
         report.causality = Some(crate::local_protocol::AgentStateReportCausality {
@@ -156,6 +178,11 @@ fn the_persons_answer_ends_the_wait_and_the_providers_reports_follow() {
     replay
         .apply_agent_state_report_at(sequenced(idle_report(), 1, None), now)
         .unwrap();
+    assert_ne!(
+        replay.agent_runtime_state().unwrap().input_reason,
+        Some(AgentInputReason::FirstRunPrompt),
+        "the session start ends it"
+    );
     replay
         .apply_agent_state_report_at(
             sequenced(
