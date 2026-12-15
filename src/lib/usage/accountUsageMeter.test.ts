@@ -389,7 +389,7 @@ describe("account usage meters", () => {
 			],
 		};
 
-		it("shows each group of models as its own limit, at 0% too", () => {
+		it("shows each quota of each group of models as its own limit, at 0% too", () => {
 			expect(supportsProviderAccountMeter("antigravity")).toBe(true);
 			const meter = providerAccountMeter(
 				"antigravity",
@@ -399,6 +399,8 @@ describe("account usage meters", () => {
 				nowSec,
 			);
 			expect(meter).toMatchObject({ pct: null, window: null, resetWindows: [] });
+			// Each group's five hours first: a full one stops the group however
+			// much of its week is left.
 			expect(
 				meter?.separate.map(({ limitName, pct, window, weeklyPct }) => ({
 					limitName,
@@ -407,8 +409,10 @@ describe("account usage meters", () => {
 					weeklyPct,
 				})),
 			).toEqual([
-				{ limitName: "Gemini Models", pct: 20, window: "5h", weeklyPct: 40 },
-				{ limitName: "Claude and GPT models", pct: 0, window: "5h", weeklyPct: 0 },
+				{ limitName: "Gemini Models", pct: 20, window: "5h", weeklyPct: null },
+				{ limitName: "Gemini Models", pct: 40, window: "weekly", weeklyPct: 40 },
+				{ limitName: "Claude and GPT models", pct: 0, window: "5h", weeklyPct: null },
+				{ limitName: "Claude and GPT models", pct: 0, window: "weekly", weeklyPct: 0 },
 			]);
 		});
 
