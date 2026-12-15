@@ -4,6 +4,7 @@ import {
 	dureBackendReachFailure,
 } from "@/lib/ipc/dureBackend";
 import { asRecord } from "@/lib/payloadGuards";
+import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import type { SshHostConfig } from "@/types";
 
 const SENTENCES: Record<DureBackendReachFailure, string> = {
@@ -33,7 +34,8 @@ class HostBackendUnavailableError extends Error {
 }
 
 /** Runs `work` on the backend of `host`. A failure to reach that backend names
- * the Host; every other failure passes through as it is. */
+ * the Host, and Settings → Backends, where the way out is, reads its state
+ * again. Every other failure passes through as it is. */
 export async function onHostBackend<T>(
 	host: Pick<SshHostConfig, "name"> | undefined,
 	work: () => Promise<T>,
@@ -42,6 +44,8 @@ export async function onHostBackend<T>(
 		return await work();
 	} catch (error) {
 		const reason = host && dureBackendReachFailure(error);
-		throw reason ? new HostBackendUnavailableError(host, reason, error) : error;
+		if (!reason) throw error;
+		recheckBackends();
+		throw new HostBackendUnavailableError(host, reason, error);
 	}
 }

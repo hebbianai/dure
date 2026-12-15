@@ -819,7 +819,7 @@ export function AddAgentBody({
               // Danger never folds: the machine default would launch this
               // agent with approvals off, and the switch that says so is in
               // the folded Advanced section.
-              <p className="text-meta break-all text-destructive" role="alert">
+              <p className="text-meta break-words text-destructive" role="alert">
                 {t("agents.add.skipPermissionsDefaultWarn")}
               </p>
             )}

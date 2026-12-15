@@ -13,8 +13,12 @@ const mocks = vi.hoisted(() => ({
 	presentManagedBackground: vi.fn(),
 	presentStructured: vi.fn(),
 	presentStructuredBackground: vi.fn(),
+	recheckBackends: vi.fn(),
 }));
 
+vi.mock("@/lib/platform/backendCompatibilityStore", () => ({
+	recheckBackends: mocks.recheckBackends,
+}));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	resolveSshHostDureBackendRouteAuthority: mocks.hostRoute,
 }));
@@ -294,6 +298,9 @@ describe("a new agent in an SSH project", () => {
 			runCanonicalAddAgentPresenting(policy, pane),
 		).rejects.toMatchObject(named);
 
+		// Settings → Backends, which the sentence names, shows it at once.
+		expect(mocks.recheckBackends).toHaveBeenCalledTimes(1);
+
 		mocks.hostRoute.mockRejectedValue(failure);
 		await expect(prepareCanonicalAddAgentRun(policy)).rejects.toMatchObject(
 			named,
@@ -308,5 +315,6 @@ describe("a new agent in an SSH project", () => {
 		await expect(runCanonicalAddAgentPresenting(policy, pane)).rejects.toBe(
 			failure,
 		);
+		expect(mocks.recheckBackends).not.toHaveBeenCalled();
 	});
 });

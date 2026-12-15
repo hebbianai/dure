@@ -34,7 +34,7 @@ export function ProviderInstallGuidance({
 	return (
 		<div className="space-y-2">
 			<SshFailure error={errorMessage(failure.cause)} className="max-w-none">
-				<p className="text-meta break-all text-destructive">
+				<p className="text-meta break-words text-destructive">
 					{errorMessage(failure.cause)}
 				</p>
 			</SshFailure>
