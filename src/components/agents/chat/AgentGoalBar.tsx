@@ -55,7 +55,9 @@ export function AgentGoalBar({
 								{t("agents.goal.edit")}
 							</Button>
 						)}
-						{(pro || goal.status === "active") && (
+						{/* A pause the person caused lasts until a person resumes the
+						    goal, so Basic offers Resume as well as Pause. */}
+						{(pro || goal.status === "active" || goal.status === "paused") && (
 							<Button
 								size="xs"
 								variant="ghost"
