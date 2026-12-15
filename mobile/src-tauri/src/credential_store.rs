@@ -17,17 +17,18 @@
 //! when the app is uninstalled ([`sealed_files`], [`android`]). The store
 //! opens at start ([`start_clear`]).
 //!
-//! Whether the app has a store for a kind is decided once per run, by asking
-//! it at start ([`platform`]). Without one (no store on this platform, a
-//! Keychain this app has no access to, or, while nothing is sealed yet, a
-//! Keystore that cannot read or make a key) the files in the configuration
-//! folder hold the credentials, kept out of device backups
-//! ([`crate::device_backup`]). With one, every error is an error: a refused
-//! read never means the credential is not there.
+//! A phone's store is the only place a credential is written
+//! ([`store_credential`]): one the store does not keep is an error that
+//! says to reset the device ([`NotKept`]), and no plain file holds it
+//! instead. Every error the store answers is an error, asked again each
+//! time: a refused read never means the credential is not there. A platform
+//! with no store (a desktop) keeps credentials in the files of the
+//! configuration folder, kept out of device backups
+//! ([`crate::device_backup`]).
 //!
-//! The stores move what an older build left in files at the first start with
-//! a credential store, and a credential leaves its file only after the store
-//! reads back the same bytes ([`keep`]). Whatever fails, the file keeps it.
+//! The stores move what an older build left in files at every start, and a
+//! credential leaves its file only after the store reads back the same bytes
+//! ([`keep`]). Whatever fails, the file keeps it.
 
 use std::fmt;
 use std::fs;
@@ -41,7 +42,7 @@ mod android;
 pub mod sealed_files;
 
 /// What the person knows this platform's credential store as.
-pub const STORE_NAME: &str = if cfg!(target_os = "android") {
+const STORE_NAME: &str = if cfg!(target_os = "android") {
     "keystore"
 } else {
     "keychain"
@@ -66,23 +67,16 @@ impl CredentialKind {
             Self::SshKey => "ssh-key",
         }
     }
-
-    const fn place(self) -> usize {
-        match self {
-            Self::ComputerToken => 0,
-            Self::SshKey => 1,
-        }
-    }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialError {
     /// The phone is locked and has not been unlocked since it started: the
     /// store holds the credential but cannot give it yet.
     Locked,
-    /// This app has no store to use here, with the platform's status code.
-    /// Only the ask at start decides on it ([`platform`]); after that it is
-    /// an error like any other.
+    /// This app cannot use the store here, with the platform's status code:
+    /// no access to it, or no key to seal with. An error like any other,
+    /// except that a clear waits for it, marked ([`forget_all`]).
     Unavailable(i32),
     /// The platform refused, with its status code.
     Refused(i32),
@@ -118,7 +112,7 @@ impl fmt::Display for CredentialError {
             Self::KeyMissing => write!(
                 formatter,
                 "the {STORE_NAME} no longer has the key the credentials were sealed with; \
-                 Reset device in Settings, then pair again"
+                 {RESET_ADVICE}"
             ),
         }
     }
@@ -126,22 +120,40 @@ impl fmt::Display for CredentialError {
 
 impl std::error::Error for CredentialError {}
 
+/// What to do when this phone's store keeps no credential.
+pub const RESET_ADVICE: &str = "Reset device in Settings, then pair again";
+
+/// A credential the platform's store did not keep, and so nothing kept
+/// ([`store_credential`]): the store's error, and what to do about it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NotKept(pub CredentialError);
+
+impl fmt::Display for NotKept {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            // These say what to do already: unlock the phone, or reset it.
+            CredentialError::Locked | CredentialError::KeyMissing => {
+                write!(formatter, "{}", self.0)
+            }
+            error => write!(formatter, "{error}; {RESET_ADVICE}"),
+        }
+    }
+}
+
+impl std::error::Error for NotKept {}
+
 pub trait CredentialStore: Send + Sync {
     fn read(&self, kind: CredentialKind, name: &str) -> Result<Option<Vec<u8>>, CredentialError>;
     fn write(&self, kind: CredentialKind, name: &str, value: &[u8]) -> Result<(), CredentialError>;
     /// Removing what is not there is not an error.
     fn remove(&self, kind: CredentialKind, name: &str) -> Result<(), CredentialError>;
     fn names(&self, kind: CredentialKind) -> Result<Vec<String>, CredentialError>;
-    /// Whether a credential this store could not keep may be kept in a plain
-    /// file instead. A store that seals its credentials says no while any is
-    /// sealed ([`sealed_files`]): the caller returns the error.
-    fn may_keep_in_files(&self) -> bool {
-        true
-    }
 }
 
 /// Write `value` under `name` and read it back: `Ok` only when the store now
-/// holds exactly these bytes, so a caller may let go of its own copy.
+/// holds exactly these bytes, so a caller may let go of its own copy. Bytes
+/// it gives back other than these are removed: it keeps nothing it was not
+/// given.
 pub fn keep(
     store: &dyn CredentialStore,
     kind: CredentialKind,
@@ -151,25 +163,65 @@ pub fn keep(
     store.write(kind, name, value)?;
     match store.read(kind, name)? {
         Some(read) if read == value => Ok(()),
-        _ => Err(CredentialError::NotReadBack),
+        read => {
+            if read.is_some() {
+                let _ = store.remove(kind, name);
+            }
+            Err(CredentialError::NotReadBack)
+        }
     }
 }
 
-/// The store this app keeps `kind`'s credentials in, where it has one.
+/// Who holds a credential once [`store_credential`] has kept it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Holder {
+    /// The platform's store, which gave the same bytes back: the caller
+    /// holds no copy of its own.
+    Store,
+    /// The caller, in its own file: this platform has no credential store.
+    Caller,
+}
+
+/// Keep `value` as `kind`'s credential `name` in `store`, this platform's
+/// store for `kind` ([`platform`]), unless it holds these bytes already.
+///
+/// Where there is a store it is the only place a credential is written:
+/// what it does not keep is [`NotKept`], and the caller keeps no copy of its
+/// own either. Without one, the caller's file holds it.
+pub fn store_credential(
+    store: Option<&dyn CredentialStore>,
+    kind: CredentialKind,
+    name: &str,
+    value: &[u8],
+) -> Result<Holder, NotKept> {
+    let Some(store) = store else {
+        return Ok(Holder::Caller);
+    };
+    if matches!(store.read(kind, name), Ok(Some(held)) if held == value) {
+        return Ok(Holder::Store);
+    }
+    keep(store, kind, name, value)
+        .map(|()| Holder::Store)
+        .map_err(NotKept)
+}
+
+/// The store this app keeps `kind`'s credentials in, where the platform has
+/// one: then it is asked every time, and is the only place they are written
+/// ([`store_credential`]).
 ///
 /// While a clear of `kind` is pending ([`start_clear`], [`forget_all`]) it
 /// is finished first, and until it is every ask is refused with
 /// [`CredentialError::ClearPending`]: nothing an earlier install, or this
 /// phone before a reset, left is read, and nothing is kept beside it.
 pub fn platform(kind: CredentialKind) -> Option<&'static dyn CredentialStore> {
-    let store = available(kind)?;
+    let store = platform_store()?;
     match pending_clear().finish(kind, store) {
         Ok(()) => Some(store),
-        Err(_) => Some(&NotYetCleared),
+        Err(_) => Some(&NOT_YET_CLEARED),
     }
 }
 
-/// This platform's store, whatever the ask at start found.
+/// This platform's store: every phone has one, and other platforms none.
 fn platform_store() -> Option<&'static dyn CredentialStore> {
     #[cfg(test)]
     {
@@ -179,77 +231,14 @@ fn platform_store() -> Option<&'static dyn CredentialStore> {
     {
         Some(&keychain::Keychain)
     }
-    // Once start opened it ([`start_clear`]).
     #[cfg(all(not(test), target_os = "android"))]
     {
-        android::store()
+        Some(opened(android::store()))
     }
     #[cfg(all(not(test), not(any(target_os = "ios", target_os = "android"))))]
     {
         None
     }
-}
-
-/// The store `kind`'s credentials are kept in this run: the platform's,
-/// unless the first ask this run found it not available ([`answers`]).
-fn available(kind: CredentialKind) -> Option<&'static dyn CredentialStore> {
-    let store = platform_store()?;
-    decided(kind, || answers(store, kind)).then_some(store)
-}
-
-/// The ask at start's answer for `kind`, made once per run.
-fn decided(kind: CredentialKind, ask: impl FnOnce() -> bool) -> bool {
-    #[cfg(test)]
-    {
-        testing::decided(kind, ask)
-    }
-    #[cfg(not(test))]
-    {
-        use std::sync::OnceLock;
-        static HAS: [OnceLock<bool>; 2] = [OnceLock::new(), OnceLock::new()];
-        *HAS[kind.place()].get_or_init(|| {
-            let has = ask();
-            if !has {
-                eprintln!(
-                    "The {STORE_NAME} is not available for {} this run; files keep them",
-                    kind.name()
-                );
-            }
-            has
-        })
-    }
-}
-
-/// How many times the ask at start is made before a store that says it is
-/// not available is taken at its word.
-const ASKS_AT_START: u32 = 3;
-
-/// Whether `store` holds `kind`'s credentials for this app: any answer but
-/// [`CredentialError::Unavailable`] says it does (a list, locked, another
-/// refusal). Asked a few times, so a passing refusal does not leave a run
-/// working from files alone.
-fn answers(store: &dyn CredentialStore, kind: CredentialKind) -> bool {
-    for ask in 1..=ASKS_AT_START {
-        if !unavailable(store, kind) {
-            return true;
-        }
-        if ask < ASKS_AT_START && !cfg!(test) {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    }
-    false
-}
-
-fn unavailable(store: &dyn CredentialStore, kind: CredentialKind) -> bool {
-    matches!(store.names(kind), Err(CredentialError::Unavailable(_)))
-}
-
-/// Whether this app has no store for `kind` right now: asked again, not the
-/// answer at start. A pairing key is minted into a file only while this
-/// holds, so a store that answers again is never written over by a key it
-/// was not asked for.
-pub fn none_now(kind: CredentialKind) -> bool {
-    platform_store().is_none_or(|store| unavailable(store, kind))
 }
 
 /// The folder in the configuration folder Android's sealed credentials are in.
@@ -277,9 +266,9 @@ fn marker(folder: &Path, kind: CredentialKind) -> PathBuf {
 pub fn start_clear(folder: &Path, fresh: bool) -> Result<(), String> {
     #[cfg(all(not(test), target_os = "android"))]
     android::open(&folder.join(SEALED_FOLDER));
-    if platform_store().is_none() {
+    let Some(store) = platform_store() else {
         return Ok(());
-    }
+    };
     let mut outcome = Ok(());
     for kind in CredentialKind::ALL {
         let marker = marker(folder, kind);
@@ -294,47 +283,54 @@ pub fn start_clear(folder: &Path, fresh: bool) -> Result<(), String> {
         if fresh || marker.exists() {
             pending_clear().mark(kind, marker);
         }
+        if let Err(error) = finish_clear(kind, store) {
+            outcome = outcome.and(Err(error.to_string()));
+        }
     }
-    outcome.and(finish_available().map_err(|error| error.to_string()))
+    outcome
 }
 
 /// Forget every credential this phone keeps in the platform's store, after
 /// a reset: as at a fresh start, every kind is marked pending in `folder`,
 /// the configuration folder that now starts empty, and cleared before it
-/// is next used. A kind with no store this run stays marked, and is cleared
-/// once there is one. The first failure of a kind that has a store, or of a
-/// mark that could not be kept, is returned.
+/// is next used. A kind whose store this app cannot use now stays marked,
+/// and is cleared once it can. The first failure of a kind's clear, or of a
+/// mark that has to wait, is returned.
 pub fn forget_all(folder: &Path) -> Result<(), String> {
-    if platform_store().is_none() {
+    let Some(store) = platform_store() else {
         return Ok(());
-    }
+    };
     let mut outcome = Ok(());
     for kind in CredentialKind::ALL {
         let marker = marker(folder, kind);
         let written = write_marker(&marker);
         pending_clear().mark(kind, marker);
-        let cleared = match available(kind) {
-            Some(store) => pending_clear()
-                .finish(kind, store)
-                .map_err(|error| error.to_string()),
-            None => written.map_err(|error| {
+        let cleared = match finish_clear(kind, store) {
+            Ok(true) => Ok(()),
+            Ok(false) => written.map_err(|error| {
                 format!("could not mark {} to be forgotten: {error}", kind.name())
             }),
+            Err(error) => Err(error.to_string()),
         };
         outcome = outcome.and(cleared);
     }
     outcome
 }
 
-/// Finish the pending clear of each kind that has a store this run.
-fn finish_available() -> Result<(), CredentialError> {
-    let mut outcome = Ok(());
-    for kind in CredentialKind::ALL {
-        if let Some(store) = available(kind) {
-            outcome = outcome.and(pending_clear().finish(kind, store));
-        }
+/// Finish `kind`'s pending clear in `store`: `Ok(true)` once nothing of it
+/// is pending. A store this app cannot use now
+/// ([`CredentialError::Unavailable`]) is `Ok(false)`, not a failure: the
+/// clear waits, marked, and finishes before the store is next asked
+/// ([`platform`]).
+fn finish_clear(
+    kind: CredentialKind,
+    store: &dyn CredentialStore,
+) -> Result<bool, CredentialError> {
+    match pending_clear().finish(kind, store) {
+        Ok(()) => Ok(true),
+        Err(CredentialError::Unavailable(_)) => Ok(false),
+        Err(error) => Err(error),
     }
-    outcome
 }
 
 /// Remove every credential of `kind` from `store`. A listing that fails is
@@ -416,24 +412,36 @@ fn pending_clear() -> &'static PendingClear {
     }
 }
 
-/// The store while a fresh install's clear is not done: it refuses every ask.
-struct NotYetCleared;
+/// A store that refuses every ask with one error.
+struct Closed(CredentialError);
 
-impl CredentialStore for NotYetCleared {
+/// The store while a clear is not done ([`platform`]).
+static NOT_YET_CLEARED: Closed = Closed(CredentialError::ClearPending);
+
+/// Android's store once start opened it ([`start_clear`]), and until then
+/// one that refuses: a phone never goes without a store.
+#[cfg(any(test, target_os = "android"))]
+fn opened(store: Option<&'static dyn CredentialStore>) -> &'static dyn CredentialStore {
+    /// Not a status of the platform's: nothing was asked yet.
+    static NOT_OPEN: Closed = Closed(CredentialError::Unavailable(-1));
+    store.unwrap_or(&NOT_OPEN)
+}
+
+impl CredentialStore for Closed {
     fn read(&self, _: CredentialKind, _: &str) -> Result<Option<Vec<u8>>, CredentialError> {
-        Err(CredentialError::ClearPending)
+        Err(self.0)
     }
 
     fn write(&self, _: CredentialKind, _: &str, _: &[u8]) -> Result<(), CredentialError> {
-        Err(CredentialError::ClearPending)
+        Err(self.0)
     }
 
     fn remove(&self, _: CredentialKind, _: &str) -> Result<(), CredentialError> {
-        Err(CredentialError::ClearPending)
+        Err(self.0)
     }
 
     fn names(&self, _: CredentialKind) -> Result<Vec<String>, CredentialError> {
-        Err(CredentialError::ClearPending)
+        Err(self.0)
     }
 }
 
@@ -670,26 +678,16 @@ mod keychain {
 /// A test's own platform store, and its own pending clear, for this thread.
 #[cfg(test)]
 pub mod testing {
-    use super::{CredentialKind, CredentialStore, PendingClear};
+    use super::{CredentialStore, PendingClear};
     use std::cell::Cell;
 
     thread_local! {
         static STORE: Cell<Option<&'static dyn CredentialStore>> = const { Cell::new(None) };
         static CLEAR: &'static PendingClear = Box::leak(Box::new(PendingClear::new()));
-        static DECIDED: Cell<[Option<bool>; 2]> = const { Cell::new([None; 2]) };
     }
 
     pub fn current() -> Option<&'static dyn CredentialStore> {
         STORE.with(Cell::get)
-    }
-
-    /// The ask at start's answer, kept for this thread's run as a run keeps
-    /// it.
-    pub(super) fn decided(kind: CredentialKind, ask: impl FnOnce() -> bool) -> bool {
-        let mut decided = DECIDED.with(Cell::get);
-        let answer = *decided[kind.place()].get_or_insert_with(ask);
-        DECIDED.with(|cell| cell.set(decided));
-        answer
     }
 
     pub(super) fn pending_clear() -> &'static PendingClear {
@@ -707,7 +705,6 @@ pub mod testing {
     impl Drop for Guard {
         fn drop(&mut self) {
             STORE.with(|current| current.set(None));
-            DECIDED.with(|decided| decided.set([None; 2]));
             pending_clear().lock().clear();
         }
     }
@@ -850,6 +847,8 @@ mod tests {
             keep(&store, CredentialKind::ComputerToken, "b", b"token"),
             Err(CredentialError::NotReadBack)
         );
+        // Nor does it keep the other bytes it gave back.
+        assert_eq!(store.read(CredentialKind::ComputerToken, "b"), Ok(None));
         *store.refuse_writes.lock().unwrap() = true;
         assert_eq!(
             keep(&store, CredentialKind::ComputerToken, "c", b"token"),
@@ -932,37 +931,44 @@ mod tests {
     }
 
     #[test]
-    fn the_ask_at_start_decides_for_the_whole_run() {
+    fn a_store_this_app_cannot_use_is_still_the_store_and_asked_again() {
         let credentials = store();
         let _store = testing::use_store(credentials);
-        // A store that is there but refuses, or is locked, is a store.
-        *credentials.refuse_reads.lock().unwrap() = true;
-        assert!(platform(CredentialKind::SshKey).is_some());
-        // Once decided, "not available" is an error like any other.
         *credentials.unavailable.lock().unwrap() = true;
-        let store = platform(CredentialKind::SshKey).expect("decided at start");
+        let store = platform(CredentialKind::SshKey).expect("a phone has its store");
         assert_eq!(
             store.read(CredentialKind::SshKey, "pairing-identity.key"),
             Err(CredentialError::Unavailable(-34018))
         );
+        // Usable again within the run: nothing decided it for the run.
+        *credentials.unavailable.lock().unwrap() = false;
+        let store = platform(CredentialKind::SshKey).unwrap();
+        assert_eq!(
+            store_credential(Some(store), CredentialKind::SshKey, "a.key", b"key"),
+            Ok(Holder::Store)
+        );
     }
 
     #[test]
-    fn a_store_not_available_at_start_is_files_only_for_the_run() {
+    fn a_reset_waits_for_a_store_this_app_cannot_use() {
         let folder = tempfile::tempdir().unwrap();
         let credentials = store();
         holding_both(credentials);
         *credentials.unavailable.lock().unwrap() = true;
         let _store = testing::use_store(credentials);
-        assert!(platform(CredentialKind::SshKey).is_none());
-        assert!(none_now(CredentialKind::SshKey));
-        // A reset has nothing it can remove there now, and marks it instead.
+        // A reset can remove nothing there now, and marks it instead.
         assert_eq!(forget_all(folder.path()), Ok(()));
         assert_eq!(marks(folder.path()).len(), 2);
-        // Back again: no longer none, though this run still works from files.
+        assert_eq!(held(credentials), 2);
+        // Usable again: still closed to a write until the clear is done.
         *credentials.unavailable.lock().unwrap() = false;
-        assert!(!none_now(CredentialKind::SshKey));
-        assert!(platform(CredentialKind::SshKey).is_none());
+        *credentials.refuse_removes.lock().unwrap() = true;
+        let closed = platform(CredentialKind::SshKey).unwrap();
+        assert_eq!(
+            store_credential(Some(closed), CredentialKind::SshKey, "a.key", b"key"),
+            Err(NotKept(CredentialError::ClearPending))
+        );
+        *credentials.refuse_removes.lock().unwrap() = false;
 
         // The next run clears what it kept before it is asked.
         drop(_store);
@@ -1036,11 +1042,80 @@ mod tests {
     }
 
     #[test]
-    fn a_platform_without_a_store_marks_nothing() {
+    fn a_platform_without_a_store_marks_nothing_and_leaves_credentials_to_files() {
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(start_clear(folder.path(), true), Ok(()));
         assert_eq!(forget_all(folder.path()), Ok(()));
         assert_eq!(marks(folder.path()), Vec::<String>::new());
-        assert!(none_now(CredentialKind::SshKey));
+        let store = platform(CredentialKind::SshKey);
+        assert!(store.is_none());
+        assert_eq!(
+            store_credential(store, CredentialKind::SshKey, "a.key", b"key"),
+            Ok(Holder::Caller)
+        );
+    }
+
+    /// A phone's store is the only place a credential goes: what it does not
+    /// keep is an error that says what to do, and nothing holds it.
+    #[test]
+    fn a_store_keeps_a_credential_or_says_to_reset_the_device() {
+        let credentials = store();
+        let keep_key =
+            || store_credential(Some(credentials), CredentialKind::SshKey, "a.key", b"key");
+        assert_eq!(keep_key(), Ok(Holder::Store));
+        // Held already: not written again.
+        let writes = *credentials.writes.lock().unwrap();
+        assert_eq!(keep_key(), Ok(Holder::Store));
+        assert_eq!(*credentials.writes.lock().unwrap(), writes);
+
+        let refusals = [
+            (memory::REFUSED, "refused"),
+            (CredentialError::NotReadBack, "corrupted"),
+            (CredentialError::Unavailable(-34018), "unavailable"),
+        ];
+        for (error, fault) in refusals {
+            let credentials = store();
+            match fault {
+                "refused" => *credentials.refuse_writes.lock().unwrap() = true,
+                "corrupted" => *credentials.corrupt_writes.lock().unwrap() = true,
+                _ => *credentials.unavailable.lock().unwrap() = true,
+            }
+            let refusal = store_credential(
+                Some(credentials),
+                CredentialKind::ComputerToken,
+                "SHA256:a",
+                b"token",
+            )
+            .unwrap_err();
+            assert_eq!(refusal, NotKept(error), "{fault}");
+            assert!(
+                refusal.to_string().ends_with(RESET_ADVICE),
+                "{fault}: {refusal}"
+            );
+            assert_eq!(held(credentials), 0, "{fault}");
+        }
+
+        // These say what to do already, and say it once.
+        let locked = NotKept(CredentialError::Locked).to_string();
+        assert!(!locked.contains(RESET_ADVICE), "{locked}");
+        let lost = NotKept(CredentialError::KeyMissing).to_string();
+        assert_eq!(lost.matches(RESET_ADVICE).count(), 1, "{lost}");
+        assert!(lost.ends_with(RESET_ADVICE), "{lost}");
+    }
+
+    /// Android's store before start opened it: a phone still keeps nothing
+    /// outside its store.
+    #[test]
+    fn a_store_start_has_not_opened_keeps_nothing() {
+        let refusal = store_credential(Some(opened(None)), CredentialKind::SshKey, "a.key", b"key")
+            .unwrap_err();
+        assert_eq!(refusal, NotKept(CredentialError::Unavailable(-1)));
+        assert!(refusal.to_string().ends_with(RESET_ADVICE), "{refusal}");
+        let credentials = store();
+        let open = opened(Some(credentials));
+        assert_eq!(
+            store_credential(Some(open), CredentialKind::SshKey, "a.key", b"key"),
+            Ok(Holder::Store)
+        );
     }
 }

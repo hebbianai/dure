@@ -20,7 +20,7 @@
 //! 그대로 두고 붙을 때 실패시킨다. 화면은 "페어링한 그 컴퓨터가 아닙니다" 를
 //! 말하고, 사용자가 지우고 다시 스캔하는 것이 유일한 회복이다.
 
-use crate::credential_store::{self, CredentialKind, CredentialStore};
+use crate::credential_store::{self, CredentialKind, CredentialStore, Holder};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -191,9 +191,10 @@ fn read_file(path: &Path) -> Result<HubDocument, HubStoreError> {
 }
 
 /// Save `document`. With a credential store, each token is kept there and
-/// written in the file only when the store did not give it back the same;
-/// once the file is saved, the store keeps no token of a computer it no
-/// longer lists.
+/// never in the file: one the store does not keep is its error, which says
+/// to reset the device, and nothing is saved. Once the file is saved, the
+/// store keeps no token of a computer it no longer lists. Without a store,
+/// the file holds the tokens.
 pub fn save(path: &Path, document: &HubDocument) -> Result<(), HubStoreError> {
     save_with(path, document, token_store())
 }
@@ -204,29 +205,21 @@ fn save_with(
     store: Option<&dyn CredentialStore>,
 ) -> Result<(), HubStoreError> {
     let mut written = document.clone();
-    if let Some(store) = store {
-        for entry in written
-            .hubs
-            .iter_mut()
-            .filter(|entry| !entry.token.is_empty())
-        {
-            let token = entry.token.as_bytes();
-            // A token the store holds already is not written again.
-            let held = store.read(CredentialKind::ComputerToken, &entry.id);
-            if matches!(held, Ok(Some(ref bytes)) if bytes == token) {
-                entry.token.clear();
-                continue;
-            }
-            match credential_store::keep(store, CredentialKind::ComputerToken, &entry.id, token) {
-                Ok(()) => entry.token.clear(),
-                // A store that takes no plain file beside its own: nothing
-                // is saved, and the error (for a lost key, to reset the
-                // device) is the caller's.
-                Err(error) if !store.may_keep_in_files() => {
-                    return Err(HubStoreError::Io(io::Error::other(error.to_string())));
-                }
-                Err(_) => {}
-            }
+    for entry in written
+        .hubs
+        .iter_mut()
+        .filter(|entry| !entry.token.is_empty())
+    {
+        let token = entry.token.as_bytes();
+        match credential_store::store_credential(
+            store,
+            CredentialKind::ComputerToken,
+            &entry.id,
+            token,
+        ) {
+            Ok(Holder::Store) => entry.token.clear(),
+            Ok(Holder::Caller) => {}
+            Err(error) => return Err(HubStoreError::Io(io::Error::other(error.to_string()))),
         }
     }
     write_file(path, &written)?;
@@ -502,6 +495,7 @@ mod tests {
     mod with_a_credential_store {
         use super::*;
         use crate::credential_store::memory::MemoryStore;
+        use crate::credential_store::RESET_ADVICE;
 
         fn file_tokens(path: &Path) -> Vec<String> {
             read_file(path)
@@ -530,22 +524,49 @@ mod tests {
             assert_eq!(load_with(&path, Some(&store)).unwrap(), document);
         }
 
+        /// A phone's store is the only place a computer's token goes: one it
+        /// does not keep is its error, which says to reset the device, and
+        /// nothing is saved, in the file or the store.
         #[test]
-        fn keeps_a_token_in_the_file_when_the_store_does_not_give_it_back() {
-            for fault in ["refused", "corrupted"] {
+        fn saves_nothing_when_the_store_does_not_keep_a_token() {
+            for fault in ["refused", "corrupted", "unavailable"] {
                 let folder = tempfile::tempdir().unwrap();
                 let path = folder.path().join(HUB_STORE_FILE);
                 let store = MemoryStore::default();
                 match fault {
                     "refused" => *store.refuse_writes.lock().unwrap() = true,
-                    _ => *store.corrupt_writes.lock().unwrap() = true,
+                    "corrupted" => *store.corrupt_writes.lock().unwrap() = true,
+                    _ => *store.unavailable.lock().unwrap() = true,
                 }
                 let mut document = HubDocument::default();
                 upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
-                save_with(&path, &document, Some(&store)).unwrap();
-                assert_eq!(file_tokens(&path), ["token-1"], "{fault}");
-                assert_eq!(load_with(&path, Some(&store)).unwrap(), document, "{fault}");
+                let error = save_with(&path, &document, Some(&store)).unwrap_err();
+                assert!(
+                    error.to_string().ends_with(RESET_ADVICE),
+                    "{fault}: {error}"
+                );
+                assert!(!path.exists(), "{fault}");
+                assert!(store.items.lock().unwrap().is_empty(), "{fault}");
             }
+        }
+
+        /// Before anything is sealed, a keystore that cannot be reached
+        /// leaves no token to the file either.
+        #[test]
+        fn saves_no_token_in_the_file_when_the_keystore_cannot_be_reached() {
+            use crate::credential_store::sealed_files::{gcm::GcmSealer, SealedFiles};
+            use crate::credential_store::SEALED_FOLDER;
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(HUB_STORE_FILE);
+            let sealed = folder.path().join(SEALED_FOLDER);
+            let store = SealedFiles::new(sealed.clone(), GcmSealer::default());
+            *store.sealer().unreachable.lock().unwrap() = true;
+            let mut document = HubDocument::default();
+            upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
+            let error = save_with(&path, &document, Some(&store)).unwrap_err();
+            assert!(error.to_string().ends_with(RESET_ADVICE), "{error}");
+            assert!(!path.exists());
+            assert!(!sealed.exists());
         }
 
         #[test]
@@ -560,7 +581,7 @@ mod tests {
             // A store that refuses: the token stays in the file.
             let refusing = MemoryStore::default();
             *refusing.refuse_writes.lock().unwrap() = true;
-            move_tokens_with(&path, Some(&refusing)).unwrap();
+            assert!(move_tokens_with(&path, Some(&refusing)).is_err());
             assert_eq!(file_tokens(&path), ["token-1"]);
 
             let store = MemoryStore::default();
