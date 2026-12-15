@@ -465,7 +465,12 @@ function validateWorkingDirectory(value: unknown): HmuxWorkingDirectory {
 	};
 }
 
-function validateAgentRuntimeState(value: unknown): HmuxAgentRuntimeState {
+/** A Host's runtime state as this app reads it from the wire, or a throw for
+ * one it cannot. The shared table of Host readings runs through it
+ * (`hostReadings.test.ts`), so every reading there is one this app takes. */
+export function validateAgentRuntimeState(
+	value: unknown,
+): HmuxAgentRuntimeState {
 	if (!isObject(value)) throw new Error("agent runtime state is missing");
 	if (typeof value.terminalEpoch !== "string" || !value.terminalEpoch) {
 		throw new Error("agent runtime terminal epoch is invalid");

@@ -1,0 +1,1182 @@
+{
+  "hostReadingsVersion": 1,
+  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case.",
+  "cases": [
+    {
+      "name": "an approval is told once",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "4",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "each finished turn is told",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "4",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "2"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn that finished at a wait is heard with the wait",
+      "desktopDiffers": "the desktop tells the finished turn too, beside the wait",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "attention-2",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "input",
+            "dated": true
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:attention-2"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "a failed turn is told as an approval",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-3"
+          },
+          "shows": {
+            "displayState": "error",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-3"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a sign-in is its own kind",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "attention-4",
+            "startup_gate": "login"
+          },
+          "shows": {
+            "displayState": "input",
+            "signedOut": true,
+            "dated": false
+          },
+          "due": {
+            "kind": "signIn",
+            "id": "attention:attention-4"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a new epoch starts with nothing heard",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e2",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e2",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e2",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an exited agent tells no finished turn",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "exited",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "4"
+          },
+          "shows": {
+            "displayState": "exited",
+            "dated": true
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "an approval replaced by another",
+      "desktopDiffers": "the desktop folds the two waits into one notification",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-2"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a question, then an approval",
+      "desktopDiffers": "the desktop folds the two waits into one notification",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "input",
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-2"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an approval, then a failed turn",
+      "desktopDiffers": "the desktop folds the two waits into one notification",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "source": "provider_event",
+            "attention_id": "attention-2"
+          },
+          "shows": {
+            "displayState": "error",
+            "dated": false
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-2"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn finished before the first reading is told",
+      "desktopDiffers": "the desktop takes its first sight of an agent as the baseline",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a starting agent reads connecting until it runs",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "starting",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "connecting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a turn dates its row once",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": true
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "4",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": true
+          },
+          "due": {
+            "kind": "turnFinished",
+            "id": "turn:1"
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "5",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event",
+            "turn_completed_count": "1"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "a new generation dates nothing",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e2",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "working",
+            "dated": false
+          },
+          "due": null
+        }
+      ]
+    },
+    {
+      "name": "a dialog in the terminal is a wait for the person",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "dialog-1",
+            "input_reason": "terminal_dialog"
+          },
+          "shows": {
+            "displayState": "input",
+            "terminalDialog": true,
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:dialog-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "held messages are counted",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "held-1",
+            "input_reason": "held_prompts",
+            "held_prompts": {
+              "count": "2",
+              "since_unix_ms": "1765000000000"
+            }
+          },
+          "shows": {
+            "displayState": "input",
+            "heldPrompts": 2,
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:held-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reason a newer Host adds is a plain wait",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          },
+          "due": null
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "ask-1",
+            "input_reason": "something_newer"
+          },
+          "shows": {
+            "displayState": "input",
+            "dated": false
+          },
+          "due": {
+            "kind": "question",
+            "id": "attention:ask-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery moving a sign-out reads connecting",
+      "signOutMove": {
+        "terminalEpoch": "e1",
+        "movingAttentionId": "sign-in-1"
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 60000,
+          "shows": {
+            "displayState": "connecting",
+            "switchingAccount": true,
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a sign-out recovery promised reads connecting for one grace",
+      "signOutMove": {
+        "terminalEpoch": "e1"
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 0,
+          "shows": {
+            "displayState": "connecting",
+            "switchingAccount": true,
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 44999,
+          "shows": {
+            "displayState": "connecting",
+            "switchingAccount": true,
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "3",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 45000,
+          "shows": {
+            "displayState": "input",
+            "signedOut": true,
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the sign-out recovery stopped on waits for a person",
+      "signOutMove": {
+        "terminalEpoch": "e1",
+        "stoppedAttentionId": "sign-in-1"
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 0,
+          "shows": {
+            "displayState": "input",
+            "signedOut": true,
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a move in another terminal moves nothing here",
+      "signOutMove": {
+        "terminalEpoch": "e0",
+        "movingAttentionId": "sign-in-1"
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "source": "provider_event",
+            "attention_id": "sign-in-1",
+            "startup_gate": "login"
+          },
+          "signOutAgeMs": 0,
+          "shows": {
+            "displayState": "input",
+            "signedOut": true,
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "recovery moves only a sign-out",
+      "signOutMove": {
+        "terminalEpoch": "e1",
+        "movingAttentionId": "attention-1"
+      },
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1"
+          },
+          "signOutAgeMs": 0,
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "a reason beside another wait is no reason",
+      "steps": [
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "1",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "source": "provider_event"
+          },
+          "due": null,
+          "shows": {
+            "displayState": "waiting",
+            "dated": false
+          }
+        },
+        {
+          "reading": {
+            "terminal_epoch": "e1",
+            "revision": "2",
+            "observed_through_output_seq": "0",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "source": "provider_event",
+            "attention_id": "attention-1",
+            "input_reason": "terminal_dialog"
+          },
+          "due": {
+            "kind": "approval",
+            "id": "attention:attention-1"
+          },
+          "shows": {
+            "displayState": "blocked",
+            "dated": false
+          }
+        }
+      ]
+    }
+  ]
+}
