@@ -52,11 +52,11 @@ function fail(code, options) {
   throw new ReleaseDownloadError(code, options);
 }
 
-async function request(fetchImpl, url, deadlineMs, failure) {
+async function request(fetchImpl, url, deadlineMs, failure, headers = REQUEST_HEADERS) {
   let response;
   try {
     response = await fetchImpl(url, {
-      headers: REQUEST_HEADERS,
+      headers,
       redirect: "follow",
       signal: AbortSignal.timeout(deadlineMs),
     });
@@ -66,17 +66,21 @@ async function request(fetchImpl, url, deadlineMs, failure) {
   return response;
 }
 
-/** A small response body, read only up to `maxBytes`. */
-async function boundedBytes(response, maxBytes, failure) {
+/** A small response body, read only up to `maxBytes`; with `cut`, what
+ * comes past them is left unread instead of refused. */
+async function boundedBytes(response, maxBytes, failure, { cut = false } = {}) {
   const chunks = [];
   let size = 0;
   // Leaving the loop early cancels the rest of the body.
   for await (const chunk of response.body ?? []) {
     size += chunk.byteLength;
-    if (size > maxBytes) fail(failure, { detail: "response too large" });
     chunks.push(Buffer.from(chunk));
+    if (size > maxBytes) {
+      if (!cut) fail(failure, { detail: "response too large" });
+      break;
+    }
   }
-  return Buffer.concat(chunks);
+  return Buffer.concat(chunks).subarray(0, maxBytes);
 }
 
 /** The release's assets by name, from GitHub's record of the published release. */
@@ -130,6 +134,58 @@ async function download(fetchImpl, url, file, expectedSize) {
   }
 }
 
+/** Release `v<version>`'s asset `name`, as GitHub recorded it: its size and
+ * digest, and that it is signed. */
+async function publishedAsset(fetchImpl, repository, version, name) {
+  if (!RELEASE_VERSION.test(version ?? "")) fail("release_version_invalid", { detail: version });
+  const assets = await releaseAssets(fetchImpl, repository, version);
+  const asset = assets.get(name);
+  const digest = SHA256_DIGEST.exec(asset?.digest ?? "")?.[1];
+  if (
+    !digest ||
+    !Number.isSafeInteger(asset.size) ||
+    asset.size < 1 ||
+    asset.size > MAX_ASSET_BYTES ||
+    !assets.has(`${name}.sig`)
+  ) {
+    fail("release_asset_missing", { detail: name });
+  }
+  return { size: asset.size, digest };
+}
+
+/**
+ * The first `bytes` bytes of release `v<version>`'s asset `name`, to read what
+ * it says of itself before anyone downloads it whole. Nothing here is
+ * verified: what installs is downloaded whole and checked by
+ * `downloadVerifiedReleaseAsset`. Resolves `{ head, size }`.
+ */
+export async function readReleaseAssetHead({
+  version,
+  name,
+  bytes,
+  fetchImpl = fetch,
+  repository = RELEASE_REPOSITORY,
+}) {
+  const { size } = await publishedAsset(fetchImpl, repository, version, name);
+  const wanted = Math.min(bytes, size);
+  const response = await request(
+    fetchImpl,
+    releaseAssetUrl(repository, version, name),
+    LOOKUP_DEADLINE_MS,
+    "release_download_failed",
+    { ...REQUEST_HEADERS, Range: `bytes=0-${wanted - 1}` },
+  );
+  // A server that ignores the range sends the whole asset: its start is read.
+  if (response.status !== 206 && response.status !== 200) {
+    fail("release_download_failed", { detail: `HTTP ${response.status}` });
+  }
+  const head = await boundedBytes(response, wanted, "release_download_failed", { cut: true });
+  if (head.length !== wanted) {
+    fail("release_download_failed", { detail: "the asset ended early" });
+  }
+  return { head, size };
+}
+
 /**
  * Download one asset of release `v<version>` into `directory` and verify it.
  * Resolves `{ file, name, size, sha256 }` only for bytes that match the
@@ -143,20 +199,8 @@ export async function downloadVerifiedReleaseAsset({
   publicKey = DURE_UPDATER_PUBLIC_KEY,
   repository = RELEASE_REPOSITORY,
 }) {
-  if (!RELEASE_VERSION.test(version ?? "")) fail("release_version_invalid", { detail: version });
-  const assets = await releaseAssets(fetchImpl, repository, version);
-  const asset = assets.get(name);
-  const signatureAsset = assets.get(`${name}.sig`);
-  const digest = SHA256_DIGEST.exec(asset?.digest ?? "")?.[1];
-  if (
-    !digest ||
-    !Number.isSafeInteger(asset.size) ||
-    asset.size < 1 ||
-    asset.size > MAX_ASSET_BYTES ||
-    signatureAsset === undefined
-  ) {
-    fail("release_asset_missing", { detail: name });
-  }
+  const asset = await publishedAsset(fetchImpl, repository, version, name);
+  const { digest } = asset;
   const signatureResponse = await request(
     fetchImpl,
     releaseAssetUrl(repository, version, `${name}.sig`),

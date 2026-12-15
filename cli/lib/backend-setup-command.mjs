@@ -41,6 +41,8 @@ async function reportOutcome(opts, perform, { format, errorReport }) {
   try {
     const report = await perform();
     process.stdout.write(`${opts.json ? JSON.stringify(report) : format(report)}\n`);
+    // A check that found a refusal ran, and says no.
+    if (report.refusal) process.exitCode = 1;
   } catch (error) {
     const report = errorReport(error);
     if (opts.json) {
@@ -120,13 +122,22 @@ export function runProfilesAddCommand(opts, context) {
   });
 }
 
-/** `dure backend install <ID> --host <HOST>`: install this release there, then pin it. */
+/** `dure backend install <ID> --host <HOST>`: install this release there, then
+ * pin it; with `--check`, only say whether it would and how much room it
+ * needs there. */
 export async function runBackendInstallCommand(opts, context) {
-  const { backendInstallErrorReport, formatBackendInstallReport, installSshBackend } =
-    await import("./backend-install.mjs");
+  const {
+    backendInstallErrorReport,
+    checkSshBackendInstall,
+    formatBackendInstallCheckReport,
+    formatBackendInstallReport,
+    installSshBackend,
+  } = await import("./backend-install.mjs");
+  // The CLI's own option parser reads `--check`.
+  const check = opts.check === true;
   return runHostCommand(opts, context, formatSubcommandHelp(BACKEND_COMMANDS, "install"), {
-    perform: installSshBackend,
-    format: formatBackendInstallReport,
+    perform: check ? checkSshBackendInstall : installSshBackend,
+    format: check ? formatBackendInstallCheckReport : formatBackendInstallReport,
     errorReport: backendInstallErrorReport,
     flags: ["--allow-downgrade"],
   });

@@ -193,8 +193,15 @@ export function assessHost(
 
 /** Room to stage the payload and install it, with the Claude chat runtime:
  * twice the package's installed size. */
+/** The room in a host's home an install of a release that unpacks to
+ * `installedSizeKiB` needs: room for the new release beside the one it
+ * replaces. */
+export function installSpaceKiB(installedSizeKiB) {
+  return 2 * installedSizeKiB;
+}
+
 export function spaceRefusal(freeKiB, installedSizeKiB) {
-  const neededKiB = 2 * installedSizeKiB;
+  const neededKiB = installSpaceKiB(installedSizeKiB);
   if (freeKiB !== null && freeKiB >= neededKiB) return null;
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
