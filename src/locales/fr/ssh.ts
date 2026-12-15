@@ -149,4 +149,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "Lors du dernier essai, rien n’a répondu sur le port {port} là-bas.",
 	"ssh.ports.failure.prohibited": "Le serveur SSH de cet hôte n’autorise pas la redirection.",
 	"ssh.ports.failure.other": "La dernière connexion n’a pas atteint l’hôte : {message}",
+	"ssh.ports.link.notListening": "Aucun de vos processus n’écoute le port {port} sur {host} pour le moment. Dure n’ouvre ici que vos propres ports.",
+	"ssh.ports.link.failed": "Dure n’a pas pu ouvrir ici le port {port} de {host} : {message}",
+	"ssh.ports.link.failedNoReason": "Dure n’a pas pu ouvrir ici le port {port} de {host}.",
 };

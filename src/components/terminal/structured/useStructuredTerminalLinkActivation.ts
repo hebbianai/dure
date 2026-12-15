@@ -7,9 +7,14 @@ import {
 } from "react";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { openFileViewer } from "@/lib/files/fileViewerPane";
+import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { resolveSshHostDureBackendRouteAuthority } from "@/lib/ipc/dureBackendProfiles";
+import { remotePortsSupported } from "@/lib/ipc/remotePorts";
+import { errorMessage } from "@/lib/payloadGuards";
 import { openExternalPath, openExternalUrl } from "@/lib/platform/externalOpen";
+import { forwardHostPage } from "@/lib/ssh/remotePortForwardLifecycle";
+import { addressPort, failureWords } from "@/lib/ssh/remotePorts";
 import type { TerminalCellSpan } from "@/lib/terminal/geometry/terminalCellSpan";
 import {
 	isTerminalLinkGesture,
@@ -21,11 +26,45 @@ import {
 	terminalViewportLinkAt,
 } from "@/lib/terminal/interaction/terminalLinks";
 import type { HmuxPaneBindingV1 } from "@/lib/terminal/terminalBinding";
+import { showErrorToast } from "@/lib/toast";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openBrowserPanelOn } from "@/lib/workspace/dock/openBrowserPanel";
 import { useStore } from "@/store";
 import type { PaintedPresentation } from "./terminalCanvasPresentation";
+
+/** The profile of this computer's own Dure backend. */
+const LOCAL_BACKEND_PROFILE_ID = "local";
+
+/** The Host's page at its address on this computer, or undefined after a
+ *  notice, in the pane `paneId`, of why it can't open here. */
+async function forwardedHostPage(
+	{ hostId, url }: { readonly hostId: string; readonly url: string },
+	paneId: string | undefined,
+): Promise<string | undefined> {
+	const notice = (text: string) =>
+		showErrorToast(text, paneId ? { paneId } : undefined);
+	const host =
+		useStore.getState().sshHosts.find((candidate) => candidate.id === hostId)
+			?.name || hostId;
+	try {
+		const forwarded = await forwardHostPage(hostId, url);
+		if ("page" in forwarded) return forwarded.page;
+		notice(
+			t("ssh.ports.link.notListening", { port: forwarded.notListening, host }),
+		);
+	} catch (error) {
+		const raw = errorMessage(error).trim();
+		const message = failureWords(raw).trim() || raw;
+		const port = addressPort(url) ?? "";
+		notice(
+			message
+				? t("ssh.ports.link.failed", { port, host, message })
+				: t("ssh.ports.link.failedNoReason", { port, host }),
+		);
+	}
+	return undefined;
+}
 
 /** The same click slop as a selection drag: farther than this is not a click. */
 const CLICK_SLOP_PX = 6;
@@ -77,6 +116,8 @@ interface StructuredTerminalLinkActivationOptions {
 	readonly paintedPresentationRef: {
 		readonly current: PaintedPresentation | null;
 	};
+	/** The pane whose own column says why a link can't open. */
+	readonly paneId?: string;
 }
 
 /** Owns the terminal's link gesture. While Cmd (Ctrl elsewhere) is held, the
@@ -161,19 +202,38 @@ export function useStructuredTerminalLinkActivation(
 					return;
 				case "host_browser": {
 					// The Browser runs on the backend that serves the pane's Host,
-					// where the server listens. Without one, or without a Space to
-					// place it in, the address goes to the operating system.
+					// where the server listens. Without one, the page opens on this
+					// computer through a forward of its port, in a Browser on this
+					// computer's own backend. Without a Space to place it in, the
+					// address goes to the operating system.
 					const route = await resolveSshHostDureBackendRouteAuthority(
 						destination.hostId,
 						useStore.getState().sshHosts,
 					).catch(() => undefined);
-					const desktop = desktopIdRef.current;
-					const api = desktop ? getDockview(desktop) : undefined;
-					if (!route || !api) {
+					// The Space is read when the page is ready: a forward can take
+					// seconds, in which the Space can close.
+					const dock = () => {
+						const desktop = desktopIdRef.current;
+						return desktop ? getDockview(desktop) : undefined;
+					};
+					if (route) {
+						const api = dock();
+						if (api) openBrowserPanelOn(api, destination.url, route.profileId);
+						else await openExternalUrl(destination.url);
+						return;
+					}
+					if (!(await remotePortsSupported().catch(() => false))) {
 						await openExternalUrl(destination.url);
 						return;
 					}
-					openBrowserPanelOn(api, destination.url, route.profileId);
+					const page = await forwardedHostPage(
+						destination,
+						optionsRef.current.paneId,
+					);
+					if (page === undefined) return;
+					const api = dock();
+					if (api) openBrowserPanelOn(api, page, LOCAL_BACKEND_PROFILE_ID);
+					else await openExternalUrl(page);
 					return;
 				}
 				case "file": {

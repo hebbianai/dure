@@ -17,6 +17,7 @@ import {
 import {
 	failureWords,
 	forwardedUrl,
+	ownForwardAddress,
 	type RemoteListeningPortV1,
 	type RemotePortForwardV1,
 	type RemotePortRow,
@@ -418,12 +419,12 @@ export async function handleCliHostPorts(
 		await list();
 		let forwarded: RemotePortForwardV1 | undefined;
 		if (forward !== undefined) {
-			const own = listed.find((port) => port.port === forward);
-			const open = (await deps.forwards(host.id)).find(
-				(earlier) => earlier.remotePort === forward,
-			);
 			// An open forward is kept again, where it connects already.
-			const remoteAddress = own?.forwardAddress ?? open?.remoteAddress;
+			const remoteAddress = ownForwardAddress(
+				forward,
+				listed,
+				await deps.forwards(host.id),
+			);
 			if (remoteAddress === undefined) {
 				throw Object.assign(
 					new Error(
