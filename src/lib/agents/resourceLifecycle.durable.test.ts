@@ -15,6 +15,7 @@ import type { Agent, Project, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	takeBackSshHostKeys: vi.fn(async () => 0),
+	markSshHostRegistered: vi.fn(async (_hostId: string) => {}),
 	applyCanonicalStop: vi.fn(),
 	createCanonicalStopClient: vi.fn(),
 	createRuntimeClient: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
 	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
+	markSshHostRegistered: mocks.markSshHostRegistered,
 }));
 
 vi.mock("@/lib/ipc/dureAgentRuntime", () => ({

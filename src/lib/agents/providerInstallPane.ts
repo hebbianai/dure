@@ -2,10 +2,19 @@ import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
 import {
 	type ProviderInstallCommand,
 	providerInstallExecutionCommand,
+	SSH_HOST_PLATFORM,
 } from "@/lib/agents/providerInstallCommand";
 import { t } from "@/lib/i18n";
-import type { OpenCommandTerminalOptions } from "@/lib/workspace/dock/openCommandTerminal";
+import { withDesktopDockview } from "@/lib/workspace/dock";
+import {
+	type OpenCommandTerminalOptions,
+	openCommandTerminalPanel,
+} from "@/lib/workspace/dock/openCommandTerminal";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { PROVIDERS } from "@/types";
+
+const installTitle = (entry: ProviderInstallCommand) =>
+	`${PROVIDERS[entry.provider].label} ${t("common.install")}`;
 
 /** The one install action, as a command pane: the provider's official
  *  installer runs visibly and the pane closes once it succeeds; a failure stays
@@ -16,9 +25,38 @@ export function providerInstallPane(
 	entry: ProviderInstallCommand,
 ): OpenCommandTerminalOptions {
 	return {
-		title: `${PROVIDERS[entry.provider].label} ${t("common.install")}`,
+		title: installTitle(entry),
 		command: providerInstallExecutionCommand(entry.provider, entry.command),
 		closeOnSuccess: true,
 		onExit: () => void refreshInstalledProviders(),
 	};
+}
+
+/** Install where a failed start ran: the command pane above in `spaceId`, or,
+ *  for an SSH project, the same installer typed into a terminal on its Host
+ *  (as the remote login is). That shell stays open to read, so nothing runs
+ *  when the installer ends; the next start's Host check looks up the CLI again
+ *  on the launch's own PATH. */
+export function openProviderInstall(
+	entry: ProviderInstallCommand,
+	spaceId: string,
+	host?: { readonly id: string; readonly name: string },
+): void {
+	if (!host) {
+		openCommandTerminalPanel(spaceId, providerInstallPane(entry));
+		return;
+	}
+	withDesktopDockview(spaceId, (api) => {
+		void openTerminal(api, {
+			kind: "ssh",
+			hostId: host.id,
+			hostName: host.name,
+			commandLine: providerInstallExecutionCommand(
+				entry.provider,
+				entry.command,
+				SSH_HOST_PLATFORM,
+			),
+			title: installTitle(entry),
+		});
+	});
 }

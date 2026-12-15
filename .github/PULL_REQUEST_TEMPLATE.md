@@ -30,6 +30,6 @@ no help.
 - [ ] I read [CONTRIBUTING.md](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md).
 - [ ] The change contains no credentials, private conversations or personal data.
 - [ ] I preserved relevant copyright and third-party license notices.
-- [ ] New or changed app text has an entry in all seven catalogs in `src/locales/`, and I named any language that needs a native speaker's check.
+- [ ] New or changed app text has an English entry, and IDs still waiting for other languages are listed in `pending-translations.json` ([Changing UI text](https://github.com/hebbianai/dure/blob/main/CONTRIBUTING.md#changing-ui-text)). I named any language that needs a native speaker's check.
 - [ ] I updated affected documentation translations or named the ones that need help.
 - [ ] **Allow edits by maintainers** is checked.

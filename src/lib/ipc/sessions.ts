@@ -845,8 +845,18 @@ export type SshKeyCheck =
 export const sshHostTrustedKeys = (question: SshHostKeyQuestion) =>
 	invoke<SshTrustedKeys>("ssh_host_trusted_keys", { question });
 
+/** Whether a card in the app asks the person about a registered Host's
+ *  unknown key, or they declined it, and since when. */
+export interface SshKeyAskReceipt {
+	state: "waiting" | "declined";
+	since: string;
+}
+
+/** A check for a registered Host whose key is unknown raises a card. */
+export type SshAskedKeyCheck = SshKeyCheck & { ask?: SshKeyAskReceipt };
+
 export const sshHostKeyCheck = (question: SshHostKeyQuestion) =>
-	invoke<SshKeyCheck>("ssh_host_key_check", { question });
+	invoke<SshAskedKeyCheck>("ssh_host_key_check", { question });
 
 /** What became of a fingerprint given on the command line. Only `accepted`
  *  stored a key; `advice` is the app's sentence to pass on. */
@@ -865,7 +875,7 @@ export interface SshGivenKey {
 }
 
 /** A key check for a fingerprint given on the command line. */
-export type SshGivenKeyCheck = SshKeyCheck & { given: SshGivenKey };
+export type SshGivenKeyCheck = SshAskedKeyCheck & { given: SshGivenKey };
 
 /** The key check, and the key trusted from now on where it matches
  *  `fingerprint` as a first key for its name. */
@@ -897,6 +907,64 @@ export const sshDureAcceptedKeys = () =>
 /** Stops trusting one key accepted in Dure for a Host. */
 export const sshHostKeyWithdraw = (hostId: string, fingerprint: string) =>
 	invoke<number>("ssh_host_key_withdraw", { hostId, fingerprint });
+
+/** A registered Host's key that waits for the person on a card, or that they
+ *  declined. One per known_hosts name. */
+export interface SshKeyAsk {
+	/** The known_hosts name the key would be filed under. */
+	name: string;
+	/** The Host that asked last. */
+	hostId: string;
+	keyType: string;
+	fingerprint: string;
+	state: "waiting" | "declined";
+	/** When the key was read, declined or asked again. */
+	since: string;
+	/** Keys the server showed before this one, and fingerprints given on the
+	 *  command line that it didn't match. */
+	earlier: { fingerprint: string; how: "shown" | "given" }[];
+	/** Other keys trusted for the name before: accepting this one replaces
+	 *  them. */
+	replaces: string[];
+	/** Keys Dure refused for the name as changed before, this one included
+	 *  where it was. */
+	changedBefore: string[];
+}
+
+/** Every key waiting for the person or declined. */
+export const sshHostKeyAsks = () => invoke<SshKeyAsk[]>("ssh_host_key_asks");
+
+/** What became of the person's answer on the card. */
+export type SshKeyAskAnswer =
+	| { outcome: "accepted"; at: string }
+	| { outcome: "declined" | "alreadyTrusted" | "stale" }
+	| { outcome: "notUnknown" | "refused"; advice: string };
+
+/** The person's answer on the main window's card about `fingerprint`, the
+ *  key of the Host `question` describes. Only the main window may answer. */
+export const sshHostKeyAnswer = (
+	question: SshHostKeyQuestion & { hostId: string },
+	fingerprint: string,
+	accept: boolean,
+) =>
+	invoke<SshKeyAskAnswer>("ssh_host_key_answer", {
+		question,
+		fingerprint,
+		accept,
+	});
+
+/** Asks again about the key `fingerprint` the person declined under `name`
+ *  for a Host: the one its row shows. */
+export const sshHostKeyAskAgain = (
+	hostId: string,
+	name: string,
+	fingerprint: string,
+) => invoke<boolean>("ssh_host_key_ask_again", { hostId, name, fingerprint });
+
+/** The Host `hostId` is registered, newly or still after a removal that
+ *  failed: a key may be accepted for it again. */
+export const sshHostRegistered = (hostId: string) =>
+	invoke<void>("ssh_host_registered", { hostId });
 
 /** Takes back every key accepted in Dure for a Host that is being `removed`
  *  or dialled at another address. A removed Host stays refused to an accept

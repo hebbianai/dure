@@ -23,7 +23,10 @@ import {
 	sshHostSecretId,
 } from "@/lib/ssh/sshCredentialClaim";
 import { withSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycleCoordinator";
-import { takeBackSshHostKeys } from "@/lib/ssh/sshHostTrust";
+import {
+	markSshHostRegistered,
+	takeBackSshHostKeys,
+} from "@/lib/ssh/sshHostTrust";
 import type { SshCredentialCleanupReport } from "@/lib/ssh/sshCredentialRegistry";
 import {
 	activateSshCredentialClaims,
@@ -383,6 +386,8 @@ function createHostWithIdentity(
 		if (!registration) {
 			throw new Error("SSH destination became ambiguous during registration");
 		}
+		// An alias's Host gets the ID it had before it was removed.
+		if (registration.created) await markSshHostRegistered(registration.host.id);
 		await recoverCredentialProjectionBestEffort();
 		return registration;
 	});

@@ -39,6 +39,22 @@ impl AgentRuntimeTransitionRecordV1 {
         self.state == AgentRuntimeTransitionStateV1::SourceStopped && self.target_is_deferred()
     }
 
+    /// The conversation of a dormant Chat runtime, which wakes on the same
+    /// conversation. Input given to it waits in its queue until then.
+    #[must_use]
+    pub fn dormant_conversation(&self) -> Option<&AgentInteractionBindingV1> {
+        match &self.intent.source_authority {
+            AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }
+                if self.is_dormant()
+                    && self.intent.target_interaction_profile
+                        == AgentInteractionProfileV1::StructuredProtocol =>
+            {
+                Some(binding)
+            }
+            _ => None,
+        }
+    }
+
     /// Journal permission only; adapters still validate the exact runtime fence.
     #[must_use]
     pub fn permits_target_effects(&self) -> bool {

@@ -409,6 +409,28 @@ describe("Dure connected-client SSH host registration", () => {
       "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint.", ""].join("\n"));
   });
 
+  it("says when the key waits for the person on a card in the app, or they declined it", async () => {
+    const unknown = { state: "unknown", fingerprint: "SHA256:shown", keyType: "ssh-ed25519", command: "ssh -- example.test",
+      advice: "example.test has no enrolled known_hosts key.", refusal: { name: "example.test", jumpHost: false, reason: "unknown", connect: "ssh -- example.test" } };
+    for (const [ask, line] of [
+      [{ state: "waiting", since: "2026-12-14T10:00:00Z" },
+        "  A card in the Dure app asks the person to accept or decline this key. Run dure client host key with this host's ID to see the answer."],
+      [{ state: "declined", since: "2026-12-14T10:00:00Z" },
+        "  The person declined this key in the Dure app. Only they can ask again, from the host's row."],
+      // An answer this CLI can't read stays the person's command.
+      [{ state: "accepted" }, "  Ask the person to do this. A fingerprint Dure printed is never taken from --fingerprint."],
+    ]) {
+      const trust = { ...unknown, ask };
+      const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration: { ...registration, trust } } }), ["ssh_hosts.add_v1"]);
+      const json = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);
+      expect(json.code).toBe(0);
+      expect(JSON.parse(json.stdout).registration.trust.ask).toEqual(ask);
+      const text = await runCli(["client", "host", "add", "ec2-106"], fixture.environment);
+      expect(text.stdout).toBe(["✓ SSH host registered → host-ec2",
+        `  Host key unknown (ssh-ed25519 SHA256:shown): ${unknown.advice}`, line, ""].join("\n"));
+    }
+  });
+
   const FINGERPRINT = `SHA256:${"k".repeat(43)}`;
   const KEY_FEATURES = { "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"] };
   const known = { state: "known", fingerprint: FINGERPRINT, keyType: "ssh-ed25519" };
