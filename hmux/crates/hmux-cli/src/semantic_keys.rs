@@ -9,6 +9,10 @@ pub(super) const CAPABILITY: &str = "semantic_key_input_v1";
 /// with the keys before it, as one draft-guarded Host transaction where the
 /// target Host negotiates it.
 pub(super) const DRAFT_GUARDED_CAPABILITY: &str = "draft_guarded_key_input_v1";
+/// It also guards a digit after the last submitting key, which chooses an
+/// option on its own (#2201): the keys through the last one are one more
+/// draft-guarded transaction.
+pub(super) const DRAFT_GUARDED_OPTION_CAPABILITY: &str = "draft_guarded_option_key_input_v1";
 pub(super) const MAX_KEYS: usize = terminal_state_protocol::MAX_DRAFT_GUARDED_KEYS;
 /// The whole batch's budget for Host receipts, after any draft wait.
 const BATCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -109,6 +113,14 @@ impl NamedKey {
         self.code == "Enter"
             || (self.modifiers & 4 != 0 && matches!(self.code.as_str(), "KeyM" | "KeyJ"))
     }
+
+    /// Whether this key chooses an option in a dialog: a submitting key,
+    /// which confirms the one selected, or a digit with any modifiers, which
+    /// picks its numbered option without Enter, as Claude Code's dialogs
+    /// take `1`. `dure send-keys` asks for the guard on the same keys.
+    fn chooses_option(&self) -> bool {
+        self.submits() || self.code.starts_with("Digit")
+    }
 }
 
 /// What a person waits on while the guard refuses.
@@ -117,17 +129,17 @@ const WAITING_FOR_USER: &str = "the target terminal is waiting for its user (uns
 
 /// Writes one ordered key batch and reports each key's record. Without
 /// `draft_guard` every key is its own write, as a person types them. With it,
-/// on a Host that can guard them, each submitting key and the keys before it
-/// are one draft-guarded transaction, which every key in it reports: it waits
-/// up to that long (shared by the batch) while the terminal is the person's,
-/// then refuses with nothing of it written. The Host folds such a write as
-/// edits then a submit, so none leaves a draft behind. Keys after the last
-/// submitting key are written as typed. A key that encodes a lone ESC cannot
-/// precede a submitting key in one write (see
-/// [`terminal_state_protocol::encodes_lone_escape`]), so such a batch is
-/// refused before anything is written. A batch that is one write is
-/// `atomic`. A Host that cannot guard the batch gets every key as typed, and
-/// the report says `draftGuarded: false`.
+/// on a Host that can guard them, the keys through each key that chooses an
+/// option are draft-guarded transactions ([`guarded_writes`]), which every
+/// key in one reports: each waits up to that long (shared by the batch)
+/// while the terminal is the person's, then refuses with nothing of it
+/// written. Keys after the last such key are written as typed. A key that
+/// encodes a lone ESC cannot precede another key in one write (see
+/// [`terminal_state_protocol::encodes_lone_escape`]), so a batch with one
+/// before a key that chooses an option is refused before anything is
+/// written. A batch that is one write is `atomic`. A Host that cannot guard
+/// the batch gets every key as typed, and the report says
+/// `draftGuarded: false`.
 pub(super) fn send_batch(
     surface: &mut TerminalSurfaceAttachment,
     keys: Vec<NamedKey>,
@@ -150,14 +162,14 @@ pub(super) fn send_batch(
     }
     if let Some(index) = guarded
         .as_ref()
-        .and_then(|_| lone_escape_before_submit(&keys))
+        .and_then(|_| lone_escape_before_choice(&keys))
     {
         report["error"] = json!({"code": "hmux_key_input_escape_before_submit",
             "message": format!(
                 "Key {index} encodes a lone ESC, which a program reads together with the next \
-                 key (Escape then Enter as Alt+Enter), so it cannot go before Enter in one \
-                 guarded write. Send the keys through it first, then the rest; nothing was \
-                 written."
+                 key (Escape then Enter as Alt+Enter), so it cannot go before Enter or a digit \
+                 in one guarded write. Send the keys through it first, then the rest; nothing \
+                 was written."
             ),
             "keyIndex": index, "keyDeliveryState": "not_written", "deliveryState": "not_written"});
         return report;
@@ -248,14 +260,18 @@ pub(super) fn send_batch(
 enum Write {
     /// One key, as a person types it.
     Typed(NamedKey),
-    /// Keys ending in a submitting key, written as one draft-guarded Host
-    /// transaction.
+    /// Keys ending in one that chooses an option, written as one
+    /// draft-guarded Host transaction.
     Guarded(Vec<KeyInputIntent>),
 }
 
 /// A guarded batch's writes: each submitting key with the keys before it is
-/// one guarded write, which ends in its own submit; the keys after the last
-/// are written as typed.
+/// one guarded write, which ends in its own submit, so the Host folds it as
+/// edits then a submit and it leaves no draft behind. After the last one,
+/// the keys through the last digit are one more guarded write. It leaves
+/// its keys unsubmitted, as typed keys would, so it is the batch's last
+/// guarded write, and none of the batch waits behind its own keys. The keys
+/// after it are written as typed.
 fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
     let mut writes = Vec::new();
     let mut run = Vec::new();
@@ -267,16 +283,21 @@ fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
             ));
         }
     }
+    if let Some(last) = run.iter().rposition(NamedKey::chooses_option) {
+        writes.push(Write::Guarded(
+            run.drain(..=last).map(KeyInputIntent::from).collect(),
+        ));
+    }
     writes.extend(run.into_iter().map(Write::Typed));
     writes
 }
 
 /// The first key that encodes a lone ESC and would share a guarded write
-/// with a submitting key after it.
-fn lone_escape_before_submit(keys: &[NamedKey]) -> Option<usize> {
+/// with a key after it: a key that chooses an option follows it.
+fn lone_escape_before_choice(keys: &[NamedKey]) -> Option<usize> {
     keys.iter().enumerate().position(|(index, key)| {
         encodes_lone_escape(&KeyInputIntent::from(key.clone()))
-            && keys[index + 1..].iter().any(NamedKey::submits)
+            && keys[index + 1..].iter().any(NamedKey::chooses_option)
     })
 }
 
@@ -364,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_guarded_batch_ends_each_guarded_write_in_its_submit() {
+    fn a_guarded_batch_ends_each_guarded_write_in_a_key_that_chooses_an_option() {
         let parse = |names: &[&str]| -> Vec<NamedKey> {
             names.iter().map(|name| name.parse().unwrap()).collect()
         };
@@ -402,16 +423,36 @@ mod tests {
             ["typed Escape", "typed ArrowDown"]
         );
 
-        // A lone ESC before a submitting key would read as Alt plus the next
-        // key in its guarded write; after the last one it goes as typed.
+        // A digit picks an option without Enter: the keys through the last
+        // one after the last submit are the batch's last guarded write.
+        assert_eq!(shape(&["1"]), ["guarded Digit1"]);
+        assert_eq!(
+            shape(&["Down", "2", "Up"]),
+            ["guarded ArrowDown Digit2", "typed ArrowUp"]
+        );
+        assert_eq!(shape(&["3", "Enter"]), ["guarded Digit3 Enter"]);
+        assert_eq!(
+            shape(&["y", "Enter", "1", "Down", "Shift+2", "C-c"]),
+            [
+                "guarded KeyY Enter",
+                "guarded Digit1 ArrowDown Digit2",
+                "typed KeyC"
+            ]
+        );
+
+        // A lone ESC before a key that chooses an option would read as Alt
+        // plus the next key in its guarded write; after the last one it goes
+        // as typed.
         for (names, index) in [
             (&["Escape", "Up", "Enter"][..], Some(0)),
             (&["y", "Enter", "n", "M-Escape", "Enter"][..], Some(3)),
             (&["C-3", "Enter"][..], Some(0)),
+            (&["Escape", "1"][..], Some(0)),
             (&["Enter", "Escape"][..], None),
+            (&["1", "Escape"][..], None),
             (&["Down", "3", "Enter"][..], None),
         ] {
-            assert_eq!(lone_escape_before_submit(&parse(names)), index, "{names:?}");
+            assert_eq!(lone_escape_before_choice(&parse(names)), index, "{names:?}");
         }
     }
 

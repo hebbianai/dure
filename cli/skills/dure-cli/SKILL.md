@@ -445,14 +445,16 @@ the same `--draft-wait` and `--ignore-draft`, and writes it together with the
 keys before it as one guarded write, so `Down Enter` never moves or confirms a
 choice in a prompt or dialog that is the person's. Each Enter makes its own
 write (`y Enter n Enter` is two); if the guard refuses one, the earlier writes
-are done and the error names the `keyIndex` to resend from. Keys after the last
-Enter, and batches without one (`C-c`, `Escape`, arrows), are written as typed.
-`Escape` cannot go before Enter in one call, because a program reads it together
-with the next key (Escape then Enter as Alt+Enter): send it on its own first.
-Anything sent with `--ignore-draft` is not guarded at all: an Enter it writes
-answers an open question, approval prompt or dialog with whatever it has
-selected. A session whose Host predates guarded keys gets them as typed, with
-a stderr warning.
+are done and the error names the `keyIndex` to resend from. A digit picks an
+option in a dialog without Enter, so it is guarded too: after the last Enter,
+the keys through the last digit are one more guarded write (`Down 2` is one).
+Keys after those, and batches with neither (`C-c`, `Escape`, arrows), are
+written as typed. `Escape` cannot go before Enter or a digit in one call,
+because a program reads it together with the next key (Escape then Enter as
+Alt+Enter): send it on its own first. Anything sent with `--ignore-draft` is
+not guarded at all: an Enter or a digit it writes answers an open question,
+approval prompt or dialog. A session whose Host predates guarded keys gets them
+as typed, with a stderr warning.
 
 ## Wait rather than poll `read`
 

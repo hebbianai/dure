@@ -9,6 +9,9 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
 const DRAFT_GUARDED_KEY_CAPABILITY = "draft_guarded_key_input_v1";
+/** It also guards the keys after the last submitting key through the last
+ * digit, which chooses an option without Enter. */
+const DRAFT_GUARDED_OPTION_KEY_CAPABILITY = "draft_guarded_option_key_input_v1";
 /** The Hmux process budget beyond any draft wait it is asked for. */
 const KEY_BATCH_TIMEOUT_MS = 15_000;
 const MODIFIER = /^(?:Ctrl\+|C-|Alt\+|M-|Shift\+|S-)/;
@@ -19,9 +22,10 @@ Usage: dure send-keys <name|project/name|session-id> <key...> [options]
        dure send-keys <session-id> <key...> --workspace ID [options]
 
 Options:
-  --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) before keys with Enter
-                         for unsubmitted user input or an open prompt or dialog to clear
-  --ignore-draft         Write keys with Enter even then (Enter answers what is open)
+  --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) before keys with Enter or
+                         a digit for unsubmitted user input or an open prompt or dialog
+                         to clear
+  --ignore-draft         Write those keys even then (they answer what is open)
   --workspace ID         Exact local managed Session scope, independent of the registry
   --json                 Print the delivery receipt as JSON
   -h, --help             Show this help
@@ -43,15 +47,17 @@ user has no typed text they have not submitted, the agent reports no question or
 approval prompt, and no dialog its program reports is open. Otherwise it waits up to
 --draft-wait and fails with hmux_input_draft_pending, so none of those keys reaches
 the prompt. Each Enter makes its own write ('y Enter n Enter' is two), so a refusal
-leaves the earlier writes done and reports the keyIndex to resend from. Keys after
-the last Enter, and batches without one, such as C-c, Escape or arrows, are written
-as typed. Escape cannot go before Enter in one write (a program reads it with the
-next key, Escape then Enter as Alt+Enter): send it on its own first, as in
+leaves the earlier writes done and reports the keyIndex to resend from. A digit picks
+an option in a dialog without Enter, so after the last Enter the keys through the
+last digit are one more guarded write ('Down 2' is one). Keys after those, and
+batches with neither, such as C-c, Escape or arrows, are written as typed. Escape
+cannot go before Enter or a digit in one write (a program reads it with the next
+key, Escape then Enter as Alt+Enter): send it on its own first, as in
 'dure send-keys worker Escape', then 'dure send-keys worker Up Enter'.
---ignore-draft writes every key as typed: Enter then submits what the user typed, or
-answers an open prompt or dialog with whatever it has selected, so use it only when
-the user asks. A session whose Host predates guarded keys gets them as typed, with a
-warning on stderr; restart it to guard them.
+--ignore-draft writes every key as typed: Enter then submits what the user typed,
+and Enter or a digit answers an open prompt or dialog, so use it only when the user
+asks. A session whose Host predates guarded keys gets them as typed, with a warning
+on stderr; restart it to guard them.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
 need a pane or client registration: use their exact Session ID and --workspace.
@@ -71,17 +77,40 @@ function decode(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
-/** Whether a key submits what stands at the prompt: Enter with any modifier,
- * or Ctrl+M or Ctrl+J, which a terminal without key reporting sends as the
- * same byte. */
-function submitsInput(name) {
+/** A key name without its modifiers, and whether Ctrl is among them. */
+function baseKey(name) {
   let base = name;
   let control = false;
   for (let prefix; (prefix = MODIFIER.exec(base)?.[0]);) {
     control ||= prefix === "Ctrl+" || prefix === "C-";
     base = base.slice(prefix.length);
   }
+  return { base, control };
+}
+
+/** Whether a key submits what stands at the prompt: Enter with any modifier,
+ * or Ctrl+M or Ctrl+J, which a terminal without key reporting sends as the
+ * same byte. */
+function submitsInput(name) {
+  const { base, control } = baseKey(name);
   return base === "Enter" || (control && /^[mj]$/i.test(base));
+}
+
+/** Whether a key chooses an option in a dialog: one that submits, which
+ * confirms the option selected, or a digit with any modifier, which picks its
+ * numbered option without Enter, as Claude Code's dialogs take `1`. Hmux
+ * guards the same keys. */
+function choosesOption(name) {
+  return submitsInput(name) || /^[0-9]$/.test(baseKey(name).base);
+}
+
+/** The Hmux capability that guards every key of a batch that chooses an
+ * option, or null when none does. Guarded submits cover a batch whose last
+ * such key submits; a digit after the last Enter needs guarded digits. */
+function guardCapability(keys) {
+  const last = keys.findLast(choosesOption);
+  if (last === undefined) return null;
+  return submitsInput(last) ? DRAFT_GUARDED_KEY_CAPABILITY : DRAFT_GUARDED_OPTION_KEY_CAPABILITY;
 }
 
 /** One record per key. Keys written as typed take consecutive records. Only
@@ -119,14 +148,15 @@ function draftPendingHint(error, keys) {
     ? ` Written: ${keys.slice(0, index).join(" ")}. Once it clears, send only ${keys.slice(index).join(" ")}`
     : " Retry later";
   return `${resume} (raise --draft-wait to wait longer). --ignore-draft writes the keys anyway, and an` +
-    " Enter then answers what is open; use it only when the user asks for that.";
+    " Enter or a digit then answers what is open; use it only when the user asks for that.";
 }
 
-/** A key that encodes a lone ESC before an Enter in one guarded write. */
-function escapeBeforeEnter(name, keys, index, workspaceId) {
+/** A key that encodes a lone ESC before an Enter or a digit in one guarded
+ * write. */
+function escapeBeforeChoice(name, keys, index, workspaceId) {
   const scope = workspaceId === undefined ? "" : ` --workspace ${workspaceId}`;
   const command = (part) => `dure send-keys ${name} ${part.join(" ")}${scope}`;
-  return failure("invalid_arguments", `${keys[index]} cannot go before Enter in one guarded write: a program` +
+  return failure("invalid_arguments", `${keys[index]} cannot go before Enter or a digit in one guarded write: a program` +
     " reads it together with the next key (Escape then Enter as Alt+Enter). Send it on its own first:" +
     ` '${command(keys.slice(0, index + 1))}', then '${command(keys.slice(index + 1))}'.`);
 }
@@ -171,9 +201,10 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   if (!supportsHmuxCapability(manifest, "semantic_key_input_v1")) {
     return { ...failure("capability_unavailable", "Hmux semantic_key_input_v1 is unavailable; update the channel runtime."), target };
   }
-  // Only a batch that submits waits for the person; other keys go as typed.
-  const draftGuard = keys.some(submitsInput) ? guard.draftGuard : null;
-  const guardRequested = Boolean(draftGuard) && supportsHmuxCapability(manifest, DRAFT_GUARDED_KEY_CAPABILITY);
+  // Only a batch that chooses an option waits for the person; other keys go as typed.
+  const capability = guardCapability(keys);
+  const draftGuard = capability ? guard.draftGuard : null;
+  const guardRequested = Boolean(draftGuard) && supportsHmuxCapability(manifest, capability);
   const result = await runBoundedCommand([executable, "--json", "command-input",
     "--target", binding.sessionId, "--workspace", binding.workspaceId, "--expected-fence-json", fence,
     ...(guardRequested ? ["--draft-guard-wait-ms", String(draftGuard.waitMs)] : []),
@@ -191,7 +222,7 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   if (payload?.schemaVersion === 1 && payload.ok === false && typeof payload.error?.code === "string") {
     if (payload.error.code === "hmux_key_input_escape_before_submit" && Number.isInteger(payload.error.keyIndex) &&
       !payload.receipt?.keys?.length) {
-      return { ...escapeBeforeEnter(name, keys, payload.error.keyIndex, workspaceId), target };
+      return { ...escapeBeforeChoice(name, keys, payload.error.keyIndex, workspaceId), target };
     }
     const error = payload.error.code === "hmux_input_draft_pending"
       ? { ...payload.error, message: `${payload.error.message}${draftPendingHint(payload.error, keys)}` }
