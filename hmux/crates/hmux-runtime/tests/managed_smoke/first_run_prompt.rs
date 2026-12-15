@@ -26,10 +26,16 @@ fn questioning_provider() -> String {
 }
 
 /// A Claude launch that asks for Code Mode on the account folder `account`.
+/// The provider runs from a file named `claude`, so the Host's process scan
+/// sees Claude start, which starts the grace, as it does for the real one.
 fn code_mode_launch(label: &str, account: &std::path::Path) -> UnixAgentPromptFixture {
+    let bin = account.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let provider = bin.join("claude");
+    fs::write(&provider, questioning_provider()).unwrap();
     UnixAgentPromptFixture::with_launch(
         label,
-        &questioning_provider(),
+        &format!("exec /bin/sh '{}' \"$1\"", provider.display()),
         std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime")),
         "claude",
         |request| {
