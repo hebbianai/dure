@@ -45,6 +45,7 @@ export const agents: Record<string, string> = {
 	"agents.row.heldPinned": "{time} まで {account} で待機（このアカウントに固定）",
 	"agents.row.heldUnlisted": "{time} まで {account} で待機（このアカウントは復旧リストにありません）",
 	"agents.row.switchingAccount": "アカウントを切り替え中",
+	"agents.row.limitReached": "上限に達しました · {time} にリセット",
 	"agents.row.unexpectedExit": "予期せず終了しました",
 	"agents.row.signInExit": "もう一度サインイン",
 	"agents.row.asked": "依頼: {prompt}",

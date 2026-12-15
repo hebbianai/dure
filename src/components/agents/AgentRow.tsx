@@ -41,13 +41,19 @@ function agentRowStatusLabel(status: AgentRowStatus): string {
 }
 
 /** What an agent's recovery does by itself, in the words every list of
- * agents uses: when it continues after its usage limit resets, or that it is
- * switching account; undefined when the note says neither. */
+ * agents uses: when it continues after its usage limit resets, that it is
+ * switching account, or that a limit nothing continues stopped it and when
+ * that resets; undefined when the note says none. */
 export function agentRecoveryText(
 	note: AgentRecoveryNote,
 	nowMs?: number,
 ): string | undefined {
 	if (note.switchingAccount) return t("agents.row.switchingAccount");
+	if (note.limitResetsAtMs !== undefined) {
+		return t("agents.row.limitReached", {
+			time: clockTimeLabel(note.limitResetsAtMs, currentLang(), nowMs),
+		});
+	}
 	if (note.continuesAtMs === undefined) return undefined;
 	const time = clockTimeLabel(note.continuesAtMs, currentLang(), nowMs);
 	// The time leads and the reason comes last, so a narrow row cuts the
@@ -222,8 +228,10 @@ export function AgentRow({
 	const now = useNowTick();
 	const meta = [
 		// Why the row is listed. A card stands in for a whole pane, so without
-		// a reason it still says what its dot shows, in words.
-		row.status
+		// a reason it still says what its dot shows, in words. An error a
+		// limit caused says which, and when it resets.
+		row.status &&
+		!(row.status.kind === "error" && row.limitResetsAtMs !== undefined)
 			? agentRowStatusLabel(row.status)
 			: (agentRecoveryText(row, now) ??
 				(variant === "card" && row.dot.state

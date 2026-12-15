@@ -804,6 +804,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
                 window: window(3.0, Some(NOW_S + 60), captured),
             }],
             group_windows: Vec::new(),
+            quota_groups: Vec::new(),
             reset_windows: vec![ResetUsageWindowV1 {
                 kind: ResetWindowKindV1::ModelWeekly,
                 name: Some("Opus".into()),
@@ -1207,6 +1208,9 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
                         usage: window(0.0, None, captured),
                     },
                 ],
+                // The Gemini weekly window reset since; its group is still
+                // one the reading names.
+                quota_groups: vec!["Claude and GPT models".into(), "Gemini Models".into()],
                 last_check: Some(UsageCheckV1 {
                     checked_at_ms: captured * 1000,
                     error: None,
@@ -1238,4 +1242,116 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
     fs::write(&login, b"fixture").unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
+}
+
+/// #1925: a model's quota group is used up while one of its windows reads
+/// full and every full one resets ahead; it runs again when the last resets.
+#[test]
+fn a_models_group_is_used_up_until_its_last_full_window_resets() {
+    let captured = NOW_S - 100;
+    let group =
+        |group: &str, window: &str, used: f64, resets_at_s: Option<i64>| GroupUsageWindowV1 {
+            group: group.into(),
+            window: window.into(),
+            usage: self::window(used, resets_at_s, captured),
+        };
+    let reading = |windows: Vec<GroupUsageWindowV1>| ProviderLoginObservationV1 {
+        usage: LoginUsageV1 {
+            captured_at_ms: Some(captured * 1000),
+            group_windows: windows,
+            ..LoginUsageV1::default()
+        },
+        ..ProviderLoginObservationV1::default()
+    };
+    let used_up = |group: &str, resets_at_s: i64| {
+        Some(UsedUpGroupV1 {
+            group: group.into(),
+            resets_at_ms: resets_at_s * 1000,
+            captured_at_ms: captured * 1000,
+        })
+    };
+    let full = reading(vec![
+        group("Gemini Models", "5h", 100.0, Some(NOW_S + 600)),
+        group("Gemini Models", "weekly", 100.0, Some(NOW_S + 7_200)),
+        group("Claude and GPT models", "5h", 40.0, Some(NOW_S + 600)),
+    ]);
+    // Both Gemini windows are full: the group runs again once both reset.
+    assert_eq!(
+        full.used_up_group(Some("gemini-4-neon"), NOW_MS),
+        used_up("Gemini Models", NOW_S + 7_200)
+    );
+    assert_eq!(
+        full.quota_group(Some("gemini-4-neon")),
+        Some("Gemini Models")
+    );
+    // The other group has room; a model no group names has none.
+    for model in [Some("claude-sonnet-5"), Some("llama-5"), Some("o3"), None] {
+        assert_eq!(full.used_up_group(model, NOW_MS), None, "{model:?}");
+    }
+    assert_eq!(full.quota_group(Some("llama-5")), None);
+    // One full window is enough; the other has room.
+    let one_full = reading(vec![
+        group("Gemini Models", "5h", 30.0, Some(NOW_S + 600)),
+        group("Gemini Models", "weekly", 100.0, Some(NOW_S + 7_200)),
+    ]);
+    assert_eq!(
+        one_full.used_up_group(Some("gemini-3.1-pro"), NOW_MS),
+        used_up("Gemini Models", NOW_S + 7_200)
+    );
+    // A full window without a reset says nothing of when it runs again.
+    let unknown_reset = reading(vec![
+        group("Gemini Models", "5h", 100.0, None),
+        group("Gemini Models", "weekly", 100.0, Some(NOW_S + 7_200)),
+    ]);
+    assert_eq!(
+        unknown_reset.used_up_group(Some("gemini-4-neon"), NOW_MS),
+        None
+    );
+    // A reset already passed is no wait; the group has room since.
+    let passed = reading(vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))]);
+    assert_eq!(
+        passed.used_up_group(Some("gemini-4-neon"), (NOW_S + 600) * 1000),
+        None
+    );
+    // A reading that names no groups decides nothing for any model.
+    let none = reading(Vec::new());
+    assert_eq!(none.quota_group(Some("gemini-4-neon")), None);
+    assert_eq!(none.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
+    // A group whose windows all reset since is still named, as the app names
+    // it: a model two groups name has neither, current windows or not.
+    let named = |names: &[&str], windows| ProviderLoginObservationV1 {
+        usage: LoginUsageV1 {
+            quota_groups: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..reading(windows).usage
+        },
+        ..ProviderLoginObservationV1::default()
+    };
+    let stale = named(
+        &["Claude and GPT models", "Gemini Models"],
+        vec![group(
+            "Claude and GPT models",
+            "weekly",
+            20.0,
+            Some(NOW_S + 600),
+        )],
+    );
+    assert_eq!(
+        stale.quota_group(Some("gemini-4-neon")),
+        Some("Gemini Models")
+    );
+    assert_eq!(stale.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
+    let ambiguous = named(
+        &["Gemini Flash", "Gemini Models"],
+        vec![group("Gemini Models", "5h", 100.0, Some(NOW_S + 600))],
+    );
+    assert_eq!(ambiguous.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
+    // Without a capture time there is no reading to date it by.
+    let undated = ProviderLoginObservationV1 {
+        usage: LoginUsageV1 {
+            captured_at_ms: None,
+            ..full.usage.clone()
+        },
+        ..ProviderLoginObservationV1::default()
+    };
+    assert_eq!(undated.used_up_group(Some("gemini-4-neon"), NOW_MS), None);
 }

@@ -45,6 +45,7 @@ export const agents: Record<string, string> = {
 	"agents.row.heldPinned": "{time} 前在 {account} 上等待（固定在此账户）",
 	"agents.row.heldUnlisted": "{time} 前在 {account} 上等待（此账户不在你的恢复列表中）",
 	"agents.row.switchingAccount": "正在切换账户",
+	"agents.row.limitReached": "已达上限 · 将于 {time} 重置",
 	"agents.row.unexpectedExit": "意外退出",
 	"agents.row.signInExit": "请重新登录",
 	"agents.row.asked": "请求：{prompt}",

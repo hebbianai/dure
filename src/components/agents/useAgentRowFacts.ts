@@ -143,6 +143,9 @@ export function useAgentRowFacts(
 		(state) => state.recoveryWaits[agentId],
 	);
 	const heldReason = useAgentAttention((state) => state.recoveryHeld[agentId]);
+	const limitResetsAtMs = useAgentAttention(
+		(state) => state.recoveryLimits[agentId],
+	);
 	const heldAccount = useAgentAccountName(agent);
 	const switchingAccount = useAgentAttention(
 		(state) => state.switchingAccount[agentId],
@@ -227,5 +230,6 @@ export function useAgentRowFacts(
 		...(heldReason ? { heldReason } : {}),
 		...(heldAccount ? { heldAccount } : {}),
 		...(switchingAccount ? { switchingAccount } : {}),
+		...(limitResetsAtMs === undefined ? {} : { limitResetsAtMs }),
 	};
 }

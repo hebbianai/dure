@@ -183,6 +183,38 @@ describe("AgentRow", () => {
 		expect(text).not.toContain(activityLabel("error"));
 	});
 
+	it("says a limit stopped an agent nothing continues, and when it resets", () => {
+		const atMs = Date.now() + 60 * 60_000;
+		const time = clockTimeLabel(atMs, currentLang());
+		expect(agentRecoveryText({ limitResetsAtMs: atMs })).toBe(
+			t("agents.row.limitReached", { time }),
+		);
+		expect(t("agents.row.limitReached", { time })).toContain(time);
+		for (const variant of ["list", "card"] as const) {
+			render(
+				<AgentRow
+					row={agentRowModel({
+						agentId: "a",
+						title: "Overnight",
+						state: "error",
+						needsPerson: { reason: "error" },
+						limitResetsAtMs: atMs,
+						projectName: "repo",
+					})}
+					variant={variant}
+				/>,
+			);
+			const text = agentRow().textContent ?? "";
+			// It says why the row is listed in place of the bare error, the way
+			// a wait says when the agent continues.
+			expect(text).toContain(
+				[t("agents.row.limitReached", { time }), "repo"].join(" · "),
+			);
+			expect(text).not.toContain(activityLabel("error"));
+			cleanup();
+		}
+	});
+
 	it("names the account a held agent waits for, and why, after its time", () => {
 		const atMs = Date.now() + 60 * 60_000;
 		const time = clockTimeLabel(atMs, currentLang());

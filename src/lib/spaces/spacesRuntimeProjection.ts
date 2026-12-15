@@ -20,6 +20,7 @@ type AttentionRecords = {
 	acks: Record<string, number>;
 	recoveryWaits: Record<string, number>;
 	recoveryHeld: Record<string, RecoveryHold>;
+	recoveryLimits: Record<string, number>;
 	switchingAccount: Record<string, true>;
 };
 
@@ -80,6 +81,7 @@ export function createSpacesAttentionSelector(agentIds: readonly string[]) {
 		acks: agentIds,
 		recoveryWaits: agentIds,
 		recoveryHeld: agentIds,
+		recoveryLimits: agentIds,
 		switchingAccount: agentIds,
 	});
 }

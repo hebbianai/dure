@@ -45,6 +45,7 @@ export const agents: Record<string, string> = {
 	"agents.row.heldPinned": "{time}까지 {account}에서 대기 (이 계정에 고정됨)",
 	"agents.row.heldUnlisted": "{time}까지 {account}에서 대기 (이 계정은 복구 목록에 없음)",
 	"agents.row.switchingAccount": "계정 전환 중",
+	"agents.row.limitReached": "한도 도달 · {time}에 초기화",
 	"agents.row.unexpectedExit": "예기치 않게 종료됨",
 	"agents.row.signInExit": "다시 로그인하세요",
 	"agents.row.asked": "요청: {prompt}",

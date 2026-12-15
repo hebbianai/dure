@@ -45,6 +45,7 @@ export const agents: Record<string, string> = {
 	"agents.row.heldPinned": "Esperando hasta las {time} en {account} (se mantiene en esta cuenta)",
 	"agents.row.heldUnlisted": "Esperando hasta las {time} en {account} (esta cuenta no está en tu lista de recuperación)",
 	"agents.row.switchingAccount": "Cambiando de cuenta",
+	"agents.row.limitReached": "Límite alcanzado · se restablece a las {time}",
 	"agents.row.unexpectedExit": "Se cerró inesperadamente",
 	"agents.row.signInExit": "Vuelve a iniciar sesión",
 	"agents.row.asked": "Pedido: {prompt}",

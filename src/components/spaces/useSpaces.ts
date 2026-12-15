@@ -204,6 +204,7 @@ export function useSpaces() {
 		acks,
 		recoveryWaits,
 		recoveryHeld,
+		recoveryLimits,
 		switchingAccount,
 	} = useAgentAttention(
 			useMemo(() => createSpacesAttentionSelector(agentIds), [agentIds]),
@@ -447,6 +448,7 @@ export function useSpaces() {
 								heldReason: recoveryHeld[agent.id],
 								heldAccount: agentAccountName(agent, accounts),
 								switchingAccount: switchingAccount[agent.id],
+								limitResetsAtMs: recoveryLimits[agent.id],
 							},
 							displayState,
 							needsPerson.has(agent.id),
@@ -491,6 +493,7 @@ export function useSpaces() {
 		acks,
 		recoveryWaits,
 		recoveryHeld,
+		recoveryLimits,
 		accounts,
 		switchingAccount,
 		hostBuildByMetadataKey,
