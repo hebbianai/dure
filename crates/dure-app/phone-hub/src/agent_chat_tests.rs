@@ -15,6 +15,8 @@ type Handler = Box<dyn Fn(&str, &Value) -> Result<Value, BackendFailure> + Send 
 /// A backend that answers from a script and records what it was asked.
 struct Scripted {
     calls: Mutex<Vec<(String, String, Value)>>,
+    /// Each request's operation and the origin it was asked with.
+    origins: Mutex<Vec<(String, Option<AgentInputOriginV1>)>>,
     handler: Handler,
     /// What the next subscription delivers; none refuses it.
     subscription: Mutex<Option<ChatChanges>>,
@@ -26,6 +28,7 @@ impl Scripted {
     ) -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
+            origins: Mutex::new(Vec::new()),
             handler: Box::new(handler),
             subscription: Mutex::new(None),
         })
@@ -66,12 +69,17 @@ impl ChatBackend for Scripted {
         operation: &str,
         body: Value,
         _within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         self.calls.lock().unwrap().push((
             profile_id.to_string(),
             operation.to_string(),
             body.clone(),
         ));
+        self.origins
+            .lock()
+            .unwrap()
+            .push((operation.to_string(), origin));
         (self.handler)(operation, &body)
     }
 
@@ -1068,10 +1076,12 @@ impl ChatBackend for Slow {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         self.given.lock().unwrap().push(within);
         std::thread::sleep(self.each);
-        self.backend.request(profile_id, operation, body, within)
+        self.backend
+            .request(profile_id, operation, body, within, origin)
     }
 
     fn subscribe(
@@ -1081,6 +1091,68 @@ impl ChatBackend for Slow {
         within: Duration,
     ) -> Result<ChatChanges, BackendFailure> {
         self.backend.subscribe(profile_id, body, within)
+    }
+}
+
+/// A phone's message is the person's own, and every write of it says so:
+/// a new turn, a steer, and the queue its provider sends it to. Nothing else
+/// the hub asks is marked (#2239).
+#[test]
+fn only_a_phones_message_is_marked_as_the_persons() {
+    let idle = backend(false, |operation, body| match operation {
+        "agent_conversation.start_turn" => Ok(receipt(body, "accepted")),
+        other => panic!("unexpected {other}"),
+    });
+    send(&chats(&idle), "press-1", "hello");
+    let busy = backend(true, |operation, body| match operation {
+        "agent_conversation.steer_turn" => Err(failure("agent_conversation_steer_unsupported")),
+        "agent_conversation.enqueue_turn" => Ok(queued(body)),
+        other => panic!("unexpected {other}"),
+    });
+    send(&chats(&busy), "press-1", "after this, run lint");
+    let acting = backend(true, |operation, body| match operation {
+        "agent_conversation.interrupt_turn" => Ok(json!({"schemaVersion": 1, "receipt": {}})),
+        "agent_conversation.answer_pending" => answered(body),
+        other => panic!("unexpected {other}"),
+    });
+    let acting_chats = chats(&acting);
+    interrupt(&acting_chats, "stop-1", "turn-a");
+    let permission = AgentChatAnswer::Permission {
+        allow: false,
+        shown: None,
+    };
+    answer(&acting_chats, "request-1", permission);
+    read(&acting_chats, "agent-1", None, None);
+
+    let writes = [
+        "agent_conversation.start_turn",
+        "agent_conversation.steer_turn",
+        "agent_conversation.enqueue_turn",
+    ];
+    let mut marked = Vec::new();
+    for backend in [&idle, &busy, &acting] {
+        for (operation, origin) in backend.origins.lock().unwrap().iter() {
+            let write = writes.contains(&operation.as_str());
+            assert_eq!(
+                *origin,
+                write.then_some(AgentInputOriginV1::Person),
+                "{operation}"
+            );
+            if write {
+                marked.push(operation.clone());
+            }
+        }
+    }
+    assert_eq!(marked, writes);
+    let asked = acting.operations();
+    for action in [
+        "agent_conversation.interrupt_turn",
+        "agent_conversation.answer_pending",
+    ] {
+        assert!(
+            asked.iter().any(|operation| operation == action),
+            "{asked:?}"
+        );
     }
 }
 

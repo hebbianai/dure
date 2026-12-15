@@ -231,6 +231,7 @@ fn a_request_stream_carries_one_question() {
             operation: "agent_conversation.read".into(),
             body: json!({ "limit": 1 }),
             within_ms: 9_000,
+            input_origin: None,
         },
         json!({
             "profile_id": "remote", "operation": "agent_conversation.read",
@@ -259,6 +260,62 @@ fn a_request_stream_carries_one_question() {
         json!({ "type": "failed", "code": "recovering", "message": "later" }),
     );
     is(ChatChanged {}, json!({ "type": "changed" }));
+}
+
+/// The person's mark on a phone's message rides only a chat request (#2239).
+/// An older screen reads the frame without it, and a frame without it is
+/// unmarked. The link's other requests ignore it, and a mark this build
+/// doesn't know fails the frame.
+#[test]
+fn only_a_chat_request_carries_the_persons_mark() {
+    let marked = json!({
+        "profile_id": "remote", "operation": "agent_conversation.start_turn",
+        "body": {}, "within_ms": 9_000, "input_origin": "person",
+    });
+    is(
+        ChatRequest {
+            profile_id: "remote".into(),
+            operation: "agent_conversation.start_turn".into(),
+            body: json!({}),
+            within_ms: 9_000,
+            input_origin: Some(dure_app::AgentInputOriginV1::Person),
+        },
+        marked.clone(),
+    );
+    /// `ChatRequest` as a screen before the mark has it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OlderChatRequest {
+        profile_id: String,
+        operation: String,
+        body: Value,
+        within_ms: u64,
+    }
+    let older: OlderChatRequest = serde_json::from_value(marked.clone()).unwrap();
+    assert_eq!(older.operation, "agent_conversation.start_turn");
+    let mut unknown = marked;
+    unknown["input_origin"] = json!("agent");
+    assert!(serde_json::from_value::<ChatRequest>(unknown).is_err());
+
+    let with_mark = |mut frame: Value| {
+        frame["input_origin"] = json!("person");
+        frame
+    };
+    let watch = ChatWatchRequest {
+        profile_id: "remote".into(),
+        body: json!({}),
+        within_ms: 9_000,
+    };
+    let read: ChatWatchRequest =
+        serde_json::from_value(with_mark(serde_json::to_value(&watch).unwrap())).unwrap();
+    assert_eq!(read, watch);
+    let attach = RemoteAttachRequest {
+        host_id: "host-1".into(),
+        writable: true,
+        within_ms: 14_000,
+    };
+    let read: RemoteAttachRequest =
+        serde_json::from_value(with_mark(serde_json::to_value(&attach).unwrap())).unwrap();
+    assert_eq!(read, attach);
 }
 
 /// A later peer's message, refusal or reason is read as one this build does

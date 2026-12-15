@@ -198,12 +198,13 @@ impl ChatBackend for TransportBackend {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<dure_app::AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         let (profile_id, operation) = (profile_id.to_string(), operation.to_string());
         self.wait(within, |app| async move {
             use tauri::Manager;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(&profile_id, &operation, body)
+                .request_result(&profile_id, &operation, body, origin)
                 .await
         })
     }

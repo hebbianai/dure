@@ -805,6 +805,87 @@ async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_
     }
 }
 
+/// A message to the agent `id` as this backend's own phone hub carries it
+/// (`phone_hub::chats::BackendChats`), with the origin the hub gives it.
+async fn hub_message(
+    state: &Arc<ServiceState>,
+    id: &str,
+    origin: Option<dure_app::AgentInputOriginV1>,
+) {
+    use dure_phone_hub::agent_chat::ChatBackend as _;
+    let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(state));
+    let intent = json!({
+        "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
+        "runtime": { "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" },
+        "turnId": "hub-turn", "clientMessageId": "hub-message",
+        "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
+    });
+    let sent = tokio::task::spawn_blocking(move || {
+        chats.request(
+            "local",
+            "agent_conversation.start_turn",
+            intent,
+            Duration::from_secs(10),
+            origin,
+        )
+    })
+    .await
+    .unwrap();
+    let receipt = sent.unwrap_or_else(|failure| panic!("{}", failure.code));
+    assert_eq!(receipt["receipt"]["state"], "accepted", "{receipt}");
+}
+
+/// An agent's or a scheduled run's message to the agent `id`, as the
+/// backend's inbox gives it (`agent_inbox`): Dure's input, which starts the
+/// next turn.
+async fn inbox_message(state: &Arc<ServiceState>, id: &str) {
+    let session = AgentInteractionSessionIdV1::new(format!("conversation-{id}")).unwrap();
+    let conversations = &state.agent_conversations;
+    let binding = conversations.binding(&session).await.unwrap().unwrap();
+    let intent = crate::agent_inbox::input_intent(
+        &binding,
+        "inbox-message".into(),
+        "Your scheduled run work-5 finished".into(),
+    )
+    .unwrap();
+    conversations.deliver_input(&intent).await.unwrap();
+    let started = conversations.start_queued_turn(&binding).await.unwrap();
+    assert!(started.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_message_through_the_hub_lifts_the_persons_pause_and_an_agents_does_not() {
+    // A pause the person caused, by declining or by their Pause; then the
+    // person's message from their phone, the same request with no mark (what
+    // the hub carries for anyone else), or an agent's or a scheduled run's
+    // message through the backend's inbox.
+    for cause in ["decline", "pause"] {
+        for (message, lifted) in [("phone", true), ("unmarked", false), ("inbox", false)] {
+            let (_root, state, _) = goal_fixture(None, false).await;
+            put(&state, "goal-b", 0, "active").await;
+            match cause {
+                "decline" => person_declines(&state, "goal-b").await,
+                _ => assert_eq!(put(&state, "goal-b", 1, "paused").await["status"], "paused"),
+            }
+            let revision = 1 + u64::from(cause == "pause");
+            let kept = agent_puts(&state, "goal-b", revision, "active").await;
+            assert_eq!(kept["status"], "paused", "{cause}");
+            match message {
+                "phone" => {
+                    let person = Some(dure_app::AgentInputOriginV1::Person);
+                    hub_message(&state, "goal-b", person).await;
+                }
+                "unmarked" => hub_message(&state, "goal-b", None).await,
+                _ => inbox_message(&state, "goal-b").await,
+            }
+            let revision = kept["revision"].as_u64().unwrap();
+            let next = agent_puts(&state, "goal-b", revision, "active").await;
+            let expected = if lifted { "active" } else { "paused" };
+            assert_eq!(next["status"], expected, "{cause} {message}: {next}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_request_off_the_persons_route_that_carries_the_mark_is_refused() {
     let (_root, state, commands) = goal_fixture(None, false).await;

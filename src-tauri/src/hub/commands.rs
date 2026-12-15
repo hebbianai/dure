@@ -1673,7 +1673,7 @@ pub async fn hub_notice_receipt(
         return Err("The notice receipt is invalid".into());
     };
     app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-        .request_result(&profile_id, "phone_hub.notice_receipt", body)
+        .request_result(&profile_id, "phone_hub.notice_receipt", body, None)
         .await
         .map(|_| ())
         .map_err(|error| error.code().to_owned())
@@ -1775,6 +1775,7 @@ pub async fn hub_relay_notice(
             dure_phone_hub::host::LOCAL_PROFILE,
             "phone_hub.notify",
             body,
+            None,
         )
         .await
         .map(|answer| retry_after_ms(&answer))

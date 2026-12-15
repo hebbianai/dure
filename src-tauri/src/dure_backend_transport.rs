@@ -207,17 +207,19 @@ impl DureBackendTransportState {
     /// One request on a profile's selected backend for a native caller (the
     /// phone hub's chat, `hub::agent_chat`), answered with the operation's
     /// result. The same admission, capability check and recovery as a
-    /// request from the screen.
+    /// request from the screen. `input_origin` marks a phone's message as the
+    /// person's own ([`Self::request_marked`]).
     pub(crate) async fn request_result(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
+        input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request(&app_root()?, &route, operation, body)
+        self.request_marked(&app_root()?, &route, operation, body, input_origin)
             .await
             .map(|response| response.result)
     }

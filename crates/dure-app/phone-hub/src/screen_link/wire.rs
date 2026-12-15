@@ -204,6 +204,11 @@ pub struct ChatRequest {
     pub operation: String,
     pub body: Value,
     pub within_ms: u64,
+    /// The person's mark on a phone's message (#2239), which the screen hands
+    /// its transport with the request. An older screen ignores it, and the
+    /// message reaches the backend unmarked; an older hub sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_origin: Option<dure_app::AgentInputOriginV1>,
 }
 
 /// The first frame on a [`CHAT_WATCH`] stream. The screen answers with one
