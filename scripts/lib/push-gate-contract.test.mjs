@@ -64,19 +64,23 @@ describe("push gate needs", () => {
   });
 
   it("keeps the Unix-only suites off Windows and puts no limit on the rest", () => {
-    for (const scope of ["sampler", "terminal-state-protocol", "qa-tooling"]) {
-      expect(pushGateRunsOn(pushGateNeeds(scope), LINUX), scope).toBe(true);
-      expect(pushGateRunsOn(pushGateNeeds(scope), WINDOWS), scope).toBe(false);
-    }
-    for (const computer of [INTEL_MAC, LINUX, WINDOWS]) {
-      expect(pushGateRunsOn(pushGateNeeds("frontend"), computer)).toBe(true);
-      expect(pushGateRunsOn(pushGateNeeds("app-core"), computer)).toBe(true);
+    const unixOnly = ["qa-tooling", "script-tests", "sampler", "terminal-state-protocol"];
+    const appleSiliconOnly = ["hmux-core", "desktop"];
+    for (const scope of PUSH_GATE_ORDER) {
+      const needs = pushGateNeeds(scope);
+      if (appleSiliconOnly.includes(scope)) continue;
+      expect(pushGateRunsOn(needs, INTEL_MAC), scope).toBe(true);
+      expect(pushGateRunsOn(needs, LINUX), scope).toBe(true);
+      expect(pushGateRunsOn(needs, WINDOWS), scope).toBe(!unixOnly.includes(scope));
     }
   });
 
   it("describes the host and the Rust toolchains, and nothing for a Node suite", () => {
     expect(describePushGateNeeds(pushGateNeeds("frontend"))).toBe("");
     expect(describePushGateNeeds(pushGateNeeds("app-core"))).toBe("Rust from rust-toolchain.toml");
+    expect(describePushGateNeeds(pushGateNeeds("script-tests"))).toBe(
+      "macOS or Linux; Rust from rust-toolchain.toml",
+    );
     expect(describePushGateNeeds(pushGateNeeds("terminal-state-protocol"))).toBe(
       "macOS or Linux; Rust 1.85.0",
     );
@@ -93,7 +97,7 @@ describe("push gate needs", () => {
     const allJavaScript = pushGatePlan([...PUSH_GATE_ORDER]).find(
       ({ script }) => script === ALL_JAVASCRIPT_GATE_SCRIPT,
     );
-    expect(allJavaScript.needs).toEqual({ host: null, rust: ["pinned"] });
+    expect(allJavaScript.needs).toEqual({ host: "unix", rust: ["pinned"] });
   });
 
   it("refuses a scope it does not know", () => {

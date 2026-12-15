@@ -16,11 +16,16 @@ import {
   suiteLines,
 } from "./gate-scope.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { describePushGateNeeds, pushGateNeeds } from "./lib/push-gate-contract.mjs";
+import {
+  describePushGateNeeds,
+  pushGateNeeds,
+  pushGateRunsOn,
+} from "./lib/push-gate-contract.mjs";
+import { startableCommand } from "./lib/startable-command.mjs";
 import { upstreamForkPoint } from "./lib/upstream-main.mjs";
 
-// The suite this command runs whole: verify:push:script-tests is the same
-// runner with the same base.
+// The suite this command runs whole where this computer can: its step is
+// verify:push:script-tests's runner with the same base.
 const SCRIPT_TESTS = "script-tests";
 
 /**
@@ -50,7 +55,8 @@ export function verifyChangedSteps({ forkPoint, paths, scopes, pathExists = exis
   if (scopes.includes(SCRIPT_TESTS)) {
     steps.push({
       label: "script tests",
-      needs: describePushGateNeeds(pushGateNeeds(SCRIPT_TESTS)),
+      scope: SCRIPT_TESTS,
+      needs: pushGateNeeds(SCRIPT_TESTS),
       command: process.execPath,
       args: ["scripts/run-changed-script-tests.mjs"],
       env: { DURE_VERIFICATION_BASE_SHA: forkPoint },
@@ -60,8 +66,8 @@ export function verifyChangedSteps({ forkPoint, paths, scopes, pathExists = exis
 }
 
 /**
- * Runs every step from the repository root `root`, then lists the suites left
- * to run; returns the exit code.
+ * Runs every step this computer (`here`) can run from the repository root
+ * `root`, then lists the suites left to run; returns the exit code.
  */
 export function verifyChanged({
   root = process.cwd(),
@@ -71,7 +77,7 @@ export function verifyChanged({
   run = spawnSync,
   log = console.log,
   pathExists = existsSync,
-  here,
+  here = { platform: process.platform, arch: process.arch },
 } = {}) {
   const fork = forkPoint(root, { environment });
   if (!fork.sha) {
@@ -107,10 +113,12 @@ export function verifyChanged({
     paths: change.paths,
     scopes,
     pathExists: (path) => pathExists(join(root, path)),
-  });
+  }).filter(({ needs }) => !needs || pushGateRunsOn(needs, here));
   for (const step of steps) {
-    log(`\n▶ ${step.label}${step.needs ? ` (needs ${step.needs})` : ""}`);
-    const result = run(step.command, step.args, {
+    const needs = step.needs ? describePushGateNeeds(step.needs) : "";
+    log(`\n▶ ${step.label}${needs ? ` (needs ${needs})` : ""}`);
+    const { command, args } = startableCommand(step, { platform: here.platform, environment });
+    const result = run(command, args, {
       cwd: root,
       env: { ...environment, ...step.env },
       stdio: "inherit",
@@ -119,7 +127,8 @@ export function verifyChanged({
     if (result.error || result.status !== 0) failed.push(step.label);
   }
 
-  const remaining = commands.filter(({ scope }) => scope !== SCRIPT_TESTS);
+  const ran = new Set(steps.map(({ scope }) => scope));
+  const remaining = commands.filter(({ scope }) => !ran.has(scope));
   if (remaining.length > 0) {
     log("\nThe change also selects these suites, which this command does not run:");
     for (const line of suiteLines(remaining, here)) log(line);

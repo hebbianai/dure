@@ -3,6 +3,7 @@ import { verifyChanged, verifyChangedSteps } from "./verify-changed.mjs";
 
 const FORK_POINT = "a".repeat(40);
 const MAC = { platform: "darwin", arch: "arm64" };
+const WINDOWS = { platform: "win32", arch: "x64" };
 
 function harness({
   paths,
@@ -10,12 +11,14 @@ function harness({
   fails = [],
   status = "",
   spawnError = null,
+  here = MAC,
+  environment = { PATH: "/bin" },
 }) {
   const calls = [];
   const lines = [];
   const code = verifyChanged({
     root: "/repo",
-    environment: { PATH: "/bin" },
+    environment,
     forkPoint: () => fork,
     collect: (base) => ({ paths, baseResolved: true, forkPoint: base }),
     run: (command, args, options) => {
@@ -26,7 +29,7 @@ function harness({
     },
     log: (line) => lines.push(line),
     pathExists: (path) => !path.endsWith("deleted.ts"),
-    here: MAC,
+    here,
   });
   return { code, calls, output: lines.join("\n") };
 }
@@ -62,9 +65,24 @@ describe("verify:changed", () => {
     expect(output).toContain("which this command does not run:\n  frontend");
   });
 
-  it("says that the script tests need Rust", () => {
+  it("says what the script tests need", () => {
     expect(harness({ paths: ["scripts/example.mjs"] }).output).toContain(
-      "▶ script tests (needs Rust from rust-toolchain.toml)",
+      "▶ script tests (needs macOS or Linux; Rust from rust-toolchain.toml)",
+    );
+  });
+
+  it("on Windows, starts corepack through the command interpreter and lists the script tests", () => {
+    const { code, calls, output } = harness({
+      paths: ["src/lib/a.ts", "scripts/example.mjs"],
+      here: WINDOWS,
+      environment: { PATH: "C:\\bin", ComSpec: "C:\\cmd.exe" },
+    });
+    expect(code).toBe(0);
+    expect(calls.map(({ command }) => command)).toEqual([process.execPath, "C:\\cmd.exe"]);
+    expect(calls[1].args.slice(0, 6)).toEqual(["/d", "/s", "/c", "corepack", "pnpm", "exec"]);
+    expect(output).not.toContain("▶ script tests");
+    expect(output).toMatch(
+      /script-tests +→ pnpm verify:push:script-tests\n +needs macOS or Linux; Rust from rust-toolchain\.toml: not this computer/,
     );
   });
 

@@ -178,9 +178,9 @@ pnpm verify:changed
 besides Node: a Rust toolchain, macOS or Linux, or a Mac with Apple silicon,
 and says which of them this computer can't run. `verify:changed` runs the
 quick ones: the [architecture check](#architecture-fitness), the frontend tests
-that import a changed `src` file and the script tests the change selects, some
-of which run Rust. It then lists the checks it left out. The script tests
-choose their files from commits, so commit before you run it.
+that import a changed `src` file and, on macOS or Linux, the script tests the
+change selects, some of which run Rust. It then lists the checks it left out.
+The script tests choose their files from commits, so commit before you run it.
 
 ## Run one test
 

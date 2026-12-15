@@ -1,3 +1,5 @@
+import { buildsGhosttyProof } from "../ensure-ghostty-vt-proof.mjs";
+
 export const PUSH_GATE_ORDER = Object.freeze([
   // The all-JS gate substitution in scriptForPushGateScope assumes frontend
   // is the first scope; keep frontend first.
@@ -71,8 +73,9 @@ export const PUSH_GATE_NEEDS = Object.freeze({
   tooling: NODE_ONLY,
   // It parses the QA shell and Python scripts with sh and python3.
   "qa-tooling": Object.freeze({ host: "unix", rust: Object.freeze([]) }),
-  // Some fixtures run cargo and rustc.
-  "script-tests": PINNED_RUST,
+  // Some fixtures run cargo and rustc, others zsh and python3, and the runner
+  // starts corepack without a shell, which finds no command file on Windows.
+  "script-tests": Object.freeze({ host: "unix", rust: Object.freeze(["pinned"]) }),
   "app-core": PINNED_RUST,
   process: PINNED_RUST,
   sampler: Object.freeze({ host: "unix", rust: Object.freeze(["pinned"]) }),
@@ -99,7 +102,7 @@ const HOSTS = Object.freeze([null, "unix", "apple-silicon"]);
 
 /** Whether a computer with this Node `platform` and `arch` meets these needs. */
 export function pushGateRunsOn({ host }, { platform, arch }) {
-  if (host === "apple-silicon") return platform === "darwin" && arch === "arm64";
+  if (host === "apple-silicon") return buildsGhosttyProof({ platform, arch });
   if (host === "unix") return platform !== "win32";
   return true;
 }
