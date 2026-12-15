@@ -36,33 +36,11 @@ type TellLost = Box<dyn Fn(&Path, &[String]) + Send + Sync>;
 
 static ON_LOST: OnceLock<TellLost> = OnceLock::new();
 
-/// Each profile of `app`'s own root that loses a key here also loses the
-/// app's own links to it: its cached request connection closes and its
-/// subscriptions connect again, which its copy now refuses. A session
-/// already attached through it (`dure attach`, its own process) stays
-/// until it closes, as the key popover says. The Windows app has no backend
-/// transport of its own (`lib.rs` is not its crate root), so it holds no
-/// such links.
-#[cfg(not(windows))]
-pub(crate) fn end_app_links_of_profiles_that_lose_a_key(app: &tauri::AppHandle) {
-    use tauri::Manager as _;
-    let app = app.clone();
-    let tell = move |root: &Path, profiles: &[String]| {
-        // Only the root the app's own requests read profiles from.
-        let ours = crate::dure_backend_transport::app_root().is_ok_and(|own| own == root);
-        if !ours {
-            return;
-        }
-        let app = app.clone();
-        let profiles = profiles.to_vec();
-        tauri::async_runtime::spawn(async move {
-            if let Some(transport) =
-                app.try_state::<crate::dure_backend_transport::DureBackendTransportState>()
-            {
-                transport.end_links_of_withdrawn_profiles(&profiles).await;
-            }
-        });
-    };
+/// Calls `tell` with the app root and the profiles each time a take-out
+/// takes a key from them. The app's backend transport ends its own links
+/// to them there (`dure_backend_transport`); the Windows app has none.
+#[cfg(any(test, not(windows)))]
+pub(crate) fn tell_lost_to(tell: impl Fn(&Path, &[String]) + Send + Sync + 'static) {
     let _ = ON_LOST.set(Box::new(tell));
 }
 
@@ -359,11 +337,11 @@ mod tests {
         // only this one's are counted.
         static TOLD: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> =
             std::sync::Mutex::new(Vec::new());
-        let _ = ON_LOST.set(Box::new(|root: &Path, profiles: &[String]| {
+        tell_lost_to(|root, profiles| {
             TOLD.lock()
                 .unwrap()
                 .push((root.to_path_buf(), profiles.to_vec()))
-        }));
+        });
         let root = tempfile::tempdir().unwrap();
         let told = || {
             TOLD.lock()

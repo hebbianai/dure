@@ -2240,7 +2240,7 @@ pub fn run() {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
-            ssh::accepted::end_app_links_of_profiles_that_lose_a_key(app.handle());
+            dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
             #[cfg(target_os = "macos")]
             {
                 macos_notification_center::register_app_handle(app.handle());
