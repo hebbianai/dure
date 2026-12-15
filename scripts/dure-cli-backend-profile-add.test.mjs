@@ -726,7 +726,9 @@ describe("dure profiles remove", () => {
       pinnedKeys: true,
     });
     expect(existsSync(join(root, "backend-ssh", "vm-1.known_hosts"))).toBe(false);
-    expect(runCli(["profiles", "remove", "vm-1"], environmentOf(root)).stdout).toBe("");
+    const done = runCli(["profiles", "remove", "vm-1", "--json"], environmentOf(root));
+    expect(done.status).toBe(2);
+    expect(JSON.parse(done.stdout).error.code).toBe("backend_profiles_selection_not_found");
   });
 
   it("never deletes a known_hosts file a reference names outside Dure's own copy", () => {

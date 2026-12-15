@@ -906,8 +906,10 @@ another key there is refused. A profile added before this follows nothing until
 `profiles add` runs again with the same ID and `--host`. A failed connection
 names the `user@host:port` it dialled, the alias it came from and how ssh
 exited.
-When the person stops trusting a key accepted in Dure, or removes its host,
-every profile pinned to that key loses it and stops connecting. Once the person
+When the person stops trusting a key accepted in Dure, or removes or
+re-addresses its host, every profile pinned to that key loses it and stops
+connecting; the app's own connections to it close at once, and a terminal
+already attached through it stays open until it closes. Once the person
 has accepted a key for the host again, `profiles add` with the same ID and
 `--host` pins it. `dure profiles remove ID` removes a profile and the keys it
 pinned; it needs no app and never touches the host.

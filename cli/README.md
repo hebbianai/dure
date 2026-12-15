@@ -326,9 +326,13 @@ elsewhere; this computer's own backend profile stays. When the person stops trus
 a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
 out of every profile pinned to it as well. Each such profile stops connecting until
 `dure profiles add` runs again with the same ID and pins a key the app trusts, which
-after a withdrawal only the person can accept again on the card. A `profiles add` or
+after a withdrawal only the person can accept again on the card. The app closes its
+own connections to such a profile at once, and its subscriptions there end; a
+terminal already attached through the profile (`dure attach`) stays open until it
+closes. A `profiles add` or
 `backend install` asks the app for the Host's keys again just before it writes, and
-writes nothing when they changed meanwhile.
+writes nothing when they changed while it connected or installed; only a withdrawal
+in the milliseconds between that answer and the write is not caught.
 
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It

@@ -11,13 +11,16 @@
 //! The CLI replaces a copy without Dure's lock, so a copy is replaced only
 //! while it still holds what was read, as the CLI's own writes are. A taken
 //! key's line becomes a comment naming it: the copy stays a file every
-//! reader opens, and no reader takes a comment for a key.
+//! reader opens, and no reader takes a comment for a key. A copy that can't
+//! be read fails the take-out; only one no connection would read either (a
+//! link, anything but a regular file, one too large) pins nothing.
 
 use super::listing::fingerprint_of;
 use super::replace_unless;
 use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const DIRECTORY: &str = "backend-ssh";
 const SUFFIX: &str = ".known_hosts";
@@ -28,55 +31,125 @@ const MAX_COPY_BYTES: u64 = 1024 * 1024;
 /// Reads of a copy the CLI keeps replacing before a take-out gives up.
 const ATTEMPTS: usize = 3;
 
+/// Told the app root and the profiles a take-out took a key from.
+type TellLost = Box<dyn Fn(&Path, &[String]) + Send + Sync>;
+
+static ON_LOST: OnceLock<TellLost> = OnceLock::new();
+
+fn tell_lost_to(tell: impl Fn(&Path, &[String]) + Send + Sync + 'static) {
+    let _ = ON_LOST.set(Box::new(tell));
+}
+
+/// Each profile of `app`'s own root that loses a key here also loses the
+/// app's own links to it: its cached request connection closes and its
+/// subscriptions connect again, which its copy now refuses. A session
+/// already attached through it (`dure attach`, its own process) stays
+/// until it closes, as the key popover says.
+pub(crate) fn end_app_links_of_profiles_that_lose_a_key(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    let app = app.clone();
+    tell_lost_to(move |root, profiles| {
+        // Only the root the app's own requests read profiles from.
+        let ours = crate::dure_backend_transport::app_root().is_ok_and(|own| own == root);
+        if !ours {
+            return;
+        }
+        let app = app.clone();
+        let profiles = profiles.to_vec();
+        tauri::async_runtime::spawn(async move {
+            if let Some(transport) =
+                app.try_state::<crate::dure_backend_transport::DureBackendTransportState>()
+            {
+                transport.end_links_of_withdrawn_profiles(&profiles).await;
+            }
+        });
+    });
+}
+
 /// One profile's copy.
 struct Copy {
     profile: String,
     path: PathBuf,
 }
 
-/// Every profile's copy under the app root `root`, by profile.
-fn copies(root: &Path) -> Vec<Copy> {
-    let Ok(entries) = std::fs::read_dir(root.join(DIRECTORY)) else {
-        return Vec::new();
+fn unreadable(path: &Path, error: &std::io::Error) -> String {
+    format!("{} can't be read: {error}", path.display())
+}
+
+/// Every profile's copy under the app root `root`, by profile. A folder that
+/// isn't there holds none; one that can't be listed is an error, never an
+/// empty folder.
+fn copies(root: &Path) -> Result<Vec<Copy>, String> {
+    let dir = root.join(DIRECTORY);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(unreadable(&dir, &error)),
     };
-    let mut copies: Vec<Copy> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let file_name = entry.file_name().into_string().ok()?;
-            let profile = file_name.strip_suffix(SUFFIX)?;
-            let plain = !profile.is_empty()
-                && profile.len() <= 128
-                && profile
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-            plain.then(|| Copy {
+    let mut copies = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| unreadable(&dir, &error))?;
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some(profile) = file_name.strip_suffix(SUFFIX) else {
+            continue;
+        };
+        let plain = !profile.is_empty()
+            && profile.len() <= 128
+            && profile
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if plain {
+            copies.push(Copy {
                 profile: profile.to_string(),
                 path: entry.path(),
-            })
-        })
-        .collect();
+            });
+        }
+    }
     copies.sort_by(|left, right| left.profile.cmp(&right.profile));
-    copies
+    Ok(copies)
 }
 
 /// A copy's bytes, where it is a regular file (never through a link) that a
-/// connection would read whole. `None` otherwise: such a copy pins nothing.
-fn read_copy(path: &Path) -> Option<Vec<u8>> {
+/// connection would read whole. `None` where none is there, or where no
+/// connection would read it. Any other failure is an error.
+fn read_copy(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
+    // Never through a link, and never waiting on a pipe put in its place.
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options.open(path).ok()?;
-    let metadata = file.metadata().ok()?;
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || is_link(&error) => {
+            return Ok(None)
+        }
+        Err(error) => return Err(unreadable(path, &error)),
+    };
+    let metadata = file.metadata().map_err(|error| unreadable(path, &error))?;
     if !metadata.is_file() || metadata.len() > MAX_COPY_BYTES {
-        return None;
+        return Ok(None);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_COPY_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= MAX_COPY_BYTES).then_some(bytes)
+    file.take(MAX_COPY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unreadable(path, &error))?;
+    Ok((bytes.len() as u64 <= MAX_COPY_BYTES).then_some(bytes))
+}
+
+/// Whether opening without following links met one.
+#[cfg(unix)]
+fn is_link(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(not(unix))]
+fn is_link(_error: &std::io::Error) -> bool {
+    false
 }
 
 /// The type and fingerprint of the key a copy's line pins. A comment, a
@@ -91,13 +164,15 @@ fn pinned_key(line: &str) -> Option<(&str, String)> {
     Some((key_type, fingerprint_of(key_type, parts.next()?)?))
 }
 
-/// Each profile's pinned fingerprints, for the keys accepted in Dure.
+/// Each profile's pinned fingerprints, for the keys accepted in Dure. A
+/// copy that can't be read is left out of the listing.
 pub(super) fn pinned(root: &Path) -> Vec<(String, BTreeSet<String>)> {
     copies(root)
+        .unwrap_or_default()
         .into_iter()
         .take(MAX_LISTED)
         .filter_map(|copy| {
-            let bytes = read_copy(&copy.path)?;
+            let bytes = read_copy(&copy.path).ok().flatten()?;
             let keys = String::from_utf8_lossy(&bytes)
                 .lines()
                 .filter_map(|line| pinned_key(line).map(|(_, fingerprint)| fingerprint))
@@ -114,19 +189,26 @@ pub(super) fn take_out(
     fingerprints: &BTreeSet<String>,
 ) -> Result<Vec<String>, String> {
     let mut lost = Vec::new();
-    for copy in copies(root) {
-        if take_out_of(&copy.path, fingerprints)? {
-            lost.push(copy.profile);
-        }
+    let taken = copies(root).and_then(|copies| {
+        copies.into_iter().try_for_each(|copy| {
+            if take_out_of(&copy.path, fingerprints)? {
+                lost.push(copy.profile);
+            }
+            Ok(())
+        })
+    });
+    // Copies already rewritten when a later one fails have lost the key too.
+    if let (false, Some(tell)) = (lost.is_empty(), ON_LOST.get()) {
+        tell(root, &lost);
     }
-    Ok(lost)
+    taken.map(|()| lost)
 }
 
 /// Takes `fingerprints` out of the copy at `path`. Answers whether it held
 /// one; a copy the CLI replaced meanwhile is read again.
 fn take_out_of(path: &Path, fingerprints: &BTreeSet<String>) -> Result<bool, String> {
     for _ in 0..ATTEMPTS {
-        let Some(before) = read_copy(path) else {
+        let Some(before) = read_copy(path)? else {
             return Ok(false);
         };
         let Some(after) = without(&before, fingerprints) else {
@@ -149,7 +231,7 @@ fn replace_copy(path: &Path, before: &[u8], after: &[u8]) -> Result<bool, String
         .parent()
         .ok_or("a profile's pinned keys have no folder")?;
     replace_unless(dir, path, after, || {
-        read_copy(path).as_deref() != Some(before)
+        read_copy(path).ok().flatten().as_deref() != Some(before)
     })
 }
 
@@ -271,6 +353,46 @@ mod tests {
                 .ends_with(SUFFIX)));
     }
 
+    #[test]
+    fn the_app_is_told_each_profile_that_lost_a_key() {
+        // Other tests take keys out of their own roots at the same time:
+        // only this one's are counted.
+        static TOLD: std::sync::Mutex<Vec<(PathBuf, Vec<String>)>> =
+            std::sync::Mutex::new(Vec::new());
+        tell_lost_to(|root, profiles| {
+            TOLD.lock()
+                .unwrap()
+                .push((root.to_path_buf(), profiles.to_vec()))
+        });
+        let root = tempfile::tempdir().unwrap();
+        let told = || {
+            TOLD.lock()
+                .unwrap()
+                .iter()
+                .filter(|(told, _)| told == root.path())
+                .map(|(_, profiles)| profiles.clone())
+                .collect::<Vec<_>>()
+        };
+        let (taken, taken_fingerprint) = ed25519(9);
+        let (other, _) = ed25519(10);
+        pin(
+            root.path(),
+            "db",
+            &format!("db.example ssh-ed25519 {taken}\n"),
+        );
+        pin(
+            root.path(),
+            "web",
+            &format!("web.example ssh-ed25519 {other}\n"),
+        );
+
+        take_out(root.path(), &set(&[&taken_fingerprint])).unwrap();
+        assert_eq!(told(), vec![vec!["db".to_string()]]);
+        // Nothing taken: nothing told.
+        take_out(root.path(), &set(&[&taken_fingerprint])).unwrap();
+        assert_eq!(told().len(), 1);
+    }
+
     /// The rule every profile reader holds a copy to: owner-only, not empty.
     #[cfg(unix)]
     #[test]
@@ -331,7 +453,7 @@ mod tests {
             "vm-1",
             &format!("vm.example ssh-ed25519 {taken}\n"),
         );
-        let before = read_copy(&copy).unwrap();
+        let before = read_copy(&copy).unwrap().unwrap();
         let after = without(&before, &set(&[&taken_fingerprint])).unwrap();
         // `dure profiles add` pins the profile again before the rename.
         let repinned = format!("vm.example ssh-ed25519 {other}\n");
@@ -341,6 +463,48 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), repinned);
         // Read again, it holds no taken key.
         assert!(!take_out_of(&copy, &set(&[&taken_fingerprint])).unwrap());
+    }
+
+    /// A folder or copy that can't be read may still hold a key a profile
+    /// connects with: the take-out fails, so Dure keeps trusting the key and
+    /// the person tries again.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cant_be_read_fails_the_take_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A superuser reads any folder.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (taken, taken_fingerprint) = ed25519(8);
+        let copy = pin(
+            root.path(),
+            "vm-1",
+            &format!("vm.example ssh-ed25519 {taken}\n"),
+        );
+        let dir = copy.parent().unwrap().to_path_buf();
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        // A folder that can't be listed, though its copies can be opened.
+        mode(&dir, 0o300);
+        let unlisted = take_out(root.path(), &set(&[&taken_fingerprint]));
+        mode(&dir, 0o700);
+        assert!(unlisted.is_err(), "{unlisted:?}");
+
+        // A copy that can't be opened.
+        mode(&copy, 0o000);
+        let unopened = take_out(root.path(), &set(&[&taken_fingerprint]));
+        mode(&copy, 0o600);
+        assert!(unopened.is_err(), "{unopened:?}");
+
+        assert!(std::fs::read_to_string(&copy).unwrap().contains(&taken));
+        assert_eq!(
+            take_out(root.path(), &set(&[&taken_fingerprint])).unwrap(),
+            vec!["vm-1"]
+        );
     }
 
     #[cfg(unix)]

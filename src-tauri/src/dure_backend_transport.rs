@@ -137,6 +137,28 @@ impl DureBackendTransportState {
         subscription::cancel_window_subscriptions(&self.subscriptions, owner_window)
     }
 
+    /// Ends this app's own links to the backend profiles `profile_ids`, whose
+    /// pinned host key was taken back: each one's cached request connection
+    /// closes, once a request still on it is answered, and each of its
+    /// subscriptions connects again with the profile as it is now, which a
+    /// copy without the key refuses.
+    pub(crate) async fn end_links_of_withdrawn_profiles(&self, profile_ids: &[String]) {
+        subscription::connect_again_without_withdrawn_keys(&self.subscriptions, profile_ids);
+        let cells = {
+            let mut connections = self
+                .connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            profile_ids
+                .iter()
+                .filter_map(|profile_id| connections.remove(profile_id))
+                .collect::<Vec<_>>()
+        };
+        for cell in cells {
+            retire_connection(&mut *cell.lock().await).await;
+        }
+    }
+
     fn prune_connection_cells(
         &self,
         retained_profile_ids: &BTreeSet<String>,
@@ -896,6 +918,71 @@ mod tests {
             .expect("the request must reach the fixture backend")
             .unwrap();
         state.close().await;
+    }
+
+    /// A profile whose pinned host key was taken back loses the connection
+    /// the app keeps open to it; its next request connects anew.
+    #[tokio::test]
+    async fn a_withdrawn_profile_loses_its_cached_connection() {
+        let temporary = tempfile::Builder::new()
+            .prefix("dure-persistent-withdrawn-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let root = temporary.path();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_path = root.join("backend.sock");
+        write_catalog(root, local_profile(&socket_path));
+        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            stream
+                .get_mut()
+                .write_all(&response_for(
+                    &request,
+                    "dure-local",
+                    "local-v1-11111111111111111111111111111111",
+                ))
+                .await
+                .unwrap();
+            let mut after = String::new();
+            stream.read_line(&mut after).await.unwrap()
+        });
+        let state = DureBackendTransportState {
+            config: RuntimeConfig {
+                profile_selector_override: Some("local".into()),
+                ..RuntimeConfig::default()
+            },
+            ..DureBackendTransportState::default()
+        };
+        state
+            .request(
+                root,
+                &selected_route("local"),
+                "client_view.authority.read",
+                json!({ "schemaVersion": 1, "namespace": {
+                    "tenantId": "tenant", "userId": "user", "clientId": "client"
+                }}),
+            )
+            .await
+            .unwrap();
+        assert!(state.has_cached_connection("local").await);
+
+        state.end_links_of_withdrawn_profiles(&["remote-a".into()]).await;
+        assert!(state.has_cached_connection("local").await);
+        state.end_links_of_withdrawn_profiles(&["local".into()]).await;
+
+        assert!(!state.has_cached_connection("local").await);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("the backend sees the connection close")
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
