@@ -187,6 +187,8 @@ dure profiles messages <ID> off              # 撤回同意
 
 消息中写明了你的智能体用来回复的命令：`dure send --backend <ID> <agent-id> <text>`。它像 `dure send --track` 一样，发送到远程智能体的持久收件箱或聊天智能体的对话中，并把你的智能体介绍给该后端。在那里，消息把你的智能体显示为 `<Agent ID> on client <computer ID>`，用 `dure send --to-client <Agent ID> --client <computer ID>` 即可回复。
 
+由你的智能体用 `dure run --backend <ID>` 启动的那里的智能体，不指定计算机也会把消息留给你的计算机，并可用 `dure send --to-client --parent <text>` 按智能体 ID 发给启动它的你的智能体。
+
 ## 更新后端
 
 当后端运行的 Dure 版本比你所用的 CLI 旧时，`dure ls` 和 `dure doctor` 会提示并列出两个版本。后端在它自己的主机上更新；在此之前，无论使用它的计算机是什么版本，它都按旧版本运行。

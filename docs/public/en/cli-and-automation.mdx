@@ -187,6 +187,8 @@ An agent there sends with `dure send --to-client <agent> <text>`, naming your ag
 
 The message names how your agent answers: `dure send --backend <ID> <agent-id> <text>`. That sends it the way `dure send --track` does, to the remote agent's durable inbox or a Chat agent's conversation, and introduces your agent to that backend. There the message names your agent as `<Agent ID> on client <computer ID>`, which `dure send --to-client <Agent ID> --client <computer ID>` answers.
 
+An agent there that one of yours started with `dure run --backend <ID>` leaves its messages for your computer without naming it, and `dure send --to-client --parent <text>` reaches the agent of yours that started it, by its Agent ID.
+
 ## Update a backend
 
 `dure ls` and `dure doctor` tell you when a backend runs an older Dure release than the CLI you run them from, and name both versions. A backend is updated on its own host. Until then it behaves like its older release, whatever version the computers that use it run.
