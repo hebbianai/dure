@@ -752,6 +752,7 @@ dependencies = [
  "hmac",
  "hmux-client",
  "hmux-host",
+ "hmux-local-platform",
  "hmux-runtime-contract",
  "hmux-session-protocol",
  "image",
