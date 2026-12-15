@@ -1115,7 +1115,10 @@ fn a_steer_its_provider_refused_waits_in_the_queue() {
     let kept = Kept::default();
     let backend = conversation(true, kept.clone(), move |operation, body| match operation {
         "agent_conversation.steer_turn" => {
-            kept.keep("turn", &receipt(body, "failed"));
+            let mut refused = receipt(body, "failed");
+            refused["receipt"]["providerReceipt"] =
+                json!({"errorCode": "turn_not_running", "errorDetail": "the turn already ended"});
+            kept.keep("turn", &refused);
             Err(failure("agent_conversation_provider_failed"))
         }
         "agent_conversation.enqueue_turn" => Ok(queued(body)),

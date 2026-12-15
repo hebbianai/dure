@@ -539,8 +539,10 @@ pub enum AgentChatDelivery {
     Started,
     /// A turn was running: the message steers it at its next boundary.
     Steered,
-    /// A turn was running and the provider cannot be steered: the message
-    /// waits for the turn to end.
+    /// The running turn did not take the message: its provider cannot be
+    /// steered or refused the steer, or a turn started or ended as the
+    /// message was sent. It waits in the conversation's queue and starts the
+    /// next turn.
     Queued,
     /// The agent's provider had ended: the message waits while the
     /// computer's backend relaunches it on the same conversation, then

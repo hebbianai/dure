@@ -7,14 +7,14 @@
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
 //!   on the backend profile the agent is listed with.
 //! - **The send rule** is the one `dure send` and the desktop chat follow
-//!   ([`crate::agent_chat_delivery`]): a message starts a turn when none
+//!   (`agent_chat_delivery`): a message starts a turn when none
 //!   runs, steers the running turn, and waits in the conversation's queue
 //!   when the conversation took neither.
 //! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
-//!   phone's action id, so a retried press finds what it already did instead
-//!   of doing it twice.
+//!   phone's action id (`agent_chat_delivery::PressIds`), so a
+//!   retried press finds what it already did instead of doing it twice.
 //! - **A watch** ([`serve_watch`]) holds the same `agent_conversation`
 //!   subscription the desktop's chat holds and tells the phone only *that*
 //!   the conversation changed, coalesced ([`WatchPace`]); the phone reads the
