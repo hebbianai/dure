@@ -67,3 +67,4 @@ pub mod test_phone;
 mod test_relay;
 pub mod watch;
 pub mod watched_approvals;
+pub mod watched_rows;

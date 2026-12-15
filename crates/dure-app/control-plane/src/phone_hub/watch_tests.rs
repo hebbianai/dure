@@ -3,6 +3,9 @@
 #[path = "watch_chat_tests.rs"]
 mod chats;
 
+#[path = "watch_live_states_tests.rs"]
+mod live_states;
+
 use super::*;
 use crate::host_pass::HostPass;
 use crate::host_pass::tests::{FakeHosts, OTHER, RECOVERING};

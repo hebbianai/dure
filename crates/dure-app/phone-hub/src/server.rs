@@ -965,6 +965,9 @@ pub struct LocalSessions {
     /// The approvals the hub's own watch read of this box's agents, for
     /// while no screen is attached. None where nothing watches.
     pub watched: Option<Arc<super::watched_approvals::WatchedApprovals>>,
+    /// What the hub's own reader read of this box's agents, for the rows no
+    /// screen holds. None where nothing reads them.
+    pub rows: Option<Arc<super::watched_rows::WatchedRows>>,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1018,6 +1021,9 @@ impl LocalSessions {
 impl CatalogSource for LocalSessions {
     fn catalog(&self) -> HubCatalog {
         let until = std::time::Instant::now() + super::roundtrip::ROUND_TRIP_DEADLINE;
+        if let Some(rows) = &self.rows {
+            rows.asked(super::watched_rows::now_ms());
+        }
         let mut layout = self.layout.get();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
@@ -1066,6 +1072,9 @@ impl CatalogSource for LocalSessions {
                         .collect::<Vec<HubCatalogEntry>>();
                     if let Some(watched) = &self.watched {
                         watched.serve(&mut catalog.sessions);
+                    }
+                    if let Some(rows) = &self.rows {
+                        rows.serve(&mut catalog.sessions, super::watched_rows::now_ms());
                     }
                 }
                 Err(error) => catalog.unreachable.push(UnreachableBox {
@@ -1566,6 +1575,7 @@ mod tests {
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: Arc::new(crate::host::NoUnplacedAgents),
             watched: None,
+            rows: None,
         }
         .catalog()
     }
@@ -1738,6 +1748,7 @@ mod tests {
             remotes: Arc::new(OnlyChats(ListedChats::default())),
             unplaced: census.clone(),
             watched: None,
+            rows: None,
         }
         .catalog();
         (census, catalog)

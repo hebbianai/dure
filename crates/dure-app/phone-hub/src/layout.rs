@@ -254,28 +254,60 @@ impl SidebarLayout {
 /// disk instead, since no screen will send it again until the app opens.
 #[derive(Default)]
 pub struct LayoutState {
-    layout: Mutex<SidebarLayout>,
+    layout: Mutex<Current>,
+}
+
+#[derive(Default)]
+struct Current {
+    layout: SidebarLayout,
+    /// The attached screen published it: its rows are the screen's, whole.
+    /// A kept layout, or one set where no screen takes rows over, is not.
+    published: bool,
 }
 
 impl LayoutState {
     pub fn set(&self, layout: SidebarLayout) {
         if let Ok(mut current) = self.layout.lock() {
-            *current = layout;
+            *current = Current {
+                layout,
+                published: false,
+            };
         }
+    }
+
+    /// The attached screen published `layout`: from now on, until a kept
+    /// layout is [`set`](Self::set) again, the rows it seats are its own.
+    pub fn publish(&self, layout: SidebarLayout) {
+        if let Ok(mut current) = self.layout.lock() {
+            *current = Current {
+                layout,
+                published: true,
+            };
+        }
+    }
+
+    /// Whether the row of `session_id` is the screen's: the layout its
+    /// screen published seats it.
+    #[must_use]
+    pub fn screen_seats(&self, session_id: &str) -> bool {
+        self.layout.lock().is_ok_and(|current| {
+            current.published && current.layout.placements.contains_key(session_id)
+        })
     }
 
     #[must_use]
     pub fn get(&self) -> SidebarLayout {
         self.layout
             .lock()
-            .map(|layout| layout.clone())
+            .map(|current| current.layout.clone())
             .unwrap_or_default()
     }
 
     #[must_use]
     pub fn remote_host(&self, box_id: &str) -> Option<RemoteHost> {
-        self.layout.lock().ok().and_then(|layout| {
-            layout
+        self.layout.lock().ok().and_then(|current| {
+            current
+                .layout
                 .remote_hosts
                 .iter()
                 .find(|host| host.id == box_id)

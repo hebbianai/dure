@@ -147,6 +147,8 @@ pub fn local_sessions(
         unplaced: Arc::new(NoUnplacedAgents),
         // The screen publishes each approval itself.
         watched: None,
+        // ...and each row's state.
+        rows: None,
     }
 }
 
