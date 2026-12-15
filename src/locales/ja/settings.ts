@@ -320,6 +320,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.managedAgentDone.title": "他のエージェントが管理するエージェントのターン完了",
 	"settings.notifications.event.managedAgentDone.desc": "オフにすると、他のエージェントに管理されていないエージェントだけがターンの完了を通知します。承認、質問、終了はすべてのエージェントで通知されます。",
 	"notifications.agentMessage.personTitle": "コマンドからのメッセージ",
+	"notifications.agentMessage.serverCommandTitle": "{server} のコマンドからのメッセージ",
 	"settings.notifications.enable.desc": "バックグラウンドイベントに対する標準のシステム通知です。",
 	"settings.nav.keyword.version": "バージョン",
 	"settings.appearance.scheme.bundledCredit": "同梱の {n} 種のスキームは iTerm2-Color-Schemes（MIT ライセンス）により提供されています",

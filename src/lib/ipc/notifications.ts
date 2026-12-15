@@ -59,9 +59,11 @@ export interface RelayedAgentNotice {
 }
 
 /** Hands a server's notice to this computer's backend, whose hub serves the
- * phones. It checks the notice again and tells no app of it. */
+ * phones. It checks the notice again and tells no app of it. Resolves to how
+ * many milliseconds to wait before trying again when the backend
+ * rate-limited it, else null. */
 export const relayAgentNotice = (notice: RelayedAgentNotice) =>
-	invoke<void>("hub_relay_notice", {
+	invoke<number | null>("hub_relay_notice", {
 		notice: { ...notice, key: notice.key ?? null },
 	});
 

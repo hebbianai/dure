@@ -321,6 +321,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.managedAgentDone.title": "Tours terminés des agents gérés par un autre agent",
 	"settings.notifications.event.managedAgentDone.desc": "Désactivé : seuls les agents qu'aucun autre agent ne gère vous avertissent à la fin d'un tour. Les approbations, questions et arrêts vous avertissent pour tous les agents.",
 	"notifications.agentMessage.personTitle": "Message d'une commande",
+	"notifications.agentMessage.serverCommandTitle": "Message d'une commande sur {server}",
 	"settings.notifications.enable.desc": "Notifications système de base pour les événements en arrière-plan.",
 	"settings.nav.keyword.version": "Version",
 	"settings.appearance.scheme.bundledCredit": "{n} palettes intégrées sont fournies par iTerm2-Color-Schemes (licence MIT)",

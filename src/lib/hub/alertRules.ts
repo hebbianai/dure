@@ -18,7 +18,8 @@ import { useStore } from "@/store";
 /** Where the rules go. Injected so a test runs without Tauri. */
 type AlertRulesSink = (rules: HubAlertRules) => Promise<void>;
 
-function currentRules(): HubAlertRules {
+/** The rules as the person set them now. */
+export function currentHubAlertRules(): HubAlertRules {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
 	return {
 		managedAgentDone: prefs.managedAgentDone,
@@ -30,7 +31,7 @@ function currentRules(): HubAlertRules {
 export function publishHubAlertRules(send: AlertRulesSink): () => void {
 	let told: HubAlertRules | undefined;
 	const tell = () => {
-		const rules = currentRules();
+		const rules = currentHubAlertRules();
 		if (
 			told?.managedAgentDone === rules.managedAgentDone &&
 			told.agentMessages === rules.agentMessages

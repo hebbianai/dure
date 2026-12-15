@@ -104,13 +104,20 @@ describe("publishHubAlertRules", () => {
 		warn.mockRestore();
 	});
 
-	it("is published by the main window for as long as it is open", () => {
+	it("is published by the window that shows the app's alerts, not by main alone", () => {
+		const services = readFileSync(
+			fileURLToPath(
+				new URL("../workspace/alertingWindowServices.ts", import.meta.url),
+			),
+			"utf8",
+		);
+		expect(services).toContain(
+			"installAlertRules: () => publishHubAlertRules(hubPublishAlertRules)",
+		);
 		const app = readFileSync(
 			fileURLToPath(new URL("../../App.tsx", import.meta.url)),
 			"utf8",
 		);
-		expect(app).toContain(
-			"isMainWindow() ? publishHubAlertRules(hubPublishAlertRules) : undefined",
-		);
+		expect(app).not.toContain("publishHubAlertRules");
 	});
 });

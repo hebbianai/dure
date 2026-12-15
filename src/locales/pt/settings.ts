@@ -321,6 +321,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.managedAgentDone.title": "Turnos concluídos de agentes que outro agente gerencia",
 	"settings.notifications.event.managedAgentDone.desc": "Desativado: só os agentes que nenhum outro agente gerencia avisam você ao terminar um turno. Aprovações, perguntas e encerramentos avisam você para todos os agentes.",
 	"notifications.agentMessage.personTitle": "Mensagem de um comando",
+	"notifications.agentMessage.serverCommandTitle": "Mensagem de um comando em {server}",
 	"settings.notifications.enable.desc": "Notificações básicas do sistema para eventos em segundo plano.",
 	"settings.nav.keyword.version": "Versão",
 	"settings.appearance.scheme.bundledCredit": "{n} esquemas incluídos são fornecidos pelo iTerm2-Color-Schemes (licença MIT)",

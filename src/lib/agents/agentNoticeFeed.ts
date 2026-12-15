@@ -6,17 +6,20 @@
 // person's switches and mutes.
 //
 // This computer's own backend raises its phones' part itself. A server's
-// backend has no phones of this person, so this window hands each of its
-// notices to this computer's backend as well, under the person's name for the
-// server (PR 8c). That backend tells no app of a relayed notice, so none is
-// shown or relayed twice.
+// backend has no phones of this person, so this window hands an agent's
+// notice from a server to this computer's backend as well, under the person's
+// name for the server (PR 8c). That backend tells no app of a relayed notice,
+// so none is shown or relayed twice.
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
+import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
 	installBackendProfileFeedWatch,
 	type SubscribeBackendFeed,
 } from "@/lib/agents/backendProfileFeedWatch";
+import { currentHubAlertRules } from "@/lib/hub/alertRules";
+import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
 import {
@@ -41,6 +44,13 @@ const MAX_SERVER_NAME = 64;
 /** A key the hub takes for a relayed notice's sender: a push id of at most
  * 64 bytes. */
 const PHONE_KEY = /^[A-Za-z0-9._:+-]{1,64}$/;
+
+/** How often a relay the backend rate-limited is tried in all, and the
+ * longest it waits between two tries. The server's one budget lets one
+ * through every 20 s, so a burst of a few reaches the phones in about a
+ * minute. */
+const RELAY_TRIES = 4;
+const MAX_RELAY_WAIT_MS = 60_000;
 
 /** The backend an Agent of this app runs on; this computer's own for one no
  * backend runs. */
@@ -78,8 +88,9 @@ export function noticeSenderAgentId(
 }
 
 /** The person's name for the server the backend `profileId` runs on: its
- * first line, cut to the length the hub takes. Null for a backend on this
- * computer, or a name with nothing left. */
+ * first line, cut to the length the hub takes. The relay command drops from
+ * it what the hub's rules refuse (`hub_relay_notice`). Null for a backend on
+ * this computer, or a name with nothing left. */
 export async function noticeServerName(
 	profileId: string,
 	resolveRoute: typeof resolveSelectedDureBackendRouteAuthority = resolveSelectedDureBackendRouteAuthority,
@@ -103,6 +114,7 @@ interface ShowNoticeDependencies {
 	answer: typeof agentNoticeReceipt;
 	relay: typeof relayAgentNotice;
 	serverName: (profileId: string) => Promise<string | null>;
+	wait: (ms: number) => Promise<void>;
 }
 
 const defaultDependencies: ShowNoticeDependencies = {
@@ -110,52 +122,78 @@ const defaultDependencies: ShowNoticeDependencies = {
 	answer: agentNoticeReceipt,
 	relay: relayAgentNotice,
 	serverName: (profileId) => noticeServerName(profileId),
+	wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
-/** Hands a server's notice to this computer's backend for its phones. One
- * that cannot be handed over is left: the desktop showed it, and its sender
- * was answered. */
+/** A code at most: an error here never holds the notice's text. */
+function warnRelay(error: unknown): void {
+	console.warn(
+		"[notices] a server's notice did not reach this computer's phones",
+		typeof error === "string" ? error : "relay-failed",
+	);
+}
+
+/** Hands a server agent's notice to this computer's backend for its phones,
+ * under the key the phone lists that agent by, as this app knows it. Only
+ * what the phones would take goes, since each relay spends the server's
+ * budget and this computer's: not a command's (no phone takes one yet), not a
+ * muted agent's, and none while messages from agents are off. One that cannot
+ * be handed over is left: the desktop showed it, and its sender was answered. */
 async function relayToPhones(
-	profileId: string,
+	server: string,
+	agentId: string | null,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies,
 ): Promise<void> {
+	const agent = useStore.getState().agents.find((each) => each.id === agentId);
+	const key = agent && agentSeatKey(agent);
+	if (!agent || !key || !PHONE_KEY.test(key) || agentNotificationsMuted(agent))
+		return;
 	try {
-		const server = await dependencies.serverName(profileId);
-		if (server === null) return;
-		const key = notice.sender?.key;
-		await dependencies.relay({
-			server,
-			notice: notice.id,
-			text: notice.text,
-			...(key !== undefined && PHONE_KEY.test(key) ? { key } : {}),
-		});
+		for (let tried = 1; currentHubAlertRules().agentMessages; tried += 1) {
+			const retryAfterMs = await dependencies.relay({
+				server,
+				notice: notice.id,
+				key,
+				text: notice.text,
+			});
+			if (retryAfterMs === null || tried >= RELAY_TRIES) return;
+			await dependencies.wait(
+				Math.min(Math.max(retryAfterMs, 1_000), MAX_RELAY_WAIT_MS),
+			);
+		}
 	} catch (error) {
-		// A code at most: the error never holds the text.
-		console.warn(
-			"[notices] a server's notice did not reach this computer's phones",
-			typeof error === "string" ? error : "relay-failed",
-		);
+		warnRelay(error);
 	}
 }
 
 /** Shows one notice of the backend `profileId`, tells that backend what the
  * desktop did with it under the subscriber its feed named, and hands a
- * server's notice to this computer's phones. */
+ * server agent's notice to this computer's phones meanwhile. */
 export async function showBackendNotice(
 	profileId: string,
 	notice: DureAgentNoticeV1,
 	dependencies: ShowNoticeDependencies = defaultDependencies,
 ): Promise<void> {
-	const relayed =
+	const server =
 		profileId === LOCAL_PROFILE
+			? null
+			: await dependencies.serverName(profileId).catch((error: unknown) => {
+					warnRelay(error);
+					return null;
+				});
+	const agentId = noticeSenderAgentId(profileId, notice);
+	// Not awaited before the receipt: the backend waits for it 3 s at most.
+	const relayed =
+		server === null
 			? Promise.resolve()
-			: relayToPhones(profileId, notice, dependencies);
+			: relayToPhones(server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
 	const desktop = await dependencies
-		.notify(noticeSenderAgentId(profileId, notice), "message", notice.text, {
+		.notify(agentId, "message", notice.text, {
 			eventId: `notify:${notice.id}`,
+			...(server === null ? {} : { server }),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));

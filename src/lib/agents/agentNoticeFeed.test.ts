@@ -30,7 +30,11 @@ function notice(sender: DureAgentNoticeV1["sender"]): DureAgentNoticeV1 {
 
 const initial = useStore.getState();
 afterEach(() =>
-	useStore.setState({ agents: initial.agents, sshHosts: initial.sshHosts }),
+	useStore.setState({
+		agents: initial.agents,
+		sshHosts: initial.sshHosts,
+		notifyPrefs: initial.notifyPrefs,
+	}),
 );
 
 interface TestAgent {
@@ -38,6 +42,7 @@ interface TestAgent {
 	sessionId: string;
 	/** The server's backend profile it runs on; this computer's when absent. */
 	server?: string;
+	notificationsMuted?: boolean;
 }
 
 function asAgents(agents: TestAgent[]): StoreState["agents"] {
@@ -46,10 +51,12 @@ function asAgents(agents: TestAgent[]): StoreState["agents"] {
 			? agent
 			: {
 					...agent,
+					// The phone lists it by its Hmux session there.
 					runtimeBinding: {
 						runtime: "hmux_managed_v1",
 						source: "ssh",
 						backendProfileId: server,
+						sessionId: `hmux-${agent.sessionId}`,
 					},
 				},
 	) as unknown as StoreState["agents"];
@@ -69,8 +76,9 @@ function dependencies(serverName: string | null = null) {
 	return {
 		notify: vi.fn(shown),
 		answer: vi.fn(async () => {}),
-		relay: vi.fn(async () => {}),
+		relay: vi.fn(async (): Promise<number | null> => null),
 		serverName: vi.fn(async () => serverName),
+		wait: vi.fn(async (_ms: number) => {}),
 	};
 }
 
@@ -261,21 +269,23 @@ describe("showBackendNotice", () => {
 		});
 	});
 
-	it("answers a server's notice to that server and hands it to this computer's phones", async () => {
+	it("answers a server's notice to that server and hands an agent's to this computer's phones", async () => {
 		withAgents([
 			{ id: "agent-there", sessionId: "session-there", server: SERVER },
 		]);
 		const remote = dependencies("build box");
 		await showBackendNotice(
 			SERVER,
-			notice({ agentId: "agent-there", key: "session-there", name: "Builder" }),
+			// The key the server claims is not what goes: the app's own for its
+			// agent does.
+			notice({ agentId: "agent-there", key: "claimed-key", name: "Builder" }),
 			remote,
 		);
 		expect(remote.notify).toHaveBeenCalledWith(
 			"agent-there",
 			"message",
 			"Tests pass",
-			{ eventId: "notify:n.7" },
+			{ eventId: "notify:n.7", server: "build box" },
 		);
 		expect(remote.answer).toHaveBeenCalledWith(SERVER, {
 			notice: "n.7",
@@ -283,37 +293,132 @@ describe("showBackendNotice", () => {
 			status: "shown",
 		});
 		expect(remote.serverName).toHaveBeenCalledWith(SERVER);
-		expect(remote.relay).toHaveBeenCalledWith({
-			server: "build box",
-			notice: "n.7",
-			key: "session-there",
-			text: "Tests pass",
-		});
+		expect(remote.relay.mock.calls).toEqual([
+			[
+				{
+					server: "build box",
+					notice: "n.7",
+					key: "hmux-session-there",
+					text: "Tests pass",
+				},
+			],
+		]);
+	});
 
-		// A command's notice goes without a key, and so does a key the hub
-		// does not take.
-		const command = dependencies("build box");
-		await showBackendNotice(SERVER, notice(null), command);
-		const long = dependencies("build box");
-		await showBackendNotice(
-			SERVER,
-			notice({ agentId: "agent-x", key: "k".repeat(65), name: "x" }),
-			long,
-		);
-		for (const sent of [command, long]) {
-			expect(sent.relay).toHaveBeenCalledWith({
-				server: "build box",
-				notice: "n.7",
-				text: "Tests pass",
+	it("hands the phones only what they would take", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+			{
+				id: "agent-quiet",
+				sessionId: "session-quiet",
+				server: SERVER,
+				notificationsMuted: true,
+			},
+			{ id: "agent-elsewhere", sessionId: "session-else", server: "ssh-other" },
+		]);
+		const relayedFor = async (sender: DureAgentNoticeV1["sender"]) => {
+			const sent = dependencies("build box");
+			await showBackendNotice(SERVER, notice(sender), sent);
+			return sent;
+		};
+		// A command's: no phone takes one yet, so it would only spend budget.
+		// Its desktop title names the server.
+		const command = await relayedFor(null);
+		expect(command.relay).not.toHaveBeenCalled();
+		expect(command.notify).toHaveBeenCalledWith(null, "message", "Tests pass", {
+			eventId: "notify:n.7",
+			server: "build box",
+		});
+		// An agent of another server, or one this app does not list.
+		for (const agentId of ["agent-elsewhere", "agent-unknown"]) {
+			const sent = await relayedFor({
+				agentId,
+				key: "session-else",
+				name: "x",
 			});
+			expect(sent.relay).not.toHaveBeenCalled();
+		}
+		// A muted agent's.
+		const muted = await relayedFor({
+			agentId: "agent-quiet",
+			key: "session-quiet",
+			name: "x",
+		});
+		expect(muted.relay).not.toHaveBeenCalled();
+		// While the person keeps agents' messages, or every notification, off.
+		for (const off of [{ agentMessage: false }, { enabled: false }]) {
+			useStore.setState({ notifyPrefs: { ...initial.notifyPrefs, ...off } });
+			const sent = await relayedFor({
+				agentId: "agent-there",
+				key: "x",
+				name: "x",
+			});
+			expect(sent.relay).not.toHaveBeenCalled();
+			expect(sent.answer).toHaveBeenCalled();
 		}
 	});
 
+	it("tries a rate-limited relay again after the wait the backend asks, a few times at most", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const from = { agentId: "agent-there", key: "x", name: "x" };
+		const twice = dependencies("build box");
+		twice.relay
+			.mockResolvedValueOnce(20_000)
+			.mockResolvedValueOnce(250)
+			.mockResolvedValueOnce(null);
+		await showBackendNotice(SERVER, notice(from), twice);
+		expect(twice.relay).toHaveBeenCalledTimes(3);
+		expect(twice.wait.mock.calls).toEqual([[20_000], [1_000]]);
+
+		const always = dependencies("build box");
+		always.relay.mockResolvedValue(600_000);
+		await showBackendNotice(SERVER, notice(from), always);
+		expect(always.relay).toHaveBeenCalledTimes(4);
+		expect(always.wait.mock.calls).toEqual([[60_000], [60_000], [60_000]]);
+
+		// Turned off while it waits: not tried again.
+		const stopped = dependencies("build box");
+		stopped.relay.mockResolvedValue(20_000);
+		stopped.wait.mockImplementation(async () => {
+			useStore.setState({
+				notifyPrefs: { ...initial.notifyPrefs, agentMessage: false },
+			});
+		});
+		await showBackendNotice(SERVER, notice(from), stopped);
+		expect(stopped.relay).toHaveBeenCalledTimes(1);
+	});
+
+	it("answers the server without waiting for its relay", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const stuck = dependencies("build box");
+		stuck.relay.mockImplementation(() => new Promise(() => {}));
+		void showBackendNotice(
+			SERVER,
+			notice({ agentId: "agent-there", key: "x", name: "x" }),
+			stuck,
+		);
+		await vi.waitFor(() =>
+			expect(stuck.answer).toHaveBeenCalledWith(
+				SERVER,
+				expect.objectContaining({ status: "shown" }),
+			),
+		);
+		expect(stuck.relay).toHaveBeenCalledTimes(1);
+	});
+
 	it("still answers the server when its notice cannot reach the phones", async () => {
+		withAgents([
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const from = { agentId: "agent-there", key: "x", name: "x" };
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		// A backend on this computer that is not its own has no server name.
 		const unnamed = dependencies(null);
-		await showBackendNotice("local-dev", notice(null), unnamed);
+		await showBackendNotice("local-dev", notice(from), unnamed);
 		expect(unnamed.relay).not.toHaveBeenCalled();
 		expect(unnamed.answer).toHaveBeenCalledWith(
 			"local-dev",
@@ -322,18 +427,25 @@ describe("showBackendNotice", () => {
 
 		const refused = {
 			...dependencies("build box"),
-			relay: vi.fn(async () => {
+			relay: vi.fn(async (): Promise<number | null> => {
 				throw "phone_hub_notice_origin_refused";
 			}),
 		};
-		await showBackendNotice(SERVER, notice(null), refused);
+		await showBackendNotice(SERVER, notice(from), refused);
 		const unmapped = {
 			...dependencies(),
-			serverName: vi.fn(async () => {
+			serverName: vi.fn(async (): Promise<string | null> => {
 				throw new Error("client_backend_host_unmapped");
 			}),
 		};
-		await showBackendNotice(SERVER, notice(null), unmapped);
+		await showBackendNotice(SERVER, notice(from), unmapped);
+		expect(unmapped.relay).not.toHaveBeenCalled();
+		expect(unmapped.notify).toHaveBeenCalledWith(
+			"agent-there",
+			"message",
+			"Tests pass",
+			{ eventId: "notify:n.7" },
+		);
 		for (const sent of [refused, unmapped]) {
 			expect(sent.answer).toHaveBeenCalledWith(
 				SERVER,
@@ -351,7 +463,7 @@ describe("showBackendNotice", () => {
 });
 
 describe("installAgentNoticeFeed", () => {
-	it("follows this computer's backend and each server this app's agents run on, and shows each notice once", async () => {
+	it("follows this computer's backend and each server this app's agents run on, and shows each notice it is told", async () => {
 		withAgents([{ id: "agent-there", sessionId: "s.1", server: SERVER }]);
 		const deliver = new Map<string, (event: DureAgentNoticeEventV1) => void>();
 		const subscribe = vi.fn(

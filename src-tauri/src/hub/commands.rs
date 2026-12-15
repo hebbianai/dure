@@ -713,14 +713,9 @@ mod tests {
             relayed("build box", "n.1", None, "done").body().unwrap()["origin"],
             serde_json::json!({ "server": "build box", "notice": "n.1" })
         );
-        assert!(relayed(&"서".repeat(64), "n.1", None, "done")
-            .body()
-            .is_some());
         for refused in [
             relayed("", "n.1", None, "done"),
-            relayed(&"x".repeat(65), "n.1", None, "done"),
-            relayed("build\nbox", "n.1", None, "done"),
-            relayed("build\u{202E}box", "n.1", None, "done"),
+            relayed("\u{200B}\u{FEFF} \n build box", "n.1", None, "done"),
             relayed("build box", "n 1", None, "done"),
             relayed("build box", &"n".repeat(65), None, "done"),
             relayed("build box", "n.1", Some("agent/1"), "done"),
@@ -736,6 +731,58 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    /// The person's name for a server is shown by what the hub takes of it,
+    /// rather than refused for a character nobody sees.
+    #[test]
+    fn a_server_is_shown_by_what_the_hub_takes_of_its_name() {
+        for (name, shown) in [
+            ("build box", Some("build box")),
+            ("  build box  ", Some("build box")),
+            ("build box\nsecond line", Some("build box")),
+            ("build\r\nbox", Some("build")),
+            (
+                "\u{1F469}\u{200D}\u{1F4BB} dev",
+                Some("\u{1F469}\u{1F4BB} dev"),
+            ),
+            ("\u{FEFF}build\tbox\u{00AD}", Some("buildbox")),
+            ("build\u{202E}box", Some("buildbox")),
+            ("\u{200B} \u{2060}", None),
+            ("", None),
+        ] {
+            assert_eq!(shown_server_name(name).as_deref(), shown, "{name:?}");
+        }
+        let long = format!("{}{}", "서".repeat(60), "\u{1F600}".repeat(10));
+        let cut = shown_server_name(&long).unwrap();
+        assert_eq!(cut.chars().count(), 64);
+        assert_eq!(cut, format!("{}{}", "서".repeat(60), "\u{1F600}".repeat(4)));
+        assert_eq!(
+            shown_server_name(&format!("{} x", "a".repeat(63))).as_deref(),
+            Some("a".repeat(63).as_str()),
+            "a name cut before a space ends without it"
+        );
+    }
+
+    /// Only a rate-limited answer asks the window to try again.
+    #[test]
+    fn only_a_rate_limited_relay_is_tried_again() {
+        assert_eq!(
+            retry_after_ms(
+                &serde_json::json!({ "status": "rate_limited", "retryAfterMs": 20_000 })
+            ),
+            Some(20_000)
+        );
+        assert_eq!(
+            retry_after_ms(&serde_json::json!({ "status": "rate_limited" })),
+            Some(1_000)
+        );
+        for answer in ["delivered", "not_delivered"] {
+            assert_eq!(
+                retry_after_ms(&serde_json::json!({ "status": answer })),
+                None
+            );
+        }
     }
 
     #[tokio::test]
@@ -1642,23 +1689,44 @@ pub struct HubRelayedNotice {
 /// The longest notice text the backend reads, before its code points are
 /// counted.
 const MAX_NOTICE_TEXT_BYTES: usize = 1_120;
+/// The longest server name the hub shows, in code points.
+const MAX_SERVER_NAME: usize = 64;
+
+/// The person's name for a server as the hub takes it: its first line,
+/// without the characters the notice rules refuse (controls, and those nobody
+/// sees or that reorder text), cut to 64 code points. None when nothing is
+/// left.
+fn shown_server_name(name: &str) -> Option<String> {
+    let line = name.split(['\n', '\r']).next().unwrap_or_default();
+    let kept: String = line
+        .chars()
+        .filter(|character| {
+            !character.is_control() && !dure_hub_protocol::notice::is_unseen_character(*character)
+        })
+        .collect();
+    let cut: String = kept.trim().chars().take(MAX_SERVER_NAME).collect();
+    let cut = cut.trim_end();
+    dure_hub_protocol::notice::check_server_name(cut)
+        .is_ok()
+        .then(|| cut.to_string())
+}
 
 impl HubRelayedNotice {
-    /// The request's body, when the server's name passes the hub's own check,
-    /// the ids are short push ids and the text is within the size the backend
+    /// The request's body, when something is left of the server's name, the
+    /// ids are short push ids and the text is within the size the backend
     /// reads. The backend checks the text's characters.
     fn body(&self) -> Option<serde_json::Value> {
         let id = |value: &str| {
             value.len() <= 64
                 && dure_hub_protocol::push::PushId::try_from(value.to_string()).is_ok()
         };
-        let valid = dure_hub_protocol::notice::check_server_name(&self.server).is_ok()
-            && id(&self.notice)
+        let server = shown_server_name(&self.server)?;
+        let valid = id(&self.notice)
             && self.key.as_deref().is_none_or(id)
             && !self.text.is_empty()
             && self.text.len() <= MAX_NOTICE_TEXT_BYTES;
         valid.then(|| {
-            let mut origin = serde_json::json!({ "server": self.server, "notice": self.notice });
+            let mut origin = serde_json::json!({ "server": server, "notice": self.notice });
             if let Some(key) = &self.key {
                 origin["key"] = serde_json::json!(key);
             }
@@ -1667,14 +1735,21 @@ impl HubRelayedNotice {
     }
 }
 
+/// How long the backend asks a rate-limited notice to wait, in milliseconds;
+/// None for any other answer.
+fn retry_after_ms(answer: &serde_json::Value) -> Option<u64> {
+    (answer["status"] == "rate_limited").then(|| answer["retryAfterMs"].as_u64().unwrap_or(1_000))
+}
+
 /// Hand a server's notice to this computer's backend, whose hub serves the
-/// phones. Its answer is not read: the desktop showed the notice already, and
+/// phones. Answers how long to wait before trying again when the backend
+/// rate-limited it, else nothing: the desktop showed the notice already, and
 /// the server's sender was answered by the window's receipt.
 #[tauri::command]
 pub async fn hub_relay_notice(
     app: tauri::AppHandle,
     notice: HubRelayedNotice,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     let Some(body) = notice.body() else {
         return Err("The relayed notice is invalid".into());
     };
@@ -1685,7 +1760,7 @@ pub async fn hub_relay_notice(
             body,
         )
         .await
-        .map(|_| ())
+        .map(|answer| retry_after_ms(&answer))
         .map_err(|error| error.code().to_owned())
 }
 
