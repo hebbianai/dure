@@ -1472,9 +1472,9 @@ button.scm__file-open:active {
   resize: none;
 }
 
-/* That the private key is stored in the clear. The whole box is tinted
-   because this sentence sits at the last point where pairing can be
-   reconsidered. */
+/* Where the private key is kept, and that it is a software key. The whole
+   box is tinted because this sentence sits at the last point where pairing
+   can be reconsidered. */
 .pair-warning {
   margin: 0;
   padding: 12px 14px;

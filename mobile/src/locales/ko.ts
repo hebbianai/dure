@@ -169,6 +169,9 @@ export const ko: Record<string, string> = {
   "pairing.error.notCode": "hmux 페어링 코드가 아닙니다",
   "pairing.notice.listUnread": "{computer} 페어링을 마쳤습니다. 세션을 계속 불러오는 중입니다",
   "pairing.notice.paired": "{computer} 페어링을 마쳤습니다.",
+  "sshKey.storage.iphone": "개인키는 이 기기의 키체인에만 보관됩니다. Secure Enclave에 있는 키가 아닌 소프트웨어 키입니다.",
+  "sshKey.storage.android":
+    "개인키는 이 기기에만, Keystore 키로 봉인한 파일에 보관됩니다. Keystore 안에 있는 키가 아닌 소프트웨어 키입니다.",
   "home.awaiting.one": "{computer} 응답을 기다리는 중",
   "home.awaiting.many": "컴퓨터 {count}대의 응답을 기다리는 중",
   "home.awaiting.body": "Dure가 계속 시도합니다. 불러오는 대로 세션이 여기에 나타납니다.",

@@ -15,6 +15,7 @@ import { type HostKeysModel, canSave } from "./hostKeys";
 import { renderHostSettingsHeader } from "./hostSettingsView";
 import { t } from "./i18n";
 import type { KeyRole } from "./ipc";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 import "./hostKeysView.css";
 
 export type { HostKeysModel } from "./hostKeys";
@@ -126,14 +127,9 @@ export function renderHostKeysScreen(
   body.append(element("p", "host-keys__host", model.label));
   body.append(publicKeySection(model, actions));
 
-  // 화면에 붙여 두는 경고. 하드웨어 보관인 척하지 않는 것이 이 화면의 요점이다.
-  body.append(
-    element(
-      "p",
-      "banner banner--warn host-keys__warning",
-      t("개인키는 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다."),
-    ),
-  );
+  // Where the key is kept, and that it is a software key: not passing a
+  // software key off as hardware-backed is the point of this screen.
+  body.append(element("p", "banner banner--warn host-keys__warning", sshKeyStorageNotice()));
   if (model.paired) {
     body.append(
       element(

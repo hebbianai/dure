@@ -16,10 +16,10 @@
  * # It is written on this device in the clear
  *
  * A command line can carry a secret (`export TOKEN=…`). This keeps them the way
- * the rest of the phone's storage keeps things — unencrypted — so it holds only
- * what was typed here, never session output, and it stays small enough to
- * inspect. The pairing screen's plaintext disclosure names the private key,
- * not this list, so the list has its own way out: 설정 → 터미널 → 최근 명령
+ * the phone keeps everything but its credentials — unencrypted — so it holds
+ * only what was typed here, never session output, and it stays small enough to
+ * inspect. The pairing screen's storage notice names the private key, not
+ * this list, so the list has its own way out: 설정 → 터미널 → 최근 명령
  * 지우기 empties it (`clear`), and 기기 초기화 removes it along with every
  * other store this phone keeps.
  */
