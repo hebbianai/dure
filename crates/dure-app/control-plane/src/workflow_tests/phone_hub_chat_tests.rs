@@ -4,7 +4,10 @@ use super::child_result_delivery_tests::{chat_coordinator, spawn_linked_child};
 use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::phone_hub::test_support::{Phone, relay, turn_on};
-use dure_app::{AgentQueuedTurnStore as _, AgentStartTurnIntentV1, AgentTimelineMessageRoleV1};
+use dure_app::{
+    AgentClientMessageIdV1, AgentInputReceiptV1, AgentQueuedTurnStore as _, AgentStartTurnIntentV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
+};
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatDelivery, AgentChatItem, AgentChatRefusal,
     HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
@@ -156,6 +159,100 @@ async fn a_chat_agent_whose_provider_ended_is_still_listed_and_keeps_the_message
     let queued = state.store.agents_with_queued_turns().await.unwrap();
     assert_eq!(queued, std::slice::from_ref(&binding.agent_id));
     state.phone_hub.shutdown().await;
+}
+
+/// How a busy agent's provider does not take a message into its running turn.
+#[derive(Clone, Copy, Debug)]
+enum NoSteer {
+    /// It has no mid-turn channel, as Pi and OpenCode have none: the backend
+    /// refuses the steer before it records anything.
+    Channel,
+    /// It refuses the steer it was given, with this code. The conversation
+    /// keeps that steer, failed.
+    Refused(&'static str),
+}
+
+/// A message to a busy agent whose provider does not take it mid-turn waits
+/// in the conversation's queue under IDs of its own, and a second press of it
+/// does not queue it again (#1814).
+async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    match no_steer {
+        NoSteer::Channel => provider.lack_steering(),
+        NoSteer::Refused(code) => provider.refuse_steers(code),
+    }
+    conversation
+        .commit(
+            &state,
+            vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix the build"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ],
+        )
+        .await;
+    let (state, phone) = hosted(state).await;
+
+    for _ in 0..2 {
+        let sent = send(&phone, "press-1", "Then run lint").await;
+        assert_eq!(
+            sent.state,
+            AgentChatActionState::Done,
+            "{no_steer:?}: {sent:?}"
+        );
+        assert_eq!(
+            sent.delivery,
+            Some(AgentChatDelivery::Queued),
+            "{no_steer:?}"
+        );
+    }
+    let session = &conversation.binding.interaction_session_id;
+    let queue = state
+        .store
+        .read_queued_agent_turns(session, 0)
+        .await
+        .unwrap();
+    assert_eq!(queue.inputs.len(), 1, "{no_steer:?}");
+    assert_eq!(
+        queue.inputs[0].client_message_id.as_str(),
+        "phone-queued-press-1"
+    );
+    assert_eq!(queue.inputs[0].preview, "Then run lint");
+    let steer = state
+        .store
+        .inspect_agent_input(
+            session,
+            &AgentClientMessageIdV1::new("phone-message-press-1").unwrap(),
+        )
+        .await
+        .unwrap();
+    match no_steer {
+        NoSteer::Channel => assert_eq!(steer, None),
+        NoSteer::Refused(_) => assert!(
+            matches!(&steer, Some(AgentInputReceiptV1::Turn { receipt }) if receipt.state == AgentTurnEffectStateV1::Failed),
+            "{steer:?}"
+        ),
+    }
+    assert!(provider.inputs().is_empty());
+    assert!(provider.steered().is_empty());
+    state.phone_hub.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_a_busy_agent_without_a_mid_turn_channel_waits_in_its_queue() {
+    a_busy_agent_queues_the_message(NoSteer::Channel).await;
+}
+
+/// The issue's case: the conversation keeps the refused steer, and the queue
+/// takes no ID that already has a turn effect.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_steer_was_refused_as_unsupported_waits_in_its_queue() {
+    a_busy_agent_queues_the_message(NoSteer::Refused("steer_unsupported")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_whose_steer_came_as_the_turn_ended_waits_in_its_queue() {
+    a_busy_agent_queues_the_message(NoSteer::Refused("turn_not_running")).await;
 }
 
 /// The list reads each Agent's runtime only for those that may be on chat, so
