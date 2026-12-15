@@ -41,6 +41,10 @@ pub struct AgentProviderLaunchPlanV1 {
 pub struct AgentProviderSessionLaunchPlanV1 {
     pub launch: AgentProviderLaunchPlanV1,
     pub resume_arguments: Option<Vec<String>>,
+    /// The launch features the provider asks about once before it turns them
+    /// on (`ManagedCreateRequest::first_run_prompts`), so the Host can wait on
+    /// the person while the provider is behind one.
+    pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -148,6 +152,7 @@ pub trait AgentProviderImplementation: ExtensionImplementation {
                 request.provider_conversation_ref,
             )?,
             resume_arguments: None,
+            first_run_prompts: Vec::new(),
         })
     }
 

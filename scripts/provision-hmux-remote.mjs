@@ -34,6 +34,7 @@ import {
   planHostAction,
   quoteForRemoteShell,
   selectPrebuiltTriple,
+  settledHostOutcome,
   summarizeResults,
 } from "./lib/hmux-remote-provisioning.mjs";
 
@@ -329,13 +330,20 @@ function provisionHost(ssh, host, prebuiltRoot, cache) {
       };
     }
     installOnHost(ssh, host, staging, payloads);
+    const after = parseProbeOutput(
+      runRemote(ssh, host, buildProbeScript(), { reason: "unreachable" })
+        .stdout,
+    );
+    const outcome = settledHostOutcome(plan.action, payloads.buildId, after);
+    const details = {
+      activated: `re-pointed current at ${payloads.buildId}`,
+      installed: `installed ${payloads.buildId}`,
+      "kept-newer": `${payloads.buildId} is installed beside current ${after.current}, a newer release`,
+    };
     return {
       ...common,
-      detail:
-        plan.action === "activate"
-          ? `re-pointed current at ${payloads.buildId}`
-          : `installed ${payloads.buildId}`,
-      outcome: plan.action === "activate" ? "activated" : "installed",
+      detail: details[outcome],
+      outcome,
       version: confirmCommandRuns(ssh, host),
     };
   } catch (error) {
@@ -378,7 +386,7 @@ function main() {
       process.stdout.write(`${result.host}: ${label} — ${result.detail}\n`);
     }
     process.stdout.write(
-      `${summary.changed.length} changed, ${summary.unchanged.length} already current, ${summary.failed.length} failed\n`,
+      `${summary.changed.length} changed, ${summary.unchanged.length} unchanged, ${summary.failed.length} failed\n`,
     );
     if (summary.failed.length > 0) {
       process.stdout.write(`not provisioned: ${summary.failed.join(", ")}\n`);

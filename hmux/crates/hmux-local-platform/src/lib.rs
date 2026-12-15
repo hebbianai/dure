@@ -10,5 +10,6 @@ pub mod local_peer_identity;
 pub mod peer_attestation;
 pub mod private_storage;
 pub mod transport;
+pub mod user_scope;
 #[cfg(windows)]
 mod windows_security;

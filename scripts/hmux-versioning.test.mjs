@@ -779,6 +779,130 @@ describe("prebuilt Hmux installation", { timeout: 20_000 }, () => {
   });
 });
 
+// One computer's bundled Hmux: a prebuilt tree that names its own release.
+// Each tree is packaged in its own directory so several can be installed into
+// one Host's store, as several computers do.
+function releaseTree(buildId, packageVersion) {
+  const tree = prebuiltFixture(
+    temporaryDirectory(),
+    buildId,
+    "test-target",
+    `cli ${buildId}`,
+    `runtime ${buildId}`,
+  );
+  const manifest = path.join(tree, "install.json");
+  fs.writeFileSync(
+    manifest,
+    fs
+      .readFileSync(manifest, "utf8")
+      .replace(/"packageVersion": "[^"]*"/, `"packageVersion": "${packageVersion}"`),
+  );
+  return tree;
+}
+
+function installRelease(host, buildId, packageVersion) {
+  return installPrebuiltFixture(host, releaseTree(buildId, packageVersion));
+}
+
+function storeLink(host, name) {
+  const link = path.join(host, "install", name);
+  return fs.lstatSync(link, { throwIfNoEntry: false })
+    ? fs.readlinkSync(link)
+    : undefined;
+}
+
+function installedBuilds(host) {
+  return fs.readdirSync(path.join(host, "install/versions")).sort();
+}
+
+describe("a Host's Hmux store shared by several computers", { timeout: 20_000 }, () => {
+  test("an older release installs beside a newer current and leaves it current", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "0.2.132+newer", "0.2.132");
+    installRelease(host, "0.2.131+older", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.132+newer");
+    expect(installedBuilds(host)).toEqual(["0.2.131+older", "0.2.132+newer"]);
+    expect(
+      fs.readFileSync(
+        path.join(host, "install/versions/0.2.131+older/bin/hmux"),
+        "utf8",
+      ),
+    ).toBe("cli 0.2.131+older");
+    expect(fs.realpathSync(path.join(host, "commands/hmux"))).toBe(
+      fs.realpathSync(path.join(host, "install/versions/0.2.132+newer/bin/hmux")),
+    );
+  });
+
+  test("the same or a newer release moves current and records the one it replaced", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "0.2.131+first", "0.2.131");
+    installRelease(host, "0.10.0+second", "0.10.0");
+
+    expect(storeLink(host, "current")).toBe("versions/0.10.0+second");
+    expect(storeLink(host, "previous")).toBe("versions/0.2.131+first");
+
+    installRelease(host, "0.10.0-rc.1+third", "0.10.0-rc.1");
+
+    expect(storeLink(host, "current")).toBe("versions/0.10.0-rc.1+third");
+    expect(storeLink(host, "previous")).toBe("versions/0.10.0+second");
+  });
+
+  test("a current the desktop app published is compared by its release too", () => {
+    const host = temporaryDirectory();
+    const published = path.join(host, "install/versions/0.2.140+app");
+    fs.mkdirSync(path.join(published, "bin"), { recursive: true });
+    fs.writeFileSync(
+      path.join(published, "install.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 1,
+          buildId: "0.2.140+app",
+          packageVersion: "0.2.140",
+          targetTriple: "aarch64-macos",
+          protocol: { minimum: "1.0", maximum: "1.0" },
+          activationSource: "local_bundled",
+          cliAvailable: true,
+        },
+        null,
+        2,
+      )}`,
+    );
+    fs.symlinkSync("versions/0.2.140+app", path.join(host, "install/current"));
+
+    installRelease(host, "0.2.131+ssh", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.140+app");
+  });
+
+  // `pnpm dev` stages the worktree's own build into its channel and then
+  // checks that `current` runs it, whatever release a branch switch left there.
+  test("a build from this checkout becomes current over a newer release", () => {
+    const host = temporaryDirectory();
+    installRelease(host, "99.0.0+newer", "99.0.0");
+
+    const installed = installFixture(host, "0.0.1+checkout", "cli", "runtime");
+
+    expect(fs.readlinkSync(path.join(installed.installRoot, "current"))).toBe(
+      "versions/0.0.1+checkout",
+    );
+    expect(storeLink(host, "previous")).toBe("versions/99.0.0+newer");
+  });
+
+  test("a current that names no comparable release is replaced", () => {
+    const host = temporaryDirectory();
+    fs.mkdirSync(path.join(host, "install/versions"), { recursive: true });
+    fs.symlinkSync("versions/0.9.0+gone", path.join(host, "install/current"));
+    installRelease(host, "0.2.131+repair", "0.2.131");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.131+repair");
+
+    installRelease(host, "0.2.130+unversioned", "dev");
+
+    expect(storeLink(host, "current")).toBe("versions/0.2.130+unversioned");
+  });
+});
+
 describe("developer Hmux build identity", { timeout: 20_000 }, () => {
   const fixedBuildContext = {
     environment: {},

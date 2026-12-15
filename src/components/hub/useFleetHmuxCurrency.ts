@@ -12,10 +12,12 @@
  *
  * # Why not on every connection
  *
- * `plan_install` has no monotonicity: two laptops carrying different builds
- * would flip one shared box back and forth forever. So this runs at bounded
- * moments — when the app has a host set to work with, and again whenever that
- * set or this app's bundled build changes — never per connection.
+ * A box whose `current` is another build costs a full installer run, and a
+ * laptop carrying an older release than the box's `current` pays it every
+ * time: the installer keeps the newer release current and only confirms this
+ * app's build beside it. So this runs at bounded moments — when the app has a
+ * host set to work with, and again whenever that set or this app's bundled
+ * build changes — never per connection.
  *
  * # What bounds it
  *

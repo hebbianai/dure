@@ -162,7 +162,7 @@ async function rollBack(run, token) {
 /** Stream the payload to the host and install it as run `token`, or put
  * back what was there and fail. The payload is opened only once the
  * connection reads it, so one refused before it dials opens nothing. */
-async function installOnHost(run, file, token) {
+async function installOnHost(run, file, token, { allowDowngrade }) {
   const archive = Readable.from(
     (async function* () {
       yield* createReadStream(file);
@@ -171,7 +171,7 @@ async function installOnHost(run, file, token) {
   );
   let exchange;
   try {
-    exchange = await run(hostInstallCommand(token), archive, {
+    exchange = await run(hostInstallCommand(token, { allowDowngrade }), archive, {
       deadlineMs: INSTALL_DEADLINE_MS,
       maxResponseBytes: MAX_OUTPUT_BYTES,
     });
@@ -255,7 +255,7 @@ async function installRelease(
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.
     const token = randomBytes(16).toString("hex");
-    const build = await stream(() => installOnHost(host.run, asset.file, token));
+    const build = await stream(() => installOnHost(host.run, asset.file, token, { allowDowngrade }));
     return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });

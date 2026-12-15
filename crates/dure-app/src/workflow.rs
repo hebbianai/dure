@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use crate::domain_store::{validate_domain_id, validate_label, validate_token};
 use crate::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, ContributionIdV2, DomainIdErrorV1,
-    DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1,
-    agent_provider_launch_prompt_is_valid,
+    DomainStoreErrorV1, DomainStoreFuture, ProviderIdV1, ProviderLaunchFeatureIdV1,
+    ProviderPermissionModeV1, RuntimeKindIdV1, agent_provider_launch_prompt_is_valid,
 };
 
 pub const DELEGATE_ONCE_SCHEMA_VERSION_V1: u16 = 1;
@@ -811,6 +811,10 @@ pub struct WorkflowSessionLaunchRequestV1 {
     pub initial_prompt: Option<String>,
     pub working_directory: String,
     pub prelaunch_command: Option<WorkflowSessionPrelaunchCommandV1>,
+    /// The launch's first-run prompts, from its provider launch plan
+    /// (`AgentProviderSessionLaunchPlanV1::first_run_prompts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
 }
 
 impl WorkflowSessionLaunchRequestV1 {
@@ -867,9 +871,24 @@ impl WorkflowSessionLaunchRequestV1 {
                 reason: "must be a bounded absolute directory path".into(),
             });
         }
+        if self.first_run_prompts.len() > MAX_WORKFLOW_FIRST_RUN_PROMPTS_V1
+            || self
+                .first_run_prompts
+                .iter()
+                .enumerate()
+                .any(|(index, prompt)| self.first_run_prompts[..index].contains(prompt))
+        {
+            return Err(DomainStoreErrorV1::InvalidRecord {
+                field: "firstRunPrompts",
+                reason: "must name at most 8 launch features, each once".into(),
+            });
+        }
         Ok(())
     }
 }
+
+/// The most first-run prompts one launch names, as Hmux bounds them.
+const MAX_WORKFLOW_FIRST_RUN_PROMPTS_V1: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkflowSessionLaunchFailureV1 {
@@ -1626,8 +1645,15 @@ mod tests {
             prelaunch_command: Some(
                 WorkflowSessionPrelaunchCommandV1::new("pnpm install").unwrap(),
             ),
+            first_run_prompts: Vec::new(),
         };
         assert!(launch.validate().is_ok());
+        let code_mode = ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap();
+        launch.first_run_prompts = vec![code_mode.clone()];
+        assert!(launch.validate().is_ok());
+        launch.first_run_prompts = vec![code_mode.clone(), code_mode];
+        assert!(launch.validate().is_err(), "each first-run prompt once");
+        launch.first_run_prompts = Vec::new();
         launch.initial_prompt = Some("ship it\nnow".into());
         assert!(launch.validate().is_ok());
         launch.initial_prompt = Some("bad\0prompt".into());
@@ -1673,6 +1699,7 @@ mod tests {
             initial_prompt: None,
             working_directory: "/tmp/workspace".into(),
             prelaunch_command: None,
+            first_run_prompts: Vec::new(),
         };
         let generation = |session_id: &str| WorkflowSessionGenerationV1 {
             session_id: session_id.into(),

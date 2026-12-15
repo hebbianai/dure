@@ -385,6 +385,22 @@ impl SessionHost {
         Ok(())
     }
 
+    /// The provider's own state says its launch's first-run question is
+    /// still unanswered; see `TerminalReplay::expect_first_run_prompt`.
+    pub fn expect_first_run_prompt(
+        &mut self,
+        expected_fence: &SessionFence,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.expect_first_run_prompt(std::time::Instant::now());
+        Ok(())
+    }
+
     pub fn observe_agent_runtime_state(
         &mut self,
         expected_fence: &SessionFence,

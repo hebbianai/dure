@@ -54,6 +54,8 @@ const MESSAGES = Object.freeze({
     "the local backend replacement intent is not owner-only",
   local_backend_replacement_downgrade:
     "the local backend replacement target is older than the running service",
+  local_backend_release_downgrade:
+    "the local backend runs a newer Dure release than this CLI",
   cli_update_required:
     "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
   recovering: "the local backend is switching to a verified generation; retry this operation",
@@ -66,23 +68,30 @@ const MESSAGES = Object.freeze({
     "this dure CLI is older than the running Dure backend, which no longer serves it",
 });
 
+// The messages that name what the failure found, from the facts it carries.
+const FINDINGS = Object.freeze({
+  cli_older_than_backend: ({ currentCli }) => `${MESSAGES.cli_older_than_backend}; ${currentCli
+    ? `run the current Dure CLI instead: ${currentCli}`
+    : MESSAGES.cli_update_required}`,
+  local_backend_release_downgrade: ({ releases }) => releases &&
+    `the local backend runs Dure ${releases.running}, newer than this CLI's ${releases.target}; ` +
+    `pass --allow-downgrade to activate ${releases.target} in its place anyway`,
+});
+
 export class LocalBackendError extends Error {
   /** `currentCli` names the current CLI of this one's channel when that is
-   * another build (runtime-diagnostics.mjs `currentChannelLauncher`). */
-  constructor(code, { currentCli, ...options } = {}) {
-    super(localBackendMessage(code, currentCli), options);
+   * another build (runtime-diagnostics.mjs `currentChannelLauncher`);
+   * `releases` the `running` and `target` release of a refused downgrade. */
+  constructor(code, { currentCli, releases, ...options } = {}) {
+    super(localBackendMessage(code, { currentCli, releases }), options);
     this.code = code;
     if (currentCli) this.currentCli = currentCli;
     this.name = "LocalBackendError";
   }
 }
 
-function localBackendMessage(code, currentCli) {
-  const message = MESSAGES[code] ?? "the local backend operation failed";
-  if (code !== "cli_older_than_backend") return message;
-  return `${message}; ${currentCli
-    ? `run the current Dure CLI instead: ${currentCli}`
-    : MESSAGES.cli_update_required}`;
+function localBackendMessage(code, facts) {
+  return FINDINGS[code]?.(facts) || MESSAGES[code] || "the local backend operation failed";
 }
 
 /** What replaces an out-of-date CLI. A managed Session keeps the CLI it

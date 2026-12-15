@@ -50,12 +50,13 @@ export function commandUsage(group, name) {
 
 const listedRows = (group) => group.rows.filter((row) => !row.unlisted);
 
-/** The notes about the group, or about a subcommand `about` accepts. */
+/** The notes about the group, or about a subcommand `about` accepts, each
+ * its own paragraph. */
 function notesAbout(group, about) {
   return (group.notes ?? [])
     .filter((note) => !note.about || note.about.some(about))
     .map((note) => note.text)
-    .join("\n");
+    .join("\n\n");
 }
 
 const withNotes = (text, notes) => (notes ? `${text}\n\n${notes}` : text);

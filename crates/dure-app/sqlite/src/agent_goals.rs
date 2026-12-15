@@ -30,6 +30,18 @@ CREATE TABLE IF NOT EXISTS agent_goal_mutations (
 )
 "#;
 
+/// Who paused each goal, at the goal revision the pause is. A row describes
+/// the goal only while its revision is the goal's, so a goal changed without
+/// its row (by any writer that skips it) is read as no one's pause. It goes
+/// with the goal.
+pub(crate) const CREATE_PAUSERS: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_goal_pausers (
+    agent_id TEXT PRIMARY KEY REFERENCES agent_goals(agent_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    paused_by TEXT NOT NULL CHECK (paused_by IN ('person', 'agent'))
+)
+"#;
+
 fn encode<T: serde::Serialize>(value: &T) -> Result<String, DomainStoreErrorV1> {
     serde_json::to_string(value).map_err(|error| serialization("agent goal", error))
 }
@@ -130,18 +142,29 @@ async fn put_on(
             observed_at_ms.max(goal.updated_at_ms)
         }),
     };
-    // While a person's "no" governs the goal, no change of the agent's lifts
-    // it: whatever the agent asks, the goal stays paused by the decline, which
-    // stays in view until a person resumes the goal.
-    if writer == AgentGoalWriter::Agent
-        && let Some(current) = current
-        && let Some(decline) = governing_decline_on(connection, &binding, &current).await?
-    {
+    // Only a person lifts a pause a person caused. Whatever an agent's change
+    // asks, the goal stays paused with the person's detail, and what paused it
+    // stays in view, until a person changes the goal; only the objective the
+    // agent sets is kept.
+    let person_pause = match (writer, &current) {
+        (AgentGoalWriter::Agent, Some(current)) => {
+            person_pause_on(connection, &binding, current).await?
+        }
+        _ => None,
+    };
+    if let (Some(detail), Some(current)) = (&person_pause, &current) {
         record.status = AgentGoalStatusV1::Paused;
-        record.detail = Some(decline);
-        record.activation_cursor = current.activation_cursor;
+        record.detail = detail.clone();
+        record.activation_cursor = current.activation_cursor.clone();
     }
     save_on(connection, &record).await?;
+    let paused_by =
+        (record.status == AgentGoalStatusV1::Paused).then_some(if person_pause.is_some() {
+            AgentGoalWriter::Person
+        } else {
+            writer
+        });
+    record_pauser_on(connection, &record, paused_by).await?;
     sqlx::query("INSERT INTO agent_goal_mutations (agent_id, idempotency_key, request_json, record_json) VALUES (?1, ?2, ?3, ?4)")
         .bind(request.agent_id.as_str()).bind(&request.idempotency_key).bind(source).bind(encode(&record)?)
         .execute(&mut *connection).await.map_err(|error| map_sqlx("record_agent_goal_mutation", error))?;
@@ -171,6 +194,81 @@ async fn settle_on(
     goal.updated_at_ms = observed_at_ms.max(goal.updated_at_ms);
     save_on(connection, &goal).await?;
     Ok(goal)
+}
+
+/// `goal`'s revision as SQLite stores it; `next_revision` keeps it in range.
+fn stored_revision(goal: &AgentGoalRecordV1) -> Result<i64, DomainStoreErrorV1> {
+    i64::try_from(goal.revision).map_err(|_| conflict(&goal.agent_id, "goal revision exhausted"))
+}
+
+fn writer_name(writer: AgentGoalWriter) -> &'static str {
+    match writer {
+        AgentGoalWriter::Person => "person",
+        AgentGoalWriter::Agent => "agent",
+    }
+}
+
+/// Who paused `goal`, if it is paused at the revision its pauser row names.
+async fn paused_by_on(
+    connection: &mut SqliteConnection,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<AgentGoalWriter>, DomainStoreErrorV1> {
+    if goal.status != AgentGoalStatusV1::Paused {
+        return Ok(None);
+    }
+    let paused_by = sqlx::query_scalar::<_, String>(
+        "SELECT paused_by FROM agent_goal_pausers WHERE agent_id = ?1 AND revision = ?2",
+    )
+    .bind(goal.agent_id.as_str())
+    .bind(stored_revision(goal)?)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_agent_goal_pauser", error))?;
+    Ok(match paused_by.as_deref() {
+        Some("person") => Some(AgentGoalWriter::Person),
+        Some("agent") => Some(AgentGoalWriter::Agent),
+        _ => None,
+    })
+}
+
+/// Records who paused `goal` at its revision, or that no one holds it.
+async fn record_pauser_on(
+    connection: &mut SqliteConnection,
+    goal: &AgentGoalRecordV1,
+    paused_by: Option<AgentGoalWriter>,
+) -> Result<(), DomainStoreErrorV1> {
+    let query = match paused_by {
+        Some(writer) => sqlx::query(
+            "INSERT INTO agent_goal_pausers (agent_id, revision, paused_by) VALUES (?1, ?2, ?3) \
+            ON CONFLICT(agent_id) DO UPDATE SET revision = excluded.revision, paused_by = excluded.paused_by",
+        )
+        .bind(goal.agent_id.as_str())
+        .bind(stored_revision(goal)?)
+        .bind(writer_name(writer)),
+        None => sqlx::query("DELETE FROM agent_goal_pausers WHERE agent_id = ?1")
+            .bind(goal.agent_id.as_str()),
+    };
+    query
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("write_agent_goal_pauser", error))?;
+    Ok(())
+}
+
+/// The detail of a pause a person caused, which an agent's change of `goal`
+/// keeps: the person's own Pause, or a request they declined that governs
+/// the goal.
+async fn person_pause_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<Option<String>>, DomainStoreErrorV1> {
+    if paused_by_on(connection, goal).await? == Some(AgentGoalWriter::Person) {
+        return Ok(Some(goal.detail.clone()));
+    }
+    Ok(governing_decline_on(connection, binding, goal)
+        .await?
+        .map(Some))
 }
 
 /// Whether the timeline row `failure` is a request a person declined: the

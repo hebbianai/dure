@@ -225,7 +225,7 @@ fn managed_host_capabilities(process_observed_agent_prompt: bool) -> Vec<String>
         hmux_host::local_protocol::AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY,
         hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY,
-        hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY,
+        hmux_host::local_protocol::MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY,
         AGENT_RUNTIME_STATE_CAPABILITY,
         AGENT_STATE_REPORT_CAPABILITY,
         AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
@@ -323,6 +323,8 @@ struct WindowsHostLaunchPacket {
     conversation_identity: Option<ProviderConversationIdentitySeed>,
     launch_owner_proof: Option<String>,
     retirement_policy: Option<SessionRetirementPolicy>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first_run_prompts: Vec<String>,
 }
 
 fn main() {
@@ -567,6 +569,7 @@ fn launch_managed_with_lineage(
         conversation_identity: request.conversation_identity().cloned(),
         launch_owner_proof: None,
         retirement_policy: None,
+        first_run_prompts: request.first_run_prompts().to_vec(),
     };
     spawn_host_after_preflight(&packet, |host_process| {
         intent.mark_spawn_reserved(host_process)?;
@@ -1131,6 +1134,7 @@ fn launch_standalone(request: StandaloneCreateRequest) -> Result<StandaloneCreat
         conversation_identity: None,
         launch_owner_proof: Some(launch_owner_proof.clone()),
         retirement_policy: request.retirement_policy(),
+        first_run_prompts: Vec::new(),
     };
     spawn_host(&packet)?;
     Ok(StandaloneCreateReceipt::new(
@@ -1527,6 +1531,13 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
     )?;
     if launched_agent.is_some() {
         session_host.observe_direct_agent_launch(&fence)?;
+    }
+    if first_run_prompt::unanswered(
+        &packet.provider_id,
+        &packet.first_run_prompts,
+        &packet.provider_state_environment,
+    ) {
+        session_host.expect_first_run_prompt(&fence)?;
     }
     #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {
@@ -2678,9 +2689,6 @@ fn serve_client(
     let agent_state_report_startup_gate_resolved = selected_capabilities.iter().any(|v| {
         v == hmux_host::local_protocol::AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY
     });
-    let agent_state_report_first_run_prompt = selected_capabilities.iter().any(|v| {
-        v == hmux_host::local_protocol::AGENT_STATE_REPORT_FIRST_RUN_PROMPT_CAPABILITY
-    });
     let termination = selected_capabilities
         .iter()
         .any(|capability| capability == STANDALONE_TERMINATION_CAPABILITY);
@@ -2990,7 +2998,6 @@ fn serve_client(
                             question_request: agent_state_report_question_request,
                             turn_failure: agent_state_report_turn_failure,
                             startup_gate_resolved: agent_state_report_startup_gate_resolved,
-                            first_run_prompt: agent_state_report_first_run_prompt,
                         },
                         report,
                     );

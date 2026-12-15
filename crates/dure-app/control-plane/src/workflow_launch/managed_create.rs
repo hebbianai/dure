@@ -70,6 +70,15 @@ pub(super) fn managed_create_request(
     )
     .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"))?
     .with_required_managed_stop_request_version(MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION)
+    .and_then(|managed| {
+        managed.with_first_run_prompts(
+            request
+                .first_run_prompts
+                .iter()
+                .map(|feature| feature.as_str().to_owned())
+                .collect(),
+        )
+    })
     .map_err(|_| rejected_failure("hmux_managed_create_request_invalid"))?;
     let managed = if let Some(provider_conversation_ref) = &request.provider_conversation_ref {
         managed

@@ -4,6 +4,7 @@ import {
 	isRemoteHmuxHostTrustV1,
 	isRemoteHmuxManagedRehostReceiptV1,
 	isRemoteHmuxManagedStopReceiptV1,
+	isRemoteHmuxProvisionReceiptV1,
 	parseRemoteHmuxManagedCreateAdvanceResolutionV1,
 	planRemoteHmuxCatalogTarget,
 	type RemoteHmuxCatalogReceiptV1,
@@ -57,6 +58,31 @@ function receipt(): RemoteHmuxCatalogReceiptV1 {
 }
 
 describe("remote Hmux broker boundary", () => {
+	it("accepts every provisioning outcome, a newer current kept included", () => {
+		const provisioned = {
+			schemaVersion: 1,
+			hostId: "host-1",
+			buildId: "0.2.131+abc.x86_64-unknown-linux-musl.release",
+			targetTriple: "x86_64-unknown-linux-musl",
+		};
+		for (const outcome of [
+			"alreadyCurrent",
+			"activated",
+			"installed",
+			"keptNewer",
+		]) {
+			expect(
+				isRemoteHmuxProvisionReceiptV1({ ...provisioned, outcome }, "host-1"),
+			).toBe(true);
+		}
+		expect(
+			isRemoteHmuxProvisionReceiptV1(
+				{ ...provisioned, outcome: "downgraded" },
+				"host-1",
+			),
+		).toBe(false);
+	});
+
 	it("resolves only registered hosts with enrolled SSH host-key trust", () => {
 		expect(isRemoteHmuxHostTrustV1(trust, "host-1")).toBe(true);
 		expect(planRemoteHmuxCatalogTarget([host], "host-1", trust)).toEqual({

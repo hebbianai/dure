@@ -72,6 +72,9 @@ describe("what the host says about itself", () => {
   it("passes through any login shell as one single-quoted argument", () => {
     expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
     expect(hostInstallCommand(RUN)).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN}`);
+    expect(hostInstallCommand(RUN, { allowDowngrade: true })).toBe(
+      `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN} allow-downgrade`,
+    );
     for (const made of [hostInstallCommand, hostRollbackScript, hostReadinessScript]) {
       expect(() => made("$(reboot)")).toThrow("backend_install_run_invalid");
     }
@@ -176,6 +179,7 @@ cat > "$root/launcher/dure.mjs" <<'EOF'
 case "$1 $2" in
   "backend activate")
     echo "\${DURE_TEST_LOGIN_VARIABLE:-unset}" > "$HOME/activate-login-variable"
+    echo "$*" >> "$HOME/activate-arguments"
     echo x >> "$HOME/activate-tries"
     if [ -f "$HOME/activate-fails" ]; then echo "local_backend_root_unsafe"; exit 1; fi
     if [ "$(wc -l < "$HOME/activate-tries")" -le "$(cat "$HOME/activate-recovering" 2>/dev/null || echo 0)" ]; then
@@ -281,10 +285,10 @@ function hostHome(root, { system = "running", allowLingering = true } = {}) {
   return home;
 }
 
-/** `script` as the install's `/bin/sh -c`, with this run's token, or the
- * input as a script on stdin. */
-function hostShell(home, script, input, run = RUN) {
-  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run], {
+/** `script` as the install's `/bin/sh -c`, with this run's token and what
+ * else its command passes, or the input as a script on stdin. */
+function hostShell(home, script, input, run = RUN, passed = []) {
+  return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run, ...passed], {
     input,
     env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
   });
@@ -311,6 +315,18 @@ describe("the host scripts under a real shell", () => {
     expect(hostReadiness(hostSteps(readiness.stdout).steps)).toEqual([
       { id: "dure-skills", label: "Dure skills", state: null, fixCommand: "dure skills install --global", guidance: null },
     ]);
+  });
+
+  it("lets the activation replace a newer release only in a run allowed to downgrade", () => {
+    const activation = (passed) => {
+      const home = hostHome(scratch("dure-backend-install-sh-"));
+      const installed = hostShell(home, HOST_INSTALL_SCRIPT, packageData(join(home, "..")), RUN, passed);
+      expect(installed.status, installed.stderr.toString()).toBe(0);
+      return readFileSync(join(home, "activate-arguments"), "utf8");
+    };
+
+    expect(activation([])).toBe("backend activate --json\n");
+    expect(activation(["allow-downgrade"])).toBe("backend activate --json --allow-downgrade\n");
   });
 
   it("puts back a source-built install's commands when activation fails", () => {
