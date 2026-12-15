@@ -98,7 +98,14 @@ test("writes a gzip tar that tar unpacks to the same tree, with the given modes 
   for (const line of entries) expect(line).toMatch(/^\S+\s+(?:\d+\s+)?0[/ ]\s*0\s/);
 
   // Whole 20-block records, as tar writers pad them.
-  expect(zlib.gunzipSync(fs.readFileSync(output)).length % 10240).toBe(0);
+  const archive = fs.readFileSync(output);
+  const tarBytes = zlib.gunzipSync(archive);
+  expect(tarBytes.length % 10240).toBe(0);
+  // One gzip member, whose trailer gives the whole unpacked size, as
+  // dure backend install and --check read it.
+  const member = zlib.inflateRawSync(archive.subarray(10), { info: true });
+  expect(member.engine.bytesWritten).toBe(archive.length - 18);
+  expect(archive.readUInt32LE(archive.length - 4)).toBe(tarBytes.length);
 });
 
 test("refuses a path or link ustar can't hold, and an existing output", async () => {

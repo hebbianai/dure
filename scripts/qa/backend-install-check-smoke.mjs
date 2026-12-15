@@ -6,9 +6,10 @@
 // sshd gives the login (`SetEnv`), so the host side reads nothing of yours.
 //
 // On macOS the check refuses the Mac before it reads the release. On Linux it
-// reads the release this checkout's package.json names from GitHub (only the
-// backend payload's last four bytes) and says how much room the install
-// needs. It never
+// reads the release this checkout's package.json names from GitHub (only a
+// few bytes of its backend payload, or of the Debian package of a release
+// from before the payloads) and says how much room the install needs. It
+// never
 // installs: the smoke fails if anything appears in its DURE_HOME, which starts
 // with no backend profiles at all.
 //

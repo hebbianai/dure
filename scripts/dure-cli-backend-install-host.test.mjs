@@ -31,7 +31,7 @@ import {
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
-import { BACKEND_PAYLOAD_ROOT } from "../cli/lib/release-assets.mjs";
+import { BACKEND_PAYLOAD_ROOT, LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 
 const VERSION = "0.2.88";
@@ -71,12 +71,17 @@ const HOST_READINESS_SCRIPT = hostReadinessScript(RUN);
 describe("what the host says about itself", () => {
   it("passes through any login shell as one single-quoted argument", () => {
     expect(HOST_INSTALL_SCRIPT).not.toMatch(/['\\\n]/);
-    expect(hostInstallCommand(RUN)).toBe(`/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN}`);
-    expect(hostInstallCommand(RUN, { allowDowngrade: true })).toBe(
-      `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN} allow-downgrade`,
+    expect(hostInstallCommand(RUN, { root: BACKEND_PAYLOAD_ROOT })).toBe(
+      `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN} dure-cli`,
+    );
+    expect(hostInstallCommand(RUN, { root: `./${LINUX_DEB_DURE_CLI_PAYLOAD}`, allowDowngrade: true })).toBe(
+      `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${RUN} ./usr/lib/Dure/resources/dure-cli allow-downgrade`,
     );
     for (const made of [hostInstallCommand, hostRollbackScript, hostReadinessScript]) {
-      expect(() => made("$(reboot)")).toThrow("backend_install_run_invalid");
+      expect(() => made("$(reboot)", { root: BACKEND_PAYLOAD_ROOT })).toThrow("backend_install_run_invalid");
+    }
+    for (const root of ["", "/", "../dure-cli", "a/../b", "/usr/lib", "dure cli", "$(reboot)", "a;b"]) {
+      expect(() => hostInstallCommand(RUN, { root }), root).toThrow("backend_install_root_invalid");
     }
   });
 
@@ -143,16 +148,27 @@ describe("what the host says about itself", () => {
   });
 
   it("asks for room for the payload twice, and a margin for the backend's own files", () => {
-    const payloadKiB = 260 * 1024;
-    expect(installSpace(584 * 1024, payloadKiB)).toEqual({ neededKiB: 584 * 1024, refusal: null });
-    expect(installSpace(584 * 1024 - 1, payloadKiB)).toEqual({
+    const size = { payloadKiB: 260 * 1024 };
+    expect(installSpace(584 * 1024, size)).toEqual({ neededKiB: 584 * 1024, refusal: null });
+    expect(installSpace(584 * 1024 - 1, size)).toEqual({
       neededKiB: 584 * 1024,
       refusal: {
         code: "backend_install_disk_insufficient",
         detail: "the host's home has 584 MB free; installing needs 584 MB",
       },
     });
-    expect(installSpace(null, payloadKiB).refusal.detail).toBe("the host did not report the free space in its home");
+    expect(installSpace(null, size).refusal.detail).toBe("the host did not report the free space in its home");
+  });
+
+  it("asks an older release for twice its Debian package's installed size, as it always did", () => {
+    expect(installSpace(2048, { packageKiB: 1024 })).toEqual({ neededKiB: 2048, refusal: null });
+    expect(installSpace(2047, { packageKiB: 1024 })).toMatchObject({
+      neededKiB: 2048,
+      refusal: { code: "backend_install_disk_insufficient" },
+    });
+    for (const size of [{}, { payloadKiB: 1, packageKiB: 1 }]) {
+      expect(() => installSpace(2048, size)).toThrow("backend_install_size_invalid");
+    }
   });
 
   it("keeps lines but drops every other control character", () => {
@@ -166,9 +182,9 @@ describe("what the host says about itself", () => {
  * `dure install --global` by replacing the global commands the way promotion
  * does, and a launcher whose `backend activate` fails when the home says so.
  */
-function payloadTree(root) {
+function payloadTree(root, entry = BACKEND_PAYLOAD_ROOT) {
   const tree = join(root, "tree");
-  const payload = join(tree, BACKEND_PAYLOAD_ROOT);
+  const payload = join(tree, entry);
   mkdirSync(join(payload, "versions", "new", "bin"), { recursive: true });
   writeFileSync(
     join(payload, "versions", "new", "bin", "node"),
@@ -213,6 +229,16 @@ echo "{\\"schemaVersion\\":1,\\"buildId\\":\\"new\\",\\"installRoot\\":\\"$root\
 function packageData(root) {
   const archive = join(root, "payload.tar.gz");
   expect(spawnSync("tar", ["-czf", archive, "-C", payloadTree(root), BACKEND_PAYLOAD_ROOT]).status).toBe(0);
+  return readFileSync(archive);
+}
+
+/** The data member of a Debian package from before the backend payloads: the
+ * same payload inside the desktop app's files, from `./`. */
+function debData(root) {
+  const tree = payloadTree(root, LINUX_DEB_DURE_CLI_PAYLOAD);
+  writeFileSync(join(tree, "usr", "unrelated"), "the desktop app");
+  const archive = join(root, "data.tar.gz");
+  expect(spawnSync("tar", ["-czf", archive, "-C", tree, "."]).status).toBe(0);
   return readFileSync(archive);
 }
 
@@ -290,7 +316,7 @@ function hostHome(root, { system = "running", allowLingering = true } = {}) {
 
 /** `script` as the install's `/bin/sh -c`, with this run's token and what
  * else its command passes, or the input as a script on stdin. */
-function hostShell(home, script, input, run = RUN, passed = []) {
+function hostShell(home, script, input, run = RUN, passed = [BACKEND_PAYLOAD_ROOT]) {
   return spawnSync("/bin/sh", script === undefined ? ["-s"] : ["-c", script, "dure-backend-install", run, ...passed], {
     input,
     env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, SHELL: "/bin/sh" },
@@ -328,8 +354,20 @@ describe("the host scripts under a real shell", () => {
       return readFileSync(join(home, "activate-arguments"), "utf8");
     };
 
-    expect(activation([])).toBe("backend activate --json\n");
-    expect(activation(["allow-downgrade"])).toBe("backend activate --json --allow-downgrade\n");
+    expect(activation([BACKEND_PAYLOAD_ROOT])).toBe("backend activate --json\n");
+    expect(activation([BACKEND_PAYLOAD_ROOT, "allow-downgrade"])).toBe("backend activate --json --allow-downgrade\n");
+  });
+
+  it("installs the payload from an older release's Debian package data", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+
+    const installed = hostShell(home, HOST_INSTALL_SCRIPT, debData(root), RUN, [`./${LINUX_DEB_DURE_CLI_PAYLOAD}`]);
+
+    expect(installed.status, installed.stderr.toString()).toBe(0);
+    expect(installedBuild(hostSteps(installed.stdout).steps)).toMatchObject({ buildId: "new", current: true });
+    // The staging folder went; the backup stays for the readiness step.
+    expect(readdirSync(join(home, ".cache")).sort()).toEqual(["dure-backend-install-rollback", LOCK]);
   });
 
   it("puts back a source-built install's commands when activation fails", () => {
