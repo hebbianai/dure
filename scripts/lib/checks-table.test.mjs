@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   checksTable,
   checksTableProblems,
-  pullRequestWorkflows,
+  startedWorkflows,
   suiteMarkers,
   workflowJobs,
 } from "./checks-table.mjs";
@@ -172,16 +172,13 @@ describe("workflowJobs", () => {
   });
 });
 
-describe("pullRequestWorkflows", () => {
-  it("takes the workflows pull requests and the merge queue run, with the reusable ones they call", () => {
-    expect(pullRequestWorkflows(workflows)).toEqual([
-      ".github/workflows/audit.yml",
-      ".github/workflows/public.yml",
-    ]);
+describe("startedWorkflows", () => {
+  it("takes the workflows that pull requests and the merge queue start", () => {
+    expect(startedWorkflows(workflows)).toEqual([".github/workflows/public.yml"]);
   });
 
   it("reads `on:` inline, as a mapping at any indentation and as a sequence", () => {
-    const runFor = (on) => pullRequestWorkflows({ "w.yml": `${on}\njobs:\n` });
+    const runFor = (on) => startedWorkflows({ "w.yml": `${on}\njobs:\n` });
     expect(runFor("on: [push, pull_request]")).toEqual(["w.yml"]);
     expect(runFor("on: {pull_request_target: {branches: [main]}}")).toEqual(["w.yml"]);
     expect(runFor("on: push # pull_request later")).toEqual([]);
@@ -190,20 +187,11 @@ describe("pullRequestWorkflows", () => {
     expect(runFor("on:\n- workflow_run")).toEqual(["w.yml"]);
     expect(runFor("on:\n  push:\n    branches:\n      - pull_request")).toEqual([]);
   });
-
-  it("follows a quoted call of a reusable workflow", () => {
-    expect(
-      pullRequestWorkflows({
-        "a.yml": 'on: pull_request\njobs:\n  b:\n    uses: "./.github/workflows/b.yml"\n',
-        ".github/workflows/b.yml": "on: workflow_call\njobs:\n",
-      }),
-    ).toEqual([".github/workflows/b.yml", "a.yml"]);
-  });
 });
 
 describe("suiteMarkers", () => {
   const byName = new Map(Object.entries(suiteScripts).map(([scope, script]) => [script, scope]));
-  const ios = { manifest: "hmux/Cargo.toml", toolchain: null, target: "aarch64-apple-ios" };
+  const ios = { manifest: "hmux/Cargo.toml", toolchain: null, target: "aarch64-apple-ios", packages: [] };
 
   it("keeps the scripts, files, crates and cargo commands for a toolchain or a target only that suite reaches", () => {
     expect(suiteMarkers(byName, packageScripts)).toEqual(
@@ -259,7 +247,7 @@ describe("checksTableProblems", () => {
       problems({ markdown: withRows({ [FRONTEND]: "| `verify:push:frontend`, `verify:push:phone` | Frontend checks | Runs | x |" }) }),
     ).toEqual([
       "GUIDE.md: the checks table lists `verify:push:phone` in 2 rows instead of one.",
-      "GUIDE.md: the checks table gives `verify:push:phone` the jobs every code change runs, but none of them builds phone.",
+      "GUIDE.md: the checks table gives `verify:push:phone` the jobs Frontend checks, but none of them builds phone.",
     ]);
   });
 
@@ -286,7 +274,7 @@ describe("checksTableProblems", () => {
       "GUIDE.md: the checks table gives `verify:push:desktop`, `verify:push:compat` the jobs Desktop checks, but they select Desktop checks, Rust lints on Linux.",
     ]);
     expect(problems({ markdown: withRows({ [FRONTEND]: "| `verify:push:frontend` | Desktop checks | Runs | x |" }) })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:frontend` the jobs Desktop checks, but it selects only the jobs every code change runs: Frontend checks.",
+      "GUIDE.md: the checks table gives `verify:push:frontend` the jobs Desktop checks, but Desktop checks doesn't run it.",
       "GUIDE.md: the checks table doesn't say that the merge queue runs a job that `verify:push:frontend` selects.",
     ]);
   });
@@ -300,7 +288,7 @@ describe("checksTableProblems", () => {
         }).replace("\n\n\n", "\n\n"),
       }),
     ).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` the jobs Shared protocol, but it selects only the jobs every code change runs: Frontend checks.",
+      "GUIDE.md: the checks table gives `verify:push:phone` the jobs Shared protocol, but Shared protocol doesn't run it.",
     ]);
   });
 
@@ -382,20 +370,16 @@ describe("checksTableProblems", () => {
     ].join("\n");
     const claim = "GUIDE.md: the checks table says no job runs `verify:push:phone`, but";
     expect(problems({ workflows: { ...workflows, ".github/workflows/ios.yml": ownWorkflow } })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects ios.",
       `${claim} .github/workflows/ios.yml, which runs for pull requests, names phone.`,
     ]);
     const calledAudit = audit.replace("cargo audit --file phone/Cargo.lock", "pnpm phone:test");
     expect(problems({ workflows: { ...workflows, ".github/workflows/audit.yml": calledAudit } })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Dependency advisories.",
       `${claim} .github/workflows/public.yml, which runs for pull requests, runs .github/workflows/audit.yml, which names phone:test.`,
     ]);
     expect(problems({ workflows: withPublicStep('cargo check --manifest-path "${{ github.workspace }}/phone/Cargo.toml"') })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} .github/workflows/public.yml, which runs for pull requests, names phone.`,
     ]);
     expect(problems({ workflows: withPublicStep("node scripts/phone-check.mjs") })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} .github/workflows/public.yml, which runs for pull requests, names scripts/phone-check.mjs.`,
     ]);
   });
@@ -408,33 +392,29 @@ describe("checksTableProblems", () => {
         packageScripts: { ...packageScripts, "phone:ios": "cargo check --manifest-path phone/Cargo.toml --target aarch64-apple-ios" },
       }),
     ).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} runs \`pnpm phone:ios\`, which names phone.`,
     ]);
     const readFile = (path) =>
       ({ "scripts/ci-phone.sh": "cd phone && cargo check\n", "scripts/phone.test.mjs": "cd phone\n" })[path] ?? null;
     expect(problems({ workflows: withPublicStep("sh scripts/ci-phone.sh"), readFile })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} runs scripts/ci-phone.sh, which names phone.`,
     ]);
     expect(problems({ workflows: withPublicStep("pnpm exec vitest run scripts/phone.test.mjs"), readFile })).toEqual([]);
   });
 
-  it("follows a shell script's commands, but only reads a JavaScript file", () => {
+  it("follows a shell script's commands, and counts a JavaScript file only as run", () => {
     const claim = "GUIDE.md: the checks table says no job runs `verify:push:phone`, but .github/workflows/public.yml, which runs for pull requests,";
     const files = {
       "scripts/ci-phone.sh": "set -eu\ncorepack pnpm verify:push:phone\n",
       "scripts/ci-ios.sh": "corepack pnpm phone:ios\n",
-      "scripts/proof.mjs": 'console.error("Run pnpm phone:ios to build one.");\n',
+      "scripts/proof.mjs": 'console.error("Run pnpm phone:ios or pnpm verify:push:phone to build one.");\n',
     };
     const readFile = (path) => files[path] ?? null;
     const phoneIos = { ...packageScripts, "phone:ios": "cargo check --manifest-path phone/Cargo.toml --target aarch64-apple-ios" };
     expect(problems({ workflows: withPublicStep("sh scripts/ci-phone.sh"), readFile })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} runs scripts/ci-phone.sh, which names verify:push:phone.`,
     ]);
     expect(problems({ workflows: withPublicStep("sh ./scripts/ci-ios.sh"), readFile, packageScripts: phoneIos })).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       `${claim} runs scripts/ci-ios.sh, which runs \`pnpm phone:ios\`, which names phone.`,
     ]);
     expect(problems({ workflows: withPublicStep("node scripts/proof.mjs"), readFile, packageScripts: phoneIos })).toEqual([]);
@@ -457,7 +437,6 @@ describe("checksTableProblems", () => {
     expect(
       problems({ packageScripts: sharedHmux, workflows: withPublicStep("cargo check --manifest-path phone/Cargo.toml --target aarch64-apple-ios && cargo test --manifest-path hmux/Cargo.toml") }),
     ).toEqual([
-      "GUIDE.md: the checks table gives `verify:push:phone` no job, but it selects Desktop checks.",
       "GUIDE.md: the checks table says no job runs `verify:push:phone`, but .github/workflows/public.yml, which runs for pull requests, names phone.",
     ]);
   });
@@ -471,7 +450,6 @@ describe("checksTableProblems", () => {
     ]);
     expect(problems({ markdown: phoneRow("Runs") })).toEqual([
       "GUIDE.md: the checks table names the job Phone for iOS, which no workflow that pull requests run has.",
-      "GUIDE.md: the checks table gives `verify:push:phone` the jobs Phone for iOS, but it selects only the jobs every code change runs: Frontend checks.",
     ]);
   });
 
@@ -492,6 +470,95 @@ describe("checksTableProblems", () => {
   it("doesn't count a comment that names a crate", () => {
     expect(problems({ workflows: withPublicStep("echo ok # the phone/ crate has no job yet") })).toEqual([]);
     expect(problems({ workflows: withPublicStep("echo ok\n      # phone runs on the VM") })).toEqual([]);
+  });
+
+  it("doesn't count what echo or printf prints, a step's name or a path filter", () => {
+    const readFile = (path) => (path === "scripts/note.sh" ? "printf 'Run pnpm phone:test on a Mac\\n' >&2\n" : null);
+    expect(problems({ workflows: withPublicStep('echo "::notice::Also run pnpm verify:push:phone (phone/) on the VM"') })).toEqual([]);
+    expect(problems({ workflows: withPublicStep("sh scripts/note.sh"), readFile })).toEqual([]);
+    expect(problems({ workflows: withPublicStep("echo ok\n        name: Build phone/ for iOS") })).toEqual([]);
+    const filtered = publicWorkflow.replace("  pull_request:\n", "  pull_request:\n    paths:\n      - phone/**\n      - scripts/phone-check.mjs\n");
+    expect(problems({ workflows: { ...workflows, ".github/workflows/public.yml": filtered } })).toEqual([]);
+  });
+
+  it("reads a workflow's own env and defaults as part of each job", () => {
+    const own = (header) =>
+      `on:\n  pull_request:\n${header}jobs:\n  ios:\n    name: Phone for iOS\n    steps:\n      - run: cargo check --target aarch64-apple-ios\n`;
+    const defaults = "defaults:\n  run:\n    working-directory: phone\n";
+    const phoneRow = withRows({ [PHONE]: "| `verify:push:phone` | Phone for iOS | Runs | x |" });
+    expect(problems({ workflows: { ...workflows, ".github/workflows/ios.yml": own(defaults) }, markdown: phoneRow })).toEqual([]);
+    expect(problems({ workflows: { ...workflows, ".github/workflows/ios.yml": own("") }, markdown: phoneRow })).toEqual([
+      "GUIDE.md: the checks table gives `verify:push:phone` the jobs Phone for iOS, but Phone for iOS doesn't run it.",
+    ]);
+  });
+
+  it("keeps a row true when another job also runs its suite, and holds only the jobs it names", () => {
+    expect(problems({ workflows: withPublicStep("pnpm lint") })).toEqual([]);
+    expect(
+      problems({ workflows: withPublicStep("pnpm lint"), markdown: withRows({ [FRONTEND]: "| `verify:push:frontend` | Frontend checks, Desktop checks | Runs | x |" }) }),
+    ).toEqual([
+      "GUIDE.md: the checks table doesn't say that the merge queue runs a job that `verify:push:frontend` selects.",
+    ]);
+  });
+
+  it("counts a job that runs one of the suite's files, unread, and still asks for its crate", () => {
+    const own = "on: pull_request\njobs:\n  ios:\n    name: Phone for iOS\n    steps:\n      - run: node scripts/phone-check.mjs\n";
+    expect(
+      problems({
+        workflows: { ...workflows, ".github/workflows/ios.yml": own },
+        markdown: withRows({ [PHONE]: "| `verify:push:phone` | Phone for iOS | Runs | x |" }),
+      }),
+    ).toEqual(["GUIDE.md: the checks table gives `verify:push:phone` the jobs Phone for iOS, but none of them builds phone."]);
+  });
+
+  it("asks for all the jobs every code change runs, not some of them", () => {
+    const twoCodeJobs = publicWorkflow.replace(
+      "  linux-lints:",
+      "  scripts:\n    name: Script checks\n    if: ${{ needs.plan.outputs.run_code_checks == 'true' }}\n  linux-lints:",
+    );
+    expect(problems({ workflows: { ...workflows, ".github/workflows/public.yml": twoCodeJobs } })).toEqual([
+      "GUIDE.md: the checks table gives `verify:push:frontend` the jobs Frontend checks, but it selects only the jobs every code change runs: Frontend checks, Script checks.",
+    ]);
+  });
+
+  it("lets a job of a workflow that runs both for the pull request and in the queue say either", () => {
+    const both = "on:\n  pull_request:\n  merge_group:\njobs:\n  ios:\n    name: Phone for iOS (arm64)\n    if: github.event_name == 'merge_group'\n    steps:\n      - run: cargo check --manifest-path phone/Cargo.toml\n";
+    const ownWorkflows = { ...workflows, ".github/workflows/ios.yml": both };
+    for (const [job, where] of [["Phone for iOS (arm64)", "In the merge queue"], ["Phone for iOS", "Runs"]]) {
+      expect(problems({ workflows: ownWorkflows, markdown: withRows({ [PHONE]: `| \`verify:push:phone\` | ${job} | ${where} | x |` }) })).toEqual([]);
+    }
+  });
+
+  it("matches a cargo command by its packages, its `rustup run` toolchain and its continued lines", () => {
+    const sharedHmux = {
+      ...packageScripts,
+      "compat:clippy": "cargo +1.80.0 clippy --manifest-path hmux/Cargo.toml -p client --target aarch64-apple-ios",
+      "verify:push:desktop": `${packageScripts["verify:push:desktop"]} && cargo test --manifest-path hmux/Cargo.toml`,
+    };
+    const paragraph = "GUIDE.md: the paragraph after the checks table says the jobs leave out `verify:push:compat`, but .github/workflows/public.yml, which runs for pull requests,";
+    const copied = (command) => problems({ packageScripts: sharedHmux, workflows: withPublicStep(command) });
+    expect(copied("cargo +1.80.0 clippy --manifest-path hmux/Cargo.toml -p server --target aarch64-apple-ios")).toEqual([]);
+    expect(copied("rustup run 1.80.0 cargo clippy --manifest-path hmux/Cargo.toml --package client --target aarch64-apple-ios")).toEqual([
+      `${paragraph} runs cargo +1.80.0 on hmux/Cargo.toml for aarch64-apple-ios.`,
+    ]);
+    expect(copied("|\n          cargo +1.80.0 clippy --manifest-path hmux/Cargo.toml \\\n            -p client --target aarch64-apple-ios")).toEqual([
+      `${paragraph} runs cargo +1.80.0 on hmux/Cargo.toml for aarch64-apple-ios.`,
+    ]);
+  });
+
+  it("follows a script given by its path from the workspace", () => {
+    const readFile = (path) => (path === "scripts/ci-phone.sh" ? "corepack pnpm verify:push:phone\n" : null);
+    const claim = "GUIDE.md: the checks table says no job runs `verify:push:phone`, but .github/workflows/public.yml, which runs for pull requests, runs scripts/ci-phone.sh, which names verify:push:phone.";
+    expect(problems({ workflows: withPublicStep('sh "${{ github.workspace }}/scripts/ci-phone.sh"'), readFile })).toEqual([claim]);
+    expect(problems({ workflows: withPublicStep('sh "$GITHUB_WORKSPACE/scripts/ci-phone.sh"'), readFile })).toEqual([claim]);
+  });
+
+  it("follows a quoted call of a reusable workflow", () => {
+    const quoted = publicWorkflow.replace("uses: ./.github/workflows/audit.yml", 'uses: "./.github/workflows/audit.yml"');
+    const calledAudit = audit.replace("cargo audit --file phone/Cargo.lock", "pnpm phone:test");
+    expect(problems({ workflows: { ...workflows, ".github/workflows/public.yml": quoted, ".github/workflows/audit.yml": calledAudit } })).toEqual([
+      "GUIDE.md: the checks table says no job runs `verify:push:phone`, but .github/workflows/public.yml, which runs for pull requests, runs .github/workflows/audit.yml, which names phone:test.",
+    ]);
   });
 
   it("counts only whole names: another script, another crate or the crate's lockfile is no sign", () => {

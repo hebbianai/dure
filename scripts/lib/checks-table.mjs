@@ -19,10 +19,16 @@ const PULL_REQUEST_EVENTS = new Set([
 ]);
 const ON_THE_PULL_REQUEST = new Set(["pull_request", "pull_request_target", "workflow_run"]);
 const PNPM_SCRIPT = /(?:^|[\s;&|(])pnpm\s+(?:run\s+)?([\w:-]+)/g;
-const SCRIPT_FILE = /(?:^|[^\w./-])(?:\.\/)?((?:scripts|tools|cli)\/[\w./-]+\.(?:mjs|js|sh|py))/g;
+// A script file by its path from the repository root, also after "./",
+// `${{ github.workspace }}/` or `$GITHUB_WORKSPACE/`.
+const SCRIPT_FILE =
+  /(?:^|[^\w./$-]|\}\/|\$GITHUB_WORKSPACE\/|\$\{GITHUB_WORKSPACE\}\/)(?:\.\/)?((?:[\w-][\w.-]*\/)+[\w.-]+\.(?:mjs|cjs|js|sh|py))(?![\w./-])/g;
 const CALLED_WORKFLOW = /uses:\s*["']?\.\/(\.github\/workflows\/[\w.-]+)/g;
-const CARGO = /\bcargo\s+(\+[\w.-]+\s+)?[\w-]+([^\n&|;]*)/g;
+const CARGO = /(?:\brustup\s+run\s+([\w.-]+)\s+)?\bcargo\s+(\+[\w.-]+\s+)?[\w-]+([^\n&|;]*)/g;
 const isTest = (path) => /\.test\.[cm]?js$/.test(path);
+// Files whose commands are followed. A JavaScript or Python file mixes the
+// commands it runs with messages and imports, so only its name counts.
+const isFollowed = (path) => /\.(?:ya?ml|sh)$/.test(path);
 
 const codeSpans = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map(([, span]) => span);
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -31,21 +37,32 @@ const sameSet = (names, expected) =>
 const listed = (names) => ([...names].length > 0 ? [...names].join(", ") : "none");
 const quoted = (suites) => suites.map((suite) => `\`${suite}\``).join(", ");
 const selects = (suites) => (suites.length === 1 ? "selects" : "select");
+// A job's name as GitHub groups it: without a matrix suffix such as " (shard ...)".
+const jobName = (name) => name.replace(/^["']|["']$/g, "").replace(/\s*\([^()]*\)$/, "");
+
+/** The YAML without its top-level `on:` block, whose path filters run nothing. */
+function withoutOn(lines) {
+  const at = lines.findIndex((line) => /^["']?on["']?\s*:/.test(line));
+  if (at < 0) return lines;
+  let end = at + 1;
+  while (end < lines.length && !/^\S/.test(lines[end])) end += 1;
+  return [...lines.slice(0, at), ...lines.slice(end)];
+}
 
 /**
- * The text without its comments, which can name a crate or a script without
- * running it: `#` comments in YAML, shell and Python, and whole-line comments
- * in JavaScript.
+ * The commands in a workflow, a shell script or a package script, without what
+ * can name a crate or a script without running it: comments (`#` in YAML and
+ * shell), the quoted text that echo and printf print, a workflow's `on:` block
+ * and its `name:` lines. Continued lines are joined.
  */
-function withoutComments(text, path = ".yml") {
-  const hashes = /\.(?:ya?ml|sh|py)$/.test(path);
-  return text
-    .split("\n")
-    .map((line) => {
-      if (hashes) return line.replace(/(?:^|\s)#.*$/, "");
-      return /^\s*(?:\/\/|\/\*|\*)/.test(line) ? "" : line;
-    })
-    .join("\n");
+function commandText(text, path = null) {
+  const yaml = path === null || /\.ya?ml$/.test(path);
+  let lines = text.replace(/\\\r?\n[ \t]*/g, " ").split("\n");
+  if (path !== "package.json") lines = lines.map((line) => line.replace(/(?:^|\s)#.*$/, ""));
+  if (yaml) lines = withoutOn(lines).filter((line) => !/^\s*(?:-\s+)?name:/.test(line));
+  return lines
+    .join("\n")
+    .replace(/\b(echo|printf)((?:\s+-[A-Za-z]+)*)\s+("(?:[^"\\\n]|\\.)*"|'[^'\n]*')/g, '$1$2 ""');
 }
 
 /**
@@ -80,23 +97,24 @@ export function checksTable(markdown) {
 }
 
 /**
- * A workflow's job names (its `name:`, else its ID), without a matrix suffix
- * such as " (shard ...)"; each job's text; and the jobs by the plan outputs
- * their `if:` reads: `needs.plan.outputs.run_hmux_checks` is the plan's
- * runHmuxChecks.
+ * A workflow's job names (its `name:`, else its ID; see jobName); each job's
+ * text, after the workflow's own `env:` and `defaults:`, which apply to every
+ * job; and the jobs by the plan outputs their `if:` reads:
+ * `needs.plan.outputs.run_hmux_checks` is the plan's runHmuxChecks.
  */
 export function workflowJobs(yaml) {
   const names = new Set();
   const texts = new Map();
   const byOutput = new Map();
-  const lines = withoutComments(yaml).split("\n");
+  const lines = yaml.split("\n").map((line) => line.replace(/(?:^|\s)#.*$/, ""));
   const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  const shared = start < 0 ? [] : withoutOn(lines.slice(0, start)).filter((line) => !/^name:/.test(line));
   let job = null;
   const finish = () => {
     if (!job) return;
-    const name = (job.name ?? job.id).replace(/^["']|["']$/g, "").replace(/\s*\([^()]*\)$/, "");
+    const name = jobName(job.name ?? job.id);
     names.add(name);
-    texts.set(name, [...(texts.has(name) ? [texts.get(name)] : []), ...job.lines].join("\n"));
+    texts.set(name, [texts.get(name) ?? shared.join("\n"), ...job.lines].join("\n"));
     for (const [, output] of job.condition.join(" ").matchAll(/needs\.plan\.outputs\.(\w+)/g)) {
       const key = output.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
       if (!byOutput.has(key)) byOutput.set(key, new Set());
@@ -146,49 +164,40 @@ function workflowEvents(yaml) {
   return events;
 }
 
-/** The workflows (paths) that a pull request or a merge queue entry starts. */
-const startedWorkflows = (workflows) =>
-  Object.keys(workflows)
+/**
+ * The workflows (paths) that a pull request or a merge queue entry starts;
+ * the reusable workflows they call are read through `uses:`.
+ */
+export function startedWorkflows(workflows) {
+  return Object.keys(workflows)
     .filter((path) => workflowEvents(workflows[path]).some((event) => PULL_REQUEST_EVENTS.has(event)))
     .sort();
-
-/**
- * The workflows (path to text) that run for a pull request or a merge queue
- * entry, with the reusable workflows they call.
- */
-export function pullRequestWorkflows(workflows) {
-  const found = new Set(startedWorkflows(workflows));
-  const unread = [...found];
-  while (unread.length > 0) {
-    const path = unread.pop();
-    for (const [, called] of workflows[path].matchAll(CALLED_WORKFLOW)) {
-      if (Object.hasOwn(workflows, called) && !found.has(called)) {
-        found.add(called);
-        unread.push(called);
-      }
-    }
-  }
-  return [...found].sort();
 }
 
 /**
  * The cargo commands in a text, each with its manifest (without "./" or a
- * `${{ github.workspace }}/` prefix), its `+toolchain` and its `--target`.
+ * `${{ github.workspace }}/` prefix), its toolchain (`+1.85.0`, or `rustup run
+ * 1.85.0 cargo`), its `--target` and its packages.
  */
 function cargoCommands(text) {
-  return [...text.matchAll(CARGO)].map(([, toolchain, args]) => ({
+  return [...text.matchAll(CARGO)].map(([, rustup, toolchain, args]) => ({
     manifest:
       args.match(/--manifest-path[ =]["']?([^\s"']+)/)?.[1].replace(/^(?:\$\{\{[^}]*\}\}\/|\.\/)/, "") ?? null,
-    toolchain: toolchain?.trim() ?? null,
+    toolchain: toolchain?.trim() ?? (rustup ? `+${rustup}` : null),
     target: args.match(/--target[ =]["']?([^\s"']+)/)?.[1] ?? null,
+    packages: [...args.matchAll(/(?:^|\s)(?:-p|--package)[ =]([\w-]+)/g)].map(([, name]) => name),
   }));
 }
 
-/** Whether a cargo command is one of this kind: same manifest, and the same toolchain and target where the kind has one. */
+/**
+ * Whether a cargo command is of this kind: the same manifest, and the same
+ * toolchain, target and one of the packages where the kind has them.
+ */
 const isCargoOf = (command, kind) =>
   command.manifest === kind.manifest &&
   (kind.toolchain === null || command.toolchain === kind.toolchain) &&
-  (kind.target === null || command.target === kind.target);
+  (kind.target === null || command.target === kind.target) &&
+  (kind.packages.length === 0 || command.packages.some((name) => kind.packages.includes(name)));
 
 /**
  * The package scripts that these scripts run, themselves included, with the
@@ -205,7 +214,7 @@ function reachedFrom(starts, packageScripts) {
     const name = unread.pop();
     if (scripts.has(name) || !Object.hasOwn(packageScripts, name)) continue;
     scripts.add(name);
-    const body = packageScripts[name];
+    const body = commandText(packageScripts[name], "package.json");
     for (const [, next] of body.matchAll(PNPM_SCRIPT)) unread.push(next);
     for (const [, manifest] of body.matchAll(/--manifest-path[ =]([^\s"']+)/g)) manifests.add(manifest);
     for (const command of cargoCommands(body)) {
@@ -270,51 +279,45 @@ const cargoLabel = ({ manifest, toolchain, target }) =>
   `cargo ${toolchain ? `${toolchain} ` : ""}on ${manifest}${target ? ` for ${target}` : ""}`;
 
 /**
- * What a workflow or a job runs, its own text first: the package scripts it
- * starts, the script files (tests aside) and reusable workflows it names, and
- * what those run in turn, each with the steps that lead to it. A JavaScript or
- * Python file is read but not followed: its text mixes the commands it runs
- * with messages and imports.
+ * What a workflow or a job runs, its own commands first: the package scripts
+ * it starts, the script files and reusable workflows it names,
+ * and what the package scripts, shell scripts and workflows among them run in
+ * turn, each with the steps that lead to it.
  */
 function runChain(text, { packageScripts, workflows, readFile }) {
-  const found = [{ text: withoutComments(text), via: [] }];
+  const found = [{ text: commandText(text), via: [] }];
   const seen = new Set();
   for (let at = 0; at < found.length; at += 1) {
-    const { text: from, via, path: fromPath } = found[at];
-    if (fromPath && !/\.(?:ya?ml|sh)$/.test(fromPath)) continue;
-    // A file that can't be read still counts as run, with no text to read.
-    const add = (key, entry, body) => {
-      if (seen.has(key)) return;
-      seen.add(key);
-      const text = body ?? "";
-      found.push({ ...entry, via: [...via, entry.step], text: entry.path ? withoutComments(text, entry.path) : text });
+    const { text: from, via } = found[at];
+    // The text that names a script or a file is what howItRuns matches, so
+    // only what is followed needs an entry of its own.
+    const add = (step, body, path = "package.json") => {
+      if (seen.has(step) || body === null || body === undefined) return;
+      seen.add(step);
+      found.push({ text: commandText(body, path), via: [...via, step] });
     };
     for (const [, name] of from.matchAll(PNPM_SCRIPT)) {
-      if (Object.hasOwn(packageScripts, name)) add(`script ${name}`, { script: name, step: `\`pnpm ${name}\`` }, packageScripts[name]);
+      if (Object.hasOwn(packageScripts, name)) add(`\`pnpm ${name}\``, packageScripts[name]);
     }
     for (const [, path] of from.matchAll(SCRIPT_FILE)) {
-      if (!isTest(path)) add(`file ${path}`, { file: path, path, step: path }, readFile(path));
+      if (isFollowed(path)) add(path, readFile(path), path);
     }
-    for (const [, path] of from.matchAll(CALLED_WORKFLOW)) {
-      add(`file ${path}`, { file: path, path, step: path }, workflows[path] ?? readFile(path));
-    }
+    for (const [, path] of from.matchAll(CALLED_WORKFLOW)) add(path, workflows[path] ?? readFile(path), path);
   }
   return found;
 }
 
 /**
- * How this chain runs part of the suite these markers belong to, or null: it
- * runs one of its scripts or files, or a text in it names one of its crates or
- * runs one of its cargo commands. With `mentions`, a text that only names one of
- * its scripts or files counts too, as it does against a claim that no job runs
- * the suite; a job's step called "Format and lint" doesn't run `pnpm lint`.
+ * How this chain runs part of the suite these markers belong to, or null: one
+ * of its commands names one of its scripts, files or crates, or is one of its
+ * cargo commands.
  */
-function howItRuns(chain, { scripts, files, crates, commands }, { mentions = true } = {}) {
-  for (const { text, via, script, file } of chain) {
+function howItRuns(chain, { scripts, files, crates, commands }) {
+  for (const { text, via } of chain) {
     const steps = via.length > 0 ? `runs ${via.join(", which runs ")}` : null;
-    if ((script && scripts.includes(script)) || (file && files.includes(file))) return steps;
     const named =
-      (mentions ? scripts.find((name) => namesScript(text, name)) ?? files.find((path) => namesFile(text, path)) : undefined) ??
+      scripts.find((name) => namesScript(text, name)) ??
+      files.find((path) => namesFile(text, path)) ??
       crates.find((crate) => namesCrate(text, crate));
     const cargo = cargoCommands(text).find((command) => commands.some((kind) => isCargoOf(command, kind)));
     const what = named ? `names ${named}` : cargo ? `runs ${cargoLabel(cargo)}` : null;
@@ -361,23 +364,27 @@ export function checksTableProblems({
   const jobKeysOf = (scope) =>
     Object.keys(plan.rustJobScopes).filter((key) => plan.rustJobScopes[key].includes(scope));
   // Every job that pull requests or the merge queue run, the public checks
-  // first: its text, and whether it runs for the pull request itself.
-  const jobs = new Map([...publicJobs.texts].map(([name, text]) => [name, { text, onThePullRequest: true }]));
+  // first, with its text. The plan says where a public job runs. Another
+  // workflow's job runs only in the queue when the workflow runs only there;
+  // otherwise its own `if:` may still leave it to the queue.
+  const jobs = new Map([...publicJobs.texts].map(([name, text]) => [name, { text, where: "public" }]));
   for (const path of started) {
-    const onThePullRequest = workflowEvents(workflows[path]).some((event) => ON_THE_PULL_REQUEST.has(event));
+    const where = workflowEvents(workflows[path]).some((event) => ON_THE_PULL_REQUEST.has(event)) ? "either" : "queue";
     for (const [name, text] of workflowJobs(workflows[path]).texts) {
-      if (!jobs.has(name)) jobs.set(name, { text, onThePullRequest });
+      if (!jobs.has(name)) jobs.set(name, { text, where });
     }
   }
+  const known = (job) => (jobs.has(job) ? job : jobName(job));
   const chains = new Map();
   const chainOf = (job) => {
     if (!chains.has(job)) chains.set(job, runChain(jobs.get(job).text, context));
     return chains.get(job);
   };
   const queueOnly = (job) =>
-    !jobs.get(job)?.onThePullRequest ||
+    jobs.get(job).where === "queue" ||
     keysOfJob(job).some((key) => plan.hostedMacosJobs.includes(key) && !plan.partlyMacosJobs.includes(key));
   const partlyMacos = (job) => keysOfJob(job).some((key) => plan.partlyMacosJobs.includes(key));
+  const onThePullRequest = (job) => jobs.get(job).where === "public" && !queueOnly(job) && !partlyMacos(job);
 
   for (const script of names.keys()) {
     const rows = table.rows.filter((row) => row.suites.includes(script)).length;
@@ -390,65 +397,64 @@ export function checksTableProblems({
   // Each suite the table or the paragraph says no job runs, and who says so.
   const claims = new Map();
   for (const row of table.rows) {
-    const known = row.suites.filter((suite) => names.has(suite));
+    const suites = row.suites.filter((suite) => names.has(suite));
     for (const suite of row.suites.filter((suite) => !names.has(suite))) {
       problems.push(`${file}: the checks table lists \`${suite}\`, which is not a suite \`pnpm gate:scope\` lists.`);
     }
-    for (const job of row.jobs.filter((job) => !jobs.has(job))) {
+    for (const job of row.jobs.filter((job) => !jobs.has(known(job)))) {
       problems.push(`${file}: the checks table names the job ${job}, which no workflow that pull requests run has.`);
     }
+    const rowJobs = row.jobs.map(known).filter((job) => jobs.has(job));
     const given = row.jobs.length > 0 ? `the jobs ${row.jobs.join(", ")}` : "no job";
     if (row.suites.length === 0) {
       // The row for a change that selects no suite.
-      for (const job of row.jobs.filter((job) => keysOfJob(job).length > 0)) {
+      for (const job of rowJobs.filter((job) => keysOfJob(job).length > 0)) {
         problems.push(`${file}: the checks table gives a change without suites the job ${job}, which runs only on the plan's ${keysOfJob(job).join(", ")}.`);
       }
     }
-    // The suites whose jobs differ from the row's, grouped by those jobs.
+    // The suites whose jobs differ from the plan's, grouped by those jobs.
     const wrong = new Map();
-    for (const suite of known) {
+    for (const suite of suites) {
       const keys = jobKeysOf(names.get(suite));
-      let what = null;
       if (keys.length > 0) {
         const expected = new Set(keys.flatMap(jobsOf));
         if (keys.some((key) => plan.linuxLintedJobs.includes(key))) {
           for (const job of jobsOf(LINUX_LINTS)) expected.add(job);
         }
-        if (!sameSet(row.jobs, expected)) what = listed(expected);
-      } else {
-        // A suite without a job of the plan: the other jobs that run it, or
-        // the jobs every code change runs, which can't build a crate it alone has.
-        const own = markers.get(suite);
-        const running = new Set(
-          [...jobs.keys()].filter((job) => !codeJobs.has(job) && howItRuns(chainOf(job), own, { mentions: false })),
-        );
-        if (running.size > 0) {
-          if (!sameSet(row.jobs, running)) what = listed(running);
-        } else if (row.jobs.length > 0 && !sameSet(row.jobs, codeJobs)) {
-          what = `only the jobs every code change runs: ${listed(codeJobs)}`;
-        } else if (
-          row.jobs.length > 0 &&
-          own.crates.length + own.commands.length > 0 &&
-          ![...codeJobs].some((job) => howItRuns(chainOf(job), { ...own, scripts: [], files: [] }, { mentions: false }))
-        ) {
-          problems.push(`${file}: the checks table gives \`${suite}\` the jobs every code change runs, but none of them builds ${listed(own.crates.length > 0 ? own.crates : own.commands.map(cargoLabel))}.`);
-        }
+        if (!sameSet(row.jobs, expected)) wrong.set(listed(expected), [...(wrong.get(listed(expected)) ?? []), suite]);
+        continue;
       }
-      if (what) wrong.set(what, [...(wrong.get(what) ?? []), suite]);
+      if (rowJobs.length === 0) continue;
+      // A suite without a job of the plan: the jobs every code change run it,
+      // or a job whose steps run it does, and a job builds its crate.
+      const own = markers.get(suite);
+      const unproven = rowJobs.filter((job) => !codeJobs.has(job) && !howItRuns(chainOf(job), own));
+      const someCode = rowJobs.filter((job) => codeJobs.has(job));
+      if (unproven.length > 0) {
+        problems.push(`${file}: the checks table gives \`${suite}\` ${given}, but ${listed(unproven)} ${unproven.length === 1 ? "doesn't" : "don't"} run it.`);
+      } else if (someCode.length > 0 && someCode.length < codeJobs.size) {
+        const what = `only the jobs every code change runs: ${listed(codeJobs)}`;
+        wrong.set(what, [...(wrong.get(what) ?? []), suite]);
+      } else if (
+        own.crates.length + own.commands.length > 0 &&
+        !rowJobs.some((job) => howItRuns(chainOf(job), { ...own, scripts: [], files: [] }))
+      ) {
+        problems.push(`${file}: the checks table gives \`${suite}\` ${given}, but none of them builds ${listed(own.crates.length > 0 ? own.crates : own.commands.map(cargoLabel))}.`);
+      }
     }
-    for (const [what, suites] of wrong) {
-      problems.push(`${file}: the checks table gives ${quoted(suites)} ${given}, but ${suites.length === 1 ? "it selects" : "they select"} ${what}.`);
+    for (const [what, wrongSuites] of wrong) {
+      problems.push(`${file}: the checks table gives ${quoted(wrongSuites)} ${given}, but ${wrongSuites.length === 1 ? "it selects" : "they select"} ${what}.`);
     }
 
     // Where the row's jobs run for the pull request.
-    const existing = row.jobs.filter((job) => jobs.has(job));
-    const inQueue = existing.filter(queueOnly);
-    const partly = existing.filter(partlyMacos);
-    const whose = known.length > 0 ? `${quoted(known)} ${selects(known)}` : "a change without suites selects";
+    const inQueue = rowJobs.filter(queueOnly);
+    const partly = rowJobs.filter(partlyMacos);
+    const allOnThePullRequest = rowJobs.every(onThePullRequest);
+    const whose = suites.length > 0 ? `${quoted(suites)} ${selects(suites)}` : "a change without suites selects";
     const said = problems.length;
     if (inQueue.length + partly.length > 0 && !/merge queue/.test(row.where)) {
       problems.push(`${file}: the checks table doesn't say that the merge queue runs a job that ${whose}.`);
-    } else if (inQueue.length + partly.length === 0 && /merge queue/.test(row.where)) {
+    } else if (rowJobs.length > 0 && allOnThePullRequest && /merge queue/.test(row.where)) {
       problems.push(`${file}: the checks table says that the merge queue runs a job that ${whose}, but none of those jobs needs a hosted macOS runner.`);
     }
     if (partly.length > 0 && !/Linux and Windows/.test(row.where)) {
@@ -463,18 +469,18 @@ export function checksTableProblems({
     if ((row.jobs.length === 0) !== /^Don't run/.test(row.where)) {
       problems.push(
         row.jobs.length === 0
-          ? `${file}: the checks table gives ${quoted(known)} no job but doesn't say "Don't run".`
-          : `${file}: the checks table gives ${quoted(known)} ${given} but says "Don't run".`,
+          ? `${file}: the checks table gives ${quoted(suites)} no job but doesn't say "Don't run".`
+          : `${file}: the checks table gives ${quoted(suites)} ${given} but says "Don't run".`,
       );
     }
-    if (problems.length === said && existing.length > 0) {
+    if (problems.length === said && rowJobs.length > 0) {
       if (inQueue.length > 0 && /^Runs\b/.test(row.where)) {
         problems.push(`${file}: the checks table says that the pull request runs the jobs that ${whose}, but ${listed(inQueue)} ${inQueue.length === 1 ? "runs" : "run"} only in the merge queue.`);
-      } else if (inQueue.length === 0 && !/^Runs\b/.test(row.where)) {
+      } else if (allOnThePullRequest && !/^Runs\b/.test(row.where)) {
         problems.push(`${file}: the checks table doesn't say that the pull request runs the jobs that ${whose}.`);
       }
     }
-    if (row.jobs.length === 0) for (const suite of known) claims.set(suite, "the checks table says no job runs");
+    if (row.jobs.length === 0) for (const suite of suites) claims.set(suite, "the checks table says no job runs");
   }
   for (const suite of table.leftOut) {
     if (!names.has(suite)) {
