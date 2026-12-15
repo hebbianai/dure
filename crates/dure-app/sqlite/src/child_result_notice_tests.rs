@@ -1,5 +1,6 @@
 use dure_app::{
-    CURRENT_STORE_SCHEMA_VERSION, ChildResultNoticeV1, ChildResultPendingNoticeV1, OperationIdV1,
+    CURRENT_STORE_SCHEMA_VERSION, ChildOutcomeV1, ChildResultNoticeV1, ChildResultPendingNoticeV1,
+    OperationIdV1,
 };
 
 use super::*;
@@ -10,11 +11,12 @@ fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
         operation_id: OperationIdV1::new(run).unwrap(),
         interaction_session_id: interaction_binding().interaction_session_id,
         heard: None,
+        heard_turn: None,
         pending: pending.map(|input| ChildResultPendingNoticeV1 {
             marker: format!("turn_completed:{run}:1"),
+            outcome: ChildOutcomeV1::TurnCompleted,
             input_id: AgentClientMessageIdV1::new(input).unwrap(),
             name: run.into(),
-            brief: "finished".into(),
             markdown: format!("Your child Run **{run}** finished a turn."),
         }),
         updated_at_ms: 1,
@@ -43,6 +45,10 @@ async fn the_parts_of_one_notice_are_replaced_together() {
         store.child_result_notices(&conversation).await.unwrap(),
         first
     );
+    assert_eq!(
+        store.child_result_notice_conversations().await.unwrap(),
+        std::slice::from_ref(&conversation)
+    );
 
     let mut heard = notice("work-5", None);
     heard.heard = Some("turn_completed:work-5:1".into());
@@ -52,6 +58,19 @@ async fn the_parts_of_one_notice_are_replaced_together() {
         store.child_result_notices(&conversation).await.unwrap(),
         replaced
     );
+
+    // Nothing waits once every part is heard.
+    let mut quiet = replaced.clone();
+    quiet[1].hear_pending();
+    store.put_child_result_notices(&quiet).await.unwrap();
+    assert!(
+        store
+            .child_result_notice_conversations()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.put_child_result_notices(&replaced).await.unwrap();
 
     // An invalid part refuses the whole write.
     let mut invalid = notice("work-7", Some("notice-3"));

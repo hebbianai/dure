@@ -40,6 +40,25 @@ impl SqliteDomainStore {
         .collect()
     }
 
+    /// The parent conversations in which a child's outcome waits.
+    pub async fn child_result_notice_conversations(
+        &self,
+    ) -> Result<Vec<AgentInteractionSessionIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT interaction_session_id FROM child_result_notices \
+             WHERE json_extract(record_json, '$.pending') IS NOT NULL ORDER BY interaction_session_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_child_result_notices", error))?
+        .into_iter()
+        .map(|id| {
+            AgentInteractionSessionIdV1::new(id)
+                .map_err(|error| crate::error::corrupt_identifier("child result notice", error))
+        })
+        .collect()
+    }
+
     /// Replaces each child's part, together: a notice that changes changes
     /// every part in it at once. A child's part moves with it to the
     /// conversation its parent has now.

@@ -255,11 +255,7 @@ async fn give_input(
 ) -> Result<(), BackendDispatchError> {
     let intent = input_intent(binding, id, input)?;
     let given = match hearing {
-        Hearing::NextStep => state
-            .agent_conversations
-            .deliver_input(&intent)
-            .await
-            .map(|_| ()),
+        Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
         Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
     };
     given.map_err(|error| error.code().into())

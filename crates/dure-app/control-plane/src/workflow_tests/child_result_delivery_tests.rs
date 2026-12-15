@@ -884,7 +884,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
             .unwrap();
     }
     let ended = message(format!("exited:{session}:exited-1")).await;
-    assert_eq!(ended["common"]["title"], "fix-12's session ended");
+    assert_eq!(ended["common"]["title"], "fix-12 ended its session");
     let body = ended["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains("Final response:\n\n> Tests run in the background.\n"));
     assert!(body.contains(&format!(
@@ -933,7 +933,7 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
         .unwrap();
     assert_eq!(
         message(format!("exited:{session}:exited-3")).await["common"]["title"],
-        "fix-12's session ended"
+        "fix-12 ended its session"
     );
     child_result_delivery::tick(&state, &mut deliveries)
         .await
@@ -1122,6 +1122,32 @@ async fn message_rows(
         .collect()
 }
 
+/// The input ID of the one message in the coordinator's conversation whose
+/// text starts with `text`.
+async fn message_starting(
+    state: &ServiceState,
+    conversation: &AgentInteractionBindingV1,
+    text: &str,
+) -> String {
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, conversation, 64)
+        .await
+        .unwrap()
+        .unwrap();
+    let ids: Vec<_> = page
+        .rows
+        .into_iter()
+        .filter(|row| {
+            matches!(&row.item.body, AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                markdown,
+            } if markdown.starts_with(text))
+        })
+        .filter_map(|row| row.item.client_message_id.map(|id| id.to_string()))
+        .collect();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    ids[0].clone()
+}
+
 /// A coordinator in the middle of a turn of its own, with one linked child.
 struct BusyCoordinator {
     coordinator: ChatConversation,
@@ -1171,18 +1197,6 @@ impl BusyCoordinator {
         }
     }
 
-    /// The ID of the coordinator's notice that holds only this outcome.
-    fn input_id(&self, marker: String) -> String {
-        crate::child_result_notices::notice_input_id(
-            &self.coordinator.binding.interaction_session_id,
-            [(&self.child.operation_id, marker.as_str())],
-        )
-    }
-
-    fn epoch(&self) -> String {
-        self.authority.terminal_epoch.clone()
-    }
-
     async fn end_turn(&mut self, state: &ServiceState) {
         let completed = self.coordinator.lifecycle(
             "coordinator-completed-1",
@@ -1208,7 +1222,6 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     let mut busy = BusyCoordinator::start(&state).await;
     let coordinator_id = busy.coordinator.binding.agent_id.clone();
     let conversation = busy.coordinator.binding.clone();
-    let epoch = busy.epoch();
     let mut deliveries = ChildResultDeliveries::new(&state);
 
     // A child that is still working has nothing to report.
@@ -1239,9 +1252,9 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    let finished = busy.input_id(format!("turn_completed:{epoch}:1"));
     let steers = busy.provider.steered();
     assert_eq!(steers.len(), 1);
+    let finished = message_starting(&state, &conversation, &steers[0]).await;
     assert!(
         steers[0].starts_with(
             "Your child Run **fix-12** finished a turn and is waiting for more work.\n"
@@ -1305,7 +1318,9 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    let next = busy.input_id(format!("turn_completed:{epoch}:2"));
+    let queue = busy.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    let next = queue[0].client_message_id.to_string();
     assert_eq!(
         held(&state, &conversation, &next).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
@@ -1337,15 +1352,9 @@ async fn a_busy_chat_parent_hears_each_child_outcome_once_at_its_next_step() {
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
-    assert_eq!(
-        held(
-            &state,
-            &conversation,
-            &busy.input_id(format!("exited:{epoch}"))
-        )
-        .await,
-        None
-    );
+    assert!(busy.queue(&state).await.is_empty());
+    assert_eq!(busy.provider.steered().len(), 2);
+    assert_eq!(busy.provider.inputs().len(), 1);
     assert!(prompt_deliverer.requests().is_empty());
 }
 
@@ -1376,7 +1385,9 @@ async fn a_chat_parent_whose_provider_takes_no_input_mid_turn_gets_the_outcome_a
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
-    let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
+    let queue = busy.queue(&state).await;
+    assert_eq!(queue.len(), 1);
+    let finished = queue[0].client_message_id.to_string();
     assert!(busy.provider.steered().is_empty());
     assert_eq!(
         held(&state, &conversation, &finished).await,
@@ -1439,7 +1450,12 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
         .unwrap();
     // The refused steer stays in the running turn, as a person's refused
     // steer does, so the agent still hears the outcome from the queue.
-    let finished = busy.input_id(format!("turn_completed:{}:1", busy.epoch()));
+    let finished = message_starting(
+        &state,
+        &conversation,
+        "Your child Run **fix-12** finished a turn",
+    )
+    .await;
     let requeued = format!("{finished}-queued");
     assert_eq!(
         message_rows(&state, &conversation, &finished).await.len(),
@@ -1603,6 +1619,39 @@ impl BusyLead {
         self.lead.commit(state, vec![completed]).await;
     }
 
+    /// The child's program shows a dialog in its terminal after its first
+    /// turn, which the Host reports as its own input wait.
+    fn open_dialog(&self, state: &ServiceState, child: usize) {
+        self.report(
+            state,
+            child,
+            "waiting",
+            ("input_required", Some("dialog-1")),
+            "1",
+        );
+        self.rewrite_report(state, child, |session| {
+            session["agentRuntimeState"]["input_reason"] = json!("terminal_dialog");
+        });
+    }
+
+    /// The child's Host reports no response state.
+    fn report_nothing(&self, state: &ServiceState, child: usize) {
+        self.report(state, child, "working", ("none", None), "1");
+        self.rewrite_report(state, child, |session| {
+            session.as_object_mut().unwrap().remove("agentRuntimeState");
+        });
+    }
+
+    fn rewrite_report(&self, state: &ServiceState, child: usize, change: impl FnOnce(&mut Value)) {
+        let path = state.hmux_identity.discovery_root.join(format!(
+            "session-{}.json",
+            self.children[child].binding.session_id
+        ));
+        let mut session: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut session);
+        fs::write(path, session.to_string()).unwrap();
+    }
+
     /// What waits in the lead's queue: each input's ID and the start of its
     /// text.
     async fn queue(&self, state: &ServiceState) -> Vec<(String, String)> {
@@ -1641,7 +1690,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
     assert!(
         queue[0]
             .1
-            .starts_with("3 runs need a look: work-5, work-6, work-7 finished\n"),
+            .starts_with("3 runs need a look: work-5, work-6, work-7 finished a turn\n"),
         "{queue:#?}"
     );
 
@@ -1662,7 +1711,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
     assert_eq!(queue.len(), 1, "{queue:#?}");
     let (notice, text) = &queue[0];
     assert!(
-        text.starts_with("2 runs need a look: work-5 finished · work-7 needs input\n"),
+        text.starts_with("2 runs need a look: work-5 finished a turn · work-7 needs input\n"),
         "{text}"
     );
     assert!(text.contains("Your child Run **work-7** is waiting for input."));
@@ -1686,7 +1735,9 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
         .unwrap();
     let inputs = lead.provider.inputs();
     assert_eq!(inputs.len(), 1);
-    assert!(inputs[0].starts_with("2 runs need a look: work-5 finished · work-7 needs input\n"));
+    assert!(
+        inputs[0].starts_with("2 runs need a look: work-5 finished a turn · work-7 needs input\n")
+    );
     assert!(lead.queue(&state).await.is_empty());
 
     // What the lead heard is not sent again, nor after a restart.
@@ -1727,7 +1778,7 @@ async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lea
     assert!(
         queue[0]
             .1
-            .starts_with("2 runs need a look: work-5, work-6 finished\n")
+            .starts_with("2 runs need a look: work-5, work-6 finished a turn\n")
     );
 
     // Its runtime is back while the turn still runs: the next change reaches
@@ -1742,7 +1793,7 @@ async fn a_waiting_notice_reaches_the_running_turn_at_its_next_step_once_the_lea
         .unwrap();
     let steered = lead.provider.steered();
     assert_eq!(steered.len(), 1);
-    assert!(steered[0].starts_with("3 runs need a look: work-5, work-6, work-7 finished\n"));
+    assert!(steered[0].starts_with("3 runs need a look: work-5, work-6, work-7 finished a turn\n"));
     assert!(lead.queue(&state).await.is_empty());
 
     child_result_delivery::tick(&state, &mut deliveries)
@@ -1843,4 +1894,190 @@ async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sen
             .1
             .starts_with("Your child Run **work-5** is waiting for an approval.")
     );
+}
+
+#[tokio::test]
+async fn a_restarted_control_plane_still_takes_a_child_that_works_again_out_of_the_waiting_notice()
+{
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5", "work-6"]).await;
+    lead.provider.lack_steering();
+    for child in 0..2 {
+        lead.report(&state, child, "waiting", ("none", None), "1");
+    }
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0]
+            .1
+            .starts_with("2 runs need a look: work-5, work-6 finished a turn\n")
+    );
+
+    // The control plane restarts, and work-5 works again before it looks.
+    let mut restarted = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "working", ("none", None), "1");
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut restarted)
+            .await
+            .unwrap();
+    }
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-6** finished a turn"),
+        "{queue:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_child_back_in_the_notice_after_leaving_it_is_heard_in_a_notice_of_its_own() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let mut lead = BusyLead::start(&state, &["work-5", "work-6"]).await;
+    lead.provider.lack_steering();
+    let lead_id = lead.lead.binding.agent_id.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+
+    // The notice that waits keeps its place and ID while its words change.
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    let notice = queue[0].0.clone();
+    lead.report(&state, 1, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_eq!(queue[0].0, notice);
+    assert!(
+        queue[0]
+            .1
+            .starts_with("2 runs need a look: work-5, work-6 finished a turn\n")
+    );
+
+    // work-6 works again and leaves; work-5's part stays, as it said first.
+    lead.report(&state, 1, "working", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_eq!(queue[0].0, notice);
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-5** finished a turn")
+    );
+
+    // The turn ends and the notice starts the next one.
+    lead.end_turn(&state).await;
+    crate::agent_conversation::continuation::advance(&state, &lead_id, None)
+        .await
+        .unwrap();
+    let inputs = lead.provider.inputs();
+    assert_eq!(inputs.len(), 1);
+    assert!(inputs[0].starts_with("Your child Run **work-5** finished a turn"));
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(lead.queue(&state).await.is_empty());
+
+    // work-6 is idle again on the same turn, which its parent never heard:
+    // it is told in a notice of its own.
+    lead.report(&state, 1, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert_ne!(queue[0].0, notice);
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-6** finished a turn")
+    );
+}
+
+#[tokio::test]
+async fn a_dialog_after_a_heard_turn_is_reported_when_a_restarted_control_plane_first_misses_it() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5", "work-6"]).await;
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+
+    // The control plane restarts while work-5's Host says nothing, and
+    // work-6's result reaches the lead.
+    let mut restarted = ChildResultDeliveries::new(&state);
+    lead.report_nothing(&state, 0);
+    lead.report(&state, 1, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut restarted)
+        .await
+        .unwrap();
+
+    // work-5's program then shows a dialog after the turn its parent heard.
+    lead.open_dialog(&state, 0);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut restarted)
+            .await
+            .unwrap();
+    }
+    let steered = lead.provider.steered();
+    assert_eq!(steered.len(), 3, "{steered:#?}");
+    assert!(steered[1].starts_with("Your child Run **work-6** finished a turn"));
+    assert!(steered[2].starts_with("Your child Run **work-5** has a dialog open"));
+}
+
+#[tokio::test]
+async fn a_wait_that_ends_on_the_turn_its_parent_heard_leaves_the_notice() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let mut lead = BusyLead::start(&state, &["work-5"]).await;
+    lead.provider.lack_steering();
+    let lead_id = lead.lead.binding.agent_id.clone();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    lead.end_turn(&state).await;
+    crate::agent_conversation::continuation::advance(&state, &lead_id, None)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.inputs().len(), 1);
+
+    // A dialog after that turn waits while the lead works on it, and leaves
+    // once it closes on the turn the lead heard.
+    lead.open_dialog(&state, 0);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0]
+            .1
+            .starts_with("Your child Run **work-5** has a dialog open")
+    );
+    lead.report(&state, 0, "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(lead.queue(&state).await.is_empty());
+    assert_eq!(lead.provider.inputs().len(), 1);
 }

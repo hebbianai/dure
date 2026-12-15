@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AgentClientMessageIdV1, AgentInteractionSessionIdV1, DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentInteractionSessionIdV1, ChildOutcomeV1, DomainStoreErrorV1,
     MAX_AGENT_TIMELINE_TEXT_BYTES_V1, OperationIdV1,
 };
 
@@ -22,9 +22,12 @@ pub struct ChildResultNoticeV1 {
     pub operation_id: OperationIdV1,
     /// The parent's conversation.
     pub interaction_session_id: AgentInteractionSessionIdV1,
-    /// The newest outcome the parent heard: taken into a turn, or dismissed
+    /// The newest outcome the parent heard: taken into a turn, or withdrawn
     /// from the queue by a person.
     pub heard: Option<String>,
+    /// The newest finished turn the parent heard, which a wait the child's
+    /// terminal raises after it does not replace.
+    pub heard_turn: Option<String>,
     /// The outcome that waits in the parent's queued notice.
     pub pending: Option<ChildResultPendingNoticeV1>,
     pub updated_at_ms: i64,
@@ -36,14 +39,26 @@ pub struct ChildResultNoticeV1 {
 pub struct ChildResultPendingNoticeV1 {
     /// Distinguishes the outcome from every other one of the same Run.
     pub marker: String,
-    /// The queued input that holds the notice.
+    pub outcome: ChildOutcomeV1,
+    /// The notice that holds it.
     pub input_id: AgentClientMessageIdV1,
-    /// The child's name, and what became of it in a few words ("finished",
-    /// "needs input"), for the notice's first line.
+    /// The child's name, for the notice's first line.
     pub name: String,
-    pub brief: String,
     /// What the notice tells the parent about this outcome.
     pub markdown: String,
+}
+
+impl ChildResultNoticeV1 {
+    /// The waiting outcome was heard: taken into a turn, or withdrawn.
+    pub fn hear_pending(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if pending.outcome == ChildOutcomeV1::TurnCompleted {
+            self.heard_turn = Some(pending.marker.clone());
+        }
+        self.heard = Some(pending.marker);
+    }
 }
 
 impl ChildResultNoticeV1 {
@@ -63,12 +78,7 @@ impl ChildResultNoticeV1 {
         let Some(pending) = &self.pending else {
             return Ok(());
         };
-        let texts = [
-            &pending.marker,
-            &pending.name,
-            &pending.brief,
-            &pending.markdown,
-        ];
+        let texts = [&pending.marker, &pending.name, &pending.markdown];
         if texts
             .iter()
             .any(|text| text.is_empty() || text.contains('\0'))
@@ -90,6 +100,7 @@ mod tests {
             operation_id: OperationIdV1::new("run-1").unwrap(),
             interaction_session_id: AgentInteractionSessionIdV1::new("conversation-1").unwrap(),
             heard: Some("turn_completed:epoch:1".into()),
+            heard_turn: Some("turn_completed:epoch:1".into()),
             pending,
             updated_at_ms: 5,
         }
@@ -98,9 +109,9 @@ mod tests {
     fn pending(markdown: &str) -> ChildResultPendingNoticeV1 {
         ChildResultPendingNoticeV1 {
             marker: "input_required:epoch:1:attention-2".into(),
+            outcome: ChildOutcomeV1::InputRequired,
             input_id: AgentClientMessageIdV1::new("child-results-1").unwrap(),
             name: "work-5".into(),
-            brief: "needs input".into(),
             markdown: markdown.into(),
         }
     }
@@ -129,5 +140,25 @@ mod tests {
         let mut future = notice(None);
         future.schema_version = 2;
         assert!(future.validate().is_err());
+    }
+
+    #[test]
+    fn a_heard_outcome_is_recorded_and_a_heard_turn_kept_past_later_waits() {
+        let mut record = notice(Some(pending("Your child Run **work-5** needs input.")));
+        record.hear_pending();
+        assert_eq!(
+            record.heard.as_deref(),
+            Some("input_required:epoch:1:attention-2")
+        );
+        assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:1"));
+        assert_eq!(record.pending, None);
+
+        let mut turn = pending("Your child Run **work-5** finished a turn.");
+        turn.marker = "turn_completed:epoch:2".into();
+        turn.outcome = ChildOutcomeV1::TurnCompleted;
+        record.pending = Some(turn);
+        record.hear_pending();
+        assert_eq!(record.heard.as_deref(), Some("turn_completed:epoch:2"));
+        assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:2"));
     }
 }
