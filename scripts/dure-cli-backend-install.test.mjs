@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
+  HOST_LINGERING_SCRIPT,
   hostInstallCommand,
   hostReadinessScript,
   hostRollbackScript,
@@ -332,6 +333,7 @@ function factsOutput({
   flock = "/usr/bin/flock",
   installed,
   running,
+  login = [],
 } = {}) {
   return [
     `system=${system}`,
@@ -342,9 +344,20 @@ function factsOutput({
     `flock=${flock}`,
     ...(installed === undefined ? [] : [`installed=${installed}`]),
     ...(running === undefined ? [] : [`running=${running}`]),
+    ...login,
     "",
   ].join("\n");
 }
+
+/** The facts of an SSH login that the host ends at logout, as logind and
+ * loginctl state them, of a user who does not linger. */
+const ENDS_AT_LOGOUT = [
+  "loginUser=dure",
+  "KillOnlyUsers=",
+  "KillExcludeUsers=",
+  "KillUserProcesses=yes",
+  "Linger=no",
+];
 
 /** What the host prints for a good install; `running` is the backend after activation. */
 function installOutput({ running = `${INSTALL_ROOT}/versions/${BUILD_ID}/bin/dure-control-plane` } = {}) {
@@ -417,6 +430,7 @@ function linuxHost({
   facts = factsOutput(),
   install = () => success(installOutput()),
   readiness = () => success(readinessOutput()),
+  lingering = () => success("Linger=yes\n"),
   backendId = "dure-local",
 } = {}) {
   const calls = [];
@@ -446,6 +460,7 @@ function linuxHost({
       const script = input.toString("utf8");
       const named = [
         [HOST_FACTS_SCRIPT, "facts", () => success(facts)],
+        [HOST_LINGERING_SCRIPT, "lingering", lingering],
         [hostRollbackScript(tokens.at(-1) ?? "0".repeat(32)), "rollback", () => success("restored\n")],
         [hostReadinessScript(tokens.at(-1) ?? "0".repeat(32)), "readiness", readiness],
       ].find(([known]) => known === script);
@@ -661,6 +676,47 @@ describe("dure backend install", () => {
     expect(error.message).toContain("installing needs 2 MB");
     expect(error.message).toContain(SOURCE_BUILD_GUIDE);
     expect(host.calls).toEqual(["facts"]);
+  });
+
+  it("has a host that ends the user's processes at logout let the user linger before it installs", async () => {
+    const host = linuxHost({ facts: factsOutput({ login: ENDS_AT_LOGOUT }) });
+    const { run, profiles } = machine(host);
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "lingering", "install", "descriptor", "ping", "readiness"]);
+    expect(host.streamed).toEqual([data]);
+    expect(report.profile.expected.generation).toBe(GENERATION);
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("asks nothing of a host that keeps a lingering user's processes", async () => {
+    const lingering = ENDS_AT_LOGOUT.map((line) => (line === "Linger=no" ? "Linger=yes" : line));
+    const host = linuxHost({ facts: factsOutput({ login: lingering }) });
+
+    await machine(host).run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+  });
+
+  it("installs nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ login: ENDS_AT_LOGOUT }),
+      lingering: () => success("Could not enable linger: Access denied\u001b[2J\nLinger=no\n"),
+    });
+    const { run, profiles } = machine(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_lingering_refused");
+    expect(error.message).toBe(
+      "that host ends this user's processes at logout, and only an administrator can let them keep running there: " +
+        "run sudo loginctl enable-linger $USER on that host once, then try again. " +
+        "Nothing was installed (Could not enable linger: Access denied [2J)",
+    );
+    expect(host.calls).toEqual(["facts", "lingering"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
   });
 
   it("refuses to replace a newer release unless a downgrade is allowed, which its activation then allows", async () => {
@@ -921,6 +977,7 @@ describe("dure backend install --check", () => {
       hostId: HOST.id,
       release: { version: VERSION, package: DEB },
       space: { neededBytes: 2 * INSTALLED_KIB * 1024, freeBytes: 50000000 * 1024 },
+      stopsAtLogout: false,
       refusal: null,
     });
     // Nothing on the host changed, and nothing here was written.
@@ -932,6 +989,22 @@ describe("dure backend install --check", () => {
     expect(formatBackendInstallCheckReport(report)).toBe(
       `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 2 MB there; 48829 MB free`,
     );
+  });
+
+  it("says the install will ask a host that ends the user's processes at logout to let the user linger, and asks nothing", async () => {
+    const host = linuxHost({ facts: factsOutput({ login: ENDS_AT_LOGOUT }) });
+    const { run } = checker(host);
+
+    const report = await run();
+
+    expect(report).toMatchObject({ stopsAtLogout: true, refusal: null });
+    expect(host.calls).toEqual(["facts"]);
+    expect(formatBackendInstallCheckReport(report).split("\n")).toEqual([
+      `Dure ${VERSION} can be installed on SSH host ${HOST.id}`,
+      "  needs 2 MB there; 48829 MB free",
+      "  that host ends this user's processes at logout: the install first asks it to let this user linger, " +
+        "which some hosts leave to an administrator (sudo loginctl enable-linger $USER)",
+    ]);
   });
 
   it("reads further when the control member ends past the first bytes", async () => {
@@ -1132,6 +1205,21 @@ describe("dure backend update", () => {
       "that host runs a newer Dure release: that host has Dure 0.2.90, newer than this computer's 0.2.88",
     );
     expect(host.calls).toEqual(["facts"]);
+    expect(profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("changes nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
+    const host = linuxHost({
+      facts: factsOutput({ login: ENDS_AT_LOGOUT }),
+      lingering: () => success("Linger=no\n"),
+    });
+    const { run, profile } = updater(host);
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_lingering_refused");
+    expect(error.message).toMatch(/then try again\. Nothing was installed$/);
+    expect(host.calls).toEqual(["facts", "lingering"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);
   });
 
