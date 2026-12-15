@@ -341,8 +341,6 @@ struct Recorder {
     ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
     /// The Agents the pass skipped for an unreadable authority.
     unread: Vec<String>,
-    /// The Agents whose Host Hmux reported dead.
-    gone: Vec<String>,
 }
 
 impl Recorder {
@@ -374,10 +372,6 @@ impl HostReader for Recorder {
 
     fn unread(&mut self, _: &ServiceState, agent: &NativeTerminalAgentV1) {
         self.unread.push(agent.agent_id.as_str().into());
-    }
-
-    fn gone(&mut self, _: &ServiceState, agent_id: &AgentIdV1) {
-        self.gone.push(agent_id.as_str().into());
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
@@ -500,35 +494,6 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     );
     assert_eq!(recorder.last(), (false, Vec::new()));
     assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
-}
-
-/// Only Hmux's own verdict that a session has no live Host tells a reader
-/// a Host is gone; a Host it could not probe in time is no news.
-#[tokio::test]
-async fn the_pass_tells_a_reader_which_hosts_hmux_found_dead() {
-    let mut hosts = FakeHosts::new().await;
-    for name in ["a", "b", "c"] {
-        hosts.add(name, OTHER).await;
-    }
-    hosts.show("a", resting(1));
-    for (name, liveness, status) in [("b", "dead", "not_found"), ("c", "unknown", "unprobed")] {
-        hosts.answer(
-            name,
-            json!({
-                "sessionId": format!("{name}-session"),
-                "workspaceId": format!("{name}-workspace"),
-                "liveness": liveness,
-                "status": status,
-            }),
-        );
-    }
-    let mut recorder = Recorder::widening();
-    HostPass::default()
-        .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
-        .await
-        .unwrap();
-    assert_eq!(recorder.last(), (true, names(&["a"])));
-    assert_eq!(recorder.gone, names(&["b"]));
 }
 
 /// Hmux refuses a batch that names a session twice, so Agents bound to one

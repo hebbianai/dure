@@ -108,12 +108,6 @@ pub(crate) trait HostReader: Send {
     /// does not answer gives no reading.
     fn read(&mut self, state: &ServiceState, reading: &HostReading);
 
-    /// Hmux reported the exact Host of an Agent this reader wanted dead: no
-    /// descriptor for its session, or one whose Host cannot be reached. A
-    /// Host Hmux could not probe in time, or a probe that failed, is not
-    /// reported.
-    fn gone(&mut self, _state: &ServiceState, _agent_id: &AgentIdV1) {}
-
     /// The pass ended. It is `complete` when it read every listed Agent; a
     /// store or payload failure cuts it short.
     fn finish(&mut self, complete: bool);
@@ -519,14 +513,8 @@ impl HostPass {
     ) -> Result<BTreeSet<String>, &'static str> {
         let mut answered = BTreeSet::new();
         for batch in targets.chunks(BATCH as usize) {
-            let probed = probe(state, batch).await?;
-            for target in probed.gone {
-                for &index in &target.readers {
-                    readers[index].gone(state, &target.agent_id);
-                }
-            }
-            let readings = probed
-                .readings
+            let readings = probe(state, batch)
+                .await?
                 .into_iter()
                 .map(|(target, runtime, reported)| {
                     let reading = HostReading {
@@ -653,10 +641,6 @@ struct ProbeBatchReceipt {
 struct ProbeReceipt {
     session_id: String,
     workspace_id: String,
-    /// Hmux's verdict on the session: `alive`, `dead`, or `unknown` while it
-    /// could not tell.
-    #[serde(default)]
-    liveness: Option<String>,
     status: String,
     runner_principal: Option<String>,
     runner_instance: Option<String>,
@@ -681,37 +665,22 @@ impl ProbeReceipt {
             && self.terminal_epoch.as_deref() == Some(authority.terminal_epoch.as_str())
     }
 
-    /// Hmux found no live Host for this checkpoint's session.
-    fn proves_gone(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
-        self.liveness.as_deref() == Some("dead")
-            && self.session_id == authority.binding.session_id
-            && self.workspace_id == authority.runtime_workspace_id
-    }
-
     fn runtime(&self) -> Option<(AgentRuntimeState, serde_json::Value)> {
         let reported = self.agent_runtime_state.clone()?;
         Some((serde_json::from_value(reported.clone()).ok()?, reported))
     }
 }
 
-/// What one probe batch showed: each healthy Host's reading of its agent, and
-/// the targets Hmux reported dead.
-struct Probed<'a> {
-    readings: Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>,
-    gone: Vec<&'a Target>,
-}
-
 /// Probes one batch of exact Hosts and returns what each shows of its agent.
 /// A Host the batch cannot reach shows nothing. Agents bound to one session,
 /// such as legacy duplicates, share one target: Hmux refuses a batch that
 /// names a session twice.
-async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'a>, &'static str> {
-    let none = Probed {
-        readings: Vec::new(),
-        gone: Vec::new(),
-    };
+async fn probe<'a>(
+    state: &ServiceState,
+    batch: &'a [Target],
+) -> Result<Vec<(&'a Target, AgentRuntimeState, serde_json::Value)>, &'static str> {
     if batch.is_empty() {
-        return Ok(none);
+        return Ok(Vec::new());
     }
     // In the batch's order, which the rotation sets.
     let mut named = BTreeSet::new();
@@ -742,11 +711,11 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
     )
     .await
     else {
-        return Ok(none);
+        return Ok(Vec::new());
     };
     let receipt: ProbeBatchReceipt =
         serde_json::from_value(value).map_err(|_| "hmux_session_payload_invalid")?;
-    let readings = batch
+    Ok(batch
         .iter()
         .filter_map(|target| {
             let probe = receipt
@@ -756,17 +725,7 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
             let (runtime, reported) = probe.runtime()?;
             Some((target, runtime, reported))
         })
-        .collect();
-    let gone = batch
-        .iter()
-        .filter(|target| {
-            receipt
-                .results
-                .iter()
-                .any(|probe| probe.proves_gone(&target.authority))
-        })
-        .collect();
-    Ok(Probed { readings, gone })
+        .collect())
 }
 
 #[cfg(test)]
