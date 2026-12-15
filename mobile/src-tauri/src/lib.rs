@@ -224,7 +224,8 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
 
 /// This install's push key folder ([`push_key::root_for`]): in the app's own
 /// sandbox, outside the configuration directory that may move into the App
-/// Group, so the notification service extension never holds the key.
+/// Group, so the notification service extension never holds the key's epoch,
+/// or the key itself where the platform has no credential store.
 fn push_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
     let error = |message: String| CommandError {
         code: "push_root_unavailable".to_string(),

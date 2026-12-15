@@ -57,7 +57,7 @@
 //! already given allows more than the new one.
 
 use crate::credential_store::CredentialKind;
-use crate::key_slot::{write_private_file, KeyKind, KeySlot};
+use crate::key_slot::{self, write_private_file, KeyKind, KeySlot};
 use dure_hub_protocol::push::{
     grant_signing_input, push_key_id, PushGrant, PushGrantClaims, PushGrantClaimsRead, PushId,
     PushNonce, PushPreference, PushSubscription, PUSH_GRANT_LIFETIME_SECS, PUSH_GRANT_VERSION,
@@ -85,7 +85,7 @@ static PUSH_KEY: KeyKind = KeyKind {
     delete: "delete this phone's alert key",
 };
 
-fn key_slot(key_file: &Path) -> KeySlot<'_> {
+fn slot(key_file: &Path) -> KeySlot<'_> {
     KeySlot::new(&PUSH_KEY, key_file)
 }
 
@@ -151,7 +151,7 @@ impl PushKey {
     pub fn load_or_create(root: &Path) -> Result<Self, String> {
         let rng = SystemRandom::new();
         let key_file = root.join(KEY_FILE);
-        let slot = key_slot(&key_file);
+        let slot = slot(&key_file);
         let epoch = read_epoch(root)?;
         let stored = match epoch {
             Some(_) => slot
@@ -296,10 +296,15 @@ pub fn supersede(root: &Path) -> Result<bool, String> {
 /// platform's credential store, where there is one: its file goes once the
 /// store gives the key back the same. Until then the file holds it, and a
 /// sync signs with it as before.
+///
+/// A copy a write staged and never put in place goes in any case: nothing
+/// ever loaded it, so it signed nothing.
 pub fn move_key(root: &Path) -> Result<(), String> {
-    key_slot(&root.join(KEY_FILE))
-        .move_in()
-        .map_err(|error| error.to_string())
+    let key_file = root.join(KEY_FILE);
+    let moved = slot(&key_file).move_in().map_err(|error| error.to_string());
+    let staged = key_slot::remove_staged(&key_file)
+        .map_err(|error| format!("Could not delete this phone's staged alert key: {error}"));
+    moved.and(staged)
 }
 
 /// Whether a grant for `granted` allows alerts one for `wanted` does not.
@@ -758,6 +763,27 @@ mod tests {
             // Moved again at the next start: nothing left to move.
             assert_eq!(move_key(&folder), Ok(()));
             assert!(kept(credentials).is_some());
+        }
+
+        /// An older build stopped between staging a new key and putting it
+        /// in place: the staged copy was never loaded, so it signed nothing
+        /// and goes at the next start, store or no store.
+        #[test]
+        fn a_staged_key_that_never_took_its_place_goes_at_start() {
+            for with_store in [true, false] {
+                let root = tempfile::tempdir().unwrap();
+                let folder = root.path().join("push");
+                fs::create_dir_all(&folder).unwrap();
+                fs::write(folder.join(EPOCH_FILE), b"3").unwrap();
+                fs::write(folder.join(format!("{KEY_FILE}.new")), b"staged").unwrap();
+                let credentials = store();
+                let _platform = with_store.then(|| testing::use_store(credentials));
+
+                assert_eq!(move_key(&folder), Ok(()), "{with_store}");
+
+                assert_eq!(files(&folder), [EPOCH_FILE], "{with_store}");
+                assert_eq!(kept(credentials), None, "{with_store}");
+            }
         }
 
         /// A store that cannot give the key back (the phone not unlocked

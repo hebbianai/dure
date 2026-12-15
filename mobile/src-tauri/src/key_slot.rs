@@ -177,15 +177,20 @@ pub(crate) fn staging_path(path: &Path) -> PathBuf {
 /// Remove the private file at `path` and its staging file
 /// ([`write_private_file`]). Each is tried; the first failure is returned.
 pub(crate) fn remove_private_file(path: &Path) -> io::Result<()> {
-    let mut outcome = Ok(());
-    for target in [staging_path(path), path.to_path_buf()] {
-        match fs::remove_file(target) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => outcome = outcome.and(Err(error)),
-        }
+    let staged = remove_staged(path);
+    staged.and(remove_if_there(path))
+}
+
+/// Remove the copy a write staged for `path` and never put in place.
+pub(crate) fn remove_staged(path: &Path) -> io::Result<()> {
+    remove_if_there(&staging_path(path))
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        outcome => outcome,
     }
-    outcome
 }
 
 /// Writes private bytes to `path` without ever leaving them readable. Key

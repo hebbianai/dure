@@ -930,7 +930,7 @@ mod tests {
         *credentials.refuse_removes.lock().unwrap() = true;
         let closed = platform(CredentialKind::SshKey).unwrap();
         assert_eq!(
-            closed.read(CredentialKind::SshKey, "pairing-identity.key"),
+            closed.read(CredentialKind::SshKey, CredentialKind::SshKey.name()),
             Err(CredentialError::ClearPending)
         );
         assert_eq!(held(credentials), EVERY_KIND);
@@ -940,7 +940,7 @@ mod tests {
         *credentials.refuse_removes.lock().unwrap() = false;
         let open = platform(CredentialKind::SshKey).unwrap();
         assert_eq!(
-            open.read(CredentialKind::SshKey, "pairing-identity.key"),
+            open.read(CredentialKind::SshKey, CredentialKind::SshKey.name()),
             Ok(None)
         );
         assert_eq!(
