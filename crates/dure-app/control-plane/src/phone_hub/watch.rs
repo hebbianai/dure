@@ -776,7 +776,7 @@ async fn provider_runs_in_its_shell(
 }
 
 /// Whether the person muted the agent, by its seat in the sidebar.
-fn muted(layout: &SidebarLayout, key: &str, agent_id: &str) -> bool {
+pub(super) fn muted(layout: &SidebarLayout, key: &str, agent_id: &str) -> bool {
     seats::seat_of(layout, key, agent_id)
         .and_then(|seat| seat.presentation.as_ref()?.notifications_muted)
         .unwrap_or(false)

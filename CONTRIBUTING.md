@@ -1,18 +1,69 @@
 # Contributing to Dure
 
-Dure is maintained by Hebbian AI. We welcome clear bug reports, focused proposals,
-documentation improvements and translations. Please follow our
+Dure is maintained by Hebbian AI. We welcome clear bug reports, focused fixes and
+proposals, documentation improvements and translations. Please follow our
 [Code of Conduct](CODE_OF_CONDUCT.md).
 
-## Source and development
+The first sections cover what a contributor needs: what you can build on your
+computer, setup, running tests, finding work, getting help and
+[your first pull request](#your-first-pull-request). Platform builds, code
+design, releases and the details of CI follow.
 
-Dure's first-party source, including Hmux, is available under the
-[Apache License, Version 2.0 (Apache-2.0)](LICENSE). Third-party components keep
-their existing licenses and copyright notices.
+## Start here
+
+**A documentation change needs no installation.** Edit the Markdown on GitHub or
+in any editor, check it in a Markdown preview and open a pull request; CI checks
+whitespace, and local links in the Markdown at the root, in
+[docs/readme/](docs/readme/) (the README translations) and in `.github/`. The user
+documentation at [docs.dureai.dev](https://docs.dureai.dev/en/introduction) is
+built from [docs/public/](docs/public/); its [README](docs/public/README.md)
+explains its pages and languages and the commands that check its links.
+
+For code, this table shows what each operating system can build and check today.
+**CI** means the public checks run it on that system. **Yes** means it works there
+but CI does not run it there. **Untested** means nothing in this repository checks
+it there; tell us what you find. **No** means it is not possible there yet.
+
+| Area | Command | macOS, Apple Silicon | macOS, Intel | Linux | Windows |
+| --- | --- | --- | --- | --- | --- |
+| Frontend | `pnpm verify:frontend` | Yes | Untested | CI | Untested |
+| Scripts and CLI | `pnpm test:scripts` | Yes | Untested | CI | Untested |
+| Mobile web | `pnpm verify:push:mobile-web` | Yes | Untested | CI | Untested |
+| App core and relay | `pnpm app:verify`, `pnpm relay:verify` | Yes | Untested | CI | Untested |
+| Shared protocol | `pnpm hub-protocol:verify`, `pnpm hub-client:verify`, `pnpm team-qa:verify` | CI | Untested | CI | CI |
+| Hmux and desktop lints | The CI job `Rust lints on Linux` | In the two rows below | No | CI | No |
+| Hmux core | `pnpm verify:push:hmux-core` | CI | No | No | No |
+| Desktop crate | `pnpm verify:push:desktop` | CI | No | No | No |
+| Desktop app | `pnpm app:dev`, `pnpm build:app` | Yes | No | [With a supply](#windows-and-linux-desktop) | [With prepared inputs](#windows-and-linux-desktop) |
+| iOS app | [Mobile setup](#ios-and-android) | Yes | Untested | No | No |
+| Android app | [Mobile setup](#ios-and-android) | Untested | Untested | Untested | Untested |
+
+Hmux and the desktop app link a pinned terminal core that only an Apple Silicon
+Mac can prepare. On a pull request their macOS checks run in the merge queue, and
+[Checks and review](#checks-and-review) says what to write when you have no Mac.
+
+What to install depends on what you change:
+
+| You work on | Install |
+| --- | --- |
+| Documentation | Nothing. To run CI's link check locally, install [lychee](https://github.com/lycheeverse/lychee); [docs/public/](docs/public/) has [its own checks](docs/public/README.md). |
+| Frontend, scripts, CLI, mobile web | Git, the Node version in [.node-version](.node-version), and Corepack, which selects the pnpm version pinned in [package.json](package.json). The script tests also need `zsh` and `python3`; macOS includes both, and on Linux install the `zsh` and `python3` packages. |
+| Rust crates | [rustup](https://rustup.rs/). [rust-toolchain.toml](rust-toolchain.toml) pins Rust, its components and targets; `rustup show active-toolchain` in the checkout installs them. |
+| The terminal-state protocol | Rust 1.85.0 next to the pinned toolchain, with rustfmt and clippy: `pnpm terminal-state-protocol:provision` installs it. |
+| Hmux, the desktop app | An Apple Silicon Mac with Xcode Command Line Tools, and Rust 1.85.0, which builds the pinned terminal core: `rustup toolchain install 1.85.0 --profile minimal`. |
+| The desktop app on Windows or Linux | The [Windows and Linux section](#windows-and-linux-desktop). |
+| The iOS or Android app | The [iOS and Android section](#ios-and-android). |
+| The Python smoke tests in [scripts/qa/](scripts/qa/) | `python3`. |
+| The documentation figure check | Playwright's Chromium, for [check-docs-product-figures.mjs](scripts/check-docs-product-figures.mjs): `pnpm exec playwright install chromium`. |
+
+Then follow the [development installation](#development-installation) and
+[check your setup](#check-your-setup).
 
 ## Development installation
 
-Start with Git, the exact Node version in [.node-version](.node-version), and
+Start with Git, Node 24 (24.15.0 or a later 24 release installs the
+dependencies and runs the checks; the development app, CI and app packaging use
+exactly the version in [.node-version](.node-version)), and
 [rustup](https://rustup.rs/). Use the host prerequisites in the
 [platform sections below](#platforms) before launching a native app.
 [package.json](package.json) pins pnpm; Corepack selects that version.
@@ -27,20 +78,161 @@ git clone https://github.com/hebbianai/dure.git
 cd dure
 corepack enable
 pnpm install --frozen-lockfile
-pnpm hooks:install
+git config worktree.useRelativePaths true
 rustup show active-toolchain
 ```
+
+`worktree.useRelativePaths` (Git 2.48 or later) links the worktrees of this
+checkout, such as those under `.worktrees/`, with relative paths, so they keep
+working when the checkout moves or is mounted at another path. The repository
+installs no Git hooks; run the [checks](#checks-and-review) yourself.
 
 If `corepack` is unavailable, install it with `npm install --global corepack`,
 then retry `corepack enable`; see the
 [Corepack installation guide](https://github.com/nodejs/corepack#how-to-install).
-Check `node --version` against `.node-version` and `pnpm --version` against
+Check `node --version` against `engines` and `pnpm --version` against
 `packageManager` in `package.json`. Run Rust commands inside this checkout so
 rustup uses its pinned toolchain.
 
+### Check your setup
+
+These typecheck, lint and test the desktop frontend. They need no Rust and no
+native build:
+
+```sh
+pnpm typecheck && pnpm lint && pnpm test:src
+```
+
+If they pass, your Node and pnpm setup works. They take a few minutes. The first
+`pnpm app:dev` or `pnpm build:app` compiles Hmux, the Dure CLI's backend and the
+native app, which takes far longer: plan for tens of minutes on a cold cache.
+Later builds reuse that output. The free disk space a build needs is described
+in [building a local app](#build-and-install-a-local-app).
+
 On an Apple Silicon Mac, continue with [running the development app](#run-the-development-app).
 For a standalone `.app`, follow [building and installing a local app](#build-and-install-a-local-app).
-Windows/Linux and mobile setup are described in their platform sections.
+Windows/Linux and mobile setup are described in their platform sections. UI and
+copy changes need none of them: see [the frontend in a browser](#frontend-in-a-browser).
+
+### Frontend in a browser
+
+On macOS, Windows or Linux, after the shared setup above:
+
+```sh
+pnpm dev:frontend
+```
+
+It serves the app at the address it prints (port 5173, or the next free one),
+with canned answers in place of the desktop app's native side: no projects,
+agents or terminals run, and your edits show as you save them. Unlike
+`pnpm dev` and `pnpm app:dev`, it builds no native components.
+
+For the images a visible change needs, install the browser once, then capture:
+
+```sh
+pnpm exec playwright install chromium
+pnpm ui:capture app --before
+```
+
+`pnpm ui:capture <fixture>` renders the app, or one of the pages
+`pnpm ui:capture --list` names, in English, light and dark. `--before` also
+renders it from the commit where your branch left `main` (or from
+`--before <ref>`) in a temporary checkout, so the images show the change before
+and after. They are written to `output/playwright/ui-capture/`. To show a
+component the empty app does not reach, add a fixture page beside the others in
+[scripts/qa/](scripts/qa/) and an entry for it in
+[ui-capture-plan.mjs](scripts/qa/lib/ui-capture-plan.mjs); a page new on your
+branch has no before, so capture it without `--before`.
+
+## Repository map
+
+| Directory | What it holds | Its main check |
+| --- | --- | --- |
+| [src/](src/) | The desktop frontend (TypeScript, React) and its seven locale catalogs | `pnpm verify:push:frontend` |
+| [src-tauri/](src-tauri/) | The desktop app's native shell (Rust, Tauri) | `pnpm verify:push:desktop` |
+| [hmux/](hmux/) | Hmux, the session runtime; [its README](hmux/README.md) maps its crates | `pnpm verify:push:hmux-core` |
+| [crates/dure-app/](crates/dure-app/) | The app core, including the control plane | `pnpm verify:push:app-core` |
+| [crates/dure-relay/](crates/dure-relay/) | The relay between phones and computers | `pnpm verify:push:relay` |
+| [crates/dure-hub-protocol/](crates/dure-hub-protocol/) | The protocol the desktop and phone apps share | `pnpm verify:push:hub-protocol` |
+| [cli/](cli/) | The `dure` command-line tool (Node) | `pnpm verify:push:script-tests` |
+| [scripts/](scripts/) | Build, CI, release and QA tooling and their tests | `pnpm verify:push:script-tests` |
+| [mobile/](mobile/) | The iOS and Android app | `pnpm verify:push:mobile-web` |
+| [design/](design/) | The design charter, tokens and [writing rules](design/WRITING.md) | `pnpm verify:push:design-coverage` |
+| [docs/public/](docs/public/) | The user documentation | None; [its README](docs/public/README.md) has its checks |
+| [docs/maintainers/](docs/maintainers/) | Release, CI and service runbooks for maintainers | None |
+
+The checks are the commands `pnpm gate:scope` prints, and a change usually
+selects more than its directory's main one. To list every check your change
+selects, compare your branch with the upstream `main`:
+
+```sh
+git remote add upstream https://github.com/hebbianai/dure.git  # once, in a fork's clone
+git fetch upstream
+pnpm gate:scope --base upstream/main
+```
+
+In a clone of `hebbianai/dure` itself, use `--base origin/main`.
+
+## Run one test
+
+Run one test file, or only the tests whose name matches `-t`, from the
+repository root:
+
+```sh
+pnpm exec vitest run src/lib/i18n.test.ts
+pnpm exec vitest run scripts/gate-scope.test.mjs -t "<test name>"
+```
+
+Each Rust workspace has its own `Cargo.toml`: [hmux/](hmux/),
+[src-tauri/](src-tauri/), [mobile/src-tauri/](mobile/src-tauri/),
+[orchestration/](orchestration/), [crates/dure-app/](crates/dure-app/) and each
+other directory in [crates/](crates/). Name the workspace and the package:
+
+```sh
+cargo test --manifest-path crates/dure-app/Cargo.toml -p dure-control-plane <test name>
+```
+
+`pnpm verify:push:desktop` and the Hmux tests that link the terminal core need
+an Apple Silicon Mac.
+
+## Find work
+
+Issues labelled
+[good first issue](https://github.com/hebbianai/dure/labels/good%20first%20issue)
+are small and self-contained.
+[help wanted](https://github.com/hebbianai/dure/labels/help%20wanted) marks issues
+that maintainers would like a contributor to take. Other labels:
+
+| Label | Meaning |
+| --- | --- |
+| `bug`, `enhancement`, `documentation` | A defect, a feature or improvement, a documentation change. |
+| `platform:macos`, `platform:windows`, `platform:linux`, `platform:ios`, `platform:android` | The platform the issue concerns. [Start here](#start-here) shows what you can build on yours. |
+| `roadmap` | Planned product work that maintainers carry out. Ask in the issue before you start on one. |
+| `lead:claimed` | Maintainers are working on the issue. Pick another one, or comment if you want to help. |
+| `needs:founder` | The issue waits for a product decision. Wait for it before you write code. |
+| `source:feedback`, `feedback:bug`, `feedback:idea`, `feedback:crash` | Sent from inside the app. |
+
+To take an issue, comment that you are working on it and, for a larger change,
+how you plan to do it. A claim lasts two weeks: when an issue has had no pull
+request, draft or update from its claimant for that long, someone else may take
+it. If you stop, say so in the issue.
+
+## Get help
+
+- A question about building, contributing or using Dure: ask in
+  [GitHub Discussions](https://github.com/hebbianai/dure/discussions/categories/q-a)
+  or on [Discord](https://discord.gg/aTuRV6DXhb).
+- A bug or a feature proposal: use the
+  [issue forms](https://github.com/hebbianai/dure/issues/new/choose).
+- A vulnerability: use the private route in [SECURITY.md](SECURITY.md), never a
+  public issue.
+- A question about your pull request: ask in the pull request.
+
+Maintainers read new questions, issues and pull requests and answer as time
+allows. If your pull request has had no response for a week, comment on it to ask
+for a review. Keep **Allow edits by maintainers** checked on your pull request:
+maintainers may push small fixes to your branch, or merge `main` into it when it
+conflicts, so it can merge without another round trip.
 
 ## Platforms
 
@@ -52,7 +244,7 @@ client. Shared runtime and protocol changes can affect several platforms.
 | --- | --- | --- |
 | macOS, Apple Silicon | `pnpm app:dev`, `pnpm build:app` | Anonymous source app build and isolated background native smoke verified. Official desktop download available. |
 | Windows, x86_64 MSVC | `pnpm app:windows:doctor`, `pnpm app:windows:verify`, `pnpm app:windows:build` | The [Windows desktop workflow](.github/workflows/windows-desktop.yml) builds an unsigned x64 NSIS installer, installs it, and cold-launches the app on a Windows runner. Its installer artifact is a preview, not an official public release. |
-| Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each one under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. On x86_64, the `.deb` on Ubuntu 24.04 and the AppImage on Debian 12 were verified natively: the CLI installs, the backend starts, `dure ls` runs in a terminal pane and a managed agent starts with a test provider. No public Linux release yet. |
+| Linux, x86_64 and arm64 | `pnpm app:linux:doctor`, `pnpm app:linux:build` with a [prepared supply](#windows-and-linux-desktop) | The [Linux package workflow](.github/workflows/linux-desktop.yml) builds AppImage and Debian packages for both architectures on Ubuntu 22.04 and starts each architecture's AppImage under a virtual display. The packages carry the Dure CLI and its backend, which the app installs on first start. Every release since v0.2.63 publishes both packages as a public beta, signed for the in-app updater. On x86_64, clean Ubuntu 24.04 containers were verified natively: the `.deb` installs, both packages open a terminal, run `dure ls` and start a managed agent, and the app updated each package from v0.2.123 to v0.2.124 in place. Not verified: arm64 hardware and a desktop with a GPU or a Wayland session. |
 | iOS | `pnpm --dir mobile tauri ios dev` | Mobile source and Xcode project included. Web tests and shared protocol checks run in CI; device builds, signing and distribution require their own verification. |
 | Android | `pnpm --dir mobile android:dev` | Mobile source and Gradle project included. Web tests and shared protocol checks run in CI; emulator/device builds and distribution require their own verification. |
 
@@ -68,7 +260,8 @@ xcode-select --install
 Use the [official Node macOS binary](https://nodejs.org/download/release/)
 matching `.node-version` for app packaging; the bundled executable must depend
 only on macOS system libraries (on Linux, the official Node Linux binary, which
-links only the C and C++ runtime). Complete the [shared setup](#development-installation).
+links only the C and C++ runtime). `pnpm build:app` checks the Node it runs
+with before it builds and says which download to use. Complete the [shared setup](#development-installation).
 Install and sign in to a supported coding-agent CLI to use agents in the app;
 provider accounts and subscriptions are your own.
 
@@ -84,13 +277,27 @@ The launcher prepares the development Hmux runtime and Dure CLI, starts the
 frontend and native app, and prints its log path after readiness. The first
 launch compiles native components and can take longer than later launches.
 There is no separate global Hmux or Dure CLI installation step for this workflow.
-Use the full launcher for desktop development; `pnpm dev` starts the frontend
-preparation/server and does not launch the native app by itself.
+Use the full launcher for desktop development. `pnpm dev` builds the
+development Hmux runtime and CLI, then serves the frontend without launching the
+native app; for frontend work alone, use [`pnpm dev:frontend`](#frontend-in-a-browser).
 
 Each checkout gets a development app channel. The supervisor continues running
 independently of the launching terminal, so closing that terminal does not stop
-it. Development channels share ordinary Dure application data; use disposable
-data and discovery roots for automated runtime QA.
+it. Quit the development app to stop it; its supervisor ends with it.
+
+A development channel shares your ordinary Dure data in `~/.dure`: its agents,
+projects and sessions are the ones your installed Dure shows. To keep the
+development app apart from them, give it a Dure home and a session discovery
+root of its own:
+
+```sh
+DURE_HOME="$(mktemp -d)" HMUX_DISCOVERY_ROOT="$(mktemp -d)" pnpm app:dev
+```
+
+The launcher keeps the discovery root only together with a `DURE_HOME` other than
+`~/.dure`. Coding-agent CLIs still use the sign-ins in your home directory.
+Automated runtime QA also uses a disposable `HOME`, through the existing QA
+runners.
 
 #### Build and install a local app
 
@@ -128,28 +335,53 @@ verified. [Official downloads](https://www.dureai.dev/download/mac/) are availab
 for users who want the distributed build.
 
 The build checks free disk space and concurrent reservations before it starts.
-A fresh local full build needs 110 GiB free (a 60 GiB floor plus a 50 GiB
-budget), plus other active build reservations. A rebuild requests its budget
-minus the warm output a completed cargo build already left in its own target
-directories, and never less than 8 GiB; the admission line and any refusal name
-the warm output counted. Follow the actual refusal message and inspect
-`pnpm disk:status` instead of bypassing admission. The build budgets are
-defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Refusals and `pnpm disk:status`
-show up to eight reservation holders, including PID, worktree, build class,
-reserved size, elapsed age and observed liveness. `pnpm disk:status --json`
-provides the same bounded snapshot. Status inspection does not delete caches.
-Older reservations may identify only the main checkout or an unknown class.
-Age is not a completion estimate: live reservations remain held until their
-owner releases them or exits; an unknown process observation is not proof of
-exit. Coordinate with the listed build owner and retry after capacity or
-reservations change, rather than repeatedly rerunning the refused command.
+It asks for a floor that stays free plus a budget for what the build can write.
+On a personal machine the floor is 10 GiB, or 5 GiB for a frontend build, so a
+fresh checkout needs this much free space, plus what other running builds have
+reserved:
 
-To preserve generated caches, set `DURE_BUILD_PRESERVE_CACHES=1` in the build's
-environment. The shared admission check then refuses insufficient capacity
-before automatic reclamation, while retaining the same floor, build budget and
-peer reservations. The setting is inherited by child build commands. For example,
-on macOS/Linux: `DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change
-explicit `pnpm disk:gc` operations; do not run those when preserving caches.
+| Command | Free space needed |
+| --- | --- |
+| `pnpm verify:frontend`, `pnpm build:frontend` | 15 GiB |
+| `pnpm app:dev` | 30 GiB |
+| `pnpm build:app` | 60 GiB |
+
+A rebuild requests its budget minus the warm output a completed cargo build
+already left in its own target directories, and never less than 8 GiB; the
+admission line and any refusal name the warm output counted. To use another
+floor, set `DURE_BUILD_FLOOR_GIB` to a whole number of GiB. The floors and
+budgets are defined in [disk-space.mjs](scripts/lib/disk-space.mjs). Follow the
+actual refusal message instead of bypassing admission.
+
+On a personal machine, admission never removes anything. A refusal names the
+shortfall and the `pnpm disk:gc` command that would remove the build outputs of
+your other landed, clean, idle worktrees; run it without `--apply` first to see
+what it would remove. `pnpm disk:status` shows free space and what could be
+reclaimed without deleting anything. Refusals and `pnpm disk:status` show up to
+eight reservation holders, including PID, worktree, build class, reserved size,
+elapsed age and observed liveness. `pnpm disk:status --json` provides the same
+bounded snapshot. Older reservations may identify only the main checkout or an
+unknown class. Age is not a completion estimate: live reservations remain held
+until their owner releases them or exits; an unknown process observation is not
+proof of exit. Wait for a listed build to finish, or stop one you no longer
+need, then retry, rather than repeatedly rerunning the refused command.
+
+A machine where many worktrees build at the same time can opt in as a shared
+build host: set `DURE_SHARED_BUILD_HOST=1` in the build's environment, or write
+`{"host": "shared"}` to `~/.dure/build-storage-host.json` for every build of
+that account. The variable reaches only the builds that inherit it; the file
+also covers builds that a background process starts. A shared build host keeps a 60 GiB floor for every build, so a
+fresh `pnpm build:app` there needs 110 GiB. When a build is short, admission
+first removes the build outputs of landed, clean, idle worktrees, then checks
+again. `DURE_SHARED_BUILD_HOST=0` treats the machine as personal for one build.
+
+To preserve generated caches on a shared build host, set
+`DURE_BUILD_PRESERVE_CACHES=1` in the build's environment. Admission then
+refuses insufficient capacity before automatic reclamation, while retaining the
+same floor, build budget and peer reservations. The setting is inherited by
+child build commands. For example, on macOS/Linux:
+`DURE_BUILD_PRESERVE_CACHES=1 pnpm build:app`. This does not change explicit
+`pnpm disk:gc` operations; do not run those when preserving caches.
 
 A source tree that is not a git checkout, such as an exported release archive,
 is admitted against its own volume with the same floor, budget and reservations.
@@ -214,13 +446,14 @@ payload (a release build of the control-plane backend plus the Node binary that
 runs the build), builds the AppImage and Debian packages, adds the CLI payload
 to both and restores the static executables that the AppImage tooling rewrites.
 It does not install them. The packaged desktop executable is `dure-desktop`;
-`dure` is the CLI the app installs into `~/.local/bin` on its first start. `pnpm app:linux:verify` still
+`dure` is the CLI the app installs into `~/.local/share/hebbian-ide-cli` on its first start, and `dure install --global` from there adds it to `~/.local/bin`. `pnpm app:linux:verify` still
 needs a Ghostty proof that a Linux host cannot prepare. A maintainer can get the
 same unsigned packages for any commit from the
 [Linux package workflow](.github/workflows/linux-desktop.yml) instead.
 
 The source entrypoints do not yet constitute a verified standalone Windows/Linux
-bootstrap; report missing prerequisites with the target and commit. Use the
+bootstrap; report missing prerequisites with the target and commit. Use
+[the frontend in a browser](#frontend-in-a-browser) and the
 [public source checks](#checks-and-review) for frontend and shared-code contributions
 that do not require a native desktop build.
 
@@ -294,11 +527,14 @@ private channel in [SECURITY.md](SECURITY.md).
 2. Create a topic branch from the current `main`, for example
    `git switch -c docs/clarify-installation`.
 3. Make one focused change. Preserve existing copyright and third-party notices.
-4. Run the relevant checks below, preview changed documentation and run
+4. Run the checks your change selects (`pnpm gate:scope` lists them, see the
+   [repository map](#repository-map)), preview changed documentation and run
    `git diff --check`. Describe the checks you actually performed and their limits.
 5. Push your branch to your fork and open a pull request against
-   `hebbianai/dure:main`. Explain the problem, the change, and how you checked it;
-   link a related issue when one exists.
+   `hebbianai/dure:main`, titled as [described below](#pull-request-titles). Fill
+   in the template: the problem, the change, how you checked it and on which
+   platforms; link a related issue when one exists. Keep **Allow edits by
+   maintainers** checked.
 6. Address any review feedback and wait for the required checks. Maintainers
    decide when a pull request is ready to merge.
 
@@ -310,7 +546,45 @@ Keep facts consistent across all seven languages when changing shared product
 information. If you cannot update a translation confidently, call that out in the
 pull request so a maintainer can coordinate it. Translation corrections for one
 language are also welcome. Do not claim availability for unreleased source,
-platforms or features.
+platforms or features. The user documentation in [docs/public/](docs/public/) has
+its own four languages, described in its [README](docs/public/README.md).
+
+App text is different: English is enough, as
+[Changing UI text](#changing-ui-text) describes. Desktop text goes in
+[src/locales/](src/locales/) and phone text in
+[mobile/src/locales/](mobile/src/locales/). Follow the
+[writing rules](design/WRITING.md), and name in the pull request any language
+whose entries need a check by a native speaker.
+
+## Changing UI text
+
+The app's words live in translation catalogs, not in components. English is
+canonical, and it is the only language a pull request needs: maintainers add
+the other six after merge, and until then the app shows the English text.
+
+- Show text with `t()` and a semantic ID: dotted lowerCamel segments named
+  after the feature, such as `t("agents.heldPrompts.send")`. Values fill
+  placeholders: `t("agents.chat.draftMovePending", { name })` with `{name}` in
+  the text. Never use English sentences or Korean text as a key.
+- Add an ID with `pnpm i18n:add <id> "<English text>"`. It writes the entry
+  into the file under `src/locales/en/` that holds the ID's nearest neighbours
+  and lists the ID in `src/locales/pending-translations.json`, which the checks
+  accept in place of the other six catalogs. When no file has an ID with the
+  same first segment yet, name one with `--file src/locales/en/<file>.ts`.
+- Edit an entry's English in its file to reword it. When the meaning changes,
+  add a new ID instead and remove the old one, so no language keeps the old
+  meaning.
+- Remove an ID nothing uses any more with `pnpm i18n:remove <id>`. It deletes
+  the ID from all seven catalogs and from the pending list.
+- The phone app keeps its English and Korean in `mobile/src/locales/`; add
+  `--phone` to either command.
+- Check the catalogs with `pnpm exec vitest run --project src src/locales`, and
+  the phone's with `pnpm --dir mobile exec vitest run src/locales`. A failure
+  names the file to edit and the command to run.
+
+If you write one of the other languages, add its entries in the same pull
+request. An ID stays in the pending list until every language has it; the check
+tells you when to take it out.
 
 ## Code design
 
@@ -384,6 +658,14 @@ release changes in an ordinary contribution only when a maintainer requests them
 The [official macOS release guide](docs/maintainers/releasing.md) covers protected
 signing, exact-source builds, compatibility feeds and publication recovery.
 
+### Pull request titles
+
+Title a pull request `type(scope): what changes, as a sentence (#issue)`, for
+example `fix(terminal): a resized pane keeps its scrollback (#123)`. The type is
+`feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `ci` or `chore`, and
+the scope names the area you changed. The squash commit on `main` takes this
+title; maintainers may edit it when they merge.
+
 ## Checks and review
 
 The public workflow runs the same source checks available locally:
@@ -399,12 +681,10 @@ pnpm verify:push:hmux-core
 pnpm app:verify
 ```
 
-`verify:frontend` checks the dependency installation, architecture fitness,
-design token coverage, types, lint, dependency graph and unused code, runs
-frontend tests and builds the web UI; CI splits the frontend tests across three
-shards. The architecture baseline only shrinks: when a change removes debt it
-lists, run `pnpm architecture:ratchet` to drop the unused allowance, and CI also
-rejects growth of a file over 900 lines relative to the change's base.
+`verify:frontend` checks the dependency installation, [architecture
+fitness](#architecture-fitness), design token coverage, types, lint, dependency
+graph and unused code, runs frontend tests and builds the web UI; CI splits the
+frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
 suites with the repository's existing project boundaries; CI runs them in one
 job, and the files whose project requires an invocation of their own in a few
@@ -425,7 +705,9 @@ QA runners. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
-checks. Cosmetic text or styling changes do not need a new regression test.
+checks. Light and dark captures from [`pnpm ui:capture`](#frontend-in-a-browser)
+are accepted; maintainers take native app captures when a change needs them.
+Cosmetic text or styling changes do not need a new regression test.
 
 CI also checks whitespace and local documentation links. To run the link check with
 [lychee](https://github.com/lycheeverse/lychee), use:
@@ -463,16 +745,17 @@ formatting check and lints without a Mac, except for code that only macOS builds
 and what links the Ghostty core. It also reports what only Linux sees: mark code
 that only macOS uses with
 `#[cfg_attr(not(target_os = "macos"), allow(dead_code))]`, and an import for it
-with `#[cfg(target_os = "macos")]`. A pull request runs its macOS checks itself
-when it changes [what only a Mac can
-check](scripts/lib/pull-request-macos-checks.mjs): Rust files with a module that
-exists only in a macOS build, native sources, entitlements, signing and release
-files, and the pinned Ghostty core. This decides only where the selected macOS
-checks run; a change that selects none still runs none. To ask for the macOS
-checks otherwise, set the label `ci: macos` before the next push, or run
-`gh workflow run public-repository.yml --ref <branch>`, which runs every check
-on the branch. Every other event runs all the checks it selects, and only those
-runs count as evidence for a commit of `main`. Maintainers can [switch this
+with `#[cfg(target_os = "macos")]`. Every pull request leaves its macOS checks
+to the queue, also one that changes code only macOS builds: its queue entry
+runs them before it reaches `main`, so they run once instead of on the pull
+request and again in the queue. When a change is particular to macOS and you
+need that signal before queueing, set the label `ci: macos` before the next
+push, or run `gh workflow run public-repository.yml --ref <branch>`, which runs
+every check on the branch. Either waits for a free Mac behind the merge queue.
+In these checks the label decides only where the selected macOS checks run; a
+change that selects none still runs none there. It also builds the Windows
+installer on the pull request (below). Every other event runs all the checks it
+selects, and only those runs count as evidence for a commit of `main`. Maintainers can [switch this
 off](docs/maintainers/ci-switches.md) without a merge.
 
 **Run the local gate on a Mac before a change in `src-tauri` or `hmux` is
@@ -485,7 +768,8 @@ nice -n 10 pnpm verify:push:hmux-core  # hmux
 ```
 
 Say in the pull request's text which of them passed, and on which commit.
-Without a Mac, say so; a maintainer then sets the label `ci: macos`.
+Without a Mac, say so: its queue entry runs them, and a maintainer sets the
+label `ci: macos` when the change is particular to macOS.
 
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
@@ -513,7 +797,10 @@ cancelled. Mobile web, app core and relay
 checks run on Linux, and the shared desktop/mobile protocol and the hub client
 that speaks it are formatted, tested and linted on Linux, Windows and macOS. Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. These jobs use hosted runners with read-only repository permissions; they do
+terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
+Hmux programs the app bundles, CI's desktop checks build only the runtime, which
+some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
+with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
@@ -622,6 +909,53 @@ Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
 limits. Maintainers may request a smaller scope or further evidence before
 accepting a change.
+
+### Architecture fitness
+
+`pnpm architecture:check`, part of `verify:frontend`, holds the code to the
+committed [baseline](scripts/architecture-fitness-baseline.json), which only
+shrinks. When a change removes debt the baseline lists, run
+`pnpm architecture:ratchet` to drop the allowance it no longer needs.
+
+A hand-written source file over 900 lines (`.ts`, `.tsx` or `.mjs` under `src`,
+`mobile/src`, `scripts` or `cli`, tests excluded) is debt the baseline lists,
+and a change may not add lines to it. The check counts one more line than
+`wc -l`, so a file that `wc -l` puts at 900 is already over. Move what the
+change adds into a module of its own instead:
+
+- a `dure` command goes in `cli/lib/<name>-command.mjs`, as
+  `cli/lib/send-command.mjs` does, not in `cli/dure.mjs`;
+- a phone view or flow goes in its own `mobile/src/<name>.ts`, as
+  `mobile/src/censusView.ts` does, not in `mobile/src/app.ts`;
+- anything else goes in a module beside the code that calls it.
+
+CI compares the line counts with the commit the pull request is based on.
+Locally, the check compares them with the commit where your branch left the
+`main` of the remote whose URL is `hebbianai/dure`, and otherwise with
+`origin/main`. In a clone of a fork, add that remote once, and fetch it now and
+then, so the local check matches CI:
+
+```sh
+git remote add upstream https://github.com/hebbianai/dure.git
+git fetch upstream
+```
+
+The check prints the commit it compared with. To compare with another commit,
+set `DURE_ARCHITECTURE_BASE_SHA` to its SHA or to a ref such as `upstream/main`;
+an empty value skips the comparison.
+
+## Terms used in this guide
+
+| Term | Meaning |
+| --- | --- |
+| Hmux | Dure's session runtime, in [hmux/](hmux/). |
+| Host | A computer that runs Dure sessions, and the Hmux process there that owns their processes and terminal state. The app, the CLI and the phone attach to it; closing a view does not stop those processes. |
+| Control plane | The Dure backend in [crates/dure-app/control-plane/](crates/dure-app/control-plane/). The app and the CLI ask it to start agents, and it keeps their conversations, messages and runs. |
+| App channel | The identity a copy of the desktop app runs under: the installed app, or one development channel per checkout. A channel has its own app identity but shares Dure data unless `DURE_HOME` points elsewhere. |
+| Ghostty proof | The pinned terminal core that Hmux and the desktop app link, built from hash-checked inputs and recorded in a receipt. Only an Apple Silicon Mac can prepare it. |
+| Supply | The native pieces an Apple Silicon Mac prepares for a Windows or Linux desktop build, such as the Hmux sidecars and the Ghostty proof, with a receipt and digests that the build checks. |
+| Admission | The disk-space check a build passes before it starts. It reserves space for the build and refuses when too little is free; `pnpm disk:status` shows the reservations. |
+| Merge queue | GitHub's queue that checks a pull request on top of the latest `main` and the entries ahead of it before merging it. |
 
 ## Licensing
 

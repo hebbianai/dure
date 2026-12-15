@@ -719,7 +719,7 @@ describe("public CI workflow wiring", () => {
   it.each([
     ["hmux", "run_hmux_checks", "verify:push:hmux-core", "hmux -> target"],
     ["app", "run_app_checks", "app:verify", "crates/dure-app -> target"],
-    ["desktop", "run_desktop_checks", "verify:push:desktop", "src-tauri -> target"],
+    ["desktop", "run_desktop_checks", "desktop:verify:ci", "src-tauri -> target"],
     ["relay", "run_relay_checks", "relay:verify", "crates/dure-relay -> target"],
   ])("runs the existing %s workspace gate when its plan output selects it", (name, output, gate, workspace) => {
     const job = workflow.jobs[name];
@@ -727,7 +727,8 @@ describe("public CI workflow wiring", () => {
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
     expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
-    expect(job.steps.at(-1).run).toBe(`pnpm ${gate}`);
+    // The desktop job checks its stand-in after the gate; the others end with it.
+    expect(job.steps.at(name === "desktop" ? -2 : -1).run).toBe(`pnpm ${gate}`);
     expect(packageScripts[gate]).toBeTypeOf("string");
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces).toBe(workspace);
@@ -815,6 +816,65 @@ describe("public CI workflow wiring", () => {
       expect(existsSync(join(cwd, `src-tauri/${binary}-x86_64-unknown-linux-gnu`)), binary).toBe(true);
     }
     expect(existsSync(join(cwd, "dist/index.html"))).toBe(true);
+  });
+
+  it("checks the desktop app in CI with the local gate's commands, staging the Hmux runtime alone", () => {
+    const local = packageScripts["verify:push:desktop"].split(" && ");
+    expect(local).toContain("pnpm hmux:runtime:stage:dev");
+    expect(packageScripts["desktop:verify:ci"].split(" && ")).toEqual(
+      local.map((command) => (command === "pnpm hmux:runtime:stage:dev" ? "pnpm hmux:runtime:stage:dev:runtime-only" : command)),
+    );
+    expect(packageScripts["hmux:runtime:stage:dev:runtime-only"]).toBe(
+      `HMUX_STAGE_RUNTIME_ONLY=1 ${packageScripts["hmux:runtime:stage:dev"]}`,
+    );
+  });
+
+  it("stands in for the Hmux CLI in the desktop job, and fails once a check ran it", () => {
+    const { steps } = workflow.jobs.desktop;
+    const standIn = steps.findIndex((step) => step.id === "stand-in");
+    const gate = steps.findIndex((step) => step.run === "pnpm desktop:verify:ci");
+    const check = steps.findIndex((step) => step.name === "Check that no check ran the stand-in");
+    expect([standIn, check]).toEqual([gate - 1, steps.length - 1]);
+    // It also runs after a failed check, which a stand-in run may explain, but
+    // not when the stand-in step itself did not finish.
+    for (const [cancelled, outcome, runs] of [
+      [false, "success", true],
+      [true, "success", false],
+      [false, "failure", false],
+      [false, "skipped", false],
+    ]) {
+      const context = { cancelled: () => cancelled, steps: { "stand-in": { outcome } } };
+      expect(evaluateExpression(steps[check].if, context), `${cancelled} ${outcome}`).toBe(runs);
+    }
+    const cwd = repositoryFixture().cwd;
+    const runnerTemp = join(cwd, "runner-temp");
+    const githubEnv = join(cwd, "github-env");
+    mkdirSync(runnerTemp);
+    writeFileSync(githubEnv, "");
+    const environment = { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv };
+    // How GitHub runs a step: `bash -e`, or `bash -eo pipefail` with `shell: bash`.
+    const run = (step, env = environment) =>
+      spawnSync("bash", [step.shell === "bash" ? "-eo" : "-e", ...(step.shell === "bash" ? ["pipefail"] : []), "-c", step.run], {
+        cwd,
+        encoding: "utf8",
+        env,
+      });
+    expect(steps[check].shell).toBe("bash");
+    const stood = run(steps[standIn]);
+    expect(stood.status, stood.stderr).toBe(0);
+    const runs = readFileSync(githubEnv, "utf8").match(/^HMUX_STAND_IN_RUNS=(.+)$/m)[1];
+    const checked = { ...environment, HMUX_STAND_IN_RUNS: runs };
+    expect(run(steps[check], checked).status).toBe(0);
+    // Only the CLI: the runtime is staged for real.
+    const { bundle } = JSON.parse(readFileSync(resolve(repositoryRoot, "src-tauri/tauri.conf.json"), "utf8"));
+    expect(bundle.externalBin.toSorted()).toEqual(["binaries/hmux", "binaries/hmux-runtime"]);
+    const triple = spawnSync("rustc", ["-vV"], { encoding: "utf8" }).stdout.match(/^host: (.+)$/m)[1];
+    expect(existsSync(join(cwd, `src-tauri/binaries/hmux-runtime-${triple}`))).toBe(false);
+    expect(spawnSync(join(cwd, `src-tauri/binaries/hmux-${triple}`)).status).toBe(97);
+    const failed = run(steps[check], checked);
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toContain("ran the stand-in for hmux.");
+    expect(run(steps[check], { ...environment, HMUX_STAND_IN_RUNS: join(cwd, "missing") }).status).not.toBe(0);
   });
 
   it("says on the pull request's page where its macOS checks run", () => {
@@ -1355,10 +1415,13 @@ describe("public CI change planning", () => {
       expect([...checkedMainCommits(runs), ...checkedQueueEntries(runs).keys()]).toEqual(["0", "1", "2"].map((digit) => digit.repeat(40)));
     });
 
-    it("stay where a Mac alone can check the change, or where somebody asks for them", () => {
-      expect(plan(["src-tauri/src/lib.rs", "src-tauri/src/clipboard_image.rs"])).toMatchObject({
+    it("stay only where somebody asks for them, also for code that only macOS builds", () => {
+      // The queue still runs them before such a change reaches main.
+      const macOnly = plan(["src-tauri/src/lib.rs", "src-tauri/src/clipboard_image.rs"]);
+      expect(macOnly).toMatchObject({ runDesktopChecks: false, runMacosTurn: false, macosInQueue: true });
+      expect(macOnly.macosHere).toBeUndefined();
+      expect(plan(["src-tauri/src/clipboard_image.rs"], { eventName: "merge_group" })).toMatchObject({
         runDesktopChecks: true, runMacosTurn: true, macosInQueue: false,
-        macosHere: "it changes src-tauri/src/clipboard_image.rs, which only a Mac can check",
       });
       expect(plan(["hmux/crates/hmux-host/src/lib.rs"], { macosRequested: "somebody asked" })).toMatchObject({
         runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false, macosHere: "somebody asked",

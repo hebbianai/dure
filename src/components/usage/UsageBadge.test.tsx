@@ -18,6 +18,7 @@ import type { AccountProfile } from "@/types";
 
 const usageRecentMock = vi.fn();
 const usageRefreshMock = vi.fn();
+const checkBehindMock = vi.fn();
 const collectorStatusMock = vi.fn();
 const collectorInstallMock = vi.fn();
 const accountLoginIdentityMock = vi.fn();
@@ -35,6 +36,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	claudeCollectorStatus: () => collectorStatusMock(),
 	claudeCollectorInstall: () => collectorInstallMock(),
 	accountUsageProfilesSync: () => Promise.resolve(),
+	accountUsageCheckBehind: (provider: string) => checkBehindMock(provider),
 	accountLoginIdentity: (...args: unknown[]) =>
 		accountLoginIdentityMock(...args),
 }));
@@ -151,6 +153,7 @@ function seedAccounts(
 }
 
 beforeEach(() => {
+	checkBehindMock.mockResolvedValue(false);
 	createAccountDirMock.mockResolvedValue("/accounts/new-work");
 	accountPreflightMock.mockResolvedValue(undefined);
 	collectorStatusMock.mockResolvedValue("not_installed");
@@ -330,6 +333,55 @@ describe("UsageBadge", () => {
 			expect(useStore.getState().activeAccounts).toEqual({});
 		},
 	);
+
+	it.each([
+		["codex", CODEX_METER],
+		["claude", CLAUDE_METER],
+	] as const)(
+		"opening the %s popover checks again when its readings are behind",
+		async (providerId, meter) => {
+			mockUsage({ usedPercent: 10 }, { usedPercent: 20 });
+			checkBehindMock.mockResolvedValue(true);
+			let finish!: (value: unknown) => void;
+			usageRefreshMock.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					}),
+			);
+			render(<UsageBadge />);
+			fireEvent.click(await screen.findByLabelText(meter));
+			await waitFor(() =>
+				expect(usageRefreshMock).toHaveBeenCalledWith(providerId),
+			);
+			expect(checkBehindMock).toHaveBeenCalledWith(providerId);
+			const refresh = screen.getByRole("button", { name: "새로고침" });
+			expect(refresh.getAttribute("aria-busy")).toBe("true");
+			const updated = {
+				claude: provider({ usedPercent: 33 }),
+				codex: provider({ usedPercent: 44 }),
+			};
+			finish({ fiveHours: updated, twentyFourHours: updated });
+			await waitFor(() =>
+				expect(meterRing(meter).dataset.pct).toBe(
+					providerId === "claude" ? "33" : "44",
+				),
+			);
+			expect(refresh.getAttribute("aria-busy")).toBe("false");
+			expect(usageRefreshMock).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("opening a popover whose readings are on schedule refreshes nothing", async () => {
+		mockUsage({ usedPercent: 10 });
+		render(<UsageBadge />);
+		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
+		await waitFor(() => expect(checkBehindMock).toHaveBeenCalledWith("claude"));
+		const refresh = await screen.findByRole("button", { name: "새로고침" });
+		await Promise.resolve();
+		expect(refresh.getAttribute("aria-busy")).toBe("false");
+		expect(usageRefreshMock).not.toHaveBeenCalled();
+	});
 
 	it("실측 %가 없으면 compact ring을 unknown으로 두고 상단 토큰 폴백을 숨긴다", async () => {
 		mockUsage({});

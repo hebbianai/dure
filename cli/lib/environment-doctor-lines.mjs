@@ -1,0 +1,43 @@
+import { providerLifecycleExtensionLines } from "./provider-lifecycle-extensions.mjs";
+
+/** `dure doctor`'s text report: one line per dependency with its mark, and
+ * the details a person acts on below it. */
+export function environmentDoctorLines(report) {
+  const lines = [];
+  for (const dep of report.dependencies) {
+    const mark = dep.ok
+      ? "\x1b[32m✓\x1b[0m"
+      : dep.state === "unknown"
+        ? "\x1b[33m?\x1b[0m"
+        : "\x1b[31m✗\x1b[0m";
+    lines.push(`${mark} ${dep.label}` + (dep.ok ? "" : ` — ${dep.fixCommand ?? dep.guidance}`));
+    if (!dep.ok && dep.id === "terminal-launch-integration") {
+      for (const detail of dep.details) {
+        if (detail.status !== "current") {
+          lines.push(
+            `    ${detail.provider} — ${detail.requirement}` +
+              `${detail.reason === null ? "" : `: ${detail.reason}`}` +
+              `${dep.document === null ? "" : ` (${dep.document})`}`,
+          );
+        }
+      }
+    }
+    if (dep.id === "orchestration-integration") {
+      for (const detail of dep.details) {
+        for (const notice of detail.notices) lines.push(`    ${detail.provider} ${detail.version} — ${notice}`);
+      }
+    }
+    if (!dep.ok && dep.id === "backend-releases") {
+      for (const detail of dep.details) {
+        if (detail.summary) lines.push(`    ${detail.summary}`);
+      }
+    }
+    if (dep.id === "provider-lifecycle-extensions") lines.push(...providerLifecycleExtensionLines(dep));
+    if (!dep.ok && dep.id === "dure-skills") {
+      for (const detail of dep.details) {
+        if (detail.state !== "current") lines.push(`    ${detail.provider}/${detail.name} — ${detail.state}`);
+      }
+    }
+  }
+  return lines;
+}

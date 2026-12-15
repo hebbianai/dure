@@ -904,15 +904,20 @@ mod tests {
                 .map(|recipient| recipient.queue().queued_accounted_bytes())
                 .sum::<usize>();
 
-            assert!(frame.materialized_variants() <= 4);
-            assert!(elapsed < std::time::Duration::from_secs(2));
-            assert!(p95 < std::time::Duration::from_millis(10));
             eprintln!(
                 "hmux fanout recipients={count} elapsed_us={} delivery_p95_ns={} payload_variants={} queued_bytes={queued_bytes}",
                 elapsed.as_micros(),
                 p95.as_nanos(),
                 frame.materialized_variants(),
             );
+            assert!(frame.materialized_variants() <= 4);
+            assert!(elapsed < std::time::Duration::from_secs(2));
+            // With 1 or 10 recipients the 95th percentile is the slowest
+            // delivery, so one pause of this thread on a busy CI runner
+            // fails it. From 100 up it sets the slowest 5 in 100 aside.
+            if count >= 100 {
+                assert!(p95 < std::time::Duration::from_millis(10));
+            }
         }
     }
 

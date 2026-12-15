@@ -188,7 +188,7 @@ fn apply_serialized_input(
         '_,
     >,
 ) -> Result<Option<InputApplication>> {
-    let _input = lock_pty_writer_preserving_liveness(&state.pty_input_serial, "input frame");
+    let _input = state.pty_input_serial.lock("input frame");
     let mut prepared: Option<PreparedInput<'_>> = None;
     let mut mutation_generation = requested_controller_generation;
     loop {

@@ -13,7 +13,7 @@ AI コーディングエージェントのための**オープンソース・ワ
 
 **[macOS 版をダウンロード](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [ウェブサイト](https://www.dureai.dev/) &nbsp;·&nbsp; [ドキュメント](https://docs.dureai.dev/jp/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · 使い慣れたコーディングエージェント CLI とアカウントをそのまま</sub>
+<sub>Apple Silicon · Linux ベータ版 · 使い慣れたコーディングエージェント CLI とアカウントをそのまま</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · **日本語** · [Español](README.es.md) · [Français](README.fr.md) · [Português](README.pt.md)
 
@@ -93,7 +93,7 @@ Claude Code、Codex、OpenCode、Pi は、インストールされたランタ�
 | --- | --- |
 | macOS · Apple Silicon | [公式ダウンロード](https://www.dureai.dev/download/mac/) |
 | Windows | ソース公開済み。ネイティブデスクトップの検証と公開インストーラーは準備中です。 |
-| Linux · x86_64, arm64 | リリースワークフローで AppImage と Debian パッケージをビルドします。最初の公開リリースは準備中です。ターミナルペインは動作しますが、Dure CLI とエージェントのバックエンドはまだ含まれていません。 |
+| Linux · x86_64, arm64 | 公開ベータ版: AppImage または Debian パッケージを[ダウンロード](https://www.dureai.dev/download/#linux)すると、アプリから更新できます。[Linux にインストールする](https://docs.dureai.dev/jp/install#linux-にインストールする) · [制限](https://docs.dureai.dev/jp/install#linux-ベータ版の制限) |
 | iOS | ソース公開済み。実機検証と公式配布は準備中です。 |
 | Android · ARM64 | [プレビュー版 APK をダウンロード](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 以降。エミュレーターで検証済み。実機検証は未実施です。 |
 
@@ -128,7 +128,7 @@ pnpm install --frozen-lockfile
 pnpm app:dev
 ```
 
-開発用ランタイムと CLI を準備してアプリを起動します。初回のネイティブビルドには時間がかかる場合があります。ローカル `.app` のインストール、ツール設定、Windows/Linux/iOS/Android の手順は[開発環境のインストールガイド](../../CONTRIBUTING.md#development-installation)を参照してください。
+開発用ランタイムと CLI を準備してアプリを起動します。初回のネイティブビルドには時間がかかる場合があります。お使いの OS でビルド・テストできる範囲は、まず[コントリビューションガイド](../../CONTRIBUTING.md#start-here)で確認してください。ローカル `.app` のインストール、ツール設定、Windows/Linux/iOS/Android の手順は[開発環境のインストールガイド](../../CONTRIBUTING.md#development-installation)を参照してください。
 
 ## オープンソースの範囲
 

@@ -7,6 +7,7 @@ const backend = vi.hoisted(() => ({
 	trustedKeys: vi.fn(async (_opts: unknown): Promise<unknown> => ({ state: "trusted", keys: [] })),
 	given: vi.fn(async (_opts: unknown, _fingerprint: string): Promise<unknown> => ({ state: "known" })),
 	forget: vi.fn(async (_hostId: string, _removed: boolean) => 1),
+	answer: vi.fn(async (_question: unknown, _fingerprint: string, _accept: boolean): Promise<unknown> => ({ outcome: "declined" })),
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
@@ -15,11 +16,11 @@ vi.mock("@/lib/ipc", async (original) => ({
 	sshHostTrustedKeys: backend.trustedKeys,
 	sshHostKeyGiven: backend.given,
 	sshHostKeysForget: backend.forget,
+	sshHostKeyAnswer: backend.answer,
 }));
 
-const { sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } = await import(
-	"./sshHostTrust"
-);
+const { answerSshHostKeyAsk, sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } =
+	await import("./sshHostTrust");
 
 const host: SshHostConfig = {
 	id: "host-vm1",
@@ -64,10 +65,12 @@ describe("questions about a Host's key", () => {
 	it("go where the Host's connections go, with nothing it logs in with", async () => {
 		await sshHostKeyCheckOf({ ...host, keyPath: "~/.ssh/id_vm" });
 		await sshHostTrustedKeysOf(host);
+		await answerSshHostKeyAsk(host, `SHA256:${"k".repeat(43)}`, false);
 
-		for (const ask of [backend.keyCheck, backend.trustedKeys]) {
+		for (const ask of [backend.keyCheck, backend.trustedKeys, backend.answer]) {
 			const [question] = ask.mock.calls[0];
-			// The app refuses any other field.
+			// The app refuses any other field. The Host's ID names the card
+			// that asks about an unknown key.
 			expect(question).toEqual({
 				host: "vm.example.test",
 				port: 2222,
@@ -75,8 +78,10 @@ describe("questions about a Host's key", () => {
 				auth: "password",
 				sshConfigAlias: "vm",
 				knownHostsName: "vm-trust",
+				hostId: "host-vm1",
 			});
 		}
+		expect(backend.answer).toHaveBeenCalledWith(expect.anything(), `SHA256:${"k".repeat(43)}`, false);
 		expect(backend.supports).toHaveBeenCalledWith("ssh.host-trust-v1");
 	});
 

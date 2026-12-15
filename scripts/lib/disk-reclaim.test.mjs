@@ -1775,6 +1775,7 @@ describe("build storage admission", () => {
     const reservationRoot = make("build-storage-reservations");
     const options = {
       cwd: repository,
+      environment: { DURE_SHARED_BUILD_HOST: "1" },
       floorBytes,
       goalBytes: floorBytes,
       label: "fixture build",
@@ -1813,6 +1814,7 @@ describe("build storage admission", () => {
     let reclaimed = 0;
     const result = ensureHeadroom({
       cwd: repository,
+      environment: { DURE_SHARED_BUILD_HOST: "1" },
       floorBytes: 0,
       goalBytes: 0,
       label: "low-space fixture",

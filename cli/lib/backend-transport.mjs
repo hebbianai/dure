@@ -14,7 +14,7 @@ import {
 } from "./backend-transport-error.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { randomUUID } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
 import { isReadable } from "node:stream";
@@ -36,6 +36,12 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_BACKEND_TRANSPORT_LARGE_RESPONSE_BYTES = 2 * 1024 * 1024;
 const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
 export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
+/** What the gateway on a profile's host exits with when another generation of
+ * the backend replaced the one the profile pins (#1932). dure-app-protocol
+ * embeds the same JSON integer for the gateway that sends it. */
+const GATEWAY_BACKEND_REPLACED_STATUS = JSON.parse(
+  readFileSync(new URL("./backend-gateway-replaced-status.json", import.meta.url), "utf8"),
+);
 const GENERATION = /^[A-Za-z0-9](?:[A-Za-z0-9._:-]{0,126}[A-Za-z0-9])?$/;
 const OPERATION_DISPOSITIONS = new Set([
   "unassigned",
@@ -46,6 +52,30 @@ const OPERATION_DISPOSITIONS = new Set([
 
 function fail(code, options) {
   throw new BackendTransportError(code, options);
+}
+
+/** The backend `profile` pins was replaced on its host: the gateway there said
+ * so, or the same backend answered at another generation. An SSH profile can
+ * be pinned to the new one. */
+function failBackendReplaced(profile) {
+  fail("backend_transport_generation_mismatch", {
+    details:
+      profile.transport.kind === "ssh"
+        ? { nextStep: `Run \`dure backend repin ${profile.id}\` to pin the backend running there now` }
+        : undefined,
+  });
+}
+
+/** Whether a failed exchange is the gateway saying the backend was replaced.
+ * Only the gateway's own command gives that status meaning. */
+function gatewayFoundReplacement(profile, exchange) {
+  return (
+    profile.transport.kind === "ssh" &&
+    profile.transport.endpoint.kind === "unix_socket" &&
+    exchange?.kind === "nonzero" &&
+    !exchange.signal &&
+    exchange.code === GATEWAY_BACKEND_REPLACED_STATUS
+  );
 }
 
 function assertRecord(value, code = "backend_transport_malformed_response") {
@@ -282,9 +312,7 @@ function validateBackendHandshake(
   if (backend.id !== profile.expected.backendId) {
     fail("backend_transport_backend_mismatch");
   }
-  if (backend.generation !== profile.expected.generation) {
-    fail("backend_transport_generation_mismatch");
-  }
+  if (backend.generation !== profile.expected.generation) failBackendReplaced(profile);
   if (!validProtocolVersion(backend.protocol)) {
     fail("backend_transport_malformed_response");
   }
@@ -789,6 +817,7 @@ export async function performBackendProfileRequest(
     fail("backend_transport_endpoint_unsupported");
   }
   if (exchange?.kind !== "success") {
+    if (gatewayFoundReplacement(profile, exchange)) failBackendReplaced(profile);
     mapExchangeFailure(
       exchange ?? { kind: "unavailable" },
       profile.transport.kind,

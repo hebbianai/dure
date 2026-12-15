@@ -10,6 +10,7 @@ import type { Agent, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	takeBackSshHostKeys: vi.fn(async (_hostId: string, _how: { removed: boolean }) => 0),
+	markSshHostRegistered: vi.fn(async (_hostId: string) => {}),
 	captureGitCheckoutInstance: vi.fn(),
 	locateGitCheckoutPaths: vi.fn(),
 	createRuntimeClient: vi.fn(),
@@ -122,6 +123,7 @@ vi.mock("@/lib/ipc/sessions", async (importOriginal) => ({
 vi.mock("@/lib/ssh/sshHostTrust", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/ssh/sshHostTrust")>()),
 	takeBackSshHostKeys: mocks.takeBackSshHostKeys,
+	markSshHostRegistered: mocks.markSshHostRegistered,
 }));
 
 import {
@@ -3116,6 +3118,31 @@ describe("resource lifecycle for managed Hmux agents", () => {
 		).rejects.toThrow("can't be locked");
 		expect(mocks.durableRemove).not.toHaveBeenCalled();
 		expect(useStore.getState().sshHosts).toEqual([host]);
+	});
+
+	it("marks a Host still listed after its removal failed as registered, so it takes keys again", async () => {
+		const host: SshHostConfig = {
+			id: "remote-1",
+			name: "Remote",
+			host: "backend.example.test",
+			port: 22,
+			user: "dure",
+			auth: "auto",
+		};
+		useStore.setState({ agents: [], projects: [], sshHosts: [host] });
+		mocks.markSshHostRegistered.mockClear();
+		mocks.durableRemove.mockRejectedValueOnce(new Error("storage is busy"));
+
+		await expect(
+			executeSshHostRemoval(planSshHostRemoval(host.id)),
+		).rejects.toThrow("storage is busy");
+		expect(mocks.takeBackSshHostKeys).toHaveBeenCalledWith(host.id, { removed: true });
+		expect(mocks.markSshHostRegistered).toHaveBeenCalledWith(host.id);
+
+		// A removal that went through leaves it marked removed.
+		mocks.markSshHostRegistered.mockClear();
+		await executeSshHostRemoval(planSshHostRemoval(host.id));
+		expect(mocks.markSshHostRegistered).not.toHaveBeenCalled();
 	});
 
 	it("keeps a project when standalone termination is superseded", async () => {

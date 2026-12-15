@@ -1,9 +1,9 @@
 ---
 title: "Dure 설치와 업데이트"
-description: "현재 Mac 베타를 설치하고 에이전트를 준비한 뒤 최신 버전으로 업데이트합니다."
+description: "현재 Mac 또는 Linux 베타를 설치하고 에이전트를 준비한 뒤 최신 버전으로 업데이트합니다."
 ---
 
-Dure 공개 베타는 **Apple silicon Mac**에서 사용할 수 있습니다. 코딩 에이전트 CLI와 해당 제공자 계정을 준비하세요. Dure에는 모델 구독이 포함되어 있지 않습니다.
+Dure 공개 베타는 **Apple silicon Mac**과 **x86_64·arm64 Linux**에서 사용할 수 있습니다. 코딩 에이전트 CLI와 해당 제공자 계정을 준비하세요. Dure에는 모델 구독이 포함되어 있지 않습니다.
 
 ## Mac 앱 설치
 
@@ -36,6 +36,27 @@ Homebrew는 공식 저장소 밖의 tap에 있는 cask를 그 tap을 신뢰하�
 
 Dure에는 자체 업데이트 흐름(아래 설명)이 있어 일반 `brew upgrade`는 Dure를 건너뜁니다. Homebrew로 업데이트하려면 cask를 지정해 `brew upgrade --cask hebbianai/tap/dure`를 실행하세요.
 
+## Linux에 설치
+
+Linux용 Dure는 glibc 2.35 이상인 x86_64·arm64 컴퓨터(예: Ubuntu 22.04 이상, Debian 12)를 위한 공개 베타입니다. 모든 릴리스에 두 아키텍처용 Debian 패키지와 AppImage가 있습니다.
+
+1. 내 컴퓨터에 맞는 파일을 내려받습니다. `uname -m`을 실행하면 `x86_64` 또는 `aarch64`가 출력됩니다. 아래 링크는 항상 최신 릴리스를 내려받으며, 모든 파일은 Dure [릴리스](https://github.com/hebbianai/dure/releases)에 있습니다.
+   - x86_64: [Debian 패키지](https://www.dureai.dev/download/linux/x86_64/deb/) 또는 [AppImage](https://www.dureai.dev/download/linux/x86_64/appimage/)
+   - arm64 (`aarch64`): [Debian 패키지](https://www.dureai.dev/download/linux/arm64/deb/) 또는 [AppImage](https://www.dureai.dev/download/linux/arm64/appimage/)
+2. 설치합니다.
+   - **Debian 패키지**(Ubuntu, Debian과 이를 기반으로 한 배포판): 내려받은 폴더에서 `sudo apt install ./Dure_<version>_amd64.deb`를 실행합니다. 파일 이름은 내려받은 파일에 맞게 바꾸세요. 그런 다음 애플리케이션 메뉴에서 **Dure**를 열거나 `dure-desktop`을 실행합니다.
+   - **AppImage**(그 밖의 배포판): `~/Applications`처럼 내가 소유한 폴더로 옮기고, `chmod +x`로 실행 권한을 준 뒤 엽니다. FUSE 3(`fusermount3`)과 데스크톱 배포판에 들어 있는 GTK·그래픽 라이브러리가 필요합니다.
+
+릴리스 페이지에는 파일마다 SHA-256 다이제스트가 표시됩니다. `sha256sum <파일>`로 내려받은 파일의 다이제스트를 출력해 비교하세요.
+
+Dure는 처음 시작할 때 명령줄 도구를 홈 디렉터리에 설치하며, Dure의 터미널에서는 바로 `dure`를 쓸 수 있습니다. 다른 터미널에서도 `dure`를 쓰려면 `~/.local/share/hebbian-ide-cli/current/bin/dure install --global`을 한 번 실행하세요. `dure`가 `~/.local/bin`에 추가되며, 대부분의 배포판은 다음 로그인부터 이 폴더를 `PATH`에 넣습니다.
+
+### Linux 베타의 제한
+
+- Linux용 Dure는 가상 디스플레이에서 Ubuntu 22.04, 24.04와 Debian 12로 확인했습니다. arm64 데스크톱 컴퓨터나 GPU가 있는 데스크톱, Wayland 세션에서는 아직 확인하지 않았습니다.
+- 팀 채팅 알림은 메시지가 삭제된 뒤에도 시스템 알림 목록에 남습니다. macOS에서는 Dure가 알림을 거둬들입니다.
+- 채팅 에이전트의 Claude 프로세스가 턴 사이에 종료될 수 있습니다. 그러면 채팅에 세션이 종료되었다고 표시되고 입력한 내용은 초안으로 남습니다. **Resume**을 누르면 같은 대화로 다시 시작합니다.
+
 ## 코딩 에이전트 준비
 
 사용할 에이전트를 설치하고 로그인합니다. 일반 터미널에서 `claude`, `codex`, `kimi` 등 해당 명령이 실행되는지 확인하세요. Dure의 **Settings → Agent CLI**에서 감지된 도구와 설정 동작을 볼 수 있습니다.
@@ -46,7 +67,9 @@ Dure에는 자체 업데이트 흐름(아래 설명)이 있어 일반 `brew upgr
 
 **Settings → General**에서 설치된 버전을 확인하고 **Check for updates**를 선택하세요. 새 베타가 있으면 안내를 읽고 다운로드와 설치를 진행합니다. 업데이트 확인만으로 설치하거나 앱을 재시작하지는 않습니다.
 
-이 업데이트 흐름이 없는 이전 베타는 한 번 수동으로 교체해야 합니다. 현재 DMG를 내려받고 기존 앱을 종료한 뒤 응용 프로그램 폴더의 Dure를 교체하고 다시 실행하세요. 업데이트 전에는 진행 중인 작업과 [세션 상태](/ko/session-model)를 확인하세요. 복구는 같은 프로세스의 연속 실행과 다릅니다.
+Linux에서는 **Install and restart**가 설치한 사본을 업데이트합니다. AppImage는 같은 파일 이름으로 제자리에서 교체되므로 쓰기 권한이 있는 폴더에 두세요. Debian 패키지는 직접 패키지를 설치할 때처럼 시스템이 비밀번호를 물은 뒤 설치됩니다. Dure가 다시 시작하는 동안에도 에이전트는 계속 실행됩니다.
+
+이 업데이트 흐름이 없는 이전 Mac 베타는 한 번 수동으로 교체해야 합니다. 현재 DMG를 내려받고 기존 앱을 종료한 뒤 응용 프로그램 폴더의 Dure를 교체하고 다시 실행하세요. 업데이트 전에는 진행 중인 작업과 [세션 상태](/ko/session-model)를 확인하세요. 복구는 같은 프로세스의 연속 실행과 다릅니다.
 
 <Accordion title="macOS에 보안 경고나 앱 손상 경고가 표시될 때">
   위 공식 링크에서 받은 파일인지 확인하세요. 앱이 손상되었다는 경고라면 새로 다운로드하고 릴리스 정보를 대조하세요. 경고 내용에 맞는 [Apple 안내](https://support.apple.com/en-us/102445)를 따르세요. macOS 보안 기능을 끄거나 악성 소프트웨어로 표시된 파일을 강제로 열지 마세요.

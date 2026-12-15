@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { devHmuxToolPaths } from "./app-channel.mjs";
 import { DEV_HMUX_STANDALONE_OPERATION_CAPABILITY } from "./dev-hmux-operation-contract.mjs";
 import { ensureDevHmuxTool } from "./dev-hmux-tool.mjs";
@@ -212,6 +212,40 @@ process.stderr.write("x".repeat(2 * 1024 * 1024));
         timeoutMs: 5_000,
       }),
     ).toBe(realpathSync(executable));
+  });
+
+  it("admits the preparation build under its parent's storage policy", () => {
+    const home = mkdtempSync(join(tmpdir(), "dure-dev-hmux-policy-home-"));
+    const root = mkdtempSync(join(tmpdir(), "dure-dev-hmux-policy-root-"));
+    roots.push(home, root);
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    writeFileSync(
+      join(root, "scripts", "run-with-build-storage.mjs"),
+      `const keys = ["DURE_SHARED_BUILD_HOST", "DURE_BUILD_FLOOR_GIB", "DURE_BUILD_PRESERVE_CACHES", "DURE_PRIVATE_FIXTURE"];
+process.stderr.write(JSON.stringify(Object.fromEntries(keys.map((key) => [key, process.env[key] ?? null]))));
+process.exit(3);
+`,
+    );
+    vi.stubEnv("DURE_SHARED_BUILD_HOST", "1");
+    vi.stubEnv("DURE_BUILD_FLOOR_GIB", "25");
+    vi.stubEnv("DURE_BUILD_PRESERVE_CACHES", "1");
+    vi.stubEnv("DURE_PRIVATE_FIXTURE", "not passed on");
+    try {
+      expect(() => ensureDevHmuxTool({
+        root,
+        home,
+        channel: "dev-prepare-policy-1234567890",
+        expectedBuildId: "0.1.4+dev.prepare-policy",
+        timeoutMs: 5_000,
+      })).toThrow(JSON.stringify({
+        DURE_SHARED_BUILD_HOST: "1",
+        DURE_BUILD_FLOOR_GIB: "25",
+        DURE_BUILD_PRESERVE_CACHES: "1",
+        DURE_PRIVATE_FIXTURE: null,
+      }));
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("bounds a hung exact-build preparation", () => {

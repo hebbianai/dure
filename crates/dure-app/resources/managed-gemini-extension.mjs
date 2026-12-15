@@ -20,7 +20,7 @@ const files = {
 export function prepareGeminiExtension(directory, environment = process.env) {
   const home = environment.GEMINI_CLI_HOME || environment.HOME || os.homedir();
   if (!path.isAbsolute(home)) throw new Error("Gemini home must be absolute");
-  prepareHookExtension(directory, path.join(home, ".gemini"), files, "gemini-extension.json");
+  prepareHookExtension(directory, path.join(home, ".gemini", "extensions"), files);
   return path.join(directory, "managed-gemini-hook.mjs");
 }
 

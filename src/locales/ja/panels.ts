@@ -143,7 +143,6 @@ export const panels: Record<string, string> = {
 	"panels.diff.fileList.resize": "ファイル一覧の幅を調整",
 	"panels.diff.fileList.show": "ファイル一覧を表示",
 	"panels.diff.inlineView": "インライン表示",
-	"panels.diff.localOnly": "Diff pane は現在ローカルワークツリー専用です（SSH リモートは未サポート）",
 	"panels.diff.noChangesVsBase": "基準ブランチとの差分はありません",
 	"panels.diff.noWorkingDirectory": "Diff を確認する作業パスがありません",
 	"panels.diff.sideBySideView": "左右に並べて表示",

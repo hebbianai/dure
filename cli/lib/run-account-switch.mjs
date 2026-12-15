@@ -3,6 +3,7 @@ import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { formatDuration } from "./hub-run-records.mjs";
 import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
@@ -10,14 +11,19 @@ import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
-import { isSourceBusyRefusal, refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
+  withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Prepare an exact invocation of the existing UI/backend transition for the
  * registered account an ID or name selects. This
- * adapter owns no credential registry or retry policy; `native` reaches the
- * local Hmux only to restart a target that exited as it started. */
+ * adapter owns no credential registry; `native` reaches the local Hmux only to
+ * restart a target that exited as it started. With `whenIdle` (the options
+ * of retryWhileSourceBusy, plus `onWaiting` and `environment`) an Apply refused
+ * because the source is busy is sent again until the backend answers
+ * otherwise, and `onWaiting` hears each new reason it waits on, as the event
+ * formatAccountSwitchWaiting prints. */
 export async function collectRunAccountSwitch({
-  run, observation, account: requested, confirmRestart, backend, requestBackend, native = {},
+  run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -80,39 +86,75 @@ export async function collectRunAccountSwitch({
     status: statusCommand(run.agentId, backend),
   } };
   if (!confirmRestart) return prepared;
-  const report = await collectAgentRuntimeCommand({
+  if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
+    return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
+      "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
+  }
+  // The conversation the switch keeps. A running source goes on while the
+  // command waits: its Host may follow a successor conversation (Claude's
+  // /clear), which a refused try records on its binding, and something else
+  // may change its runtime. So before each later try the runtime is read
+  // again, and the try goes only to the selection it shows.
+  let conversation = source?.providerConversationRef;
+  const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
     expectedRevision: sourceRevision, requestId,
     resolveBackend: async () => backend, requestBackend,
   });
+  // A report for a try that sent nothing; it ends the wait as refused.
+  const unsent = (error) => ({ ok: false, unsent: true, error });
+  const observeSource = async () => {
+    const current = await collectAgentRuntimeCommand({ args: ["get", run.agentId],
+      resolveBackend: async () => backend, requestBackend });
+    if (!current.ok) return unsent(current.error);
+    const latest = current.result.state === "stable" ? current.result.receipt : undefined;
+    if (latest?.selectionRevision !== sourceRevision || typeof latest.providerConversationRef !== "string" ||
+        !latest.providerConversationRef.trim()) {
+      return unsent({ code: "account_switch_source_changed", message: "This Agent's runtime changed while the " +
+        "command waited (another switch, a resume or automatic recovery), so it sent nothing more." });
+    }
+    conversation = latest.providerConversationRef;
+    return undefined;
+  };
+  const tried = whenIdle ? await retryWhileSourceBusy(send, {
+    ...whenIdle, beforeRetry: closed ? undefined : observeSource, onBusy: (error) => whenIdle.onWaiting?.({ schemaVersion: 1, kind: "dure.runs.switch_account.waiting",
+      agentId: run.agentId, account, ...(accountLabel ? { accountLabel } : {}),
+      error: withSourceBusyGuidance(error, run.providerId, mode, "wait") }),
+  }) : { report: await send() };
+  const { waited } = tried;
+  const report = tried.report ?? unsent({ code: "account_switch_interrupted",
+    message: "Interrupted before the switch was sent. Nothing was stopped or switched." });
+  const applied = waited ? { ...prepared, waited } : prepared;
   // Busy is refused before admission: nothing changed, and the same retry
   // command remains valid once the session is idle.
-  if (isSourceBusyRefusal(report.error)) {
-    return { ...prepared, ok: false, state: "refused", execution: "refused",
+  if (report.unsent || isSourceBusyRefusal(report.error)) {
+    return { ...applied, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
   if (report.error?.remoteCode === "agent_runtime_repair_required") {
-    return { ...prepared, ok: false, state: "exited", execution: "failed",
+    return { ...applied, ok: false, state: "exited", execution: "failed",
       error: { ...report.error, message: "The provider did not start on the new account, so nothing is running now. " +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
   }
-  if (!report.ok) return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
+  if (!report.ok) return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
   const receipt = report.result.receipt;
   // The backend binds a stopped source's successor to that source's
   // conversation; the CLI cannot observe it before the restart.
   if (receipt.providerId !== run.providerId || (closed
     ? receipt.selectionRevision <= sourceRevision
-    : receipt.providerConversationRef !== source.providerConversationRef)) {
-    return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed",
+    : receipt.providerConversationRef !== conversation)) {
+    return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed",
       error: { code: "account_switch_receipt_mismatch", message: "Inspect the retained status command; the requested conversation was not confirmed." } };
   }
   // Every switch selects a new revision; the backend answers a source it
   // kept, because it already used this login, with that source's revision.
-  if (!closed && receipt.selectionRevision === sourceRevision) return { ...unchanged, result: report.result };
-  const completed = { ...prepared, state: "completed", execution: "completed",
+  if (!closed && receipt.selectionRevision === sourceRevision) {
+    return { ...unchanged, ...(waited ? { waited } : {}), result: report.result };
+  }
+  const completed = { ...applied, state: "completed", execution: "completed",
     conversationId: receipt.providerConversationRef ?? null, result: report.result };
   // The backend commits a Terminal target whose provider exited as it started,
   // so recovery can resume it; without an app nothing else would. Restart it
@@ -151,7 +193,7 @@ const SOURCE_PREVIEW = {
   stopped: "This Agent is stopped. Apply restarts it with this account and its retained conversation.",
   running: "Apply restarts this Agent's provider process with this account and the same conversation. " +
     "Background work the session started (shells, subagents or workflows) ends with the old process " +
-    "and is not resumed, so let it finish before you apply.",
+    "and is not resumed, so let it finish before you apply, or add --when-idle to switch as soon as it is idle.",
 };
 /** Only a Terminal session switches while it has something scheduled. */
 const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the switch, " +
@@ -161,7 +203,8 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
   preview: (_report, reference, account) => [`Apply: ${switchCommandLine(reference, account)}`],
-  refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`],
+  refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`,
+    `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, "--when-idle")}`],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,
@@ -184,8 +227,23 @@ const NEXT_STEPS = {
   ],
 };
 
-const switchCommandLine = (reference, account) =>
-  runCommandLine(reference, "switch-account", "--account", account, "--confirm-restart");
+const switchCommandLine = (reference, account, ...options) =>
+  runCommandLine(reference, "switch-account", "--account", account, "--confirm-restart", ...options);
+
+/** How a --when-idle wait ended, by `report.waited.outcome`; an Apply the
+ * backend admitted at once waited for nothing. */
+const WAITED = {
+  answered: ({ waitedMs, tries }) => tries > 1 ? [`Waited ${formatDuration(waitedMs)} while the session was busy.`] : [],
+  timed_out: ({ waitedMs }) => [`Waited ${formatDuration(waitedMs)}, and the session was still not idle.`],
+  interrupted: ({ waitedMs }) => [`Stopped waiting after ${formatDuration(waitedMs)}.`],
+};
+
+/** What --when-idle prints while it waits, for each reason it waits on: that
+ * reason and the work the refusal names. `--json` prints the event itself. */
+export function formatAccountSwitchWaiting(event, reference) {
+  return [`${reference.name}: waiting to switch to account ${event.accountLabel ?? event.account} until the session is idle`,
+    `${refusalLabel(event.error)}: ${namedMessage(event.error.message, reference)}`].join("\n");
+}
 
 export function formatRunAccountSwitch(report, reference) {
   const account = report.accountLabel ?? report.account;
@@ -196,6 +254,7 @@ export function formatRunAccountSwitch(report, reference) {
       report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
+    ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +
       namedMessage(report.error.message ?? "Account switch failed", reference)] : []),
     ...(NEXT_STEPS[report.state]?.(report, reference, account) ?? []),
