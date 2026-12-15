@@ -23,10 +23,10 @@ use crate::{BackendDispatchError, ServiceState};
 pub(crate) const INTRODUCE: &str = "client_link.introduce";
 pub(crate) const RECORD_RUN: &str = "client_link.record_run";
 pub(crate) const RUNS: &str = "client_link.runs";
+pub(crate) const CLIENT: &str = "client_link.client";
 
 /// The most child agents one `client_link.runs` read asks about.
 const MAX_CHILDREN: usize = 128;
-pub(crate) const CLIENT: &str = "client_link.client";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

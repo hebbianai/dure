@@ -34,8 +34,11 @@ export function clientLinkRunsUnsupported(error: unknown): boolean {
 	);
 }
 
-/** The recorded Runs whose child is one of `agentIds`: at most 128, as the
- * backend bounds a read, which the manager link batches keep to. */
+/** The most child agents one read asks about, as the backend bounds it. */
+const READ_BATCH = 128;
+
+/** The recorded Runs whose child is one of `agentIds`, read in batches the
+ * backend takes. */
 export async function readRecordedRuns(
 	agentIds: readonly string[],
 	invokeCommand?: DureBackendInvoke,
@@ -50,18 +53,23 @@ export async function readRecordedRuns(
 		requestFailedCode: "client_link_runs_transport_failed",
 		requestFailedMessage: "ipc.dureRun.requestFailed",
 	});
-	const response = await request(
-		OPERATION,
-		{ schemaVersion: 1, agentIds: [...agentIds] },
-		{ kind: "complete_selected_snapshot" },
-	);
-	const runs = parseRecordedRuns(response.result, new Set(agentIds));
-	if (!runs) {
-		throw new DureBackendRequestError(
-			"client_link_runs_response_invalid",
-			t("ipc.dureRun.invalidResponse"),
-			{ kind: "contract" },
+	const runs: RecordedRunV1[] = [];
+	for (let offset = 0; offset < agentIds.length; offset += READ_BATCH) {
+		const batch = agentIds.slice(offset, offset + READ_BATCH);
+		const response = await request(
+			OPERATION,
+			{ schemaVersion: 1, agentIds: batch },
+			{ kind: "complete_selected_snapshot" },
 		);
+		const read = parseRecordedRuns(response.result, new Set(batch));
+		if (!read) {
+			throw new DureBackendRequestError(
+				"client_link_runs_response_invalid",
+				t("ipc.dureRun.invalidResponse"),
+				{ kind: "contract" },
+			);
+		}
+		runs.push(...read);
 	}
 	return runs;
 }

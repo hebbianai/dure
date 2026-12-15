@@ -187,6 +187,63 @@ describe("a Run an agent of this computer started on a remote backend", () => {
 		stop();
 	});
 
+	it("stands over a parent the remote reports, also once the list loses it", async () => {
+		const f = fixture([chatAgent("worker-there", "build-box")]);
+		f.read.mockImplementation(async () => ({
+			links: new Map([
+				["worker-there", { runParent: { agentId: "someone-else" } }],
+			]),
+			unread: new Set<string>(),
+			choices: true,
+		}));
+		f.readRecordedRuns.mockResolvedValue([
+			{
+				profileId: "build-box",
+				childAgentId: "worker-there",
+				parentAgentId: "lead-here",
+			},
+		]);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.agent("worker-there")?.runParent).toEqual({
+			agentId: "lead-here",
+		});
+		// A list rehydrated without it gets this computer's parent back.
+		f.setAgents([chatAgent("worker-there", "build-box")]);
+		await settle();
+		expect(f.agent("worker-there")?.runParent).toEqual({
+			agentId: "lead-here",
+		});
+		stop();
+	});
+
+	it("asks again when this computer's record couldn't be read for now", async () => {
+		const f = fixture([chatAgent("worker-there", "build-box")]);
+		f.read.mockImplementation(async () => nothingRecorded());
+		f.readRecordedRuns
+			.mockRejectedValueOnce(
+				new DureBackendRequestError("backend_transport_queue_timeout", "busy", {
+					kind: "transport",
+				}),
+			)
+			.mockResolvedValue([
+				{
+					profileId: "build-box",
+					childAgentId: "worker-there",
+					parentAgentId: "lead-here",
+				},
+			]);
+		const stop = installAgentManagerLinkSync(f.deps);
+		await settle();
+		expect(f.agent("worker-there")?.runParent).toBeUndefined();
+		await f.tick();
+		expect(f.agent("worker-there")?.runParent).toEqual({
+			agentId: "lead-here",
+		});
+		expect(f.readRecordedRuns).toHaveBeenCalledTimes(2);
+		stop();
+	});
+
 	it("isn't read again from a backend of this computer that keeps no such record", async () => {
 		const f = fixture([chatAgent("worker-there", "build-box")]);
 		f.read.mockImplementation(async () => nothingRecorded());
