@@ -1717,7 +1717,7 @@ describe("dure run and spawn CLI", () => {
     });
     expect(
       resolveRunPresentationTarget({
-        registry: { ...projection, state: "truncated" },
+        registry: { ...projection, state: "partial" },
         environment,
       }),
     ).toMatchObject({ state: "requested", spaceId: "space-a" });

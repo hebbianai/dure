@@ -9,8 +9,8 @@ use agent_orchestration::contract::{
     TransitionDeliveryWakeRequest,
 };
 use agent_orchestration::domain::{
-    DecisionAnswer, InteractionSender, MessagePurpose, ResponseSpec, SenderAgentRef,
-    SenderSelector, WakeEffectRef, WakeReasonCode,
+    DecisionAnswer, InteractionRecord, InteractionSender, MessagePurpose, RemoteSender,
+    ResponseSpec, SenderAgentRef, SenderSelector, WakeEffectRef, WakeReasonCode,
 };
 use agent_orchestration::ports::ReadEventsStoreRequest;
 
@@ -36,6 +36,7 @@ fn sender(agent: &str) -> Option<InteractionSender> {
         agent: Some(SenderAgentRef::new(agent).unwrap()),
         label: None,
         replace_key: None,
+        remote: None,
     })
 }
 
@@ -1022,6 +1023,7 @@ async fn reads_across_dispatches_and_participants_match_the_whole_history() {
         agent: Some(SenderAgentRef::new("agent-lead").unwrap()),
         label: None,
         replace_key: Some("status".into()),
+        remote: None,
     });
     for (index, at_ms) in [(0, 3_000), (1, 3_100)] {
         let opened = service
@@ -1151,4 +1153,54 @@ async fn reads_across_dispatches_and_participants_match_the_whole_history() {
             batch_matching_whole_history(&store, &first, requests).await;
         }
     }
+}
+
+/// Schema 78 to 79: a Message's sender can be an agent on another backend,
+/// as a link read it (#1799). A store from before opens at the current
+/// version, and such a sender reads back as it was recorded, beside the
+/// label that groups it.
+#[tokio::test]
+async fn schema_seventy_eight_opens_and_keeps_a_remote_sender() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("domain.sqlite");
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    sqlx::query("UPDATE store_metadata SET schema_version = 78")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    store.close().await;
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        store.schema_info().schema_version,
+        dure_app::CURRENT_STORE_SCHEMA_VERSION
+    );
+    let (_, context) = first_dispatch(&store, "remote-sender").await;
+    let sender = InteractionSender::remote(RemoteSender {
+        profile_id: "build-box".into(),
+        agent_id: "agent-remote-1".into(),
+        name: Some("claude-3".into()),
+    });
+    store
+        .interaction_service()
+        .open(message(
+            &context,
+            Revision::INITIAL,
+            "message.client-link.remote-1",
+            Some(sender.clone()),
+            1_000,
+        ))
+        .await
+        .unwrap();
+    let (record,): (String,) =
+        sqlx::query_as("SELECT record_json FROM workflow_interactions WHERE interaction_id = ?1")
+            .bind("message.client-link.remote-1")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+    let record: InteractionRecord = serde_json::from_str(&record).unwrap();
+    assert_eq!(record.common().sender.as_ref(), Some(&sender));
+    assert_eq!(
+        SenderSelector::of(record.common().sender.as_ref()),
+        SenderSelector::Label("an agent on build-box".into())
+    );
 }

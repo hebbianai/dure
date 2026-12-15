@@ -1152,11 +1152,12 @@ process.stdout.write(JSON.stringify({
         kind: "dure.backend_profiles.add",
         profile: { id: "vm-1", expected: { generation: GENERATION } },
       });
-      // Once to connect, again before each of its two dials (the
-      // descriptor and the ping), and on each side of the copy's write, so a
-      // key the person stopped trusting meanwhile is never used or pinned.
+      // Once to connect, again before each of its four dials (the
+      // descriptor, the ping, and the instance and release the pin records),
+      // and on each side of the copy's write, so a key the person stopped
+      // trusting meanwhile is never used or pinned.
       expect(requests).toEqual(
-        Array.from({ length: 5 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
+        Array.from({ length: 7 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
       );
       const tested = await run(["profiles", "test", "vm-1", "--json"], environment);
       expect(JSON.parse(tested.stdout)).toMatchObject({

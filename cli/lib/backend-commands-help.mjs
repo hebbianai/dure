@@ -48,8 +48,11 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "repin",
-      usage: ["dure backend repin <ID> [--json]"],
-      summary: ["Pin profile ID to the backend now running on its host"],
+      usage: ["dure backend repin <ID> [--if-updated] [--json]"],
+      summary: [
+        "Pin profile ID to the backend now running on its host;",
+        "--if-updated only when it is the same instance, same or newer release",
+      ],
     },
     {
       name: "prepare",

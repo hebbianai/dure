@@ -386,6 +386,8 @@ fn capture_login_environment(
         .args(["-lc", "env -0"])
         .current_dir(cwd)
         .stdin(Stdio::null());
+    // The person's programs run with what this captures.
+    hebbian_bounded_process::person_launch::restore(&mut command);
     apply_terminal_environment(&mut command, terminal_environment);
     let output = run_command(&mut command, timeout, MAX_ENVIRONMENT_OUTPUT)?;
     if !output.status.success() {
@@ -623,6 +625,7 @@ fn capture_interactive_path(
         .args(["-i", "-l", "-c", &script])
         .current_dir(cwd)
         .stdin(Stdio::null());
+    hebbian_bounded_process::person_launch::restore(&mut command);
     apply_terminal_environment(&mut command, terminal_environment);
     let output = run_command_in_new_session(&mut command, timeout, MAX_ENVIRONMENT_OUTPUT)?;
     interactive_path_from_output(&output.stdout).ok_or_else(|| {

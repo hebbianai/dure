@@ -129,7 +129,7 @@ function delegationIdempotency(
  * authority, and the backend binding verifies both. */
 function registryCoordinator(registry, session) {
   const agents =
-    (registry?.state === "available" || registry?.state === "truncated") &&
+    (registry?.state === "available" || registry?.state === "partial") &&
     Array.isArray(registry.agents)
       ? registry.agents
       : [];

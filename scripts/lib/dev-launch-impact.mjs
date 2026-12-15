@@ -40,6 +40,7 @@ export function devDeployRequiresChildRestart(impact) {
 
 export const DEV_PARENT_SOURCE_PATHS = Object.freeze([
   ...WINDOWS_JOB_SOURCE_PATHS,
+  "cli/lib/agent-registry-file.mjs",
   "cli/lib/fd-verified-read.mjs",
   "scripts/run-dev-app.mjs",
   "scripts/run-dev-launch-child.mjs",

@@ -46,9 +46,7 @@ use super::deliver::{
     UNREAD_COUNTS_FOR_MS, keep, lock,
 };
 use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
-use super::message::{
-    EntryKey, Kind, frame_relay, relay_sender_label, relay_source, waiting_patterns,
-};
+use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender, waiting_patterns};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
@@ -144,7 +142,7 @@ async fn deliver_here(
                 ids: key.ids_for(&request.agent_id, Kind::Relay),
                 title,
                 markdown,
-                from: Some(relay_sender_label(client_id, &request.from_profile_id)),
+                from: Some(relayed_sender(&request.from_profile_id)),
                 hearing: Hearing::OwnTurn,
             },
         )

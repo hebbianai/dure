@@ -28,6 +28,7 @@ import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
+import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
@@ -88,6 +89,7 @@ import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from
 import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
+import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
@@ -155,23 +157,17 @@ function prepareInvocation() {
   }
 }
 
+// Callers take a name's one match as the Agent: a registry read in part is none.
 function loadRegistry() {
-  try {
-    return JSON.parse(readFileSync(REG, "utf8"));
-  } catch {
-    fail(
-      `Cannot read the agent registry: ${REG}\n` +
-        `Launch the Dure app once to create it.`,
-    );
-  }
+  const { state, registry } = readAgentRegistryFile(REG);
+  if (state === "available") return registry;
+  fail(state === "partial" ? `The agent registry could only be read in part: ${REG}\nRestart the Dure app so it writes it again.`
+    : `Cannot read the agent registry: ${REG}\nLaunch the Dure app once to create it.`);
 }
 
 function loadRegistryOptional() {
-  try {
-    return JSON.parse(readFileSync(REG, "utf8"));
-  } catch {
-    return undefined;
-  }
+  const { state, registry } = readAgentRegistryFile(REG);
+  return state === "available" ? registry : undefined;
 }
 
 /** Ends the command with status 1. It unwinds to the entry point instead of
@@ -1558,18 +1554,20 @@ async function cmdLs(opts) {
     opts.workspace !== undefined ||
     (opts.allBackends && (opts.backendSpecified || opts.cursor !== undefined))
   ) {
-    const { LS_USAGE } = await import("./lib/session-query-help.mjs");
-    fail(`Usage: ${LS_USAGE}`);
+    fail(`Usage: ${commandUsage(SESSIONS_COMMANDS, "list")}`);
   }
   return emitSessionQuery("list", undefined, opts);
 }
 
-async function cmdSessions(sub, opts) {
+async function cmdSessions(opts) {
   if (opts.allBackends) fail("--all-backends is only supported by dure ls.");
-  if (sub === undefined || sub === "recent") {
-    if (opts.rest.length !== (sub === undefined ? 0 : 1)) {
-      fail("Usage: dure sessions recent [--json]");
-    }
+  // main() answered the help asked for before any `--`; only the subcommand
+  // is routed here, so a --help after `--` stays an argument.
+  const action = groupSubcommand(SESSIONS_COMMANDS, opts.rest.slice(0, 1), ["list", "show", "recent"]);
+  if (action === undefined) return;
+  const usage = `Usage: ${commandUsage(SESSIONS_COMMANDS, action)}`;
+  if (action === "recent") {
+    if (opts.rest.length !== 1) fail(usage);
     const {
       collectRecentSessions,
       formatRecentSessionsError,
@@ -1599,17 +1597,12 @@ async function cmdSessions(sub, opts) {
     }
     return;
   }
-  const action = sub;
   const sessionId = opts.rest[1];
   if (
-    !["list", "show"].includes(action) ||
     (action === "list" && (opts.rest.length !== 1 || opts.workspace !== undefined)) ||
     (action === "show" && (opts.rest.length !== 2 || !sessionId))
   ) {
-    fail(
-      "Usage: dure sessions list [--backend ID] [--json] [--deadline-ms N] [--probe-budget-ms N]\n" +
-        "        dure sessions show <session-id> [--backend ID] [--workspace ID] [--json]",
-    );
+    fail(usage);
   }
   return emitSessionQuery(action, sessionId, opts);
 }
@@ -3749,7 +3742,7 @@ function parseWorkflowOpts(args) {
 const HELP = `dure — command-line control for Dure agents
 
 Usage:
-  dure ls                          List managed backend sessions and their liveness
+${formatGroupRows(SESSIONS_COMMANDS)}
   dure read <agent-or-session> [-f | --json] [-n N]
                                        Read screen (-f follow, -n visible lines)
                                        --workspace ID --deadline-ms N (default 2500, max 10000)
@@ -3886,12 +3879,6 @@ ${formatGroupRows(ORCH_COMMANDS)}
 ${CLIENT_COMMANDS_HELP}
   dure perf report [--projection terminal-input] [--json]
   dure perf summary [--json]       One-shot input latency and frame-wait summary
-  dure sessions list [--backend ID] [--json]
-                                      Query local or remote sessions with bounded reads, without the app daemon
-  dure sessions show <id> [--workspace ID] [--json]
-                                      Inspect the exact session runtime and its Agent/pane projection
-  dure inspect <id> [--workspace ID] [--backend ID] [--json]
-                                      Alias for sessions show; same read-only receipt
   dure projects list [--backend ID] [--json]
                                       List backend project identities without the app daemon
   dure projects show <id> [--backend ID] [--json]
@@ -3908,7 +3895,6 @@ ${formatGroupRows(PROVIDER_DEFAULTS_COMMANDS)}
   dure runtime get <agent-id> [--backend ID] [--json]
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
 ${formatGroupRows(SPACES_COMMANDS)}
-  dure sessions recent [--json]    List recent provider-native sessions (requires the app)
   dure workspace import preview    Preview the desktop/pane plan and its exact token
   dure workspace import status     Read the import journal and receipt status
   dure workspace import apply --plan-token TOKEN --yes
@@ -4150,7 +4136,6 @@ async function main() {
     process.stdout.write(TUI_HELP);
     return;
   }
-  const sessionCommands = ["ls", "list", "inspect", "sessions"];
   if (
     (cmd === "help" && rest[0] === "projects") ||
     (cmd === "projects" &&
@@ -4159,13 +4144,9 @@ async function main() {
     process.stdout.write(PROJECTS_HELP);
     return;
   }
-  if (
-    (cmd === "help" && sessionCommands.includes(rest[0])) ||
-    (sessionCommands.includes(cmd) &&
-      (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).some((arg) => arg === "--help" || arg === "-h"))
-  ) {
-    const { SESSION_QUERY_HELP } = await import("./lib/session-query-help.mjs");
-    process.stdout.write(SESSION_QUERY_HELP);
+  const sessionsHelp = sessionsCommandHelp(cmd, optionEnd < 0 ? rest : rest.slice(0, optionEnd));
+  if (sessionsHelp !== undefined) {
+    process.stdout.write(`${sessionsHelp}\n`);
     return;
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
@@ -4478,10 +4459,8 @@ async function main() {
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
-  if (cmd === "sessions") return await cmdSessions(opts.rest[0], opts);
-  if (cmd === "inspect") {
-    return await cmdSessions("show", { ...opts, rest: ["show", ...opts.rest] });
-  }
+  if (cmd === "sessions") return await cmdSessions(opts);
+  if (cmd === "inspect") return await cmdSessions({ ...opts, rest: ["show", ...opts.rest] });
   if (cmd === "projects") return await cmdProjects(opts.rest[0], opts);
   if (cmd === "schedule" || cmd === "schedules") {
     return await cmdSchedule(opts.rest[0], opts);

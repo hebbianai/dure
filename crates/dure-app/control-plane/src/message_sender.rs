@@ -28,17 +28,6 @@ pub(crate) struct MessageSenderClaimV1 {
     replace_key: Option<String>,
 }
 
-impl MessageSenderClaimV1 {
-    /// A sender this backend names itself, by `label` alone.
-    pub(crate) fn labelled(label: String) -> Self {
-        Self {
-            session: None,
-            label: Some(label),
-            replace_key: None,
-        }
-    }
-}
-
 /// The exact Hmux Session the sending CLI runs in, from its environment.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -73,6 +62,7 @@ pub(crate) async fn resolve(
         agent,
         label: claim.label,
         replace_key: claim.replace_key,
+        remote: None,
     };
     sender.validate().map_err(|_| invalid())?;
     Ok(Some(sender))
