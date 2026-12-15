@@ -999,6 +999,37 @@ describe("dure backend install --check", () => {
     expect(lookup.code).toBe("release_asset_missing");
   });
 
+  it("reports a connection that drops while it reads the package as a failed download", async () => {
+    const { run, server } = checker(linuxHost());
+    const fetchImpl = server.fetchImpl;
+    server.fetchImpl = async (url, init) => {
+      if (!url.endsWith(DEB)) return fetchImpl(url, init);
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(1000));
+          controller.error(new TypeError("terminated"));
+        },
+      });
+      return new Response(body, { status: 206 });
+    };
+
+    expect((await refusal(run())).code).toBe("release_download_failed");
+  });
+
+  it("takes a range only from the bytes it asked for", async () => {
+    const { run, server } = checker(linuxHost());
+    const fetchImpl = server.fetchImpl;
+    server.fetchImpl = async (url, init) =>
+      url.endsWith(DEB)
+        ? new Response(new Uint8Array(65536), {
+            status: 206,
+            headers: { "Content-Range": "bytes 65536-131071/204800" },
+          })
+        : fetchImpl(url, init);
+
+    expect((await refusal(run())).code).toBe("release_download_failed");
+  });
+
   it("finds the control member in a package's head the way the whole package reads", () => {
     const bytes = debPackage(bulky, { installedSizeKiB: 4321 });
     expect(debInstalledSizeFromHead(bytes.subarray(0, 64 * 1024))).toEqual({ sizeKiB: 4321 });

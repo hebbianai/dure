@@ -11,6 +11,7 @@ import {
 import { removeSshProfile } from "./backend-profile-files.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
 import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
+import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
@@ -79,25 +80,35 @@ export function backendSetupProgress({ stage, name }) {
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.
  * `help` is the command's own, which a refusal prints too. `flags` are the
- * boolean options this command takes besides `--json`. */
-async function runHostCommand(opts, context, help, { perform, format, errorReport, flags = [] }) {
+ * boolean options this command takes besides `--json`. A command that
+ * `readsOnly` changes nothing here: it reads the profiles as they are, with
+ * none where there is no catalog, and never starts this computer's backend. */
+async function runHostCommand(
+  opts,
+  context,
+  help,
+  { perform, format, errorReport, flags = [], readsOnly = false },
+) {
   const args = opts.rest.slice(1);
   if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
     process.stdout.write(`${help}\n`);
     return;
   }
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
-  if (!request || opts.backendSpecified) context.fail(help);
+  // `--check` belongs to the command that reads only.
+  if (!request || opts.backendSpecified || (opts.check && !readsOnly)) context.fail(help);
   await reportOutcome(
     opts,
     () =>
       perform(request, {
         ...Object.fromEntries(flags.map((flag) => [optionName(flag), args.includes(flag)])),
-        loadCatalog: () =>
-          loadBackendProfilesWithDefault({
-            bootstrapMissing: true,
-            cliScriptPath: context.cliScriptPath,
-          }),
+        loadCatalog: readsOnly
+          ? () => loadBackendProfilesIfAny()
+          : () =>
+              loadBackendProfilesWithDefault({
+                bootstrapMissing: true,
+                cliScriptPath: context.cliScriptPath,
+              }),
         lookupHost: (hostId) =>
           lookupAppSshHost(hostId, { descriptor: context.loadServer() }),
         packageVersion: context.packageVersion,
@@ -105,6 +116,19 @@ async function runHostCommand(opts, context, help, { perform, format, errorRepor
       }),
     { format, errorReport },
   );
+}
+
+/** This computer's backend profiles as they are, or none where it has no
+ * catalog yet. */
+function loadBackendProfilesIfAny() {
+  try {
+    return loadBackendProfiles();
+  } catch (error) {
+    if (error instanceof BackendProfileError && error.code === "backend_profiles_config_missing") {
+      return { profiles: [] };
+    }
+    throw error;
+  }
 }
 
 /** `--allow-downgrade` as `allowDowngrade`. */
@@ -140,13 +164,14 @@ export async function runBackendInstallCommand(opts, context) {
     format: check ? formatBackendInstallCheckReport : formatBackendInstallReport,
     errorReport: backendInstallErrorReport,
     flags: ["--allow-downgrade"],
+    readsOnly: check,
   });
 }
 
 /** The one profile ID a command over an existing profile takes. */
 function profileIdArgument(opts, context, usage) {
   const args = opts.rest.slice(1);
-  if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified) {
+  if (args.length !== 1 || args[0].startsWith("-") || opts.backendSpecified || opts.check) {
     context.fail(`Usage: ${usage}`);
   }
   return args[0];

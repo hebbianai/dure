@@ -8,7 +8,8 @@
 // On macOS the check refuses the Mac before it reads the release. On Linux it
 // reads the release this checkout's package.json names from GitHub (only the
 // package's first bytes) and says how much room the install needs. It never
-// installs: the smoke fails if anything appears in its DURE_HOME.
+// installs: the smoke fails if anything appears in its DURE_HOME, which starts
+// with no backend profiles at all.
 //
 // Needs OpenSSH's sshd at /usr/sbin/sshd and ssh-keygen; on Linux, network
 // access to GitHub.
@@ -146,36 +147,6 @@ try {
   const home = join(root, "home");
   const dureHome = join(home, ".dure");
   mkdirSync(dureHome, { recursive: true, mode: 0o700 });
-  // A placeholder default, so no backend of this computer's starts.
-  writeFileSync(
-    join(dureHome, "backend-profiles.json"),
-    `${JSON.stringify({
-      schemaVersion: 1,
-      kind: "dure.backend_profiles",
-      profiles: [
-        {
-          id: "placeholder",
-          default: true,
-          transport: {
-            kind: "ssh",
-            host: "placeholder.invalid",
-            port: 22,
-            user: "dure",
-            endpoint: { kind: "unix_socket", path: "/nonexistent/control-plane.sock" },
-          },
-          auth: { kind: "ssh_agent" },
-          trust: { kind: "known_hosts", reference: "known-hosts-profile:placeholder" },
-          expected: {
-            backendId: "dure-local",
-            generation: "local-v1-00000000000000000000000000000000",
-            protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-            capabilities: [],
-          },
-        },
-      ],
-    })}\n`,
-    { mode: 0o600 },
-  );
   const sshd = await ownedSshd();
   const host = {
     id: "ssh-qa-check",
@@ -239,8 +210,10 @@ try {
     assert.ok(report.space.freeBytes > 0);
     assert.equal(result.status, report.refusal === null ? 0 : 1);
   }
-  // A check installs and writes nothing.
+  // A check installs nothing and adds no profile: with no catalog here, it
+  // starts no backend of this computer's and writes no catalog either.
   assert.deepEqual(readdirSync(dureHome).sort(), before);
+  assert.ok(!before.includes("backend-profiles.json"));
   assert.deepEqual(readdirSync(join(root, "login-home")), []);
   console.log(`backend install check smoke passed on ${process.platform}`);
 } catch (error) {

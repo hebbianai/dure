@@ -154,36 +154,48 @@ async function publishedAsset(fetchImpl, repository, version, name) {
 }
 
 /**
- * The first `bytes` bytes of release `v<version>`'s asset `name`, to read what
- * it says of itself before anyone downloads it whole. Nothing here is
- * verified: what installs is downloaded whole and checked by
- * `downloadVerifiedReleaseAsset`. Resolves `{ head, size }`.
+ * Bytes `[start, end]` of release `v<version>`'s asset `name`, where
+ * `range(size)` names them from the asset's recorded size, to read what it
+ * says of itself before anyone downloads it whole. Nothing here is verified:
+ * what installs is downloaded whole and checked by
+ * `downloadVerifiedReleaseAsset`.
  */
-export async function readReleaseAssetHead({
+export async function readReleaseAssetRange({
   version,
   name,
-  bytes,
+  range,
   fetchImpl = fetch,
   repository = RELEASE_REPOSITORY,
 }) {
   const { size } = await publishedAsset(fetchImpl, repository, version, name);
-  const wanted = Math.min(bytes, size);
+  const [start, end] = range(size).map((offset) => Math.min(Math.max(offset, 0), size - 1));
   const response = await request(
     fetchImpl,
     releaseAssetUrl(repository, version, name),
     LOOKUP_DEADLINE_MS,
     "release_download_failed",
-    { ...REQUEST_HEADERS, Range: `bytes=0-${wanted - 1}` },
+    { ...REQUEST_HEADERS, Range: `bytes=${start}-${end}` },
   );
-  // A server that ignores the range sends the whole asset: its start is read.
-  if (response.status !== 206 && response.status !== 200) {
+  // A server that ignores the range sends the whole asset; only one that
+  // starts at its first byte can be read so.
+  const served = response.headers?.get?.("content-range");
+  if (
+    (response.status === 206 && served && !served.startsWith(`bytes ${start}-${end}/`)) ||
+    (response.status !== 206 && !(response.status === 200 && start === 0))
+  ) {
     fail("release_download_failed", { detail: `HTTP ${response.status}` });
   }
-  const head = await boundedBytes(response, wanted, "release_download_failed", { cut: true });
-  if (head.length !== wanted) {
+  let bytes;
+  try {
+    bytes = await boundedBytes(response, end - start + 1, "release_download_failed", { cut: true });
+  } catch (error) {
+    if (error instanceof ReleaseDownloadError) throw error;
+    fail("release_download_failed", { cause: error, detail: error?.name ?? "network error" });
+  }
+  if (bytes.length !== end - start + 1) {
     fail("release_download_failed", { detail: "the asset ended early" });
   }
-  return { head, size };
+  return bytes;
 }
 
 /**

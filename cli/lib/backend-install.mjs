@@ -13,10 +13,9 @@ import {
   hostReadinessScript,
   hostRollbackScript,
   hostSteps,
-  installSpaceKiB,
+  installSpace,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
   stepOutput,
   stepRefusal,
   stepRollsBack,
@@ -33,7 +32,7 @@ import { linuxDebPackage } from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
-  readReleaseAssetHead,
+  readReleaseAssetRange,
 } from "./release-download.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
@@ -243,7 +242,7 @@ async function installRelease(
       ...(publicKey === undefined ? {} : { publicKey }),
     });
     const contents = readPackage(asset.file);
-    const noRoom = spaceRefusal(assessed.freeKiB, contents.installedSizeKiB);
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.installedSizeKiB);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     onProgress({ stage: "install", name: asset.name });
     // Names this run on the host, so its rollback and checks act on its own
@@ -256,21 +255,21 @@ async function installRelease(
   }
 }
 
-/** What release `name` unpacks to, in KiB, from its first bytes. */
+/** What release package `name` unpacks to, in KiB, as `readPackage` reads it
+ * from the downloaded package, read here from the package's first bytes
+ * alone. */
 async function releaseInstalledSizeKiB({ packageVersion, fetchImpl }, name) {
   const read = (bytes) =>
-    readReleaseAssetHead({
+    readReleaseAssetRange({
       version: packageVersion,
       name,
-      bytes,
+      range: () => [0, bytes - 1],
       ...(fetchImpl === undefined ? {} : { fetchImpl }),
     });
   try {
-    let { head } = await read(PACKAGE_HEAD_BYTES);
-    let found = debInstalledSizeFromHead(head);
+    let found = debInstalledSizeFromHead(await read(PACKAGE_HEAD_BYTES));
     if (found.needBytes !== undefined) {
-      ({ head } = await read(found.needBytes));
-      found = debInstalledSizeFromHead(head);
+      found = debInstalledSizeFromHead(await read(found.needBytes));
     }
     if (found.sizeKiB === undefined) throw new Error("deb_archive_invalid");
     return found.sizeKiB;
@@ -353,16 +352,15 @@ export function checkSshBackendInstall(request, given) {
     };
     if (assessed.refusal) return { ...report, refusal: refused(assessed.refusal) };
     const name = linuxDebPackage(assessed.arch, options.packageVersion);
-    const installedSizeKiB = await releaseInstalledSizeKiB(options, name);
-    const noRoom = spaceRefusal(assessed.freeKiB, installedSizeKiB);
+    const space = installSpace(assessed.freeKiB, await releaseInstalledSizeKiB(options, name));
     return {
       ...report,
       release: { version: options.packageVersion, package: name },
       space: {
-        neededBytes: installSpaceKiB(installedSizeKiB) * 1024,
+        neededBytes: space.neededKiB * 1024,
         freeBytes: assessed.freeKiB === null ? null : assessed.freeKiB * 1024,
       },
-      refusal: noRoom ? refused(noRoom) : null,
+      refusal: space.refusal ? refused(space.refusal) : null,
     };
   });
 }
