@@ -149,4 +149,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "上次连接时，那里的端口 {port} 没有响应。",
 	"ssh.ports.failure.prohibited": "此主机的 SSH 服务器不允许转发。",
 	"ssh.ports.failure.other": "上次连接未能到达主机：{message}",
+	"ssh.ports.link.notListening": "{host} 上目前没有你的进程在监听端口 {port}。这里只会打开你自己的端口。",
+	"ssh.ports.link.failed": "无法在这里打开 {host} 的端口 {port}：{message}",
+	"ssh.ports.link.failedNoReason": "无法在这里打开 {host} 的端口 {port}。",
 };

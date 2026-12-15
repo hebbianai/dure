@@ -149,4 +149,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "Nothing answered on port {port} there at the last try.",
 	"ssh.ports.failure.prohibited": "This Host’s SSH server doesn’t allow forwarding.",
 	"ssh.ports.failure.other": "The last connection didn’t reach the Host: {message}",
+	"ssh.ports.link.notListening": "Nothing of yours listens on port {port} on {host} now. Dure opens only your own ports here.",
+	"ssh.ports.link.failed": "Dure couldn’t open port {port} from {host} here: {message}",
+	"ssh.ports.link.failedNoReason": "Dure couldn’t open port {port} from {host} here.",
 };

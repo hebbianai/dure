@@ -149,4 +149,7 @@ export const ssh: Record<string, string> = {
 	"ssh.ports.failure.unanswered": "前回の接続では、そこのポート {port} は応答しませんでした。",
 	"ssh.ports.failure.prohibited": "このホストの SSH サーバーは転送を許可していません。",
 	"ssh.ports.failure.other": "前回の接続はホストに届きませんでした: {message}",
+	"ssh.ports.link.notListening": "{host} でポート {port} を待ち受けているあなたのプロセスは今ありません。ここで開けるのはあなたのポートだけです。",
+	"ssh.ports.link.failed": "{host} のポート {port} をここで開けませんでした: {message}",
+	"ssh.ports.link.failedNoReason": "{host} のポート {port} をここで開けませんでした。",
 };

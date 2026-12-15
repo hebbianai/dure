@@ -4,6 +4,7 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import type { DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MouseTrackingMode } from "@/contracts/terminalStateProtocol";
+import { t } from "@/lib/i18n";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
@@ -26,6 +27,15 @@ const links = vi.hoisted(() => ({
 	openExternalUrl: vi.fn(async () => {}),
 	openExternalPath: vi.fn(async () => {}),
 	openBrowserPanelOn: vi.fn(),
+	forwardHostPage: vi.fn(
+		async (
+			_hostId: string,
+			_url: string,
+		): Promise<{ page: string } | { notListening: number }> => ({
+			page: "http://localhost:18080/docs",
+		}),
+	),
+	remotePortsSupported: vi.fn(async () => true),
 	resolveHostRoute: vi.fn(
 		async (
 			hostId: string,
@@ -52,6 +62,15 @@ vi.mock("@/lib/workspace/dock/openBrowserPanel", () => ({
 
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	resolveSshHostDureBackendRouteAuthority: links.resolveHostRoute,
+}));
+
+vi.mock("@/lib/ssh/remotePortForwardLifecycle", () => ({
+	forwardHostPage: links.forwardHostPage,
+}));
+
+vi.mock("@/lib/ipc/remotePorts", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/remotePorts")>()),
+	remotePortsSupported: links.remotePortsSupported,
 }));
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -329,17 +348,87 @@ describe("structured terminal links", () => {
 		expect(links.openBrowserPanelOn).toHaveBeenCalledOnce();
 	});
 
-	it("sends localhost to the OS when no backend serves the pane's Host", async () => {
+	const hostPane = {
+		sessionId: "standalone_source",
+		binding: remoteHmuxStandaloneBinding(
+			"standalone_source",
+			"workspace_source",
+			"host-rts",
+			"bridge_nonce",
+		),
+	};
+
+	it("opens localhost from a Host no backend serves in this computer's Browser, through a forward", async () => {
 		links.resolveHostRoute.mockResolvedValueOnce(undefined);
-		const viewport = await bootWithText(["http://127.0.0.1:8080/"], {
-			sessionId: "standalone_source",
-			binding: remoteHmuxStandaloneBinding(
-				"standalone_source",
-				"workspace_source",
-				"host-rts",
-				"bridge_nonce",
-			),
+		// The Space is read once the page is ready, not before the forward.
+		const dock = {} as DockviewApi;
+		links.forwardHostPage.mockImplementationOnce(async () => {
+			dockviewRegistry.set(DESKTOP, dock);
+			return { page: "http://localhost:18080/docs" };
 		});
+		const viewport = await bootWithText(["http://127.0.0.1:8080/docs"], hostPane);
+
+		click(viewport, at(4));
+
+		await waitFor(() =>
+			expect(links.openBrowserPanelOn).toHaveBeenCalledWith(
+				dock,
+				"http://localhost:18080/docs",
+				"local",
+			),
+		);
+		expect(links.forwardHostPage).toHaveBeenCalledWith(
+			"host-rts",
+			"http://127.0.0.1:8080/docs",
+		);
+		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("says why a Host's page can't open here, and opens nothing", async () => {
+		links.resolveHostRoute
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined)
+			.mockResolvedValueOnce(undefined);
+		links.forwardHostPage.mockResolvedValueOnce({ notListening: 8080 });
+		links.forwardHostPage.mockRejectedValueOnce(
+			new Error("hmux_ssh_unreachable: could not reach rts.example.com"),
+		);
+		links.forwardHostPage.mockRejectedValueOnce(new Error(""));
+		const viewport = await bootWithText(["http://127.0.0.1:8080/"], hostPane);
+
+		click(viewport, at(4));
+		await waitFor(() =>
+			expect(mocks.showErrorToast).toHaveBeenCalledWith(
+				t("ssh.ports.link.notListening", { port: 8080, host: "RTS" }),
+				undefined,
+			),
+		);
+		click(viewport, at(4));
+		await waitFor(() =>
+			expect(mocks.showErrorToast).toHaveBeenLastCalledWith(
+				t("ssh.ports.link.failed", {
+					port: 8080,
+					host: "RTS",
+					message: "could not reach rts.example.com",
+				}),
+				undefined,
+			),
+		);
+		click(viewport, at(4));
+		await waitFor(() =>
+			expect(mocks.showErrorToast).toHaveBeenLastCalledWith(
+				t("ssh.ports.link.failedNoReason", { port: 8080, host: "RTS" }),
+				undefined,
+			),
+		);
+		expect(links.openBrowserPanelOn).not.toHaveBeenCalled();
+		expect(links.openExternalUrl).not.toHaveBeenCalled();
+	});
+
+	it("sends a Host's localhost to the OS where this app can't forward ports", async () => {
+		links.resolveHostRoute.mockResolvedValueOnce(undefined);
+		links.remotePortsSupported.mockResolvedValueOnce(false);
+		const viewport = await bootWithText(["http://127.0.0.1:8080/"], hostPane);
 
 		click(viewport, at(4));
 
@@ -348,6 +437,7 @@ describe("structured terminal links", () => {
 				"http://127.0.0.1:8080/",
 			),
 		);
+		expect(links.forwardHostPage).not.toHaveBeenCalled();
 		expect(links.openBrowserPanelOn).not.toHaveBeenCalled();
 	});
 
