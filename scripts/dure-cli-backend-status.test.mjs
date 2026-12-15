@@ -427,8 +427,8 @@ function installControlPlaneProfile(fx, socketPath) {
   );
 }
 
-/** A backend that answers a ping, and its release when `release` names one. */
-function backendPingServer({ generation = "local-v1-status-fixture", release } = {}) {
+/** A backend that answers a ping and, unless `release` is null, its release. */
+function backendPingServer({ generation = "local-v1-status-fixture", release = CLI_VERSION } = {}) {
   const requests = [];
   const server = createServer((socket) => {
     let source = "";
@@ -437,7 +437,7 @@ function backendPingServer({ generation = "local-v1-status-fixture", release } =
       if (!source.includes("\n")) return;
       const observedRequest = JSON.parse(source.trim());
       requests.push(observedRequest);
-      const reportsRelease = release !== undefined && observedRequest.operation === "backend.release";
+      const reportsRelease = release !== null && observedRequest.operation === "backend.release";
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
@@ -512,6 +512,8 @@ describe("Dure backend status CLI", () => {
             kind: "unix_socket",
           },
           heartbeat: { state: "fresh" },
+          // Read without writing the cache, as the check below asserts.
+          release: { state: "current", version: CLI_VERSION },
         },
       });
       expect(backend.observedRequest()).toMatchObject({

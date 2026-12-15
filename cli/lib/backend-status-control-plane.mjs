@@ -97,12 +97,13 @@ function unavailableControlPlane({
 
 /** How the release `profile`'s backend runs stands against this CLI's, by the
  * owner `dure ls` and `dure doctor` read it through; `unknown` when there is
- * no time left to ask. */
+ * no time left to ask. Status is a read-only check, so it caches nothing. */
 async function releaseCurrency(profile, { clientVersion, deadlineMs, environment, observe }) {
   const observation = deadlineMs < 1 ? { state: "unknown" } : await observe({
     profile,
     deadlineMs,
     environment,
+    remember: false,
     transportOptions: {
       resolveSshReferences: (references) =>
         resolveBackendSshReferencesFromEnvironment(references, environment),
