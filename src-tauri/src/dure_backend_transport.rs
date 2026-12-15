@@ -687,6 +687,8 @@ mod tests {
             "client_link.consent.ask",
             "client_link.consent.wait",
             "client_link.consent.put",
+            "client_link.relay.ask",
+            "client_link.relay.put",
         ] {
             let refused = request(&popout, "local", operation);
             assert!(
@@ -695,7 +697,11 @@ mod tests {
             );
         }
         let main = app.get_webview_window(MAIN_WINDOW_LABEL).unwrap();
-        for operation in ["client_link.consents", "client_link.consent.put"] {
+        for operation in [
+            "client_link.consents",
+            "client_link.consent.put",
+            "client_link.relay.put",
+        ] {
             let refused = request(&main, "remote-a", operation);
             assert!(
                 refused.contains("backend_transport_operation_local_only"),

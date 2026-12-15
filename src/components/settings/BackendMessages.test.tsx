@@ -49,7 +49,12 @@ const consents = (
 	asks: ClientLinkConsentsV1["asks"],
 	entries: ClientLinkConsentsV1["consents"] = [],
 	keyUsable = true,
-): ClientLinkConsentsV1 => ({ asks, keyUsable, consents: entries });
+): ClientLinkConsentsV1 => ({
+	asks,
+	keyUsable,
+	consents: entries,
+	relays: null,
+});
 
 const given = {
 	profileId: "build-box",
