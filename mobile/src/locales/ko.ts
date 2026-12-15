@@ -19,6 +19,7 @@ export const ko: Record<string, string> = {
   "notifications.push.doneBody": "에이전트가 작업을 마쳤습니다.",
   "notifications.push.inputBody": "에이전트가 답을 기다립니다.",
   "notifications.push.messageBody": "에이전트가 메시지를 보냈습니다.",
+  "notifications.push.messageVia": "{server}에서",
   "notifications.push.setupBody": "이 iPhone에서 Dure 알림이 켜졌습니다.",
   "notifications.push.description": "Dure를 닫아도 승인 요청과 작업 완료 알림을 받습니다. 연결한 컴퓨터에서 Dure가 실행 중이어야 합니다.",
   "notifications.push.syncing": "푸시 알림 업데이트 중…",
@@ -168,6 +169,9 @@ export const ko: Record<string, string> = {
   "pairing.error.notCode": "hmux 페어링 코드가 아닙니다",
   "pairing.notice.listUnread": "{computer} 페어링을 마쳤습니다. 세션을 계속 불러오는 중입니다",
   "pairing.notice.paired": "{computer} 페어링을 마쳤습니다.",
+  "sshKey.storage.iphone": "개인키는 이 기기의 키체인에만 보관됩니다. Secure Enclave에 있는 키가 아닌 소프트웨어 키입니다.",
+  "sshKey.storage.android":
+    "개인키는 이 기기에만, Keystore 키로 봉인한 파일에 보관됩니다. Keystore 안에 있는 키가 아닌 소프트웨어 키입니다.",
   "home.awaiting.one": "{computer} 응답을 기다리는 중",
   "home.awaiting.many": "컴퓨터 {count}대의 응답을 기다리는 중",
   "home.awaiting.body": "Dure가 계속 시도합니다. 불러오는 대로 세션이 여기에 나타납니다.",

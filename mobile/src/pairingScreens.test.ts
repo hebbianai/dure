@@ -15,6 +15,7 @@ import {
   renderPaste,
   renderScan,
 } from "./pairingScreens";
+import { sshKeyStorageNotice } from "./sshKeyNotice";
 
 const FINGERPRINT = "SHA256:krpKSjgWfSmiaJCRvXm2jSibE95Y4/hDhN2FJDsr3Wk";
 
@@ -112,17 +113,18 @@ describe("paste", () => {
     expect(submitted).toEqual(["책상 폰", "hmux-pair:1?a=192.0.2.10&p=47821"]);
   });
 
-  /** The private key never leaves the device, and it is also not in an enclave.
-   *  Both facts, on the last screen where pairing can be reconsidered. */
-  it("does not hide that the key is stored in the clear", () => {
+  /** Where the private key is kept, and that it is a software key, not one in
+   *  the Secure Enclave or the Keystore. Both facts, on the last screen where
+   *  pairing can be reconsidered. */
+  it("says where the key is kept and that it is a software key", () => {
     const host = renderPaste(
       { deviceLabel: "", payload: "", busy: false },
       { back: () => {}, change: () => {}, submit: () => {} },
     );
 
-    expect(host.querySelector(".pair-warning")?.textContent).toContain(
-      t("개인키는 이 기기를 떠나지 않지만, 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다."),
-    );
+    const notice = host.querySelector(".pair-warning")?.textContent;
+    expect(notice).toBe(sshKeyStorageNotice());
+    expect(notice).toMatch(/software key/);
   });
 
   it("cannot be submitted twice while it is working", () => {

@@ -33,6 +33,89 @@ impl ChildResultNotifyV1 {
     }
 }
 
+/// What a child did that its parent is told about. A Chat parent's notice
+/// records it ([`crate::ChildResultNoticeV1`]), so a new outcome needs a
+/// store schema that older backends don't open.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildOutcomeV1 {
+    TurnCompleted,
+    InputRequired,
+    /// A dialog the child's program shows in its terminal, which its
+    /// provider never asked about. It is answered in that terminal; prompts
+    /// sent to the child wait until it closes.
+    DialogOpen,
+    /// Unsent text at the child's prompt has held the prompts sent to it
+    /// long enough, or held enough of them. Only a person can send or clear
+    /// it in that terminal; prompts sent to the child wait until then.
+    HeldPrompts,
+    ApprovalRequired,
+    Error,
+    Exited,
+    /// A chat child's provider ended outside a stop. Its runtime stays, and
+    /// a resume starts the provider again on the same conversation, so the
+    /// Run goes on. Clients read it as `exited`, as they read a terminal
+    /// whose provider exited.
+    SessionEnded,
+    Stopped,
+}
+
+impl ChildOutcomeV1 {
+    pub fn ends_run(self) -> bool {
+        matches!(self, Self::Exited | Self::Stopped)
+    }
+
+    /// Whether the parent has to act on it: everything but a finished turn.
+    pub fn needs_attention(self) -> bool {
+        self != Self::TurnCompleted
+    }
+
+    /// Whether it is a wait in the child's terminal that the Host raises
+    /// after the turn before it ended. That turn is still the parent's
+    /// answer, so the parent hears it first.
+    pub fn follows_a_turn(self) -> bool {
+        matches!(self, Self::DialogOpen | Self::HeldPrompts)
+    }
+
+    /// Whether a parent told under this policy hears about it.
+    pub fn reported_under(self, notify: ChildResultNotifyV1) -> bool {
+        match notify {
+            ChildResultNotifyV1::All => true,
+            ChildResultNotifyV1::Attention => self.needs_attention(),
+            ChildResultNotifyV1::None => false,
+        }
+    }
+
+    /// What became of the child, in a few words after its name.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::TurnCompleted => "finished a turn",
+            Self::InputRequired => "needs input",
+            Self::DialogOpen => "has a dialog open",
+            Self::HeldPrompts => "has unsent text holding messages",
+            Self::ApprovalRequired => "needs approval",
+            Self::Error => "stopped on an error",
+            Self::Exited => "exited",
+            Self::SessionEnded => "ended its session",
+            Self::Stopped => "was stopped",
+        }
+    }
+
+    /// The state clients read: an ended chat session reads as `exited`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TurnCompleted => "turn_completed",
+            Self::InputRequired => "input_required",
+            Self::DialogOpen => "dialog_open",
+            Self::HeldPrompts => "held_prompts",
+            Self::ApprovalRequired => "approval_required",
+            Self::Error => "error",
+            Self::Exited | Self::SessionEnded => "exited",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
 /// A Run's recorded policy. A Run with no record uses the default.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

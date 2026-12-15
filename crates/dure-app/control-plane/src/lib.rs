@@ -48,6 +48,7 @@ mod backend_scope;
 pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
+mod child_result_notices;
 mod child_result_policy;
 pub mod claude_conversation_host;
 pub mod claude_process_relay;
@@ -780,6 +781,9 @@ struct ServiceState {
     agent_operations: agent_operation_lock::AgentOperationLocks,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
+    /// What the Host pass read of the terminal children whose inspections
+    /// child-result delivery keeps.
+    child_hosts: Arc<child_result_delivery::ChildHosts>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     /// The client outbox's wake signal, read slots and waiting reads.
@@ -2378,6 +2382,7 @@ async fn apply_agent_spawn(
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
                     prompt_target,
+                    launch_features,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
                     provider_state_preparer: state.credential_profiles.as_ref(),
                     prompt_deliverer: state.workflow_prompt_deliverer.as_ref(),
@@ -4032,6 +4037,7 @@ async fn dispatch_authorized(
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
         | client_link::INTRODUCE
+        | client_link::RECORD_RUN
         | client_link::CLIENT => {
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }

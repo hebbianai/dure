@@ -159,6 +159,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 		"Attachments aren't available for remote Chat sessions yet.",
 	"agents.chat.effortLabel": "Reasoning effort",
 	"agents.chat.modelLabel": "Model",
+	"agents.launch.quotaLimit": "{account} is at its {group} limit",
 	"agents.chat.permissionDefault": "Default permissions",
 	"agents.chat.permissionLabel": "Permissions",
 	"agents.chat.permissionAutoEdit": "Auto edits",

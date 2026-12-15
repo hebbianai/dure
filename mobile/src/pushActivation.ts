@@ -55,6 +55,9 @@ export interface AlertActions {
 	readonly placeholder: string;
 	/** What the phone says when a reply from an alert did not land. */
 	readonly replyFailed: string;
+	/** The line naming the server a relayed notice came from, `{server}`
+	 * where its name goes: the extension puts it in. */
+	readonly via: string;
 }
 
 /** The alert actions under these settings, in the app's language. */
@@ -73,6 +76,7 @@ export function alertActions(settings: {
 		send: t("chat.composer.send"),
 		placeholder: t("chat.composer.placeholder"),
 		replyFailed: t("notifications.push.reply.failed"),
+		via: t("notifications.push.messageVia"),
 	};
 }
 

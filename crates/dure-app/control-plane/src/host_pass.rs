@@ -3,15 +3,16 @@
 //! A native terminal Agent's state lives only in its Host. Every 15 s, with
 //! mutation authority, the pass lists the Agents, probes their exact Hosts in
 //! bounded batches and hands each reading to the readers that asked for that
-//! Agent. Account recovery is one reader. The pass lists recovery's candidates
-//! unless a reader widens it to every open native terminal Agent; a reader
-//! still sees only the Agents it asks for.
+//! Agent. Account recovery is one reader; child-result delivery is another,
+//! for the terminal children it keeps an inspection of. The pass lists
+//! recovery's candidates unless a reader widens it to every open native
+//! terminal Agent; a reader still sees only the Agents it asks for.
 //!
 //! Between two passes the same loop reads a few Agents again, for the readers
-//! that read between passes (the phone hub's watch): every 5 s, the Agents
-//! whose last reading showed them working, and at once, the Agents someone
-//! nudged it to read ([`Nudges`]). Such a read lists nothing and completes no
-//! pass.
+//! that read between passes (the phone hub's watch, child-result delivery):
+//! every 5 s, the Agents whose last reading showed them working, and at once,
+//! the Agents someone nudged it to read ([`Nudges`]). Such a read lists
+//! nothing and completes no pass.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,7 +29,7 @@ use crate::hmux_session_inspection::{
 };
 use crate::{ServiceState, query_hmux_sessions};
 
-const PASS_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const PASS_INTERVAL: Duration = Duration::from_secs(15);
 /// The quick pace, between two passes, of the Agents last read working.
 const QUICK_INTERVAL: Duration = Duration::from_secs(5);
 /// One probe batch, the most targets `hmux session probe-batch` takes.
@@ -500,7 +501,8 @@ impl HostPass {
 
     /// Probes `targets` in batches and hands each reading to the readers that
     /// asked for its Agent. Keeps the Agents read working for the quick pace,
-    /// for the readers that read them so, and returns the sessions with a
+    /// for the readers that read them so; a reader that sat a read between
+    /// passes out keeps the pace it had. Returns the sessions with a
     /// reading one of its readers acts on. Each batch's readers are asked
     /// that before they are handed any of its readings.
     async fn read_targets(
@@ -532,15 +534,25 @@ impl HostPass {
                 for &index in &target.readers {
                     readers[index].read(state, &reading);
                 }
-                self.working
-                    .retain(|working| working.agent_id != target.agent_id);
-                let pacing = target
-                    .readers
+                // A reader that sat this read out was not shown it, so the
+                // Agent's last reading it saw still keeps its pace.
+                let mut pacing = self
+                    .working
                     .iter()
-                    .copied()
-                    .filter(|&index| readers[index].reads_working())
-                    .collect::<Vec<_>>();
-                if reading.working() && !pacing.is_empty() {
+                    .position(|working| working.agent_id == target.agent_id)
+                    .map(|at| self.working.remove(at).readers)
+                    .unwrap_or_default();
+                pacing.retain(|index| !target.readers.contains(index));
+                if reading.working() {
+                    pacing.extend(
+                        target
+                            .readers
+                            .iter()
+                            .copied()
+                            .filter(|&index| readers[index].reads_working()),
+                    );
+                }
+                if !pacing.is_empty() {
                     self.working.push(Target {
                         agent_id: target.agent_id.clone(),
                         authority: target.authority.clone(),

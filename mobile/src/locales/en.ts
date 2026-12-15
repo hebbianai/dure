@@ -19,6 +19,7 @@ export const en: Record<string, string> = {
   "notifications.push.doneBody": "An agent finished its turn.",
   "notifications.push.inputBody": "An agent is waiting for your answer.",
   "notifications.push.messageBody": "An agent sent you a message.",
+  "notifications.push.messageVia": "via {server}",
   "notifications.push.setupBody": "Dure alerts are on for this iPhone.",
   "notifications.push.description": "Receive approval and completion alerts even when Dure is closed. The paired computer must be running Dure.",
   "notifications.push.syncing": "Updating push notifications…",
@@ -168,6 +169,10 @@ export const en: Record<string, string> = {
   "pairing.error.notCode": "This is not an hmux pairing code",
   "pairing.notice.listUnread": "{computer} is paired. Dure keeps trying to load its sessions",
   "pairing.notice.paired": "{computer} is paired.",
+  "sshKey.storage.iphone":
+    "The private key stays on this device, in the Keychain. It's a software key, not one held in the Secure Enclave.",
+  "sshKey.storage.android":
+    "The private key stays on this device, in a file sealed with a Keystore key. It's a software key, not one held in the Keystore.",
   "home.awaiting.one": "Waiting for {computer}",
   "home.awaiting.many": "Waiting for {count} computers",
   "home.awaiting.body": "Dure keeps trying. Sessions appear here as soon as they load.",
@@ -181,8 +186,6 @@ export const en: Record<string, string> = {
   "앱을 내려받는 주소입니다. 노트북에서 '이 컴퓨터와 페어링'을 눌러 다음 코드를 띄우세요.":
     "That is the app download address. On the laptop, press 'Pair with this computer' to bring up the next code.",
   "페어링 중…": "Pairing…",
-  "개인키는 이 기기를 떠나지 않지만, 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다.":
-    "The private key never leaves this device, but it is stored as a plaintext file in app storage. This is not the Secure Enclave or the Android Keystore.",
   "이 기기 이름": "This device's name",
   "내 폰": "My phone",
   "붙여넣은 코드로 페어링": "Pair with the pasted code",
@@ -226,8 +229,6 @@ export const en: Record<string, string> = {
   "호스트 키 지문이 없어 연결할 수 없습니다": "No host key fingerprint — cannot connect",
 
   // 키 화면
-  "개인키는 앱 저장소에 평문 파일로 저장됩니다. Secure Enclave/Keystore가 아닙니다.":
-    "The private key is stored as a plaintext file in app storage. This is not the Secure Enclave or the Android Keystore.",
   "연결용 SSH 개인키": "SSH private key for attaching",
   'authorized_keys에 `command="hmux mobile-gateway",restrict`로 고정하는 키입니다 — 그 계정의 모든 세션에 닿습니다':
     'The key to pin in authorized_keys as `command="hmux mobile-gateway",restrict` — it reaches every session that account owns',

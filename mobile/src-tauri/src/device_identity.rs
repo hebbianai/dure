@@ -16,7 +16,7 @@
 //! So a hardware-bound per-device SSH identity is `ecdsa-sha2-nistp256`, and
 //! the server's `authorized_keys` must accept that algorithm. This is not a
 //! preference — an Ed25519 device key is simply not hardware-backed, and a
-//! software key on a phone is a file that a backup copies off the device.
+//! software key on a phone is one that anything running as the app can read.
 //!
 //! ## What that costs the SSH layer
 //!

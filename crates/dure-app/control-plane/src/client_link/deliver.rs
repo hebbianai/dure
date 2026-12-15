@@ -8,10 +8,15 @@
 //! agent gets it as input that starts a turn of its own once nothing waits
 //! for an answer, so it can't answer a question or an approval.
 //!
-//! The profile's budget was spent when the entry was read. Each message
-//! given spends its recipient's; while that is spent, or the recipient has
-//! enough waiting from this profile, or can't receive now, the entry is
-//! held.
+//! A child Run's result (slice 4) goes only to the agent that started the
+//! Run, as this computer recorded it: never to a name, and never to another
+//! agent, also one that took the parent's name. It is delivered as a
+//! message is.
+//!
+//! The profile's budget was spent when the entry was read. Each entry given
+//! spends its recipient's budget for its kind; while that is spent, or the
+//! recipient has enough of that kind waiting from this profile, or can't
+//! receive now, the entry is held.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -26,7 +31,7 @@ use tokio::time::Instant;
 
 use super::budget::Budgets;
 use super::link::Gate;
-use super::message::{EntryKey, frame, sender_label, waiting_patterns};
+use super::message::{EntryKey, Kind, frame, frame_child_result, sender_label, waiting_patterns};
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
@@ -40,14 +45,16 @@ pub(crate) const RECHECK: Duration = Duration::from_secs(30);
 /// How long a store or clock failure holds an entry.
 const RETRY: Duration = Duration::from_secs(5);
 
-/// Unread inbox Messages from one profile at which an agent's next waits.
+/// Unread inbox Messages of one kind from one profile at which an agent's
+/// next of that kind waits.
 const MAX_UNREAD_PER_RECIPIENT: u32 = 32;
 
 /// How far back an unread Message counts: one left in a Session that ended
 /// stops holding the next back after this.
 const UNREAD_COUNTS_FOR_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Queued inputs from one profile at which a Chat agent's next waits.
+/// Queued inputs of one kind from one profile at which a Chat agent's next
+/// of that kind waits.
 const MAX_QUEUED_PER_RECIPIENT: u32 = 2;
 
 /// An entry as a link holds it until it is decided.
@@ -86,6 +93,22 @@ impl Held {
         }
     }
 
+    /// What it delivers. An entry this computer doesn't read is never
+    /// given, and counts as a message.
+    pub(crate) fn kind(&self) -> Kind {
+        self.entry
+            .as_ref()
+            .map_or(Kind::Message, |entry| Kind::of(&entry.content))
+    }
+
+    /// The lane it waits in, once its recipient is found.
+    pub(crate) fn lane(&self) -> Option<Lane> {
+        self.recipient.as_ref().map(|agent| Lane {
+            kind: self.kind(),
+            agent: agent.clone(),
+        })
+    }
+
     /// Whether it is let go unsettled: the remote no longer hands it out,
     /// or it was held as long as a remote keeps an entry, whatever the
     /// remote says it keeps it for.
@@ -98,15 +121,25 @@ impl Held {
     }
 }
 
+/// Who an entry waits for: one agent here, for one kind of entry. Each lane
+/// keeps its order, and an entry held holds back only its own lane: a
+/// parent's messages never wait behind its children's results, nor these
+/// behind its messages.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Lane {
+    pub(crate) kind: Kind,
+    pub(crate) agent: AgentIdV1,
+}
+
 /// What became of one held entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Decision {
     /// Decided: report it to the remote.
     Settle(ClientOutboxOutcomeV1),
-    /// Held until `until`. `recipient` names the agent it waits for, whose
+    /// Held until `until`. `recipient` names the lane it waits in, whose
     /// later entries wait behind it.
     Wait {
-        recipient: Option<AgentIdV1>,
+        recipient: Option<Lane>,
         until: Instant,
     },
     /// The consent it was read under changed: nothing more is delivered
@@ -118,31 +151,32 @@ pub(crate) enum Decision {
 enum Recipient {
     Agent(AgentIdV1),
     /// No agent here the consent opens up by that name or ID, that runs or
-    /// can resume; or a name several share.
+    /// can resume; or a name several share. For a child's result: no Run
+    /// recorded here that it fits, or a parent that can't receive again.
     NotHere,
 }
 
 /// Decides `held`, read under `consent` at its gate's `generation`. An
-/// entry for a recipient in `waiting`, which an earlier entry already waits
-/// for, waits behind it until that one may go.
+/// entry for a lane in `waiting`, where an earlier entry already waits,
+/// waits behind it until that one may go.
 pub(crate) async fn decide(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
     (gate, generation): (&Gate, u64),
     held: &mut Held,
     budgets: &Mutex<Budgets>,
-    waiting: &HashMap<AgentIdV1, Instant>,
+    waiting: &HashMap<Lane, Instant>,
     now: Instant,
 ) -> Decision {
-    let retry = |recipient: Option<AgentIdV1>, after: Duration| Decision::Wait {
+    let retry = |recipient: Option<Lane>, after: Duration| Decision::Wait {
         recipient,
         until: now + after,
     };
-    if let Some(recipient) = &held.recipient
-        && let Some(until) = waiting.get(recipient)
+    if let Some(lane) = held.lane()
+        && let Some(until) = waiting.get(&lane)
     {
         return Decision::Wait {
-            recipient: Some(recipient.clone()),
+            recipient: Some(lane),
             until: *until,
         };
     }
@@ -176,9 +210,10 @@ pub(crate) async fn decide(
         )
         .await;
     };
+    let kind = Kind::of(&entry.content);
     let recipient = match &held.recipient {
         Some(recipient) => recipient.clone(),
-        None => match resolve(state, consent, &entry.recipient).await {
+        None => match find(state, consent, entry).await {
             Ok(Recipient::Agent(agent_id)) => agent_id,
             Ok(Recipient::NotHere) => {
                 return keep(
@@ -193,9 +228,13 @@ pub(crate) async fn decide(
         },
     };
     held.recipient = Some(recipient.clone());
-    if let Some(until) = waiting.get(&recipient) {
+    let lane = Lane {
+        kind,
+        agent: recipient.clone(),
+    };
+    if let Some(until) = waiting.get(&lane) {
         return Decision::Wait {
-            recipient: Some(recipient),
+            recipient: Some(lane),
             until: *until,
         };
     }
@@ -216,20 +255,20 @@ pub(crate) async fn decide(
             .await;
         }
         // Stopped, changing runtime, or its Session is gone for now.
-        Err(_) => return retry(Some(recipient), RECHECK),
+        Err(_) => return retry(Some(lane), RECHECK),
     };
-    let ready = lock(budgets).recipient_ready_at(&recipient, now);
+    let ready = lock(budgets).recipient_ready_at(kind, &recipient, now);
     if ready > now {
         return Decision::Wait {
-            recipient: Some(recipient),
+            recipient: Some(lane),
             until: ready,
         };
     }
     let Ok(now_ms) = clock() else {
-        return retry(Some(recipient), RETRY);
+        return retry(Some(lane), RETRY);
     };
     let (interactions, (input_prefix, input_suffix)) =
-        waiting_patterns(&consent.profile_id, &recipient);
+        waiting_patterns(&consent.profile_id, &recipient, kind);
     match state
         .store
         .client_link_waiting(
@@ -241,11 +280,25 @@ pub(crate) async fn decide(
     {
         Ok((unread, queued))
             if unread < MAX_UNREAD_PER_RECIPIENT && queued < MAX_QUEUED_PER_RECIPIENT => {}
-        Ok(_) => return retry(Some(recipient), RECHECK),
-        Err(_) => return retry(Some(recipient), RETRY),
+        Ok(_) => return retry(Some(lane), RECHECK),
+        Err(_) => return retry(Some(lane), RETRY),
     }
-    let ClientOutboxContentV1::Message { text } = &entry.content;
-    let (title, markdown) = frame(&consent.profile_id, &entry.sender.agent_id, text);
+    let (title, markdown) = match &entry.content {
+        ClientOutboxContentV1::Message { text } => {
+            frame(&consent.profile_id, &entry.sender.agent_id, text)
+        }
+        ClientOutboxContentV1::ChildResult {
+            operation_id,
+            outcome,
+            response,
+        } => frame_child_result(
+            &consent.profile_id,
+            &entry.sender.agent_id,
+            operation_id,
+            *outcome,
+            response.as_deref(),
+        ),
+    };
     // The barrier: a consent that changed since the link began, even while
     // this entry was being decided, delivers nothing more, and a change
     // waits for this delivery to end.
@@ -257,7 +310,7 @@ pub(crate) async fn decide(
         .deliver(
             state,
             InboxMessage {
-                ids: key.ids_for(&recipient),
+                ids: key.ids_for(&recipient, kind),
                 title,
                 markdown,
                 from: Some(sender_label(&consent.profile_id)),
@@ -266,16 +319,16 @@ pub(crate) async fn decide(
         )
         .await;
     if given.is_err() {
-        return retry(Some(recipient), RECHECK);
+        return retry(Some(lane), RECHECK);
     }
-    lock(budgets).spend_recipient(&recipient, now);
+    lock(budgets).spend_recipient(kind, &recipient, now);
     let decided = keep(state, consent, &key, ClientLinkDeliveryOutcomeV1::Delivered).await;
     drop(open);
     decided
 }
 
-/// Reports `held` as not delivered without trying it: its recipient already
-/// has as many held as one agent may.
+/// Reports `held` as not delivered without trying it: its lane already has
+/// as many held as one may, or a newer result of the same Run is held.
 pub(crate) async fn refuse(
     state: &ServiceState,
     consent: &ClientLinkConsentV1,
@@ -333,6 +386,54 @@ fn outcome(outcome: ClientLinkDeliveryOutcomeV1) -> ClientOutboxOutcomeV1 {
     }
 }
 
+/// The agent `entry` is for here: for a message, the one its recipient
+/// names ([`resolve`]); for a child's result, the parent of the Run it
+/// fits ([`recorded_parent`]).
+async fn find(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    entry: &ClientOutboxEntryV1,
+) -> Result<Recipient, ()> {
+    match &entry.content {
+        ClientOutboxContentV1::Message { .. } => resolve(state, consent, &entry.recipient).await,
+        ClientOutboxContentV1::ChildResult { operation_id, .. } => {
+            recorded_parent(state, consent, entry, operation_id).await
+        }
+    }
+}
+
+/// The agent here that started the Run a child's result is for, as this
+/// computer recorded it for this profile and the backend it expects: only
+/// when the result comes from that Run's child and names that agent by
+/// Agent ID, and while that agent runs or can resume. The parent is never
+/// looked for by name, so a parent that ended or was replaced, by an agent
+/// of the same name or not, hears nothing.
+async fn recorded_parent(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    entry: &ClientOutboxEntryV1,
+    operation_id: &dure_app::OperationIdV1,
+) -> Result<Recipient, ()> {
+    let Some(run) = state
+        .store
+        .client_link_run(
+            &consent.profile_id,
+            &consent.destination.backend_id,
+            operation_id,
+        )
+        .await
+        .map_err(|_| ())?
+    else {
+        return Ok(Recipient::NotHere);
+    };
+    let fits = entry.sender.agent_id == run.child_agent_id
+        && entry.recipient == ClientOutboxRecipientV1::AgentId(run.parent_agent_id.clone());
+    if !fits {
+        return Ok(Recipient::NotHere);
+    }
+    reachable(state, run.parent_agent_id).await
+}
+
 /// The agent the remote names, as this computer finds it: an exact Agent ID
 /// first, then the one agent with that name, only among agents that run or
 /// can resume, and only those the consent opens up. `Err` when the store
@@ -378,16 +479,6 @@ async fn reachable_in_scope(
     consent: &ClientLinkConsentV1,
     agent_id: AgentIdV1,
 ) -> Result<Recipient, ()> {
-    // An agent that never was here, or was removed, is told at once.
-    if state
-        .store
-        .agent(&agent_id)
-        .await
-        .map_err(|_| ())?
-        .is_none()
-    {
-        return Ok(Recipient::NotHere);
-    }
     let in_scope = match consent.scope {
         ClientLinkScopeV1::Any => true,
         ClientLinkScopeV1::Introduced => state
@@ -401,6 +492,21 @@ async fn reachable_in_scope(
             .map_err(|_| ())?,
     };
     if !in_scope {
+        return Ok(Recipient::NotHere);
+    }
+    reachable(state, agent_id).await
+}
+
+/// `agent_id`, while it runs or can resume.
+async fn reachable(state: &ServiceState, agent_id: AgentIdV1) -> Result<Recipient, ()> {
+    // An agent that never was here, or was removed, is told at once.
+    if state
+        .store
+        .agent(&agent_id)
+        .await
+        .map_err(|_| ())?
+        .is_none()
+    {
         return Ok(Recipient::NotHere);
     }
     let observed = {

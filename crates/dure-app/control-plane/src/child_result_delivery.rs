@@ -2,16 +2,19 @@
 //! finishes a turn and waits, needs input or approval, exits or is stopped,
 //! its parent hears once. A terminal parent's exact Session receives one
 //! durable Message through the same path as `dure send --track`, and is woken
-//! to read it. A Chat parent receives the same text in its conversation: a
-//! running turn takes it at the provider's next step, and otherwise it starts
-//! the parent's next turn ([`crate::agent_inbox`]).
+//! to read it ([`crate::agent_inbox`]). A Chat parent receives the same text
+//! in its conversation: a running turn takes it at the provider's next step,
+//! and otherwise it waits in the parent's queue in one notice for all its
+//! children, each child with its newest outcome
+//! ([`crate::child_result_notices`]).
 //!
 //! The parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.
 //! A Run that records both reaches the Agent; the Session is where it reaches
 //! an Agent whose runtime this backend doesn't manage.
-//! Each outcome has a stable ID per parent, so a restarted control plane
-//! replays an outcome it already delivered instead of sending it again.
+//! A restarted control plane never sends an outcome again: a terminal
+//! parent's Message has a stable ID per outcome and parent, and a Chat
+//! parent's notice records what its parent heard.
 //!
 //! The Run's policy ([`crate::child_result_policy`]) decides which outcomes
 //! the parent hears about. A Message is short: what happened, the pull
@@ -21,7 +24,10 @@
 //! A child is observed on whichever runtime it runs on now: a terminal child
 //! through its Host, a chat child through its committed conversation. A chat
 //! conversation is read again only after it changed, so an idle chat child
-//! costs no reads.
+//! costs no reads. A terminal child's Host is inspected again only after the
+//! Host pass read it showing another outcome or could not read it
+//! ([`host_reads`]), so a child costs no Hmux process of its own while the
+//! pass reads the same outcome.
 //!
 //! A parent that asks where its children stand (`agent_spawn.children`) is
 //! answered from the same reading ([`settlement`]), so waiting for a child
@@ -30,8 +36,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dure_app::{
-    AgentIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentSpawnParentV1,
-    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, ChildResultNotifyV1, OperationIdV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentInteractionBindingV1,
+    AgentInteractionSessionIdV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
+    AgentSpawnPreviewRequestV1, AgentTimelinePageV1, CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1,
+    ChildOutcomeV1, ChildResultNoticeV1, ChildResultNotifyV1, ClientOutboxContentV1,
+    ClientOutboxSenderV1, OperationIdV1, client_outbox_child_response,
 };
 use hmux_session_protocol::AgentInputReason;
 use serde_json::{Value, json};
@@ -50,9 +59,14 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
-use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
+use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
 use crate::{BackendDispatchError, ServiceState, now_ms};
+
+mod host_reads;
+pub(crate) use host_reads::ChildHosts;
+use host_reads::Due;
 
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
@@ -71,7 +85,10 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut deliveries = ChildResultDeliveries::new(&state);
     loop {
-        interval.tick().await;
+        tokio::select! {
+            _ = interval.tick() => {}
+            () = state.child_hosts.became_due() => {}
+        }
         if !state.is_mutation_authority() {
             continue;
         }
@@ -81,7 +98,8 @@ pub(crate) async fn run_loop(state: Arc<ServiceState>) {
 }
 
 /// What this control plane has delivered since it started. It is a cache in
-/// front of the interaction store, which remains the durable record.
+/// front of the durable records: a terminal parent's inbox, and a Chat
+/// parent's notice.
 pub(crate) struct ChildResultDeliveries {
     children: BTreeMap<OperationIdV1, LinkedChild>,
     /// How many of the backend's Run links this has taken up.
@@ -137,17 +155,49 @@ impl ChildResultDeliveries {
             }
         }
     }
+
+    /// Forgets the inspection of every terminal child whose next inspection
+    /// is due, by what the Host pass read of its Host.
+    fn forget_changed_terminals(&mut self, state: &ServiceState) {
+        let due = state.child_hosts.take_due();
+        for child in self.children.values_mut() {
+            if match &due {
+                Due::Every => true,
+                Due::These(due) => due.contains(&child.agent_id),
+            } {
+                child.terminal = None;
+            }
+        }
+    }
+
+    /// Tells the Host pass which terminal children's inspections are kept,
+    /// so it reads their Hosts. A finished child is observed no more.
+    fn hold_terminals(&self, state: &ServiceState) {
+        state.child_hosts.hold(
+            self.children
+                .values()
+                .filter(|child| !child.finished)
+                .filter_map(|child| {
+                    let reading = child.terminal.as_ref()?;
+                    Some((child.agent_id.clone(), reading.inspection.clone()))
+                })
+                .collect(),
+        );
+    }
 }
 
 struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
-    parent: ChildParent,
-    /// The marker of the last outcome the parent received.
+    parent: LinkedParent,
+    /// The marker of the last outcome the parent received, or that waits
+    /// for it in a Chat parent's notice.
     delivered: Option<String>,
     /// The marker of the last finished turn the parent received, which a
     /// dialog the child's program opens after it does not replace.
     heard_turn: Option<String>,
+    /// The parent conversation whose notice holds an outcome of this child.
+    waiting_in: Option<AgentInteractionSessionIdV1>,
     failures: u32,
     retry_at_ms: i64,
     /// The child ended or the parent is gone: nothing more will be sent.
@@ -155,11 +205,50 @@ struct LinkedChild {
     /// The last reading of the child's chat conversation, kept until the
     /// conversation changes.
     conversation: Option<ConversationReading>,
+    /// The last exact inspection of the child's terminal Host, kept until the
+    /// Host pass reads that Host showing another outcome or cannot read it.
+    terminal: Option<TerminalReading>,
+}
+
+impl LinkedChild {
+    /// The parent was sent this outcome on its own.
+    fn sent(&mut self, observed: &ObservedOutcome) {
+        if observed.outcome == ChildOutcomeV1::TurnCompleted {
+            self.heard_turn = Some(observed.marker.clone());
+        }
+        self.delivered = Some(observed.marker.clone());
+        self.finished = observed.outcome.ends_run();
+    }
+
+    fn back_off(&mut self, now: i64) {
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures));
+    }
+
+    /// Takes in its part in its Chat parent's notice.
+    fn take_in(&mut self, part: &ChildResultNoticeV1) {
+        self.heard_turn.clone_from(&part.heard_turn);
+        self.waiting_in = part
+            .pending
+            .as_ref()
+            .map(|_| part.interaction_session_id.clone());
+        self.delivered = part
+            .pending
+            .as_ref()
+            .map(|pending| pending.marker.clone())
+            .or_else(|| part.heard.clone());
+    }
 }
 
 struct ConversationReading {
     interaction_session_id: AgentInteractionSessionIdV1,
-    outcome: Option<ObservedOutcome>,
+    observation: Observation,
+}
+
+struct TerminalReading {
+    /// The Host generation it inspected.
+    authority: AgentCheckpointBindingAuthorityV1,
+    inspection: HmuxSessionInspection,
 }
 
 /// Who started a Run, as its request records it.
@@ -196,20 +285,132 @@ pub(crate) async fn tick(
 ) -> Result<(), BackendDispatchError> {
     refresh_children(state, deliveries).await?;
     deliveries.forget_changed_conversations();
+    deliveries.forget_changed_terminals(state);
+    let delivered = deliver_outcomes(state, deliveries).await;
+    deliveries.hold_terminals(state);
+    delivered
+}
+
+/// Hands each child's newest outcome to its parent, and each Chat parent's
+/// changes to its notice, a conversation at a time.
+async fn deliver_outcomes(
+    state: &ServiceState,
+    deliveries: &mut ChildResultDeliveries,
+) -> Result<(), BackendDispatchError> {
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
-        let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-        if child.finished || child.retry_at_ms > now {
-            continue;
+        if !child.finished && child.retry_at_ms <= now {
+            match deliver_outcome(state, operation_id, child).await {
+                Ok(None) => child.failures = 0,
+                Ok(Some(notice)) => notices
+                    .entry(notice.conversation())
+                    .or_default()
+                    .add(operation_id, notice),
+                Err(_) => child.back_off(now),
+            }
         }
-        match deliver_outcome(state, operation_id, child).await {
-            Ok(()) => child.failures = 0,
-            Err(_) => {
-                child.failures = child.failures.saturating_add(1);
-                child.retry_at_ms = now.saturating_add(retry_delay_ms(child.failures));
+        // What the queue did with a waiting notice is taken in either way.
+        if let Some(conversation) = &child.waiting_in {
+            notices.entry(conversation.clone()).or_default();
+        }
+    }
+    for (conversation, notices) in notices {
+        let ConversationNotices {
+            binding,
+            updates,
+            members,
+        } = notices;
+        let delivered = deliver_notices(state, &conversation, binding, updates).await;
+        let Ok(parts) = delivered else {
+            for operation_id in &members {
+                if let Some(child) = deliveries.children.get_mut(operation_id) {
+                    child.back_off(now);
+                }
+            }
+            continue;
+        };
+        let parts: BTreeMap<_, _> = parts
+            .into_iter()
+            .map(|part| (part.operation_id.clone(), part))
+            .collect();
+        for (operation_id, child) in &mut deliveries.children {
+            match parts.get(operation_id) {
+                Some(part) => child.take_in(part),
+                None if child.waiting_in.as_ref() == Some(&conversation) => {
+                    child.waiting_in = None;
+                }
+                None => {}
+            }
+            if members.contains(operation_id) {
+                child.failures = 0;
             }
         }
     }
     Ok(())
+}
+
+/// The changes to one Chat parent's notice in a pass.
+#[derive(Default)]
+struct ConversationNotices {
+    binding: Option<AgentInteractionBindingV1>,
+    updates: Vec<NoticeUpdate>,
+    members: BTreeSet<OperationIdV1>,
+}
+
+impl ConversationNotices {
+    fn add(&mut self, operation_id: &OperationIdV1, notice: ChildNotice) {
+        if let ChildNoticeTarget::Binding(binding) = notice.target {
+            self.binding = Some(*binding);
+        }
+        self.members.insert(operation_id.clone());
+        self.updates.push(notice.update);
+    }
+}
+
+/// A change to a child's part in its Chat parent's notice.
+struct ChildNotice {
+    target: ChildNoticeTarget,
+    update: NoticeUpdate,
+}
+
+/// The conversation that holds the notice: the one the parent was found on
+/// now, or the one an outcome already waits in.
+enum ChildNoticeTarget {
+    Binding(Box<AgentInteractionBindingV1>),
+    Waiting(AgentInteractionSessionIdV1),
+}
+
+impl ChildNotice {
+    fn conversation(&self) -> AgentInteractionSessionIdV1 {
+        match &self.target {
+            ChildNoticeTarget::Binding(binding) => binding.interaction_session_id.clone(),
+            ChildNoticeTarget::Waiting(conversation) => conversation.clone(),
+        }
+    }
+}
+
+/// Delivers one Chat parent's notice, on the conversation's current binding.
+async fn deliver_notices(
+    state: &ServiceState,
+    conversation: &AgentInteractionSessionIdV1,
+    binding: Option<AgentInteractionBindingV1>,
+    updates: Vec<NoticeUpdate>,
+) -> Result<Vec<ChildResultNoticeV1>, BackendDispatchError> {
+    let binding = match binding {
+        Some(binding) => binding,
+        None => match state
+            .agent_conversations
+            .binding(conversation)
+            .await
+            .map_err(|error| BackendDispatchError::from(error.code()))?
+        {
+            Some(binding) => binding,
+            // The conversation is gone, and what waited in it with it.
+            None => return Ok(Vec::new()),
+        },
+    };
+    crate::child_result_notices::update(state, &binding, updates).await
 }
 
 fn retry_delay_ms(failures: u32) -> i64 {
@@ -224,103 +425,58 @@ async fn refresh_children(
 ) -> Result<(), BackendDispatchError> {
     state.run_links.refresh(state).await?;
     let (links, seen) = state.run_links.since(deliveries.seen_links);
+    // What a Chat parent heard of each child, and what waits for it, as an
+    // earlier control plane recorded it, before the child is observed.
+    let mut parts = Vec::with_capacity(links.len());
+    for link in &links {
+        parts.push(
+            state
+                .store
+                .child_result_notice(&link.operation_id)
+                .await
+                .map_err(|_| BackendDispatchError::from("child_result_notice_store_failed"))?,
+        );
+    }
     deliveries.seen_links = seen;
-    for link in links {
-        deliveries
-            .children
-            .entry(link.operation_id)
-            .or_insert(LinkedChild {
-                agent_id: link.agent_id,
-                name: link.name,
-                parent: link.parent,
-                delivered: None,
-                heard_turn: None,
-                failures: 0,
-                retry_at_ms: 0,
-                finished: false,
-                conversation: None,
-            });
+    for (link, part) in links.into_iter().zip(parts) {
+        let std::collections::btree_map::Entry::Vacant(entry) =
+            deliveries.children.entry(link.operation_id)
+        else {
+            continue;
+        };
+        let child = entry.insert(LinkedChild {
+            agent_id: link.agent_id,
+            name: link.name,
+            parent: link.parent,
+            delivered: None,
+            heard_turn: None,
+            waiting_in: None,
+            failures: 0,
+            retry_at_ms: 0,
+            finished: false,
+            conversation: None,
+            terminal: None,
+        });
+        if let Some(part) = part {
+            child.take_in(&part);
+        }
     }
     Ok(())
 }
 
-/// What a child did that its parent is told about.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ChildOutcome {
-    TurnCompleted,
-    InputRequired,
-    /// A dialog the child's program shows in its terminal, which its
-    /// provider never asked about. It is answered in that terminal; prompts
-    /// sent to the child wait until it closes.
-    DialogOpen,
-    /// Unsent text at the child's prompt has held the prompts sent to it
-    /// long enough, or held enough of them. Only a person can send or clear
-    /// it in that terminal; prompts sent to the child wait until then.
-    HeldPrompts,
-    ApprovalRequired,
-    Error,
-    Exited,
-    /// A chat child's provider ended outside a stop. Its runtime stays, and
-    /// a resume starts the provider again on the same conversation, so the
-    /// Run goes on. Clients read it as `exited`, as they read a terminal
-    /// whose provider exited.
-    SessionEnded,
-    Stopped,
-}
-
-impl ChildOutcome {
-    fn ends_run(self) -> bool {
-        matches!(self, Self::Exited | Self::Stopped)
-    }
-
-    /// Whether the parent has to act on it: everything but a finished turn.
-    fn needs_attention(self) -> bool {
-        self != Self::TurnCompleted
-    }
-
-    /// The input wait the child's Host raised itself, by its reason; a
-    /// reason this backend does not know is a plain input wait.
-    fn input_wait(reason: Option<AgentInputReason>) -> Self {
-        match reason {
-            Some(AgentInputReason::TerminalDialog) => Self::DialogOpen,
-            Some(AgentInputReason::HeldPrompts) => Self::HeldPrompts,
-            Some(AgentInputReason::Unknown) | None => Self::InputRequired,
-        }
-    }
-
-    /// Whether it is a wait in the child's terminal that the Host raises
-    /// after the turn before it ended. That turn is still the parent's
-    /// answer, so the parent hears it first.
-    fn follows_a_turn(self) -> bool {
-        matches!(self, Self::DialogOpen | Self::HeldPrompts)
-    }
-
-    /// Whether a parent told under this policy hears about it.
-    pub(crate) fn reported_under(self, notify: ChildResultNotifyV1) -> bool {
-        match notify {
-            ChildResultNotifyV1::All => true,
-            ChildResultNotifyV1::Attention => self.needs_attention(),
-            ChildResultNotifyV1::None => false,
-        }
-    }
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::TurnCompleted => "turn_completed",
-            Self::InputRequired => "input_required",
-            Self::DialogOpen => "dialog_open",
-            Self::HeldPrompts => "held_prompts",
-            Self::ApprovalRequired => "approval_required",
-            Self::Error => "error",
-            Self::Exited | Self::SessionEnded => "exited",
-            Self::Stopped => "stopped",
-        }
+/// The input wait the child's Host raised itself, by its reason; a reason
+/// this backend does not know is a plain input wait.
+fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
+    match reason {
+        Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
+        Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
+        Some(AgentInputReason::Unknown) | None => ChildOutcomeV1::InputRequired,
     }
 }
 
 #[derive(Clone)]
 struct ObservedOutcome {
-    outcome: ChildOutcome,
+    outcome: ChildOutcomeV1,
     interface: AgentInterface,
     /// Distinguishes this outcome from every earlier one of the same Run.
     marker: String,
@@ -328,39 +484,75 @@ struct ObservedOutcome {
     result: Option<AnswerSource>,
 }
 
+/// What a child reports now.
+#[derive(Clone)]
+enum Observation {
+    Outcome(ObservedOutcome),
+    /// Nothing: it is working, or has done nothing to report yet.
+    Working,
+    /// It can't be read now, so what it reported last stands.
+    Unknown,
+}
+
+/// Hands the child's newest outcome to its parent. A terminal parent's
+/// Message and a computer's agent's outbox entry are sent here; a change to
+/// a Chat parent's notice is returned for [`crate::child_result_notices`].
 async fn deliver_outcome(
     state: &ServiceState,
     operation_id: &OperationIdV1,
     child: &mut LinkedChild,
-) -> Result<(), BackendDispatchError> {
+) -> Result<Option<ChildNotice>, BackendDispatchError> {
+    let nothing = |child: &LinkedChild| {
+        child.waiting_in.as_ref().map(|conversation| ChildNotice {
+            target: ChildNoticeTarget::Waiting(conversation.clone()),
+            update: NoticeUpdate {
+                operation_id: operation_id.clone(),
+                outcome: None,
+            },
+        })
+    };
     let notify = crate::child_result_policy::notify(state, operation_id).await?;
     // A parent that hears nothing needs no observation of the child.
     if notify == ChildResultNotifyV1::None {
-        return Ok(());
+        child.terminal = None;
+        return Ok(nothing(child));
     }
-    let turns_reported = ChildOutcome::TurnCompleted.reported_under(notify);
-    let Some(observed) = observe_child(state, child, turns_reported).await? else {
-        return Ok(());
+    let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
+    let observed = match observe_child(state, child, turns_reported).await? {
+        Observation::Outcome(observed) => observed,
+        Observation::Working => return Ok(nothing(child)),
+        Observation::Unknown => return Ok(None),
     };
-    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
-        child.finished = observed.outcome.ends_run();
-        return Ok(());
-    }
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
     if !observed.outcome.reported_under(notify) {
-        return Ok(());
+        return Ok(nothing(child));
     }
-    let Some(inbox) = AgentInbox::of(state, &child.parent).await? else {
+    if child.delivered.as_deref() == Some(observed.marker.as_str()) {
+        child.finished = observed.outcome.ends_run();
+        return Ok(None);
+    }
+    let answer = async {
+        match &observed.result {
+            Some(source) => source.read(state).await,
+            None => None,
+        }
+    };
+    let parent = match &child.parent {
+        LinkedParent::Here(parent) => parent.clone(),
+        LinkedParent::Client(parent) => {
+            leave_for_client(state, operation_id, child, &observed, parent, answer.await).await?;
+            child.sent(&observed);
+            return Ok(None);
+        }
+    };
+    let Some(inbox) = AgentInbox::of(state, &parent).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
-        return Ok(());
+        return Ok(None);
     };
-    let final_response = match &observed.result {
-        Some(source) => source.read(state).await,
-        None => None,
-    };
-    let (title, description_markdown) = result_message(
+    let final_response = answer.await;
+    let (title, markdown) = result_message(
         &child.name,
         &child.agent_id,
         operation_id,
@@ -368,9 +560,51 @@ async fn deliver_outcome(
         observed.interface,
         final_response.as_deref(),
     );
+    let binding = match inbox {
+        AgentInbox::Conversation(binding) => binding,
+        inbox => {
+            send_message(
+                state,
+                inbox,
+                operation_id,
+                &parent,
+                &observed,
+                title,
+                markdown,
+            )
+            .await?;
+            child.sent(&observed);
+            return Ok(None);
+        }
+    };
+    Ok(Some(ChildNotice {
+        target: ChildNoticeTarget::Binding(Box::new(binding)),
+        update: NoticeUpdate {
+            operation_id: operation_id.clone(),
+            outcome: Some(NoticeOutcome {
+                earlier_input_id: input_id(operation_id, &parent, &observed.marker),
+                marker: observed.marker,
+                outcome: observed.outcome,
+                name: child.name.clone(),
+                markdown,
+            }),
+        },
+    }))
+}
+
+/// Sends the outcome to a terminal parent's inbox as its own Message.
+async fn send_message(
+    state: &ServiceState,
+    inbox: AgentInbox,
+    operation_id: &OperationIdV1,
+    parent: &ChildParent,
+    observed: &ObservedOutcome,
+    title: String,
+    markdown: String,
+) -> Result<(), BackendDispatchError> {
     let ids = InboxMessageIds {
-        interaction_id: interaction_id(operation_id, &child.parent, &observed.marker),
-        input_id: input_id(operation_id, &child.parent, &observed.marker),
+        interaction_id: interaction_id(operation_id, parent, &observed.marker),
+        input_id: input_id(operation_id, parent, &observed.marker),
     };
     inbox
         .deliver(
@@ -378,25 +612,53 @@ async fn deliver_outcome(
             InboxMessage {
                 ids,
                 title,
-                markdown: description_markdown,
+                markdown,
                 from: None,
                 hearing: Hearing::NextStep,
             },
         )
-        .await?;
-    if observed.outcome == ChildOutcome::TurnCompleted {
-        child.heard_turn = Some(observed.marker.clone());
-    }
-    child.delivered = Some(observed.marker);
-    child.finished = observed.outcome.ends_run();
-    Ok(())
+        .await
+}
+
+/// Leaves the outcome for an agent of a computer in its client outbox. The
+/// computer writes every word its agent reads; the child sends only what it
+/// did and the start of its answer.
+async fn leave_for_client(
+    state: &ServiceState,
+    operation_id: &OperationIdV1,
+    child: &LinkedChild,
+    observed: &ObservedOutcome,
+    parent: &AgentSpawnParentClientV1,
+    answer: Option<String>,
+) -> Result<(), BackendDispatchError> {
+    let response = answer.and_then(|answer| {
+        let (paragraph, _) = first_paragraph(
+            &answer,
+            CLIENT_OUTBOX_MAX_CHILD_RESPONSE_BYTES_V1 - '…'.len_utf8(),
+        );
+        client_outbox_child_response(&paragraph)
+    });
+    crate::client_outbox::leave_child_result(
+        state,
+        &client_entry_id(operation_id, parent, &observed.marker),
+        parent,
+        &ClientOutboxSenderV1::of(child.agent_id.clone(), &child.name),
+        &ClientOutboxContentV1::ChildResult {
+            operation_id: operation_id.clone(),
+            outcome: observed.outcome.into(),
+            response,
+        },
+    )
+    .await
 }
 
 async fn observe_child(
     state: &ServiceState,
     child: &mut LinkedChild,
     turns_reported: bool,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+) -> Result<Observation, BackendDispatchError> {
+    // An inspection is kept only while the child runs on the Host it read.
+    let held = child.terminal.take();
     let (selection, authority) = match child_runtime(state, &child.agent_id).await? {
         ChildRuntime::Terminal(selection, authority) => (selection, authority),
         ChildRuntime::Chat(binding) => return observe_chat_child(state, child, &binding).await,
@@ -404,8 +666,8 @@ async fn observe_child(
             operation_id,
             interface,
         } => {
-            return Ok(Some(ObservedOutcome {
-                outcome: ChildOutcome::Stopped,
+            return Ok(Observation::Outcome(ObservedOutcome {
+                outcome: ChildOutcomeV1::Stopped,
                 interface,
                 marker: stopped_marker(&operation_id),
                 result: None,
@@ -413,31 +675,49 @@ async fn observe_child(
         }
         // Nothing to report: a removed child is nobody's to hear about, and
         // one between runtimes reports once it settles.
-        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(None),
+        ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
-    let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
-        return Ok(None);
+    let inspection = match held.filter(|held| held.authority == authority) {
+        Some(held) => held.inspection,
+        None => match inspect_terminal(state, &selection, &authority).await? {
+            Some(inspection) => inspection,
+            None => return Ok(Observation::Unknown),
+        },
     };
-    let Some(outcome) = classify(&inspection) else {
-        return Ok(None);
+    let inspection = &child
+        .terminal
+        .insert(TerminalReading {
+            authority: authority.clone(),
+            inspection,
+        })
+        .inspection;
+    let Some(outcome) = classify(inspection) else {
+        // A Host that reports no response state says nothing either way.
+        return Ok(if inspection.agent_runtime_state.is_some() {
+            Observation::Working
+        } else {
+            Observation::Unknown
+        });
     };
     let outcome = heard_first(
         outcome,
         &authority.terminal_epoch,
-        &inspection,
+        inspection,
         child.heard_turn.as_deref(),
         turns_reported,
     );
     let count = inspection.turn_completed_count().unwrap_or(0);
-    let marker = outcome_marker(outcome, &authority.terminal_epoch, &inspection);
+    let marker = outcome_marker(outcome, &authority.terminal_epoch, inspection);
     // Only an answered turn has a final response; a pending question or
     // approval is the provider's prompt, not its result.
-    let answered =
-        matches!(outcome, ChildOutcome::TurnCompleted | ChildOutcome::Exited) && count > 0;
+    let answered = matches!(
+        outcome,
+        ChildOutcomeV1::TurnCompleted | ChildOutcomeV1::Exited
+    ) && count > 0;
     let result = answered
-        .then(|| terminal_source(&selection, &authority, Some(&inspection)))
+        .then(|| terminal_source(&selection, &authority, Some(inspection)))
         .flatten();
-    Ok(Some(ObservedOutcome {
+    Ok(Observation::Outcome(ObservedOutcome {
         outcome,
         interface: AgentInterface::Terminal,
         marker,
@@ -451,21 +731,22 @@ async fn observe_chat_child(
     state: &ServiceState,
     child: &mut LinkedChild,
     binding: &AgentInteractionBindingV1,
-) -> Result<Option<ObservedOutcome>, BackendDispatchError> {
+) -> Result<Observation, BackendDispatchError> {
     if let Some(reading) = &child.conversation
         && reading.interaction_session_id == binding.interaction_session_id
     {
-        return Ok(reading.outcome.clone());
+        return Ok(reading.observation.clone());
     }
     let Some((_, outcome)) = read_chat(state, binding).await? else {
         // The conversation moved to another runtime; observe it later.
-        return Ok(None);
+        return Ok(Observation::Unknown);
     };
+    let observation = outcome.map_or(Observation::Working, Observation::Outcome);
     child.conversation = Some(ConversationReading {
         interaction_session_id: binding.interaction_session_id.clone(),
-        outcome: outcome.clone(),
+        observation: observation.clone(),
     });
-    Ok(outcome)
+    Ok(observation)
 }
 
 /// A chat child's conversation tail and the outcome it reports, or `None`
@@ -535,7 +816,7 @@ async fn read_settlement(
     let working = (json!({ "state": "working" }), None);
     Ok(match child_runtime(state, agent_id).await? {
         ChildRuntime::Stopped { operation_id, .. } => (
-            json!({ "state": ChildOutcome::Stopped.code() }),
+            json!({ "state": ChildOutcomeV1::Stopped.code() }),
             Some(stopped_marker(&operation_id)),
         ),
         ChildRuntime::Gone | ChildRuntime::Changing => working,
@@ -591,25 +872,25 @@ fn chat_outcome(
     let attention = (reading.activity.attention, &reading.attention_id);
     let (outcome, id, result) = match (&reading.provider_exit, attention) {
         (Some(exit), _) => (
-            ChildOutcome::SessionEnded,
+            ChildOutcomeV1::SessionEnded,
             exit.as_str(),
             chat_answer(reading),
         ),
         (None, (ConversationAttention::ApprovalRequired, Some(id))) => {
-            (ChildOutcome::ApprovalRequired, id.as_str(), None)
+            (ChildOutcomeV1::ApprovalRequired, id.as_str(), None)
         }
         (None, (ConversationAttention::InputRequired, Some(id))) => {
-            (ChildOutcome::InputRequired, id.as_str(), None)
+            (ChildOutcomeV1::InputRequired, id.as_str(), None)
         }
         (None, (ConversationAttention::Error, _)) => (
-            ChildOutcome::Error,
+            ChildOutcomeV1::Error,
             reading.latest_failure.as_ref()?.as_str(),
             None,
         ),
         (None, (ConversationAttention::None, _)) if reading.activity.quiescent => {
             let turn = reading.turn_completed.as_ref()?;
             (
-                ChildOutcome::TurnCompleted,
+                ChildOutcomeV1::TurnCompleted,
                 turn.item_id.as_str(),
                 chat_answer(reading),
             )
@@ -628,23 +909,31 @@ fn chat_outcome(
     })
 }
 
+/// The outcome a terminal child's Host shows, by its marker, before
+/// [`heard_first`] puts an unheard turn ahead of it. Two inspections that
+/// show the same one tell a parent nothing new.
+fn shown_outcome(inspection: &HmuxSessionInspection) -> Option<String> {
+    classify(inspection)
+        .map(|outcome| outcome_marker(outcome, &inspection.terminal_epoch, inspection))
+}
+
 /// The outcome the Host reports, if any. Working, starting and background
 /// work report nothing; silence and terminal output are never evidence.
-pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcome> {
+pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcomeV1> {
     if terminal_exited(inspection) {
-        return Some(ChildOutcome::Exited);
+        return Some(ChildOutcomeV1::Exited);
     }
     let runtime = inspection.agent_runtime_state.as_ref()?;
     match runtime.attention {
         AgentRuntimeAttention::InputRequired => {
-            return Some(ChildOutcome::input_wait(inspection.host_input_reason()));
+            return Some(input_wait(inspection.host_input_reason()));
         }
-        AgentRuntimeAttention::ApprovalRequired => return Some(ChildOutcome::ApprovalRequired),
-        AgentRuntimeAttention::Error => return Some(ChildOutcome::Error),
+        AgentRuntimeAttention::ApprovalRequired => return Some(ChildOutcomeV1::ApprovalRequired),
+        AgentRuntimeAttention::Error => return Some(ChildOutcomeV1::Error),
         AgentRuntimeAttention::None => {}
     }
     (inspection.is_agent_quiescent() && inspection.turn_completed_count().unwrap_or(0) > 0)
-        .then_some(ChildOutcome::TurnCompleted)
+        .then_some(ChildOutcomeV1::TurnCompleted)
 }
 
 /// What the parent hears now, given the child's current `outcome` and the
@@ -654,13 +943,13 @@ pub(crate) fn classify(inspection: &HmuxSessionInspection) -> Option<ChildOutcom
 /// first, with its result, then the wait. A turn it already heard, or a
 /// policy that reports no turns, goes straight to the wait.
 fn heard_first(
-    outcome: ChildOutcome,
+    outcome: ChildOutcomeV1,
     terminal_epoch: &str,
     inspection: &HmuxSessionInspection,
     heard_turn: Option<&str>,
     turns_reported: bool,
-) -> ChildOutcome {
-    let turn = ChildOutcome::TurnCompleted;
+) -> ChildOutcomeV1 {
+    let turn = ChildOutcomeV1::TurnCompleted;
     let unheard_turn = inspection.turn_completed_count().unwrap_or(0) > 0
         && heard_turn != Some(outcome_marker(turn, terminal_epoch, inspection).as_str());
     if outcome.follows_a_turn() && turns_reported && unheard_turn {
@@ -675,11 +964,11 @@ fn heard_first(
 /// count. One turn can ask several questions or approvals, so a pending one
 /// is also known by the ID the Host gave that request.
 pub(crate) fn outcome_marker(
-    outcome: ChildOutcome,
+    outcome: ChildOutcomeV1,
     terminal_epoch: &str,
     inspection: &HmuxSessionInspection,
 ) -> String {
-    if outcome == ChildOutcome::Exited {
+    if outcome == ChildOutcomeV1::Exited {
         return format!("exited:{terminal_epoch}");
     }
     let count = inspection.turn_completed_count().unwrap_or(0);
@@ -687,7 +976,7 @@ pub(crate) fn outcome_marker(
     match inspection.attention_id() {
         // A finished turn is known by its count alone, also while a dialog
         // its program opened after it is pending.
-        Some(attention_id) if outcome != ChildOutcome::TurnCompleted => {
+        Some(attention_id) if outcome != ChildOutcomeV1::TurnCompleted => {
             format!("{marker}:{attention_id}")
         }
         _ => marker,
@@ -733,6 +1022,28 @@ pub(crate) fn input_id(operation_id: &OperationIdV1, parent: &ChildParent, marke
     )
 }
 
+/// One client-outbox entry per outcome and parent on a computer: the same
+/// outcome always maps to the same ID, so a restarted backend that sees it
+/// again doesn't leave it twice. 32 hex digits, as an entry ID is.
+pub(crate) fn client_entry_id(
+    operation_id: &OperationIdV1,
+    parent: &AgentSpawnParentClientV1,
+    marker: &str,
+) -> String {
+    let mut hash = Sha256::new();
+    for part in [
+        "client-outbox.child-result",
+        operation_id.as_str(),
+        parent.client_id.as_str(),
+        parent.agent_id.as_str(),
+        marker,
+    ] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    short_hex(&hash.finalize())
+}
+
 fn outcome_digest(operation_id: &OperationIdV1, parent: &ChildParent, marker: &str) -> String {
     let mut hash = Sha256::new();
     let mut part = |value: &str| {
@@ -757,7 +1068,7 @@ pub(crate) fn result_message(
     name: &str,
     agent_id: &AgentIdV1,
     operation_id: &OperationIdV1,
-    outcome: ChildOutcome,
+    outcome: ChildOutcomeV1,
     interface: AgentInterface,
     final_response: Option<&str>,
 ) -> (String, String) {
@@ -766,34 +1077,19 @@ pub(crate) fn result_message(
         AgentInterface::Terminal => ("terminal", "dure read", name),
         AgentInterface::Chat => ("conversation", "dure transcript", agent_id.as_str()),
     };
-    let (title, state) = match outcome {
-        ChildOutcome::TurnCompleted => (
-            format!("{name} finished a turn"),
-            "finished a turn and is waiting for more work",
-        ),
-        ChildOutcome::InputRequired => (format!("{name} needs input"), "is waiting for input"),
-        ChildOutcome::DialogOpen => (
-            format!("{name} has a dialog open"),
-            "has a dialog open in its terminal, which is answered there",
-        ),
-        ChildOutcome::HeldPrompts => (
-            format!("{name} has unsent text holding messages"),
-            "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
-        ),
-        ChildOutcome::ApprovalRequired => (
-            format!("{name} needs approval"),
-            "is waiting for an approval",
-        ),
-        ChildOutcome::Error => (
-            format!("{name} stopped on an error"),
-            "stopped on an error and is waiting",
-        ),
-        ChildOutcome::Exited => (format!("{name} exited"), "exited"),
-        ChildOutcome::SessionEnded => (
-            format!("{name}'s session ended"),
-            "is not running: its session ended",
-        ),
-        ChildOutcome::Stopped => (format!("{name} was stopped"), "was stopped"),
+    let title = format!("{name} {}", outcome.phrase());
+    let state = match outcome {
+        ChildOutcomeV1::TurnCompleted => "finished a turn and is waiting for more work",
+        ChildOutcomeV1::InputRequired => "is waiting for input",
+        ChildOutcomeV1::DialogOpen => "has a dialog open in its terminal, which is answered there",
+        ChildOutcomeV1::HeldPrompts => {
+            "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal"
+        }
+        ChildOutcomeV1::ApprovalRequired => "is waiting for an approval",
+        ChildOutcomeV1::Error => "stopped on an error and is waiting",
+        ChildOutcomeV1::Exited => "exited",
+        ChildOutcomeV1::SessionEnded => "is not running: its session ended",
+        ChildOutcomeV1::Stopped => "was stopped",
     };
     let mut body = format!("Your child Run **{name}** {state}.\n");
     let response = final_response
@@ -809,7 +1105,7 @@ pub(crate) fn result_message(
             }
         }
         let summary;
-        (summary, more) = first_paragraph(response);
+        (summary, more) = first_paragraph(response, SUMMARY_BYTES);
         body.push_str(if more {
             "\nFinal response, first paragraph:\n\n"
         } else {
@@ -829,24 +1125,24 @@ pub(crate) fn result_message(
         ));
     }
     let next = match outcome {
-        ChildOutcome::Exited | ChildOutcome::Stopped => {
+        ChildOutcomeV1::Exited | ChildOutcomeV1::Stopped => {
             format!("Read its {record} with `{command} {target}`.")
         }
         // Its runtime stays. Input to an ended provider is refused, so a
         // resume starts it again first.
-        ChildOutcome::SessionEnded => format!(
+        ChildOutcomeV1::SessionEnded => format!(
             "Read why in its {record} with `{command} {target}`. Start it again with `dure runs resume {} --confirm-restart`, then send it work with `dure send {name} <text>`.",
             agent_id.as_str()
         ),
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
-        ChildOutcome::DialogOpen => format!(
+        ChildOutcomeV1::DialogOpen => format!(
             "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
         // Tracked and inbox messages are agent prompts the text holds, and
         // each one sent again joins them. A plain guarded send is refused
         // and kept nowhere. Dure never sends or clears a person's text.
-        ChildOutcome::HeldPrompts => format!(
+        ChildOutcomeV1::HeldPrompts => format!(
             "Read its {record} with `{command} {target}`. Tracked and inbox messages to it are held until a person sends or clears that text, so don't send those again; ask the user to send or clear it. A plain `dure send {name}` that failed with `hmux_input_draft_pending` was not kept: send it again once the text is cleared, or with `--track` to have it delivered then."
         ),
         _ => format!(
@@ -864,7 +1160,7 @@ pub(crate) fn result_message(
 
 /// The answer's first paragraph, cut to [`SUMMARY_BYTES`], and whether any
 /// of the answer was left out.
-fn first_paragraph(response: &str) -> (String, bool) {
+fn first_paragraph(response: &str, bytes: usize) -> (String, bool) {
     let mut end = response.len();
     let mut offset = 0;
     for line in response.split_inclusive('\n') {
@@ -875,7 +1171,7 @@ fn first_paragraph(response: &str) -> (String, bool) {
         offset += line.len();
     }
     let paragraph = response[..end].trim_end();
-    let (shown, cut_short) = cut(paragraph, SUMMARY_BYTES);
+    let (shown, cut_short) = cut(paragraph, bytes);
     let mut summary = shown.trim_end().to_owned();
     if cut_short {
         summary.push('…');
@@ -963,26 +1259,26 @@ mod tests {
         let cases = [
             (
                 inspection("ready", runtime("waiting", "none", "1")),
-                Some(ChildOutcome::TurnCompleted),
+                Some(ChildOutcomeV1::TurnCompleted),
             ),
             // A fresh child at its prompt has answered nothing yet.
             (inspection("ready", runtime("waiting", "none", "0")), None),
             (inspection("ready", runtime("working", "none", "4")), None),
             (
                 inspection("ready", runtime("working", "input_required", "0")),
-                Some(ChildOutcome::InputRequired),
+                Some(ChildOutcomeV1::InputRequired),
             ),
             (
                 inspection("ready", runtime("working", "approval_required", "2")),
-                Some(ChildOutcome::ApprovalRequired),
+                Some(ChildOutcomeV1::ApprovalRequired),
             ),
             (
                 inspection("ready", runtime("waiting", "error", "2")),
-                Some(ChildOutcome::Error),
+                Some(ChildOutcomeV1::Error),
             ),
             (
                 inspection("exited", runtime("waiting", "none", "2")),
-                Some(ChildOutcome::Exited),
+                Some(ChildOutcomeV1::Exited),
             ),
             (inspection("ready", serde_json::Value::Null), None),
         ];
@@ -995,19 +1291,19 @@ mod tests {
         dialog["input_reason"] = json!("terminal_dialog");
         assert_eq!(
             classify(&inspection("ready", dialog)),
-            Some(ChildOutcome::DialogOpen)
+            Some(ChildOutcomeV1::DialogOpen)
         );
         let mut held = runtime("waiting", "input_required", "1");
         held["input_reason"] = json!("held_prompts");
         assert_eq!(
             classify(&inspection("ready", held)),
-            Some(ChildOutcome::HeldPrompts)
+            Some(ChildOutcomeV1::HeldPrompts)
         );
         let mut newer = runtime("waiting", "input_required", "1");
         newer["input_reason"] = json!("signed_out");
         assert_eq!(
             classify(&inspection("ready", newer)),
-            Some(ChildOutcome::InputRequired)
+            Some(ChildOutcomeV1::InputRequired)
         );
         let mut background = runtime("waiting", "none", "1");
         background["background_work"] = json!(true);
@@ -1025,7 +1321,7 @@ mod tests {
             outcome_marker(outcome, "terminal", observed)
         };
         let first = pending("approval_required", "attention-4", "1");
-        let approval = ChildOutcome::ApprovalRequired;
+        let approval = ChildOutcomeV1::ApprovalRequired;
         assert_eq!(
             marker(approval, &first),
             "approval_required:terminal:1:attention-4"
@@ -1042,7 +1338,7 @@ mod tests {
         );
         assert_eq!(
             marker(
-                ChildOutcome::InputRequired,
+                ChildOutcomeV1::InputRequired,
                 &pending("input_required", "attention-9", "1")
             ),
             "input_required:terminal:1:attention-9"
@@ -1050,12 +1346,12 @@ mod tests {
         // A finished turn has no pending request, and an exit is once per terminal.
         let finished = inspection("ready", runtime("waiting", "none", "2"));
         assert_eq!(
-            marker(ChildOutcome::TurnCompleted, &finished),
+            marker(ChildOutcomeV1::TurnCompleted, &finished),
             "turn_completed:terminal:2"
         );
         assert_eq!(
             marker(
-                ChildOutcome::Exited,
+                ChildOutcomeV1::Exited,
                 &inspection("exited", runtime("waiting", "none", "2"))
             ),
             "exited:terminal"
@@ -1071,35 +1367,41 @@ mod tests {
         state["attention_id"] = json!("attention-5");
         state["input_reason"] = json!("terminal_dialog");
         let dialog = inspection("ready", state);
-        let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &dialog);
+        let turn = outcome_marker(ChildOutcomeV1::TurnCompleted, "terminal", &dialog);
         assert_eq!(turn, "turn_completed:terminal:2", "the turn's own marker");
         let heard = |heard_turn: Option<&str>, turns_reported| {
             heard_first(
-                ChildOutcome::DialogOpen,
+                ChildOutcomeV1::DialogOpen,
                 "terminal",
                 &dialog,
                 heard_turn,
                 turns_reported,
             )
         };
-        assert_eq!(heard(None, true), ChildOutcome::TurnCompleted);
+        assert_eq!(heard(None, true), ChildOutcomeV1::TurnCompleted);
         assert_eq!(
             heard(Some("turn_completed:terminal:1"), true),
-            ChildOutcome::TurnCompleted
+            ChildOutcomeV1::TurnCompleted
         );
-        assert_eq!(heard(Some(&turn), true), ChildOutcome::DialogOpen);
+        assert_eq!(heard(Some(&turn), true), ChildOutcomeV1::DialogOpen);
         assert_eq!(
             heard(None, false),
-            ChildOutcome::DialogOpen,
+            ChildOutcomeV1::DialogOpen,
             "no turns reported"
         );
         assert_eq!(
-            heard_first(ChildOutcome::InputRequired, "terminal", &dialog, None, true),
-            ChildOutcome::InputRequired,
+            heard_first(
+                ChildOutcomeV1::InputRequired,
+                "terminal",
+                &dialog,
+                None,
+                true
+            ),
+            ChildOutcomeV1::InputRequired,
             "a question the provider asked is its own outcome"
         );
         assert_eq!(
-            outcome_marker(ChildOutcome::DialogOpen, "terminal", &dialog),
+            outcome_marker(ChildOutcomeV1::DialogOpen, "terminal", &dialog),
             "dialog_open:terminal:2:attention-5"
         );
     }
@@ -1113,20 +1415,20 @@ mod tests {
         state["attention_id"] = json!("attention-8");
         state["input_reason"] = json!("held_prompts");
         let held = inspection("ready", state);
-        let turn = outcome_marker(ChildOutcome::TurnCompleted, "terminal", &held);
+        let turn = outcome_marker(ChildOutcomeV1::TurnCompleted, "terminal", &held);
         let heard = |heard_turn: Option<&str>| {
             heard_first(
-                ChildOutcome::HeldPrompts,
+                ChildOutcomeV1::HeldPrompts,
                 "terminal",
                 &held,
                 heard_turn,
                 true,
             )
         };
-        assert_eq!(heard(None), ChildOutcome::TurnCompleted);
-        assert_eq!(heard(Some(&turn)), ChildOutcome::HeldPrompts);
+        assert_eq!(heard(None), ChildOutcomeV1::TurnCompleted);
+        assert_eq!(heard(Some(&turn)), ChildOutcomeV1::HeldPrompts);
         assert_eq!(
-            outcome_marker(ChildOutcome::HeldPrompts, "terminal", &held),
+            outcome_marker(ChildOutcomeV1::HeldPrompts, "terminal", &held),
             "held_prompts:terminal:3:attention-8"
         );
     }
@@ -1295,7 +1597,7 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::TurnCompleted,
+            ChildOutcomeV1::TurnCompleted,
             AgentInterface::Terminal,
             Some(
                 "Done: fixed the race.\nTests pass.\n\nPR: https://github.com/hebbianai/dure/pull/512\n",
@@ -1321,7 +1623,7 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::Exited,
+            ChildOutcomeV1::Exited,
             AgentInterface::Terminal,
             Some("  Done.\n"),
         );
@@ -1340,32 +1642,32 @@ mod tests {
         let operation = OperationIdV1::new("operation-1").unwrap();
         for (outcome, title, state) in [
             (
-                ChildOutcome::InputRequired,
+                ChildOutcomeV1::InputRequired,
                 "fix-12 needs input",
                 "is waiting for input",
             ),
             (
-                ChildOutcome::DialogOpen,
+                ChildOutcomeV1::DialogOpen,
                 "fix-12 has a dialog open",
                 "has a dialog open in its terminal, which is answered there",
             ),
             (
-                ChildOutcome::HeldPrompts,
+                ChildOutcomeV1::HeldPrompts,
                 "fix-12 has unsent text holding messages",
                 "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
             ),
             (
-                ChildOutcome::ApprovalRequired,
+                ChildOutcomeV1::ApprovalRequired,
                 "fix-12 needs approval",
                 "is waiting for an approval",
             ),
             (
-                ChildOutcome::Error,
+                ChildOutcomeV1::Error,
                 "fix-12 stopped on an error",
                 "stopped on an error and is waiting",
             ),
-            (ChildOutcome::Exited, "fix-12 exited", "exited"),
-            (ChildOutcome::Stopped, "fix-12 was stopped", "was stopped"),
+            (ChildOutcomeV1::Exited, "fix-12 exited", "exited"),
+            (ChildOutcomeV1::Stopped, "fix-12 was stopped", "was stopped"),
         ] {
             let (shown, body) = result_message(
                 "fix-12",
@@ -1394,7 +1696,7 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::HeldPrompts,
+            ChildOutcomeV1::HeldPrompts,
             AgentInterface::Terminal,
             None,
         );
@@ -1414,7 +1716,7 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::TurnCompleted,
+            ChildOutcomeV1::TurnCompleted,
             AgentInterface::Chat,
             Some("Done."),
         );
@@ -1430,7 +1732,7 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::Stopped,
+            ChildOutcomeV1::Stopped,
             AgentInterface::Chat,
             None,
         );
@@ -1464,7 +1766,7 @@ mod tests {
         assert_eq!(
             observed(&reading(ConversationAttention::None, true, None)),
             Some((
-                ChildOutcome::TurnCompleted,
+                ChildOutcomeV1::TurnCompleted,
                 "turn_completed:interaction-1:completed-3".into()
             ))
         );
@@ -1485,7 +1787,7 @@ mod tests {
                 Some("permission-4")
             )),
             Some((
-                ChildOutcome::ApprovalRequired,
+                ChildOutcomeV1::ApprovalRequired,
                 "approval_required:interaction-1:permission-4".into()
             ))
         );
@@ -1496,13 +1798,13 @@ mod tests {
                 Some("question-7")
             )),
             Some((
-                ChildOutcome::InputRequired,
+                ChildOutcomeV1::InputRequired,
                 "input_required:interaction-1:question-7".into()
             ))
         );
         assert_eq!(
             observed(&reading(ConversationAttention::Error, true, None)),
-            Some((ChildOutcome::Error, "error:interaction-1:failed-2".into()))
+            Some((ChildOutcomeV1::Error, "error:interaction-1:failed-2".into()))
         );
         // A conversation that never finished a turn has no result yet.
         let mut fresh = reading(ConversationAttention::None, true, None);
@@ -1521,15 +1823,15 @@ mod tests {
             ended.provider_exit = Some(AgentTimelineItemIdV1::new("exited-4").unwrap());
             let answered = ended.turn_completed.is_some();
             let outcome = chat_outcome(&session, &ended).unwrap();
-            assert_eq!(outcome.outcome, ChildOutcome::SessionEnded);
+            assert_eq!(outcome.outcome, ChildOutcomeV1::SessionEnded);
             assert_eq!(outcome.marker, "exited:interaction-1:exited-4");
             assert_eq!(outcome.result.is_some(), answered);
         }
         // Clients read it as an exit, but it does not end the Run: a resume
         // starts the provider again.
-        assert_eq!(ChildOutcome::SessionEnded.code(), "exited");
-        assert!(!ChildOutcome::SessionEnded.ends_run());
-        assert!(ChildOutcome::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
+        assert_eq!(ChildOutcomeV1::SessionEnded.code(), "exited");
+        assert!(!ChildOutcomeV1::SessionEnded.ends_run());
+        assert!(ChildOutcomeV1::SessionEnded.reported_under(ChildResultNotifyV1::Attention));
     }
 
     #[test]
@@ -1540,11 +1842,11 @@ mod tests {
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::SessionEnded,
+            ChildOutcomeV1::SessionEnded,
             AgentInterface::Chat,
             Some("Tests run in the background."),
         );
-        assert_eq!(title, "fix-12's session ended");
+        assert_eq!(title, "fix-12 ended its session");
         assert_eq!(
             body,
             "Your child Run **fix-12** is not running: its session ended.\n\
@@ -1557,22 +1859,28 @@ mod tests {
     #[test]
     fn a_long_first_paragraph_is_cut_on_a_character_boundary() {
         // The cut falls inside the last two-byte character, so it ends before it.
-        let (summary, more) = first_paragraph(&format!("x{}", "é".repeat(SUMMARY_BYTES / 2)));
+        let (summary, more) = first_paragraph(
+            &format!("x{}", "é".repeat(SUMMARY_BYTES / 2)),
+            SUMMARY_BYTES,
+        );
         assert!(more);
         assert_eq!(summary, format!("x{}…", "é".repeat(SUMMARY_BYTES / 2 - 1)));
         // A paragraph ends at the first blank line, even one with spaces.
         assert_eq!(
-            first_paragraph("One\ntwo\n  \nthree"),
+            first_paragraph("One\ntwo\n  \nthree", SUMMARY_BYTES),
             ("One\ntwo".to_owned(), true)
         );
-        assert_eq!(first_paragraph("One\ntwo"), ("One\ntwo".to_owned(), false));
+        assert_eq!(
+            first_paragraph("One\ntwo", SUMMARY_BYTES),
+            ("One\ntwo".to_owned(), false)
+        );
         let agent = AgentIdV1::new("agent-1").unwrap();
         let operation = OperationIdV1::new("operation-1").unwrap();
         let (_, body) = result_message(
             "fix-12",
             &agent,
             &operation,
-            ChildOutcome::TurnCompleted,
+            ChildOutcomeV1::TurnCompleted,
             AgentInterface::Chat,
             Some(&"word ".repeat(64 * 1024)),
         );
@@ -1583,12 +1891,12 @@ mod tests {
     #[test]
     fn a_policy_reports_only_the_outcomes_it_names() {
         let outcomes = [
-            ChildOutcome::TurnCompleted,
-            ChildOutcome::InputRequired,
-            ChildOutcome::ApprovalRequired,
-            ChildOutcome::Error,
-            ChildOutcome::Exited,
-            ChildOutcome::Stopped,
+            ChildOutcomeV1::TurnCompleted,
+            ChildOutcomeV1::InputRequired,
+            ChildOutcomeV1::ApprovalRequired,
+            ChildOutcomeV1::Error,
+            ChildOutcomeV1::Exited,
+            ChildOutcomeV1::Stopped,
         ];
         let reported = |notify| {
             outcomes
@@ -1609,19 +1917,21 @@ mod tests {
         let child = |id: &str| LinkedChild {
             agent_id: AgentIdV1::new(format!("agent-{id}")).unwrap(),
             name: id.into(),
-            parent: ChildParent::Session(AgentSpawnParentV1 {
+            parent: LinkedParent::Here(ChildParent::Session(AgentSpawnParentV1 {
                 session_id: "parent-session".into(),
                 workspace_id: "parent-workspace".into(),
-            }),
+            })),
             delivered: None,
             heard_turn: None,
+            waiting_in: None,
             failures: 0,
             retry_at_ms: 0,
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),
-                outcome: None,
+                observation: Observation::Working,
             }),
+            terminal: None,
         };
         let (sender, changes) = broadcast::channel(2);
         let mut deliveries = ChildResultDeliveries {
@@ -1677,7 +1987,7 @@ mod tests {
         for child in deliveries.children.values_mut() {
             child.conversation = Some(ConversationReading {
                 interaction_session_id: session(&child.name),
-                outcome: None,
+                observation: Observation::Working,
             });
         }
         for _ in 0..3 {

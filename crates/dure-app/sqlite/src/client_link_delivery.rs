@@ -1,12 +1,15 @@
 //! What this computer keeps about delivering remote backends' messages
 //! (#1799, slice 3c): the agents it introduced to each profile's backend,
-//! and what became of each entry it read.
+//! the Runs they started there (slice 4), and what became of each entry it
+//! read.
 
 use dure_app::{
     AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1,
-    CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1, ClientLinkDeliveryOutcomeV1,
-    ClientLinkDeliveryV1, ClientLinkIntroductionV1, DomainStoreErrorV1,
+    CLIENT_LINK_MAX_INTRODUCTIONS_PER_PROFILE_V1, CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1,
+    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkIntroductionV1, ClientLinkRunV1,
+    DomainStoreErrorV1, OperationIdV1,
 };
+use sqlx::SqliteConnection;
 
 use crate::SqliteDomainStore;
 use crate::error::map_sqlx;
@@ -30,6 +33,20 @@ CREATE TABLE IF NOT EXISTS client_link_introductions (
     agent_id TEXT NOT NULL,
     introduced_at_ms INTEGER NOT NULL,
     PRIMARY KEY (profile_id, backend_id, agent_id)
+)
+"#;
+
+/// The Runs this computer's agents started on each profile's backend, by
+/// the operation that backend gave them (schema 73).
+pub(crate) const CREATE_RUNS: &str = r#"
+CREATE TABLE IF NOT EXISTS client_link_runs (
+    profile_id TEXT NOT NULL,
+    backend_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    parent_agent_id TEXT NOT NULL,
+    child_agent_id TEXT NOT NULL,
+    recorded_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, backend_id, operation_id)
 )
 "#;
 
@@ -68,6 +85,21 @@ pub(crate) const CREATE_ALL: [&str; 5] = [
     CREATE_INTERACTION_ID_INDEX,
     CREATE_QUEUED_INPUT_ID_INDEX,
 ];
+
+/// Forgets the Runs recorded for `profile_id`: its consent was withdrawn,
+/// so a consent given again doesn't bring them back. Runs in the caller's
+/// transaction.
+pub(crate) async fn forget_client_link_runs(
+    connection: &mut SqliteConnection,
+    profile_id: &str,
+) -> Result<(), DomainStoreErrorV1> {
+    sqlx::query("DELETE FROM client_link_runs WHERE profile_id = ?1")
+        .bind(profile_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("forget_client_link_runs", error))?;
+    Ok(())
+}
 
 fn outcome_name(outcome: ClientLinkDeliveryOutcomeV1) -> &'static str {
     match outcome {
@@ -117,6 +149,87 @@ impl SqliteDomainStore {
             .commit()
             .await
             .map_err(|error| map_sqlx("introduce_client_link_agent", error))
+    }
+
+    /// Records `run`, which an agent of this computer started on its
+    /// profile's backend. Recorded again, the same operation keeps its first
+    /// parent and child. Past the bound, the profile's oldest Run is
+    /// forgotten.
+    pub async fn record_client_link_run(
+        &self,
+        run: &ClientLinkRunV1,
+    ) -> Result<(), DomainStoreErrorV1> {
+        run.validate()?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| map_sqlx("record_client_link_run", error))?;
+        sqlx::query(
+            "INSERT INTO client_link_runs (profile_id, backend_id, operation_id, \
+             parent_agent_id, child_agent_id, recorded_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (profile_id, backend_id, operation_id) DO NOTHING",
+        )
+        .bind(&run.profile_id)
+        .bind(&run.backend_id)
+        .bind(run.operation_id.as_str())
+        .bind(run.parent_agent_id.as_str())
+        .bind(run.child_agent_id.as_str())
+        .bind(run.recorded_at_ms)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx("record_client_link_run", error))?;
+        sqlx::query(
+            "DELETE FROM client_link_runs WHERE profile_id = ?1 AND rowid NOT IN ( \
+               SELECT rowid FROM client_link_runs WHERE profile_id = ?1 \
+               ORDER BY recorded_at_ms DESC, backend_id, operation_id LIMIT ?2)",
+        )
+        .bind(&run.profile_id)
+        .bind(i64::from(CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1))
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| map_sqlx("record_client_link_run", error))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("record_client_link_run", error))
+    }
+
+    /// The Run recorded for `operation_id` on `profile_id`'s backend while
+    /// the profile expected `backend_id`.
+    pub async fn client_link_run(
+        &self,
+        profile_id: &str,
+        backend_id: &str,
+        operation_id: &OperationIdV1,
+    ) -> Result<Option<ClientLinkRunV1>, DomainStoreErrorV1> {
+        let Some((parent, child, recorded_at_ms)) = sqlx::query_as::<_, (String, String, i64)>(
+            "SELECT parent_agent_id, child_agent_id, recorded_at_ms FROM client_link_runs \
+             WHERE profile_id = ?1 AND backend_id = ?2 AND operation_id = ?3",
+        )
+        .bind(profile_id)
+        .bind(backend_id)
+        .bind(operation_id.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_client_link_run", error))?
+        else {
+            return Ok(None);
+        };
+        let agent = |field: &'static str, value: String| {
+            AgentIdV1::new(value).map_err(|_| DomainStoreErrorV1::InvalidRecord {
+                field,
+                reason: "is not an Agent ID".into(),
+            })
+        };
+        Ok(Some(ClientLinkRunV1 {
+            profile_id: profile_id.to_owned(),
+            backend_id: backend_id.to_owned(),
+            operation_id: operation_id.clone(),
+            parent_agent_id: agent("parentAgentId", parent)?,
+            child_agent_id: agent("childAgentId", child)?,
+            recorded_at_ms,
+        }))
     }
 
     /// Whether `agent_id` was introduced to `profile_id`'s backend while the
@@ -357,6 +470,67 @@ mod tests {
         AgentIdV1::new(format!("agent-{n}")).unwrap()
     }
 
+    fn run(profile: &str, n: u32, parent: u32, at: i64) -> ClientLinkRunV1 {
+        ClientLinkRunV1 {
+            profile_id: profile.into(),
+            backend_id: "backend-a".into(),
+            operation_id: OperationIdV1::new(format!("operation-{n}")).unwrap(),
+            parent_agent_id: agent(parent),
+            child_agent_id: AgentIdV1::new(format!("child-{n}")).unwrap(),
+            recorded_at_ms: at,
+        }
+    }
+
+    /// A Run is recorded for one profile and the backend it expected, keeps
+    /// the parent and child it was first recorded with, and past the bound
+    /// the profile's oldest is forgotten.
+    #[tokio::test]
+    async fn a_run_is_recorded_once_per_profile_and_backend() {
+        let (_root, store) = store().await;
+        store
+            .record_client_link_run(&run("build-box", 1, 1, 10))
+            .await
+            .unwrap();
+        // Recorded again with another parent: the first stands.
+        store
+            .record_client_link_run(&run("build-box", 1, 9, 20))
+            .await
+            .unwrap();
+        let operation = OperationIdV1::new("operation-1").unwrap();
+        assert_eq!(
+            store
+                .client_link_run("build-box", "backend-a", &operation)
+                .await
+                .unwrap(),
+            Some(run("build-box", 1, 1, 10))
+        );
+        for (profile, backend) in [("gpu-box", "backend-a"), ("build-box", "backend-b")] {
+            assert_eq!(
+                store
+                    .client_link_run(profile, backend, &operation)
+                    .await
+                    .unwrap(),
+                None
+            );
+        }
+        for n in 2..=CLIENT_LINK_MAX_RUNS_PER_PROFILE_V1 + 1 {
+            store
+                .record_client_link_run(&run("build-box", n, 1, 10 + i64::from(n)))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .client_link_run("build-box", "backend-a", &operation)
+                .await
+                .unwrap(),
+            None
+        );
+        let mut bad = run("build-box", 1, 1, 10);
+        bad.backend_id = "has space".into();
+        assert!(store.record_client_link_run(&bad).await.is_err());
+    }
+
     fn introduction(profile: &str, n: u32, at: i64) -> ClientLinkIntroductionV1 {
         ClientLinkIntroductionV1 {
             profile_id: profile.into(),
@@ -537,6 +711,29 @@ mod tests {
         assert!(store.agents_named("nobody").await.unwrap().is_empty());
         // Nothing in a name reads as a pattern.
         assert!(store.agents_named("%").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn schema_seventy_two_gains_runs() {
+        let root = TempDir::new().unwrap();
+        let path = root.path().join("store.sqlite");
+        let store = SqliteDomainStore::open(&path).await.unwrap();
+        for statement in [
+            "DROP TABLE client_link_runs",
+            "UPDATE store_metadata SET schema_version = 72",
+        ] {
+            sqlx::query(statement).execute(&store.pool).await.unwrap();
+        }
+        store.close().await;
+        let migrated = SqliteDomainStore::open(&path).await.unwrap();
+        assert_eq!(
+            migrated.schema_info().schema_version,
+            CURRENT_STORE_SCHEMA_VERSION
+        );
+        migrated
+            .record_client_link_run(&run("build-box", 1, 1, 1))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

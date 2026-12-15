@@ -10,8 +10,8 @@ pub mod managed_environment;
 
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
 pub use launch_features::{
-    native_provider_launch_feature_environment, native_provider_launch_feature_settings,
-    native_provider_launch_features, native_provider_offers_launch_feature,
+    native_provider_launch_feature_settings, native_provider_launch_features,
+    native_provider_offers_launch_feature,
 };
 
 use dure_app::{

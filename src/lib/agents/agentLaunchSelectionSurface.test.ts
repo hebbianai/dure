@@ -143,6 +143,33 @@ describe("launch selection presentation", () => {
 		expect(presentationOf(launchView())).not.toHaveProperty("modelRuntimeNote");
 	});
 
+	it("sends the model's used-up quota the pane shows, and refuses a malformed one", () => {
+		const launch = launchView();
+		const settings = agentRuntimeSettingActions({
+			provider: "codex",
+			launch,
+			models: codexModelCatalog,
+			observedModel: null,
+			busy: false,
+		});
+		const note = "work is at its Gemini Models limit · resets in 2h 10m";
+		const presentation = agentLaunchSelectionPresentation({
+			launch,
+			settings,
+			observedModel: null,
+			catalog: { offered: true, status: "idle" },
+			modelQuotaNote: note,
+		});
+		expect(presentation.modelQuotaNote).toBe(note);
+		expect(
+			parseAgentLaunchSelectionPresentation(JSON.parse(JSON.stringify(presentation))),
+		).toEqual(presentation);
+		expect(
+			parseAgentLaunchSelectionPresentation({ ...presentation, modelQuotaNote: 1 }),
+		).toBeUndefined();
+		expect(presentationOf(launchView())).not.toHaveProperty("modelQuotaNote");
+	});
+
 	it("refuses a malformed presentation from another window", () => {
 		const presentation = presentationOf(launchView());
 		for (const malformed of [

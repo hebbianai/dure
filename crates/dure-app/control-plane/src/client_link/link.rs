@@ -32,11 +32,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
-    CLIENT_OUTBOX_MAX_PAGE_BYTES_V1, CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1,
-    CLIENT_OUTBOX_MAX_SETTLEMENTS_V1, CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1,
-    CLIENT_OUTBOX_SCHEMA_VERSION_V1, ClientLinkConsentV1, ClientOutboxClientV1,
-    ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1,
+    CLIENT_LINK_DELIVERY_KEPT_MS_V1, CLIENT_OUTBOX_CAPABILITY_V1,
+    CLIENT_OUTBOX_CHILD_RESULT_KIND_V1, CLIENT_OUTBOX_MAX_PAGE_BYTES_V1,
+    CLIENT_OUTBOX_MAX_PAGE_ENTRIES_V1, CLIENT_OUTBOX_MAX_SETTLEMENTS_V1,
+    CLIENT_OUTBOX_MAX_WAIT_MS_V1, CLIENT_OUTBOX_MESSAGE_KIND_V1, CLIENT_OUTBOX_SCHEMA_VERSION_V1,
+    ClientLinkConsentV1, ClientOutboxClientV1, ClientOutboxContentV1, ClientOutboxEntryV1,
+    ClientOutboxOutcomeV1, ClientOutboxPageV1, ClientOutboxReadRequestV1, ClientOutboxRecipientV1,
     ClientOutboxSettleRequestV1, ClientOutboxSettleResultV1, ClientOutboxSettlementV1,
 };
 use dure_backend_client::{
@@ -51,7 +52,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::budget::{Budgets, Rates};
-use super::deliver::{Decision, Held, RECHECK, decide, refuse};
+use super::deliver::{Decision, Held, Lane, RECHECK, decide, refuse};
+use super::message::Kind;
 use crate::ServiceState;
 use crate::capability_wire::{clock, random_id};
 
@@ -180,9 +182,10 @@ struct Slot {
     to_settle: Vec<ClientOutboxSettlementV1>,
 }
 
-/// Entries one recipient may have held; past it, the next is reported as
-/// not delivered, so one agent that can't take its messages doesn't stop
-/// the others'.
+/// Messages one agent may have held; past it, the next is reported as not
+/// delivered, so one agent that can't take its messages doesn't stop the
+/// others'. A parent's children's results aren't refused this way: only the
+/// latest of each Run is held, and the link holds no more than `MAX_HELD`.
 const MAX_HELD_PER_RECIPIENT: usize = 16;
 
 /// The links: what each is doing, what each keeps, and what wakes their
@@ -674,7 +677,10 @@ async fn serve(
             client: client.clone(),
             after_sequence: after,
             wait_ms: u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
-            accepts: vec![CLIENT_OUTBOX_MESSAGE_KIND_V1.into()],
+            accepts: vec![
+                CLIENT_OUTBOX_MESSAGE_KIND_V1.into(),
+                CLIENT_OUTBOX_CHILD_RESULT_KIND_V1.into(),
+            ],
         };
         let started = Instant::now();
         let page = remote
@@ -776,10 +782,12 @@ fn reportable(entry_id: &str) -> bool {
 }
 
 /// Decides what is held, in order, adding what to report to the slot, and
-/// says when what stays held may go next. An entry for a recipient that
-/// already waits waits behind it, so each recipient's messages keep their
-/// order; past `MAX_HELD_PER_RECIPIENT` for one recipient, the next is
-/// reported as not delivered. An entry the remote no longer hands out, or
+/// says when what stays held may go next. An entry for a lane that already
+/// waits waits behind it, so each recipient's messages keep their order;
+/// past `MAX_HELD_PER_RECIPIENT` messages for one agent, the next is
+/// reported as not delivered. Of a Run's results from one child to one
+/// parent only the latest held is tried: an older one is reported as not
+/// delivered. An entry the remote no longer hands out, or
 /// held as long as a remote keeps one, is let go.
 async fn drain(
     state: &ServiceState,
@@ -791,11 +799,12 @@ async fn drain(
     let now = Instant::now();
     let now_ms = clock().ok();
     let mut next: Option<Instant> = None;
-    let mut waiting: HashMap<AgentIdV1, Instant> = HashMap::new();
-    let mut held_for: HashMap<AgentIdV1, usize> = HashMap::new();
+    let mut waiting: HashMap<Lane, Instant> = HashMap::new();
+    let mut held_for: HashMap<Lane, usize> = HashMap::new();
     let (mut delivered, mut not_delivered) = (0_u64, 0_u64);
     let mut kept = VecDeque::with_capacity(slot.held.len());
     let mut changed = false;
+    let latest = latest_results(&slot.held);
     for mut held in std::mem::take(&mut slot.held) {
         if changed {
             kept.push_back(held);
@@ -804,14 +813,21 @@ async fn drain(
         if now_ms.is_some_and(|now_ms| held.expired(now_ms)) {
             continue;
         }
-        let mut decision = decide(
-            state, consent, generation, &mut held, budgets, &waiting, now,
-        )
-        .await;
+        let superseded =
+            result_of(&held).is_some_and(|result| latest.get(&result) != Some(&held.entry_id));
+        let mut decision = if superseded {
+            refuse(state, consent, &held).await
+        } else {
+            decide(
+                state, consent, generation, &mut held, budgets, &waiting, now,
+            )
+            .await
+        };
         if let Decision::Wait {
             recipient: Some(recipient),
             ..
         } = &decision
+            && recipient.kind == Kind::Message
             && held_for.get(recipient).copied().unwrap_or(0) >= MAX_HELD_PER_RECIPIENT
         {
             decision = refuse(state, consent, &held).await;
@@ -849,6 +865,33 @@ async fn drain(
         link.held = held;
     });
     (next, changed)
+}
+
+/// Whose result a held child's result is: its Run, the child that sent it
+/// and the parent it names. One that names another sender or parent is
+/// another's, so it never stands in for a genuine one.
+fn result_of(held: &Held) -> Option<(String, String, String)> {
+    let entry = held.entry.as_deref()?;
+    let ClientOutboxContentV1::ChildResult { operation_id, .. } = &entry.content else {
+        return None;
+    };
+    let parent = match &entry.recipient {
+        ClientOutboxRecipientV1::AgentId(agent_id) => format!("agent:{}", agent_id.as_str()),
+        ClientOutboxRecipientV1::Name(name) => format!("name:{name}"),
+    };
+    Some((
+        operation_id.as_str().to_owned(),
+        entry.sender.agent_id.as_str().to_owned(),
+        parent,
+    ))
+}
+
+/// The entry ID of the latest held result of each Run, child and parent:
+/// the one read last.
+fn latest_results(held: &VecDeque<Held>) -> HashMap<(String, String, String), String> {
+    held.iter()
+        .filter_map(|held| Some((result_of(held)?, held.entry_id.clone())))
+        .collect()
 }
 
 /// A page as this computer reads one: an epoch shaped as one, no more

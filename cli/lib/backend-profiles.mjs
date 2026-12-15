@@ -81,6 +81,9 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_host_key_certified_only:
     "only a certificate authority vouches for that SSH host, and a backend profile " +
     "needs the host's own key",
+  backend_profiles_add_host_key_changed:
+    "the keys Dure trusts for that SSH host changed while the profile was being added, " +
+    "and nothing was written",
   backend_profiles_add_host_key_unknown: "no key is trusted for that SSH host",
   backend_profiles_add_key_unavailable:
     "that SSH host's key file is missing or is not an owner-only regular file",
@@ -91,6 +94,9 @@ const MESSAGES = Object.freeze({
   backend_profiles_add_profile_exists:
     "that backend profile ID already points to a different destination",
   backend_profiles_add_ssh_failed: "could not connect to that SSH host",
+  backend_profiles_remove_not_ssh:
+    "dure profiles remove removes a backend profile that reaches its host over SSH; " +
+    "this computer's own backend keeps its profile",
   backend_profiles_repin_other_backend:
     "that host now runs another backend than the one this profile pins",
   backend_profiles_update_not_ssh:
@@ -109,6 +115,9 @@ const NEXT_STEPS = Object.freeze({
     "this profile; on a Mac, open the Dure app, then retry; on another host, build the " +
     "Dure CLI there from the source revision `dure version --json` prints on this " +
     `computer, run \`dure backend activate\`, then retry. Steps: ${BACKEND_SETUP_GUIDE}`,
+  backend_profiles_add_host_key_changed:
+    "Check the host's key in Dure, then add the profile again with `dure profiles add` " +
+    "with the same ID and --host",
   backend_profiles_add_password_auth: "Register it with a key file or an SSH agent",
   backend_profiles_add_ssh_failed: "Check its key, SSH agent and network, then retry",
   backend_profiles_repin_other_backend:

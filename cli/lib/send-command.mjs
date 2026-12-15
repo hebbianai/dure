@@ -27,6 +27,7 @@ Usage: dure send <name> <text...> [options]
        dure send <session-id> --workspace <workspace-id> <text...> [options]
        dure send --backend <profile> <name> <text...> [options]
        dure send --to-client <agent> <text...> [--client ID] [--json]
+       dure send --to-client --parent <text...> [--json]
 
 Options:
   --file PATH            Read exact UTF-8 text from a regular file (up to 64 KiB)
@@ -45,7 +46,9 @@ Options:
   --backend PROFILE      Send a tracked message to an Agent on that backend, found in its records
   --json                 Print the delivery receipt, or the failure, as JSON without prompt text
   --to-client AGENT      Leave the message for AGENT on a computer that uses this backend
-  --client ID            The computer, when several take messages from this backend
+  --to-client --parent   Leave it for the agent of a computer that started this one
+  --client ID            Another computer than the one whose agent started this one, or one
+                         of several that take messages from this backend
   --window-label LABEL   Select the app window for input delivery
   --idempotency-key KEY   Reuse an input key through the running app broker
   -h, --help             Show this help before specifying a recipient
@@ -160,10 +163,13 @@ with scope introduced (dure profiles messages), answers from that backend reach 
 --to-client, as the first option, leaves a plain-text message (up to 16 KiB) for an agent
 on a computer that uses this backend, named as on that computer (an Agent ID or a name). It waits in this
 backend until that computer reads it over the backend profile it holds and puts it in its
-agent's inbox. No computer reads these messages yet, so for now the send is refused and
-nothing is kept. The backend names the sending agent itself, from
-the agent this command runs in, so it works only inside an agent of this backend. With
-several such computers, --client names one. Nothing is written to a terminal.
+agent's inbox, which it does only while its person lets this backend's agents message
+theirs (dure profiles messages there). The backend names the sending agent itself, from
+the agent this command runs in, so it works only inside an agent of this backend. An agent
+that an agent of a computer started here (dure run --backend there) sends to that computer,
+and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
+goes to the one computer that reads this backend, and with several, --client names one.
+Nothing is written to a terminal.
 A target whose dure ls ACTIVITY shows error:usage_limit or error:rate_limit
 stopped at its provider's limit: a message sent before the limit resets starts a
 turn that stops the same way. On current Hosts a tracked message waits instead
@@ -499,9 +505,20 @@ export async function runSendCommand(args, dependencies) {
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
-    // receipt, also when the send failed before its own options were read.
-    const json = Boolean(dependencies.parseOptions(args).json);
+    // receipt, also when the send failed before its own options were read:
+    // for a message to a computer, from what follows its own flags, which
+    // the shared parser would read otherwise (`--parent` takes a value there).
+    const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
     return reportSendFailure(error, { json, fail: dependencies.fail });
+  }
+}
+
+/** `args` without a message to a computer's own flags, when it is one. */
+function ownOptions(args) {
+  try {
+    return extractToClient(args).remaining;
+  } catch {
+    return args;
   }
 }
 
@@ -665,7 +682,7 @@ async function sendCommand(args, {
 const NOT_FOR_CLIENT = ["--track", "--from", "--replaces", "--workspace", "--backend", "--no-enter",
   "--draft-wait", "--ignore-draft", "--window-label", "--idempotency-key"];
 
-/** `dure send --to-client AGENT [--client ID] <text...>`. */
+/** `dure send --to-client AGENT|--parent [--client ID] <text...>`. */
 async function runSendToClient({ toClient, clientId, remaining }, { parseOptions, targetBackend, sendToClient }) {
   const parsed = await fromInput(() => extractSource(remaining));
   const terminator = parsed.remaining.indexOf("--");
@@ -682,7 +699,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
   if (!text) throw invalidSendArguments("Input text must not be empty");
   // The outbox is this host's own backend's, where a target with no runtime
   // binding is, whichever profile is selected.
-  const receipt = await sendToClient({ agent: toClient, text, clientId, backend: await targetBackend() });
+  const receipt = await sendToClient({ to: toClient, text, clientId, backend: await targetBackend() });
   process.stdout.write(formatToClient(toClient, receipt, { json: opts.json }));
 }
 

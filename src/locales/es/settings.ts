@@ -240,7 +240,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "Ejecutar {label} sin solicitudes de permiso",
 	"settings.general.providerDefaults.failed": "No se pudo cargar o guardar esta configuración de agentes. Vuelve a intentarlo para recargarla y después aplica de nuevo los cambios sin guardar.",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode (experimental)",
-	"settings.general.launchFeature.experimental_code_mode.desc": "El Code Mode experimental de Claude Code, que no se ofrece a través de una pasarela o un proxy. Los agentes de Claude lo usan desde su próximo inicio o reanudación; los que están en ejecución conservan la configuración con la que empezaron.",
+	"settings.general.launchFeature.experimental_code_mode.desc": "El Code Mode experimental de Claude Code, que no se ofrece a través de una pasarela o un proxy. Los agentes de Claude en una terminal lo usan desde su próximo inicio o reanudación, y Claude pregunta una vez por cuenta antes de activarlo. Los agentes de Chat funcionan sin él, y los que están en ejecución conservan la configuración con la que empezaron.",
 	"settings.appearance.fontFamily.notInstalled": "{name} (no instalada)",
 	"settings.stats.providers.scanning": "Escaneando {name}",
 	"settings.stats.providers.enable": "Activar {name}",

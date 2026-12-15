@@ -239,7 +239,7 @@ export const settings: Record<string, string> = {
 	"settings.general.providerSkipPermissions": "{label} 권한 확인 건너뛰고 실행",
 	"settings.general.providerDefaults.failed": "에이전트 설정을 불러오거나 저장하지 못했습니다. 다시 시도하여 설정을 새로 불러온 뒤 저장되지 않은 변경 사항을 다시 적용하세요.",
 	"settings.general.launchFeature.experimental_code_mode.title": "Code Mode (실험적)",
-	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code의 실험적 Code Mode로, 게이트웨이나 프록시를 거치면 제공되지 않습니다. Claude 에이전트는 다음 시작이나 재개부터 사용하고, 실행 중인 에이전트는 시작할 때의 설정을 유지합니다.",
+	"settings.general.launchFeature.experimental_code_mode.desc": "Claude Code의 실험적 Code Mode로, 게이트웨이나 프록시를 거치면 제공되지 않습니다. 터미널의 Claude 에이전트는 다음 시작이나 재개부터 사용하며, Claude가 켜기 전에 계정마다 한 번 묻습니다. Chat 에이전트는 사용하지 않고, 실행 중인 에이전트는 시작할 때의 설정을 유지합니다.",
 	"settings.appearance.fontFamily.notInstalled": "{name} (목록에 없음)",
 	"settings.stats.providers.scanning": "{name} 스캔 중",
 	"settings.stats.providers.enable": "{name} 활성화",

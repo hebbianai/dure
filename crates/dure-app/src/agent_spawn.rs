@@ -335,9 +335,10 @@ pub struct AgentSpawnParentAgentV1 {
 
 /// The agent on a computer that uses this backend which started a Run over
 /// its backend profile, as that computer reports it (#1799): the computer's
-/// client outbox ID and its own Agent ID. It is recorded and does nothing
-/// yet; the computer reads the Run's results through the client outbox.
-/// Like the other parent links it grants no authority over either Run.
+/// client outbox ID and its own Agent ID. The Run's results are left for
+/// that agent in the client outbox, which the computer reads; the computer
+/// accepts them only for a Run it recorded starting. Like the other parent
+/// links it grants no authority over either Run.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentSpawnParentClientV1 {
@@ -793,6 +794,9 @@ pub enum AgentSpawnStartupGateKindV1 {
     /// for the selected account, missing or expired, and shows its sign-in
     /// screen before it starts a session.
     Login,
+    /// Claude Code asks once per account whether to turn on Code Mode, which
+    /// the launch asked for, before it reads anything.
+    CodeMode,
 }
 
 /// A first-run prompt the launched provider is stopped at. Behind it the
@@ -3000,6 +3004,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(AgentSpawnStartupGateKindV1::Login).unwrap(),
             serde_json::json!("login")
+        );
+        assert_eq!(
+            serde_json::to_value(AgentSpawnStartupGateKindV1::CodeMode).unwrap(),
+            serde_json::json!("code_mode")
         );
 
         let mut accepted_behind_gate = completed_events(&plan);

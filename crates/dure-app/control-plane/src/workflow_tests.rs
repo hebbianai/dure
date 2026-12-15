@@ -1083,6 +1083,10 @@ async fn fixture_with_observation(
     .await
 }
 
+/// The file in the fixture's discovery root that its `hmux` prints for each
+/// Host pass probe batch, while it exists.
+const PROBE_RECEIPT: &str = "probe-batch-receipt.json";
+
 async fn fixture_with_source_authority(
     outcomes: Vec<LaunchOutcome>,
     delivery_outcomes: Vec<DeliveryOutcome>,
@@ -1300,9 +1304,12 @@ async fn fixture_with_source_launch_authority(
     write_fixture_executable(
         &hmux,
         format!(
-            "#!/bin/sh\nif [ \"${{4:-}}\" = managed-rehost-resolve ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f \"{}/session-${{6:-}}.json\" ]; then cat \"{}/session-${{6:-}}.json\"; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nprintf '%s' '{}'\n",
+            "#!/bin/sh\nif [ \"${{4:-}}\" = managed-rehost-resolve ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nif [ \"${{5:-}}\" = probe-batch ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f \"{}/session-${{6:-}}.json\" ]; then cat \"{}/session-${{6:-}}.json\"; exit 0; fi\nif [ \"${{4:-}}\" = session ] && [ -f '{}' ]; then cat '{}'; exit 0; fi\nprintf '%s' '{}'\n",
             discovery_root.join("rehost-resolution.json").display(),
             discovery_root.join("rehost-resolution.json").display(),
+            // A test can answer the Host pass's probe batches.
+            discovery_root.join(PROBE_RECEIPT).display(),
+            discovery_root.join(PROBE_RECEIPT).display(),
             // A test can answer for one exact Session beside the coordinator.
             discovery_root.display(),
             discovery_root.display(),
@@ -1487,6 +1494,7 @@ async fn fixture_with_source_launch_authority(
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
         run_links: Default::default(),
+        child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
@@ -1780,6 +1788,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         run_links: Default::default(),
+        child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),

@@ -41,6 +41,7 @@ export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app o
                                       Install this release's backend on that Linux host and add profile ID
   dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]
                                       Pin a Dure backend already running on that host as profile ID
+  dure profiles remove <ID> [--json]  Remove profile ID and the host keys it pinned (needs no app)
   dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]
                                       Add an app project, on that host with --host; creates no pane or worktree`;
 

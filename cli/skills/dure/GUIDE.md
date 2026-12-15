@@ -388,10 +388,13 @@ Missing, ambiguous, incomplete, or changed lifecycle evidence fails closed.
 
 ### Runs on another backend
 
-A Run started with `dure run --backend ID` runs on that backend and doesn't
-record the agent that started it as its parent, so neither child result
-Messages nor `dure wait --children` follow it.
-From the computer that started it, follow it by its Agent ID:
+A Run started with `dure run --backend ID` runs on that backend, which
+records the agent on this computer that started it as its parent. While the
+person lets that backend's agents message this computer's agents
+(`dure profiles messages ID on`), that agent gets child result Messages for
+the Run: untrusted results from that backend (only the latest when several
+wait), with limits apart from messages. `dure wait --children` doesn't
+follow it yet. From the computer that started it, follow it by its Agent ID:
 
 ```sh
 dure wait AGENT_ID --backend ID --timeout 900   # its next finished turn
@@ -399,11 +402,14 @@ dure runs response AGENT_ID --backend ID        # its whole last answer
 dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 ```
 
-`dure send` reaches it once the app lists it. The other direction doesn't work
-yet: `dure send` on a backend reaches only that backend's own agents, so an
-agent there can't start a conversation with an agent on the computer that
-started it. If you run there, put what the agent that started you needs in
-your answer; it reads it with `dure runs response`.
+`dure send` reaches it once the app lists it, and
+`dure send --backend ID AGENT_ID TEXT` reaches it before that. An agent on
+that backend reaches an agent on this computer only while that consent
+holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
+agent started it, and the message arrives as untrusted text. If you run
+there, `dure send --to-client --parent TEXT` reaches the agent that started
+you. Put what it needs in your answer too: a child result quotes its first
+paragraph, and `dure runs response` prints the rest.
 
 ## Choose a Run account
 
@@ -827,6 +833,7 @@ dure client host ports HOST_ID --forward 3000  # open one here; --stop 3000 ends
 # host add prints registration.host.id, the host ID. Then, as needed:
 dure backend install db --host HOST_ID       # Linux: install this release's backend there as profile db
 dure profiles add db --host HOST_ID          # pin a Dure backend already running there
+dure profiles remove db                      # remove that profile and the keys it pinned
 dure client project add /srv/app --host HOST_ID
 dure client pane create --host HOST_ID       # a terminal on that host
 ```
@@ -906,6 +913,13 @@ another key there is refused. A profile added before this follows nothing until
 `profiles add` runs again with the same ID and `--host`. A failed connection
 names the `user@host:port` it dialled, the alias it came from and how ssh
 exited.
+When the person stops trusting a key accepted in Dure, or removes or
+re-addresses its host, every profile pinned to that key loses it and stops
+connecting; the app's own connections to it close at once, and a terminal
+already attached through it stays open until it closes. Once the person
+has accepted a key for the host again, `profiles add` with the same ID and
+`--host` pins it. `dure profiles remove ID` removes a profile and the keys it
+pinned; it needs no app and never touches the host.
 
 `host add` imports an SSH config alias or registers explicit connection fields
 through the same durable Host transaction as the GUI. It creates no session and

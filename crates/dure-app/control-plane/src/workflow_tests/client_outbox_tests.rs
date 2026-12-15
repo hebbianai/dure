@@ -1,8 +1,11 @@
 //! The client outbox over the backend wire (#1799): an agent here leaves a
-//! message, a computer reads it on its own link and settles it.
+//! message, a computer reads it on its own link and settles it. A Run an
+//! agent of that computer started here leaves its results the same way.
 use tokio::time::{Duration, Instant};
 
+use super::child_result_delivery_tests::{report_child, spawn_child_linked_to};
 use super::*;
+use crate::child_result_delivery::{self, ChildResultDeliveries};
 
 const COMPUTER: &str = "computer-0123456789abcdef";
 
@@ -26,12 +29,16 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
 }
 
 fn read_body(wait_ms: u64) -> Value {
+    read_body_accepting(wait_ms, &["message"])
+}
+
+fn read_body_accepting(wait_ms: u64, accepts: &[&str]) -> Value {
     json!({
         "schemaVersion": 1,
         "client": { "clientId": COMPUTER, "label": "a computer" },
         "afterSequence": 0,
         "waitMs": wait_ms,
-        "accepts": ["message"]
+        "accepts": accepts
     })
 }
 
@@ -156,6 +163,102 @@ async fn a_process_that_is_no_agent_here_sends_nothing() {
     assert_eq!(
         refused(outbox_request(&state, "client_outbox.send", forged).await),
         "client_outbox_request_invalid"
+    );
+}
+
+/// An agent that an agent of a computer started here sends to that computer
+/// unless it names another, and may send to that agent itself by its
+/// Agent ID (`parent`). Without such a parent, `parent` is refused; with a
+/// recipient, or another computer named, it is an invalid request.
+#[tokio::test]
+async fn a_run_started_from_a_computer_sends_there_and_to_its_parent() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let me = json!({ "agentId": child.plan.agent_id.as_str() });
+    let to_parent = |client: Option<&str>| {
+        let mut body = json!({
+            "schemaVersion": 1,
+            "parent": true,
+            "content": { "kind": "message", "text": "done" },
+            "sender": me.clone(),
+        });
+        if let Some(client) = client {
+            body["clientId"] = json!(client);
+        }
+        body
+    };
+    // Its computer doesn't read yet: the send is refused for that computer,
+    // not for another one that does.
+    let other = "computer-other-0123456789";
+    let mut elsewhere = read_body(0);
+    elsewhere["client"]["clientId"] = json!(other);
+    outbox_request(&state, "client_outbox.read", elsewhere)
+        .await
+        .unwrap();
+    let unlinked = outbox_request(&state, "client_outbox.send", send_body(me.clone(), "hi")).await;
+    let error = backend_error_body(unlinked.unwrap_err());
+    assert_eq!(error["code"], "client_outbox_client_unknown");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("whose agent started this one"),
+        "{error}"
+    );
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    // Two computers read now; a name goes to its own.
+    let named = outbox_request(&state, "client_outbox.send", send_body(me.clone(), "hi"))
+        .await
+        .unwrap();
+    assert_eq!(named["clientId"], COMPUTER);
+    let parent = outbox_request(&state, "client_outbox.send", to_parent(None))
+        .await
+        .unwrap();
+    assert_eq!(parent["clientId"], COMPUTER);
+    let page = outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{page}");
+    assert_eq!(
+        entries[1]["recipient"],
+        json!({ "agentId": "agent-on-the-computer" })
+    );
+    // Naming its own computer is the same; another one, or a recipient
+    // beside `parent`, isn't a request.
+    outbox_request(&state, "client_outbox.send", to_parent(Some(COMPUTER)))
+        .await
+        .unwrap();
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", to_parent(Some(other))).await),
+        "client_outbox_request_invalid"
+    );
+    let mut both = to_parent(None);
+    both["recipient"] = json!({ "name": "claude-1" });
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", both).await),
+        "client_outbox_request_invalid"
+    );
+    let mut neither = to_parent(None);
+    neither["parent"] = json!(false);
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", neither).await),
+        "client_outbox_request_invalid"
+    );
+    // An agent no computer's agent started has no parent there.
+    known_agent(&state, "agent-work", "project-one").await;
+    let mut orphan = to_parent(None);
+    orphan["sender"] = json!({ "agentId": "agent-work" });
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", orphan).await),
+        "client_outbox_no_parent_client"
     );
 }
 
@@ -334,11 +437,118 @@ async fn a_full_page_fits_the_response_bound_with_its_envelope() {
     assert!(bytes <= 256 * 1024, "{bytes}");
 }
 
-/// A Run started by an agent on a computer records that agent as its
-/// `parentClient`: validated, kept in the Run's request and inert. A
-/// computer ID that isn't one is refused.
+/// An agent here can't send a child's result: only this backend leaves one.
 #[tokio::test]
-async fn a_run_records_a_parent_client_and_nothing_follows_it_yet() {
+async fn an_agent_cannot_send_a_child_result() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    known_agent(&state, "agent-work", "project-one").await;
+    outbox_request(&state, "client_outbox.read", read_body(0))
+        .await
+        .unwrap();
+    let mut body = send_body(json!({ "agentId": "agent-work" }), "unused");
+    body["content"] = json!({
+        "kind": "child_result", "operationId": "operation-forged", "outcome": "turn_completed"
+    });
+    assert_eq!(
+        refused(outbox_request(&state, "client_outbox.send", body).await),
+        "client_outbox_request_invalid"
+    );
+}
+
+/// A Run an agent of a computer started here reports to that agent through
+/// the client outbox (#1799, slice 4): nothing is left while that computer
+/// isn't linked; once it is, each outcome is left for the agent by its ID,
+/// and a newer one replaces one still waiting. The entry carries what the
+/// child did, never words for the computer to show.
+#[tokio::test]
+async fn a_run_started_from_a_computer_leaves_its_results_for_that_agent() {
+    let (_root, state, _launcher, _prompts) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentClient": { "clientId": COMPUTER, "agentId": "agent-on-the-computer" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let read = || {
+        outbox_request(
+            &state,
+            "client_outbox.read",
+            read_body_accepting(0, &["message", "child_result"]),
+        )
+    };
+
+    // Not linked yet: a finished turn is left out.
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap()["entries"], json!([]));
+
+    // Linked: the next turn is left, then replaced by the approval that
+    // follows before the computer reads.
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "2");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    report_child(
+        &state,
+        &authority,
+        "ready",
+        "working",
+        ("approval_required", Some("attention-4")),
+        "2",
+    );
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let page = read().await.unwrap();
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{page}");
+    assert_eq!(
+        entries[0]["recipient"],
+        json!({ "agentId": "agent-on-the-computer" })
+    );
+    assert_eq!(
+        entries[0]["sender"],
+        json!({ "agentId": child.plan.agent_id.as_str(), "name": "fix-12" })
+    );
+    assert_eq!(
+        entries[0]["content"],
+        json!({
+            "kind": "child_result",
+            "operationId": child.operation_id.as_str(),
+            "outcome": "approval_required"
+        })
+    );
+
+    // The same outcome isn't left again, nor after a restart forgets it.
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    let after = entries[0]["sequence"].as_u64().unwrap();
+    let mut body = read_body_accepting(0, &["message", "child_result"]);
+    body["afterSequence"] = json!(after);
+    let later = outbox_request(&state, "client_outbox.read", body)
+        .await
+        .unwrap();
+    assert_eq!(later["entries"], json!([]), "{later}");
+}
+
+/// A Run started by an agent on a computer records that agent as its
+/// `parentClient`: validated and kept in the Run's request. A computer ID
+/// that isn't one is refused.
+#[tokio::test]
+async fn a_run_records_a_parent_client() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let repository = crate::workspace_git::tests::repository().await;
     register_project(
