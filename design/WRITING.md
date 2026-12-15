@@ -3,7 +3,9 @@
 Write concise, factual copy that helps a person decide what to do next while
 several agents are working. Use [SOUL](SOUL.md) for design judgment. Product
 copy belongs in semantic message IDs under [src/locales](../src/locales/), with
-English canonical and all seven catalogs updated together. Do not maintain a
+English canonical and the other catalogs updated with it, or after merge for an
+ID listed in `pending-translations.json`
+([Changing UI text](../CONTRIBUTING.md#changing-ui-text)). Do not maintain a
 second catalog of approved screen strings in this document.
 
 - Describe one state or action at a time. Keep narrow surfaces to two sentences

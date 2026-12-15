@@ -277,6 +277,13 @@ pub const AGENT_STATE_REPORT_STARTUP_GATE_RESOLVED_CAPABILITY: &str =
 /// approval elsewhere. Reporters omit it for Hosts that do not select it.
 pub const AGENT_STATE_REPORT_APPROVAL_REQUEST_CAPABILITY: &str =
     "agent_state_report_approval_request_v1";
+/// Lets a reporter carry an approval request that is asked in its dialog
+/// alone (`AgentApprovalDialog::terminal_only`), such as Claude Code's plan
+/// review. The Host follows that dialog and projects the approval without the
+/// request. Reporters send such an approval without its request to Hosts that
+/// do not select it.
+pub const AGENT_STATE_REPORT_TERMINAL_ONLY_REQUEST_CAPABILITY: &str =
+    "agent_state_report_terminal_only_request_v1";
 /// Lets a reporter carry what a provider asks the person with a question of
 /// its own: each question, its header and the options it offers. The Host
 /// projects it beside `input_required` while the program shows that question.

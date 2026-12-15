@@ -274,6 +274,7 @@ fn admission_request(
             cwd: &cwd,
             path_supplement: path_supplement.as_deref(),
             account_moved: launch.account_moved,
+            launch_features: &launch.launch_features,
         },
     )
     .map_err(|_| "managed_recovery_launch_invalid")?
@@ -307,6 +308,7 @@ fn admission_request(
                     cwd: &cwd,
                     path_supplement: path_supplement.as_deref(),
                     account_moved: false,
+                    launch_features: &launch.launch_features,
                 },
             )
             .map_err(|_| "managed_recovery_launch_invalid")?;
@@ -565,6 +567,7 @@ mod tests {
             confirmed: true,
             managed_launch: Some(ManagedRecoveryLaunchRequest {
                 account_moved: false,
+                launch_features: Default::default(),
                 provider_id: "codex".into(),
                 permission_mode: PermissionMode::Default,
                 credential_id: None,
@@ -585,7 +588,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn recovery_carries_a_moved_conversations_answer() {
+    fn recovery_carries_the_backends_answers() {
         crate::disposable_launch_home::run(
             "hmux::managed_recovery::tests::moved_conversation_recovery_process",
         );
@@ -599,8 +602,15 @@ mod tests {
         let home = home();
         crate::managed_hooks::publish_claude_settings_for_test(&home.join(".dure")).unwrap();
         let app = tauri::test::mock_app();
-        let compose = |recovery_id: &str, moved| {
+        let compose = |recovery_id: &str, moved, features: &[&str]| {
             crate::conversation_account::remember(recovery_id, moved);
+            crate::launch_features::remember(
+                recovery_id,
+                features
+                    .iter()
+                    .map(|name| dure_app::ProviderLaunchFeatureIdV1::new(*name).unwrap())
+                    .collect(),
+            );
             let mut request = missing_source_exact_resume_request();
             request.recovery_id = recovery_id.into();
             let launch = request.managed_launch.as_mut().unwrap();
@@ -610,12 +620,23 @@ mod tests {
                 crate::hmux::LocalRecovery::of(app.handle(), request),
             );
             admission_request(None, &request).unwrap();
-            composed_claude_environments(&home)
+            let mut environments = composed_claude_environments(&home);
+            environments.sort_by_key(serde_json::Value::to_string);
+            environments
         };
-        assert_eq!(compose("recovery-own", false), Vec::<serde_json::Value>::new());
+        assert_eq!(compose("recovery-own", false, &[]), Vec::<serde_json::Value>::new());
+        let moved = serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" });
         assert_eq!(
-            compose("recovery-moved", true),
-            [serde_json::json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })]
+            compose("recovery-moved", true, &[]),
+            std::slice::from_ref(&moved)
+        );
+        assert_eq!(
+            compose("recovery-code-mode", false, &["experimental_code_mode"]),
+            [
+                moved,
+                serde_json::json!({ "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" }),
+            ],
+            "Code Mode turned on in Settings joins the recovered launch's settings"
         );
     }
 

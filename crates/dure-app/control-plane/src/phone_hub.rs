@@ -301,8 +301,6 @@ struct Hosting {
     approvals: Arc<WatchedApprovals>,
     /// When the push service is asked again about a phone it has not taken.
     registrations: Arc<Registrations>,
-    /// Whether this backend was given a push service it can use.
-    push_configured: bool,
     /// Whether this backend takes notices (`notices.rs`).
     notices_on: bool,
     screen: ScreenHost,
@@ -580,7 +578,7 @@ impl PhoneHubService {
                 expect_schema(body)?;
                 self.open_home(hosting);
                 hosting.screen.listen();
-                Ok(status(hosting))
+                Ok(status(hosting, &self.push))
             }
             ENABLE => self.enable(hosting, body).await,
             DISABLE => {
@@ -596,7 +594,7 @@ impl PhoneHubService {
                         .map_err(storage_failure)?;
                 }
                 hosting.read(&self.home);
-                Ok(status(hosting))
+                Ok(status(hosting, &self.push))
             }
             START_OVER => {
                 let request: StartOverRequest = parse(body)?;
@@ -616,7 +614,7 @@ impl PhoneHubService {
                 hosting.kept.home_is_new();
                 hosting.alerts.home_is_new();
                 begun.map_err(storage_failure)?;
-                Ok(status(hosting))
+                Ok(status(hosting, &self.push))
             }
             TEAM_LINK_SET => {
                 let request: TeamLinkRequest = parse(body)?;
@@ -633,7 +631,7 @@ impl PhoneHubService {
                 hosting.switch.chosen = request.on && self.switch.read(&hosting.lock).chosen;
                 hosting.unsaved.choice = !request.on && kept.is_err();
                 kept.map_err(switch_not_kept)?;
-                Ok(status(hosting))
+                Ok(status(hosting, &self.push))
             }
             TEAM_TRIAL => {
                 let request: TeamTrialRequest = parse(body)?;
@@ -892,7 +890,6 @@ impl PhoneHubService {
             alerts,
             approvals,
             registrations: Arc::default(),
-            push_configured: self.push.configured(),
             notices_on: self.notices.on(),
             codes: Arc::default(),
             backend,
@@ -952,7 +949,7 @@ impl PhoneHubService {
         hosting.stop_link().await;
         self.start_link(hosting, identity, request.relay_endpoint);
         hosting.read(&self.home);
-        Ok(status(hosting))
+        Ok(status(hosting, &self.push))
     }
 
     fn start_link(&self, hosting: &Hosting, identity: &HostedIdentity, endpoint: String) {
@@ -1096,7 +1093,7 @@ async fn stop_link(link: &Arc<RelayLink>) {
     .await;
 }
 
-fn status(hosting: &Hosting) -> Value {
+fn status(hosting: &Hosting, push: &PushService) -> Value {
     let relay: RelayStatus = hosting.link.status();
     let (home, detail, identity) = match &hosting.state {
         HomeState::Absent => ("absent", None, None),
@@ -1122,7 +1119,9 @@ fn status(hosting: &Hosting) -> Value {
         "screen": hosting.screen.status(),
         "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
         "relay": relay,
-        "pushService": if hosting.push_configured { "configured" } else { "none" },
+        // Read again each time: the person may name another service, or
+        // break the file that does, while this backend runs.
+        "pushService": push.in_use(),
     })
 }
 

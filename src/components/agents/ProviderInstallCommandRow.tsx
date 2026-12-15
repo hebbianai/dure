@@ -20,11 +20,14 @@ export interface ProviderSetupFailure {
 	guide?: ProviderInstallCommand;
 }
 
+/** `hostName` names the SSH Host a guide installs on; without it, this computer. */
 export function ProviderInstallGuidance({
 	failure,
+	hostName,
 	onInstall,
 }: {
 	failure: ProviderSetupFailure | null;
+	hostName?: string;
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
 	if (!failure) return null;
@@ -42,7 +45,9 @@ export function ProviderInstallGuidance({
 					bodyClassName="mt-1.5 space-y-2"
 				>
 					<p className="text-muted-foreground">
-						{t("agents.add.installationGuideHint")}
+						{hostName
+							? t("agents.add.installationGuideHintHost", { host: hostName })
+							: t("agents.add.installationGuideHint")}
 					</p>
 					<ProviderInstallList entries={[failure.guide]} onInstall={onInstall} />
 				</Disclosure>

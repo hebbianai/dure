@@ -80,6 +80,15 @@ async function fixture({ refused = false, refusal = { code: "stale_generation", 
 // The CLI under test runs outside any managed Session.
 const HEADER = `${formatDureSendHeader()} `;
 
+/** The dure.send/v1 report a failed --json send printed on stdout: the
+ * sentence it printed on stderr, and what it says reached the target. */
+function failedReport(result, deliveryState) {
+  const report = JSON.parse(result.stdout);
+  expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false, error: { deliveryState } });
+  expect(result.stderr).toContain(report.error.message);
+  return report.error;
+}
+
 describe("scriptable dure send input", () => {
   it.each([true, false])("routes structured chat through the app broker with enter=%s", async (enter) => {
     const { run, requests } = await fixture({ structured: true });
@@ -136,7 +145,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ structured: true, inputPatch });
     const result = await run(["worker", "hello", "--json", "--idempotency-key", "submit-conflict"]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
     expect(result.stderr).toContain("submit-conflict");
     expect(requests).toHaveLength(1);
@@ -146,7 +155,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ structured: true, panelId, omitPaneId: panelId === undefined });
     const result = await run(["worker", "draft", "--no-enter", "--json"]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
     expect(requests).toHaveLength(1);
   });
@@ -155,7 +164,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ structured: true, lostResponse: true });
     const result = await run(["worker", "message", ...(enter ? [] : ["--no-enter"]), "--json", "--idempotency-key", "lost-receipt"]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    failedReport(result, "outcome_unknown");
     expect(result.stderr).toContain("lost-receipt");
     expect(requests).toHaveLength(1);
   });
@@ -164,7 +173,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ structured: true, wrongReceipt: true });
     const result = await run(["worker", "draft", "--no-enter", "--json"]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(failedReport(result, "outcome_unknown").code).toBe("dure_send_receipt_invalid");
     expect(result.stderr).toContain("structured input receipt");
     expect(requests).toHaveLength(1);
   });
@@ -173,7 +182,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ structured: true, refused: true });
     const result = await run(["worker", "draft", "--no-enter", "--json"]);
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(failedReport(result, "outcome_unknown").code).toBe("stale_generation");
     expect(result.stderr).toContain("stale_generation");
     expect(requests).toHaveLength(1);
   });
@@ -332,6 +341,18 @@ describe("scriptable dure send input", () => {
     expect(requests[0].payload.draftGuardWaitMs).toBe(3_000);
   });
 
+  it("reports a broker draft refusal as JSON that says nothing was sent", async () => {
+    const { run, requests } = await fixture({ refused: true, refusal: {
+      code: "hmux_input_draft_pending",
+      message: "the target terminal has unsubmitted input from its user; nothing was written",
+      deliveryState: "not_written",
+    } });
+    const result = await run(["worker", "lane report", "--draft-wait", "0", "--json"]);
+    expect(result.code).toBe(1);
+    expect(failedReport(result, "not_sent").code).toBe("hmux_input_draft_pending");
+    expect(requests).toHaveLength(1);
+  });
+
   // An old record in another project shares the live Agent's name (#1112).
   const binding = (sessionId, workspaceId) => ({ runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId, workspaceId });
   const namesake = { id: "agent-stale", name: "worker", project: "other", sessionId: "agent-stale",
@@ -349,6 +370,14 @@ describe("scriptable dure send input", () => {
       "  other/worker (agent-stale)",
       "No Agent was selected. Name one as project/name or by its Session ID.",
     ]);
+    expect(requests).toEqual([]);
+  });
+
+  it("reports a name Agents in several projects share as JSON that says nothing was sent", async () => {
+    const { run, requests } = await fixture({ otherAgents: [namesake] });
+    const result = await run(["worker", "hello", "--json"]);
+    expect(result.code).toBe(1);
+    expect(failedReport(result, "not_sent").code).toBe("dure_send_target_ambiguous");
     expect(requests).toEqual([]);
   });
 
@@ -389,7 +418,7 @@ describe("scriptable dure send input", () => {
     const { run, requests } = await fixture({ refused: true });
     const result = await run(["worker", "--stdin", "--json"], "hello");
     expect(result.code).not.toBe(0);
-    expect(result.stdout).toBe("");
+    expect(failedReport(result, "outcome_unknown").code).toBe("stale_generation");
     expect(result.stderr).toContain("stale_generation");
     expect(requests).toHaveLength(1);
   });

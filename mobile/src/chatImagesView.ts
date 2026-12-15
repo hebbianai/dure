@@ -55,7 +55,7 @@ export interface ChatImages {
   dispose(): void;
 }
 
-const rem = (pixels: number) => `${pixels / 16}rem`;
+const px = (pixels: number) => `${pixels}px`;
 
 function imageLabel(image: ConversationImage): string {
   if (image.label) return image.label;
@@ -67,8 +67,8 @@ function imageLabel(image: ConversationImage): string {
 
 function sizeBox(thumb: HTMLElement, count: number, size?: { width: number; height: number }) {
   const box = thumbnailBox(THUMBNAIL_LAYOUT.phone, count, size);
-  thumb.style.width = rem(box.width);
-  thumb.style.height = rem(box.height);
+  thumb.style.width = px(box.width);
+  thumb.style.height = px(box.height);
 }
 
 /** How much before it comes into the chat's view a thumbnail asks for its bytes. */
