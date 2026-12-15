@@ -27,6 +27,21 @@ export const pushAgentNotification = (
 		provider: provider ?? null,
 	});
 
+/** What became of one of this app's backend's notices on the desktop, under
+ * the subscriber the notice feed named (`hub_notice_receipt`). */
+export interface AgentNoticeReceipt {
+	readonly notice: string;
+	readonly subscriber: string;
+	readonly status: string;
+	readonly reason?: string;
+}
+
+/** Tells this app's own backend what the desktop did with one notice. */
+export const agentNoticeReceipt = (receipt: AgentNoticeReceipt) =>
+	invoke<void>("hub_notice_receipt", {
+		receipt: { ...receipt, reason: receipt.reason ?? null },
+	});
+
 /** Why the app refused a notice's text. The Rust admission owns the rules. */
 export type AgentNoticeTextRefusal =
 	| "empty"

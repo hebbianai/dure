@@ -293,6 +293,17 @@ while the person's known_hosts files hold no key for the host; pairing a phone
 doesn't read it yet. `trust.given` says what became of the fingerprint; anything
 but `accepted` or `alreadyTrusted` exits 1 and trusts nothing.
 
+`dure client host ports APP_SSH_HOST_ID` lists the TCP ports the host user's own
+processes listen on there, with each process name, and this computer's forwards
+to them, as the host's Ports in the app do. `--forward PORT` forwards one of
+those ports, never another user's, to a loopback port here: the same number when
+it is free, otherwise another, which `forwarded.url` names. The app opens it
+again at every launch until `--stop PORT`. A forward connects over the host's
+SSH connection only when something connects to it here. When the ports can't be
+read, the answer still lists the forwards without `listening`, says why in
+`listError`, and exits 1 when nothing but the list was asked; a `--forward` or
+`--stop` that worked exits 0.
+
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the
 keys the app trusts for that Host, looked up as the app's own connections look them

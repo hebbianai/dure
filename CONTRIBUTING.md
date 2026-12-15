@@ -817,8 +817,14 @@ refuses a list longer than its own limit.
   manifest acts as if that session were not there: it leaves it out of lists,
   can't attach to it and lets a new standalone session take its name. Its
   cleanup keeps such a session; cleanup in readers that predate that rule may
-  remove it once it has exited. A phone
-  counts only its hello_acks, which list no more than its own hello asked for.
+  remove it once it has exited. A phone counts only its hello_acks, which list
+  no more than its own hello asked for.
+- Some capabilities come with a parent: every public Host lists them wherever it
+  lists the parent. `IMPLIED_CAPABILITIES_V1` names them, and whatever reads one
+  of them from a Host's own list, a client reading a manifest or the Host
+  checking its own, reads it through `lists_capability`, which counts it
+  whenever the parent is listed. Hosts still list them for readers that predate
+  that rule. A capability added later than its parent never joins a group.
 - Retiring a capability that no supported peer needs any more buys room without
   a raise. Retired names are listed in `RETIRED_CAPABILITIES_V1`, no Host lists
   them, and a retired name never comes back with another meaning, because an

@@ -248,6 +248,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const approvalProblem = element("p", "chat__approval-problem");
   approvalProblem.setAttribute("role", "alert");
   const approvalElsewhere = element("p", "chat__approval-elsewhere", t("chat.approval.inTerminal"));
+  // What "Always allow" saves, said with the answers.
+  const approvalAlways = element("p", "chat__approval-always");
   const approvalActions = element("div", "chat__approval-actions");
   const approvalTerminal = element("button", "chat__approval-terminal", t("chat.openTerminal"));
   approvalTerminal.type = "button";
@@ -255,7 +257,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const approvalPresses = createRequestPresses();
   /** The approval the card shows (`approvalKey`). */
   let approvalDrawn: string | undefined;
-  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalActions);
+  approval.append(approvalTitle, approvalSummary, approvalProblem, approvalElsewhere, approvalAlways, approvalActions);
   approval.hidden = true;
 
   // The agent's subagents, workflows, shells and monitors: one line,
@@ -497,7 +499,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
     const pending = shownApproval();
     approval.hidden = pending === undefined;
     const key = pending && approvalKey(pending.attentionId);
-    approvalPresses.place(key ? [key] : []);
+    // An answer that appears, as "Always allow" once its rule settled, moves
+    // the others: the card holds presses again.
+    const offered = pending ? approvalButtons(pending.request) : [];
+    approvalPresses.place(key ? [key, ...offered, pending?.request.alwaysRule ?? ""] : []);
     // Another request is read from its first line.
     if (key !== approvalDrawn) approval.scrollTop = 0;
     approvalDrawn = key;
@@ -510,7 +515,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalSummary.hidden = !requestSummary;
     approvalProblem.textContent = answer?.problem ? t(answer.problem) : "";
     approvalProblem.hidden = !answer?.problem;
-    const choices = approvalButtons(pending.request);
+    const choices = offered;
     approvalElsewhere.hidden = choices.length > 0;
     approvalTerminal.classList.toggle("chat__approval-action--primary", choices.length === 0);
     const buttons = choices.map((choice) => {
@@ -524,9 +529,21 @@ export function createChatView(options: ChatViewOptions): ChatController {
         void answerApproval(pending, choice));
       return button;
     });
+    // The rule "Always allow" saves stands with the answers, which then stand
+    // in one column, the main one on top, as three do not fit a phone's row.
+    const rule = choices.includes("approve_always") ? pending.request.alwaysRule : undefined;
+    approvalAlways.hidden = rule === undefined;
+    approvalAlways.replaceChildren(
+      ...(rule === undefined ? [] : [`${t("chat.approval.alwaysSaves")} `, element("code", "chat__approval-rule", rule)]),
+    );
+    approvalActions.classList.toggle("chat__approval-actions--column", rule !== undefined);
     // The line that says what the card leaves out is the way to the terminal.
     const unshown = approvalUnshownLine(pending.request, options.openTerminal);
-    approvalActions.replaceChildren(unshown ?? approvalTerminal, ...buttons);
+    approvalActions.replaceChildren(
+      ...(rule === undefined
+        ? [unshown ?? approvalTerminal, ...buttons]
+        : [...(unshown ? [unshown] : []), ...buttons.reverse(), ...(unshown ? [] : [approvalTerminal])]),
+    );
   };
 
   const paintAttention = () => {

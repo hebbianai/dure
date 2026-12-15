@@ -637,6 +637,125 @@ describe("Dure connected-client SSH host registration", () => {
     expect(old.requests[0].body).toEqual({ hostId: "host-ec2" });
   });
 
+  it("lists a host's ports, and forwards or stops one, through an app that can", async () => {
+    const old = await fixtureClient(undefined, ["ssh_hosts.add_v1"], KEY_FEATURES);
+    const refused = await runCli(["client", "host", "ports", "host-ec2", "--json"], old.environment);
+    expect(JSON.parse(refused.stderr).error).toMatchObject({ code: "client_capability_missing",
+      message: "Update the running Dure app; it can't list or forward a host's ports." });
+    expect(old.requests).toHaveLength(0);
+
+    const ports = [
+      { port: 3000, listening: true, process: "node", forward: { remotePort: 3000, localPort: 3001, url: "http://localhost:3001/" } },
+      { port: 8000, listening: true, process: "python3", forward: { remotePort: 8000, localPort: 8000, url: "http://localhost:8000/",
+        failure: { code: "hmux_ssh_forward_unanswered", message: "nothing on the Host answers at 127.0.0.1:8000" } } },
+      { port: 8501, listening: false, forward: { remotePort: 8501, localPort: 8501, url: "http://localhost:8501/" } },
+      { port: 9229, listening: true, process: "node" },
+    ];
+    const answer = (body) => ({ ok: true, host: { id: "host-ec2", name: "ec2" }, ports,
+      ...(body.forward && { forwarded: { remotePort: body.forward, localPort: body.forward, url: `http://localhost:${body.forward}/` } }),
+      ...(body.stop && { stopped: { remotePort: body.stop, forwarded: body.stop !== 7 } }) });
+    const fixture = await fixtureClient((request) => ({ status: 200, body: answer(request.body) }),
+      ["ssh_hosts.add_v1"], { "ssh_hosts.add_v1": [...KEY_FEATURES["ssh_hosts.add_v1"], "ports_v1"] });
+    const json = await runCli(["client", "host", "ports", "host-ec2", "--json"], fixture.environment);
+    expect(json.code).toBe(0);
+    expect(fixture.requests[0]).toMatchObject({ url: "/ssh/hosts/ports", body: { hostId: "host-ec2" } });
+    expect(JSON.parse(json.stdout)).toMatchObject({ kind: "dure.client_host.ports", host: { id: "host-ec2" }, ports });
+    const text = await runCli(["client", "host", "ports", "host-ec2"], fixture.environment);
+    expect(text.stdout).toBe(["Ports on SSH host host-ec2:",
+      "   3000  node               → http://localhost:3001/",
+      "   8000  python3            http://localhost:8000/",
+      "         The last connection failed: nothing on the Host answers at 127.0.0.1:8000",
+      "   8501  not listening now  http://localhost:8501/",
+      "   9229  node",
+      ""].join("\n"));
+
+    const forwarded = await runCli(["client", "host", "ports", "host-ec2", "--forward", "9229"], fixture.environment);
+    expect(fixture.requests.at(-1).body).toEqual({ hostId: "host-ec2", forward: 9229 });
+    expect(forwarded.stdout).toContain("✓ Forwarded port 9229 to http://localhost:9229/; it opens again at every launch until --stop 9229.");
+    const stopped = await runCli(["client", "host", "ports", "host-ec2", "--stop", "8000"], fixture.environment);
+    expect(fixture.requests.at(-1).body).toEqual({ hostId: "host-ec2", stop: 8000 });
+    expect(stopped.stdout).toContain("✓ Stopped forwarding port 8000.");
+    const none = await runCli(["client", "host", "ports", "host-ec2", "--stop", "7"], fixture.environment);
+    expect(none.stdout).toContain("Port 7 was not forwarded; nothing to stop.");
+
+    // Ports asks about no key, so it names no asker, even in a Session.
+    const asking = await fixtureClient((request) => ({ status: 200, body: answer(request.body) }),
+      ["ssh_hosts.add_v1"], { "ssh_hosts.add_v1": [...KEY_FEATURES["ssh_hosts.add_v1"], "asked_by_v1", "ports_v1"] });
+    const inSession = await runCli(["client", "host", "ports", "host-ec2", "--forward", "9229", "--json"],
+      { ...asking.environment, HMUX_SESSION_ID: "session-asker" });
+    expect(inSession.code).toBe(0);
+    expect(asking.requests[0].body).toEqual({ hostId: "host-ec2", forward: 9229 });
+  });
+
+  it("exits 1 when only the listing failed, and refuses ports out of range before asking the app", async () => {
+    const features = { "ssh_hosts.add_v1": ["ports_v1"] };
+    const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, host: { id: "host-ec2", name: "ec2" },
+      ports: [], listError: "the Host has neither awk nor lsof" } }), ["ssh_hosts.add_v1"], features);
+    const failed = await runCli(["client", "host", "ports", "host-ec2"], fixture.environment);
+    expect(failed.code).toBe(1);
+    expect(failed.stdout).toBe(["Ports on SSH host host-ec2:", "  Dure couldn't read the ports: the Host has neither awk nor lsof", ""].join("\n"));
+    const asked = fixture.requests.length;
+    for (const args of [["--forward", "0"], ["--stop", "70000"], ["--forward", "80", "--stop", "80"], ["--forward", "eighty"]]) {
+      const result = await runCli(["client", "host", "ports", "host-ec2", ...args, "--json"], fixture.environment);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.stderr).error.code).toBe("invalid_request");
+    }
+    expect(fixture.requests).toHaveLength(asked);
+
+    const other = await fixtureClient(() => ({ status: 200, body: { ok: true, host: { id: "host-ec2" },
+      ports: [{ port: 3000, listening: "yes" }] } }), ["ssh_hosts.add_v1"], features);
+    const invalid = await runCli(["client", "host", "ports", "host-ec2", "--json"], other.environment);
+    expect(JSON.parse(invalid.stderr).error.code).toBe("client_response_invalid");
+  });
+
+  it("checks the app's answer about ports, and prints what a host sent without hidden marks", async () => {
+    const features = { "ssh_hosts.add_v1": ["ports_v1"] };
+    const hostEc2 = { id: "host-ec2", name: "ec2" };
+    const row = { port: 3000, listening: true, process: "node",
+      forward: { remotePort: 3000, localPort: 3001, url: "http://localhost:3001/" } };
+    for (const [args, body] of [
+      [[], { ok: true, host: hostEc2, ports: [row, row] }],
+      [[], { ok: true, host: hostEc2, ports: [{ ...row, forward: { ...row.forward, url: "file:///etc/passwd" } }] }],
+      [[], { ok: true, host: hostEc2, ports: [{ ...row, forward: { ...row.forward, remotePort: 8000 } }] }],
+      [[], { ok: true, host: { id: "host-ec2", name: 7 }, ports: [] }],
+      [["--forward", "3000"], { ok: true, host: hostEc2, ports: [row], forwarded: { remotePort: 3000, localPort: 3001 } }],
+      [["--stop", "3000"], { ok: true, host: hostEc2, ports: [], stopped: { remotePort: 3000, forwarded: "no" } }],
+    ]) {
+      const fixture = await fixtureClient(() => ({ status: 200, body }), ["ssh_hosts.add_v1"], features);
+      const result = await runCli(["client", "host", "ports", "host-ec2", ...args, "--json"], fixture.environment);
+      expect(result.code).toBe(2);
+      expect(JSON.parse(result.stderr)).toMatchObject({ kind: "dure.client_host.error", error: { code: "client_response_invalid" } });
+    }
+
+    const unread = await fixtureClient(() => ({ status: 200, body: { ok: true, host: hostEc2,
+      ports: [{ port: 3000, process: "no\u202Ede\u200b\u061C\u00AD", forward: row.forward, extra: "dropped" }],
+      listError: "ls\u202Eof\u2028 missing" } }), ["ssh_hosts.add_v1"], features);
+    const json = await runCli(["client", "host", "ports", "host-ec2", "--json"], unread.environment);
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.stdout).ports).toEqual([{ port: 3000, process: "no\u202Ede\u200b\u061C\u00AD", forward: row.forward }]);
+    const text = await runCli(["client", "host", "ports", "host-ec2"], unread.environment);
+    expect(text.stdout).toBe(["Ports on SSH host host-ec2:", "  Dure couldn't read the ports: lsof  missing",
+      "   3000  node               → http://localhost:3001/", ""].join("\n"));
+
+    const kept = await fixtureClient(() => ({ status: 200, body: { ok: true, host: hostEc2, ports: [{ port: 3000, forward: row.forward }],
+      listError: "the Host has neither awk nor lsof", forwarded: row.forward } }), ["ssh_hosts.add_v1"], features);
+    const keptAgain = await runCli(["client", "host", "ports", "host-ec2", "--forward", "3000"], kept.environment);
+    expect(keptAgain.code).toBe(0);
+    expect(keptAgain.stdout).toContain("✓ Forwarded port 3000 to http://localhost:3001/;");
+    const blank = await fixtureClient(() => ({ status: 200, body: { ok: true, host: hostEc2, ports: [], listError: " " } }),
+      ["ssh_hosts.add_v1"], features);
+    expect(JSON.parse((await runCli(["client", "host", "ports", "host-ec2", "--json"], blank.environment)).stderr).error.code)
+      .toBe("client_response_invalid");
+
+    const refused = await fixtureClient(() => ({ status: 200, body: { ok: false,
+      error: { code: "ssh_host_port_not_listening", message: "Nothing of yours listens on port 5432 there now; start it, then forward it" } } }),
+    ["ssh_hosts.add_v1"], features);
+    const notListening = await runCli(["client", "host", "ports", "host-ec2", "--forward", "5432", "--json"], refused.environment);
+    expect(notListening.code).toBe(2);
+    expect(JSON.parse(notListening.stderr)).toMatchObject({ kind: "dure.client_host.error", action: "ports",
+      error: { code: "ssh_host_port_not_listening" } });
+  });
+
   it("says the key is unchecked when the app sent no key check", async () => {
     const fixture = await fixtureClient(() => ({ status: 200, body: { ok: true, registration } }), ["ssh_hosts.add_v1"]);
     const result = await runCli(["client", "host", "add", "ec2-106", "--json"], fixture.environment);

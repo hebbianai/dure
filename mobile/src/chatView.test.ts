@@ -710,6 +710,49 @@ describe("the chat view", () => {
     expect(container.querySelector(".chat__row--sent")?.textContent).toContain("retry");
   });
 
+  it("offers Always allow beside the rule it saves, in one column with Allow once on top", async () => {
+    vi.useFakeTimers();
+    const answerApproval = vi.fn<NonNullable<ChatViewOptions["answerApproval"]>>(async () => undefined);
+    const { container } = open({ answerApproval });
+    const asking = (alwaysRule?: string) =>
+      runtime({
+        attention: "approval_required",
+        attentionId: "attention-3",
+        approvalRequest: {
+          toolName: "Bash",
+          summary: "npm run build",
+          choices: ["approve", "deny"],
+          dialogName: "approve Bash: npm run build",
+          whole: true,
+          ...(alwaysRule ? { alwaysRule } : {}),
+        },
+      });
+    controller?.observe(asking());
+    const card = container.querySelector<HTMLElement>(".chat__approval")!;
+    const labels = () => [...card.querySelectorAll(".chat__approval-action")].map((button) => button.textContent);
+    expect(labels()).toEqual([t("chat.approval.deny"), t("chat.approval.approve")]);
+    expect(card.querySelector<HTMLElement>(".chat__approval-always")?.hidden).toBe(true);
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+
+    // The rule settles on the dialog and comes with Always allow.
+    controller?.observe(asking("Bash(*)"));
+    const line = card.querySelector<HTMLElement>(".chat__approval-always")!;
+    expect(line.hidden).toBe(false);
+    expect(line.querySelector("code")?.textContent).toBe("Bash(*)");
+    expect(labels()).toEqual([t("chat.approval.approve"), t("chat.approval.approve_always"), t("chat.approval.deny")]);
+    expect(card.querySelector(".chat__approval-actions")?.classList.contains("chat__approval-actions--column")).toBe(true);
+    const always = [...card.querySelectorAll<HTMLButtonElement>(".chat__approval-action")][1];
+    // The answers moved: a press now is for what stood there before.
+    expect(always.disabled).toBe(true);
+    vi.advanceTimersByTime(NEW_CARD_HOLD_MS);
+    expect(always.disabled).toBe(false);
+    always.click();
+    expect(answerApproval).toHaveBeenCalledWith("attention-3", "approve_always", "terminal-1", {
+      scope: "always",
+      rule: "Bash(*)",
+    });
+  });
+
   it("shows a pending approval with what it asks, and answers it once", async () => {
     vi.useFakeTimers();
     const answers: ((answer: AgentPromptAnswer | undefined) => void)[] = [];

@@ -698,7 +698,7 @@ impl PhoneHubService {
                 expect_schema(body)?;
                 let devices = hosted(hosting)?
                     .registry
-                    .list()
+                    .list(self.push.origin().as_deref())
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 Ok(json!({ "schemaVersion": 1, "devices": devices }))
             }
@@ -1121,7 +1121,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
         "serverId": identity.map(|identity| identity.server_id.clone()),
         "ownerChannel": hosting.owner_channel(),
         "screen": hosting.screen.status(),
-        "devices": identity.and_then(|identity| identity.registry.list().ok()).map(|devices| devices.len()),
+        "devices": identity.and_then(|identity| identity.registry.list(None).ok()).map(|devices| devices.len()),
         "relay": relay,
         // Read again each time: the person may name another service, or
         // break the file that does, while this backend runs.

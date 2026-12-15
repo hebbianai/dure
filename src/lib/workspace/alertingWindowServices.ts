@@ -3,6 +3,7 @@
 // out first. A person may close main and go on in a torn-out window, and the
 // agents' alerts and the app icon's Needs you badge go on there.
 import { installAgentAttentionNotifier } from "@/lib/agents/agentAttentionNotifier";
+import { installAgentNoticeFeed } from "@/lib/agents/agentNoticeFeed";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
 import type { AlertingWindowRole } from "@/lib/workspace/window/alertingWindow";
@@ -10,6 +11,8 @@ import { startWindowServices } from "@/lib/workspace/windowServices";
 
 interface AlertingWindowServices {
 	installAttentionNotifier(): () => void;
+	/** Shows the notices this computer's backend admits. */
+	installNoticeFeed(): () => void;
 	installAppIconBadge(): () => void;
 	/** Observes each managed agent's Host for this window. */
 	installHostObservation(): () => void;
@@ -17,6 +20,7 @@ interface AlertingWindowServices {
 
 const alertingWindowServices: AlertingWindowServices = {
 	installAttentionNotifier: installAgentAttentionNotifier,
+	installNoticeFeed: () => installAgentNoticeFeed(),
 	installAppIconBadge: () => installAppIconBadge(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),
 };
@@ -29,6 +33,8 @@ export function startAlertingWindowServices(
 ): () => void {
 	return startWindowServices("alerting-window services", (own) => {
 		own(services.installAttentionNotifier());
+		// One window shows them, so a notice is shown once.
+		own(services.installNoticeFeed());
 		own(services.installAppIconBadge());
 		// What the alerts read: main observes each managed agent's Host among
 		// its global services, where it also feeds main's runtime projection.
