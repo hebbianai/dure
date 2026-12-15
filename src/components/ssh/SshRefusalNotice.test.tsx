@@ -1,9 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
 
-const mocks = vi.hoisted(() => ({ refusal: vi.fn(), write: vi.fn(), typed: vi.fn(), open: vi.fn(), noteRetry: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	refusal: vi.fn(), write: vi.fn(), typed: vi.fn(), open: vi.fn(), noteRetry: vi.fn(),
+	main: vi.fn(() => true), card: vi.fn(async (_host: unknown): Promise<string> => "waiting"), toast: vi.fn(), errorToast: vi.fn(),
+}));
+vi.mock("@/lib/workspace/window/windows", async (original) => ({
+	...(await original<typeof import("@/lib/workspace/window/windows")>()),
+	isMainWindow: mocks.main,
+}));
+vi.mock("@/lib/ssh/sshHostTrust", async (original) => ({
+	...(await original<typeof import("@/lib/ssh/sshHostTrust")>()),
+	askOnSshKeyCard: mocks.card,
+}));
+vi.mock("@/lib/toast", () => ({ showToast: mocks.toast, showErrorToast: mocks.errorToast }));
 vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTerminal: mocks.typed }));
 vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
 	...(await original<typeof import("@/lib/ssh/sshHostRefusal")>()),
@@ -13,6 +25,9 @@ vi.mock("@/lib/ssh/sshHostRefusal", async (original) => ({
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: mocks.write }));
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { t } from "@/lib/i18n";
+import { useStore } from "@/store";
+import type { SshHostConfig } from "@/types";
 import { SshFailure } from "./SshRefusalNotice";
 
 const COMMAND = "ssh -o StrictHostKeyChecking=ask -- db.corp";
@@ -106,4 +121,74 @@ it("leaves a dialog before it opens the terminal", async () => {
 	render(inDialog(() => order.push("leave")));
 	fireEvent.click(await screen.findByRole("button", OPEN));
 	expect(order).toEqual(["leave", "open"]);
+});
+
+describe("a refused unknown key of a Host the app lists", () => {
+	const db: SshHostConfig = { id: "host-db", name: "DB", host: "db.corp", port: 22, user: "dev", auth: "auto" };
+	const checkInDure = () => screen.queryByRole("button", { name: t("ssh.refusal.checkInDure") });
+	beforeEach(() => {
+		mocks.refusal.mockResolvedValue({
+			message: "No trusted key.",
+			steps: [{ text: "Run this.", command: COMMAND }],
+			askName: "db.corp",
+		});
+		mocks.main.mockReset().mockReturnValue(true);
+		mocks.card.mockReset().mockResolvedValue("waiting");
+		mocks.toast.mockReset();
+		mocks.errorToast.mockReset();
+		useStore.setState({ sshHosts: [db] });
+	});
+	afterEach(() => useStore.setState({ sshHosts: [] }));
+
+	it("offers the card beside the command, and says why where none came up", async () => {
+		render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		const button = checkInDure();
+		expect(button).toBeTruthy();
+		// The sentence leads with the button that comes first.
+		expect(screen.getByText(t("ssh.refusal.acceptInDure"))).toBeTruthy();
+		expect(screen.queryByText("Run this.")).toBeNull();
+		await act(async () => fireEvent.click(button as HTMLElement));
+		expect(mocks.card).toHaveBeenCalledWith(db);
+		expect(mocks.toast).not.toHaveBeenCalled();
+		for (const [offer, said] of [
+			["trusted", "ssh.keyAsk.alreadyTrusted"],
+			["declined", "ssh.refusal.cardDeclined"],
+			["otherwise", "ssh.refusal.cardOtherwise"],
+			["unread", "ssh.refusal.cardUnread"],
+		]) {
+			mocks.card.mockResolvedValueOnce(offer);
+			await act(async () => fireEvent.click(checkInDure() as HTMLElement));
+			expect(mocks.toast).toHaveBeenLastCalledWith(t(said));
+		}
+		mocks.card.mockRejectedValueOnce(new Error("backend gone"));
+		await act(async () => fireEvent.click(checkInDure() as HTMLElement));
+		expect(mocks.errorToast).toHaveBeenLastCalledWith(t("ssh.refusal.cardUnread"));
+	});
+
+	it("offers no card for a name no Host, or more than one, is filed under, nor outside the main window", async () => {
+		useStore.setState({ sshHosts: [db, { ...db, id: "host-db-2", name: "DB again" }] });
+		const { unmount } = render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		expect(checkInDure()).toBeNull();
+		expect(screen.getByText("Run this.")).toBeTruthy();
+		unmount();
+		useStore.setState({ sshHosts: [db] });
+		mocks.main.mockReturnValue(false);
+		render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		expect(checkInDure()).toBeNull();
+	});
+
+	it("leaves a dialog once the card waits, and offers none behind a dialog that has to stay", async () => {
+		const { unmount } = render(inDialog());
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		expect(checkInDure()).toBeNull();
+		unmount();
+		const leave = vi.fn();
+		render(inDialog(leave));
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		await act(async () => fireEvent.click(checkInDure() as HTMLElement));
+		expect(leave).toHaveBeenCalledOnce();
+	});
 });

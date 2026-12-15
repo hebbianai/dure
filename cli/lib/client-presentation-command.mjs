@@ -6,7 +6,7 @@ import {
   requestAppControl,
 } from "./app-control-client.mjs";
 import { observeApp } from "./app-observation.mjs";
-import { CLIENT_HOST_ADD_HELP, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
+import { addHostAsker, CLIENT_HOST_ADD_HELP, formatHostReport, hostExitCode, hostReport, parseHostCommand, requireHostCapability } from "./app-ssh-hosts.mjs";
 import { waitForHostKey } from "./app-ssh-host-key-wait.mjs";
 import {
   boundedIdentity, boundedPath, ClientPresentationCommandError, containsControlCharacter,
@@ -517,6 +517,7 @@ export async function runClientPresentationCommand(
     throw new AppControlClientError("client_capability_missing", "Update the running Dure app for background Space creation, or pass --select to select the new Space.");
   }
   if (command.domain === "host") requireHostCapability(command, descriptor);
+  if (command.domain === "host") addHostAsker(command, descriptor, presenterSessionId(environment));
   if (command.wait) {
     const request = ({ body, timeoutMs }) => requestAppControl({ descriptor, path: command.path, body, timeoutMs, fetchImpl, advice: command.advice });
     return { schemaVersion: 1, apiVersion: PRESENTATION_API_VERSION, ...(await waitForHostKey(command, { request })), client: clientIdentity(descriptor) };
