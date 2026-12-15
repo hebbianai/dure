@@ -162,9 +162,11 @@ export interface AgentChatTranscriptTailFacts {
 		clientMessageId: string;
 		toolKey: string;
 	} | null;
-	/** When the newest user message landed — the live turn's elapsed-time
-	 * base, same durable timestamp workedMs uses after completion. */
-	lastUserAtMs: number | null;
+	/** When the live turn's elapsed time counts from: the person's newest
+	 * message, or the active turn's start when that came later — a turn Dure's
+	 * notice, a goal or an inbox wake began. Durable timestamps, as workedMs
+	 * uses after completion. */
+	liveSinceMs: number | null;
 }
 
 export function transcriptTailFacts(
@@ -173,6 +175,7 @@ export function transcriptTailFacts(
 ): AgentChatTranscriptTailFacts {
 	let lastUserKey: string | null = null;
 	let lastUserAtMs: number | null = null;
+	let activeTurnAtMs: number | null = null;
 	let activeTurnRunningTool: {
 		turnId: string;
 		clientMessageId: string;
@@ -185,8 +188,11 @@ export function transcriptTailFacts(
 			activeTurn !== undefined &&
 			block.turnId === activeTurn.turnId &&
 			block.clientMessageId === activeTurn.clientMessageId;
-		if (matchesActiveTurn) activeTurnRunningTool = null;
 		const rows = block.kind === "turn" ? block.rows : [block.row];
+		if (matchesActiveTurn) {
+			activeTurnRunningTool = null;
+			activeTurnAtMs = rows[0]?.timeline.item.createdAtMs || null;
+		}
 		for (const row of rows) {
 			const { body } = row.timeline.item;
 			if (body.type === "message" && body.role === "user") {
@@ -207,7 +213,11 @@ export function transcriptTailFacts(
 			}
 		}
 	}
-	return { lastUserKey, activeTurnRunningTool, lastUserAtMs };
+	const liveSinceMs =
+		lastUserAtMs !== null && activeTurnAtMs !== null
+			? Math.max(lastUserAtMs, activeTurnAtMs)
+			: (lastUserAtMs ?? activeTurnAtMs);
+	return { lastUserKey, activeTurnRunningTool, liveSinceMs };
 }
 
 interface PendingTurn {
@@ -402,6 +412,7 @@ function finishTurn(
 function isTurnContent(row: AgentTimelineRowV1): boolean {
 	switch (row.item.body.type) {
 		case "message":
+		case "notice":
 		case "goal_continuation":
 		case "inbox_wake":
 		case "conversation_summary":

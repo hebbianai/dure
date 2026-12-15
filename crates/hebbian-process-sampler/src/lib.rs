@@ -2,8 +2,9 @@
 
 //! One process census shared by every Hmux Host of a user on this machine.
 //!
-//! - `census` runs a bounded `ps` and answers agent, foreground, tree-usage
-//!   and snapshot questions from the cached table.
+//! - `census` lists the machine's processes into a table, reads the command
+//!   lines a question needs, and answers agent, foreground, tree-usage and
+//!   snapshot questions from the cached table.
 //! - `agents` decides which census rows are agent CLIs.
 //! - `server` serves that census on a per-user socket; `client` asks the
 //!   socket peer, starts a server when nobody serves it, and falls back to a

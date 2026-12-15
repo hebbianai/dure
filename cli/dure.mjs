@@ -70,7 +70,6 @@ import {
   runOrchestrationStatusFromCli,
 } from "./lib/orchestration-status-command.mjs";
 import {
-  CLIENT_PRESENTATION_HELP,
   clientPresentationErrorReport,
   clientPresentationExitCode,
   clientPresentationJsonRequested,
@@ -82,8 +81,10 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
-import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
-import { BACKEND_COMMANDS_HELP } from "./lib/backend-commands-help.mjs";
+import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
+import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
+import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
+import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -499,44 +500,35 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
+  const help = commandGroupHelp(BACKEND_COMMANDS, opts.rest);
+  if (help !== undefined) {
+    process.stdout.write(`${help}\n`);
+    return;
+  }
+  if (!hasCommand(BACKEND_COMMANDS, subcommand)) fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
   const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
-  if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
+  if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
-    if (
-      opts.rest.length !== 1 ||
-      (opts.backendSpecified && !opts.backend) ||
-      opts.timeoutMs !== undefined ||
-      opts.probeBudgetMs !== undefined
-    ) {
-      fail("Usage: dure backend <reconcile|activate> [--backend ID] [--json]");
-    }
-    const { runBackendReconcileFromCli } = await import(
-      "./lib/backend-reconcile.mjs"
-    );
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
+    const { backendReconcileRequest, runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
+    const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
+    const { explicitId, activation } = backendReconcileRequest(subcommand, opts, () => fail(usage));
     process.exitCode = await runBackendReconcileFromCli({
-      explicitId: opts.backendSpecified ? opts.backend : undefined,
+      explicitId,
       json: Boolean(opts.json),
       prepareBackendProfile: (explicitId) =>
         selectBackendProfileForRequest({
           cliScriptPath: CLI_SCRIPT_PATH,
           environment: process.env,
           explicitId,
-          activateCurrentBundle: subcommand === "activate",
+          activation,
         }),
     });
     return;
   }
-  if (
-    (subcommand !== "status" && subcommand !== "health") ||
-    opts.rest.length !== 1
-  ) {
-    fail(
-      "Usage: dure backend <status|health> [--json] [--timeout-ms N] [--probe-budget-ms N]",
-    );
-  }
+  // A subcommand the table lists but nothing here runs is refused, never run as status.
+  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  if (opts.rest.length !== 1) fail(usage);
   const deadlineMs = parseBackendMilliseconds(opts.timeoutMs, {
     name: "--timeout-ms",
     fallback: DEFAULT_BACKEND_DEADLINE_MS,
@@ -1451,7 +1443,7 @@ async function cmdClient(args) {
       collectSpace: (spaceId) => collectSpaceReport("show", spaceId),
     });
     if (report.help) {
-      process.stdout.write(`${CLIENT_PRESENTATION_HELP}\n`);
+      process.stdout.write(`${report.text}\n`);
       return;
     }
     process.stdout.write(
@@ -3984,8 +3976,7 @@ ${BACKEND_COMMANDS_HELP}
   dure diagnostics [--json] [--check] [--require app,hmux,path,cli]
                                       Check CLI/app compatibility; show channel and session-preserving recovery
                                       Live backend/session health requires the reported read-only checks
-  dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]
-                                      Inspect, select and test backend profiles independently of the app
+${PROFILES_COMMANDS_HELP}
 
 ${SERVER_SETUP_HELP}
 
@@ -4074,8 +4065,6 @@ async function cmdDoctor(opts) {
   }
 }
 
-const PROFILES_USAGE = `dure profiles <list|show|resolve|test> [ID] [--backend ID] [--json]\n       dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]\n       dure profiles remove <ID> [--json]\n       dure profiles messages <ID> [on [--scope any] | off]\n${APP_SSH_HOST_ID_SOURCE}`;
-
 /** Backend setup: `profiles add` and `backend install` read the host from the connected app. */
 async function cmdBackendSetup(command, opts) {
   const commands = await import("./lib/backend-setup-command.mjs");
@@ -4095,29 +4084,23 @@ async function cmdProfiles(opts) {
   const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
     import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
   const [action, profileId] = opts.rest;
-  if (
-    !action ||
-    action === "help" ||
-    action === "-h" ||
-    action === "--help"
-  ) {
-    process.stdout.write(`${PROFILES_USAGE}\n`);
+  const help = commandGroupHelp(PROFILES_COMMANDS, opts.rest);
+  if (help !== undefined) {
+    process.stdout.write(`${help}\n`);
     return;
   }
+  if (!hasCommand(PROFILES_COMMANDS, action)) fail(unknownCommand(PROFILES_COMMANDS, action));
   if (action === "add" || action === "remove") return await cmdBackendSetup(action === "add" ? "runProfilesAddCommand" : "runProfilesRemoveCommand", opts);
   if (action === "messages") {
     const { runProfileMessagesCommand } = await import("./lib/profile-messages-command.mjs");
     process.exitCode = await runProfileMessagesCommand(opts.rest.slice(1), { fail });
     return;
   }
-  if (!new Set(["list", "show", "resolve", "test"]).has(action)) {
-    fail(`Usage: ${PROFILES_USAGE}`);
-  }
-  if (action === "show" && !profileId) {
-    fail("Usage: dure profiles show <ID> [--json]");
-  }
+  // A subcommand the table lists but nothing here runs is refused, never run as another.
+  if (!new Set(["list", "show", "resolve", "test"]).has(action)) fail(unknownCommand(PROFILES_COMMANDS, action));
+  if (action === "show" && !profileId) fail(`Usage: ${commandUsage(PROFILES_COMMANDS, "show")}`);
   if (opts.rest.length > (new Set(["show", "test"]).has(action) ? 2 : 1)) {
-    fail("Too many backend profile arguments.");
+    fail(`Usage: ${commandUsage(PROFILES_COMMANDS, action)}`);
   }
   if (opts.backendSpecified && !new Set(["resolve", "test"]).has(action)) {
     fail("--backend is only supported by dure profiles resolve/test.");

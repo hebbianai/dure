@@ -1,4 +1,3 @@
-import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
@@ -9,7 +8,10 @@ import {
   repinSshBackendProfile,
 } from "./backend-profile-add.mjs";
 import { removeSshProfile } from "./backend-profile-files.mjs";
+import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
+import { commandUsage, formatSubcommandHelp } from "./command-help.mjs";
 import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
+import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
 // Commands that set up a backend. `profiles add` pins the backend already
 // running on a registered app SSH host; `backend install` installs this CLI's
@@ -20,13 +22,7 @@ import { loadBackendProfilesWithDefault } from "./local-backend.mjs";
 // another computer. `backend prepare` runs on the backend's own host.
 // `profiles remove` takes a profile out again, with the host keys it pinned.
 
-export const PROFILES_ADD_USAGE = "dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]";
-export const BACKEND_INSTALL_USAGE =
-  "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]";
-const PROFILES_REMOVE_USAGE = "dure profiles remove <ID> [--json]";
-const BACKEND_UPDATE_USAGE = "dure backend update <ID> [--json]";
-const BACKEND_REPIN_USAGE = "dure backend repin <ID> [--json]";
-const BACKEND_PREPARE_USAGE = "dure backend prepare [--json]";
+const backendUsage = (name) => commandUsage(BACKEND_COMMANDS, name);
 
 const PROGRESS = Object.freeze({
   download: ({ name }) => `Downloading and verifying ${name}…`,
@@ -35,8 +31,6 @@ const PROGRESS = Object.freeze({
   check: () =>
     "Setting its start at boot, downloading the Claude chat runtime there and checking what else it needs…",
 });
-
-const HELP_ARGUMENTS = new Set(["-h", "--help"]);
 
 /** Run `perform` and print its report, or its error report and exit 2. */
 async function reportOutcome(opts, perform, { format, errorReport }) {
@@ -78,14 +72,10 @@ export function backendSetupProgress({ stage, name }) {
 }
 
 /** `context`: the CLI's `fail`, script path, app descriptor and release version.
- * `flags` are the boolean options this command takes besides `--json`. */
-async function runHostCommand(opts, context, usage, { perform, format, errorReport, flags = [] }) {
+ * `help` is the command's own, which a refusal prints. `flags` are the
+ * boolean options this command takes besides `--json`. */
+async function runHostCommand(opts, context, help, { perform, format, errorReport, flags = [] }) {
   const args = opts.rest.slice(1);
-  const help = `Usage: ${usage}\n${APP_SSH_HOST_ID_SOURCE}\n${providerSignInNext()}`;
-  if (args.some((arg) => HELP_ARGUMENTS.has(arg))) {
-    process.stdout.write(`${help}\n`);
-    return;
-  }
   const request = parseBackendProfileAddArguments(args.filter((arg) => !flags.includes(arg)));
   if (!request || opts.backendSpecified) context.fail(help);
   await reportOutcome(
@@ -114,7 +104,7 @@ function optionName(flag) {
 
 /** `dure profiles add <ID> --host <HOST>`: pin a backend already running there. */
 export function runProfilesAddCommand(opts, context) {
-  return runHostCommand(opts, context, PROFILES_ADD_USAGE, {
+  return runHostCommand(opts, context, formatSubcommandHelp(PROFILES_COMMANDS, "add"), {
     perform: addSshBackendProfile,
     format: formatBackendProfileAddReport,
     errorReport: backendProfileAddErrorReport,
@@ -125,7 +115,7 @@ export function runProfilesAddCommand(opts, context) {
 export async function runBackendInstallCommand(opts, context) {
   const { backendInstallErrorReport, formatBackendInstallReport, installSshBackend } =
     await import("./backend-install.mjs");
-  return runHostCommand(opts, context, BACKEND_INSTALL_USAGE, {
+  return runHostCommand(opts, context, formatSubcommandHelp(BACKEND_COMMANDS, "install"), {
     perform: installSshBackend,
     format: formatBackendInstallReport,
     errorReport: backendInstallErrorReport,
@@ -145,7 +135,7 @@ function profileIdArgument(opts, context, usage) {
 /** `dure profiles remove <ID>`: take SSH profile `<ID>` out, with the host
  * keys it pinned. It needs no app and connects to nothing. */
 export async function runProfilesRemoveCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, PROFILES_REMOVE_USAGE);
+  const profileId = profileIdArgument(opts, context, commandUsage(PROFILES_COMMANDS, "remove"));
   await reportOutcome(
     opts,
     async () => ({
@@ -168,7 +158,7 @@ function formatProfileRemoveReport({ profileId, removed }) {
 /** `dure backend update <ID>`: install this release on the host profile `<ID>`
  * reaches, then pin it again. */
 export async function runBackendUpdateCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, BACKEND_UPDATE_USAGE);
+  const profileId = profileIdArgument(opts, context, backendUsage("update"));
   const { backendInstallErrorReport, formatBackendInstallReport, updateSshBackend } = await import(
     "./backend-install.mjs"
   );
@@ -186,7 +176,7 @@ export async function runBackendUpdateCommand(opts, context) {
 /** `dure backend repin <ID>`: pin profile `<ID>` to the backend now running
  * on its host, installing nothing. */
 export async function runBackendRepinCommand(opts, context) {
-  const profileId = profileIdArgument(opts, context, BACKEND_REPIN_USAGE);
+  const profileId = profileIdArgument(opts, context, backendUsage("repin"));
   await reportOutcome(opts, () => repinSshBackendProfile({ profileId }, {}), {
     format: formatBackendProfileRepinReport,
     errorReport: backendProfileAddErrorReport,
@@ -195,7 +185,7 @@ export async function runBackendRepinCommand(opts, context) {
 
 /** `dure backend prepare`: download what this host's agents need ahead of their first turn. */
 export async function runBackendPrepareCommand(opts, { cliScriptPath, fail }) {
-  if (opts.rest.length !== 1 || opts.backendSpecified) fail(`Usage: ${BACKEND_PREPARE_USAGE}`);
+  if (opts.rest.length !== 1 || opts.backendSpecified) fail(`Usage: ${backendUsage("prepare")}`);
   const { claudeChatRuntimeDependency, prepareClaudeChatRuntime } = await import(
     "./claude-chat-runtime.mjs"
   );

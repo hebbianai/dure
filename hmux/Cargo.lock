@@ -1155,7 +1155,6 @@ version = "0.1.0"
 dependencies = [
  "fs2",
  "hebbian-agent-provider",
- "hebbian-bounded-process",
  "libc",
 ]
 

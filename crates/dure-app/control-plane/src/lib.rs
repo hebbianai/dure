@@ -77,6 +77,7 @@ pub mod managed_conversation_identity;
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
+pub mod slow_statement_log;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
@@ -763,6 +764,7 @@ struct ServiceState {
     /// The links to the remote backends this computer consented to.
     client_links: Arc<client_link::Links>,
     remote_outboxes: Arc<dyn client_link::RemoteOutboxes>,
+    remote_inboxes: Arc<dyn client_link::RemoteInboxes>,
     agent_providers: Arc<AgentProviderRegistry>,
     provider_runtime_integrations: Arc<dyn provider_extension::ProviderRuntimeIntegrationSource>,
     runtime_adapters: Arc<RuntimeAdapterRegistry>,
@@ -1231,9 +1233,18 @@ fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, Contr
 }
 
 fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
+    checked_owner_file(OpenOptions::new().read(true).write(true), path)
+}
+
+/// [`owner_file`], opened to append.
+fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
+    checked_owner_file(OpenOptions::new().append(true), path)
+}
+
+/// Opens or creates the owner-only regular file at `path` with `options`,
+/// never through a link.
+fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
@@ -2388,7 +2399,7 @@ async fn apply_agent_spawn(
                     provider_arguments: provider.launch.arguments,
                     provider_resume_arguments: provider.resume_arguments,
                     prompt_target,
-                    launch_features,
+                    first_run_prompts: provider.first_run_prompts,
                     launcher: state.credential_aware_workflow_launcher.as_ref(),
                     provider_state_preparer: state.credential_profiles.as_ref(),
                     prompt_deliverer: state.workflow_prompt_deliverer.as_ref(),
@@ -2665,6 +2676,7 @@ async fn workflow_launch_request(
             .ok_or_else(|| BackendDispatchError::terminal("workflow_workspace_path_invalid"))?
             .into(),
         prelaunch_command: None,
+        first_run_prompts: plan.first_run_prompts,
     };
     launch
         .validate()
@@ -2942,10 +2954,19 @@ async fn deliver_delegate_once_prompt(
         Err(failure) if !failure.may_have_written => WorkflowPromptDeliveryOutcomeV1::Failed {
             error_code: failure.code,
         },
+        // Never sent again: the Host may have written it, or holds it and
+        // types it once the agent can take it.
         Err(failure) => {
+            let message = if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
+            {
+                "the agent was not ready to take its prompt; the Host holds it and types it once \
+                 the agent can take it, so it must not be sent again"
+            } else {
+                "workflow prompt delivery crossed an uncertain Hmux input boundary"
+            };
             return Err(BackendDispatchError {
                 code: failure.code,
-                message: "workflow prompt delivery crossed an uncertain Hmux input boundary".into(),
+                message: message.into(),
                 details: Some(json!({ "receipt": claimed })),
                 disposition: BackendFailureDispositionV1::RetrySame,
             });
@@ -3996,9 +4017,12 @@ async fn dispatch_authorized(
             .await;
     }
     if let Some(result) = boxed_operation(|| {
-        state
-            .agent_conversations
-            .dispatch(&request.operation, &request.body)
+        child_result_notices::serve(
+            state,
+            &request.operation,
+            &request.body,
+            agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
+        )
     })
     .await
     {
@@ -4021,7 +4045,15 @@ async fn dispatch_authorized(
             .await
         }
         "agent_goal.get" | "agent_goal.put" => {
-            boxed_operation(|| agent_goal::invoke(state, &request.operation, &request.body)).await
+            boxed_operation(|| {
+                agent_goal::invoke(
+                    state,
+                    &request.operation,
+                    &request.body,
+                    dure_app::AgentGoalWriter::Person,
+                )
+            })
+            .await
         }
         agent_conversation_history::OPERATION => {
             boxed_operation(|| agent_conversation_history::read(state, &request.body))
@@ -4040,6 +4072,19 @@ async fn dispatch_authorized(
         | client_link::RECORD_RUN
         | client_link::RUNS
         | client_link::CLIENT => {
+            boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
+        }
+        // Only for a client that asked for relays by name: one that checked
+        // this backend's profile lists them (#1799).
+        client_link::RELAY_DELIVER => {
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == dure_app::CLIENT_LINK_RELAY_CAPABILITY_V1)
+            {
+                return Err("backend_expectation_mismatch".into());
+            }
             boxed_operation(|| client_link::invoke(state, &request.operation, &request.body)).await
         }
         client_outbox::SEND

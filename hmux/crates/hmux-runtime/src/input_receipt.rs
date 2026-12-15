@@ -92,6 +92,9 @@ pub(crate) fn not_written(
         OperationReceiptReason::DraftChanged => {
             refused(record_id, InputRefusalReason::DraftChanged, None)
         }
+        OperationReceiptReason::FreshPromptHeld => {
+            refused(record_id, InputRefusalReason::FreshPromptHeld, None)
+        }
         OperationReceiptReason::ResourceLimit => {
             refused(record_id, InputRefusalReason::ResourceLimit, detail)
         }
@@ -184,6 +187,10 @@ mod tests {
             (
                 OperationReceiptReason::DraftChanged,
                 InputRefusalReason::DraftChanged,
+            ),
+            (
+                OperationReceiptReason::FreshPromptHeld,
+                InputRefusalReason::FreshPromptHeld,
             ),
         ] {
             let receipt = not_written(11, operation, None);

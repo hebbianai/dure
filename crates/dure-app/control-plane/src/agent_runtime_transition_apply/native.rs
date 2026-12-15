@@ -723,6 +723,7 @@ pub(super) async fn start_target(
             .map(super::scheduled_prompts_notice),
         working_directory,
         prelaunch_command: None,
+        first_run_prompts: provider.first_run_prompts,
     };
     launch.validate().map_err(|_| {
         native_repair(

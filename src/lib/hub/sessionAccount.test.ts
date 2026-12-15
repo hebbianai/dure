@@ -361,7 +361,18 @@ describe("sessionAccountChoices", () => {
 				createIdempotencyKey: "create-1",
 			},
 		} as Partial<Agent>);
-		expect(sessionAccountUsageObservable(remote)).toBe(false);
-		expect(sessionAccountUsageObservable(agent())).toBe(true);
+		const local = [{ id: "project-1", kind: "local" as const }];
+		expect(sessionAccountUsageObservable(remote, local)).toBe(false);
+		// A Chat agent has no terminal binding: its project says where it runs.
+		const chat = agent({
+			projectId: "project-1",
+			runtimeBinding: undefined,
+		});
+		expect(sessionAccountUsageObservable(chat, local)).toBe(true);
+		expect(
+			sessionAccountUsageObservable(chat, [
+				{ id: "project-1", kind: "ssh", sshHostId: "host-1" },
+			]),
+		).toBe(false);
 	});
 });

@@ -14,6 +14,15 @@
 //! reader opens, and no reader takes a comment for a key. A copy that can't
 //! be read fails the take-out; only one no connection would read either (a
 //! link, anything but a regular file, one too large) pins nothing.
+//!
+//! The copies are gone over on both sides of Dure dropping its own trust in
+//! the key ([`take_out_around`]), and the CLI asks the app again once its
+//! copy is in place (`pinKnownHosts`). Where that answer came before the
+//! drop, the second pass reads the CLI's copy; where it came after, it no
+//! longer trusts the key, and the CLI takes its copy away. Once both have
+//! finished, no copy keeps a key Dure stopped trusting. Until then a copy
+//! written just as the key goes holds it for milliseconds, and one whose CLI
+//! is stopped before it takes the copy away keeps it (#2232).
 
 use super::listing::fingerprint_of;
 use super::replace_unless;
@@ -161,11 +170,32 @@ pub(super) fn pinned(root: &Path) -> Vec<(String, BTreeSet<String>)> {
 }
 
 /// Takes the keys `fingerprints` out of every profile's copy under the app
-/// root `root`, and answers the profiles that pinned one.
-pub(super) fn take_out(
+/// root `root` on both sides of `drop_trust`, which drops Dure's own trust in
+/// them. Where the second pass fails, `keep_trust` puts that trust back, so
+/// the withdrawal fails whole, as when the first pass does, and the person's
+/// retry finishes it; where that fails too, both failures are told. Copies
+/// either pass rewrote have lost the keys.
+pub(super) fn take_out_around(
     root: &Path,
     fingerprints: &BTreeSet<String>,
-) -> Result<Vec<String>, String> {
+    drop_trust: impl FnOnce() -> Result<(), String>,
+    keep_trust: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    take_out(root, fingerprints)?;
+    drop_trust()?;
+    take_out(root, fingerprints)
+        .map(drop)
+        .map_err(|failure| match keep_trust() {
+            Ok(()) => failure,
+            Err(kept) => {
+                format!("{failure}, and Dure's own trust in the key can't be put back: {kept}")
+            }
+        })
+}
+
+/// Takes the keys `fingerprints` out of every profile's copy under the app
+/// root `root`, and answers the profiles that pinned one.
+fn take_out(root: &Path, fingerprints: &BTreeSet<String>) -> Result<Vec<String>, String> {
     let mut lost = Vec::new();
     let taken = copies(root).and_then(|copies| {
         copies.into_iter().try_for_each(|copy| {
@@ -441,6 +471,120 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&copy).unwrap(), repinned);
         // Read again, it holds no taken key.
         assert!(!take_out_of(&copy, &set(&[&taken_fingerprint])).unwrap());
+    }
+
+    /// `dure profiles add` asked the app before Dure's line went, and its
+    /// copy lands after the first pass: the second pass, once the line went,
+    /// takes the key out of it.
+    #[test]
+    fn a_copy_pinned_while_dure_drops_its_trust_loses_the_key_too() {
+        let root = tempfile::tempdir().unwrap();
+        let (taken, taken_fingerprint) = ed25519(11);
+        let (other, other_fingerprint) = ed25519(12);
+        let db = pin(
+            root.path(),
+            "db",
+            &format!("db.example ssh-ed25519 {taken}\n"),
+        );
+        let mut dropped = false;
+
+        take_out_around(
+            root.path(),
+            &set(&[&taken_fingerprint]),
+            || {
+                // The first pass is done: db lost the key, vm-1 isn't there.
+                assert!(!std::fs::read_to_string(&db).unwrap().contains(&taken));
+                pin(
+                    root.path(),
+                    "vm-1",
+                    &format!("vm.example ssh-ed25519 {taken}\nvm.example ssh-ed25519 {other}\n"),
+                );
+                dropped = true;
+                Ok(())
+            },
+            || panic!("both passes went through"),
+        )
+        .unwrap();
+
+        assert!(dropped);
+        assert_eq!(
+            pinned(root.path()),
+            vec![
+                ("db".to_string(), BTreeSet::new()),
+                ("vm-1".to_string(), set(&[&other_fingerprint])),
+            ]
+        );
+    }
+
+    /// A second pass that fails puts Dure's trust back, so the withdrawal
+    /// fails whole and the person's retry finishes it; a first pass that
+    /// fails never drops it.
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_that_fails_leaves_dure_trusting_the_key() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A superuser reads any copy.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (taken, taken_fingerprint) = ed25519(13);
+        let unopened = |root: &Path, profile: &str| {
+            let copy = pin(root, profile, &format!("vm.example ssh-ed25519 {taken}\n"));
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o000)).unwrap();
+            copy
+        };
+
+        // Where putting the trust back fails too, both failures are told.
+        let other = tempfile::tempdir().unwrap();
+        let failed = take_out_around(
+            other.path(),
+            &set(&[&taken_fingerprint]),
+            || {
+                unopened(other.path(), "vm-1");
+                Ok(())
+            },
+            || Err("Dure's known_hosts can't be written".to_string()),
+        );
+        let failed = failed.unwrap_err();
+        assert!(failed.contains("can't be read"), "{failed}");
+        assert!(
+            failed.contains("Dure's known_hosts can't be written"),
+            "{failed}"
+        );
+        let copy = other.path().join(DIRECTORY).join(format!("vm-1{SUFFIX}"));
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut dropped, mut kept) = (false, false);
+
+        let failed = take_out_around(
+            root.path(),
+            &set(&[&taken_fingerprint]),
+            || {
+                unopened(root.path(), "vm-1");
+                dropped = true;
+                Ok(())
+            },
+            || {
+                kept = true;
+                Ok(())
+            },
+        );
+        assert!(failed.is_err(), "{failed:?}");
+        assert!(dropped && kept);
+
+        // The first pass fails: Dure's trust is never dropped.
+        let failed = take_out_around(
+            root.path(),
+            &set(&[&taken_fingerprint]),
+            || panic!("the first pass failed"),
+            || panic!("nothing was dropped"),
+        );
+        assert!(failed.is_err(), "{failed:?}");
+
+        let copy = root.path().join(DIRECTORY).join(format!("vm-1{SUFFIX}"));
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(std::fs::read_to_string(&copy).unwrap().contains(&taken));
     }
 
     /// A folder or copy that can't be read may still hold a key a profile

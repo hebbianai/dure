@@ -219,10 +219,7 @@ export function createHubSessionAccountAnswerer(
 	): Promise<SessionAccountChoiceReply[] | null> {
 		if (!agent) return [];
 		const [usage, registry] = await Promise.all([
-			// A remote backend's logins are used on its host: this computer's
-			// readings say nothing of them, nor of its default login.
-			sessionAccountUsageObservable(agent) &&
-			remoteBackendOf(agent) === undefined
+			sessionAccountUsageObservable(agent, ports.projects())
 				? ports.usage(agent.provider).catch(() => null)
 				: null,
 			readRegistry(agent, until, true),

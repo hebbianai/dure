@@ -1160,6 +1160,12 @@ fn remote_managed_create_request(
         )
     })
     .and_then(|create| create.with_terminal_environment(request.terminal_environment.clone()))
+    .and_then(|create| {
+        create.with_first_run_prompts(crate::launch_features::first_run_prompts(
+            &request.provider_id,
+            &request.launch_features,
+        ))
+    })
     .map_err(|error| format!("remote_hmux_managed_request_invalid: {error}"))?;
     match conversation_identity {
         Some(conversation_identity) => create
@@ -2416,6 +2422,11 @@ mod tests {
                 dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
             ])
         );
+        // The remote Host reads the account's answer where Claude runs.
+        let create = remote_managed_create_request(&kept.request, vec!["claude".into()]).unwrap();
+        assert_eq!(create.first_run_prompts(), ["experimental_code_mode"]);
+        let plain = remote_managed_create_request(&older.request, vec!["codex".into()]).unwrap();
+        assert!(plain.first_run_prompts().is_empty());
         value["launchFeatures"] = serde_json::json!(["Not A Feature"]);
         assert!(
             serde_json::from_value::<RemoteHmuxManagedCreateCommand>(value).is_err(),
@@ -2434,7 +2445,14 @@ mod tests {
         });
         let prepared =
             prepare_remote_managed_create(serde_json::from_value(value).unwrap()).unwrap();
-        assert!(prepared.expected.initial_prompt_accepted);
+        // Claude's brief is typed once it is ready, never carried on its
+        // command line (#865).
+        assert!(!prepared.expected.initial_prompt_accepted);
+        assert!(!prepared
+            .launch_plan
+            .arguments
+            .iter()
+            .any(|arg| arg == "Fix the remote repo"));
         assert_eq!(prepared.launch_plan.executable, "claude");
         for value in [
             "--model",
@@ -2443,7 +2461,6 @@ mod tests {
             "high",
             "--permission-mode",
             "acceptEdits",
-            "Fix the remote repo",
         ] {
             assert!(
                 prepared

@@ -168,13 +168,25 @@ export function planHostAction({
   return { action: "activate" };
 }
 
+// What an installer run did, read from `current` afterwards. The installer
+// never moves `current` to an older release, so a host whose `current` names
+// another build kept a newer one there and only gained this build beside it.
+export function settledHostOutcome(action, buildId, probeAfter) {
+  if (probeAfter.current !== `versions/${buildId}`) {
+    return "kept-newer";
+  }
+  return action === "activate" ? "activated" : "installed";
+}
+
 export function summarizeResults(results) {
   const failed = results.filter((result) => result.outcome === "failed");
   const changed = results.filter(
     (result) => result.outcome === "installed" || result.outcome === "activated",
   );
+  // A host that kept a newer `current` still runs what it ran before.
   const unchanged = results.filter(
-    (result) => result.outcome === "already-current",
+    (result) =>
+      result.outcome === "already-current" || result.outcome === "kept-newer",
   );
   return {
     changed: changed.map((result) => result.host),

@@ -68,16 +68,6 @@ pub enum AgentStartupGate {
     /// The provider found no usable sign-in for its account, missing or
     /// expired, and asks the person to sign in.
     Login,
-    /// A first-run question the launcher read from provider state before it
-    /// started the provider, such as whether to trust the folder or to turn
-    /// on a feature the launch asked for. The provider shows it before it
-    /// reports anything, so the Host takes it only while the provider has
-    /// reported nothing and shown no program status, and ends it at the
-    /// first of either. Hosts keep the kind to themselves and publish the
-    /// wait as a plain `input_required`, which every reader decodes.
-    /// Reporters send it to Hosts that select
-    /// `agent_state_report_first_run_prompt_v1`.
-    FirstRunPrompt,
 }
 
 impl AgentStartupGate {
@@ -85,16 +75,7 @@ impl AgentStartupGate {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Login => "login",
-            Self::FirstRunPrompt => "first_run_prompt",
         }
-    }
-
-    /// Whether a Host publishes the gate in `agent_runtime_state`. Readers
-    /// that predate a kind refuse the whole state, so only the kinds every
-    /// supported reader decodes are published.
-    #[must_use]
-    pub const fn is_published(self) -> bool {
-        matches!(self, Self::Login)
     }
 }
 
@@ -119,6 +100,14 @@ pub enum AgentInputReason {
     /// its prompt. Only they can send or clear that text in the terminal;
     /// the wait ends when they do.
     HeldPrompts,
+    /// The provider is held by a first-run question its launch asked for,
+    /// such as Claude Code's one-time question whether to turn on Code Mode,
+    /// which it shows before it reports anything. The Host raises it when the
+    /// provider's own state, read where it runs, says the question is still
+    /// unanswered, and the provider stays silent through a grace after it
+    /// starts. Its first report or program status ends it. The person
+    /// answers it in the terminal.
+    FirstRunPrompt,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]
     Unknown,
@@ -130,6 +119,7 @@ impl AgentInputReason {
         match self {
             Self::TerminalDialog => "terminal_dialog",
             Self::HeldPrompts => "held_prompts",
+            Self::FirstRunPrompt => "first_run_prompt",
             Self::Unknown => "unknown",
         }
     }
@@ -1220,6 +1210,11 @@ pub enum OperationReceiptReason {
     /// no longer counted in full, or behind a dialog, question or approval;
     /// nothing was written. Classic JSON input never produces this reason.
     DraftChanged,
+    /// A fresh agent prompt that asked to be held was still waiting for its
+    /// start when its wait ended: nothing is written yet, and the Host writes
+    /// it once the start converges. Classic JSON input never produces this
+    /// reason.
+    FreshPromptHeld,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

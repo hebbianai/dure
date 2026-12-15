@@ -63,6 +63,9 @@ pub(crate) struct ParsedAgentPromptAdmission {
     key: hmux_host::terminal_replay::AgentPromptKey,
     /// The distinct messages an inbox wake's sender counted behind it.
     messages: Option<hmux_host::terminal_replay::HeldMessages>,
+    /// A fresh prompt its sender leaves with the Host when its start is still
+    /// converging at the end of `wait` (`held_fresh_prompt`).
+    hold_until_admitted: bool,
 }
 
 /// The distinct messages an inbox wake's sender counted behind it, as the
@@ -215,11 +218,14 @@ impl InputAdmission {
             }
             _ => None,
         };
+        // Validation admits the hold for fresh targets only.
+        let hold_until_admitted = prompt.hold_until_admitted && target.is_fresh();
         Ok(Self::AgentPrompt(ParsedAgentPromptAdmission {
             target,
             wait,
             key: hmux_host::terminal_replay::AgentPromptKey::of(&prompt.utf8),
             messages,
+            hold_until_admitted,
         }))
     }
 
@@ -363,6 +369,51 @@ impl InputAdmission {
                     | Self::DraftResolution { .. }
                     | Self::AttentionResponse(_)
             ) || terminal_dialog_open())
+    }
+
+    /// The text of a fresh prompt its sender asked the Host to hold for its
+    /// start (`held_fresh_prompt`), or `None` for every other write.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn held_prompt_key(&self) -> Option<hmux_host::terminal_replay::AgentPromptKey> {
+        match self {
+            Self::AgentPrompt(prompt) if prompt.hold_until_admitted => Some(prompt.key),
+            Self::Ordinary
+            | Self::AgentPrompt(_)
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::DraftResolution { .. } => None,
+        }
+    }
+
+    /// Whether this is a fresh brief whose attempt is over in the Host
+    /// (`SessionHost::fresh_prompt_attempt_over`); never for other writes.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn fresh_prompt_attempt_over(
+        &self,
+        host: &SessionHost,
+        fence: &SessionFence,
+    ) -> bool {
+        match self {
+            Self::AgentPrompt(prompt) => host.fresh_prompt_attempt_over(fence, &prompt.target),
+            Self::Ordinary
+            | Self::DraftGuarded { .. }
+            | Self::AttentionResponse(_)
+            | Self::DraftResolution { .. } => false,
+        }
+    }
+
+    /// The same admission for the Host's own write of a held prompt: each
+    /// pass waits `pass` for its start, and it is never held again.
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    pub(crate) fn for_held_write(&self, pass: Duration) -> Self {
+        match self {
+            Self::AgentPrompt(prompt) => Self::AgentPrompt(ParsedAgentPromptAdmission {
+                wait: pass,
+                hold_until_admitted: false,
+                ..prompt.clone()
+            }),
+            other => other.clone(),
+        }
     }
 
     /// What remains of the sender's Host wait after `elapsed`, for a write

@@ -197,6 +197,28 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
 }
 
+/// Capabilities whose newer form the app asks for wherever the backend
+/// declares it. A backend that predates the newer form answers the older,
+/// which the app still reads: a conversation read without typed notices
+/// (#1795). A read of the conversation's queue has no capability of its own
+/// for them; it asks for the read's, which only a backend with typed queued
+/// notices declares.
+const NEWER_FORMS: &[(&str, &str)] = &[
+    ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+    ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+];
+
+/// The form of `capability` to ask a backend that declares `declared`.
+pub(super) fn declared_form(capability: &'static str, declared: &[String]) -> &'static str {
+    NEWER_FORMS
+        .iter()
+        .find(|(older, newer)| {
+            *older == capability && declared.iter().any(|capability| capability == newer)
+        })
+        .map_or(capability, |(_, newer)| newer)
+}
+
 /// The capability of an operation the transport carries, for a window or for
 /// the app itself.
 pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
@@ -206,6 +228,32 @@ pub(crate) fn operation_capability(operation: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    /// A backend that declares a conversation read's newer form is asked for
+    /// it; an older one keeps answering the form it has.
+    #[test]
+    fn a_conversation_read_asks_for_typed_notices_only_where_the_backend_has_them() {
+        let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let newer = declared(&[
+            "agent_conversation.read.v7",
+            "agent_conversation.read.v8",
+            "agent_conversation.subscribe.v7",
+            "agent_conversation.subscribe.v8",
+        ]);
+        let older = declared(&["agent_conversation.read.v7", "agent_conversation.subscribe.v7"]);
+        for (capability, typed) in [
+            ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+            ("agent_conversation.read_queue", "agent_conversation.read.v8"),
+        ] {
+            assert_eq!(super::declared_form(capability, &newer), typed);
+            assert_eq!(super::declared_form(capability, &older), capability);
+        }
+        assert_eq!(
+            super::declared_form("agent_conversation.inspect_input", &newer),
+            "agent_conversation.inspect_input"
+        );
+    }
+
     /// A QA page's operation is refused in a release, as any other name is.
     #[test]
     fn a_release_passes_what_screens_send_and_nothing_of_the_qa_pages() {

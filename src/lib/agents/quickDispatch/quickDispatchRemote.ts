@@ -19,6 +19,11 @@ import type { QuickDispatchRemoteTarget } from "./quickDispatchIntent";
 
 const running = new Map<string, Promise<Agent>>();
 
+/** The Agent the app registers for a dispatch it starts itself. */
+export function quickDispatchAgentId(actionId: string): string {
+	return `agent-${actionId}`;
+}
+
 /** Reuse the SSH registration/create/input authorities. The journal's stable ID
  * owns one registration; retrying never mints another Agent or conversation. */
 export async function runRemoteQuickDispatch(
@@ -46,7 +51,7 @@ export async function runRemoteQuickDispatch(
 		checkTarget();
 		await ensureProviderLaunchDefaultsProjection();
 		checkTarget();
-		const id = `agent-${input.actionId}`;
+		const id = quickDispatchAgentId(input.actionId);
 		let agent = useStore
 			.getState()
 			.agents.find((candidate) => candidate.id === id);

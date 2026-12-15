@@ -137,10 +137,7 @@ fn nonnegative(now_ms: i64) -> Result<(), DomainStoreErrorV1> {
 /// How an entry's recipient is counted: one agent of one computer, for
 /// messages, or for the results of its Runs, which are counted apart.
 fn recipient_key(entry: &ClientOutboxEntryV1) -> String {
-    let agent = match &entry.recipient {
-        ClientOutboxRecipientV1::AgentId(agent_id) => format!("agent:{}", agent_id.as_str()),
-        ClientOutboxRecipientV1::Name(name) => format!("name:{name}"),
-    };
+    let agent = entry.recipient.key();
     match entry.content {
         ClientOutboxContentV1::Message { .. } => agent,
         ClientOutboxContentV1::ChildResult { .. } => format!("result:{agent}"),
@@ -625,7 +622,7 @@ impl SqliteDomainStore {
             let handed = record
                 .as_deref()
                 .and_then(|record| serde_json::from_str::<ClientOutboxEntryV1>(record).ok())
-                .filter(|entry| entry.validate().is_ok() && request.accepts(&entry.content));
+                .filter(|entry| entry.validate().is_ok() && request.accepts_entry(entry));
             let Some(entry) = handed else {
                 settle_row(
                     &mut transaction,
@@ -1552,6 +1549,88 @@ mod tests {
             state(&store, 4, 0).await,
             Some(ClientOutboxStateV1::Unsupported)
         );
+    }
+
+    /// A relay, for an agent on another backend the computer reaches, goes
+    /// only to a computer that names the relay feature, and settles
+    /// `unsupported` for one that doesn't. Each agent there is counted on its
+    /// own, apart from an agent of the same ID on the computer.
+    #[tokio::test]
+    async fn a_relay_goes_only_to_a_computer_that_names_the_feature() {
+        let (_root, store) = store().await;
+        read(&store, LAPTOP, 0, 0).await;
+        let relay = |n: u32, profile: &str| ClientOutboxSendRequestV1 {
+            recipient: ClientOutboxRecipientV1::Relay(dure_app::ClientOutboxRelayV1 {
+                profile_id: profile.into(),
+                agent_id: AgentIdV1::new("claude-1").unwrap(),
+            }),
+            ..send_to("claude-1", &format!("relay {n}"), None)
+        };
+        for (n, profile) in [(1, "gpu-box"), (2, "gpu-box")] {
+            store
+                .client_outbox_send(&id(n), "epoch-a", &relay(n, profile), &sender("work-3"), 0)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        send(&store, 3, "work-3", "claude-1", 0).await.unwrap();
+        // A computer that doesn't relay: the relays settle unsupported, and
+        // the message for its own agent comes.
+        let page = store
+            .client_outbox_read(&read_request(LAPTOP, 0, &["message"]), "epoch-a", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            entries(&page)
+                .iter()
+                .map(|entry| entry.entry_id.clone())
+                .collect::<Vec<_>>(),
+            [id(3)]
+        );
+        for n in [1, 2] {
+            assert_eq!(
+                state(&store, n, 0).await,
+                Some(ClientOutboxStateV1::Unsupported)
+            );
+        }
+        // One that does gets them.
+        store
+            .client_outbox_send(
+                &id(4),
+                "epoch-a",
+                &relay(4, "gpu-box"),
+                &sender("work-3"),
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let page = store
+            .client_outbox_read(
+                &read_request(LAPTOP, page.next_sequence, &["message", "relay"]),
+                "epoch-a",
+                0,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let handed = entries(&page);
+        assert_eq!(handed.len(), 1);
+        assert_eq!(
+            handed[0].recipient,
+            ClientOutboxRecipientV1::Relay(dure_app::ClientOutboxRelayV1 {
+                profile_id: "gpu-box".into(),
+                agent_id: AgentIdV1::new("claude-1").unwrap(),
+            })
+        );
+        // A relay names a backend profile.
+        let mut bad = relay(5, "gpu-box");
+        bad.recipient = ClientOutboxRecipientV1::Relay(dure_app::ClientOutboxRelayV1 {
+            profile_id: "GPU box".into(),
+            agent_id: AgentIdV1::new("claude-1").unwrap(),
+        });
+        assert!(bad.validate().is_err());
     }
 
     #[tokio::test]

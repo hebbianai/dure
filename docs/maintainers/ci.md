@@ -40,7 +40,7 @@ entry unless it has the label `ci: macos`, as
 The required `Public repository checks` result runs for every pull request, merge
 queue entry, push and manual dispatch. It requires successful classification and documentation
 checks, plus every selected frontend, script, mobile web, dependency advisory,
-Linux lint, shared-protocol, phone Rust, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
+Linux lint, shared-protocol, phone Rust, Windows compile, Hmux, app core, desktop and relay check. A failed classification or an unexpectedly skipped, failed or
 cancelled required job cannot pass this result. A newer update to the same pull
 request cancels its older run, and that cancelled run fails this result. A merge
 queue entry checks its own change on top of `main` and the entries ahead of it,
@@ -67,12 +67,26 @@ of `pnpm verify:push:mobile-rust`, and compiled for iOS (`aarch64-apple-ios`)
 with `pnpm mobile-rust:ios` on macOS, the only host with the iOS SDK its build
 scripts need. Each merge queue
 entry runs both on the tree it puts on `main`, so two pull requests that pass on
-their own can't combine into a phone that doesn't build. Hmux and desktop checks run on macOS
+their own can't combine into a phone that doesn't build. The desktop app's
+Windows program is compiled on a Windows runner with `pnpm app:windows:check`
+(a `cargo check` of src-tauri's Windows program) for every change the desktop
+checks would test, on the pull request too: the desktop checks build that code
+for macOS only, and its Windows program has its own module tree. Empty files
+stand in for the sidecars, which tauri-build copies and the check never runs.
+Hmux and desktop checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
 Hmux programs the app bundles, CI's desktop checks build only the runtime, which
 some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. These jobs use hosted runners with read-only repository permissions; they do
+with a program that fails the job if a check runs it. CI's desktop checks
+build the dure crate's tests without debug info, which saves about 100
+seconds; a failing test still names its file and line. For a backtrace with
+line numbers, run the test on a Mac with full debug info:
+`pnpm hmux:runtime:stage:dev`, then
+`RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --package dure <test>`.
+In CI, dispatch the workflow on a branch whose `desktop:verify:ci` drops
+`--config profile.test.package.dure.debug=false` and sets `RUST_BACKTRACE=1`,
+which no job sets. These jobs use hosted runners with read-only repository permissions; they do
 not use publisher credentials or maintainer machines. Platform-native
 desktop/mobile packaging and device acceptance remain separate checks.
 Pull requests that change the Linux packaging path also run the
@@ -114,7 +128,9 @@ its inputs take a hosted macOS runner for 17 minutes that the merge queue would
 otherwise wait for. For a change to Windows code, set the label before the push or start it on
 the branch: `gh workflow run windows-desktop.yml --ref <branch>`. From a fork,
 ask for it in a comment: a maintainer sets the label `ci: macos`, then reruns
-all jobs of the pull request's `Windows desktop installer` run.
+all jobs of the pull request's `Windows desktop installer` run. Without the
+label, a change to the desktop's code still gets the Windows compile check
+([above](#the-required-result)); the installer adds the packaging and a launch.
 
 ## Dependency advisories
 
@@ -132,7 +148,8 @@ work gets them first: the Release workflow on `main`, and the public checks on
 `main`, on an entry of its merge queue or on a release tag. Every other run with
 a job on a hosted macOS runner (the macOS supply of the Windows installer and
 of the Linux packages, a dispatch on another branch such as the checks the
-Dependabot jobs start, the release build rehearsal, and a pull request that runs
+Dependabot jobs start, the release build rehearsal, a control-plane build for
+macOS QA, and a pull request that runs
 its macOS checks itself, such as one with the label `ci: macos`) first waits for its [hosted macOS
 turn](../../.github/workflows/hosted-macos-turn.yml). These runs stand in one line,
 oldest first. Only the run at the front uses a runner to wait, because the
@@ -150,6 +167,29 @@ run waited for. Maintainers can [switch this line
 off](ci-switches.md) without a merge. Rerunning only failed
 jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
 release, `main` or merge queue job waits for such a runner.
+
+## A control-plane build for macOS QA
+
+Native QA of a branch on a Mac needs that branch's `dure-control-plane` built
+for macOS. When the Mac has no room to build it,
+[a hosted Mac builds it](../../.github/workflows/control-plane-macos-artifact.yml).
+Dispatch it on the branch, with the full SHA of the branch's head:
+
+```sh
+gh workflow run control-plane-macos-artifact.yml --ref <branch> -f sha=<full SHA>
+gh run download <run id> -n dure-control-plane-macos-<full SHA>
+chmod +x dure-control-plane
+```
+
+The branch must include this workflow, so merge `main` into it first. The SHA
+must be all 40 characters and the commit the run was dispatched at. A branch
+name, a tag, a short SHA or any other commit is refused before the build.
+Building on the branch keeps it in the branch's cache scope. The commit's
+build scripts run with the job's Actions token, so this way they can reach
+only that branch's caches, never `main`'s. The run waits for its hosted macOS
+turn like other runs that aren't main or release work. It reads no secret,
+restores and saves no cache itself, and keeps the debug binary, for Apple
+silicon Macs only, for one day.
 
 ## The label for urgent fixes
 

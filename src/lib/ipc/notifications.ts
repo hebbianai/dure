@@ -249,7 +249,8 @@ export const notificationDispatch = (
 		...(target ? { target } : {}),
 	});
 
-/** What a withdrawal took back: only bundled Dure on macOS can. */
+/** What a withdrawal took back: bundled Dure on macOS and the app on Linux
+ * can. */
 export interface NotificationWithdrawReceipt {
 	supported: boolean;
 	withdrawn: number;

@@ -8,11 +8,11 @@
 //! The list comes from this backend's records, not from what a screen
 //! published, so it holds with the app closed and after a restart.
 
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
+use crate::agent_conversation_api::{AgentConversationApiErrorV1, ReadForm};
 use crate::agent_conversation_outcome::{ChatRuntime, chat_runtime};
 use crate::{
     BackendDispatchError, REQUEST_DEADLINE, ServiceState, WORKFLOW_REQUEST_DEADLINE,
-    agent_conversation_api_error, execution_result, request_execution,
+    agent_conversation_api_error, child_result_notices, execution_result, request_execution,
 };
 use dure_app::{AgentIdV1, AgentRecordV1, DomainStore as _};
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
@@ -152,9 +152,9 @@ impl ChatBackend for BackendChats {
                 .within(within);
         let operation = operation.to_string();
         let work = Box::pin(async move {
-            backend
-                .agent_conversations
-                .dispatch(&operation, &body)
+            // The phone reads notices as the person's messages until its
+            // rows read them typed (#2012).
+            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)

@@ -32,6 +32,16 @@ message AgentPromptInputIntent {
     ExistingConversationPromptTarget existing_conversation = 4;
     ProcessObservedFreshAgentPromptTarget process_observed_fresh_agent = 5;
   }
+  // Fresh targets only. When the start is still converging at the end of
+  // admission_wait_ms (the provider has not reported itself ready, a dialog
+  // the program reports open or a startup gate holds the keys), the Host keeps
+  // the prompt instead of refusing it and answers
+  // INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD. It writes the prompt once the
+  // start converges, at most once and only through the same admission. A final
+  // refusal, such as the person's own input, a failed start or the provider's
+  // exit, drops it unwritten. Hosts that predate the field refuse at the end
+  // of the wait, as before.
+  bool hold_until_admitted = 6;
 }
 message FreshAgentPromptTarget {}
 // Explicit fresh-session bootstrap for a provider that does not publish its
@@ -202,6 +212,13 @@ enum InputRefusalReason {
   // the keys. Nothing was written; the person decides again on the current
   // draft, or in the terminal.
   INPUT_REFUSAL_REASON_DRAFT_CHANGED = 10;
+  // A fresh agent prompt that declared hold_until_admitted was still waiting
+  // for its start when its admission wait ended. Nothing is written yet: the
+  // Host keeps the prompt and writes it once the start converges, at most
+  // once. The sender must not send it again; the same prompt sent again while
+  // it is held gets this answer too. Only a prompt that declared the hold
+  // receives it.
+  INPUT_REFUSAL_REASON_FRESH_PROMPT_HELD = 11;
 }
 
 message InputFailed {

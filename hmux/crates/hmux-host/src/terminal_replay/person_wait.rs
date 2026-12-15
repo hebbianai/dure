@@ -32,6 +32,9 @@ type Offered = (Option<String>, Option<AgentApprovalAlways>);
 struct WaitFacts {
     /// A dialog holds the keys and is due (`terminal_dialog`).
     dialog_due: bool,
+    /// A first-run question the provider is silent behind is due
+    /// (`first_run_prompt`).
+    first_run_prompt_due: bool,
     /// Unsent text holds prompts and their wait is due (`held_prompts`).
     held_prompts_due: bool,
 }
@@ -53,6 +56,8 @@ fn raised_reason(
     }
     if facts.dialog_due {
         Some(AgentInputReason::TerminalDialog)
+    } else if facts.first_run_prompt_due {
+        Some(AgentInputReason::FirstRunPrompt)
     } else if facts.held_prompts_due
         && (observed.activity == AgentRuntimeActivity::Waiting || observed.background_work)
     {
@@ -71,14 +76,8 @@ fn present(
     previous: Option<&AgentRuntimeStateProjection>,
     reason: Option<AgentInputReason>,
 ) -> AgentRuntimeStateProjection {
-    // A gate only some readers decode stays with the Host; the others read
-    // its wait as a plain `input_required`.
-    let observed = AgentRuntimeStateProjection {
-        startup_gate: observed.startup_gate.filter(|gate| gate.is_published()),
-        ..observed.clone()
-    };
     let Some(reason) = reason else {
-        return observed;
+        return observed.clone();
     };
     let attention_id = previous
         .filter(|previous| previous.input_reason == Some(reason))
@@ -92,7 +91,7 @@ fn present(
         background_work: false,
         scheduled_only: false,
         input_reason: Some(reason),
-        ..observed
+        ..observed.clone()
     }
 }
 
@@ -100,6 +99,7 @@ impl TerminalReplay {
     fn wait_facts(&self, now: Instant) -> WaitFacts {
         WaitFacts {
             dialog_due: self.terminal_dialog_due(now),
+            first_run_prompt_due: self.first_run_prompt_due(now),
             held_prompts_due: self.held_agent_prompts.due(now),
         }
     }
@@ -245,10 +245,17 @@ mod tests {
 
     const DIALOG: WaitFacts = WaitFacts {
         dialog_due: true,
+        first_run_prompt_due: false,
+        held_prompts_due: false,
+    };
+    const FIRST_RUN: WaitFacts = WaitFacts {
+        dialog_due: false,
+        first_run_prompt_due: true,
         held_prompts_due: false,
     };
     const HELD: WaitFacts = WaitFacts {
         dialog_due: false,
+        first_run_prompt_due: false,
         held_prompts_due: true,
     };
 
@@ -296,11 +303,27 @@ mod tests {
                 &idle,
                 WaitFacts {
                     dialog_due: true,
+                    first_run_prompt_due: false,
                     held_prompts_due: true,
                 }
             ),
             Some(AgentInputReason::TerminalDialog),
             "a dialog holds the keys, so it is answered first"
+        );
+        assert_eq!(
+            raised_reason(&idle, FIRST_RUN),
+            Some(AgentInputReason::FirstRunPrompt)
+        );
+        assert_eq!(
+            raised_reason(
+                &observed(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::InputRequired
+                ),
+                FIRST_RUN
+            ),
+            None,
+            "a provider's own attention stands"
         );
         let working = observed(AgentRuntimeActivity::Working, AgentRuntimeAttention::None);
         assert_eq!(

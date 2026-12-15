@@ -365,10 +365,16 @@ export class AgentChatSubmissionController {
 		restore?: (input: string) => boolean,
 	): Promise<string> {
 		const { routeAuthority } = this.requireConversationAuthority();
+		const notice = this.snapshot.queuedMessages.find(
+			(input) => input.clientMessageId === clientMessageId,
+		)?.notice;
 		const request = {
 			schemaVersion: 1 as const,
 			interactionSessionId: this.interactionSessionId,
 			clientMessageId,
+			// Dure's notice is withdrawn only while it says what the person
+			// saw; one that changed since is read again instead.
+			...(notice ? { noticeRevision: notice.revision } : {}),
 		};
 		let edit = this.pendingSubmissions.find(
 			(input) =>

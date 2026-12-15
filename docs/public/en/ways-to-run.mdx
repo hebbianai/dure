@@ -1,0 +1,48 @@
+---
+title: "Ways to run Dure"
+description: "Compare running agents on this computer, an SSH host, a remote backend or a VM environment, and what your phone reaches in each."
+---
+
+Dure starts agents on this computer unless you choose another machine. It can run them elsewhere in three ways: on an **SSH host** that the app drives, on a **remote backend**, or in a **VM environment**. They differ in what is installed on the other machine and in what keeps going while your computer sleeps. Your phone runs no agents; it reaches them through your computer or over its own SSH connection.
+
+## Compare the ways
+
+| | This computer | SSH host | Remote backend | VM environment |
+| --- | --- | --- | --- | --- |
+| Files and agents | On this computer | On the host | On the host, in projects registered on its backend | In a VM or container that a recipe in your repository creates |
+| The machine | Yours | A Linux computer or Apple silicon Mac you can sign in to over SSH | A Linux computer or Apple silicon Mac you can sign in to over SSH with a key file or an SSH agent | Whatever the recipe creates: a VM on this computer, or resources your provider bills |
+| Installed there | Dure and the agent's CLI, signed in | Hmux, which the app installs in your home; the agent's CLI, signed in | A Dure backend and the agent's CLI, signed in | Hmux and the agent's CLI, as on an SSH host. The recipe's own tools run on this computer |
+| You start agents from | The app, the `dure` CLI, and the phone while Dure is open | The app, and the phone while Dure is open | The app, in the projects of the backend's SSH host, and the `dure` CLI with `--backend <ID>` | The app's **Add agent → Use a VM · Beta** |
+| While this computer sleeps | Nothing runs | Agents keep running on the host; what the app does for them waits for it | The backend goes on: agents, schedules, pull-request watch and messages for your agents | A VM on this computer sleeps with it; one elsewhere carries on like an SSH host |
+| What the phone reaches | Its agents, also with Dure closed | Through this computer while Dure is open; over its own SSH connection, also with this computer off | Through this computer while Dure is open | Through this computer while Dure is open; directly only if it existed when you paired and the phone can reach its address |
+
+## How to choose
+
+- **This computer** is enough when it stays awake while agents work. Quitting the app doesn't stop them. They pause while it sleeps, and a shutdown or restart ends them until [recovery](/en/session-model) continues them.
+- **An SSH host** fits when the code, tools or compute live on another machine and you work in the app. Agents keep running there while you are away; reviewing their changes, sending them files and reading GitHub issues need the app connected.
+- **A remote backend** fits when work must go on without your computer: Chat agents, schedules, pull-request watch, and agents that message yours. It runs on a Linux host that [`dure backend install`](/en/cli-and-automation#add-a-remote-backend) accepts, or on an Apple silicon Mac that runs the Dure app.
+- **A VM environment** fits when one task needs its own machine that you create and throw away from a recipe in your repository.
+- **The phone** follows and answers agents away from your desk. With this computer asleep, it reaches only SSH hosts over its own SSH connection; see [where the phone fits](#where-the-phone-fits).
+
+## One host can be both
+
+A remote backend starts from an SSH host: you add the computer as an SSH host in the app first, then start a backend there and add its profile on your computer. Both stay. **Add agent** in that host's projects then starts agents on the backend, as `dure run --backend <ID>` does; [some starts](/en/remote-and-ssh#when-the-server-runs-a-dure-backend) still go through Hmux, as on any SSH host. To bring the backend to a newer release, see [Update a backend](/en/cli-and-automation#update-a-backend).
+
+A VM environment you continue in is an SSH host to the app: Dure registers the SSH address its recipe reports, and you continue in it as in any remote project.
+
+## Where the phone fits
+
+Pair the phone under **Settings → Mobile**. With Dure closed, it still reaches this computer's agents; [Use Dure from your phone](/en/settings#use-dure-from-your-phone) lists what needs Dure open.
+
+- **SSH hosts:** while Dure is open, the phone reaches SSH hosts with an agent or terminal in your sidebar through your computer. It opens their terminals and changes, and starts agents in their projects. Pairing also gives the phone its own SSH connection to the hosts the app knew then, which works with your computer off; [Use Dure from your phone](/en/settings#use-dure-from-your-phone) says which hosts get it and what it does.
+- **Remote backends:** a phone doesn't pair with one. While Dure is open, your computer brings the phone the backend's Chat agents in your sidebar and the messages its agents send you.
+- **VM environments:** an environment you continue in is an SSH host to the phone as well, but it has the phone's own SSH connection only if it existed when you paired. A VM whose SSH address is on this computer, such as the Lima example's, is reached only through your computer.
+
+What the phone sends and keeps is described under [the mobile app](/en/privacy-and-telemetry#the-mobile-app).
+
+## Set up each one
+
+- [Work on remote projects](/en/remote-and-ssh): add an SSH host, open its projects and start agents there.
+- [Add a remote backend](/en/cli-and-automation#add-a-remote-backend): install and pin a backend, then [select it](/en/cli-and-automation#select-a-remote-backend) and [update it](/en/cli-and-automation#update-a-backend).
+- [VM environments](/en/vm-environments): write a recipe, prepare an environment and manage its lifecycle.
+- [Use Dure from your phone](/en/settings#use-dure-from-your-phone): pair a phone and see what it reaches with Dure closed.

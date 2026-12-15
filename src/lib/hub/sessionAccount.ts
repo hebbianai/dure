@@ -27,9 +27,10 @@
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
 import {
-	accountChoiceName,
+	accountChoiceLabel,
 	appAccountChoices,
 } from "@/lib/agents/agentAccountChoices";
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
@@ -57,6 +58,7 @@ import type { AccountProfile, Agent } from "@/types";
 type AccountAgent = Pick<
 	Agent,
 	| "provider"
+	| "projectId"
 	| "runtimeBinding"
 	| "executionProfile"
 	| "credentialId"
@@ -81,8 +83,11 @@ export function sessionAccountSwitchable(agent: AccountAgent): boolean {
 
 /** Usage is observed on this computer only; an SSH session's account limits
  * are the other host's, and the selector shows none for it either. */
-export function sessionAccountUsageObservable(agent: AccountAgent): boolean {
-	return agent.runtimeBinding?.source !== "ssh";
+export function sessionAccountUsageObservable(
+	agent: AccountAgent,
+	projects: Parameters<typeof agentSshHostId>[1],
+): boolean {
+	return agentSshHostId(agent, projects) === undefined;
 }
 
 /** The queued switch the selector draws, if any. A launch-settings change that
@@ -186,13 +191,6 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
-/** A row's name as this computer writes it. A phone names an unnamed login
- * in its own language (`unnamed`); one that predates that shows this. */
-function phoneLabel(choice: AccountChoice): string {
-	const { name, id } = accountChoiceName(choice);
-	return id ? `${name} · ${id}` : name;
-}
-
 /** The selector's choices for this agent from its pool
  * (`agentAccountChoices`), with what was read about each account: a login
  * its backend observed reads as that backend saw it, any other as this
@@ -229,7 +227,14 @@ export function sessionAccountChoices(
 		return {
 			accountId: choice.id,
 			...(choice.id !== null && choice.name !== undefined
-				? { label: phoneLabel({ ...choice, id: choice.id, name: choice.name }) }
+				? // A phone that predates `unnamed` draws this label as it comes.
+					{
+						label: accountChoiceLabel({
+							...choice,
+							id: choice.id,
+							name: choice.name,
+						}),
+					}
 				: {}),
 			...(choice.unnamed ? { unnamed: true as const } : {}),
 			current: choice.id === currentId,

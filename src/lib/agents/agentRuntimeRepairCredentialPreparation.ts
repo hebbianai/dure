@@ -33,7 +33,6 @@ export function createAgentRuntimeRepairCredentialPreparation({
 		lease: Parameters<AgentRuntimeCredentialPreparation>[0],
 	) =>
 		await resolveAgentRuntimeCredentialPreparation({
-			agentId: required.agentId,
 			backendProfileId: required.backendProfileId,
 			routeAuthority: required.routeAuthority,
 			action: { targetCredentialId },

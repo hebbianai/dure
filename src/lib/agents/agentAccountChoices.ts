@@ -54,6 +54,13 @@ export function accountChoiceName(choice: AccountChoice): {
 	};
 }
 
+/** A login's name as one line of text, for a list that draws only text
+ * (a select, the phone's sheet before it knew `unnamed`). */
+export function accountChoiceLabel(choice: AccountChoice): string {
+	const { name, id } = accountChoiceName(choice);
+	return id ? `${name} · ${id}` : name;
+}
+
 /** The command that adds a login to a remote backend from any computer that
  * reaches it, where that backend signs the provider in on its host;
  * undefined for a provider it does not sign in. */

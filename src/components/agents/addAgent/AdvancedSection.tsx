@@ -74,6 +74,7 @@ export function AdvancedSection({
   credentialId,
   credentialOptions,
   onCredentialChange,
+  credentialNote,
   showWorktreeCreationOptions,
   runSetup,
   onRunSetupChange,
@@ -92,6 +93,8 @@ export function AdvancedSection({
   /** undefined면 이 provider는 안전한 per-process 계정 선택을 지원하지 않는다. */
   credentialOptions?: readonly { value: string; label: string }[];
   onCredentialChange: (value: string | null) => void;
+  /** Under the account choice: what it can't offer, and why. */
+  credentialNote?: React.ReactNode;
   /** Existing checkout reuse must not branch, relocate, or run setup in WIP. */
   showWorktreeCreationOptions: boolean;
   runSetup: boolean;
@@ -135,6 +138,7 @@ export function AdvancedSection({
               }
             />
           )}
+          {credentialOptions && credentialNote}
           {/* The mockup labels this 'Language', but the description and value (Main)
               describe the fork base — treat it as a mockup labeling mistake and keep
               the existing 'Base' concept. */}

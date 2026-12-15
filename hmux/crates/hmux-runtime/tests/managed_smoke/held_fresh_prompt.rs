@@ -1,0 +1,137 @@
+//! A fresh agent's brief its sender left with the Host
+//! (`hold_until_admitted`): it outlasts the sender's wait, is written once
+//! the agent's start converges, at most once and never into a dialog, and
+//! the person's own prompt ends it unwritten.
+
+use hmux_client::FreshAgentPromptDelivery;
+
+use super::*;
+
+const BLOCKED: &str = "\\033]7501;state=blocked:kind=question:app=fixture\\007";
+const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
+
+/// Draws a dialog and reports it open once `$1.open` appears, reads nothing
+/// until `$1.close` appears, reports it closed, then reads prompts.
+fn dialog_provider() -> String {
+    format!(
+        "stty -echo; \
+         while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
+         printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; \
+         while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
+         printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
+         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+    )
+}
+
+/// The brief sent with its hold, waiting at most `wait` for the start.
+fn send_or_hold(
+    surface: &mut TerminalSurfaceAttachment,
+    prompt: &str,
+    wait: Duration,
+) -> Result<FreshAgentPromptDelivery, hmux_client::TerminalAgentPromptError> {
+    surface.send_or_hold_fresh_agent_prompt_confirmed(prompt.into(), wait)
+}
+
+fn received(fixture: &UnixAgentPromptFixture) -> String {
+    fs::read_to_string(&fixture.received_prompt).unwrap_or_default()
+}
+
+/// The program keeps its dialog open past the sender's wait: the Host holds
+/// the brief, answers a repeat of it as held, refuses another brief, and
+/// writes the held one once the program reports the dialog closed.
+#[test]
+fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("held-dialog", &dialog_provider());
+    fixture.report_waiting_with_identity(None);
+    fs::write(fixture.marker("open"), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &["DIALOG_OPEN"]);
+
+    let mut surface = fixture.surface();
+    let wait = Duration::from_secs(1);
+    assert!(matches!(
+        send_or_hold(&mut surface, "the brief", wait).unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    assert!(
+        matches!(
+            send_or_hold(&mut surface, "the brief", wait).unwrap(),
+            FreshAgentPromptDelivery::Held(_)
+        ),
+        "the same brief sent again is the held one"
+    );
+    let other = send_or_hold(&mut surface, "another brief", wait)
+        .expect_err("another brief cannot take the held one's place");
+    assert_eq!(other.code(), "hmux_agent_prompt_runtime_changed");
+    assert_eq!(other.delivery_state(), "not_written");
+    let _ = surface.detach();
+    assert_eq!(received(&fixture), "", "nothing is typed into the dialog");
+
+    fs::write(fixture.marker("close"), b"").unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["DIALOG_CLOSED", "AGENT_PROMPT_CONSUMED:the brief"],
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(received(&fixture), "the brief\n");
+    fixture.stop("held-dialog");
+}
+
+/// A provider that has not reported itself ready, as Claude Code behind its
+/// folder-trust prompt, holds the brief until its first report.
+#[test]
+fn a_held_brief_waits_for_the_providers_first_report() {
+    let fixture = UnixAgentPromptFixture::new("held-unreported");
+    let mut surface = fixture.surface();
+    assert!(matches!(
+        send_or_hold(&mut surface, "the brief", Duration::from_secs(1)).unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    let _ = surface.detach();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(received(&fixture), "");
+
+    fixture.report_waiting_with_identity(None);
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:the brief"],
+    );
+    assert_eq!(received(&fixture), "the brief\n");
+    fixture.stop("held-unreported");
+}
+
+/// A prompt the person submits in the terminal before the agent reported
+/// anything takes the agent's first turn, which the provider's first report
+/// shows: the held brief is dropped, never typed after it.
+#[test]
+fn the_persons_own_prompt_ends_a_held_brief_unwritten() {
+    let fixture = UnixAgentPromptFixture::new("held-person");
+    let mut surface = fixture.surface();
+    assert!(matches!(
+        send_or_hold(&mut surface, "the brief", Duration::from_secs(1)).unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    let _ = surface.detach();
+
+    let mut writer = fixture.writer();
+    writer
+        .send_command_input_confirmed("my own".into(), true, Duration::from_secs(5))
+        .unwrap();
+    let _ = writer.detach();
+    wait_for_screen_text(fixture.created.session(), &["AGENT_PROMPT_CONSUMED:my own"]);
+    thread::sleep(Duration::from_millis(300));
+
+    // The turn the person's prompt began, then its end.
+    assert_eq!(
+        fixture.report(AgentStateReport {
+            activity: hmux_client::AgentRuntimeActivity::Working,
+            working_ttl_ms: Some(60_000),
+            ..fixture.waiting_report(None)
+        }),
+        AgentStateReportOutcome::Applied
+    );
+    fixture.report_waiting_with_identity(None);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(received(&fixture), "my own\n");
+    fixture.stop("held-person");
+}

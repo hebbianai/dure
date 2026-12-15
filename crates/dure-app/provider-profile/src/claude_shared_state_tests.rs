@@ -29,55 +29,6 @@ fn unattended_workspace_trust_reads_prior_decisions_without_writing() {
 }
 
 #[test]
-fn code_mode_consent_needs_both_keys_claude_writes_and_is_only_read() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join(".claude.json");
-    assert!(!code_mode_consented(&config).unwrap());
-    assert!(!config.exists());
-    for (document, consented) in [
-        (
-            serde_json::json!({"codeModeCaveatsAcceptedV1": true}),
-            false,
-        ),
-        (
-            serde_json::json!({"codeModeAutoModeCaveatAcceptedV1": true}),
-            false,
-        ),
-        (
-            serde_json::json!({
-                "codeModeCaveatsAcceptedV1": true,
-                "codeModeAutoModeCaveatAcceptedV1": "true"
-            }),
-            false,
-        ),
-        (
-            serde_json::json!({
-                "codeModeCaveatsAcceptedV1": true,
-                "codeModeAutoModeCaveatAcceptedV1": true,
-                "oauthAccount": "private-fixture"
-            }),
-            true,
-        ),
-    ] {
-        std::fs::write(&config, serde_json::to_vec(&document).unwrap()).unwrap();
-        let before = std::fs::read(&config).unwrap();
-        assert_eq!(
-            code_mode_consented(&config).unwrap(),
-            consented,
-            "{document}"
-        );
-        assert_eq!(std::fs::read(&config).unwrap(), before);
-    }
-    std::fs::write(&config, b"invalid").unwrap();
-    assert!(code_mode_consented(&config).is_err());
-    std::fs::remove_file(&config).unwrap();
-    let source = root.path().join("source");
-    std::fs::write(&source, b"{}").unwrap();
-    std::os::unix::fs::symlink(&source, &config).unwrap();
-    assert!(code_mode_consented(&config).is_err());
-}
-
-#[test]
 fn unattended_workspace_trust_rejects_symlinked_config() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");

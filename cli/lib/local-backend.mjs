@@ -65,7 +65,6 @@ import {
   wait,
 } from "./local-backend-service-wait.mjs";
 import {
-  LocalBackendReplacementError,
   controlPlaneBuildSequence,
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
@@ -140,17 +139,6 @@ function managedLocalSocketPath(root, socketPath, generation) {
 
 function fail(code, options) {
   throw new LocalBackendError(code, options);
-}
-
-function replacementOperation(operation) {
-  try {
-    return operation();
-  } catch (error) {
-    if (error instanceof LocalBackendReplacementError) {
-      fail(error.code, { cause: error });
-    }
-    throw error;
-  }
 }
 
 export function appHome(environment = process.env) {
@@ -823,24 +811,16 @@ async function reconcileActivatedReplacement({
 }) {
   const sourceGeneration = targetDescriptor.activationSourceGeneration;
   if (!sourceGeneration) return targetDescriptor;
-  const confirmation = replacementOperation(() =>
-    replacementConfirmationForDescriptor({
-      root,
-      sourceGeneration,
-      targetDescriptor,
-      targetBuildId: CONTROL_PLANE_BUILD_ID,
-      targetControlPlaneIdentity: controlPlaneIdentity,
-      targetHmuxIdentity: hmuxIdentity,
-    }),
-  );
+  const confirmation = replacementConfirmationForDescriptor({
+    root,
+    sourceGeneration,
+    targetDescriptor,
+    targetBuildId: CONTROL_PLANE_BUILD_ID,
+    targetControlPlaneIdentity: controlPlaneIdentity,
+    targetHmuxIdentity: hmuxIdentity,
+  });
   if (!confirmation) {
-    if (
-      replacementOperation(() =>
-        localBackendReplacementIntentExists(root, sourceGeneration),
-      )
-    ) {
-      fail("recovering");
-    }
+    if (localBackendReplacementIntentExists(root, sourceGeneration)) fail("recovering");
     return targetDescriptor;
   }
   let activeTarget = targetDescriptor;
@@ -881,12 +861,10 @@ async function reconcileActivatedReplacement({
   if (!isDeepStrictEqual(readDescriptor(root), activated)) {
     fail("local_backend_descriptor_changed");
   }
-  replacementOperation(() =>
-    removeLocalBackendReplacementIntent(
-      root,
-      confirmation.intent.source.generation,
-      confirmation.intent.target.generation,
-    ),
+  removeLocalBackendReplacementIntent(
+    root,
+    confirmation.intent.source.generation,
+    confirmation.intent.target.generation,
   );
   return activated;
 }
@@ -1008,16 +986,14 @@ async function restartRecordedService(descriptor, root, options) {
 
 function readReplacementConfirmation(root, confirmation, targetDescriptor) {
   const { intent, observedTargetBuildId } = confirmation;
-  return replacementOperation(() =>
-    replacementConfirmationForDescriptor({
-      root,
-      sourceGeneration: intent.source.generation,
-      targetDescriptor,
-      targetBuildId: observedTargetBuildId,
-      targetControlPlaneIdentity: intent.target.controlPlaneIdentity,
-      targetHmuxIdentity: intent.target.hmuxIdentity,
-    }),
-  );
+  return replacementConfirmationForDescriptor({
+    root,
+    sourceGeneration: intent.source.generation,
+    targetDescriptor,
+    targetBuildId: observedTargetBuildId,
+    targetControlPlaneIdentity: intent.target.controlPlaneIdentity,
+    targetHmuxIdentity: intent.target.hmuxIdentity,
+  });
 }
 
 async function activateStagedService(
@@ -1161,6 +1137,7 @@ function guardedReplacementIntent({
   controlPlaneIdentity,
   hmuxIdentity,
   sourceObservation = null,
+  allowDowngrade,
 }) {
   const observedDescriptor = readDescriptor(root);
   if (
@@ -1169,25 +1146,22 @@ function guardedReplacementIntent({
   ) {
     fail("local_backend_descriptor_changed");
   }
-  return replacementOperation(() =>
-    ensureLocalBackendReplacementIntent({
-      root,
-      sourceDescriptor: existingDescriptor,
-      sourceGeneration: existingDescriptor.generation,
-      sourceObservation,
-      targetBuildId: CONTROL_PLANE_BUILD_ID,
-      targetControlPlaneIdentity: controlPlaneIdentity,
-      targetHmuxIdentity: hmuxIdentity,
-    }),
-  );
+  return ensureLocalBackendReplacementIntent({
+    root,
+    sourceDescriptor: existingDescriptor,
+    sourceGeneration: existingDescriptor.generation,
+    sourceObservation,
+    targetBuildId: CONTROL_PLANE_BUILD_ID,
+    targetControlPlaneIdentity: controlPlaneIdentity,
+    targetHmuxIdentity: hmuxIdentity,
+    allowDowngrade,
+  });
 }
 
 function activationPending(descriptor, root) {
   return Boolean(
     descriptor.activationSourceGeneration &&
-    replacementOperation(() =>
-      localBackendReplacementIntentExists(root, descriptor.activationSourceGeneration),
-    ),
+    localBackendReplacementIntentExists(root, descriptor.activationSourceGeneration),
   );
 }
 
@@ -1271,7 +1245,7 @@ async function ensureService(options) {
   const reuseCompatible =
     existingDescriptor?.buildId === CONTROL_PLANE_BUILD_ID &&
     existingDescriptor.schemaVersion >= EXECUTABLE_IDENTITY_DESCRIPTOR_SCHEMA_VERSION &&
-    !options.activateCurrentBundle;
+    !options.activation;
   if (reuseCompatible && !activationPending(existingDescriptor, root)) {
     try {
       return await joinCompatibleService(existingDescriptor, root, options.environment);
@@ -1359,6 +1333,7 @@ async function ensureService(options) {
       controlPlaneIdentity,
       hmuxIdentity,
       sourceObservation: observation,
+      allowDowngrade: options.activation?.allowDowngrade,
     });
     const started = startService({
       ...options,
@@ -1468,7 +1443,7 @@ export async function loadBackendProfilesWithDefault({
   cliScriptPath,
   environment = process.env,
   bootstrapMissing = false,
-  activateCurrentBundle = false,
+  activation = null,
 } = {}) {
   let catalog;
   try {
@@ -1487,7 +1462,7 @@ export async function loadBackendProfilesWithDefault({
       isCanonicalManagedLocalProfile(profile, environment),
     );
     if (!managedLocal) return catalog;
-    const descriptor = await ensureService({ cliScriptPath, environment, activateCurrentBundle });
+    const descriptor = await ensureService({ cliScriptPath, environment, activation });
     const currentProfile = profileForDescriptor(descriptor);
     if (
       managedLocal.expected.generation !== currentProfile.expected.generation ||
@@ -1499,19 +1474,17 @@ export async function loadBackendProfilesWithDefault({
         { ...currentProfile, default: managedLocal.default },
         environment,
       );
-      replacementOperation(() =>
-        removeLocalBackendReplacementIntent(
-          appHome(environment),
-          managedLocal.expected.generation,
-          currentProfile.expected.generation,
-        ),
+      removeLocalBackendReplacementIntent(
+        appHome(environment),
+        managedLocal.expected.generation,
+        currentProfile.expected.generation,
       );
       return loadBackendProfiles({ environment });
     }
     return catalog;
   }
   const root = ensureHome(environment);
-  const descriptor = await ensureService({ cliScriptPath, environment, activateCurrentBundle });
+  const descriptor = await ensureService({ cliScriptPath, environment, activation });
   writeMissingCatalog(root, profileForDescriptor(descriptor));
   return loadBackendProfiles({ environment });
 }
@@ -1520,10 +1493,10 @@ export async function selectBackendProfileForRequest({
   cliScriptPath,
   environment = process.env,
   explicitId,
-  activateCurrentBundle = false,
+  activation = null,
 } = {}) {
   const requestedId = explicitId ?? environment.DURE_BACKEND_PROFILE?.trim();
-  if (requestedId || activateCurrentBundle) {
+  if (requestedId || activation) {
     let existingCatalog;
     try {
       existingCatalog = loadBackendProfiles({ environment });
@@ -1538,7 +1511,7 @@ export async function selectBackendProfileForRequest({
     if (existingCatalog) {
       const selection = selectBackendProfile(existingCatalog, { explicitId, environment });
       if (!isCanonicalManagedLocalProfile(selection.profile, environment)) {
-        if (activateCurrentBundle) fail("local_backend_activation_not_managed");
+        if (activation) fail("local_backend_activation_not_managed");
         return { ...selection, managedLocal: false };
       }
     }
@@ -1547,14 +1520,14 @@ export async function selectBackendProfileForRequest({
     bootstrapMissing: explicitId === undefined && !environment.DURE_BACKEND_PROFILE,
     cliScriptPath,
     environment,
-    activateCurrentBundle,
+    activation,
   });
   const selection = selectBackendProfile(catalog, { explicitId, environment });
   const managedLocal = isManagedDefaultLocalProfile(
     selection.profile,
     environment,
   );
-  if (activateCurrentBundle && !managedLocal) fail("local_backend_activation_not_managed");
+  if (activation && !managedLocal) fail("local_backend_activation_not_managed");
   // Loading the managed catalog already reconciles its exact generation.
   // A second ensure would repeat executable hashing and could replace the
   // backend again without updating the selection returned to this caller.

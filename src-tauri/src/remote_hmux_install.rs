@@ -35,6 +35,29 @@ pub(crate) enum ProvisionOutcome {
     Activated,
     /// 올려서 설치했다.
     Installed,
+    /// This build is on the box and this app's sessions start from its own
+    /// version folder, but `current` answers with another build: the
+    /// installer keeps a newer release there instead of moving it back.
+    KeptNewer,
+}
+
+/// What a full installer run did. The plan was read before the installer took
+/// the box's install lock, so the build `current` answers with afterwards
+/// decides: another build means the installer kept a newer release (or,
+/// rarely, another computer moved `current` in the moment since).
+fn settled_outcome(
+    plan: InstallPlan,
+    build_id: &str,
+    current_build: Option<&str>,
+) -> ProvisionOutcome {
+    if current_build.is_some_and(|current| current != build_id) {
+        return ProvisionOutcome::KeptNewer;
+    }
+    match plan {
+        InstallPlan::Current => ProvisionOutcome::AlreadyCurrent,
+        InstallPlan::Activate => ProvisionOutcome::Activated,
+        InstallPlan::Install => ProvisionOutcome::Installed,
+    }
 }
 
 /// 무슨 일이 있었는지와, 무엇으로 맞췄는지.
@@ -383,7 +406,7 @@ fn ensure_inner(
         current.as_deref(),
         installed_digest.as_deref(),
     )?;
-    let outcome = match plan {
+    match plan {
         InstallPlan::Current | InstallPlan::Activate => {
             exec_checked(
                 opts,
@@ -395,11 +418,6 @@ fn ensure_inner(
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
-            if plan == InstallPlan::Current {
-                ProvisionOutcome::AlreadyCurrent
-            } else {
-                ProvisionOutcome::Activated
-            }
         }
         InstallPlan::Install => {
             let tree = format!("{staging}/tree");
@@ -419,21 +437,26 @@ fn ensure_inner(
                 ),
                 "remote_hmux_provision_install_refused",
             )?;
-            ProvisionOutcome::Installed
         }
-    };
-    // 갈래 **뒤에** 둔다. 아무것도 안 한 상자도 이 증명을 통과해야 한다 —
-    // 그래야 "이미 최신" 이 심볼릭 링크가 가리키는 곳이 아니라 실제로 돈 명령이
-    // 된다.
-    exec_checked(
+    }
+    // After every plan, a box that did nothing included: the commands must
+    // really run, so "already current" names the build that answered rather
+    // than where a link points, and that answer shows whether `current`
+    // stayed on a newer release.
+    let current = exec_checked(
         opts,
         &format!(
-            "\"$HOME/.local/bin/hmux\" --version >/dev/null && {} >/dev/null",
+            "\"$HOME/.local/bin/hmux\" --version >/dev/null && {}",
             runtime_invocation("hmux-build-info")
         ),
         "remote_hmux_provision_command_unavailable",
     )?;
-    Ok(outcome)
+    let current_build = current.stdout.lines().find_map(build_id_of);
+    Ok(settled_outcome(
+        plan,
+        &bundle.build_id,
+        current_build.as_deref(),
+    ))
 }
 
 /// Installation currency needs the executed build ID, not merely its path.
@@ -526,7 +549,7 @@ fn ensure_from_resources(
     // a reasonable thing to do on a timer.
     if probe.versioned_command == Some(false) {
         return Err(
-            "remote_hmux_provision_install_refused: this box has a hand-installed hmux at              ~/.local/bin/hmux; installing would displace it"
+            "remote_hmux_provision_install_refused: this box has a hand-installed hmux at ~/.local/bin/hmux; installing would displace it"
                 .to_string(),
         );
     }
@@ -835,12 +858,55 @@ mod tests {
             ProvisionOutcome::AlreadyCurrent,
             ProvisionOutcome::Activated,
             ProvisionOutcome::Installed,
+            ProvisionOutcome::KeptNewer,
         ]
         .into_iter()
         .map(|outcome| serde_json::to_string(&outcome).expect("serialize"))
         .collect();
 
-        assert_eq!(names, vec!["\"alreadyCurrent\"", "\"activated\"", "\"installed\""]);
+        assert_eq!(
+            names,
+            vec![
+                "\"alreadyCurrent\"",
+                "\"activated\"",
+                "\"installed\"",
+                "\"keptNewer\""
+            ]
+        );
+    }
+
+    /// The installer leaves a newer release in `current`. The receipt says so
+    /// whenever `current` answers with another build, whatever was planned,
+    /// because another computer can update the box between plan and install.
+    #[test]
+    fn a_newer_current_is_reported_as_kept_after_any_plan() {
+        for plan in [
+            InstallPlan::Current,
+            InstallPlan::Activate,
+            InstallPlan::Install,
+        ] {
+            assert_eq!(
+                settled_outcome(plan, "0.2.131+ours", Some("0.2.132+newer")),
+                ProvisionOutcome::KeptNewer
+            );
+        }
+        assert_eq!(
+            settled_outcome(InstallPlan::Current, "0.2.131+ours", Some("0.2.131+ours")),
+            ProvisionOutcome::AlreadyCurrent
+        );
+        assert_eq!(
+            settled_outcome(InstallPlan::Activate, "0.2.131+ours", Some("0.2.131+ours")),
+            ProvisionOutcome::Activated
+        );
+        assert_eq!(
+            settled_outcome(InstallPlan::Install, "0.2.131+ours", Some("0.2.131+ours")),
+            ProvisionOutcome::Installed
+        );
+        // A runtime that names no build keeps the planned answer.
+        assert_eq!(
+            settled_outcome(InstallPlan::Install, "0.2.131+ours", None),
+            ProvisionOutcome::Installed
+        );
     }
 
 }

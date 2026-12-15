@@ -751,6 +751,8 @@ fn replace_unless(
         return Ok(false);
     }
     file.persist(path).map_err(|error| failed(error.error))?;
+    // What was looked up in the file before is read again.
+    hmux_ssh_transport::forget_known_host_lookups();
     Ok(true)
 }
 

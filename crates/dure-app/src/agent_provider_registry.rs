@@ -41,13 +41,18 @@ pub struct AgentProviderLaunchPlanV1 {
 pub struct AgentProviderSessionLaunchPlanV1 {
     pub launch: AgentProviderLaunchPlanV1,
     pub resume_arguments: Option<Vec<String>>,
+    /// The launch features the provider asks about once before it turns them
+    /// on (`ManagedCreateRequest::first_run_prompts`), so the Host can wait on
+    /// the person while the provider is behind one.
+    pub first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AgentProviderPromptTargetV1 {
+    /// The Host types the first prompt once the provider reports, through
+    /// its own events, that it can take input.
     #[default]
     ProviderEvent,
-    ProcessObserved,
     /// The provider CLI consumes the first prompt as part of its launch argv.
     /// The managed-create identity therefore owns both process creation and
     /// initial prompt at-most-once semantics.
@@ -147,6 +152,7 @@ pub trait AgentProviderImplementation: ExtensionImplementation {
                 request.provider_conversation_ref,
             )?,
             resume_arguments: None,
+            first_run_prompts: Vec::new(),
         })
     }
 

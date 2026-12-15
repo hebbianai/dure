@@ -1,28 +1,26 @@
 import type { AgentRunPresentationWorktree } from "@/lib/agents/agentRunWorkspacePresentation";
-import { projectionInput } from "@/lib/cli/managedRunBackgroundPresentation";
-import type { CliManagedRunPresentationRequest } from "@/lib/cli/managedRunPresentationModel";
+import type { ManagedRunPanePresentationRequest } from "@/lib/cli/cliManagedRunPresentation";
+import {
+	type AgentRunRoute,
+	projectionInput,
+} from "@/lib/cli/managedRunBackgroundPresentation";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 
-export type LocalAgentRunPresentationRequest =
-	CliManagedRunPresentationRequest & {
-		panePosition?: PanelPosition;
-		presentationWorktree: AgentRunPresentationWorktree;
-	};
-
-export function localAgentRunPresentationRequest(
+export function agentRunPresentationRequest(
 	run: DureNativeAgentRunResultV1,
 	target: {
 		projectPath: string;
+		route: AgentRunRoute;
 		presentationWorktree: AgentRunPresentationWorktree;
 		spaceId: string;
 		windowLabel: string;
 		referencePanelId?: string;
 		position?: PanelPosition;
 	},
-): LocalAgentRunPresentationRequest {
+): ManagedRunPanePresentationRequest {
 	return {
-		...projectionInput(run, target.projectPath),
+		...projectionInput(run, target.projectPath, target.route),
 		presentationWorktree: target.presentationWorktree,
 		spaceId: target.spaceId,
 		windowLabel: target.windowLabel,

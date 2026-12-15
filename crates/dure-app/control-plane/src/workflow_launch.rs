@@ -20,11 +20,11 @@ use dure_app::{
     WorkflowSessionLaunchFutureV1, WorkflowSessionLaunchReceiptV1, WorkflowSessionLaunchRequestV1,
 };
 use hmux_client::{
-    LocalSessionCatalog, LocalSessionObserver, ManagedCreateAdvanceResolution,
-    ManagedCreateFailureDisposition, ManagedSessionCreator, ObserverAttachOptions, ObserverEvent,
-    PresentationCheckpointPredecessor, ProviderConversationIdentitySeed, ProviderStateEnvironment,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionSelector,
-    TerminalSurfaceAttachment,
+    FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
+    ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
+    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
+    SessionFence, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
 
 #[cfg(test)]
@@ -89,8 +89,8 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
 pub(crate) type StartupGateReportFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
 
-/// What the Host's agent state says about a prompt the launch command handed
-/// the provider.
+/// What the Host's agent state says about the provider's first prompt, whether
+/// the launch command carried it or the Host typed it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptObservation {
     /// The provider started a turn: it took the prompt up.
@@ -98,12 +98,12 @@ pub(crate) enum LaunchPromptObservation {
     /// The provider asks a person for input before its first turn, so it is
     /// stopped ahead of the prompt.
     InputRequired,
-    /// The provider reported its own start or its program status: no
-    /// first-run prompt it shows before either holds it.
-    ProviderStarted,
+    /// The Host raised a first-run question the launch asked for, which holds
+    /// the provider before it reads anything (`first_run_prompt`).
+    FirstRunPrompt,
 }
 
-/// What the Hub watches the launched provider for.
+/// What the start of a provider's first turn proves about its launch prompt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptWatch {
     /// The turn start is the prompt taken up. Codex asks for sign-in before
@@ -114,21 +114,18 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
-    /// Any report of its own or its program status. A provider held by a
-    /// first-run prompt that it shows before it reports anything stays silent
-    /// until the watch ends.
-    ProviderStart,
+    /// The Host's own wait for a first-run question the launch named, which
+    /// it raises at most this long from now, over a brief it holds. A turn
+    /// start shows the provider got past any such question.
+    FirstRunPromptWithin(Duration),
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
     Pin<Box<dyn Future<Output = Option<LaunchPromptObservation>> + Send + 'a>>;
 
 /// Every first-run prompt is a question to the person: the provider waits and
-/// needs input. The Host takes it as a predicted first-run prompt, which the
-/// provider's next report or first program status ends, and publishes a plain
-/// `input_required`; a Host that predates that gets the plain report. Which
-/// prompt it is stays in the spawn receipt, because the Host projection is
-/// provider-neutral.
+/// needs input. The gate's kind stays in the spawn receipt because the Host
+/// projection is provider-neutral.
 fn startup_gate_report() -> hmux_client::AgentStateReport {
     hmux_client::AgentStateReport {
         approval_request: None,
@@ -145,7 +142,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         expected_observation: None,
         background_work: false,
         scheduled_only: false,
-        startup_gate: Some(hmux_client::AgentStartupGate::FirstRunPrompt),
+        startup_gate: None,
         turn_failure: None,
         resolved_startup_gate: None,
     }
@@ -308,6 +305,9 @@ fn observe_launch_prompt(
     let catalog = LocalSessionCatalog::new(discovery_root);
     let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id.clone()));
     let mut deadline = std::time::Instant::now() + timeout;
+    if let LaunchPromptWatch::FirstRunPromptWithin(within) = watch {
+        deadline = deadline.min(std::time::Instant::now() + within);
+    }
     let mut observer = LocalSessionObserver::connect(
         &catalog,
         &selector,
@@ -426,6 +426,10 @@ fn launch_prompt_state(
     } else if state.activity == hmux_client::AgentRuntimeActivity::Working {
         LaunchPromptState::TurnStarted
     } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
+        && state.input_reason == Some(hmux_client::AgentInputReason::FirstRunPrompt)
+    {
+        LaunchPromptState::Settled(LaunchPromptObservation::FirstRunPrompt)
+    } else if state.attention == hmux_client::AgentRuntimeAttention::InputRequired
         // A wait the Host raises itself (a dialog in the terminal, prompts
         // unsent text holds) is no sign-in gate. A reason this build does not
         // know reads as a plain input wait.
@@ -457,8 +461,10 @@ fn launch_prompt_step(
     watch: LaunchPromptWatch,
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
-        (_, LaunchPromptWatch::ProviderStart) => provider_start_step(state, terminal_epoch),
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
+        (LaunchPromptState::TurnStarted, LaunchPromptWatch::FirstRunPromptWithin(_)) => {
+            LaunchPromptStep::Settled(None)
+        }
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
             LaunchPromptStep::Settled(Some(LaunchPromptObservation::TakenUp))
         }
@@ -471,26 +477,6 @@ fn launch_prompt_step(
             LaunchPromptStep::Settled(Some(observation))
         }
         (LaunchPromptState::Gone, _) => LaunchPromptStep::Settled(None),
-    }
-}
-
-/// The provider's own start settles a provider-start watch: a report the
-/// Host folded from it, or a program status it reported. The Hub's own gate
-/// report comes only after this watch ends.
-fn provider_start_step(
-    state: &hmux_client::AgentRuntimeStateDescriptor,
-    terminal_epoch: &str,
-) -> LaunchPromptStep {
-    if state.terminal_epoch != terminal_epoch
-        || state.lifecycle == hmux_client::AgentRuntimeLifecycle::Exited
-    {
-        LaunchPromptStep::Settled(None)
-    } else if state.source == hmux_client::AgentRuntimeStateSource::ProviderEvent
-        || state.program_status.is_some()
-    {
-        LaunchPromptStep::Settled(Some(LaunchPromptObservation::ProviderStarted))
-    } else {
-        LaunchPromptStep::Pending
     }
 }
 
@@ -529,43 +515,6 @@ mod launch_prompt_tests {
             startup_gate: None,
             input_reason: None,
         }
-    }
-
-    /// A provider-start watch settles on the provider's own report, never on
-    /// the Hub's prediction, which the Host keeps under the baseline source.
-    #[test]
-    fn a_provider_start_watch_waits_out_the_hubs_own_prediction() {
-        let watch = |state: &AgentRuntimeStateDescriptor| {
-            launch_prompt_step(state, "terminal-1", LaunchPromptWatch::ProviderStart)
-        };
-        let predicted = AgentRuntimeStateDescriptor {
-            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
-            ..state(
-                Lifecycle::Running,
-                Activity::Waiting,
-                Attention::InputRequired,
-                "0",
-            )
-        };
-        assert_eq!(watch(&predicted), LaunchPromptStep::Pending);
-        assert_eq!(
-            watch(&state(
-                Lifecycle::Running,
-                Activity::Waiting,
-                Attention::None,
-                "0"
-            )),
-            LaunchPromptStep::Settled(Some(LaunchPromptObservation::ProviderStarted))
-        );
-        assert_eq!(
-            watch(&state(
-                Lifecycle::Exited,
-                Activity::Waiting,
-                Attention::None,
-                "0"
-            )),
-            LaunchPromptStep::Settled(None)
-        );
     }
 
     fn read(state: &AgentRuntimeStateDescriptor) -> Option<Option<LaunchPromptObservation>> {
@@ -658,6 +607,17 @@ mod launch_prompt_tests {
             ..dialog.clone()
         };
         assert_eq!(read(&held), None);
+        // The first-run question the launch asked for, which the Host raised
+        // over a provider silent behind it, stops the watch as that question.
+        let first_run = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::FirstRunPrompt),
+            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
+            ..dialog.clone()
+        };
+        assert_eq!(
+            read(&first_run),
+            Some(Some(LaunchPromptObservation::FirstRunPrompt))
+        );
         // A reason a newer Host adds is a plain input wait.
         let unknown = AgentRuntimeStateDescriptor {
             input_reason: Some(hmux_client::AgentInputReason::Unknown),
@@ -723,6 +683,51 @@ mod launch_prompt_tests {
         );
     }
 
+    /// A held brief's watch waits for the Host's own first-run wait, and a
+    /// turn start shows the provider got past the question.
+    #[test]
+    fn a_held_briefs_watch_settles_on_the_hosts_wait_or_a_turn() {
+        let step = |state: &AgentRuntimeStateDescriptor| {
+            launch_prompt_step(
+                state,
+                "terminal-1",
+                LaunchPromptWatch::FirstRunPromptWithin(Duration::from_secs(10)),
+            )
+        };
+        assert_eq!(
+            step(&state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Pending
+        );
+        assert_eq!(
+            step(&state(
+                Lifecycle::Running,
+                Activity::Working,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(None)
+        );
+        let first_run = AgentRuntimeStateDescriptor {
+            input_reason: Some(hmux_client::AgentInputReason::FirstRunPrompt),
+            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
+            ..state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::InputRequired,
+                "0",
+            )
+        };
+        assert_eq!(
+            step(&first_run),
+            LaunchPromptStep::Settled(Some(LaunchPromptObservation::FirstRunPrompt))
+        );
+    }
+
     #[test]
     fn another_terminal_generation_settles_nothing_about_this_launch() {
         let mut successor = state(
@@ -761,6 +766,7 @@ mod permission_tests {
             working_directory: "/tmp/workspace".into(),
             prelaunch_command: prelaunch_command
                 .map(|command| dure_app::WorkflowSessionPrelaunchCommandV1::new(command).unwrap()),
+            first_run_prompts: Vec::new(),
         }
     }
 
@@ -786,7 +792,6 @@ mod permission_tests {
             "--settings".into(),
             r#"{"hooks":{"SessionStart":[]}}"#.into(),
         ];
-        request.initial_prompt = Some("keep this prompt".into());
         request.provider_resume = WorkflowSessionResumePlanV1::from_arguments(
             Some(vec![
                 "--settings".into(),
@@ -806,7 +811,8 @@ mod permission_tests {
         assert!(memory.is_dir());
         assert!(!memory.starts_with(&profile));
         assert_eq!(settings["hooks"]["SessionStart"], serde_json::json!([]));
-        assert_eq!(managed.command().last().unwrap(), "keep this prompt");
+        // Claude's brief is typed once it is ready, never carried here (#865).
+        assert_eq!(managed.command().len(), 3);
         assert_eq!(managed.provider_state_environment(), &environment);
         let recipe = ManagedRehostSourceRecipe::from_create_request(&managed)
             .unwrap()
@@ -951,13 +957,33 @@ mod permission_tests {
                 .render_command("learned-conversation")
                 .unwrap(),
             [
-                request.provider_executable,
+                request.provider_executable.clone(),
                 "resume".into(),
                 "learned-conversation".into()
             ],
         );
         assert!(managed.command().contains(&"initial task".into()));
         assert!(managed.command().contains(&"printf setup".into()));
+
+        // Every backend launch (spawn, transition, delegate) names its
+        // first-run prompts on the create through this one builder, and its
+        // successors keep them; they bind no create identity.
+        let mut named_request = request.clone();
+        named_request.first_run_prompts =
+            vec![dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap()];
+        let named = managed_create_request(&named_request, environment.clone(), None).unwrap();
+        assert_eq!(named.first_run_prompts(), ["experimental_code_mode"]);
+        assert_eq!(
+            named.canonical_create_identity_json().unwrap(),
+            managed.canonical_create_identity_json().unwrap()
+        );
+        assert_eq!(
+            ManagedRehostSourceRecipe::from_create_request(&named)
+                .unwrap()
+                .unwrap()
+                .first_run_prompts(),
+            ["experimental_code_mode"]
+        );
     }
 
     #[test]
@@ -1341,17 +1367,31 @@ fn deliver_agent_prompt(
     let mut surface = TerminalSurfaceAttachment::connect_local_agent_prompt(&catalog, &fence)
         .map_err(|error| prompt_failure(error.code(), false))?;
     let delivery = match &request.intent {
+        // A brief whose agent is not ready within the wait stays with the
+        // Host, which types it once the agent can take it; it is never sent
+        // again, so it reads as a write that may have happened.
         WorkflowPromptDeliveryIntentV1::FreshAgent => match agent_providers
             .prompt_target(&request.session.provider_id, None)
             .unwrap_or_default()
         {
-            AgentProviderPromptTargetV1::ProviderEvent => surface
-                .send_fresh_agent_prompt_confirmed(
+            AgentProviderPromptTargetV1::ProviderEvent => {
+                let delivered = surface.send_or_hold_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
-                ),
-            AgentProviderPromptTargetV1::ProcessObserved
-            | AgentProviderPromptTargetV1::LaunchArgument => surface
+                );
+                let _ = surface.detach();
+                return match delivered {
+                    Ok(FreshAgentPromptDelivery::Written(receipt)) => Ok(prompt_evidence(&receipt)),
+                    Ok(FreshAgentPromptDelivery::Held(_)) => {
+                        Err(prompt_failure(WORKFLOW_PROMPT_HELD_FOR_START, true))
+                    }
+                    Err(error) => Err(prompt_failure(
+                        error.code(),
+                        error.delivery_state() != "not_written",
+                    )),
+                };
+            }
+            AgentProviderPromptTargetV1::LaunchArgument => surface
                 .send_process_observed_fresh_agent_prompt_confirmed(
                     request.handoff.clone(),
                     PROMPT_DELIVERY_TIMEOUT,
@@ -1385,18 +1425,27 @@ fn deliver_agent_prompt(
     };
     let result = delivery
         .map_err(|error| prompt_failure(error.code(), error.delivery_state() != "not_written"))
-        .map(|receipt| {
-            WorkflowPromptDeliveryEvidenceV1::agent_prompt(
-                receipt.terminal_epoch(),
-                receipt.input().in_reply_to_record_id.to_string(),
-                receipt.input_baseline_output_sequence().to_string(),
-                receipt
-                    .admitted_agent_runtime_revision()
-                    .map(|revision| revision.to_string()),
-            )
-        });
+        .map(|receipt| prompt_evidence(&receipt));
     let _ = surface.detach();
     result
+}
+
+/// The failure code of a fresh brief the Host holds for the agent's start:
+/// nothing is written yet, the Host writes it once the agent can take it, and
+/// it must not be sent again.
+pub(crate) const WORKFLOW_PROMPT_HELD_FOR_START: &str = "workflow_prompt_held_for_start";
+
+fn prompt_evidence(
+    receipt: &hmux_client::TerminalAgentPromptReceipt,
+) -> WorkflowPromptDeliveryEvidenceV1 {
+    WorkflowPromptDeliveryEvidenceV1::agent_prompt(
+        receipt.terminal_epoch(),
+        receipt.input().in_reply_to_record_id.to_string(),
+        receipt.input_baseline_output_sequence().to_string(),
+        receipt
+            .admitted_agent_runtime_revision()
+            .map(|revision| revision.to_string()),
+    )
 }
 
 /// The Host's form of the distinct messages a wake counted behind the
@@ -1711,7 +1760,6 @@ mod prompt_delivery_integration_tests {
                 attention,
                 working_ttl_ms: (activity == hmux_client::AgentRuntimeActivity::Working)
                     .then_some(86_400_000),
-                startup_gate: None,
                 ..startup_gate_report()
             };
             tokio::task::spawn_blocking(move || {

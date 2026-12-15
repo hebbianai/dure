@@ -24,12 +24,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::DomainStoreErrorV1;
+use crate::{AgentIdV1, CLIENT_OUTBOX_MAX_TEXT_BYTES_V1, ClientOutboxClientV1, DomainStoreErrorV1};
 use dure_app_protocol::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 
 pub const CLIENT_LINK_SCHEMA_VERSION_V1: u16 = 1;
 /// The capability that admits every `client_link.*` operation.
 pub const CLIENT_LINK_CAPABILITY_V1: &str = "client_link.v1";
+/// A backend that takes relays a computer delivers to its agents
+/// (`client_link.relay.deliver`, #1799).
+pub const CLIENT_LINK_RELAY_CAPABILITY_V1: &str = "client_link.relay.v1";
 
 const MAX_HOST_BYTES: usize = 253;
 const MAX_ENDPOINT_BYTES: usize = 1024;
@@ -74,6 +77,16 @@ pub struct ClientLinkDestinationV1 {
     /// `tcp <host>:<port>` or `unix <path>`, as the profile names it.
     pub endpoint: String,
     pub backend_id: String,
+}
+
+impl ClientLinkDestinationV1 {
+    /// Where the profile reaches: its host, port, user and endpoint. This,
+    /// not the backend it expects, tells two backends apart: every backend
+    /// names itself alike.
+    #[must_use]
+    pub fn place(&self) -> (&str, u16, &str, &str) {
+        (&self.host, self.port, &self.user, &self.endpoint)
+    }
 }
 
 /// One consent, as this backend keeps it.
@@ -243,6 +256,17 @@ impl ClientLinkRelayEndV1 {
         hex("hostKeyPin", &self.host_key_pin, 64)
     }
 
+    /// Whether `other` reaches the same backend: the same place, its host,
+    /// port, user and endpoint. Two profiles of one backend are no pair to
+    /// relay between. The backend each expects says nothing here: every
+    /// backend names itself the same. One backend under two host names is
+    /// caught when the consent is given, by the generation each profile
+    /// expects.
+    #[must_use]
+    pub fn reaches_the_backend_of(&self, other: &Self) -> bool {
+        self.destination.place() == other.destination.place()
+    }
+
     /// Whether the profile still points at `destination` and pins
     /// `host_key_pin`.
     #[must_use]
@@ -308,6 +332,9 @@ impl ClientLinkRelayConsentV1 {
         self.to.validate()?;
         if self.from.profile_id == self.to.profile_id {
             return Err(invalid("to", "must be another profile than from"));
+        }
+        if self.from.reaches_the_backend_of(&self.to) {
+            return Err(invalid("to", "must reach another backend than from"));
         }
         if self.granted_at_ms < 0 {
             return Err(invalid("grantedAtMs", "must be nonnegative"));
@@ -410,6 +437,74 @@ impl ClientLinkRelayRemoveV1 {
         }
         relay_pair(&self.from_profile_id, &self.to_profile_id)
     }
+}
+
+/// `client_link.relay.deliver`: a computer that links to this backend gives
+/// one of its agents a message relayed from an agent on another backend
+/// (#1799). This backend takes it as untrusted: it filters the text, writes
+/// the frame and who it is from itself, and puts it only in that agent's
+/// inbox or queue, as it does a message from any remote. The computer keeps
+/// the consents, gates, budgets and bounds; nothing here is consent.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientLinkRelayDeliverV1 {
+    pub schema_version: u16,
+    /// The computer, as it reads this backend's client outbox: only a
+    /// computer this backend links to relays here.
+    pub client: ClientOutboxClientV1,
+    /// The relayed entry's digest on the computer, 32 lowercase hex digits:
+    /// what this backend keys the delivery by, so it is given once.
+    pub digest: String,
+    /// The backend it came from, by the computer's profile ID for it.
+    pub from_profile_id: String,
+    /// The agent there that left it.
+    pub from_agent_id: AgentIdV1,
+    /// The agent here it is for.
+    pub agent_id: AgentIdV1,
+    pub text: String,
+}
+
+/// Everything but the text, which is an agent's words: a log never holds
+/// them.
+impl std::fmt::Debug for ClientLinkRelayDeliverV1 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClientLinkRelayDeliverV1")
+            .field("schema_version", &self.schema_version)
+            .field("client", &self.client)
+            .field("digest", &self.digest)
+            .field("from_profile_id", &self.from_profile_id)
+            .field("from_agent_id", &self.from_agent_id)
+            .field("agent_id", &self.agent_id)
+            .field("text_bytes", &self.text.len())
+            .finish()
+    }
+}
+
+impl ClientLinkRelayDeliverV1 {
+    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self.schema_version != CLIENT_LINK_SCHEMA_VERSION_V1 {
+            return Err(invalid("schemaVersion", "unsupported"));
+        }
+        self.client.validate()?;
+        hex("digest", &self.digest, 32)?;
+        profile_id(&self.from_profile_id)?;
+        if self.text.trim().is_empty() || self.text.len() > CLIENT_OUTBOX_MAX_TEXT_BYTES_V1 {
+            return Err(invalid("text", "must hold 1 to 16384 bytes"));
+        }
+        Ok(())
+    }
+}
+
+/// What became of a relay: given to the agent, or not here for it (no such
+/// agent, or one that can't take it again). `later`: it couldn't take it
+/// now; the computer tries again within its bounds.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientLinkRelayOutcomeV1 {
+    Delivered,
+    NotHere,
+    Later,
 }
 
 /// `client_link.consent.wait`: the answer to one ask.

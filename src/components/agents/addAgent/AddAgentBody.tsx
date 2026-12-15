@@ -14,15 +14,11 @@ import {
   prepareCanonicalAddAgentRun,
   runPreparedCanonicalAddAgentPresenting,
   shouldRetryCanonicalAddAgentAction,
-  supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
-import {
-  isRemoteCredentialUnavailable,
-  prepareRemoteAccountLogin,
-} from "@/lib/agents/remoteAccountOverlay";
+import { accountChoiceLabel } from "@/lib/agents/agentAccountChoices";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { AccountProfile, Agent, Project, Provider, SshHostConfig } from "@/types";
+import type { Agent, Project, Provider, SshHostConfig } from "@/types";
 import { PROVIDERS } from "@/types";
 import {
   openAgentPanelOnDesktop,
@@ -65,10 +61,12 @@ import {
 } from "@/lib/sessions/launch/spawnSaga";
 import { spawnFailureMessage } from "@/lib/sessions/launch/spawnFailure";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
-import { ProviderInstallGuidance, type ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
-import { type ProviderInstallCommand, providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
-import { openProviderInstall } from "@/lib/agents/providerInstallPane";
+import type { ProviderSetupFailure } from "@/components/agents/ProviderInstallCommandRow";
+import { providerInstallGuidanceForRun } from "@/lib/agents/providerInstallCommand";
+import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
+import { HostLoginsNote } from "./HostLoginsNote";
 import { HostRail } from "./HostRail";
+import { type HostLaunch, LaunchFailureHelp } from "./LaunchFailureHelp";
 import { LocationSection } from "./LocationSection";
 import { Button } from "@/components/ui/button";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
@@ -96,9 +94,6 @@ import { ProjectRepositoryNotice } from "@/components/agents/ProjectRepositoryNo
 
 interface DirectAgentCreation {
   agent: Agent;
-  host?: SshHostConfig;
-  account?: AccountProfile;
-  desktopId: string;
   resume: () => Promise<void>;
 }
 
@@ -203,11 +198,11 @@ export function AddAgentBody({
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<ProviderSetupFailure | null>(null);
-  const error = failure?.cause;
   const setError = (cause: unknown, guide?: ProviderSetupFailure["guide"]) =>
     setFailure(cause == null ? null : { cause, guide });
-  const canonicalActionRef = useRef<Promise<PreparedCanonicalAddAgentRun> | null>(null);
+  const canonicalActionRef = useRef<Promise<PreparedCanonicalAddAgentRun | null> | null>(null);
   const directCreationRef = useRef<DirectAgentCreation | null>(null);
+  const hostLaunchRef = useRef<HostLaunch | null>(null);
 
   const project = form.project;
   const repository = useProjectRepository(project);
@@ -332,6 +327,9 @@ export function AddAgentBody({
   );
 
   const worktreeOn = Boolean(project?.isRepo) && useWorktree;
+  /** The setup a Run takes along: only for a worktree it creates. */
+  const setupLine =
+    (form.runSetup && worktreeOn && !existingMode && form.setupCommand) || null;
   const ready = canSubmit({
     project,
     name,
@@ -398,10 +396,11 @@ export function AddAgentBody({
   };
 
   const submit = async () => {
-    if (!project || busy || (!directCreationRef.current && !ready)) return;
+    const kept = directCreationRef.current ?? canonicalActionRef.current;
+    if (!project || busy || (!kept && !ready)) return;
     setBusy(true);
     setError(null);
-    let preparedRun: PreparedCanonicalAddAgentRun | undefined;
+    let preparedRun: PreparedCanonicalAddAgentRun | null = null;
     try {
       if (directCreationRef.current) {
         await directCreationRef.current.resume();
@@ -430,11 +429,19 @@ export function AddAgentBody({
       const permissionOverride = permissionToOverride(form.permission);
       const targetSpaceId = desktopId ?? activeSpaceId;
       const targetSpace = findSpaceById(targetSpaceId);
-      const selectedAccount = form.accountId
-        ? form.credentialAccounts?.find(
-            (account) => account.id === form.accountId,
-          )
-        : undefined;
+      const { selectedAccount } = form;
+      const launchHost = sshHosts.find(
+        (host) => host.id === launchProject.sshHostId,
+      );
+      hostLaunchRef.current = launchHost
+        ? {
+            host: launchHost,
+            account: selectedAccount,
+            provider: form.provider,
+            cwd: launchProject.path,
+            desktopId: targetSpaceId,
+          }
+        : null;
       const interactionPreference =
         agentSpawnInteractionPreference(uiPrefs);
       const canonicalPolicy: CanonicalAddAgentRunPolicy = {
@@ -448,26 +455,22 @@ export function AddAgentBody({
           ? { existingCheckout: selectedExistingWorktree.reference }
           : worktreeOn ? { worktreePlan: view.plan } : {}),
         ...(permissionOverride ? { permissionOverride } : {}),
-        setupCommand:
-          form.runSetup && worktreeOn && !existingMode && form.setupCommand
-            ? setupShellCommand(form.setupCommand)
-            : null,
+        setupCommand: setupLine && setupShellCommand(setupLine),
         ...(interactionPreference ? { interactionPreference } : {}),
         actionId: crypto.randomUUID(),
       };
-      const canonicalRun = supportsCanonicalAddAgentRun(canonicalPolicy);
-      if (canonicalRun) {
-        const preparation =
-          canonicalActionRef.current ?? prepareCanonicalAddAgentRun(canonicalPolicy);
-        canonicalActionRef.current = preparation;
-        try {
-          preparedRun = await preparation;
-        } catch (cause) {
-          if (canonicalActionRef.current === preparation) {
-            canonicalActionRef.current = null;
-          }
-          throw cause;
+      const preparation =
+        canonicalActionRef.current ?? prepareCanonicalAddAgentRun(canonicalPolicy);
+      canonicalActionRef.current = preparation;
+      try {
+        preparedRun = await preparation;
+      } finally {
+        // Only a prepared Run is one to come back to.
+        if (!preparedRun && canonicalActionRef.current === preparation) {
+          canonicalActionRef.current = null;
         }
+      }
+      if (preparedRun) {
         let result: CanonicalAddAgentPresentationResult;
         try {
           result = await runPreparedCanonicalAddAgentPresenting(
@@ -600,13 +603,11 @@ export function AddAgentBody({
         cwd: agent.worktreePath,
         host: setupHost(launchProject, sshHosts),
       });
+      if (hostLaunchRef.current) hostLaunchRef.current.cwd = agent.worktreePath;
       // Keep the registered Agent and launch inputs across explicit retries.
       // Neither login nor a retry may register another pane or worktree.
       const creation: DirectAgentCreation = {
         agent,
-        host: sshHosts.find((host) => host.id === launchProject.sshHostId),
-        account: selectedAccount,
-        desktopId: targetSpaceId,
         resume: async () => {
           let launched = agent;
           const runtime = beginManagedRuntimeEnsure(agent, { columns: 120, rows: 30 });
@@ -629,11 +630,11 @@ export function AddAgentBody({
 
       onClose();
     } catch (cause) {
-      const creation = directCreationRef.current;
+      const hostLaunch = hostLaunchRef.current;
       setError(cause, providerInstallGuidanceForRun(cause, preparedRun ? {
         provider: preparedRun.input.provider,
         source: preparedRun.routeAuthority.target.source,
-      } : creation?.host && { provider: creation.agent.provider, source: "ssh" }));
+      } : hostLaunch && { provider: hostLaunch.provider, source: "ssh" }));
     } finally {
       setBusy(false);
     }
@@ -656,41 +657,15 @@ export function AddAgentBody({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Local: the pane must be usable, not behind this modal. SSH (only its creations
-  // carry a Host): the agent is registered, so the dialog stays for Try again.
-  const installHost = directCreationRef.current?.host;
-  const installProvider = (entry: ProviderInstallCommand) => {
-    openProviderInstall(entry, directCreationRef.current?.desktopId ?? desktopId ?? activeSpaceId, installHost);
-    if (!installHost) onClose();
-  };
-
-  const loginCreation = isRemoteCredentialUnavailable(error)
-    ? directCreationRef.current
-    : null;
-  const openLogin = async () => {
-    if (!loginCreation?.account || !loginCreation.host || busy) return;
-    const { agent, account, host, desktopId: targetDesktopId } = loginCreation;
-    setBusy(true);
-    try {
-      const commandLine = await prepareRemoteAccountLogin(host, agent.worktreePath, account);
-      withDesktopDockview(targetDesktopId, (api) => {
-        void openTerminal(api, {
-          kind: "ssh",
-          hostId: host.id,
-          hostName: host.name,
-          cwd: agent.worktreePath,
-          commandLine,
-          title: t("common.loginWithName", { name: account.name }),
-        });
-        // The login pane must be usable, not hidden behind this modal.
-        onClose();
-      });
-    } catch (cause) {
-      setError(cause);
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Chat agents never use Code Mode, and setup needs a terminal.
+  const codeModeUnusedOn =
+    form.hostLacksCodeMode &&
+    (setupLine !== null || agentSpawnRuntime(form.provider, uiPrefs) === "terminal")
+      ? sshHosts.find((host) => host.id === form.hostId)
+      : undefined;
+  // A retry continues what was sent, so nothing may suggest it goes elsewhere.
+  const retained = directCreationRef.current ?? canonicalActionRef.current;
+  const choicesLocked = busy || retained !== null;
 
   return (
     // Columns stretch to the taller one: the rail draws the divider as its own
@@ -699,7 +674,7 @@ export function AddAgentBody({
     // 2026-09-08). Stretching also lets the rail's flex-1 list push "add SSH
     // host" to the bottom, where the comp (2256:29014) keeps it.
     <div className="flex w-full items-stretch">
-      <fieldset className="contents" disabled={busy || Boolean(directCreationRef.current)}>
+      <fieldset className="contents" disabled={choicesLocked}>
         <HostRail
           hosts={form.hosts}
           selectedHostId={form.hostId}
@@ -709,7 +684,7 @@ export function AddAgentBody({
       </fieldset>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-col gap-6 px-6 py-4">
-          <fieldset className="contents" disabled={busy || Boolean(directCreationRef.current)}>
+          <fieldset className="contents" disabled={choicesLocked}>
           <LocationSection
             projects={form.hostProjects}
             selected={project}
@@ -822,6 +797,11 @@ export function AddAgentBody({
                 </SelectOption>
               ))}
             </SelectField>
+            {codeModeUnusedOn && (
+              <p className="text-meta leading-4 break-words text-muted-foreground">
+                {t("agents.hostBackend.codeModeUnused", { host: codeModeUnusedOn.name })}
+              </p>
+            )}
           </div>
 
           {(interfaceMode === "pro" ||
@@ -839,9 +819,12 @@ export function AddAgentBody({
             credentialId={form.accountId}
             credentialOptions={form.credentialAccounts?.map((account) => ({
               value: account.id,
-              label: account.name,
+              label: accountChoiceLabel(account),
             }))}
             onCredentialChange={form.setAccountId}
+            credentialNote={
+              form.hostLoginsNote && <HostLoginsNote {...form.hostLoginsNote} />
+            }
             showWorktreeCreationOptions={!existingMode}
             runSetup={form.runSetup}
             onRunSetupChange={form.setRunSetup}
@@ -854,25 +837,22 @@ export function AddAgentBody({
               // Danger never folds: the machine default would launch this
               // agent with approvals off, and the switch that says so is in
               // the folded Advanced section.
-              <p className="text-meta break-all text-destructive" role="alert">
+              <p className="text-meta break-words text-destructive" role="alert">
                 {t("agents.add.skipPermissionsDefaultWarn")}
               </p>
             )}
 
           </fieldset>
-          {loginCreation?.account && loginCreation.host ? (
-            <div className="flex flex-col items-start gap-2" role="status">
-              <p className="text-meta text-muted-foreground">
-                {t("agents.add.remoteLoginRequired", {
-                  account: loginCreation.account.name,
-                  host: loginCreation.host.name,
-                })}
-              </p>
-              <Button type="button" disabled={busy} onClick={() => void openLogin()}>
-                {t("agents.account.loginOnHost")}
-              </Button>
-            </div>
-          ) : <ProviderInstallGuidance failure={failure} hostName={installHost?.name} onInstall={installProvider} />}
+          <LaunchFailureHelp
+            failure={failure}
+            hostLaunch={hostLaunchRef.current}
+            agentRegistered={directCreationRef.current !== null}
+            desktopId={desktopId ?? activeSpaceId}
+            busy={busy}
+            onBusyChange={setBusy}
+            onError={setError}
+            onClose={onClose}
+          />
         </div>
 
         {/* 2256:29082 — 오른쪽 정렬 기본 버튼 + ⌘↵ */}
@@ -881,12 +861,12 @@ export function AddAgentBody({
             type="button"
             size="lg"
             className="gap-2 px-4 shadow-xs"
-            disabled={busy || (!directCreationRef.current && !ready)}
+            disabled={busy || (!retained && !ready)}
             onClick={() => void submit()}
           >
             {busy
               ? t("agents.add.creating")
-              : t(directCreationRef.current || canonicalActionRef.current ? "common.retry" : "agents.add.submit")}
+              : t(retained ? "common.retry" : "agents.add.submit")}
             <span className="flex items-center gap-1">
               <CommandIcon className="size-3" />
               <CornerDownLeft className="size-3" />

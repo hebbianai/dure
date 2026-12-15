@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	beginQuickDispatchIntent,
+	claimQuickDispatchStart,
 	completeQuickDispatchIntent,
 	failQuickDispatchIntent,
 	newQuickDispatchIntentId,
@@ -46,6 +47,16 @@ describe("quick-dispatch intent journal", () => {
 		const intent = beginQuickDispatchIntent(input);
 		localStorage.setItem("dure:quick-dispatch-intents:v1", JSON.stringify({ schemaVersion: 1, intents: [{ ...intent, ...invalid }] }));
 		expect(readQuickDispatchIntents()).toEqual([]);
+	});
+
+	it("keeps who starts the agent from the first attempt on", () => {
+		const { intentId } = beginQuickDispatchIntent(input);
+		expect(claimQuickDispatchStart(intentId, "backend")).toBe("backend");
+		expect(claimQuickDispatchStart(intentId, "app")).toBe("backend");
+		expect(readQuickDispatchIntents()[0]).toMatchObject({ startedBy: "backend" });
+		expect(() => claimQuickDispatchStart("qd_missing", "app")).toThrow(
+			"quick_dispatch_intent_not_found",
+		);
 	});
 
 	it("preserves the exact auto-edit permission in the journal", () => {

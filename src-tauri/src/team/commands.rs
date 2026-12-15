@@ -1313,15 +1313,16 @@ fn only_here(query: &Query, organization: &OrgId) -> bool {
 }
 
 /// Whether a window may read `query` for its person: the conversations, a
-/// conversation's or a thread's messages, who is in a conversation, and what
-/// the person may do. A
-/// search mixes conversations, and stays unread until its messages can be
-/// checked each in its own.
+/// conversation's or a thread's messages, or both together, who is in a
+/// conversation, and what the person may do. A search mixes conversations,
+/// and stays unread until its messages can be checked each in its own.
 fn person_reads(query: &Query) -> bool {
     let known = |range: &Range| !matches!(range, Range::Unknown);
     match query {
         Query::Conversations { .. } | Query::Granted { .. } | Query::ChannelMembers { .. } => true,
-        Query::Timeline { range, .. } | Query::Thread { range, .. } => known(range),
+        Query::Timeline { range, .. }
+        | Query::Thread { range, .. }
+        | Query::Messages { range, .. } => known(range),
         Query::Hello
         | Query::Members { .. }
         | Query::PendingJoins { .. }
@@ -2575,6 +2576,16 @@ async fn query<R: Runtime>(
             } => {
                 let read = client
                     .thread(&kept, &conversation, root, range, limit)
+                    .map_err(failed)?;
+                (ShownAnswer::Messages(read.document.into()), read.key_use)
+            }
+            Query::Messages {
+                conversation,
+                range,
+                limit,
+            } => {
+                let read = client
+                    .all_messages(&kept, &conversation, range, limit)
                     .map_err(failed)?;
                 (ShownAnswer::Messages(read.document.into()), read.key_use)
             }

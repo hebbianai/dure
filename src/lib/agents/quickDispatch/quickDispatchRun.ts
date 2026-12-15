@@ -8,14 +8,14 @@
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
-	type CanonicalAddAgentPresentationResult,
 	type CanonicalAddAgentRunPolicy,
 	type CanonicalRunPaneTarget,
-	runCanonicalAddAgentPresenting,
+	prepareCanonicalAddAgentRun,
+	runPreparedCanonicalAddAgentPresenting,
 	shouldRetryCanonicalAddAgentAction,
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
-import { runRemoteQuickDispatch } from "./quickDispatchRemote";
+import { quickDispatchAgentId, runRemoteQuickDispatch } from "./quickDispatchRemote";
 import { quickDispatchRemoteTarget, sameQuickDispatchRemoteTarget } from "./quickDispatchDefaults";
 import { gitExec } from "@/lib/scm/history/git";
 import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
@@ -23,6 +23,7 @@ import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { resolveQuickDispatchBaseRef } from "@/lib/agents/quickDispatch/quickDispatchBaseRef";
 import {
+	claimQuickDispatchStart,
 	completeQuickDispatchIntent,
 	failQuickDispatchIntent,
 	pinQuickDispatchIntentResolution,
@@ -49,6 +50,7 @@ import {
 	loadRepoBranchState,
 	type RepoBranchState,
 } from "@/lib/agents/repoBranchLoad";
+import { t } from "@/lib/i18n";
 import { probeSetupCommand, setupShellCommand } from "@/lib/agents/setupRun";
 import { listDir, listRemoteDir } from "@/lib/ipc";
 import { supportsDureProviderCredentialSpawn } from "@/lib/ipc/dureProviderCredentialProfile";
@@ -117,10 +119,11 @@ export interface QuickDispatchRunDependencies {
 	 *  presentation time. `null` (no space resolvable) means the run projects
 	 *  into the store only and the agent lands in the Spaces unopened list. */
 	resolvePaneTarget: () => CanonicalRunPaneTarget | null;
-	runCanonical: (
-		input: CanonicalAddAgentRunPolicy,
-		paneTarget: CanonicalRunPaneTarget | null,
-	) => Promise<CanonicalAddAgentPresentationResult>;
+	/** Null when the app starts the agent itself, with `runRemote`. */
+	prepareCanonical: typeof prepareCanonicalAddAgentRun;
+	/** Returns who the first attempt found starts the agent. */
+	claimStart: typeof claimQuickDispatchStart;
+	runPreparedCanonical: typeof runPreparedCanonicalAddAgentPresenting;
 	runRemote: typeof runRemoteQuickDispatch;
 	/** Live stage reporting for the launcher's progress pill. Best-effort
 	 *  presentation only — the pipeline guards every call, so a throwing
@@ -191,7 +194,9 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 		return probeSetupCommand((p) => host ? listRemoteDir(host, p, true) : listDir(p, true), project.path);
 	},
 	resolvePaneTarget: resolveActiveSpacePaneTarget,
-	runCanonical: runCanonicalAddAgentPresenting,
+	prepareCanonical: prepareCanonicalAddAgentRun,
+	claimStart: claimQuickDispatchStart,
+	runPreparedCanonical: runPreparedCanonicalAddAgentPresenting,
 	runRemote: runRemoteQuickDispatch,
 	progress: (intent, stage) =>
 		publishQuickDispatchProgress({ intentId: intent.intentId, stage }),
@@ -230,9 +235,9 @@ const SAME_INTENT_RETRY_DELAY_MS = 1500;
 /** Assembles and starts a canonical background run from a durable intent.
  *  Never rejects — every failure, expected or not, marks the intent failed
  *  with a code instead of throwing out of this function. */
-export async function runQuickDispatch(
+async function runIntent(
 	intent: QuickDispatchIntentV1,
-	deps: QuickDispatchRunDependencies = defaultDependencies,
+	deps: QuickDispatchRunDependencies,
 ): Promise<void> {
 	// Progress is best-effort presentation: a throwing listener must never
 	// turn a healthy dispatch into a failure, so every report is guarded.
@@ -252,7 +257,10 @@ export async function runQuickDispatch(
 			throw new QuickDispatchError("quick_dispatch_project_unavailable");
 		}
 		if (!sameQuickDispatchRemoteTarget(intent.remoteTarget, quickDispatchRemoteTarget(project, state.sshHosts ?? []))) {
-			throw new QuickDispatchError("quick_dispatch_target_changed");
+			throw new QuickDispatchError(
+				"quick_dispatch_target_changed",
+				t("agents.quickDispatch.targetChanged"),
+			);
 		}
 		const useWorktree = intent.useWorktree !== false;
 		const credential = resolveAgentLaunchCredential({
@@ -383,11 +391,37 @@ export async function runQuickDispatch(
 		// through to the journaled failure below — a spawn that fails every
 		// time must end as a visible failure, never a forever-pending row.
 		let spawnedAgentId: string | undefined;
+		// An agent the app began before its Host had a backend stays the app's.
+		const begunByApp =
+			intent.startedBy === "app" ||
+			deps
+				.readState()
+				.agents.some(({ id }) => id === quickDispatchAgentId(intent.intentId));
 		for (let attempt = 1; ; attempt += 1) {
 			try {
-				spawnedAgentId = project.kind === "ssh"
-					? (await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)).id
-					: (await deps.runCanonical(runPolicy, paneTarget))?.run?.agentId;
+				const prepared = begunByApp
+					? null
+					: await deps.prepareCanonical(runPolicy);
+				const starter = deps.claimStart(
+					intent.intentId,
+					prepared ? "backend" : "app",
+				);
+				if (starter === "app") {
+					spawnedAgentId = (
+						await deps.runRemote(runPolicy, paneTarget, intent.remoteTarget!)
+					).id;
+				} else if (prepared) {
+					spawnedAgentId = (
+						await deps.runPreparedCanonical(prepared, paneTarget)
+					).run?.agentId;
+				} else {
+					// The backend may hold a Run of this dispatch, and the Host no
+					// longer leads to one backend.
+					throw new QuickDispatchError(
+						"quick_dispatch_target_changed",
+						t("agents.quickDispatch.targetChanged"),
+					);
+				}
 				break;
 			} catch (cause) {
 				if (
@@ -434,6 +468,22 @@ export async function runQuickDispatch(
 		}
 		report("failed");
 	}
+}
+
+const running = new Map<string, Promise<void>>();
+
+/** Runs one dispatch. One that is still running is joined, not run again: a
+ *  second run could outlive the intent the first completes. */
+export function runQuickDispatch(
+	intent: QuickDispatchIntentV1,
+	deps: QuickDispatchRunDependencies = defaultDependencies,
+): Promise<void> {
+	const { intentId } = intent;
+	const current = running.get(intentId);
+	if (current) return current;
+	const run = runIntent(intent, deps).finally(() => running.delete(intentId));
+	running.set(intentId, run);
+	return run;
 }
 
 /** Dependency surface for boot resume, separate from the run pipeline's own

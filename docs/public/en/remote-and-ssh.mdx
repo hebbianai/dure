@@ -5,7 +5,7 @@ description: "Connect an SSH host, open its project, and keep remote work beside
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
 
-Use an SSH project when the code or tools live on another machine. Its panes can sit beside local work, while the displayed host and folder tell you where commands execute.
+Use an SSH project when the code or tools live on another machine. Its panes can sit beside local work, while the displayed host and folder tell you where commands execute. To compare an SSH host with a remote backend or a VM environment, see [Ways to run Dure](/en/ways-to-run).
 
 ## Connect and open a project
 
@@ -19,6 +19,19 @@ Use an SSH project when the code or tools live on another machine. Its panes can
 </Frame>
 
 SSH access and provider authentication are separate. Check the remote working folder before running commands or starting independent worktrees.
+
+## When the server runs a Dure backend
+
+If you [added a backend](/en/cli-and-automation#add-a-remote-backend) for the SSH host, the agents you start in its projects from this app run on that backend, as agents on your computer run on yours. They can open as Chat, they keep working while your computer is off, and `dure ls --all-backends` lists them. Your **Default agent pane** and permission settings apply there too.
+
+- If that backend can't be reached, was replaced or is too old, Dure names the server and the reason, and starts nothing. **Settings → Backends** shows the state and the fix.
+- Chat there doesn't take attached files yet. To send files, open the agent as a terminal.
+- Your phone reaches Chat agents there only through your computer, while Dure is open on it.
+- These agents use the `gh` sign-in on the server, not the desktop connection described below.
+- Code Mode in your settings doesn't apply there.
+- These agents still start as on a host without a backend: forks, agents you start from your phone, SSH sessions you import or continue that no agent in Dure runs yet, and agents with a chosen account of a provider other than Claude Code or Codex.
+- So do all agents on a host that more than one backend profile reaches, or that is in Dure twice with the same address, port and user.
+- Dure finds the backend by the host's address, port and user. If you change one of them in Dure, add the backend again.
 
 ## Send files to the remote agent
 

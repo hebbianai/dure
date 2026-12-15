@@ -399,15 +399,19 @@ function linuxHost({
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
+  const downgrades = [];
   const sshExchange = async (argv, input) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
-    // The install names its run last; the rollback and the check that follow
-    // must name the same one.
-    const token = /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})$/s.exec(command)?.[1];
-    if (token !== undefined && command === hostInstallCommand(token)) {
+    // The install names its run, then whether it may downgrade; the rollback
+    // and the check that follow must name the same run.
+    const [, token, downgrade] =
+      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})( allow-downgrade)?$/s.exec(command) ?? [];
+    const allowDowngrade = downgrade !== undefined;
+    if (token !== undefined && command === hostInstallCommand(token, { allowDowngrade })) {
       tokens.push(token);
+      downgrades.push(allowDowngrade);
       calls.push("install");
       const chunks = [];
       for await (const chunk of input) chunks.push(chunk);
@@ -447,14 +451,17 @@ function linuxHost({
       }),
     );
   };
-  return { calls, streamed, knownHosts, sshExchange };
+  return { calls, streamed, knownHosts, downgrades, sshExchange };
 }
 
 describe("dure backend install", () => {
   const data = Buffer.from("the package's data.tar.gz");
   const bytes = debPackage(data);
 
-  function machine(host, { fetchImpl, signer, allowDowngrade } = {}) {
+  const TRUSTED = { ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } };
+  const UNTRUSTED = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
+
+  function machine(host, { fetchImpl, signer, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -480,7 +487,7 @@ describe("dure backend install", () => {
           {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost: async () => ({ ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } }),
+            lookupHost,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,
@@ -632,19 +639,24 @@ describe("dure backend install", () => {
     expect(host.calls).toEqual(["facts"]);
   });
 
-  it("refuses to replace a newer release unless a downgrade is allowed", async () => {
+  it("refuses to replace a newer release unless a downgrade is allowed, which its activation then allows", async () => {
     const newer = factsOutput({ installed: json({ schemaVersion: 1, packageVersion: "0.2.90" }) });
     const refused = machine(linuxHost({ facts: newer }));
-    const allowed = machine(linuxHost({ facts: newer }), { allowDowngrade: true });
+    const allowedHost = linuxHost({ facts: newer });
+    const allowed = machine(allowedHost, { allowDowngrade: true });
+    const currentHost = linuxHost();
 
     const error = await refusal(refused.run());
     const report = await allowed.run();
+    await machine(currentHost).run();
 
     expect(error.code).toBe("backend_install_downgrade_refused");
     expect(error.message).toContain("Dure 0.2.90, newer than this computer's 0.2.88; pass --allow-downgrade");
     expect(refused.requests).toEqual([]);
     expect(report.previousRelease).toBe("0.2.90");
     expect(formatBackendInstallReport(report)).toContain("(it had 0.2.90)");
+    expect(allowedHost.downgrades).toEqual([true]);
+    expect(currentHost.downgrades).toEqual([false]);
   });
 
   it("puts the previous commands back when activation fails, and pins nothing", async () => {
@@ -701,6 +713,61 @@ describe("dure backend install", () => {
 
     expect(report.readiness).toEqual({ checked: false, missing: [], incomplete: "timeout" });
     expect(formatBackendInstallReport(report)).toContain("Run dure backend install again to finish.");
+    expect(profiles()).toEqual(["other", "vm-1"]);
+  });
+
+  it("streams nothing once the app stops trusting the host's key after the host was read", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("facts") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_profiles_add_host_key_unknown");
+    expect(error.message).toContain("Dure stopped trusting its key.");
+    expect(host.calls).toEqual(["facts"]);
+    expect(host.streamed).toEqual([]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("restores nothing over a key the app stopped trusting during the install", async () => {
+    const host = linuxHost({
+      install: () => ({
+        kind: "nonzero",
+        code: 1,
+        stdout: Buffer.from(`${STEP} extract\n${STEP} backup\n${STEP} install\n${STEP} activate\nfailed\n`),
+      }),
+    });
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (host.calls.includes("install") ? UNTRUSTED : TRUSTED),
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_host_failed");
+    expect(error.message).toContain(
+      "Restoring the host's previous Dure commands was not tried (backend_profiles_add_host_key_unknown); " +
+        "run dure backend activate there.",
+    );
+    expect(host.calls).toEqual(["facts", "install"]);
+    expect(profiles()).toEqual(["other"]);
+  });
+
+  it("keeps the pinned install, unchecked, when the app stops trusting the key after the pin", async () => {
+    const host = linuxHost();
+    const { run, profiles } = machine(host, {
+      lookupHost: async () => (profiles().includes("vm-1") ? UNTRUSTED : TRUSTED),
+    });
+
+    const report = await run();
+
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping"]);
+    expect(report.readiness).toEqual({
+      checked: false,
+      missing: [],
+      incomplete: "backend_profiles_add_host_key_unknown",
+    });
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
 

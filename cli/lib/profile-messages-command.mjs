@@ -25,37 +25,14 @@ import { appBackendContext } from "./backend-query-context.mjs";
 import { loadBackendProfiles } from "./backend-profiles.mjs";
 import { BackendTransportError, backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { formatSubcommandHelp } from "./command-help.mjs";
+import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
 export const CLIENT_LINK_CAPABILITY = "client_link.v1";
 
-export const PROFILE_MESSAGES_HELP = `dure profiles messages <ID>                     Show your consent to messages from agents on that backend
-dure profiles messages <ID> on [--scope any]    Give it
-dure profiles messages <ID> off                 Withdraw it
-
-Records your consent that agents on the backend profile <ID> reaches may leave
-messages for agents on this computer: by default only for the agents this
-computer introduced to that backend (one that started a Run there with dure
-run, or sent a message there with dure send --backend), with --scope any for
-any of yours. This computer's backend keeps the
-consent, and it holds only while the profile points at the same host, port and
-user and pins the same host key. While it holds, this computer's backend reads
-the messages left for it there and puts each in the inbox of the agent it
-names, as untrusted text from that backend's agent: it answers and approves
-nothing. A Chat agent gets one only in a turn of its own, once no question or
-approval waits for an answer. That backend may deliver 20 messages at once,
-then one every 5 seconds and 500 a day; each of your agents gets at most 6 a
-minute and 30 an hour from it. Withdrawing consent takes back the messages that
-still wait to start a Chat agent's turn.
-On a Mac, this computer's backend asks you itself, at the system's prompt
-(Touch ID or your password), naming the server's host, port and user, which of
-your agents it opens up, and a code this command shows you once the prompt is
-showing. Confirm only a prompt with that code. There an agent can't give consent through Dure's API
-or CLI, and with nobody logged in at the screen nobody can. On Linux and
-Windows, give it here in an interactive terminal outside any agent, by typing
-the host. An agent that talks to the backend itself can send the host
-too, so that only slows a hijacked local agent down. Anyone may withdraw
-consent. Neither way stops a program running as you that rewrites Dure's own
-files, reads its key file, or replaces its keychain item.`;
+/** The refusal of arguments `messages` doesn't take: its help. */
+const usageRefusal = () =>
+  refusal(formatSubcommandHelp(PROFILES_COMMANDS, "messages"), "profile_messages_usage");
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });
@@ -68,12 +45,20 @@ function remoteCode(error) {
 /** `[ID, action, --scope any]` from what follows `messages`. */
 export function parseProfileMessagesArgs(rest) {
   const [profileId, ...others] = rest;
+  if (others[0] === "relay") {
+    const [, relayTo, action, ...extra] = others;
+    if (!profileId || !relayTo || relayTo.startsWith("-") || relayTo === profileId || extra.length > 0 ||
+      !["on", "off", undefined].includes(action)) {
+      throw usageRefusal();
+    }
+    return { profileId, action: action ?? "show", relayTo };
+  }
   const scopeAt = others.indexOf("--scope");
   const scope = scopeAt < 0 ? "introduced" : others[scopeAt + 1];
   const words = others.filter((_, index) => scopeAt < 0 || (index !== scopeAt && index !== scopeAt + 1));
   if (!profileId || words.length > 1 || !["on", "off", undefined].includes(words[0]) ||
     !["introduced", "any"].includes(scope) || (scopeAt >= 0 && words[0] !== "on")) {
-    throw refusal(`Usage:\n${PROFILE_MESSAGES_HELP}`, "profile_messages_usage");
+    throw usageRefusal();
   }
   return { profileId, action: words[0] ?? "show", scope };
 }
@@ -106,6 +91,15 @@ const REFUSALS = {
     "your consents no longer hold. Give them again."],
   client_link_store_failed: () => ["profile_messages_store_failed",
     "This computer's backend couldn't read or record the consent. Nothing was changed."],
+  client_link_relay_needs_consents: (profileId) => ["profile_messages_relay_needs_consents",
+    `A relay holds only while messages from both backends are on: turn them on for ${profileId} first. ` +
+    "Nothing was changed."],
+  client_link_relay_same_backend: () => ["profile_messages_relay_same_backend",
+    "Those two profiles reach one backend, or two copies of one backend's home: a relay goes from one " +
+    "backend to another. Nothing was changed."],
+  client_link_relay_words_too_long: () => ["profile_messages_relay_words_too_long",
+    "The two servers' and profiles' names are too long for this Mac's prompt to show whole; shorter profile " +
+    "names may fit. Nothing was changed."],
 };
 
 async function call(backend, request, operation, body) {
@@ -121,7 +115,8 @@ async function call(backend, request, operation, body) {
   } catch (error) {
     const code = remoteCode(error);
     if (!code) throw error;
-    const [refused, message] = REFUSALS[code]?.(body.profileId) ??
+    const named = body.profileId ?? `${body.fromProfileId} and ${body.toProfileId}`;
+    const [refused, message] = REFUSALS[code]?.(named) ??
       ["profile_messages_refused", `This computer's backend refused it (${code}). Nothing was changed.`];
     throw refusal(message, refused);
   }
@@ -149,10 +144,10 @@ function afterThePrompt(error, code, profileId) {
 }
 
 /** Has the backend show its prompt; the code and the ask once it is showing. */
-async function askAtThePrompt(backend, request, profileId, scope) {
+async function askAtThePrompt(backend, request, operation, body) {
   let asked;
   try {
-    asked = await call(backend, request, "client_link.consent.ask", { schemaVersion: 1, profileId, scope });
+    asked = await call(backend, request, operation, body);
   } catch (error) {
     // A prompt the person or the system declined at once did show, briefly.
     if (error?.code === "profile_messages_declined") {
@@ -229,8 +224,9 @@ function describe(profileId, entry, keyUsable) {
       `longer holds: ${why}. Give it again with dure profiles messages ${profileId} on.\n`;
 }
 
-/** The host, as a person at an interactive terminal outside any agent typed it. */
-async function typedHost(profileId, reach, { profiles, environment, isTty, readLine }) {
+/** The host of `profileId`, as a person at an interactive terminal outside
+ * any agent typed it after the question `questionOf` asks of its SSH transport. */
+async function typedHost(profileId, questionOf, { profiles, environment, isTty, readLine }) {
   if (callerClaim(environment)) {
     throw refusal("Consent is given by a person, not from inside an agent. Nothing was changed.", "profile_messages_inside_agent");
   }
@@ -242,9 +238,7 @@ async function typedHost(profileId, reach, { profiles, environment, isTty, readL
   if (!host) {
     throw refusal(`No SSH backend profile named ${profileId}. List them with dure profiles list. Nothing was changed.`, "profile_messages_not_remote");
   }
-  const typed = (await readLine(
-    `This consents to messages from agents on ${host}, and from anyone who can run as ` +
-    `${profile.transport.user} there, for ${reach}. Type the host (${host}) to give it: `)).trim();
+  const typed = (await readLine(questionOf(profile.transport))).trim();
   if (typed !== host) {
     throw refusal("That isn't the host. Nothing was changed.", "profile_messages_host_mismatch");
   }
@@ -257,7 +251,11 @@ export async function runProfileMessages(rest, {
   readLine, stdout = (text) => process.stdout.write(text),
   request = performBackendProfileRequest, platform = process.platform,
 }) {
-  const { profileId, action, scope } = parseProfileMessagesArgs(rest);
+  const parsed = parseProfileMessagesArgs(rest);
+  if (parsed.relayTo !== undefined) {
+    return runRelay(parsed, { backend, profiles, environment, isTty, readLine, stdout, request, platform });
+  }
+  const { profileId, action, scope } = parsed;
   if (action === "off") {
     const { othersStopped } = await call(backend, request, "client_link.consent.remove", { schemaVersion: 1, profileId });
     stdout(othersStopped
@@ -282,7 +280,8 @@ export async function runProfileMessages(rest, {
   const body = { schemaVersion: 1, profileId, scope };
   let recorded;
   if (asks === "presence") {
-    const { askId, code } = await askAtThePrompt(backend, request, profileId, scope);
+    const { askId, code } = await askAtThePrompt(backend, request, "client_link.consent.ask",
+      { schemaVersion: 1, profileId, scope });
     stdout(`This command's code: ${code}\n` +
       `Confirm this Mac's prompt only if it shows code ${code}, and cancel any other. ` +
       "Nothing changes until you confirm.\n");
@@ -292,11 +291,87 @@ export async function runProfileMessages(rest, {
       throw afterThePrompt(error, code, profileId);
     }
   } else {
-    body.typedHost = await typedHost(profileId, reach, { profiles, environment, isTty, readLine });
+    body.typedHost = await typedHost(profileId, (transport) =>
+      `This consents to messages from agents on ${transport.host}, and from anyone who can run as ` +
+      `${transport.user} there, for ${reach}. Type the host (${transport.host}) to give it: `,
+    { profiles, environment, isTty, readLine });
     recorded = await call(backend, request, "client_link.consent.put", body);
   }
   stdout(`Consent to messages from agents on ${profileId} for ${reach} is recorded. ${DELIVERED_AS}\n` +
     (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
+  return 0;
+}
+
+const RELAYED_AS = "Each reaches the agent it names there as untrusted text, which answers and approves nothing.";
+
+/** What the consent to relays from `from` to `to` is, in this computer's words. */
+function describeRelay(from, to, entry, keyUsable) {
+  const pair = `messages from agents on ${from} to agents on ${to} through this computer`;
+  if (!entry) return `No consent to ${pair}.\n`;
+  const { relay, holds } = entry;
+  const given = `${relay.grantedVia === "presence" ? "this Mac's prompt" : "a terminal"} on ` +
+    new Date(relay.grantedAtMs).toISOString();
+  const why = keyUsable === false
+    ? "this computer's backend has no consent key it can use now, so no consent holds"
+    : "a profile points elsewhere or pins another host key, messages from one of the backends aren't on, it was " +
+      "given at a terminal and this Mac takes consent only at its prompt, or this computer's backend can't confirm " +
+      "it gave it";
+  return holds
+    ? `Consent to ${pair}, given at ${given}. ${RELAYED_AS}\n`
+    : `Consent to ${pair} was given at ${given}, but no longer holds: ${why}. Give it again with dure profiles ` +
+      `messages ${from} relay ${to} on.\n`;
+}
+
+/** `dure profiles messages <A> relay <B> [on|off]`: the consent to relays
+ * from agents on A to agents on B through this computer. */
+async function runRelay({ profileId: from, relayTo: to, action }, {
+  backend, profiles, environment, isTty, readLine, stdout, request, platform,
+}) {
+  const pair = { schemaVersion: 1, fromProfileId: from, toProfileId: to };
+  if (action === "off") {
+    const { removed, othersStopped } = await call(backend, request, "client_link.relay.remove", pair);
+    stdout(othersStopped
+      ? "Withdrawn. Your other consents no longer hold; give them again once this computer's backend can read its " +
+        "consent key.\n"
+      : removed
+        ? `Withdrawn: agents on ${from} no longer message agents on ${to} through this computer.\n`
+        : `No consent to messages from agents on ${from} to agents on ${to} through this computer.\n`);
+    return 0;
+  }
+  if (action === "show") {
+    const { relays = [], keyUsable } = await call(backend, request, "client_link.consents", { schemaVersion: 1 });
+    stdout(describeRelay(from, to, relays.find((entry) =>
+      entry.relay?.from?.profileId === from && entry.relay?.to?.profileId === to), keyUsable));
+    return 0;
+  }
+  let asks;
+  try {
+    ({ asks } = await call(backend, request, "client_link.consents", { schemaVersion: 1 }));
+  } catch (error) {
+    throw platform === "darwin" ? beforeAnyPrompt(error) : error;
+  }
+  let recorded;
+  if (asks === "presence") {
+    const { askId, code } = await askAtThePrompt(backend, request, "client_link.relay.ask", pair);
+    stdout(`This command's code: ${code}\n` +
+      `Confirm this Mac's prompt only if it shows code ${code}, and cancel any other. ` +
+      "Nothing changes until you confirm.\n");
+    try {
+      recorded = await call(backend, request, "client_link.consent.wait", { schemaVersion: 1, askId });
+    } catch (error) {
+      throw afterThePrompt(error, code, `${from} relay ${to}`);
+    }
+  } else {
+    const source = profiles.find((candidate) => candidate.id === from)?.transport;
+    const typed = await typedHost(to, (transport) =>
+      `This lets agents on ${source?.host ?? from}, and anyone who can run as ${source?.user ?? "its user"} there, ` +
+      `message agents on ${transport.host} through this computer. Type the host of ${to} (${transport.host}) to ` +
+      "give it: ",
+    { profiles, environment, isTty, readLine });
+    recorded = await call(backend, request, "client_link.relay.put", { ...pair, typedHost: typed });
+  }
+  stdout(`Consent to messages from agents on ${from} to agents on ${to} through this computer is recorded. ` +
+    `${RELAYED_AS}\n` + (recorded?.othersDropped ? "Your other consents were dropped; give them again.\n" : ""));
   return 0;
 }
 
@@ -315,6 +390,8 @@ async function askAtTheTerminal(question) {
  * the exit code. */
 export async function runProfileMessagesCommand(rest, { fail }) {
   try {
+    // Arguments it doesn't take are refused before any backend or profile is read.
+    parseProfileMessagesArgs(rest);
     return await runProfileMessages(rest, {
       backend: await appBackendContext(),
       profiles: loadBackendProfiles().profiles,

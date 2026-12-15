@@ -205,8 +205,14 @@ pub const MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER: &str = "__HMUX_EXACT_CO
 pub const DEFAULT_INTERACTIVE_TERM: &str = "xterm-256color";
 pub const DEFAULT_INTERACTIVE_COLORTERM: &str = "truecolor";
 pub use hmux_session_protocol::{
-    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
+    MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_CAPABILITY,
+    PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
 };
+
+/// The most first-run prompts one managed create names.
+const MAX_FIRST_RUN_PROMPTS: usize = 8;
+/// The longest first-run prompt name, as a launch feature name is bounded.
+const MAX_FIRST_RUN_PROMPT_BYTES: usize = 64;
 
 fn managed_stop_requirement_capability(version: u16) -> Option<&'static str> {
     match version {
@@ -1635,6 +1641,10 @@ pub struct ManagedRehostSourceRecipe {
     terminal_default_colors: Option<TerminalDefaultColors>,
     required_managed_stop_request_version: u16,
     rehost: ManagedRehostRecipe,
+    /// The source's first-run prompts, which its successors keep, as they
+    /// keep its launch features.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first_run_prompts: Vec<String>,
 }
 
 impl ManagedRehostSourceRecipe {
@@ -1678,6 +1688,7 @@ impl ManagedRehostSourceRecipe {
                     )
                 })?,
             rehost,
+            first_run_prompts: request.first_run_prompts.clone(),
         };
         recipe.validate()?;
         Ok(Some(recipe))
@@ -1731,6 +1742,11 @@ impl ManagedRehostSourceRecipe {
     #[must_use]
     pub fn terminal_default_colors(&self) -> Option<TerminalDefaultColors> {
         self.terminal_default_colors
+    }
+
+    #[must_use]
+    pub fn first_run_prompts(&self) -> &[String] {
+        &self.first_run_prompts
     }
 
     #[must_use]
@@ -1800,6 +1816,7 @@ impl ManagedRehostSourceRecipe {
         }
         self.terminal_environment.validate()?;
         self.provider_state_environment.validate()?;
+        validate_first_run_prompts(&self.first_run_prompts)?;
         if let Some(colors) = self.terminal_default_colors {
             colors
                 .validate()
@@ -1843,6 +1860,14 @@ pub struct ManagedCreateRequest {
     managed_rehost_recipe: Option<ManagedRehostRecipe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terminal_default_colors: Option<TerminalDefaultColors>,
+    /// The launch's first-run prompts: launch features its provider asks
+    /// about once before it turns them on. The Host reads the provider's own
+    /// answer where the provider runs and raises `first_run_prompt` while the
+    /// provider is silent behind one. Advisory: it changes no launch, so it
+    /// is no create identity and no Host is required to know it; runtimes
+    /// that predate it ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first_run_prompts: Vec<String>,
 }
 
 impl ManagedCreateRequest {
@@ -1877,6 +1902,7 @@ impl ManagedCreateRequest {
             required_managed_stop_request_version: None,
             managed_rehost_recipe: None,
             terminal_default_colors: None,
+            first_run_prompts: Vec::new(),
         };
         request.validate()?;
         Ok(request)
@@ -1981,6 +2007,16 @@ impl ManagedCreateRequest {
         Ok(self)
     }
 
+    /// Names the launch's first-run prompts (see `first_run_prompts`).
+    pub fn with_first_run_prompts(
+        mut self,
+        prompts: Vec<String>,
+    ) -> Result<Self, RuntimeContractError> {
+        self.first_run_prompts = prompts;
+        self.validate()?;
+        Ok(self)
+    }
+
     #[must_use]
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
@@ -2061,6 +2097,25 @@ impl ManagedCreateRequest {
         self.terminal_default_colors
     }
 
+    #[must_use]
+    pub fn first_run_prompts(&self) -> &[String] {
+        &self.first_run_prompts
+    }
+
+    /// The request without what launches nothing: its presentation defaults
+    /// and the first-run prompts the Host watches for. A retry that differs
+    /// only in these is the same create, so identities are bound without
+    /// them.
+    pub fn without_advisory_fields(&self) -> Result<Self, RuntimeContractError> {
+        self.validate()?;
+        let mut request = self.clone();
+        request.terminal_default_colors = None;
+        request.first_run_prompts = Vec::new();
+        request.refresh_schema();
+        request.validate()?;
+        Ok(request)
+    }
+
     /// Rebinds only the logical create identity. Every launch, provider,
     /// credential-selection, lifecycle, and presentation field remains byte
     /// equivalent in the serialized request.
@@ -2076,13 +2131,13 @@ impl ManagedCreateRequest {
         Ok(request)
     }
 
-    /// Canonical logical-create identity. Recovery authority and presentation
-    /// defaults are bound separately, so neither invalidates an exact retry.
+    /// Canonical logical-create identity. Recovery authority, presentation
+    /// defaults and the first-run prompts the Host watches for are bound
+    /// separately, so none invalidates an exact retry: the provider launches
+    /// the same either way.
     pub fn canonical_create_identity_json(&self) -> Result<String, RuntimeContractError> {
-        self.validate()?;
-        let mut identity = self.clone();
+        let mut identity = self.without_advisory_fields()?;
         identity.managed_rehost_recipe = None;
-        identity.terminal_default_colors = None;
         identity.refresh_schema();
         identity.validate()?;
         serde_json::to_string(&identity)
@@ -2223,6 +2278,7 @@ impl ManagedCreateRequest {
         validate_command(&self.command, "managed create")?;
         self.terminal_environment.validate()?;
         self.provider_state_environment.validate()?;
+        validate_first_run_prompts(&self.first_run_prompts)?;
         if let Some(predecessor) = &self.presentation_predecessor {
             predecessor.validate()?;
             if predecessor.session_id == self.session_id {
@@ -6071,6 +6127,26 @@ pub fn write_managed_attach_finalization(
     write_json_frame(writer, finalization)
 }
 
+/// Launch feature names: lower-case words joined by underscores, each named
+/// once.
+fn validate_first_run_prompts(prompts: &[String]) -> Result<(), RuntimeContractError> {
+    let valid = prompts.len() <= MAX_FIRST_RUN_PROMPTS
+        && prompts.iter().enumerate().all(|(index, prompt)| {
+            !prompt.is_empty()
+                && prompt.len() <= MAX_FIRST_RUN_PROMPT_BYTES
+                && prompt
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+                && !prompts[..index].contains(prompt)
+        });
+    if !valid {
+        return Err(RuntimeContractError::new(
+            "managed create first-run prompts are invalid",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_identifier(value: &str, name: &str) -> Result<(), RuntimeContractError> {
     if value.is_empty() || value.len() > MAX_IDENTIFIER_BYTES || value.chars().any(char::is_control)
     {
@@ -8322,6 +8398,74 @@ mod tests {
         );
     }
 
+    /// A launch names its first-run prompts, which an older runtime ignores
+    /// and a retry without them does not change: the provider launches the
+    /// same, and only the Host's wait reads them.
+    #[test]
+    fn first_run_prompts_are_validated_and_are_not_create_identity() {
+        let plain = ManagedCreateRequest::new(
+            "create-1",
+            "session-1",
+            "workspace-1",
+            "claude",
+            PermissionMode::Default,
+            "/tmp",
+            vec!["claude".into()],
+            24,
+            80,
+        )
+        .unwrap();
+        let named = plain
+            .clone()
+            .with_first_run_prompts(vec!["experimental_code_mode".into()])
+            .unwrap();
+        assert_eq!(named.first_run_prompts(), ["experimental_code_mode"]);
+        let wire = serde_json::to_value(&named).unwrap();
+        assert_eq!(
+            wire["firstRunPrompts"],
+            serde_json::json!(["experimental_code_mode"])
+        );
+        assert_eq!(wire["schema"], MANAGED_CREATE_SCHEMA);
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("firstRunPrompts")
+                .is_none()
+        );
+        assert!(
+            named.required_host_capabilities().next().is_none(),
+            "a Host that predates it serves the same launch"
+        );
+        assert_eq!(named.without_advisory_fields().unwrap(), plain);
+        assert_eq!(
+            named.canonical_create_identity_json().unwrap(),
+            plain.canonical_create_identity_json().unwrap()
+        );
+        // A runtime reads past a field it does not know, which is how one
+        // that predates `firstRunPrompts` takes today's request from it.
+        let mut later = serde_json::to_value(&named).unwrap();
+        later["aFieldOfALaterLauncher"] = serde_json::json!(["x"]);
+        assert_eq!(
+            serde_json::from_value::<ManagedCreateRequest>(later).unwrap(),
+            named
+        );
+        for invalid in [
+            vec![String::new()],
+            vec!["Code Mode".into()],
+            vec!["x".repeat(65)],
+            vec!["a".into(), "a".into()],
+            (0..9).map(|n| format!("feature_{n}")).collect(),
+        ] {
+            assert!(
+                plain
+                    .clone()
+                    .with_first_run_prompts(invalid.clone())
+                    .is_err(),
+                "{invalid:?}"
+            );
+        }
+    }
+
     #[test]
     fn provider_state_environment_rejects_secrets_reserved_keys_and_non_paths() {
         for (key, value) in [
@@ -8834,6 +8978,26 @@ mod tests {
             serde_json::from_value(colored_source_json).unwrap();
         decoded.validate().unwrap();
         assert_eq!(decoded, colored_source);
+
+        // A successor keeps the source's first-run prompts, as it keeps its
+        // launch features; the recipe's schema does not change for them.
+        let named_source = ManagedRehostSourceRecipe::from_create_request(
+            &colored
+                .with_first_run_prompts(vec!["experimental_code_mode".into()])
+                .unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(named_source.first_run_prompts(), ["experimental_code_mode"]);
+        let named_json = serde_json::to_value(&named_source).unwrap();
+        assert_eq!(
+            named_json["schema"],
+            MANAGED_REHOST_SOURCE_RECIPE_TERMINAL_DEFAULT_COLORS_SCHEMA
+        );
+        assert_eq!(
+            serde_json::from_value::<ManagedRehostSourceRecipe>(named_json).unwrap(),
+            named_source
+        );
     }
 
     #[test]

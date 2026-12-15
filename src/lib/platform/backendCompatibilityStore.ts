@@ -3,7 +3,10 @@ import { create } from "zustand";
 import { appCompatibility, type AppCompatibility } from "@/lib/ipc";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
-import { createBackendReleaseTracker } from "@/lib/platform/backendReleaseWatch";
+import {
+  type BackendReleaseCheck,
+  createBackendReleaseTracker,
+} from "@/lib/platform/backendReleaseWatch";
 import { type BackendStatus, backendStatus } from "@/lib/platform/backendStatus";
 import {
   clearMaintenanceLaneInterval,
@@ -34,7 +37,7 @@ const RECHECK_EVENT = "dure://backend/recheck";
 /** The running watch's pass, so an update can ask for one at once. */
 let probeNow: (() => void) | undefined;
 
-/** Checks the backends now. The watch runs in the main window, so another
+/** Asks every backend anew now, whatever it answered before. The watch runs in the main window, so another
  *  window asks it to, and hears the outcome through the main-window mirror. */
 export function recheckBackends(): void {
   if (probeNow) probeNow();
@@ -52,12 +55,12 @@ export function recheckBackends(): void {
  *  decides when a backend is asked again. */
 export function startBackendCompatibilityWatch(
   intervalMs = BACKEND_WATCH_INTERVAL_MS,
-  observeBackends = createBackendReleaseTracker(),
+  observeBackends: BackendReleaseCheck = createBackendReleaseTracker(),
 ): () => void {
   let disposed = false;
   let lastMode: string | undefined;
 
-  const probe = async () => {
+  const probe = async (anew = false) => {
     try {
       const compatibility = await appCompatibility(true);
       if (disposed) return;
@@ -80,7 +83,7 @@ export function startBackendCompatibilityWatch(
       }
       const appVersion = compatibility.backend?.packageVersion;
       if (!appVersion) return;
-      const observed = await observeBackends();
+      const observed = await observeBackends(anew);
       const statusOf = (kind: "local" | "ssh") =>
         observed
           .filter(({ profile }) => profile.kind === kind)
@@ -96,7 +99,7 @@ export function startBackendCompatibilityWatch(
   };
 
   void probe();
-  const ownProbe = () => void probe();
+  const ownProbe = () => void probe(true);
   probeNow = ownProbe;
   const stopRecheck = disposableListener(listenWhenReady(RECHECK_EVENT, ownProbe));
   const timer = setMaintenanceLaneInterval(

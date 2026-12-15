@@ -330,9 +330,12 @@ after a withdrawal only the person can accept again on the card. The app closes 
 own connections to such a profile at once, and its subscriptions there end; a
 terminal already attached through the profile (`dure attach`) stays open until it
 closes. A `profiles add` or
-`backend install` asks the app for the Host's keys again just before it writes, and
-writes nothing when they changed while it connected or installed; only a withdrawal
-in the milliseconds between that answer and the write is not caught.
+`backend install` asks the app for the Host's keys again before each connection to
+the Host and on each side of writing the profile's copy of them. Once they change it
+connects no more, restores nothing on the Host and adds or refreshes no profile. A copy
+that landed just as they changed is taken away again, so that profile pins no key until
+it is added again. The app goes over the profiles' copies again after it stops trusting
+a key, so a copy written on its earlier answer loses the key too.
 
 On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 `dure backend install ID --host APP_SSH_HOST_ID` sets that backend up first. It

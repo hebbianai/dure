@@ -37,6 +37,7 @@ mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
 pub mod install_source;
+mod key_slot;
 pub mod layout_store;
 mod networks;
 mod offline_pairing;
@@ -107,11 +108,28 @@ impl From<IdentityStoreError> for CommandError {
         let code = match error {
             IdentityStoreError::Missing { .. } => "identity_missing",
             IdentityStoreError::NotAPrivateKey => "identity_not_a_private_key",
+            IdentityStoreError::NotKept(_) => "identity_not_kept",
             IdentityStoreError::Io { .. } => "identity_io",
         };
         Self {
             code: code.to_string(),
             message: error.to_string(),
+        }
+    }
+}
+
+/// The QR's failures by their own stable codes; what this device did not
+/// keep as its store's, so an offline pairing the phone's secure store
+/// refuses says to reset the device, as online pairing does.
+impl From<offline_pairing::CompleteError> for CommandError {
+    fn from(error: offline_pairing::CompleteError) -> Self {
+        match error {
+            offline_pairing::CompleteError::Payload(error) => Self {
+                code: offline_pairing_code(&error).to_string(),
+                message: error.to_string(),
+            },
+            offline_pairing::CompleteError::Key(error) => error.into(),
+            offline_pairing::CompleteError::Servers(error) => error.into(),
         }
     }
 }
@@ -223,7 +241,8 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
 
 /// This install's push key folder ([`push_key::root_for`]): in the app's own
 /// sandbox, outside the configuration directory that may move into the App
-/// Group, so the notification service extension never holds the key.
+/// Group, so the notification service extension never holds the key's epoch,
+/// or the key itself where the platform has no credential store.
 fn push_root(app: &AppHandle) -> Result<PathBuf, CommandError> {
     let error = |message: String| CommandError {
         code: "push_root_unavailable".to_string(),
@@ -965,10 +984,7 @@ async fn pair_offline(
     let store = store_path(&app)?;
     let (plan, _seed) = tauri::async_runtime::spawn_blocking(move || {
         let _guard = device_reset::mutation_guard(generation)?;
-        offline_pairing::complete(&scanned, &code, &keys, &store).map_err(|error| CommandError {
-            code: offline_pairing_code(&error).to_string(),
-            message: error.to_string(),
-        })
+        offline_pairing::complete(&scanned, &code, &keys, &store).map_err(CommandError::from)
     })
     .await
     .map_err(|error| CommandError {
@@ -3335,6 +3351,11 @@ pub fn run() {
                     eprintln!("SSH keys stay in their files for now: {error}");
                 }
             }
+            if let Ok(push) = push_root(app.handle()) {
+                if let Err(error) = push_key::move_key(&push) {
+                    eprintln!("This phone's alert key stays in its file for now: {error}");
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -3411,6 +3432,45 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key the phone's secure store does not keep reaches the screen the
+    /// same from offline pairing as from online pairing: the store's code
+    /// and error, ending in the Reset-device advice. The QR's own failures
+    /// keep their codes.
+    #[test]
+    fn an_offline_pairing_the_store_refuses_reads_as_online_pairing_does() {
+        use credential_store::memory::MemoryStore;
+        use credential_store::{testing, RESET_ADVICE};
+        use hmux_client::offline_pairing::OfflinePairingError;
+        use offline_pairing::CompleteError;
+
+        let credentials: &'static MemoryStore = Box::leak(Box::default());
+        *credentials.refuse_writes.lock().unwrap() = true;
+        let _platform = testing::use_store(credentials);
+        let keys = tempfile::tempdir().unwrap();
+        let refused = || {
+            let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nkey\n-----END OPENSSH PRIVATE KEY-----";
+            identity_store::store(keys.path(), "gate1", KeyRole::Attach, key).unwrap_err()
+        };
+
+        let online = CommandError::from(refused());
+        let offline = CommandError::from(CompleteError::Key(refused()));
+        assert_eq!(offline.code, "identity_not_kept");
+        assert_eq!(
+            (offline.code.as_str(), offline.message.as_str()),
+            (online.code.as_str(), online.message.as_str())
+        );
+        assert!(
+            offline.message.ends_with(RESET_ADVICE),
+            "{}",
+            offline.message
+        );
+
+        let rejected = CommandError::from(CompleteError::Payload(
+            OfflinePairingError::WrongCodeOrTampered,
+        ));
+        assert_eq!(rejected.code, "pair_code_rejected");
+    }
 
     /// A chat-owned agent reaches the screen as a row it opens on Chat, keyed
     /// by the agent id its layout seat uses, after the computer's sessions.

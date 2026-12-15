@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -34,6 +33,7 @@ use crate::project_catalog::ProjectAuthority;
 use crate::provider_credential_profile::ProviderCredentialProfileRegistry;
 use crate::workflow_launch::{
     CredentialAwareWorkflowSessionLauncher, LaunchPromptObservation, LaunchPromptWatch,
+    WORKFLOW_PROMPT_HELD_FOR_START,
 };
 use crate::workspace_git::{WorkspaceAcquireRequest, WorkspaceAcquirer, WorkspaceHandle};
 
@@ -78,7 +78,7 @@ fn spawn_preparation_error(
         .map_or_else(|| failure.error.code().to_string(), str::to_string)
 }
 
-pub(crate) type ProviderStateReadFuture<'a> =
+pub(crate) type WorkspaceTrustFuture<'a> =
     Pin<Box<dyn Future<Output = Result<bool, String>> + Send + 'a>>;
 
 pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
@@ -97,21 +97,8 @@ pub(crate) trait AgentSpawnProviderStatePreparer: Send + Sync {
         _provider_id: &'a ProviderIdV1,
         _execution_profile: &'a AgentExecutionProfileV1,
         _workspace: &'a Path,
-    ) -> ProviderStateReadFuture<'a> {
+    ) -> WorkspaceTrustFuture<'a> {
         Box::pin(async { Err("workspace_trust_unavailable".to_string()) })
-    }
-
-    /// Whether the person already said yes to the provider's one-time prompt
-    /// for launch `feature` in the profile that `execution_profile` selects.
-    /// `Ok(false)` predicts that prompt where the provider offers the
-    /// feature; an error claims nothing either way.
-    fn launch_feature_consented<'a>(
-        &'a self,
-        _provider_id: &'a ProviderIdV1,
-        _execution_profile: &'a AgentExecutionProfileV1,
-        _feature: &'a ProviderLaunchFeatureIdV1,
-    ) -> ProviderStateReadFuture<'a> {
-        Box::pin(async { Err("launch_feature_consent_unavailable".to_string()) })
     }
 }
 
@@ -134,7 +121,7 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
         provider_id: &'a ProviderIdV1,
         execution_profile: &'a AgentExecutionProfileV1,
         workspace: &'a Path,
-    ) -> ProviderStateReadFuture<'a> {
+    ) -> WorkspaceTrustFuture<'a> {
         Box::pin(ProviderCredentialProfileRegistry::workspace_trusted(
             self,
             provider_id,
@@ -142,170 +129,123 @@ impl AgentSpawnProviderStatePreparer for ProviderCredentialProfileRegistry<Sqlit
             workspace,
         ))
     }
-
-    fn launch_feature_consented<'a>(
-        &'a self,
-        provider_id: &'a ProviderIdV1,
-        execution_profile: &'a AgentExecutionProfileV1,
-        feature: &'a ProviderLaunchFeatureIdV1,
-    ) -> ProviderStateReadFuture<'a> {
-        Box::pin(ProviderCredentialProfileRegistry::launch_feature_consented(
-            self,
-            provider_id,
-            execution_profile,
-            feature,
-        ))
-    }
-}
-
-/// The gates provider state records an answer to, in the order the provider
-/// shows them: Claude Code asks about the folder before it asks about Code
-/// Mode.
-const RECORDED_STARTUP_GATES: [AgentSpawnStartupGateKindV1; 2] = [
-    AgentSpawnStartupGateKindV1::WorkspaceTrust,
-    AgentSpawnStartupGateKindV1::CodeMode,
-];
-
-/// The launch features a provider asks about once before it turns them on,
-/// and the gate that question is.
-const LAUNCH_FEATURE_GATES: &[(&str, AgentSpawnStartupGateKindV1)] = &[(
-    "experimental_code_mode",
-    AgentSpawnStartupGateKindV1::CodeMode,
-)];
-
-/// Whether provider state alone proves the gate. Claude Code shows its
-/// folder-trust prompt in every folder it has not trusted. A launch feature's
-/// question depends on whether the provider offers the feature where it runs:
-/// Claude Code turns Code Mode off by itself, without asking, through a
-/// gateway or proxy or when it can't read the organization's policy. So an
-/// unanswered feature question only predicts the prompt, and the provider's
-/// silence after launch confirms it (`startup_gate_once_launched`).
-fn proven_before_launch(kind: AgentSpawnStartupGateKindV1) -> bool {
-    !LAUNCH_FEATURE_GATES.iter().any(|(_, gate)| *gate == kind)
-}
-
-/// What provider state says about the gate `kind` for this launch: `Ok(true)`
-/// when the person already answered it, `Ok(false)` when the provider asks it
-/// before it reads any input. An error claims nothing either way: the answer
-/// could not be read, the provider keeps none, or this launch does not ask it.
-async fn recorded_gate_answer(
-    preparer: &dyn AgentSpawnProviderStatePreparer,
-    receipt: &AgentSpawnJournalReceiptV1,
-    kind: AgentSpawnStartupGateKindV1,
-    workspace_root: &str,
-    launch_features: &BTreeSet<ProviderLaunchFeatureIdV1>,
-) -> Result<bool, String> {
-    let request = &receipt.plan.request;
-    match kind {
-        AgentSpawnStartupGateKindV1::WorkspaceTrust => {
-            preparer
-                .workspace_trusted(
-                    &request.provider_id,
-                    &request.execution_profile,
-                    Path::new(workspace_root),
-                )
-                .await
-        }
-        AgentSpawnStartupGateKindV1::CodeMode => {
-            let feature = launch_features
-                .iter()
-                .find(|feature| {
-                    LAUNCH_FEATURE_GATES
-                        .iter()
-                        .any(|(id, gate)| *id == feature.as_str() && *gate == kind)
-                })
-                .ok_or_else(|| "launch_feature_not_requested".to_string())?;
-            preparer
-                .launch_feature_consented(&request.provider_id, &request.execution_profile, feature)
-                .await
-        }
-        // The provider reports its sign-in itself; no state before launch
-        // shows an expired login.
-        AgentSpawnStartupGateKindV1::Login => Err("startup_gate_unrecorded".to_string()),
-    }
 }
 
 /// The first-run prompt the provider will stop at before it reads any input,
 /// when the Hub can read that from provider state before launch. Claude Code
 /// and Antigravity show a folder-trust prompt for a workspace they have not
-/// trusted, and Claude Code asks once per account before it turns on Code
-/// Mode; neither runs a hook until the person answers, so nothing downstream
-/// can report it and the Hub has to know up front. An answered prompt, an
-/// unreadable answer or a provider that keeps none predicts no gate: the Hub
-/// never claims one it cannot see.
+/// trusted and run no hook until the person answers, so nothing downstream
+/// can report it; the Hub has to know up front. A trusted workspace, an
+/// unreadable decision or a provider that keeps none predicts no gate: the
+/// Hub never claims one it cannot see.
 async fn startup_gate_before_launch(
     preparer: &dyn AgentSpawnProviderStatePreparer,
     receipt: &AgentSpawnJournalReceiptV1,
     workspace_root: &str,
-    launch_features: &BTreeSet<ProviderLaunchFeatureIdV1>,
 ) -> Option<AgentSpawnStartupGateKindV1> {
-    for kind in RECORDED_STARTUP_GATES {
-        if recorded_gate_answer(preparer, receipt, kind, workspace_root, launch_features).await
-            == Ok(false)
-        {
-            return Some(kind);
-        }
+    match preparer
+        .workspace_trusted(
+            &receipt.plan.request.provider_id,
+            &receipt.plan.request.execution_profile,
+            Path::new(workspace_root),
+        )
+        .await
+    {
+        Ok(false) => Some(AgentSpawnStartupGateKindV1::WorkspaceTrust),
+        Ok(true) | Err(_) => None,
     }
-    None
 }
 
 /// How long Claude's first turn has to stand before the Hub believes it got
 /// past sign-in. Claude opens the turn before it reads its login and ends it
 /// with a sign-in failure: 0.1 s later with no login and 3.2 s later with a
-/// refused one (Claude Code 2.1.325). Every Claude Run whose brief rode the
-/// launch command waits this long unless the turn finishes sooner.
+/// refused one (Claude Code 2.1.325). Every Claude Run waits this long after
+/// its first prompt unless the turn finishes sooner.
 const CLAUDE_SIGN_IN_REFUSAL_WINDOW: Duration = Duration::from_secs(8);
 
-/// The first-run prompt the provider stopped at after launch, when the Host
-/// shows it. A missing or expired login is the one neither provider shows
-/// before launch: an expired login is still on disk, and probing would start a
-/// second provider that refreshes the same login beside the session's own.
-/// Codex starts no session without a usable login and shows its sign-in
-/// screen instead, which its native driver reports to the Host as
-/// `input_required` ahead of any turn. Claude submits the prompt and ends that
-/// turn at sign-in, which its hook reports the same way. The Hub waits for
-/// that or for a turn that got past sign-in before it claims the carried
-/// prompt was read. Without either it claims nothing.
-async fn startup_gate_after_launch(
+/// The first-run prompt the provider stopped at once it had its first prompt,
+/// when the Host shows it. A missing or expired login is the one neither
+/// provider shows before launch: an expired login is still on disk, and
+/// probing would start a second provider that refreshes the same login beside
+/// the session's own. Codex starts no session without a usable login and shows
+/// its sign-in screen instead of reading a prompt its launch command carried,
+/// which its native driver reports to the Host as `input_required` ahead of any
+/// turn; a prompt typed to Codex is confirmed by its reply alone. Claude takes
+/// its prompt however it arrived and ends that turn at sign-in, which its hook
+/// reports the same way. The Hub waits for that or for a turn that got past
+/// sign-in before it claims the prompt was read. Without either it claims
+/// nothing.
+async fn startup_gate_after_prompt(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     receipt: &AgentSpawnJournalReceiptV1,
     session: &WorkflowSessionGenerationV1,
-) -> Option<AgentSpawnStartupGateKindV1> {
+    launch_prompt_carried: bool,
+) -> Option<AgentSpawnStartupGateV1> {
     let watch = match receipt.plan.request.provider_id.as_str() {
-        "codex" => LaunchPromptWatch::TurnStart,
+        "codex" if launch_prompt_carried => LaunchPromptWatch::TurnStart,
         "claude" => LaunchPromptWatch::TurnStartUnrefusedFor(CLAUDE_SIGN_IN_REFUSAL_WINDOW),
         _ => return None,
     };
     match launcher.observe_launch_prompt(session.clone(), watch).await {
-        Some(LaunchPromptObservation::InputRequired) => Some(AgentSpawnStartupGateKindV1::Login),
-        Some(LaunchPromptObservation::TakenUp | LaunchPromptObservation::ProviderStarted)
-        | None => None,
+        Some(LaunchPromptObservation::InputRequired) => Some(AgentSpawnStartupGateV1 {
+            kind: AgentSpawnStartupGateKindV1::Login,
+            launch_prompt_carried,
+        }),
+        // The Host's first-run wait stands only before the provider's own
+        // report, which a typed prompt needs, and no provider whose launch
+        // carries its prompt names a first-run question.
+        Some(LaunchPromptObservation::TakenUp | LaunchPromptObservation::FirstRunPrompt) | None => {
+            None
+        }
     }
 }
 
-/// The gate provider state `predicted` once the launched provider had its
-/// say. A gate that provider state proves stands as predicted. One it only
-/// predicts stands while the provider stays silent: such a prompt holds the
-/// provider before it reports anything, so a report or program status of its
-/// own within the watch shows it started without one. A watch that sees
-/// nothing, or cannot see, leaves the prediction standing; the Host still
-/// ends the gate at the provider's first report or program status.
-async fn startup_gate_once_launched(
+/// How long after the Host holds a brief the Hub waits for the Host's own
+/// first-run wait. The Host raises it 8 s after the agent starts (Hmux's
+/// `FIRST_RUN_PROMPT_GRACE`) and publishes it on its next process scans,
+/// while it holds a brief 10 s after the delivery began. A setup command
+/// that delays the agent's start by more than this leaves the receipt the
+/// plain hold, which is as safe and names no question.
+const FIRST_RUN_PROMPT_RAISE_WINDOW: Duration = Duration::from_secs(10);
+
+/// The first-run question a brief the Host holds waits behind, when the
+/// Host's own wait names one the launch asked for. Nothing else the Host
+/// shows is read as this question.
+async fn first_run_prompt_holding_brief(
     launcher: &dyn CredentialAwareWorkflowSessionLauncher,
     session: &WorkflowSessionGenerationV1,
-    predicted: Option<AgentSpawnStartupGateKindV1>,
+    first_run_prompts: &[ProviderLaunchFeatureIdV1],
+) -> Option<AgentSpawnStartupGateV1> {
+    let kind = first_run_gate(first_run_prompts)?;
+    let observed = launcher
+        .observe_launch_prompt(
+            session.clone(),
+            LaunchPromptWatch::FirstRunPromptWithin(FIRST_RUN_PROMPT_RAISE_WINDOW),
+        )
+        .await;
+    (observed == Some(LaunchPromptObservation::FirstRunPrompt)).then_some(AgentSpawnStartupGateV1 {
+        kind,
+        launch_prompt_carried: false,
+    })
+}
+
+/// The launch features a provider asks about once before it turns them on,
+/// and the gate a receipt names that question by.
+const LAUNCH_FEATURE_GATES: &[(&str, AgentSpawnStartupGateKindV1)] = &[(
+    "experimental_code_mode",
+    AgentSpawnStartupGateKindV1::CodeMode,
+)];
+
+/// The gate of the first of a launch's first-run prompts a receipt can name.
+fn first_run_gate(
+    first_run_prompts: &[ProviderLaunchFeatureIdV1],
 ) -> Option<AgentSpawnStartupGateKindV1> {
-    let kind = predicted?;
-    if proven_before_launch(kind) {
-        return Some(kind);
-    }
-    match launcher
-        .observe_launch_prompt(session.clone(), LaunchPromptWatch::ProviderStart)
-        .await
-    {
-        Some(LaunchPromptObservation::ProviderStarted) => None,
-        _ => Some(kind),
-    }
+    first_run_prompts.iter().find_map(|feature| {
+        LAUNCH_FEATURE_GATES
+            .iter()
+            .find(|(id, _)| *id == feature.as_str())
+            .map(|(_, gate)| *gate)
+    })
 }
 
 pub(crate) enum AgentSpawnLaunchExecution<'a> {
@@ -314,9 +254,8 @@ pub(crate) enum AgentSpawnLaunchExecution<'a> {
         provider_arguments: Vec<String>,
         provider_resume_arguments: Option<Vec<String>>,
         prompt_target: AgentProviderPromptTargetV1,
-        /// The provider features the plan froze, which may ask the person
-        /// once before the provider turns them on.
-        launch_features: BTreeSet<ProviderLaunchFeatureIdV1>,
+        /// The launch's first-run prompts, from its provider launch plan.
+        first_run_prompts: Vec<ProviderLaunchFeatureIdV1>,
         launcher: &'a dyn CredentialAwareWorkflowSessionLauncher,
         provider_state_preparer: &'a dyn AgentSpawnProviderStatePreparer,
         prompt_deliverer: &'a dyn WorkflowPromptDeliverer,
@@ -700,7 +639,7 @@ async fn execute_prepared_stage(
                 provider_arguments,
                 provider_resume_arguments,
                 prompt_target,
-                launch_features,
+                first_run_prompts,
                 launcher,
                 provider_state_preparer,
                 ..
@@ -745,6 +684,7 @@ async fn execute_prepared_stage(
                 initial_prompt,
                 working_directory: workspace_root.into(),
                 prelaunch_command: receipt.plan.request.setup_command.clone(),
+                first_run_prompts: first_run_prompts.clone(),
             };
             launch
                 .validate()
@@ -755,13 +695,16 @@ async fn execute_prepared_stage(
                     &receipt.plan.request.execution_profile,
                 )
                 .await?;
-            let predicted_gate = startup_gate_before_launch(
-                *provider_state_preparer,
-                &receipt,
-                workspace_root,
-                launch_features,
-            )
-            .await;
+            // Behind a gate the provider reads nothing until the person
+            // answers, so a prompt the launch command carries is queued, not
+            // accepted; the receipt says so instead of claiming delivery.
+            let mut startup_gate =
+                startup_gate_before_launch(*provider_state_preparer, &receipt, workspace_root)
+                    .await
+                    .map(|kind| AgentSpawnStartupGateV1 {
+                        kind,
+                        launch_prompt_carried,
+                    });
             match launcher
                 .launch_with_provider_state(launch.clone(), provider_state_environment, None)
                 .await
@@ -791,33 +734,29 @@ async fn execute_prepared_stage(
                         )
                         .await;
                     }
-                    // Behind a gate the provider reads nothing until the
-                    // person answers, so a prompt the launch command carries
-                    // is queued, not accepted; the receipt says so instead of
-                    // claiming delivery.
-                    let mut startup_gate =
-                        startup_gate_once_launched(*launcher, &session, predicted_gate)
-                            .await
-                            .map(|kind| AgentSpawnStartupGateV1 {
-                                kind,
-                                launch_prompt_carried,
-                            });
-                    if let Some(gate) = &startup_gate {
-                        // The Host owns what the agent is doing. Without this
-                        // report it shows a merely waiting agent while the
-                        // provider sits on a question only a person can
-                        // answer. A Host that cannot take the report leaves
-                        // the spawn receipt as the only evidence.
-                        let _ = launcher
-                            .report_startup_gate(session.clone(), gate.kind)
-                            .await;
-                    } else if launch_prompt_carried {
-                        startup_gate = startup_gate_after_launch(*launcher, &receipt, &session)
-                            .await
-                            .map(|kind| AgentSpawnStartupGateV1 {
-                                kind,
-                                launch_prompt_carried,
-                            });
+                    // A brief the Host types is the delivery's to watch, and
+                    // nobody reports its gate: to the Host a report that
+                    // input is required is the provider's own stop at
+                    // sign-in, which would refuse the brief it holds. Claude
+                    // Code 2.1.346 and later report their folder-trust dialog
+                    // themselves, and the Host raises its own wait for a
+                    // question the launch named.
+                    if launch_prompt_carried {
+                        if let Some(gate) = &startup_gate {
+                            // The Host owns what the agent is doing. Without
+                            // this report it shows a merely waiting agent
+                            // while the provider sits on a question only a
+                            // person can answer. A Host that cannot take the
+                            // report leaves the spawn receipt as the only
+                            // evidence.
+                            let _ = launcher
+                                .report_startup_gate(session.clone(), gate.kind)
+                                .await;
+                        } else {
+                            startup_gate =
+                                startup_gate_after_prompt(*launcher, &receipt, &session, true)
+                                    .await;
+                        }
                     }
                     let initial_prompt_accepted = launch_prompt_carried && startup_gate.is_none();
                     append(
@@ -866,10 +805,12 @@ async fn execute_prepared_stage(
             let execution =
                 execution.ok_or_else(|| "agent_spawn_execution_context_required".to_string())?;
             let AgentSpawnLaunchExecution::NativeCli {
+                prompt_target,
+                first_run_prompts,
+                launcher,
                 prompt_deliverer,
                 prompt_activity_observer,
                 provider_state_preparer,
-                launch_features,
                 ..
             } = &execution.launch
             else {
@@ -881,47 +822,24 @@ async fn execute_prepared_stage(
                 .ok_or_else(|| "agent_spawn_prompt_mismatch".to_string())?;
             let session = runtime_session(&receipt)?;
             let session_id = session.session_id.clone();
-            if let Some(gate) = runtime_launch_startup_gate(&receipt) {
-                // The provider has read nothing yet: it is stopped at a
-                // first-run question only a person can answer, and typing the
-                // prompt now would answer that dialog instead. A prompt the
-                // launch command carried is queued inside the provider and
-                // must never be typed again; one that was not carried can be
-                // typed once provider state shows the gate answered, so that
-                // failure is retried. Only a positive reading counts: an
-                // unreadable answer keeps the prompt out of the dialog.
-                let gate_answered = !gate.launch_prompt_carried
-                    && match workspace_root {
-                        Some(root) => {
-                            recorded_gate_answer(
-                                *provider_state_preparer,
-                                &receipt,
-                                gate.kind,
-                                root,
-                                launch_features,
-                            )
-                            .await
-                                == Ok(true)
+            // The provider has read nothing yet: it is stopped at a first-run
+            // question only a person can answer.
+            let startup_gate = runtime_launch_startup_gate(&receipt);
+            if let Some(gate) = &startup_gate {
+                let host_holds_it = *prompt_target == AgentProviderPromptTargetV1::ProviderEvent;
+                // Only a positive reading counts: an unreadable answer keeps
+                // the prompt out of the dialog.
+                let gate_answered =
+                    match (gate.launch_prompt_carried || host_holds_it, workspace_root) {
+                        (false, Some(root)) => {
+                            startup_gate_answered(*provider_state_preparer, &receipt, gate, root)
+                                .await
                         }
-                        None => false,
+                        _ => false,
                     };
-                if !gate_answered {
-                    let (error_code, error_detail) = startup_gate_prompt_failure(
-                        receipt.plan.request.provider_id.as_str(),
-                        &gate,
-                    );
-                    return append(
-                        store,
-                        &receipt,
-                        AgentSpawnJournalEventBodyV1::StageFailed {
-                            stage: AgentSpawnStageV1::PromptDelivery,
-                            attempt,
-                            error_code,
-                            error_detail: Some(error_detail),
-                            may_have_written: Some(gate.launch_prompt_carried),
-                        },
-                    )
-                    .await;
+                if let Some(prompt) = prompt_stopped_at_gate(gate, host_holds_it, gate_answered) {
+                    return prompt_behind_startup_gate(store, &receipt, attempt, gate, prompt)
+                        .await;
                 }
             }
             if runtime_launch_accepted_initial_prompt(&receipt) {
@@ -980,6 +898,21 @@ async fn execute_prepared_stage(
                         )
                         .await;
                     }
+                    // Claude takes up a typed prompt too before it reads its
+                    // login, so its first turn can still end at sign-in.
+                    if let Some(gate) =
+                        startup_gate_after_prompt(*launcher, &receipt, &delivery_session, false)
+                            .await
+                    {
+                        return prompt_behind_startup_gate(
+                            store,
+                            &receipt,
+                            attempt,
+                            &gate,
+                            GatedPrompt::Taken,
+                        )
+                        .await;
+                    }
                     append(
                         store,
                         &receipt,
@@ -994,14 +927,47 @@ async fn execute_prepared_stage(
                     .await
                 }
                 Err(failure) => {
+                    let held = failure.code == WORKFLOW_PROMPT_HELD_FOR_START;
+                    // No gate was known at launch, yet the Host may hold the
+                    // brief behind a first-run question the launch asked for.
+                    let startup_gate = match startup_gate {
+                        None if held => {
+                            first_run_prompt_holding_brief(
+                                *launcher,
+                                &delivery_session,
+                                first_run_prompts,
+                            )
+                            .await
+                        }
+                        gate => gate,
+                    };
+                    if let Some(gate) = &startup_gate {
+                        let prompt = if held {
+                            GatedPrompt::Held
+                        } else if failure.may_have_written {
+                            GatedPrompt::Taken
+                        } else {
+                            GatedPrompt::NotWritten
+                        };
+                        return prompt_behind_startup_gate(store, &receipt, attempt, gate, prompt)
+                            .await;
+                    }
+                    let (error_code, error_detail) = if held {
+                        (
+                            "agent_spawn_prompt_held".to_string(),
+                            Some(held_prompt_detail()),
+                        )
+                    } else {
+                        (failure.code, None)
+                    };
                     append(
                         store,
                         &receipt,
                         AgentSpawnJournalEventBodyV1::StageFailed {
                             stage: AgentSpawnStageV1::PromptDelivery,
                             attempt,
-                            error_code: failure.code,
-                            error_detail: None,
+                            error_code,
+                            error_detail,
                             may_have_written: Some(failure.may_have_written),
                         },
                     )
@@ -1371,13 +1337,110 @@ fn runtime_launch_startup_gate(
         })
 }
 
+/// Whether the gate recorded at launch has since been answered. Folder trust
+/// is the one gate whose answer the Hub reads; only a positive reading counts,
+/// so an unreadable decision keeps the prompt out of the dialog.
+async fn startup_gate_answered(
+    preparer: &dyn AgentSpawnProviderStatePreparer,
+    receipt: &AgentSpawnJournalReceiptV1,
+    gate: &AgentSpawnStartupGateV1,
+    workspace_root: &str,
+) -> bool {
+    gate.kind == AgentSpawnStartupGateKindV1::WorkspaceTrust
+        && matches!(
+            preparer
+                .workspace_trusted(
+                    &receipt.plan.request.provider_id,
+                    &receipt.plan.request.execution_profile,
+                    Path::new(workspace_root),
+                )
+                .await,
+            Ok(true)
+        )
+}
+
+/// What the first-run gate the launch recorded leaves of a prompt delivery:
+/// `None` sends the prompt now. A prompt the launch command carried is
+/// queued inside the provider and must never be typed again. One the Host
+/// admits on the provider's own start report is sent, and the Host holds it
+/// until the provider is past the question. One the Host would admit on the
+/// agent's process alone could reach that question, so it waits for a
+/// positive reading that the person answered it, and a retry sends it then.
+fn prompt_stopped_at_gate(
+    gate: &AgentSpawnStartupGateV1,
+    host_holds_it: bool,
+    gate_answered: bool,
+) -> Option<GatedPrompt> {
+    if gate.launch_prompt_carried {
+        Some(GatedPrompt::Carried)
+    } else if host_holds_it || gate_answered {
+        None
+    } else {
+        Some(GatedPrompt::NotWritten)
+    }
+}
+
+/// Where a prompt stands when the provider's first-run gate stopped its
+/// delivery.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GatedPrompt {
+    /// The launch command carried it: the provider submits it once past the
+    /// gate.
+    Carried,
+    /// The Host holds it and types it once the provider is past the gate.
+    Held,
+    /// It reached the provider, which stopped at the gate with it.
+    Taken,
+    /// Nothing was written: a retry once the gate is passed sends it.
+    NotWritten,
+}
+
+/// Records a prompt delivery that the provider's first-run gate stopped.
+async fn prompt_behind_startup_gate(
+    store: &SqliteDomainStore,
+    receipt: &AgentSpawnJournalReceiptV1,
+    attempt: u32,
+    gate: &AgentSpawnStartupGateV1,
+    prompt: GatedPrompt,
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    let (error_code, error_detail) =
+        startup_gate_prompt_failure(receipt.plan.request.provider_id.as_str(), gate, prompt);
+    append(
+        store,
+        receipt,
+        AgentSpawnJournalEventBodyV1::StageFailed {
+            stage: AgentSpawnStageV1::PromptDelivery,
+            attempt,
+            error_code,
+            error_detail: Some(error_detail),
+            may_have_written: Some(prompt != GatedPrompt::NotWritten),
+        },
+    )
+    .await
+}
+
 /// The failure a prompt delivery records while the provider is stopped at its
-/// gate: the code names the gate, the detail says what the person has to do.
+/// gate: the code names the gate, the detail says where the prompt stands and
+/// what the person has to do.
 fn startup_gate_prompt_failure(
     provider_id: &str,
     gate: &AgentSpawnStartupGateV1,
+    prompt: GatedPrompt,
 ) -> (String, String) {
-    match gate.kind {
+    // Claude read the prompt and failed its turn at sign-in. It does not
+    // retry that turn after /login, so the prompt has to be sent again.
+    if gate.kind == AgentSpawnStartupGateKindV1::Login && provider_id == "claude" {
+        return (
+            "agent_spawn_prompt_behind_login".into(),
+            "Claude Code ended its first turn at sign-in because the selected account's \
+             login is missing or expired; nothing ran and Claude does not retry that turn, \
+             so sign in again with /login in the session, then send the prompt again"
+                .into(),
+        );
+    }
+    // The gate's code, what the provider shows, the program that holds the
+    // prompt, what passes the gate, and what to do when nothing was written.
+    let (code, situation, program, passed, not_written) = match gate.kind {
         AgentSpawnStartupGateKindV1::WorkspaceTrust => {
             // The providers whose trust record Dure reads: the name the
             // person knows and the program that holds the prompt.
@@ -1386,59 +1449,58 @@ fn startup_gate_prompt_failure(
                 _ => ("Claude Code", "Claude"),
             };
             (
-                "agent_spawn_prompt_behind_workspace_trust".into(),
-                if gate.launch_prompt_carried {
-                    format!(
-                        "{label} is asking whether to trust this folder before it reads anything; \
-                         the prompt rode the launch command and {program} submits it once the \
-                         folder is trusted in the session, so it must not be sent again"
-                    )
-                } else {
-                    format!(
-                        "{label} is asking whether to trust this folder before it reads anything; \
-                         typing the prompt now would answer that dialog instead, so trust the \
-                         folder in the session and retry"
-                    )
-                },
+                "agent_spawn_prompt_behind_workspace_trust",
+                format!("{label} is asking whether to trust this folder before it reads anything"),
+                program,
+                "the folder is trusted in the session",
+                "typing the prompt now would answer that dialog instead, so trust the folder in \
+                 the session and retry",
             )
         }
         AgentSpawnStartupGateKindV1::CodeMode => (
-            "agent_spawn_prompt_behind_code_mode".into(),
-            if gate.launch_prompt_carried {
-                "Claude Code is asking once for this account whether to turn on Code Mode \
-                 before it reads anything; the prompt rode the launch command and Claude \
-                 submits it once the question is answered in the session, so it must not be \
-                 sent again"
-            } else {
-                "Claude Code is asking once for this account whether to turn on Code Mode \
-                 before it reads anything; typing the prompt now would answer that question \
-                 instead, so answer it in the session and send the prompt there"
-            }
-            .into(),
-        ),
-        // Claude read the prompt and failed its turn at sign-in. It does not
-        // retry that turn after /login, so the prompt has to be sent again.
-        AgentSpawnStartupGateKindV1::Login if provider_id == "claude" => (
-            "agent_spawn_prompt_behind_login".into(),
-            "Claude Code ended its first turn at sign-in because the selected account's \
-             login is missing or expired; nothing ran and Claude does not retry that turn, \
-             so sign in again with /login in the session, then send the prompt again"
-                .into(),
+            "agent_spawn_prompt_behind_code_mode",
+            "Claude Code is asking once for this account whether to turn on Code Mode before it \
+             reads anything"
+                .to_string(),
+            "Claude",
+            "the question is answered in the session",
+            "typing the prompt now would answer that question instead, so answer it in the \
+             session and send the prompt there",
         ),
         AgentSpawnStartupGateKindV1::Login => (
-            "agent_spawn_prompt_behind_login".into(),
-            if gate.launch_prompt_carried {
-                "Codex is showing its sign-in screen because the selected account's login is \
-                 missing or expired; the prompt rode the launch command and Codex submits it \
-                 once someone signs in in the session, so it must not be sent again"
-            } else {
-                "Codex is showing its sign-in screen because the selected account's login is \
-                 missing or expired; typing the prompt now would answer that screen instead, \
-                 so sign in in the session and retry"
-            }
-            .into(),
+            "agent_spawn_prompt_behind_login",
+            "Codex is showing its sign-in screen because the selected account's login is \
+             missing or expired"
+                .to_string(),
+            "Codex",
+            "someone signs in in the session",
+            "typing the prompt now would answer that screen instead, so sign in in the \
+             session and retry",
         ),
-    }
+    };
+    let next = match prompt {
+        GatedPrompt::Carried => format!(
+            "the prompt rode the launch command and {program} submits it once {passed}, so it \
+             must not be sent again"
+        ),
+        GatedPrompt::Held => format!(
+            "Dure holds the prompt and types it once {passed}, so it must not be sent again"
+        ),
+        GatedPrompt::Taken => {
+            format!("the prompt may already have reached {program}, so it must not be sent again")
+        }
+        GatedPrompt::NotWritten => not_written.to_string(),
+    };
+    (code.into(), format!("{situation}; {next}"))
+}
+
+/// The detail of a brief the Host holds for an agent that was not ready
+/// within the delivery's wait and stopped at no gate the Hub knows of.
+fn held_prompt_detail() -> String {
+    "the agent has not said it can take a prompt yet, for example while a dialog is open in \
+     its terminal; Dure holds the prompt and types it once the agent is ready, so it must not \
+     be sent again"
+        .into()
 }
 
 fn runtime_launch_accepted_initial_prompt(receipt: &AgentSpawnJournalReceiptV1) -> bool {

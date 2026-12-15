@@ -505,7 +505,7 @@ impl TerminalReplay {
         // did. A repeated process-inspection baseline returned above instead.
         self.interrupt_requested = false;
         if acknowledges_input {
-            self.acknowledge_provider_report(working_observation);
+            self.acknowledge_provider_report(working_observation, true);
         }
         // A repeated controller-submit remains a fresh acknowledgement even
         // when the projection is a no-op. Commit these related mutations only
@@ -539,8 +539,22 @@ impl TerminalReplay {
 
     /// Records that a controller operation may have reached the PTY. This
     /// consumes fresh-prompt authority without inventing a pending draft for
-    /// control-only traffic.
+    /// control-only traffic. Keys pressed before the provider reported
+    /// anything can only answer what it shows before its prompt (Claude
+    /// Code's folder-trust question, its Code Mode offer) or type into a
+    /// prompt it has not reported; its first report settles which
+    /// (`acknowledge_provider_report`).
     pub fn record_controller_write(&mut self) {
+        if self.provider_reported {
+            self.spend_fresh_prompt();
+        } else {
+            self.input_before_provider_report = true;
+        }
+    }
+
+    /// A fresh brief's one attempt is used up, whatever the provider has
+    /// reported: by the person's typed text, or by a sender's admitted write.
+    pub(super) fn spend_fresh_prompt(&mut self) {
         self.fresh_agent_prompt_consumed = true;
     }
 
@@ -602,7 +616,12 @@ impl TerminalReplay {
         // attempt: it chooses in that dialog (an arrow picking an option),
         // or, after an answer nothing took up yet, may recall a line that
         // only a later Enter, a prompt, could submit.
-        if !(edit.is_uncounted()
+        // Text the person typed is a prompt of theirs even before the
+        // provider reported anything; only keys that choose are left for its
+        // first report to settle (`record_controller_write`).
+        if matches!(edit, ControllerDraftEdit::Inserted(_)) {
+            self.spend_fresh_prompt();
+        } else if !(edit.is_uncounted()
             && read == ProgramStatusRead::Settled
             && self.terminal_dialog_open())
         {
@@ -956,54 +975,14 @@ impl TerminalReplay {
     /// Whether a report says the provider moved past the gate it is stopped
     /// at now. A report naming any other gate, or arriving while no gate is
     /// current, resolves nothing: an approval, a question or an error is
-    /// not a gate, and outlives it. A predicted first-run prompt holds the
-    /// provider before it reports anything, so any report of its own, such
-    /// as its session start, is past it.
+    /// not a gate, and outlives it.
     pub(super) fn resolves_current_startup_gate(
         &self,
         report: &AgentStateReportObservation,
     ) -> bool {
-        let current = self.agent_startup_gate();
         report
             .resolved_startup_gate
-            .is_some_and(|gate| current == Some(gate))
-            || (current == Some(AgentStartupGate::FirstRunPrompt)
-                && report.startup_gate != Some(AgentStartupGate::FirstRunPrompt))
-    }
-
-    /// Whether the provider has said anything of its own in this terminal:
-    /// a report the Host folded, or its program status. A first-run prompt
-    /// it shows before either cannot hold it any more, so a launcher's
-    /// prediction of one that arrives now is out of date.
-    pub(super) fn provider_has_spoken(&self) -> bool {
-        self.program_state().is_some()
-            || self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent)
-    }
-
-    /// Ends the predicted first-run prompt once the program reports its own
-    /// status, which it shows only past that prompt, as the provider's own
-    /// report would end it.
-    pub(super) fn end_first_run_prompt(
-        &mut self,
-        now: Instant,
-    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if self.agent_startup_gate() != Some(AgentStartupGate::FirstRunPrompt)
-            || self.program_state().is_none()
-        {
-            return Ok(None);
-        }
-        let Some(source) = self.agent_runtime_state.as_ref().map(|state| state.source) else {
-            return Ok(None);
-        };
-        self.fold_agent_runtime_observation(
-            AgentRuntimeObservation::waiting(source),
-            false,
-            false,
-            now,
-        )
+            .is_some_and(|gate| self.agent_startup_gate() == Some(gate))
     }
 
     /// Whether a report says only that the running provider signed in,
@@ -1045,7 +1024,7 @@ impl TerminalReplay {
             self.remember_report_causality(report);
         }
         if report.expected_observation.is_none() {
-            self.acknowledge_provider_report(false);
+            self.acknowledge_provider_report(false, true);
         }
         Ok(projection.map_or(AgentStateReportFold::NoOp, |projection| {
             AgentStateReportFold::Applied(Box::new(projection))
@@ -1067,6 +1046,12 @@ impl TerminalReplay {
         write: SubmitWrite,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        // A sender's write through an admission check, a brief among them,
+        // and text submitted with its Enter use the fresh attempt up,
+        // whatever the provider reported.
+        if matches!(write, SubmitWrite::Admitted | SubmitWrite::OrdinaryText) {
+            self.spend_fresh_prompt();
+        }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
@@ -1207,7 +1192,25 @@ impl TerminalReplay {
     /// all: the dialog had closed, so the person began a conversation, and
     /// the authority the answer left a fresh brief is consumed. A prompt's
     /// turn says its line was typed at the provider's prompt (`LineView`).
-    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool) {
+    ///
+    /// The provider's first report that shows it started settles the keys
+    /// the person pressed before it: a report of a turn says they began the
+    /// first conversation, so the brief's attempt is used up; one at rest
+    /// says they answered what it showed before its prompt, so none of them
+    /// stands at its prompt. A report that only says it is stopped at a
+    /// startup gate shows no start.
+    pub(super) fn acknowledge_provider_report(&mut self, reports_turn: bool, shows_start: bool) {
+        if shows_start && !self.provider_reported {
+            self.provider_reported = true;
+            if self.input_before_provider_report {
+                if reports_turn {
+                    self.spend_fresh_prompt();
+                } else {
+                    self.change_controller_draft(ControllerDraft::Empty);
+                    self.pending_controller_input = PendingControllerInput::None;
+                }
+            }
+        }
         if reports_turn {
             match self.pending_controller_input.unacknowledged_submit() {
                 Some(SubmittedInput::DialogAnswer) => self.record_controller_write(),

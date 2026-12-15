@@ -5405,6 +5405,7 @@ fn ordinary_input_writer_rejects_raw_agent_prompt_before_wire() {
                 intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
                     utf8: b"must not write".to_vec(),
                     admission_wait_ms: 0,
+                    hold_until_admitted: false,
                     target: Some(agent_prompt_input_intent::Target::FreshAgent(
                         FreshAgentPromptTarget {},
                     )),

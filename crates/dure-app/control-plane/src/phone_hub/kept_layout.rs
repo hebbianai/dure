@@ -116,7 +116,7 @@ impl KeptLayout {
             return;
         }
         let kept = layout.kept();
-        self.layout.set(layout);
+        self.layout.publish(layout);
         self.writer.queue(kept);
     }
 

@@ -43,6 +43,9 @@ hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
 hmac = "0.12"
 hmux-client = { path = "../../../hmux/crates/hmux-client", features = ["terminal-state-stream"] }
 hmux-host = { path = "../../../hmux/crates/hmux-host" }
+# Moves a backend started from a login into its own scope of the user's
+# systemd, as the Host launch does for agents (#1429).
+hmux-local-platform = { path = "../../../hmux/crates/hmux-local-platform" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 hmux-session-protocol = { path = "../../../hmux/crates/hmux-session-protocol" }
 image = "=0.25.10"
@@ -57,6 +60,9 @@ sha2 = "0.10"
 similar = "=3.2.1"
 tempfile = "3"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+# The store reports its slow statements as `tracing` events; the backend's
+# slow-statement log is their subscriber (`slow_statement_log`).
+tracing = "0.1"
 # 0.27 bounds partial-read initialization for large provider/history frames.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 

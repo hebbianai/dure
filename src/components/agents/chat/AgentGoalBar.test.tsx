@@ -8,8 +8,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
-import { setLang } from "@/lib/i18n";
+import { setLang, t } from "@/lib/i18n";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
+
 const mode = vi.hoisted(() => ({ pro: true }));
 vi.mock("@/components/workspace/useInterfaceMode", () => ({
 	useInterfaceMode: () => (mode.pro ? "pro" : "basic"),
@@ -93,7 +94,9 @@ it("preserves a draft when another teammate changes the goal and requires an exp
 		}),
 	);
 });
-it("pauses and resumes the observed revision, and Basic can stop an existing goal", async () => {
+it("pauses and resumes the observed revision, also in Basic", async () => {
+	// Only a person lifts a pause the person caused, so Basic, where the
+	// person can pause a goal, can resume it too.
 	const session = fixture();
 	mode.pro = false;
 	const { rerender } = render(<AgentGoalBar session={session} />);
@@ -113,9 +116,7 @@ it("pauses and resumes the observed revision, and Basic can stop an existing goa
 		},
 	};
 	rerender(<AgentGoalBar session={paused} />);
-	expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
-	mode.pro = true;
-	rerender(<AgentGoalBar session={paused} />);
+	expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: "Resume" }));
 	await waitFor(() =>
 		expect(session.putGoal).toHaveBeenCalledWith({
@@ -124,6 +125,53 @@ it("pauses and resumes the observed revision, and Basic can stop an existing goa
 			expectedRevision: 2,
 		}),
 	);
+	mode.pro = true;
+	rerender(<AgentGoalBar session={paused} />);
+	expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
+});
+it.each(["complete", "failed"] as const)(
+	"offers neither Pause nor Resume for a %s goal in Basic",
+	(status) => {
+		const session = fixture();
+		mode.pro = false;
+		session.page!.goal = { ...session.page!.goal!, status };
+		render(<AgentGoalBar session={session} />);
+		expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+		expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+	},
+);
+it.each([
+	["permission_declined", "agents.goal.detail.permissionDeclined"],
+	["question_declined", "agents.goal.detail.questionDeclined"],
+])("words the stop %j instead of showing its code", (detail, key) => {
+	const session = fixture();
+	session.page!.goal = { ...session.page!.goal!, status: "paused", detail };
+	const { container } = render(<AgentGoalBar session={session} />);
+	expect(screen.getByText(t(key))).toBeTruthy();
+	expect(container.textContent).not.toContain(detail);
+});
+it("shows a written detail as written and no line for another code", () => {
+	const session = fixture();
+	session.page!.goal = {
+		...session.page!.goal!,
+		status: "paused",
+		detail: "Waiting for the release window",
+	};
+	const { container, rerender } = render(<AgentGoalBar session={session} />);
+	expect(screen.getByText("Waiting for the release window")).toBeTruthy();
+	const coded = {
+		...session,
+		page: {
+			...session.page!,
+			goal: {
+				...session.page!.goal!,
+				detail: "tool_canceled: commandExecution",
+			},
+		},
+	};
+	rerender(<AgentGoalBar session={coded} />);
+	expect(container.textContent).not.toContain("tool_canceled");
+	expect(container.textContent).not.toContain("commandExecution");
 });
 it("does not offer a new goal in Basic", () => {
 	mode.pro = false;

@@ -13,7 +13,9 @@ pub(crate) mod subscription;
 
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
-use operation_capability::{operation_body_capability, window_may_send, WindowRefusal};
+use operation_capability::{
+    declared_form, operation_body_capability, window_may_send, WindowRefusal,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -303,7 +305,10 @@ impl DureBackendTransportState {
         body: &Value,
         follows_selected_generation: bool,
     ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        let required_capabilities = required_capabilities(selected, operation.capability)?;
+        let required_capabilities = required_capabilities(
+            selected,
+            declared_form(operation.capability, &selected.profile.expected.capabilities),
+        )?;
         let request_id = request_id()?;
         let request_source = serialize_request(
             selected,
@@ -490,8 +495,8 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names, and what each profile's backend lacks of what this
-/// app asks for; credentials and socket paths stay native.
+/// Saved connection names, the computer each backend runs on, and what it
+/// lacks of what this app asks for; credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
@@ -508,6 +513,7 @@ struct ProfileSummary<'a> {
     id: &'a str,
     default: bool,
     kind: &'static str,
+    target: route_authority::DureBackendPresentationTargetV1,
     #[serde(flatten)]
     fit: profile_fit::ProfileFit,
 }
@@ -521,6 +527,7 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Local { .. } => "local",
                 ProfileTransport::Ssh { .. } => "ssh",
             },
+            target: route_authority::target_for(profile),
             fit: profile_fit::profile_fit(&profile.expected),
         }
     }
@@ -718,11 +725,15 @@ mod tests {
         assert_eq!(summary["id"], "remote-build");
         assert_eq!(summary["default"], true);
         assert_eq!(summary["kind"], "ssh");
+        // As a route to the profile names it.
+        let route = serde_json::to_value(route_authority::authority_for(&selected)).unwrap();
+        assert_eq!(summary["target"], route["target"]);
+        assert_eq!(summary["target"]["hostId"], "remote-build");
         assert_eq!(summary["protocolSupported"], true);
         let missing = summary["missingCapabilities"].as_array().unwrap();
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
-        assert_eq!(summary.as_object().unwrap().len(), 5);
+        assert_eq!(summary.as_object().unwrap().len(), 6);
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile

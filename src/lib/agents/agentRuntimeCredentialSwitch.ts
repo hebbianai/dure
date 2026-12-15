@@ -9,7 +9,6 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import type { AccountProfile, Agent, Provider } from "@/types";
 
 export interface AgentRuntimeCredentialPreparationInput {
-	agentId: string;
 	provider: Provider;
 	backendProfileId: string;
 	account?: AccountProfile;
@@ -35,7 +34,8 @@ export interface AgentRuntimeCredentialAction {
 }
 
 export interface AgentRuntimeCredentialActionContext {
-	readonly agentId: string;
+	/** A new agent's provider, before it has a projection or an Agent. */
+	readonly provider?: Provider;
 	readonly backendProfileId: string;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
 	readonly action: AgentRuntimeCredentialAction;
@@ -140,12 +140,12 @@ function createRegisteredLoginPreparation({
 }
 
 /** Resolve credential material only after the action has observed its exact
- * runtime route. The UI contributes the selected credential id; provider
- * comes from the typed projection, and the route says whose login it is:
- * an app account on this computer's backend, or a login a remote backend
- * registered on its host. */
+ * runtime route: a switch's, or a new agent's launch. The UI contributes the
+ * selected credential id; provider comes from the launch or the typed
+ * projection, and the route says whose login it is: an app account on this
+ * computer's backend, or a login a remote backend registered on its host. */
 export function resolveAgentRuntimeCredentialPreparation({
-	agentId,
+	provider: launchProvider,
 	backendProfileId,
 	routeAuthority,
 	action,
@@ -153,7 +153,8 @@ export function resolveAgentRuntimeCredentialPreparation({
 	agent,
 	accounts,
 }: AgentRuntimeCredentialActionContext): AgentRuntimeCredentialPreparation {
-	const provider = projectionContext?.agent.providerId ?? agent?.provider;
+	const provider =
+		launchProvider ?? projectionContext?.agent.providerId ?? agent?.provider;
 	if (!provider) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
@@ -176,7 +177,6 @@ export function resolveAgentRuntimeCredentialPreparation({
 		throw new Error("credential_reference_unavailable");
 	}
 	return createAgentRuntimeCredentialPreparation({
-		agentId,
 		provider,
 		backendProfileId,
 		account,

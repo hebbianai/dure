@@ -26,7 +26,9 @@ export function waitingPrompts({ rows, activeTurn }) {
   for (const { item } of rows) {
     const { body, clientMessageId } = item;
     if (typeof clientMessageId !== "string") continue;
-    if (item.turnId === activeTurn.turnId && body.type === "message" && body.role === "user") {
+    // The person's message or Dure's notice: what the agent was given.
+    const given = (body.type === "message" && body.role === "user") || body.type === "notice";
+    if (item.turnId === activeTurn.turnId && given) {
       prompts.add(clientMessageId);
     } else if (body.type === "provider_evidence" && body.kind === PROMPT_STATE_EVIDENCE) {
       // The newest row decides: one whose value names no state ends a wait.

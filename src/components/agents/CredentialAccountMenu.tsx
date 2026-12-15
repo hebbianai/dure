@@ -1,6 +1,7 @@
 import { Check, Clock3, Plus, RotateCw } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import {
 	DropdownMenu,
@@ -29,20 +30,6 @@ import { PROVIDERS, type Provider } from "@/types";
 
 /** A row, the provider's default login (`id` null) among them. */
 type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
-
-/** `text` with `name` kept on one line: a browser also breaks after the
- * hyphen of a name such as "build-box". */
-function KeepWhole({ text, name }: { text: string; name?: string }) {
-	const at = name ? text.indexOf(name) : -1;
-	if (!name || at < 0) return text;
-	return (
-		<>
-			{text.slice(0, at)}
-			<span className="whitespace-nowrap">{name}</span>
-			{text.slice(at + name.length)}
-		</>
-	);
-}
 
 /** The status line of a login a backend observed, when its windows say
  * nothing: signed out, or nothing known yet. While the backend is still

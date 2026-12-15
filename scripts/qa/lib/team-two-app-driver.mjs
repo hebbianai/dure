@@ -97,7 +97,8 @@ async function listening(port, deadline) {
 
 /** One app's window, over its own tauri-driver. */
 class Window {
-  /** `notify`: the app's Notify calls are logged, and drawn on the display. */
+  /** `notify`: the app's notifications and their withdrawal are logged on
+   * its session bus, and drawn on the display. */
   constructor(who, { notify = false } = {}) {
     this.who = who;
     if (notify) {

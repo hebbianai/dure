@@ -470,7 +470,11 @@ fn input_wait(reason: Option<AgentInputReason>) -> ChildOutcomeV1 {
     match reason {
         Some(AgentInputReason::TerminalDialog) => ChildOutcomeV1::DialogOpen,
         Some(AgentInputReason::HeldPrompts) => ChildOutcomeV1::HeldPrompts,
-        Some(AgentInputReason::Unknown) | None => ChildOutcomeV1::InputRequired,
+        // A first-run question the child's launch asked for waits on a
+        // person like any other input.
+        Some(AgentInputReason::FirstRunPrompt | AgentInputReason::Unknown) | None => {
+            ChildOutcomeV1::InputRequired
+        }
     }
 }
 
@@ -585,6 +589,7 @@ async fn deliver_outcome(
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
                 marker: observed.marker,
                 outcome: observed.outcome,
+                agent_id: child.agent_id.clone(),
                 name: child.name.clone(),
                 markdown,
             }),
@@ -1137,7 +1142,7 @@ pub(crate) fn result_message(
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcomeV1::DialogOpen => format!(
-            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
         // Tracked and inbox messages are agent prompts the text holds, and
         // each one sent again joins them. A plain guarded send is refused
@@ -1653,7 +1658,7 @@ mod tests {
             ),
             (
                 ChildOutcomeV1::HeldPrompts,
-                "fix-12 has unsent text holding messages",
+                "fix-12 has an unsent draft",
                 "has unsent text at its prompt that holds the tracked and inbox messages sent to it; only a person can send or clear it in its terminal",
             ),
             (

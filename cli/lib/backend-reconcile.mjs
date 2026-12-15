@@ -36,6 +36,27 @@ function reconciliationError(error) {
   };
 }
 
+/**
+ * What `dure backend reconcile|activate` asks for: the profile it names and
+ * the activation, null for a reconcile. `activate` puts this CLI's bundle in
+ * place of the running backend, but not in place of a newer release unless
+ * `--allow-downgrade` says so. `refuse` is called when the options don't fit.
+ */
+export function backendReconcileRequest(subcommand, opts, refuse) {
+  const activation = subcommand === "activate"
+    ? { allowDowngrade: opts.rest[1] === "--allow-downgrade" }
+    : null;
+  if (
+    opts.rest.length !== (activation?.allowDowngrade ? 2 : 1) ||
+    (opts.backendSpecified && !opts.backend) ||
+    opts.timeoutMs !== undefined ||
+    opts.probeBudgetMs !== undefined
+  ) {
+    refuse();
+  }
+  return { explicitId: opts.backendSpecified ? opts.backend : undefined, activation };
+}
+
 export async function runBackendReconcileFromCli({
   explicitId,
   json,

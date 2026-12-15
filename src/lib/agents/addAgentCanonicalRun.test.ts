@@ -76,8 +76,8 @@ vi.mock("@/lib/ipc/dureAgentRun", async (importOriginal) => ({
 }));
 
 import {
-	prepareCanonicalAddAgentRun,
-	runCanonicalAddAgentPresenting,
+	prepareCanonicalAddAgentRun as prepareRun,
+	runCanonicalAddAgentPresenting as runPresenting,
 	runPreparedCanonicalAddAgentPresenting,
 	supportsCanonicalAddAgentRun,
 } from "@/lib/agents/addAgentCanonicalRun";
@@ -101,6 +101,18 @@ beforeEach(() => {
 });
 
 const paneTarget = { spaceId: "space-1", windowLabel: "main" };
+
+/** A local project's agents run on this computer's backend: never null. */
+function started<T>(value: T | null): T {
+	if (value === null) throw new Error("no backend took the Run");
+	return value;
+}
+const prepareCanonicalAddAgentRun = async (
+	...input: Parameters<typeof prepareRun>
+) => started(await prepareRun(...input));
+const runCanonicalAddAgentPresenting = async (
+	...input: Parameters<typeof runPresenting>
+) => started(await runPresenting(...input));
 
 describe("canonical Run request", () => {
 	it("freezes the selected existing branch instead of repository HEAD", async () => {
@@ -557,6 +569,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
 					branch: "agent/fix-x",
@@ -610,6 +623,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 			{
 				projectPath: "/tmp/p",
+				executionTarget: routeAuthority.target,
 				presentationWorktree: { kind: "project_root" },
 			},
 		);
@@ -701,6 +715,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 				expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 				{
 					projectPath: "/tmp/p",
+					executionTarget: routeAuthority.target,
 					presentationWorktree: { kind: "project_root" },
 					spaceId: "space-1",
 					windowLabel: "main",
@@ -729,6 +744,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
 					branch: "agent/fix-x",
@@ -828,7 +844,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 		);
 		expect(presentManagedRunInBackground).toHaveBeenCalledWith(
 			expect.objectContaining({ agentId: "agent-history-1" }),
-			{ projectPath: "/tmp/p", presentationWorktree },
+			{ projectPath: "/tmp/p", route: routeAuthority, presentationWorktree },
 		);
 	});
 
