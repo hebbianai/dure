@@ -468,15 +468,21 @@ where
             .map(Some)
     }
 
+    /// Queues `intent`; `from`, an agent on another backend, only for input
+    /// this backend's own link gives (#1799).
     pub(crate) async fn enqueue_turn(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
     ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self.store.enqueue_agent_turn(intent, origin).await?;
+        let receipt = self
+            .store
+            .enqueue_agent_turn_from(intent, origin, from)
+            .await?;
         self.publish_after_commit(
             intent.interaction_session_id.clone(),
             receipt.timeline_cursor.clone(),

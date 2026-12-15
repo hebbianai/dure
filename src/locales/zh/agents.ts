@@ -334,6 +334,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.notice.stopped.other": "{names}：已停止",
 	"agents.chat.notice.many": "{count} 个运行需要查看",
 	"agents.chat.notice.dismiss": "关闭通知",
+	"agents.chat.notice.remoteMessage": "来自 {sender} 的消息",
 	"agents.chat.dureSend.fromAgent": "由 {name} 通过 dure send 发送",
 	"agents.chat.dureSend.unregistered": "从已注册代理之外通过 dure send 发送",
 	"agents.chat.dureSend.label": "{sender} · 标签：{label}",

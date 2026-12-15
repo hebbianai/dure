@@ -163,7 +163,7 @@ enum Shown {
         created: i64,
         message: Value,
     },
-    Boundary(AgentTimelineItemDraftV1),
+    Boundary(Box<AgentTimelineItemDraftV1>),
 }
 
 impl Shown {
@@ -213,11 +213,11 @@ pub(super) async fn history_window(
             let (id, created) = oldest
                 .clone()
                 .ok_or_else(|| provider_error(SessionError::Limit))?;
-            newest_first.push(Shown::Boundary(history_boundary(
+            newest_first.push(Shown::Boundary(Box::new(history_boundary(
                 &id,
                 created,
                 AgentTimelineItemBodyV1::history_window(None),
-            )?));
+            )?)));
         }
         if let (Some(oldest), Some(cursor)) = (page.messages.first(), pages.next_cursor()) {
             cursors.push((created_at_ms(oldest)?, cursor.to_owned()));
@@ -275,7 +275,7 @@ pub(super) async fn history_window(
             .find_map(Shown::message)
             .ok_or_else(|| protocol_error("history window holds no message"))?;
         let boundary = history_boundary(newer, created, body)?;
-        newest_first.push(Shown::Boundary(boundary));
+        newest_first.push(Shown::Boundary(Box::new(boundary)));
     }
     if ordered {
         let mut places = lock(places);
@@ -292,7 +292,7 @@ pub(super) async fn history_window(
     for shown in newest_first.into_iter().rev() {
         match shown {
             Shown::Message { message, .. } => items.extend(message_items(&message, turns)?),
-            Shown::Boundary(boundary) => items.push(boundary),
+            Shown::Boundary(boundary) => items.push(*boundary),
         }
     }
     Ok(HistoryWindow {

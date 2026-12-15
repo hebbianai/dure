@@ -334,6 +334,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.notice.stopped.other": "{names}: 停止",
 	"agents.chat.notice.many": "確認が必要な実行 {count} 件",
 	"agents.chat.notice.dismiss": "通知を閉じる",
+	"agents.chat.notice.remoteMessage": "{sender} からのメッセージ",
 	"agents.chat.dureSend.fromAgent": "{name} が dure send で送信",
 	"agents.chat.dureSend.unregistered": "登録済みエージェントの外から dure send で送信",
 	"agents.chat.dureSend.label": "{sender} · ラベル: {label}",

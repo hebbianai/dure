@@ -333,6 +333,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.notice.stopped.other": "{names} 중지됨",
 	"agents.chat.notice.many": "확인할 실행 {count}개",
 	"agents.chat.notice.dismiss": "알림 닫기",
+	"agents.chat.notice.remoteMessage": "{sender}에게서 온 메시지",
 	"agents.chat.dureSend.fromAgent": "{name}에서 dure send로 보냄",
 	"agents.chat.dureSend.unregistered": "등록된 에이전트 밖에서 dure send로 보냄",
 	"agents.chat.dureSend.label": "{sender} · 라벨: {label}",

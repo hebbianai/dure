@@ -135,6 +135,19 @@ function framedShown(message: InboxWakeMessageV1): {
 	};
 }
 
+/** What another machine wrote, in a message a link framed for an agent: its
+ * first line, and the rest; nothing when the message quotes nothing. Never
+ * the frame, which names the sender by ID. */
+export function framedMessagePreview(markdown: string): {
+	title: string;
+	text: string;
+} {
+	const quote = remoteQuote(markdown);
+	if (!quote) return { title: "", text: "" };
+	const { line, rest } = opening(quote.text);
+	return { title: line, text: rest };
+}
+
 /** What a wake is called without its messages. */
 export function inboxWakeLabel(count: number): string {
 	return count === 1
