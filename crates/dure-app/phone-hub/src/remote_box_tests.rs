@@ -121,6 +121,7 @@ pub(crate) fn sessions_reaching(remotes: Arc<dyn RemoteBoxes>) -> LocalSessions 
         unplaced: Arc::new(NoUnplacedAgents),
         rows: None,
         live_states: false,
+        recovery: Arc::new(crate::host::NoAgentRecovery),
     }
 }
 

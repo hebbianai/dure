@@ -15,6 +15,7 @@ use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::watch::{Change, Changes as _, WatchPace};
+use dure_app::AgentInputOriginV1;
 use dure_hub_protocol::frame;
 use serde_json::Value;
 use std::io::{self, Read as _, Write as _};
@@ -81,9 +82,10 @@ impl<L: ChatBackend> ChatBackend for ChatsByProfile<L> {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         self.backend(profile_id)
-            .request(profile_id, operation, body, within)
+            .request(profile_id, operation, body, within, origin)
     }
 
     fn subscribe(
@@ -122,6 +124,7 @@ impl ChatBackend for ScreenChats {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         let question = |within_ms| {
             let request = ChatRequest {
@@ -129,6 +132,7 @@ impl ChatBackend for ScreenChats {
                 operation: operation.to_string(),
                 body,
                 within_ms,
+                input_origin: origin,
             };
             frame::encode(&request, wire::MAX_REQUEST_BYTES)
         };
@@ -197,6 +201,7 @@ pub fn answer_request(stream: UnixStream, backend: &dyn ChatBackend) {
         &request.operation,
         request.body,
         Duration::from_millis(request.within_ms),
+        request.input_origin,
     );
     let _ = tell(&mut stream, answered);
 }

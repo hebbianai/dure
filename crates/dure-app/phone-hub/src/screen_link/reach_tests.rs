@@ -15,6 +15,7 @@ use crate::server::{CatalogSource as _, LocalSessions};
 use crate::terminal_width::tests::{ack, fence, hello, receipt, resize};
 use crate::test_hub::{PhoneStream, TestHub};
 use crate::watch::{Change, Changes as _};
+use dure_app::AgentInputOriginV1;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -296,6 +297,8 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
 #[derive(Default)]
 struct Backend {
     asked: Mutex<Vec<String>>,
+    /// The origin each request came with.
+    origins: Mutex<Vec<Option<AgentInputOriginV1>>>,
     /// The watches it serves. Each is dropped with its subscription.
     watches: Mutex<Vec<ChangeTeller>>,
     subscribed: Arc<()>,
@@ -308,8 +311,10 @@ impl ChatBackend for Backend {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         assert!(within <= PATIENCE);
+        self.origins.lock().unwrap().push(origin);
         let mut asked = self.asked.lock().unwrap();
         asked.push(format!("{profile_id} {operation}"));
         if operation == "refused" {
@@ -424,7 +429,13 @@ fn a_request_goes_to_the_backend_the_agent_is_on() {
     let (own, chats, _) = chats(&hub);
     let (desktop, reached) = desktop();
     let send = |profile_id: &str, operation: &str| {
-        chats.request(profile_id, operation, json!({ "text": "hi" }), PATIENCE)
+        chats.request(
+            profile_id,
+            operation,
+            json!({ "text": "hi" }),
+            PATIENCE,
+            None,
+        )
     };
 
     // Nobody was asked, so the phone may send it again.
@@ -445,6 +456,33 @@ fn a_request_goes_to_the_backend_the_agent_is_on() {
     assert!(reached.chats.asked().is_empty());
 }
 
+/// The person's mark on a phone's message crosses the screen with its chat
+/// request and reaches the screen's backend as the hub gave it. A watch
+/// carries none, and this computer's own backend is asked in process
+/// (#2239).
+#[test]
+fn a_phones_mark_crosses_the_screen_only_with_its_chat_request() {
+    let hub = Hub::hosting();
+    let (own, chats, _) = chats(&hub);
+    let (desktop, reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let person = Some(AgentInputOriginV1::Person);
+    for origin in [person, None] {
+        chats
+            .request("remote", "send", json!({}), PATIENCE, origin)
+            .unwrap();
+    }
+    let _watch = chats.subscribe("remote", json!({}), PATIENCE).unwrap();
+    assert_eq!(*reached.chats.origins.lock().unwrap(), [person, None]);
+    assert_eq!(reached.chats.asked(), ["remote send", "remote send"]);
+    assert_eq!(reached.chats.watched(), 1);
+
+    chats
+        .request(LOCAL_PROFILE, "send", json!({}), PATIENCE, person)
+        .unwrap();
+    assert_eq!(*own.origins.lock().unwrap(), [person]);
+}
+
 /// The screen took the request and left: it may have acted on it, so the phone
 /// must not be told that nothing was done.
 #[test]
@@ -453,7 +491,7 @@ fn a_request_the_screen_took_and_lost_is_not_called_undone() {
     let (_own, chats, _) = chats(&hub);
     let (mut control, _) = hub.control_serving("stable", "g-1", wire::CHAT_REQUEST);
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| chats.request("remote", "send", Value::Null, PATIENCE));
+        let sent = scope.spawn(|| chats.request("remote", "send", Value::Null, PATIENCE, None));
         let stream_id = loop {
             match frame::read(&mut control, wire::MAX_CONTROL_BYTES).unwrap() {
                 wire::ToScreen::Open { stream_id, .. } => break stream_id,

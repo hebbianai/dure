@@ -425,11 +425,11 @@ vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 vi.mock("@/components/agents/chat/StructuredAgentChatSurface", () => ({
 	StructuredAgentChatSurface: (props: {
 		session: { agentId: string };
-		attachmentsEnabled?: boolean;
+		attachmentTarget?: { kind: string };
 		disabled?: boolean;
 		onReady?: () => void;
 	}) => {
-		const { session, attachmentsEnabled, onReady } = props;
+		const { session, attachmentTarget, onReady } = props;
 		mocks.chatProps = props;
 		useEffect(() => {
 			mocks.chatReady = onReady;
@@ -440,7 +440,7 @@ vi.mock("@/components/agents/chat/StructuredAgentChatSurface", () => ({
 			<div
 				data-testid="chat-view"
 				data-agent-id={session.agentId}
-				data-attachments={String(attachmentsEnabled)}
+				data-attachments={attachmentTarget?.kind}
 			/>
 		);
 	},
@@ -1243,7 +1243,7 @@ describe("AgentSessionWindowRoot", () => {
 
 		const chat = screen.getByTestId("chat-view");
 		expect(chat.dataset.agentId).toBe("agent-1");
-		expect(chat.dataset.attachments).toBe("true");
+		expect(chat.dataset.attachments).toBe("this_computer");
 		expect(mocks.chatSession).toHaveBeenCalledWith("agent-1", chatProfile);
 		expect(screen.queryByTestId("terminal-view")).toBeNull();
 		expect(

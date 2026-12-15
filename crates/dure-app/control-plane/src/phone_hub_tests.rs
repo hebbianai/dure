@@ -937,6 +937,7 @@ impl ChatBackend for Reaching {
         _: &str,
         _: Value,
         _: Duration,
+        _: Option<dure_app::AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         self.0.lock().unwrap().push(profile_id.to_string());
         Err(BackendFailure {

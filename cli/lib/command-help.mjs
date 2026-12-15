@@ -57,6 +57,9 @@ export function commandUsage(group, name) {
 
 const listedRows = (group) => group.rows.filter((row) => !row.unlisted);
 
+/** The group's listed rows, as `dure --help` lists them. */
+export const formatGroupRows = (group) => formatCommandRows(listedRows(group));
+
 /** The group's notes about the group, or about a subcommand `about` accepts. */
 const notesAbout = (group, about) =>
   (group.notes ?? []).filter((note) => !note.about || note.about.some(about));

@@ -142,6 +142,7 @@ impl ChatBackend for BackendChats {
         operation: &str,
         body: Value,
         within: Duration,
+        origin: Option<dure_app::AgentInputOriginV1>,
     ) -> Result<Value, BackendFailure> {
         let backend = self.backend()?;
         let permit = backend
@@ -153,8 +154,9 @@ impl ChatBackend for BackendChats {
         let operation = operation.to_string();
         let work = Box::pin(async move {
             // The phone reads notices as the person's messages until its
-            // rows read them typed (#2012).
-            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7, None)
+            // rows read them typed (#2012). Its own sends are the person's
+            // (#2239), which the hub says.
+            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)

@@ -207,17 +207,19 @@ impl DureBackendTransportState {
     /// One request on a profile's selected backend for a native caller (the
     /// phone hub's chat, `hub::agent_chat`), answered with the operation's
     /// result. The same admission, capability check and recovery as a
-    /// request from the screen.
+    /// request from the screen. `input_origin` marks a phone's message as the
+    /// person's own ([`Self::request`]).
     pub(crate) async fn request_result(
         &self,
         profile_id: &str,
         operation: &str,
         body: Value,
+        input_origin: Option<AgentInputOriginV1>,
     ) -> Result<Value, DureBackendTransportError> {
         let route = DureBackendRouteV1::Selected {
             profile_id: Some(profile_id.to_string()),
         };
-        self.request(&app_root()?, &route, operation, body)
+        self.request(&app_root()?, &route, operation, body, input_origin)
             .await
             .map(|response| response.result)
     }
@@ -243,20 +245,9 @@ impl DureBackendTransportState {
         subscription::open_native_subscription(&app_root()?, self, &route, body).await
     }
 
-    async fn request(
-        &self,
-        root: &Path,
-        route: &DureBackendRouteV1,
-        operation: &str,
-        body: Value,
-    ) -> Result<DureBackendTransportResult, DureBackendTransportError> {
-        self.request_marked(root, route, operation, body, None)
-            .await
-    }
-
-    /// [`Self::request`] for turn input that `input_origin` marks as the
+    /// One request on `route`. `input_origin` marks turn input as the
     /// person's own, which reaches a backend that reads the mark.
-    async fn request_marked(
+    async fn request(
         &self,
         root: &Path,
         route: &DureBackendRouteV1,
@@ -621,7 +612,7 @@ pub async fn dure_backend_request<R: tauri::Runtime>(
     )?;
     let root = app_root()?;
     state
-        .request_marked(&root, &route, &operation, body, input_origin)
+        .request(&root, &route, &operation, body, input_origin)
         .await
 }
 
@@ -1062,6 +1053,7 @@ mod tests {
                 &first_route,
                 "client_view.authority.read",
                 request_body(),
+                None,
             )
             .await;
         let second = state
@@ -1070,6 +1062,7 @@ mod tests {
                 &second_route,
                 "client_view.authority.read",
                 request_body(),
+                None,
             )
             .await;
         for result in [first.unwrap(), second.unwrap()] {
@@ -1132,7 +1125,7 @@ mod tests {
                 ..DureBackendTransportState::default()
             };
             state
-                .request_marked(
+                .request(
                     root,
                     &selected_route("local"),
                     "agent_conversation.start_turn",
@@ -1206,6 +1199,7 @@ mod tests {
                 json!({ "schemaVersion": 1, "namespace": {
                     "tenantId": "tenant", "userId": "user", "clientId": "client"
                 }}),
+                None,
             )
             .await
             .unwrap();
@@ -1272,6 +1266,7 @@ mod tests {
                 },
                 "client_view.authority.read",
                 json!({ "schemaVersion": 1 }),
+                None,
             )
             .await
             .unwrap_err();
@@ -1330,6 +1325,7 @@ mod tests {
                 },
                 "client_view.authority.read",
                 json!({ "schemaVersion": 1 }),
+                None,
             )
             .await
             .unwrap();
@@ -1374,6 +1370,7 @@ mod tests {
                 &selected_route("local"),
                 "client_view.authority.read",
                 json!({ "schemaVersion": 1 }),
+                None,
             )
             .await
             .unwrap();
@@ -1410,7 +1407,7 @@ mod tests {
             "schemaVersion": 1,
             "spawnOperationId": "spawn-1"
         });
-        let request = state.request(root, &route, "dispatch.stop.status", body);
+        let request = state.request(root, &route, "dispatch.stop.status", body, None);
         tokio::pin!(request);
 
         let premature = tokio::time::timeout(Duration::from_millis(50), &mut request).await;
@@ -1500,6 +1497,7 @@ mod tests {
                 json!({ "schemaVersion": 1, "namespace": {
                     "tenantId": "tenant", "userId": "user", "clientId": "client"
                 }}),
+                None,
             )
             .await
             .unwrap();
@@ -1555,7 +1553,7 @@ mod tests {
             ..DureBackendTransportState::default()
         };
         let result = state
-            .request(root, &selected_route("local"), operation, body)
+            .request(root, &selected_route("local"), operation, body, None)
             .await;
         let cached = state.has_cached_connection("local").await;
         server.await.unwrap();
@@ -1638,6 +1636,7 @@ mod tests {
                     "cursor": null,
                     "limit": 100,
                 }),
+                None,
             ),
         )
         .await
@@ -1655,6 +1654,7 @@ mod tests {
                 &route,
                 "agent_runtime.transition",
                 json!({ "schemaVersion": 1 }),
+                None,
             ),
         )
         .await;
@@ -1712,6 +1712,7 @@ mod tests {
                 &selected_route("local"),
                 "client_view.authority.read",
                 json!({ "schemaVersion": 1 }),
+                None,
             )
             .await
             .unwrap_err();
@@ -1813,6 +1814,7 @@ done
                 json!({ "schemaVersion": 1, "namespace": {
                     "tenantId": "tenant", "userId": "user", "clientId": "client"
                 }}),
+                None,
             )
             .await
             .unwrap();
@@ -1853,6 +1855,7 @@ done
                 json!({ "schemaVersion": 1, "namespace": {
                     "tenantId": "tenant", "userId": "user", "clientId": "client"
                 }}),
+                None,
             )
             .await
             .unwrap();
@@ -1904,6 +1907,7 @@ done
                 &selected_route("local"),
                 "client_view.authority.read",
                 json!({ "schemaVersion": 1 }),
+                None,
             )
             .await
             .unwrap_err();

@@ -34,7 +34,7 @@ use dure_phone_hub::conversation::{
     TranscriptRequest,
 };
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::host::{LocalBox, NoUnplacedAgents};
+use dure_phone_hub::host::{LocalBox, NoAgentRecovery, NoUnplacedAgents};
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
@@ -195,13 +195,19 @@ impl Watched {
             crate::ensure_backend_root(home.path()).unwrap(),
             "generation-1",
         );
+        // One clock for the watch and the rows it keeps with the hub.
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let read_clock = {
+            let clock = Arc::clone(&clock);
+            move || clock.load(Ordering::SeqCst)
+        };
+        hosts
+            .state
+            .phone_hub
+            .time_rows_by(Arc::new(read_clock.clone()));
         hosts.state.phone_hub.host(Weak::new()).await.unwrap();
         turn_on(&hosts.state.phone_hub, &relay()).await;
-        let clock = Arc::new(AtomicU64::new(1_000_000));
-        let watch = AlertWatch::start(&hosts.state, true, {
-            let clock = Arc::clone(&clock);
-            Arc::new(move || clock.load(Ordering::SeqCst))
-        });
+        let watch = AlertWatch::start(&hosts.state, true, Arc::new(read_clock));
         Self {
             hosts,
             home,
@@ -377,6 +383,7 @@ impl Watched {
                 Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
                 hosting.kept.layout(),
                 Arc::new(NoUnplacedAgents),
+                Arc::new(NoAgentRecovery),
             )
         };
         let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
@@ -402,6 +409,7 @@ impl Watched {
                 Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
                 hosting.kept.layout(),
                 Arc::new(NoUnplacedAgents),
+                Arc::new(NoAgentRecovery),
             )
         };
         let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
@@ -1497,7 +1505,7 @@ async fn without_a_push_service_the_watch_does_not_run() {
 }
 
 /// A sign-in account recovery moves is no wait. One it lists and has not
-/// taken waits 45 s from the watch's first sight, and one it stopped on is a
+/// taken waits 45 s from the readers' first sight, and one it stopped on is a
 /// wait at once (design 5.4).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_recovery_takes_is_no_wait_until_it_gives_up() {
