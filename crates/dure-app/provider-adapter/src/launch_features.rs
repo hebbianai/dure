@@ -4,10 +4,12 @@
 //! which names a provider offers and what each one sets, so every launch path
 //! reads the same answer and an unknown name sets nothing.
 //!
-//! A Chat launch sets the environment on the provider's process. A terminal
-//! launch has no such carrier through Hmux, so it composes the environment
-//! into the one settings document the provider reads (`env` in Claude's
-//! `--settings`); a feature of a provider without one needs its carrier first.
+//! A terminal launch composes the environment into the one settings document
+//! the provider reads (`env` in Claude's `--settings`), since Hmux carries no
+//! provider environment; a feature of a provider without one needs its
+//! carrier first. Chat launches set none: Claude Code 2.1.346 runs its
+//! stream-json conversations with the ordinary tools whatever the variable
+//! says, so the features stay terminal-only until a Chat path exists (#2159).
 
 use std::collections::BTreeMap;
 
@@ -50,7 +52,7 @@ pub fn native_provider_offers_launch_feature(
 
 /// The environment `features` set for a launch of `provider_id`. A name the
 /// provider does not offer sets nothing.
-pub fn native_provider_launch_feature_environment<'a>(
+fn native_provider_launch_feature_environment<'a>(
     provider_id: &ProviderIdV1,
     features: impl IntoIterator<Item = &'a ProviderLaunchFeatureIdV1>,
 ) -> BTreeMap<String, String> {

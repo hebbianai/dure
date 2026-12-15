@@ -68,6 +68,16 @@ pub enum AgentStartupGate {
     /// The provider found no usable sign-in for its account, missing or
     /// expired, and asks the person to sign in.
     Login,
+    /// A first-run question the launcher read from provider state before it
+    /// started the provider, such as whether to trust the folder or to turn
+    /// on a feature the launch asked for. The provider shows it before it
+    /// reports anything, so the Host takes it only while the provider has
+    /// reported nothing and shown no program status, and ends it at the
+    /// first of either. Hosts keep the kind to themselves and publish the
+    /// wait as a plain `input_required`, which every reader decodes.
+    /// Reporters send it to Hosts that select
+    /// `agent_state_report_first_run_prompt_v1`.
+    FirstRunPrompt,
 }
 
 impl AgentStartupGate {
@@ -75,7 +85,16 @@ impl AgentStartupGate {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Login => "login",
+            Self::FirstRunPrompt => "first_run_prompt",
         }
+    }
+
+    /// Whether a Host publishes the gate in `agent_runtime_state`. Readers
+    /// that predate a kind refuse the whole state, so only the kinds every
+    /// supported reader decodes are published.
+    #[must_use]
+    pub const fn is_published(self) -> bool {
+        matches!(self, Self::Login)
     }
 }
 

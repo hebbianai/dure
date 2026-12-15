@@ -98,9 +98,12 @@ pub(crate) enum LaunchPromptObservation {
     /// The provider asks a person for input before its first turn, so it is
     /// stopped ahead of the prompt.
     InputRequired,
+    /// The provider reported its own start or its program status: no
+    /// first-run prompt it shows before either holds it.
+    ProviderStarted,
 }
 
-/// What the start of a provider's first turn proves about its launch prompt.
+/// What the Hub watches the launched provider for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum LaunchPromptWatch {
     /// The turn start is the prompt taken up. Codex asks for sign-in before
@@ -111,14 +114,21 @@ pub(crate) enum LaunchPromptWatch {
     /// login and ends that same turn at sign-in when the login is missing or
     /// expired.
     TurnStartUnrefusedFor(Duration),
+    /// Any report of its own or its program status. A provider held by a
+    /// first-run prompt that it shows before it reports anything stays silent
+    /// until the watch ends.
+    ProviderStart,
 }
 
 pub(crate) type LaunchPromptObservationFuture<'a> =
     Pin<Box<dyn Future<Output = Option<LaunchPromptObservation>> + Send + 'a>>;
 
 /// Every first-run prompt is a question to the person: the provider waits and
-/// needs input. The gate's kind stays in the spawn receipt because the Host
-/// projection is provider-neutral.
+/// needs input. The Host takes it as a predicted first-run prompt, which the
+/// provider's next report or first program status ends, and publishes a plain
+/// `input_required`; a Host that predates that gets the plain report. Which
+/// prompt it is stays in the spawn receipt, because the Host projection is
+/// provider-neutral.
 fn startup_gate_report() -> hmux_client::AgentStateReport {
     hmux_client::AgentStateReport {
         approval_request: None,
@@ -135,7 +145,7 @@ fn startup_gate_report() -> hmux_client::AgentStateReport {
         expected_observation: None,
         background_work: false,
         scheduled_only: false,
-        startup_gate: None,
+        startup_gate: Some(hmux_client::AgentStartupGate::FirstRunPrompt),
         turn_failure: None,
         resolved_startup_gate: None,
     }
@@ -447,6 +457,7 @@ fn launch_prompt_step(
     watch: LaunchPromptWatch,
 ) -> LaunchPromptStep {
     match (launch_prompt_state(state, terminal_epoch), watch) {
+        (_, LaunchPromptWatch::ProviderStart) => provider_start_step(state, terminal_epoch),
         (LaunchPromptState::Pending, _) => LaunchPromptStep::Pending,
         (LaunchPromptState::TurnStarted, LaunchPromptWatch::TurnStart) => {
             LaunchPromptStep::Settled(Some(LaunchPromptObservation::TakenUp))
@@ -460,6 +471,26 @@ fn launch_prompt_step(
             LaunchPromptStep::Settled(Some(observation))
         }
         (LaunchPromptState::Gone, _) => LaunchPromptStep::Settled(None),
+    }
+}
+
+/// The provider's own start settles a provider-start watch: a report the
+/// Host folded from it, or a program status it reported. The Hub's own gate
+/// report comes only after this watch ends.
+fn provider_start_step(
+    state: &hmux_client::AgentRuntimeStateDescriptor,
+    terminal_epoch: &str,
+) -> LaunchPromptStep {
+    if state.terminal_epoch != terminal_epoch
+        || state.lifecycle == hmux_client::AgentRuntimeLifecycle::Exited
+    {
+        LaunchPromptStep::Settled(None)
+    } else if state.source == hmux_client::AgentRuntimeStateSource::ProviderEvent
+        || state.program_status.is_some()
+    {
+        LaunchPromptStep::Settled(Some(LaunchPromptObservation::ProviderStarted))
+    } else {
+        LaunchPromptStep::Pending
     }
 }
 
@@ -498,6 +529,43 @@ mod launch_prompt_tests {
             startup_gate: None,
             input_reason: None,
         }
+    }
+
+    /// A provider-start watch settles on the provider's own report, never on
+    /// the Hub's prediction, which the Host keeps under the baseline source.
+    #[test]
+    fn a_provider_start_watch_waits_out_the_hubs_own_prediction() {
+        let watch = |state: &AgentRuntimeStateDescriptor| {
+            launch_prompt_step(state, "terminal-1", LaunchPromptWatch::ProviderStart)
+        };
+        let predicted = AgentRuntimeStateDescriptor {
+            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
+            ..state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::InputRequired,
+                "0",
+            )
+        };
+        assert_eq!(watch(&predicted), LaunchPromptStep::Pending);
+        assert_eq!(
+            watch(&state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(Some(LaunchPromptObservation::ProviderStarted))
+        );
+        assert_eq!(
+            watch(&state(
+                Lifecycle::Exited,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(None)
+        );
     }
 
     fn read(state: &AgentRuntimeStateDescriptor) -> Option<Option<LaunchPromptObservation>> {
@@ -1643,6 +1711,7 @@ mod prompt_delivery_integration_tests {
                 attention,
                 working_ttl_ms: (activity == hmux_client::AgentRuntimeActivity::Working)
                     .then_some(86_400_000),
+                startup_gate: None,
                 ..startup_gate_report()
             };
             tokio::task::spawn_blocking(move || {
