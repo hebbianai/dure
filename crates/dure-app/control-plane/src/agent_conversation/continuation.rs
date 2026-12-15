@@ -271,7 +271,8 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
     // notifications; recovery's reader of the Host pass wakes the same owner
     // for them. The phone hub's watch reads the same pass for its alerts,
     // and nudges it through the hub. Child-result delivery reads it for the
-    // terminal children it keeps an inspection of.
+    // terminal children it keeps an inspection of, and the idle scan for the
+    // Hosts that no longer answer.
     let (native_wake, mut native_failures) = mpsc::unbounded_channel();
     let pass = tokio::spawn(host_pass::run(
         Arc::clone(&state),
@@ -279,6 +280,7 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             Box::new(agent_recovery::NativeFailures::new(native_wake)),
             Box::new(phone_hub::AlertWatch::new(&state)),
             Box::new(state.child_hosts.reader()),
+            Box::new(state.runtime_idle.host_reader()),
         ],
         state.phone_hub.nudges(),
     ));

@@ -8,8 +8,8 @@ use std::time::Duration;
 use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV1};
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-use tokio::time::Instant;
 
+use super::idle_hosts::{UnreadHostReader, UnreadHosts};
 use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_checkpoint, idle_policy};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
@@ -88,6 +88,8 @@ pub(crate) struct IdleRuntime {
     // A disable receipt waits for admitted work; observation never waits for a stop.
     admission: Mutex<()>,
     status: Mutex<IdleStatus>,
+    /// What the Host pass could not read, through the scan's reader of it.
+    hosts: Arc<UnreadHosts>,
 }
 
 #[derive(Serialize)]
@@ -163,7 +165,13 @@ impl IdleRuntime {
             seed,
             admission: Mutex::new(()),
             status: Mutex::new(status),
+            hosts: Arc::default(),
         }
+    }
+
+    /// The scan's reader of the Host pass.
+    pub(crate) fn host_reader(&self) -> UnreadHostReader {
+        self.hosts.reader()
     }
 
     fn refresh(&self, state: &ServiceState, status: &mut IdleStatus) {
@@ -231,6 +239,10 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             cursor = None;
             policy_revision = status.policy_revision;
         }
+        state
+            .runtime_idle
+            .hosts
+            .read_while(status.after_ms.is_some());
         let Some(after) = status.after_ms.map(Duration::from_millis) else {
             continue;
         };
@@ -460,16 +472,12 @@ pub(crate) async fn lock_stable_source(
 /// and the Host's idle age when the Host keeps the clock.
 type Captured = (IdleSource, HibernateBodyV1, Option<Duration>);
 
-/// How long the scan trusts that an Agent's Host generation is gone before it
-/// looks again. A gone generation does not come back. Looking again is how
-/// the successor of a rehost that finished meanwhile still gets published.
-const GONE_LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
-
 /// The Agents whose exact Host generation the scan found gone, missing or
 /// exited with no successor to publish, and why it could not observe them
-/// then. The scan does not inspect such a source again until its Agent's
-/// runtime changes or [`GONE_LOOK_AGAIN`] passes. In memory only: a
-/// restarted backend inspects each once.
+/// then. While the Host pass still cannot read that generation
+/// ([`UnreadHosts`]), the scan answers the Agent from this finding instead of
+/// asking Hmux again, and only tries to publish a successor. In memory only:
+/// a restarted backend inspects each once.
 #[derive(Default)]
 struct GoneSources(HashMap<AgentIdV1, GoneSource>);
 
@@ -480,16 +488,14 @@ type Source = (i64, AgentRuntimeBindingAuthorityV1);
 struct GoneSource {
     source: Source,
     reason: String,
-    found_at: Instant,
 }
 
 impl GoneSources {
-    /// Why the scan could not observe `source` when it found it gone, while
-    /// that finding stands.
+    /// Why the scan could not observe `source` when it found it gone.
     fn reason(&self, agent_id: &AgentIdV1, source: &Source) -> Option<&str> {
         self.0
             .get(agent_id)
-            .filter(|gone| gone.source == *source && gone.found_at.elapsed() < GONE_LOOK_AGAIN)
+            .filter(|gone| gone.source == *source)
             .map(|gone| gone.reason.as_str())
     }
 
@@ -503,7 +509,6 @@ impl GoneSources {
                     GoneSource {
                         source,
                         reason: reason.to_owned(),
-                        found_at: Instant::now(),
                     },
                 );
             }
@@ -514,8 +519,10 @@ impl GoneSources {
     }
 }
 
-/// Captures the Agent's idle source. With `gone`, a source whose Host
-/// generation the scan already found gone is answered from that finding.
+/// Captures the Agent's idle source. With `gone`, a source the scan already
+/// found gone, and that the Host pass still cannot read, is not inspected
+/// again: it fails with the reason it failed with then, unless a successor
+/// can be published now.
 async fn capture(
     state: &ServiceState,
     agent_id: &AgentIdV1,
@@ -523,15 +530,26 @@ async fn capture(
 ) -> Result<Captured, String> {
     let (_guard, selection, authority) = lock_stable_source(state, agent_id).await?;
     let Some(gone) = gone else {
-        return capture_locked(state, agent_id, selection, authority, &mut false).await;
+        return capture_locked(state, agent_id, selection, authority, None, &mut false).await;
     };
     let source = (selection.revision, authority.as_ref().clone());
-    if let Some(reason) = gone.reason(agent_id, &source) {
-        return Err(reason.to_owned());
-    }
+    let still_gone = match authority.as_ref() {
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } => gone
+            .reason(agent_id, &source)
+            .filter(|_| state.runtime_idle.hosts.unread(agent_id, native))
+            .map(str::to_owned),
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => None,
+    };
     let mut generation_gone = false;
-    let captured =
-        capture_locked(state, agent_id, selection, authority, &mut generation_gone).await;
+    let captured = capture_locked(
+        state,
+        agent_id,
+        selection,
+        authority,
+        still_gone.as_deref(),
+        &mut generation_gone,
+    )
+    .await;
     let gone_because = captured
         .as_ref()
         .err()
@@ -541,7 +559,9 @@ async fn capture(
     captured
 }
 
-/// The capture itself, under the Agent's operation lock. Sets
+/// The capture itself, under the Agent's operation lock. With `still_gone`,
+/// the source's Host generation is known gone and is not inspected; without
+/// a successor to publish, the capture fails with that reason. Sets
 /// `generation_gone` when the Host generation the source names is missing or
 /// exited and no successor was published.
 async fn capture_locked(
@@ -549,12 +569,16 @@ async fn capture_locked(
     agent_id: &AgentIdV1,
     mut selection: Box<AgentRuntimeSelectionV1>,
     mut authority: Box<AgentRuntimeBindingAuthorityV1>,
+    still_gone: Option<&str>,
     generation_gone: &mut bool,
 ) -> Result<Captured, String> {
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
     };
-    let inspected = inspect_native_source(state, &selection, native).await;
+    let inspected = match still_gone {
+        Some(_) => Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable),
+        None => inspect_native_source(state, &selection, native).await,
+    };
     // Healthy sessions retain the existing hot path. A retired or missing
     // descriptor needs durable successor publication before idle observation.
     let needs_publication = match &inspected {
@@ -569,6 +593,9 @@ async fn capture_locked(
         .await
         .map_err(|error| error.code)?;
     *generation_gone = needs_publication && !published;
+    if let (Some(reason), false) = (still_gone, published) {
+        return Err(reason.to_owned());
+    }
     let inspection = if published {
         let AgentRuntimeObservedV1::Stable {
             selection: published_selection,
@@ -769,10 +796,25 @@ mod tests {
         .to_string()
     }
 
+    /// One Host pass with only the idle scan's reader, while hmux prints
+    /// `receipt`.
+    async fn host_pass_reads(hosts: &crate::host_pass::tests::FakeHosts, receipt: &str) {
+        hosts.print(Some(receipt));
+        let mut reader = hosts.state.runtime_idle.host_reader();
+        crate::host_pass::HostPass::default()
+            .read(
+                &hosts.state,
+                &mut [&mut reader as &mut dyn crate::host_pass::HostReader],
+            )
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
-    async fn a_source_whose_host_generation_is_gone_is_inspected_again_only_after_an_hour() {
-        let hosts = crate::host_pass::tests::FakeHosts::new().await;
+    async fn a_gone_source_is_not_inspected_again_while_the_host_pass_cannot_read_it() {
+        let mut hosts = crate::host_pass::tests::FakeHosts::new().await;
         let agent = hosts.add("a", crate::host_pass::tests::OTHER).await;
+        hosts.state.runtime_idle.hosts.read_while(true);
         hosts.print(Some(&unreachable_session("a")));
         let mut gone = GoneSources::default();
         let found = capture(&hosts.state, &agent, Some(&mut gone))
@@ -780,8 +822,10 @@ mod tests {
             .unwrap_err();
         assert!(gone.0.contains_key(&agent), "{found}");
 
-        // Hmux would answer otherwise now, but the scan doesn't ask it.
-        hosts.print(Some("{}"));
+        // The pass finds its Host unreadable. Hmux would answer a show
+        // otherwise now, but the scan doesn't ask it.
+        let no_host = r#"{"results":[]}"#;
+        host_pass_reads(&hosts, no_host).await;
         let inspected = capture(&hosts.state, &agent, None).await.unwrap_err();
         assert_ne!(inspected, found);
         assert_eq!(
@@ -791,14 +835,20 @@ mod tests {
             found
         );
 
-        // An hour later it is inspected again, and what it shows then is kept.
-        let kept = gone.0.get_mut(&agent).unwrap();
-        kept.found_at = kept.found_at.checked_sub(GONE_LOOK_AGAIN).unwrap();
-        assert_eq!(
+        // Once the pass reads its Host healthy, the scan inspects it again.
+        hosts.show("a", crate::host_pass::tests::resting(1));
+        let mut reader = hosts.state.runtime_idle.host_reader();
+        crate::host_pass::HostPass::default()
+            .read(
+                &hosts.state,
+                &mut [&mut reader as &mut dyn crate::host_pass::HostReader],
+            )
+            .await
+            .unwrap();
+        assert!(
             capture(&hosts.state, &agent, Some(&mut gone))
                 .await
-                .unwrap_err(),
-            inspected
+                .is_err_and(|reason| reason != found)
         );
         assert!(!gone.0.contains_key(&agent));
     }
