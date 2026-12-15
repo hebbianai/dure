@@ -14,9 +14,11 @@ jobs:
     name: Windows compile check (probe)
     runs-on: windows-2025
     timeout-minutes: 120
+    # PowerShell finds Strawberry Perl, which OpenSSL's build needs; Git Bash
+    # puts its own perl first.
     defaults:
       run:
-        shell: bash
+        shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,11 +29,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Build OpenSSL with Strawberry Perl, as a PowerShell step would
-        run: echo 'C:\Strawberry\perl\bin' >> "$GITHUB_PATH"
       - name: Stand in for the sidecars and the helper resources
+        shell: bash
         run: |
-          which perl && perl -e 'print "$^X\n"'
           mkdir -p src-tauri/binaries src-tauri/resources/remote-git-checkout-helper
           : > src-tauri/binaries/hmux-runtime-x86_64-pc-windows-msvc.exe
           : > src-tauri/binaries/hmux-x86_64-pc-windows-msvc.exe
@@ -39,12 +39,16 @@ jobs:
           nproc || true
       - name: Cold check of the Windows program
         run: |
-          s=$(date +%s)
+          $s = Get-Date
+          (Get-Command perl).Source
           cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins --timings
-          echo "PROBE cold-bins $(( $(date +%s) - s ))s"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PROBE cold-bins {0:N0}s" -f ((Get-Date) - $s).TotalSeconds
       - name: Size of the target folder
+        shell: bash
         run: du -sh src-tauri/target src-tauri/target/debug/deps || true
       - name: Clean the local crates, as the Rust cache leaves them out
+        shell: bash
         run: |
           pkgs="$(cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml | node -e 'let d="";process.stdin.on("data",(c)=>{d+=c}).on("end",()=>{const m=JSON.parse(d);console.log(m.packages.filter((p)=>p.source===null).map((p)=>`-p ${p.name}@${p.version}`).join(" "))})')"
           echo "$pkgs"
@@ -53,10 +57,13 @@ jobs:
           echo "PROBE clean $(( $(date +%s) - s ))s"
       - name: Warm check of the Windows program
         run: |
-          s=$(date +%s)
+          $s = Get-Date
+          (Get-Command perl).Source
           cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins --timings
-          echo "PROBE warm-bins $(( $(date +%s) - s ))s"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PROBE warm-bins {0:N0}s" -f ((Get-Date) - $s).TotalSeconds
       - name: Clean the local crates again
+        shell: bash
         run: |
           pkgs="$(cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml | node -e 'let d="";process.stdin.on("data",(c)=>{d+=c}).on("end",()=>{const m=JSON.parse(d);console.log(m.packages.filter((p)=>p.source===null).map((p)=>`-p ${p.name}@${p.version}`).join(" "))})')"
           echo "$pkgs"
@@ -65,9 +72,11 @@ jobs:
           echo "PROBE clean $(( $(date +%s) - s ))s"
       - name: Warm check of every Windows target of the app
         run: |
-          s=$(date +%s)
+          $s = Get-Date
+          (Get-Command perl).Source
           cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --all-targets --timings
-          echo "PROBE warm-all-targets $(( $(date +%s) - s ))s"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "PROBE warm-all-targets {0:N0}s" -f ((Get-Date) - $s).TotalSeconds
       - name: Keep the timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
