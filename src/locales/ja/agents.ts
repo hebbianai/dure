@@ -355,6 +355,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "使用上限に達したら移動せずに待機します",
 	"agents.account.keepOnAccountFailed": "変更できませんでした。もう一度お試しください。",
 	"agents.account.interruptAndSwitchNow": "現在の作業を中断して今すぐ切り替え",
+	"agents.account.hostLoginsFailed": "{host} のアカウントを読み込めませんでした。",
 	"agents.account.loginOnHost": "このホストでログイン",
 	"agents.account.conversationStaysOnAccount": "{label} の会話は、始めたアカウントに残ります。別のアカウントを使うには、新しいエージェントを始めてください。",
 	"agents.account.pinnedFromFirstRun": "初回起動から選択したアカウントに固定されます。",

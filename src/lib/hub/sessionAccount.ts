@@ -4,9 +4,11 @@
  * # Why these read the selector's own sources
  *
  * The phone's account sheet is the desktop account selector seen from away:
- * the same pool (`accounts` for the session's provider), the same current
- * account (`agentCredentialReferenceId`), the same queued switch, and the
- * same usage meter (`providerAccountMeter`), with the separate limits its
+ * the same pool (`agentAccountChoices`: this computer's accounts for the
+ * session's provider, or the logins the remote backend running it
+ * registered), the same current account (`agentCredentialReferenceId`), the
+ * same queued switch, and the same usage meter (`providerAccountMeter`, or
+ * what that backend observed of its logins), with the separate limits its
  * account rows list (a model's own weekly window). Deriving any of them again
  * here would let the two screens disagree about which account a session is
  * on, or which one still has room.
@@ -24,6 +26,7 @@
 
 import { agentRanAccountIds } from "@/lib/agents/accountAgentRuns";
 import type { RecoveryProfile } from "@/lib/agents/accountRecoveryContract";
+import { appAccountChoices } from "@/lib/agents/agentAccountChoices";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import {
 	supportsAccounts,
@@ -38,9 +41,14 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import {
 	type AccountUsageMeter,
 	providerAccountMeter,
+	registeredLoginMeter,
 	tightestSeparateLimit,
 } from "@/lib/usage/accountUsageMeter";
 import { separateLimitReading } from "@/lib/usage/usageMeter";
+import type {
+	AccountChoice,
+	AccountChoices,
+} from "@/lib/agents/registeredLoginAccounts";
 import type { AccountProfile, Agent } from "@/types";
 
 type AccountAgent = Pick<
@@ -87,15 +95,11 @@ function pendingAccountSwitch(agent: AccountAgent) {
 		: undefined;
 }
 
-function poolFor(agent: AccountAgent, accounts: readonly AccountProfile[]) {
-	return accounts.filter((account) => account.provider === agent.provider);
-}
-
-/** The selector's current account: a reference outside the pool reads as the
- * default, exactly as the toolbar draws it. */
-function currentAccount(agent: AccountAgent, pool: readonly AccountProfile[]) {
-	const id = agentCredentialReferenceId(agent);
-	return id ? pool.find((account) => account.id === id) : undefined;
+/** The pool's choice an ID names, as the selector finds it. */
+function choiceIn(pool: AccountChoices, id: string | null | undefined) {
+	return id
+		? pool.choices.find((choice) => choice.id === pool.choiceOf(id))
+		: undefined;
 }
 
 /** The account line a catalog entry carries, or nothing when the phone may not switch it. */
@@ -104,8 +108,8 @@ export function sessionAccountSummary(
 	accounts: readonly AccountProfile[],
 ): SessionAccountSummary | undefined {
 	if (!sessionAccountSwitchable(agent)) return undefined;
-	const pool = poolFor(agent, accounts);
-	const current = currentAccount(agent, pool);
+	const pool = appAccountChoices(agent.provider, accounts);
+	const current = choiceIn(pool, agentCredentialReferenceId(agent));
 	const pending = pendingAccountSwitch(agent);
 	const pendingTarget = pending?.targetCredentialId ?? null;
 	return {
@@ -116,9 +120,7 @@ export function sessionAccountSummary(
 						pendingTarget === null
 							? {}
 							: {
-									label:
-										pool.find((account) => account.id === pendingTarget)
-											?.name ?? pendingTarget,
+									label: choiceIn(pool, pendingTarget)?.name ?? pendingTarget,
 								},
 				}
 			: {}),
@@ -181,36 +183,39 @@ const UNREAD: SessionAccountReadings = {
 	agentRan: null,
 };
 
-/** The selector's choices for this agent, with what this computer read
- * about each account. */
+/** The selector's choices for this agent from its pool
+ * (`agentAccountChoices`), with what was read about each account: a login
+ * its backend observed reads as that backend saw it, any other as this
+ * computer's usage reading. */
 export function sessionAccountChoices(
 	agent: AccountAgent,
-	accounts: readonly AccountProfile[],
+	pool: AccountChoices,
 	readings: SessionAccountReadings = UNREAD,
 ): SessionAccountChoiceReply[] {
 	const { usage: report, nowSec } = readings;
-	const pool = poolFor(agent, accounts);
-	const currentId = currentAccount(agent, pool)?.id ?? null;
-	const pendingId = pendingAccountSwitch(agent)?.targetCredentialId;
+	const currentId =
+		choiceIn(pool, agentCredentialReferenceId(agent))?.id ?? null;
+	const pendingTarget = pendingAccountSwitch(agent)?.targetCredentialId;
+	const pendingId =
+		pendingTarget === undefined
+			? undefined
+			: (choiceIn(pool, pendingTarget)?.id ?? pendingTarget);
 	const ran = agentRanAccountIds(readings.agentRan);
-	const choices: { id: string | null; name?: string; dir?: string }[] = [
-		{ id: null },
-		...pool.map((account) => ({
-			id: account.id,
-			name: account.name,
-			dir: account.dir,
-		})),
-	];
+	const choices: (Partial<Omit<AccountChoice, "id">> & {
+		id: string | null;
+	})[] = [{ id: null }, ...pool.choices];
 	return choices.map((choice) => {
-		const meter = report
-			? providerAccountMeter(
-					agent.provider,
-					report,
-					choice.id ?? undefined,
-					choice.dir,
-					nowSec,
-				)
-			: null;
+		const meter = choice.reading
+			? registeredLoginMeter(choice.reading.usage, nowSec)
+			: report
+				? providerAccountMeter(
+						agent.provider,
+						report,
+						choice.id ?? undefined,
+						choice.dir,
+						nowSec,
+					)
+				: null;
 		return {
 			accountId: choice.id,
 			...(choice.name !== undefined ? { label: choice.name } : {}),

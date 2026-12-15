@@ -16,6 +16,7 @@ import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
+import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import { useAgentAccountName } from "@/components/agents/useAgentRowFacts";
 import {
 	useRuntimeOwnedRequest,
@@ -26,7 +27,6 @@ import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract
 import {
 	useStructuredAgentPanelState,
 } from "@/components/panels/useAgentPanelState";
-import { useRemoteAgentCredentialActions } from "@/components/panels/useRemoteAgentCredentialActions";
 import {
 	AgentLargeViewSourceProxy,
 	useAgentLargeViewSource,
@@ -146,8 +146,6 @@ export function StructuredAgentPanel({
 	}, [agent.id, chatActivity, setAgentActivity]);
 	const [accountFailure, setAccountFailure] =
 		useRuntimeOwnedValue<string>(runtimeOwnerKey);
-	const [remoteRecoveryAccount, setRemoteRecoveryAccount] =
-		useRuntimeOwnedValue<(typeof accounts)[number]>(runtimeOwnerKey);
 	const [ownedAccountBusy, setAccountBusy] =
 		useRuntimeOwnedValue<boolean>(runtimeOwnerKey);
 	const [ownedProfileBusy, setProfileBusy] =
@@ -236,13 +234,16 @@ export function StructuredAgentPanel({
 		() => workspacePerformance.markPaneReady(paneId),
 		[paneId],
 	);
-	const accountPool = supportsAccounts(agent.provider)
-		? accounts.filter((account) => account.provider === agent.provider)
-		: [];
+	// The View draws the menu and observes the logins while it is open; the
+	// pane's own moves (handoff, pane actions) need only which they are.
+	const accountChoices = useAgentAccountChoices(
+		agent,
+		{ accounts, project },
+		false,
+	);
+	const accountPool = accountChoices.choices;
 	const credentialReferenceId = agentCredentialReferenceId(agent);
-	const currentAccount = credentialReferenceId
-		? accountPool.find((account) => account.id === credentialReferenceId)
-		: undefined;
+	const currentAccount = accountChoices.current(credentialReferenceId);
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
@@ -254,7 +255,7 @@ export function StructuredAgentPanel({
 		try {
 			const credentialProfile = conversationHistoryCredentialProfile({
 				agent,
-				accounts: accountPool,
+				accounts,
 				remote: project?.kind === "ssh",
 			});
 			const conversations =
@@ -282,15 +283,6 @@ export function StructuredAgentPanel({
 			);
 		}
 	};
-	const {
-		busy: remoteAccountBusy,
-		openRemoteLogin,
-		copyAccountToHost,
-	} = useRemoteAgentCredentialActions({
-		agent,
-		host: remoteHost,
-		containerApi: panelProps.containerApi,
-	});
 	const chatMutationBusy =
 		answeringRequestId !== undefined || session.sending || session.interrupting;
 	const structuredActionBusy =
@@ -299,8 +291,7 @@ export function StructuredAgentPanel({
 	// discarded; an active turn must never remove the user's terminal escape.
 	const runtimeProfileSwitchBusy =
 		chatMutationBusy || launchSelection.switching;
-	const runtimeSwitchLocked =
-		chatInputLocked || remoteAccountBusy || runtimeProfileSwitchBusy;
+	const runtimeSwitchLocked = chatInputLocked || runtimeProfileSwitchBusy;
 	useNamedPaneAction(
 		paneId,
 		"switch_runtime:terminal",
@@ -321,14 +312,11 @@ export function StructuredAgentPanel({
 	const performAccountSwitch = (
 		accountId: string | null,
 	): Promise<AgentCredentialTransitionResult> => {
-		const targetAccount = accountId
-			? accountPool.find((account) => account.id === accountId)
-			: undefined;
+		const targetAccount = accountChoices.choiceOf(accountId);
 		if (accountId && !targetAccount) {
 			return Promise.reject(new Error("credential_reference_unavailable"));
 		}
 		setAccountFailure(undefined);
-		setRemoteRecoveryAccount(undefined);
 		setAccountBusy(true);
         const recoveryAttempt = turnFailure
             ? usageLimitHandoffState.begin(agent.id, turnFailure.createdAtMs)
@@ -355,7 +343,6 @@ export function StructuredAgentPanel({
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}
-				setRemoteRecoveryAccount(targetAccount);
 				setAccountFailure(
 					error instanceof Error ? error.message : String(error),
 				);
@@ -365,8 +352,7 @@ export function StructuredAgentPanel({
 	};
 	// The toolbar switcher's own disabled predicate; the pane actions and the
 	// automatic handoff honour exactly the same lock.
-	const accountMovesLocked =
-		chatInputLocked || remoteAccountBusy || structuredActionBusy;
+	const accountMovesLocked = chatInputLocked || structuredActionBusy;
 	const pageRecovery = "page" in session ? session.page?.recovery : undefined;
 	// Why recovery keeps this conversation on its account and every move it
 	// made, read again whenever the conversation's recovery moves on.
@@ -474,11 +460,6 @@ export function StructuredAgentPanel({
 		runtimeOwnerKey,
 	);
 
-	const accountById = (accountId: string) => {
-		const account = accountPool.find((candidate) => candidate.id === accountId);
-		if (!account) throw new Error("credential_reference_unavailable");
-		return account;
-	};
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
 	const signInOffered = project?.kind !== "ssh";
 	// The pane's own state and actions as one surface: rendered here, and
@@ -489,9 +470,8 @@ export function StructuredAgentPanel({
 			schemaVersion: 1,
 			inputLocked: chatInputLocked,
 			accountMovesLocked,
-			accountBusy: accountBusy || remoteAccountBusy,
+			accountBusy,
 			accountFailure: boundedPaneText(presentedAccountFailure),
-			recoveryAccountId: remoteRecoveryAccount?.id ?? null,
 			runtimeSwitchLocked,
 			runtimeSwitchBusy: runtimeProfileSwitchBusy,
 			newConversation: newConversationOffered,
@@ -525,12 +505,6 @@ export function StructuredAgentPanel({
 				case "switch_account":
 					if (accountMovesLocked) throw new StructuredAgentPaneRefusal();
 					await performAccountSwitch(command.accountId);
-					return;
-				case "remote_login":
-					await openRemoteLogin(accountById(command.accountId));
-					return;
-				case "copy_to_host":
-					await copyAccountToHost(accountById(command.accountId));
 					return;
 				case "switch_to_terminal": {
 					if (runtimeSwitchLocked) throw new StructuredAgentPaneRefusal();
@@ -573,7 +547,10 @@ export function StructuredAgentPanel({
 						throw new StructuredAgentPaneRefusal();
 					openCommandTerminalOn(panelProps.containerApi, {
 						title: t("agents.chat.recovery.signIn"),
-						command: providerLoginCmd(agent.provider, currentAccount),
+						command: providerLoginCmd(
+							agent.provider,
+							accountChoices.localAccount(credentialReferenceId),
+						),
 						closeOnSuccess: true,
 					});
 					return;

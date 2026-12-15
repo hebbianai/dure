@@ -421,7 +421,6 @@ describe("Agent session window command runtime", () => {
 						accountMovesLocked: false,
 						accountBusy: false,
 						accountFailure: null,
-						recoveryAccountId: null,
 						runtimeSwitchLocked: false,
 						runtimeSwitchBusy: false,
 						newConversation: true,

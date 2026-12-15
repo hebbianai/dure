@@ -108,7 +108,10 @@ it("offers server credentials without leaking same-named personal accounts on SS
 			])
 		).choices,
 	).toEqual([{ id: "work", name: "Team Work" }]);
-	expect(mocks.get).toHaveBeenCalledWith("codex", target.authority);
+	// The menu shows what that server observed of each of its logins.
+	expect(mocks.get).toHaveBeenCalledWith("codex", target.authority, {
+		observeLogins: true,
+	});
 	expect(mocks.register).not.toHaveBeenCalled();
 });
 it("includes personal accounts only on the selected local server", async () => {

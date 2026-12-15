@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
+import { t } from "@/lib/i18n";
 import type { UsageRecentReport } from "@/lib/ipc";
 
 const { usageRecentMock } = vi.hoisted(() => ({ usageRecentMock: vi.fn() }));
@@ -35,8 +36,6 @@ const props = {
 	onSwitch: vi.fn(),
 	onApplyNow: vi.fn(),
 	onCancel: vi.fn(),
-	onRemoteLogin: vi.fn(),
-	onCopyToHost: vi.fn(),
 	onManageAccounts: vi.fn(),
 };
 const emptyUsage = {
@@ -118,6 +117,41 @@ describe("pane account usage", () => {
 			expect(usageRecentMock).not.toHaveBeenCalled();
 		},
 	);
+
+	it("shows what a remote backend observed of its logins, never this computer's readings (#1432)", async () => {
+		const nowMs = Date.now();
+		const window = (usedPercent: number) => ({
+			usedPercent,
+			resetsAtMs: nowMs + 2 * 3_600_000,
+		});
+		const usage = {
+			capturedAtMs: nowMs,
+			fiveHour: window(63),
+			weekly: null,
+			modelWeekly: [],
+			otherWindows: [],
+			groupWindows: [],
+			resetWindows: [],
+		};
+		render(
+			<AgentCredentialSwitcher
+				{...props}
+				hostName="build-box"
+				accounts={[
+					{ id: "work", name: "work", reading: { signedIn: true, usage } },
+					{ id: "home", name: "home", reading: { signedIn: false, usage: null } },
+				]}
+				currentAccount={undefined}
+			/>,
+		);
+		openMenu();
+		const work = await screen.findByRole("menuitem", { name: /work/ });
+		expect(within(work).getByText("63%")).toBeTruthy();
+		expect(
+			screen.getByRole("menuitem", { name: /home/ }).textContent,
+		).toContain(t("agents.status.signedOut"));
+		expect(usageRecentMock).not.toHaveBeenCalled();
+	});
 
 	it("sums an Antigravity account up by its tightest quota, in one line", async () => {
 		const now = Math.floor(Date.now() / 1000);

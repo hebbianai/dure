@@ -1,25 +1,18 @@
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
-import { preflightRemoteAccountLaunch } from "@/lib/agents/remoteAccountOverlay";
+import { registeredLoginProfile } from "@/lib/agents/registeredLoginAccounts";
+import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import type { DureAgentRuntimeProjectionContextV1 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
-import {
-	type DureBackendRouteAuthorityV1,
-	resolveDureBackendSshHost,
-	resolveExactDureBackendSshHost,
-} from "@/lib/ipc/dureBackendRoute";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
-import type { AccountProfile, Agent, Provider, SshHostConfig } from "@/types";
+import type { AccountProfile, Agent, Provider } from "@/types";
 
 export interface AgentRuntimeCredentialPreparationInput {
 	agentId: string;
 	provider: Provider;
 	backendProfileId: string;
 	account?: AccountProfile;
-	remote?: {
-		host: SshHostConfig;
-		workingDirectory: string;
-	};
 }
 
 interface AgentRuntimePreparationLease {
@@ -49,17 +42,14 @@ export interface AgentRuntimeCredentialActionContext {
 	readonly projectionContext?: DureAgentRuntimeProjectionContextV1;
 	readonly agent: Agent | undefined;
 	readonly accounts: readonly AccountProfile[];
-	readonly sshHosts: readonly SshHostConfig[];
 }
 
 interface AgentRuntimeCredentialSwitchDependencies {
 	register: typeof registerDureProviderCredentialProfile;
-	preflightRemote: typeof preflightRemoteAccountLaunch;
 }
 
 const defaultDependencies: AgentRuntimeCredentialSwitchDependencies = {
 	register: registerDureProviderCredentialProfile,
-	preflightRemote: preflightRemoteAccountLaunch,
 };
 
 function routeFailure(code: string, message: string): never {
@@ -68,49 +58,29 @@ function routeFailure(code: string, message: string): never {
 	});
 }
 
-/** Builds one lease-fenced credential preparation shared by profile and
- * credential switches. Remote provisioning completes before registration, so
- * no transition can stop the source before its exact target generation exists. */
+function assertLeaseProfile(
+	lease: AgentRuntimePreparationLease,
+	backendProfileId: string,
+) {
+	lease.checkpoint();
+	if (lease.routeAuthority.profileId !== backendProfileId) {
+		routeFailure(
+			"client_backend_profile_mismatch",
+			"backend route and runtime profile disagree",
+		);
+	}
+}
+
+/** Builds one lease-fenced preparation of an app account on this computer's
+ * backend, shared by profile and credential switches and new agents: the
+ * backend registers the account's profile directory and answers the exact
+ * generation it fenced. */
 export function createAgentRuntimeCredentialPreparation(
 	input: AgentRuntimeCredentialPreparationInput,
 	dependencies: AgentRuntimeCredentialSwitchDependencies = defaultDependencies,
 ): AgentRuntimeCredentialPreparation {
 	const prepare = async (lease: AgentRuntimePreparationLease) => {
-		lease.checkpoint();
-		if (lease.routeAuthority.profileId !== input.backendProfileId) {
-			return routeFailure(
-				"client_backend_profile_mismatch",
-				"backend route and runtime profile disagree",
-			);
-		}
-		if (input.remote) {
-			lease.checkpoint();
-			await lease.assertRouteAuthority();
-			lease.checkpoint();
-			const remoteHost = resolveExactDureBackendSshHost(
-				lease.routeAuthority,
-				input.remote.host.id,
-				[input.remote.host],
-				routeFailure,
-			);
-			lease.checkpoint();
-			await dependencies.preflightRemote(
-				remoteHost,
-				input.provider,
-				input.remote.workingDirectory,
-				input.account,
-				{
-					requireCredential: true,
-					beforeOverlay: async () => {
-						lease.checkpoint();
-						await lease.assertRouteAuthority();
-						lease.checkpoint();
-					},
-				},
-			);
-			lease.checkpoint();
-		}
-		lease.checkpoint();
+		assertLeaseProfile(lease, input.backendProfileId);
 		let executionProfile: AgentExecutionProfileV1 = {
 			kind: "provider_default",
 		};
@@ -137,10 +107,43 @@ export function createAgentRuntimeCredentialPreparation(
 	});
 }
 
+/** Prepares a login a remote backend registered on its own host (#1432):
+ * the backend's registry, read on the exact route, names its current
+ * credential generation. Nothing is copied to the host and nothing is
+ * registered; an ID that backend no longer lists is unavailable. */
+function createRegisteredLoginPreparation({
+	provider,
+	backendProfileId,
+	targetCredentialId,
+}: {
+	provider: Provider;
+	backendProfileId: string;
+	targetCredentialId: string | null;
+}): AgentRuntimeCredentialPreparation {
+	const prepare = async (
+		lease: AgentRuntimePreparationLease,
+	): Promise<AgentExecutionProfileV1> => {
+		assertLeaseProfile(lease, backendProfileId);
+		if (targetCredentialId === null) return { kind: "provider_default" };
+		const { profiles } = await createAccountRecoveryClient(
+			backendProfileId,
+		).get(provider, lease.routeAuthority);
+		lease.checkpoint();
+		const executionProfile = registeredLoginProfile(
+			profiles,
+			targetCredentialId,
+		);
+		if (!executionProfile) throw new Error("credential_reference_unavailable");
+		return executionProfile;
+	};
+	return Object.assign(prepare, { targetCredentialId });
+}
+
 /** Resolve credential material only after the action has observed its exact
- * runtime route. The UI contributes the selected credential id; provider and
- * workspace come from the typed projection, while local/SSH routing comes
- * only from the observed route authority. */
+ * runtime route. The UI contributes the selected credential id; provider
+ * comes from the typed projection, and the route says whose login it is:
+ * an app account on this computer's backend, or a login a remote backend
+ * registered on its host. */
 export function resolveAgentRuntimeCredentialPreparation({
 	agentId,
 	backendProfileId,
@@ -149,11 +152,17 @@ export function resolveAgentRuntimeCredentialPreparation({
 	projectionContext,
 	agent,
 	accounts,
-	sshHosts,
 }: AgentRuntimeCredentialActionContext): AgentRuntimeCredentialPreparation {
 	const provider = projectionContext?.agent.providerId ?? agent?.provider;
 	if (!provider) {
 		throw new Error("client_agent_runtime_transition_conflict");
+	}
+	if (routeAuthority.target.source === "ssh") {
+		return createRegisteredLoginPreparation({
+			provider,
+			backendProfileId,
+			targetCredentialId: action.targetCredentialId,
+		});
 	}
 	const account =
 		action.targetCredentialId === null
@@ -165,25 +174,6 @@ export function resolveAgentRuntimeCredentialPreparation({
 				);
 	if (action.targetCredentialId !== null && !account) {
 		throw new Error("credential_reference_unavailable");
-	}
-	if (routeAuthority.target.source === "ssh") {
-		const workingDirectory =
-			projectionContext?.workspace.rootPath ?? agent?.worktreePath;
-		if (!workingDirectory) {
-			throw new Error("client_agent_runtime_transition_conflict");
-		}
-		const host = resolveDureBackendSshHost(
-			routeAuthority,
-			sshHosts,
-			routeFailure,
-		);
-		return createAgentRuntimeCredentialPreparation({
-			agentId,
-			provider,
-			backendProfileId,
-			account,
-			remote: { host, workingDirectory },
-		});
 	}
 	return createAgentRuntimeCredentialPreparation({
 		agentId,

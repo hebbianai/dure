@@ -9,6 +9,7 @@ import type {
 	RecoveryHold,
 	RecoveryObservation,
 } from "@/lib/agents/accountRecoveryContract";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { LatestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import type { TurnFailureReason } from "@/lib/agents/chat/turnFailureReason";
@@ -25,7 +26,7 @@ import {
 import { t } from "@/lib/i18n";
 import { usageRecent } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
-import type { AccountProfile, Provider } from "@/types";
+import type { Provider } from "@/types";
 
 /** Actual limit failures outrank an older usage reading for manual suggestions. */
 const LIMIT_REASONS: ReadonlySet<TurnFailureReason> = new Set([
@@ -97,7 +98,7 @@ export function useUsageLimitHandoff({
 	 * neither offers nor performs an account move. */
 	readonly accountMovesLocked: boolean;
 	readonly currentCredentialId: string | undefined;
-	readonly pool: readonly AccountProfile[];
+	readonly pool: readonly AccountChoice[];
 	readonly failure: LatestTurnFailure | undefined;
 	readonly performAccountSwitch: (
 		credentialId: string,

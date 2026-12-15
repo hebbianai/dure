@@ -27,6 +27,10 @@ function earliestReset(
 
 type AccountReading = Omit<AccountUsageObservation, "credentialId">;
 
+/** An account by its credential ID and, for one of this computer's accounts,
+ * its profile directory; a login a remote backend registered has none. */
+type ObservedAccount = Pick<AccountProfile, "id"> & { readonly dir?: string };
+
 /** One reader per provider that reports usage at all: a table, so adding a
  * provider is an entry here and nothing else, and a provider absent from it
  * reports nothing rather than a wrong reading. */
@@ -35,7 +39,7 @@ const READINGS: Partial<
 		Provider,
 		(
 			report: UsageRecentReport,
-			account: AccountProfile,
+			account: ObservedAccount,
 			nowSec: number,
 		) => AccountReading
 	>
@@ -76,7 +80,7 @@ const READINGS: Partial<
 export function accountUsageObservations(
 	provider: Provider,
 	report: UsageRecentReport | undefined,
-	pool: readonly AccountProfile[],
+	pool: readonly ObservedAccount[],
 	nowSec: number,
 ): AccountUsageObservation[] {
 	const read = READINGS[provider];

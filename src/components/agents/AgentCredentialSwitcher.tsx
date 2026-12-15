@@ -13,6 +13,7 @@ import {
 	type CredentialSwitcherLabel,
 	credentialSwitcherLabel,
 } from "@/lib/agents/credentialSwitcherLabel";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
 import { useManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { cn } from "@/lib/utils";
@@ -26,10 +27,11 @@ import {
 interface AgentCredentialSwitcherProps {
 	agentId?: string;
 	provider: Provider;
-	accounts: readonly AccountProfile[];
-	currentAccount?: AccountProfile;
-	/** The account whose failed SSH switch needs explicit Login/Copy actions. */
-	recoveryAccount?: AccountProfile;
+	accounts: readonly AccountChoice[];
+	currentAccount?: AccountChoice;
+	/** A remote backend's logins are still being read, or could not be. */
+	accountsLoading?: boolean;
+	accountsFailure?: { retry(): void };
 	followsGlobal: boolean;
 	pending?: DeferredCredentialSwitchIntentV1;
 	failure?: string;
@@ -43,9 +45,16 @@ interface AgentCredentialSwitcherProps {
 	onSwitch: (accountId: string | null) => void;
 	onApplyNow: () => void;
 	onCancel: () => void;
-	onRemoteLogin: (account: AccountProfile) => void;
-	onCopyToHost: (account: AccountProfile) => void;
-	onManageAccounts: () => void;
+	/** Signing in and copying on an SSH Host the app drives, for `account`:
+	 * this computer's account a failed switch was moving to, else the current
+	 * one. Absent on a remote backend, whose logins stay on its host. */
+	hostActions?: {
+		account: AccountProfile;
+		login(account: AccountProfile): void;
+		copy(account: AccountProfile): void;
+	};
+	/** Adds an account to this computer; absent where those aren't offered. */
+	onManageAccounts?: () => void;
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
@@ -56,7 +65,8 @@ export function AgentCredentialSwitcher({
 	provider,
 	accounts,
 	currentAccount,
-	recoveryAccount,
+	accountsLoading = false,
+	accountsFailure,
 	followsGlobal,
 	pending,
 	failure,
@@ -68,8 +78,7 @@ export function AgentCredentialSwitcher({
 	onSwitch,
 	onApplyNow,
 	onCancel,
-	onRemoteLogin,
-	onCopyToHost,
+	hostActions,
 	onManageAccounts,
 	open: controlledOpen,
 	onOpenChange,
@@ -81,7 +90,6 @@ export function AgentCredentialSwitcher({
 	const switching = accountBusy || replacing;
 	const mutationDisabled = disabled || switching;
 	const selectedAccountId = currentAccount?.id ?? null;
-	const remoteActionAccount = recoveryAccount ?? currentAccount;
 	const switchAccount = (accountId: string | null) => {
 		if (accountId === selectedAccountId && !allowCurrentAccountReselect) return;
 		onSwitch(accountId);
@@ -105,14 +113,31 @@ export function AgentCredentialSwitcher({
 			pendingAccountId={pending?.targetCredentialId}
 			followsGlobal={followsGlobal}
 			hostName={hostName}
-			disabled={mutationDisabled}
+			disabled={mutationDisabled || !!accountsFailure}
 			disabledTitle={
 				switching ? label.description : disabled ? disabledTitle : undefined
 			}
+			loading={accountsLoading}
 			onSwitch={switchAccount}
 			onManageAccounts={onManageAccounts}
 			header={
-				label.state !== "ready" ? (
+				accountsFailure ? (
+					<>
+						<DropdownMenuLabel className="whitespace-normal text-xs text-destructive">
+							{t("agents.account.hostLoginsFailed", {
+								host: hostName ?? "",
+							})}
+						</DropdownMenuLabel>
+						<DropdownMenuItem
+							onSelect={(event) => {
+								event.preventDefault();
+								accountsFailure.retry();
+							}}
+						>
+							{t("common.retry")}
+						</DropdownMenuItem>
+					</>
+				) : label.state !== "ready" ? (
 					<DropdownMenuLabel className="whitespace-normal text-xs text-muted-foreground">
 						{label.description}
 					</DropdownMenuLabel>
@@ -171,12 +196,12 @@ export function AgentCredentialSwitcher({
 					</DropdownMenuItem>
 				</>
 			)}
-			{hostName && remoteActionAccount && (
+			{hostActions && (
 				<>
 					<DropdownMenuSeparator />
 					<DropdownMenuItem
 						disabled={switching}
-						onSelect={() => onRemoteLogin(remoteActionAccount)}
+						onSelect={() => hostActions.login(hostActions.account)}
 					>
 						<LogIn />
 						<span className="text-xs">{t("agents.account.loginOnHost")}</span>
@@ -184,7 +209,7 @@ export function AgentCredentialSwitcher({
 					{PROVIDERS[provider].credentialFiles.length > 0 && (
 						<DropdownMenuItem
 							disabled={mutationDisabled}
-							onSelect={() => onCopyToHost(remoteActionAccount)}
+							onSelect={() => hostActions.copy(hostActions.account)}
 						>
 							<Upload />
 							<span className="text-xs">

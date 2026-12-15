@@ -212,7 +212,6 @@ describe("launch responses from an additively extended backend", () => {
 				},
 				agent: undefined,
 				accounts: [],
-				sshHosts: [],
 			});
 			expect(prepare.targetCredentialId).toBeNull();
 		},

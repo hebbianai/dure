@@ -8,6 +8,7 @@ import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
+import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
 import {
 	AgentToolbarSurfaceProvider,
 	useAgentToolbarControls,
@@ -111,6 +112,12 @@ function StructuredAgentViewContent({
 		WINDOW_ACTION_CONTROL_IDS,
 	);
 	const [accountsOpen, setAccountsOpen] = useState(false);
+	const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+	const accountChoices = useAgentAccountChoices(
+		agent,
+		{ accounts, project },
+		accountMenuOpen,
+	);
 	// Failures of commands this surface sent that the pane does not present
 	// itself, such as one that never reached the pane's window.
 	const [localFailure, setLocalFailure] = useState<{
@@ -133,16 +140,10 @@ function StructuredAgentViewContent({
 		);
 	};
 
-	const accountPool = supportsAccounts(agent.provider)
-		? accounts.filter((account) => account.provider === agent.provider)
-		: [];
-	const credentialReferenceId = agentCredentialReferenceId(agent);
-	const currentAccount = credentialReferenceId
-		? accountPool.find((account) => account.id === credentialReferenceId)
-		: undefined;
-	const recoveryAccount = presentation.recoveryAccountId
-		? accountPool.find((account) => account.id === presentation.recoveryAccountId)
-		: undefined;
+	const currentAccount = accountChoices.current(
+		agentCredentialReferenceId(agent),
+	);
+	const { backend } = accountChoices;
 	const remoteHost =
 		project?.kind === "ssh"
 			? sshHosts.find((host) => host.id === project.sshHostId)
@@ -233,12 +234,15 @@ function StructuredAgentViewContent({
 						<AgentCredentialSwitcher
 							agentId={agent.id}
 							provider={agent.provider}
-							accounts={accountPool}
+							open={accountMenuOpen}
+							onOpenChange={setAccountMenuOpen}
+							accounts={accountChoices.choices}
 							currentAccount={currentAccount}
-							recoveryAccount={recoveryAccount}
+							accountsLoading={!!backend?.loading}
+							accountsFailure={backend?.failed ? backend : undefined}
 							followsGlobal={false}
 							failure={accountFailure}
-							hostName={remoteHost?.name}
+							hostName={remoteHost?.name ?? backend?.profileId}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={session.phase !== "ready"}
 							disabled={presentation.accountMovesLocked || locked}
@@ -248,13 +252,10 @@ function StructuredAgentViewContent({
 							}
 							onApplyNow={() => {}}
 							onCancel={() => {}}
-							onRemoteLogin={(account) =>
-								send({ kind: "remote_login", accountId: account.id }, "account")
+							// Accounts added here never reach a remote backend's host.
+							onManageAccounts={
+								backend ? undefined : () => setAccountsOpen(true)
 							}
-							onCopyToHost={(account) =>
-								send({ kind: "copy_to_host", accountId: account.id }, "account")
-							}
-							onManageAccounts={() => setAccountsOpen(true)}
 						/>,
 					)}
 				{supportsStructuredChat(agent.provider) &&

@@ -15,18 +15,20 @@ import {
 } from "@/components/usage/AccountMenuLabel";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
 import { useRegisteredAccountSync } from "@/lib/agents/registeredAccountSync";
+import type { AccountChoice } from "@/lib/agents/registeredLoginAccounts";
 import { t } from "@/lib/i18n";
-import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	providerAccountMeter,
+	registeredLoginMeter,
+} from "@/lib/usage/accountUsageMeter";
 import { PROVIDERS, type Provider } from "@/types";
 
-export interface CredentialAccountChoice {
-	id: string;
-	name: string;
-	dir?: string;
-}
+/** A row, the provider's default login (`id` null) among them. */
+type MenuRow = Omit<AccountChoice, "id"> & { id: string | null };
 
 /** One account menu for pane and shared conversations. Runtime changes remain
- * with the caller; usage comes from the existing local collector only. */
+ * with the caller. A row a backend observed shows that reading; any other
+ * row's usage comes from this computer's collector, when `localUsage`. */
 export function CredentialAccountMenu({
 	open,
 	onOpenChange,
@@ -50,7 +52,7 @@ export function CredentialAccountMenu({
 	onOpenChange(open: boolean): void;
 	trigger: ReactElement;
 	provider: Provider;
-	accounts: readonly CredentialAccountChoice[];
+	accounts: readonly AccountChoice[];
 	currentAccountId: string | null;
 	pendingAccountId?: string | null;
 	followsGlobal?: boolean;
@@ -68,25 +70,27 @@ export function CredentialAccountMenu({
 	// Opening the menu lists the logins registered from the CLI too; the
 	// caller's `accounts` follow the app's account list.
 	useRegisteredAccountSync(open);
-	const limit = (account?: CredentialAccountChoice) => {
-		const nowSec = Date.now() / 1000;
-		return accountMenuLimit(
-			usage
-				? providerAccountMeter(
-						provider,
-						usage,
-						account?.id,
-						account?.dir,
-						nowSec,
-					)
-				: null,
-			nowSec,
-		);
-	};
-	const choices = [
+	const choices: MenuRow[] = [
 		{ id: null, name: t("agents.account.defaultCli") },
 		...accounts,
 	];
+	const limit = (account: MenuRow) => {
+		const nowSec = Date.now() / 1000;
+		return accountMenuLimit(
+			account.reading
+				? registeredLoginMeter(account.reading.usage, nowSec)
+				: usage
+					? providerAccountMeter(
+							provider,
+							usage,
+							account.id ?? undefined,
+							account.dir,
+							nowSec,
+						)
+					: null,
+			nowSec,
+		);
+	};
 	return (
 		<DropdownMenu open={open} onOpenChange={onOpenChange}>
 			<DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
@@ -125,7 +129,12 @@ export function CredentialAccountMenu({
 						</span>
 						<AccountMenuLabel
 							label={account.name}
-							limit={limit(account.id === null ? undefined : account)}
+							limit={limit(account)}
+							detail={
+								account.reading?.signedIn === false
+									? t("agents.status.signedOut")
+									: undefined
+							}
 						/>
 						{followsGlobal && currentAccountId === account.id && (
 							<span className="shrink-0 text-[10px] leading-4 text-muted-foreground">

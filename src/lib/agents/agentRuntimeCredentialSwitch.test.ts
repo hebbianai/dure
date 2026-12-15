@@ -1,15 +1,33 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	type AgentRuntimeCredentialPreparation,
 	type AgentRuntimeCredentialPreparationInput,
 	createAgentRuntimeCredentialPreparation,
+	resolveAgentRuntimeCredentialPreparation,
 } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import type { RemoteAccountLaunchPreflight } from "@/lib/agents/remoteAccountOverlay";
 import { assertDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCredentialProfile";
+import { agentFixture } from "@/test/agentFixtures";
 import type { AccountProfile, SshHostConfig } from "@/types";
+
+const registry = vi.hoisted(() => ({
+	client: vi.fn(),
+	get: vi.fn(),
+}));
+
+vi.mock("@/lib/ipc/dureAccountRecovery", () => ({
+	createAccountRecoveryClient: (profileId: string) => {
+		registry.client(profileId);
+		return { get: registry.get };
+	},
+}));
+
+beforeEach(() => {
+	registry.client.mockReset();
+	registry.get.mockReset();
+});
 
 const account: AccountProfile = {
 	id: "account-b",
@@ -69,12 +87,8 @@ type CredentialPreparationDependencies = NonNullable<
 
 function credentialDependencies(
 	register: CredentialPreparationDependencies["register"],
-	preflightRemote: CredentialPreparationDependencies["preflightRemote"],
 ): CredentialPreparationDependencies {
-	return {
-		register,
-		preflightRemote,
-	};
+	return { register };
 }
 
 type PreparedCredentialTransition = (
@@ -132,7 +146,6 @@ describe("agent runtime credential switch", () => {
 							...options,
 							invokeCommand: invoke,
 						}),
-					vi.fn(),
 				),
 			);
 
@@ -183,7 +196,6 @@ describe("agent runtime credential switch", () => {
 						...options,
 						invokeCommand: invoke,
 					}),
-				vi.fn(),
 			),
 		);
 
@@ -213,7 +225,6 @@ describe("agent runtime credential switch", () => {
 				await runtimeTransition(agentId, backendProfileId, executionProfile);
 			},
 		);
-		const preflightRemote = vi.fn();
 
 		await exerciseCredentialPreparation(
 			{
@@ -223,10 +234,9 @@ describe("agent runtime credential switch", () => {
 				account,
 			},
 			transition,
-			credentialDependencies(register, preflightRemote),
+			credentialDependencies(register),
 		);
 
-		expect(preflightRemote).not.toHaveBeenCalled();
 		expect(register).toHaveBeenCalledWith(
 			{
 				providerId: "claude",
@@ -277,12 +287,12 @@ describe("agent runtime credential switch", () => {
 		await exerciseCredentialPreparation(
 			input,
 			transition,
-			credentialDependencies(register, vi.fn()),
+			credentialDependencies(register),
 		);
 		await exerciseCredentialPreparation(
 			input,
 			transition,
-			credentialDependencies(register, vi.fn()),
+			credentialDependencies(register),
 		);
 
 		expect(register).toHaveBeenCalledTimes(2);
@@ -300,79 +310,6 @@ describe("agent runtime credential switch", () => {
 		]);
 	});
 
-	it("preflights the remote account before registering and transitioning", async () => {
-		const authority = routeAuthority("ssh-profile-1");
-		const assertRouteAuthority = vi.fn(async () => {});
-		const order: string[] = [];
-		const preflightRemote = vi
-			.fn()
-			.mockImplementation(async (_host, _provider, _cwd, _account, options) => {
-				order.push("preflight");
-				await options.beforeOverlay();
-			});
-		const register = vi.fn().mockImplementation(async () => {
-			order.push("register");
-			return {
-				kind: "credential_reference",
-				reference_id: "account-b",
-				credential_generation: "credential-b-remote-1",
-			};
-		});
-		const runtimeTransition = vi.fn().mockImplementation(async () => {
-			order.push("transition");
-		});
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				expect(prepare.targetCredentialId).toBe(account.id);
-				const executionProfile = await prepare(
-					preparationLease(authority, assertRouteAuthority),
-				);
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
-
-		await exerciseCredentialPreparation(
-			{
-				agentId: "agent-remote",
-				provider: "claude",
-				backendProfileId: "ssh-profile-1",
-				account,
-				remote: {
-					host: remoteHost,
-					workingDirectory: "/srv/repo",
-				},
-			},
-			transition,
-			credentialDependencies(register, preflightRemote),
-		);
-
-		expect(order).toEqual(["preflight", "register", "transition"]);
-		expect(assertRouteAuthority).toHaveBeenCalledTimes(2);
-		expect(preflightRemote).toHaveBeenCalledWith(
-			remoteHost,
-			"claude",
-			"/srv/repo",
-			account,
-			{
-				requireCredential: true,
-				beforeOverlay: expect.any(Function),
-			},
-		);
-		expect(register).toHaveBeenCalledWith(expect.any(Object), {
-			profileId: "ssh-profile-1",
-			routeAuthority: authority,
-		});
-		expect(runtimeTransition).toHaveBeenCalledWith(
-			"agent-remote",
-			"ssh-profile-1",
-			{
-				kind: "credential_reference",
-				reference_id: "account-b",
-				credential_generation: "credential-b-remote-1",
-			},
-		);
-	});
-
 	it("selects provider default without registering a profile", async () => {
 		const authority = routeAuthority();
 		const register = vi.fn();
@@ -384,7 +321,6 @@ describe("agent runtime credential switch", () => {
 				await runtimeTransition(agentId, backendProfileId, executionProfile);
 			},
 		);
-		const preflightRemote = vi.fn();
 
 		await exerciseCredentialPreparation(
 			{
@@ -393,7 +329,7 @@ describe("agent runtime credential switch", () => {
 				backendProfileId: "local",
 			},
 			transition,
-			credentialDependencies(register, preflightRemote),
+			credentialDependencies(register),
 		);
 
 		expect(register).not.toHaveBeenCalled();
@@ -402,14 +338,8 @@ describe("agent runtime credential switch", () => {
 		});
 	});
 
-	it("does not prepare credentials before a stale route is admitted", async () => {
-		const preflightRemote = vi.fn();
-		const register = vi.fn().mockResolvedValue({
-			kind: "credential_reference",
-			reference_id: "account-b",
-			credential_generation: "credential-b-remote-1",
-		});
-		const runtimeTransition = vi.fn();
+	it("prepares nothing before a stale route is admitted", async () => {
+		const register = vi.fn();
 		const transition: PreparedCredentialTransition = vi.fn(async () => {
 			throw new Error("client_agent_runtime_transition_conflict");
 		});
@@ -417,261 +347,113 @@ describe("agent runtime credential switch", () => {
 		await expect(
 			exerciseCredentialPreparation(
 				{
-					agentId: "agent-remote",
+					agentId: "agent-1",
 					provider: "claude",
-					backendProfileId: "ssh-profile-a",
+					backendProfileId: "local",
 					account,
-					remote: {
-						host: remoteHost,
-						workingDirectory: "/srv/repo",
-					},
 				},
 				transition,
-				credentialDependencies(register, preflightRemote),
+				credentialDependencies(register),
 			),
 		).rejects.toThrow("client_agent_runtime_transition_conflict");
 
 		expect(transition).toHaveBeenCalledOnce();
-		expect(preflightRemote).not.toHaveBeenCalled();
 		expect(register).not.toHaveBeenCalled();
-		expect(runtimeTransition).not.toHaveBeenCalled();
 	});
+});
 
-	it("performs no SSH or backend effects when exact authority changes before preflight", async () => {
-		const authority = routeAuthority("ssh-profile-1");
-		const authorityChanged = new Error("backend_transport_authority_changed");
-		const assertRouteAuthority = vi.fn().mockRejectedValue(authorityChanged);
-		const preflightRemote = vi.fn();
-		const register = vi.fn();
-		const runtimeTransition = vi.fn();
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				const executionProfile = await prepare(
-					preparationLease(authority, assertRouteAuthority),
-				);
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
-
-		await expect(
-			exerciseCredentialPreparation(
-				{
-					agentId: "agent-remote",
-					provider: "claude",
-					backendProfileId: "ssh-profile-1",
-					account,
-					remote: { host: remoteHost, workingDirectory: "/srv/repo" },
-				},
-				transition,
-				credentialDependencies(register, preflightRemote),
-			),
-		).rejects.toBe(authorityChanged);
-
-		expect(assertRouteAuthority).toHaveBeenCalledOnce();
-		expect(preflightRemote).not.toHaveBeenCalled();
-		expect(register).not.toHaveBeenCalled();
-		expect(runtimeTransition).not.toHaveBeenCalled();
+describe("a login a remote backend registered", () => {
+	const remoteAuthority = routeAuthority("ssh-profile-1");
+	const registered = (referenceId: string, credentialGeneration: string) => ({
+		schemaVersion: 1 as const,
+		providerId: "claude",
+		referenceId,
+		credentialGeneration,
 	});
-
-	it("performs no effects when the exact route does not own the project host", async () => {
-		const mismatchedHost: SshHostConfig = {
-			...remoteHost,
-			id: "other-host",
-			host: "other.example.test",
-		};
-		const authority = routeAuthority("ssh-profile-1", mismatchedHost);
-		const preflightRemote = vi.fn();
-		const register = vi.fn();
-		const runtimeTransition = vi.fn();
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				const executionProfile = await prepare(preparationLease(authority));
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
-
-		await expect(
-			exerciseCredentialPreparation(
-				{
-					agentId: "agent-remote",
-					provider: "claude",
-					backendProfileId: "ssh-profile-1",
-					account,
-					remote: { host: remoteHost, workingDirectory: "/srv/repo" },
-				},
-				transition,
-				credentialDependencies(register, preflightRemote),
-			),
-		).rejects.toMatchObject({ code: "client_backend_host_unmapped" });
-
-		expect(preflightRemote).not.toHaveBeenCalled();
-		expect(register).not.toHaveBeenCalled();
-		expect(runtimeTransition).not.toHaveBeenCalled();
-	});
-
-	it("performs no overlay or backend effects when authority changes before overlay", async () => {
-		const authority = routeAuthority("ssh-profile-1");
-		const authorityChanged = new Error("backend_transport_authority_changed");
-		const assertRouteAuthority = vi
-			.fn()
-			.mockResolvedValueOnce(authority)
-			.mockRejectedValueOnce(authorityChanged);
-		const order: string[] = [];
-		const preflightRemote = vi.fn(
-			async (_host, _provider, _cwd, _account, options) => {
-				order.push("ssh");
-				await options.beforeOverlay?.();
-				order.push("overlay");
-				return { version: "2.1.234" };
-			},
-		);
-		const register = vi.fn().mockImplementation(async () => {
-			order.push("register");
-			return { kind: "provider_default" as const };
+	const remoteSwitch = (
+		targetCredentialId: string | null,
+		accounts: AccountProfile[] = [account],
+	) =>
+		resolveAgentRuntimeCredentialPreparation({
+			agentId: "agent-remote",
+			backendProfileId: "ssh-profile-1",
+			routeAuthority: remoteAuthority,
+			action: { targetCredentialId },
+			agent: agentFixture({ id: "agent-remote", provider: "claude" }),
+			accounts,
 		});
-		const runtimeTransition = vi.fn().mockImplementation(async () => {
-			order.push("transition");
+
+	it("runs on the registry's current generation, read on the exact route, copying nothing", async () => {
+		registry.get.mockResolvedValueOnce({
+			profiles: [
+				registered("claude-work", "generation-work-3"),
+				registered("claude-home", "generation-home-1"),
+			],
 		});
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				const executionProfile = await prepare(
-					preparationLease(authority, assertRouteAuthority),
-				);
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
+		const checkpoint = vi.fn();
+		const prepare = remoteSwitch("claude-work");
 
+		expect(prepare.targetCredentialId).toBe("claude-work");
 		await expect(
-			exerciseCredentialPreparation(
-				{
-					agentId: "agent-remote",
-					provider: "claude",
-					backendProfileId: "ssh-profile-1",
-					account,
-					remote: { host: remoteHost, workingDirectory: "/srv/repo" },
-				},
-				transition,
-				credentialDependencies(register, preflightRemote),
-			),
-		).rejects.toBe(authorityChanged);
-
-		expect(order).toEqual(["ssh"]);
-		expect(assertRouteAuthority).toHaveBeenCalledTimes(2);
-		expect(register).not.toHaveBeenCalled();
-		expect(runtimeTransition).not.toHaveBeenCalled();
-	});
-
-	it("stops after a route changes during remote preflight", async () => {
-		const authority = routeAuthority("ssh-profile-a");
-		let current = true;
-		let finishPreflight!: () => void;
-		const preflightRemote = vi.fn(
-			() =>
-				new Promise<RemoteAccountLaunchPreflight>((resolve) => {
-					finishPreflight = () => resolve({ version: "2.1.234" });
-				}),
-		);
-		const register = vi.fn();
-		const runtimeTransition = vi.fn();
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				const checkpoint = () => {
-					if (!current) {
-						throw new Error("client_agent_runtime_transition_conflict");
-					}
-				};
-				checkpoint();
-				const executionProfile = await prepare(
-					preparationLease(authority, undefined, checkpoint),
-				);
-				checkpoint();
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
-
-		const switching = exerciseCredentialPreparation(
-			{
-				agentId: "agent-remote",
-				provider: "claude",
-				backendProfileId: "ssh-profile-a",
-				account,
-				remote: { host: remoteHost, workingDirectory: "/srv/repo" },
-			},
-			transition,
-			credentialDependencies(register, preflightRemote),
-		);
-		await vi.waitFor(() => expect(preflightRemote).toHaveBeenCalledOnce());
-		current = false;
-		finishPreflight();
-
-		await expect(switching).rejects.toThrow(
-			"client_agent_runtime_transition_conflict",
-		);
-		expect(preflightRemote).toHaveBeenCalledOnce();
-		expect(register).not.toHaveBeenCalled();
-		expect(runtimeTransition).not.toHaveBeenCalled();
-	});
-
-	it("stops before runtime transition when the route changes during register", async () => {
-		const authority = routeAuthority("ssh-profile-a");
-		let current = true;
-		let finishRegister!: (value: {
-			kind: "credential_reference";
-			reference_id: string;
-			credential_generation: string;
-		}) => void;
-		const preflightRemote = vi.fn().mockResolvedValue(undefined);
-		const register = vi.fn(
-			() =>
-				new Promise<{
-					kind: "credential_reference";
-					reference_id: string;
-					credential_generation: string;
-				}>((resolve) => {
-					finishRegister = resolve;
-				}),
-		);
-		const runtimeTransition = vi.fn();
-		const transition: PreparedCredentialTransition = vi.fn(
-			async (agentId, backendProfileId, prepare) => {
-				const checkpoint = () => {
-					if (!current) {
-						throw new Error("client_agent_runtime_transition_conflict");
-					}
-				};
-				checkpoint();
-				const executionProfile = await prepare(
-					preparationLease(authority, undefined, checkpoint),
-				);
-				checkpoint();
-				await runtimeTransition(agentId, backendProfileId, executionProfile);
-			},
-		);
-
-		const switching = exerciseCredentialPreparation(
-			{
-				agentId: "agent-remote",
-				provider: "claude",
-				backendProfileId: "ssh-profile-a",
-				account,
-				remote: { host: remoteHost, workingDirectory: "/srv/repo" },
-			},
-			transition,
-			credentialDependencies(register, preflightRemote),
-		);
-		await vi.waitFor(() => expect(register).toHaveBeenCalledOnce());
-		current = false;
-		finishRegister({
+			prepare(preparationLease(remoteAuthority, undefined, checkpoint)),
+		).resolves.toEqual({
 			kind: "credential_reference",
-			reference_id: "account-b",
-			credential_generation: "credential-b-remote-1",
+			reference_id: "claude-work",
+			credential_generation: "generation-work-3",
+		});
+		expect(registry.client).toHaveBeenCalledWith("ssh-profile-1");
+		expect(registry.get).toHaveBeenCalledExactlyOnceWith(
+			"claude",
+			remoteAuthority,
+		);
+		expect(checkpoint).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not offer this computer's account on a remote backend", async () => {
+		registry.get.mockResolvedValueOnce({
+			profiles: [registered("claude-work", "generation-work-3")],
 		});
 
-		await expect(switching).rejects.toThrow(
+		await expect(
+			remoteSwitch(account.id)(preparationLease(remoteAuthority)),
+		).rejects.toThrow("credential_reference_unavailable");
+	});
+
+	it("selects the provider's default login without reading the registry", async () => {
+		await expect(
+			remoteSwitch(null, [])(preparationLease(remoteAuthority)),
+		).resolves.toEqual({ kind: "provider_default" });
+		expect(registry.get).not.toHaveBeenCalled();
+	});
+
+	it("reads nothing on a route of another backend profile", async () => {
+		await expect(
+			remoteSwitch("claude-work")(
+				preparationLease(routeAuthority("ssh-profile-2")),
+			),
+		).rejects.toMatchObject({ code: "client_backend_profile_mismatch" });
+		expect(registry.get).not.toHaveBeenCalled();
+	});
+
+	it("stops when the route changes while the registry is read", async () => {
+		let current = true;
+		let answer!: (snapshot: unknown) => void;
+		registry.get.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		const preparing = remoteSwitch("claude-work")(
+			preparationLease(remoteAuthority, undefined, () => {
+				if (!current) throw new Error("client_agent_runtime_transition_conflict");
+			}),
+		);
+		await vi.waitFor(() => expect(registry.get).toHaveBeenCalledOnce());
+		current = false;
+		answer({ profiles: [registered("claude-work", "generation-work-3")] });
+
+		await expect(preparing).rejects.toThrow(
 			"client_agent_runtime_transition_conflict",
 		);
-		expect(preflightRemote).toHaveBeenCalledOnce();
-		expect(register).toHaveBeenCalledOnce();
-		expect(runtimeTransition).not.toHaveBeenCalled();
 	});
 });

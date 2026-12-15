@@ -354,6 +354,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "Ao atingir um limite de uso, aguardar em vez de mudar",
 	"agents.account.keepOnAccountFailed": "Não foi possível alterar. Tente novamente.",
 	"agents.account.interruptAndSwitchNow": "Interromper e trocar agora",
+	"agents.account.hostLoginsFailed": "Não foi possível ler as contas de {host}.",
 	"agents.account.loginOnHost": "Fazer login neste host",
 	"agents.account.conversationStaysOnAccount": "{label} mantém cada conversa na conta em que começou. Inicie um novo agente para usar outra conta.",
 	"agents.account.pinnedFromFirstRun": "A conta selecionada é fixada desde a primeira execução.",

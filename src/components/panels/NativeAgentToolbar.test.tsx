@@ -13,12 +13,29 @@ import {
 	type AgentToolbarSurface,
 	agentToolbarControlOffered,
 } from "@/lib/workspace/pane/agentToolbarControls";
+import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
 vi.mock("@/components/scm/useGitAvailability", () => ({
 	useGitAvailability: () => ({ state: { status: "available" } }),
 }));
+
+/** The remote backend's registry; every other read goes as it would. */
+const registry = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("@/lib/ipc/dureAccountRecovery", async (importOriginal) => {
+	const real =
+		await importOriginal<typeof import("@/lib/ipc/dureAccountRecovery")>();
+	return {
+		...real,
+		createAccountRecoveryClient: (
+			...args: Parameters<typeof real.createAccountRecoveryClient>
+		) => ({
+			...real.createAccountRecoveryClient(...args),
+			...(args[0] === "build-box" ? { get: registry.get } : {}),
+		}),
+	};
+});
 
 const agent = managedAgentFixture({ runtimeBinding: hmuxManagedBinding("session-1", "workspace-1") });
 const binding = hmuxManagedBinding("session-1", "workspace-1");
@@ -201,5 +218,102 @@ describe("NativeAgentToolbar surfaces", () => {
 			'[role="menuitemradio"], [role="menuitem"]',
 		);
 		expect(item?.getAttribute("aria-disabled")).toBe("true");
+	});
+});
+
+describe("NativeAgentToolbar on a remote backend (#1432)", () => {
+	const registered = (referenceId: string, credentialGeneration: string) => ({
+		schemaVersion: 1 as const,
+		providerId: "codex",
+		referenceId,
+		credentialGeneration,
+	});
+	const remoteBinding = {
+		schemaVersion: 1 as const,
+		runtime: "hmux_managed_v1" as const,
+		source: "ssh" as const,
+		hostId: "host-1",
+		sessionId: "session-remote",
+		workspaceId: "workspace-remote",
+		createIdempotencyKey: "create-remote",
+		commandBridgeNonce: "nonce-remote",
+		backendProfileId: "build-box",
+	};
+	const remoteAgent = managedAgentFixture({
+		id: "agent-remote",
+		projectId: "project-remote",
+		runtimeBinding: remoteBinding,
+		executionProfile: {
+			kind: "credential_reference",
+			reference_id: "codex-work",
+			credential_generation: "generation-work",
+		},
+	});
+
+	beforeEach(() => {
+		registry.get.mockReset();
+		registry.get.mockResolvedValue({
+			profiles: [
+				registered("codex-work", "generation-work"),
+				registered("codex-home", "generation-home"),
+			],
+			policy: null,
+			logins: new Map([
+				["generation-home", { signedIn: false, usage: null }],
+			]),
+		});
+		useStore.setState((state) => ({
+			agents: [...state.agents, remoteAgent],
+			projects: [
+				...state.projects,
+				{
+					id: "project-remote",
+					name: "Remote",
+					path: "/srv/repo",
+					kind: "ssh",
+					sshHostId: "host-1",
+					isRepo: true,
+				},
+			],
+		}));
+	});
+
+	it("offers the logins that backend registered, observed as the menu opens, and switches to one", async () => {
+		const runtime = completeRuntime("pane");
+		const { container } = render(
+			<NativeAgentToolbar
+				agent={remoteAgent}
+				binding={remoteBinding}
+				runtime={runtime}
+			/>,
+		);
+		const trigger = container.querySelector(
+			'[data-agent-toolbar-control="account"] button',
+		) as HTMLButtonElement;
+		// The trigger names the agent's login on that host, never this
+		// computer's account or the default.
+		await vi.waitFor(() => expect(trigger.textContent).toBe("work"));
+		expect(registry.get).toHaveBeenLastCalledWith("codex", undefined, {
+			observeLogins: false,
+		});
+
+		fireEvent.pointerDown(trigger, { button: 0 });
+		const home = (await screen.findByText("home")).closest(
+			'[role="menuitem"]',
+		) as HTMLElement;
+		expect(registry.get).toHaveBeenLastCalledWith("codex", undefined, {
+			observeLogins: true,
+		});
+		expect(home.textContent).toContain(t("agents.status.signedOut"));
+		// This computer's account and the actions that put one on the host
+		// are not offered: the backend's logins stay on its host.
+		expect(screen.queryByText("Work")).toBeNull();
+		expect(screen.queryByText(t("agents.account.add"))).toBeNull();
+		expect(screen.queryByText(t("agents.account.copyLocalToHost"))).toBeNull();
+
+		fireEvent.click(home);
+		await vi.waitFor(() =>
+			expect(runtime.account.switch).toHaveBeenCalledWith("codex-home"),
+		);
 	});
 });

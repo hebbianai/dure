@@ -5,9 +5,10 @@ import {
 } from "@/lib/agents/chat/agentConversationContract";
 import type { SharedAgentConversationTarget } from "@/lib/agents/chat/sharedAgentConversation";
 import { providerAccountDirectoryName } from "@/lib/agents/providers";
+import { readLoginChoices } from "@/lib/agents/agentAccountChoices";
 import {
 	type AccountChoices,
-	accountChoices,
+	registeredLoginProfile,
 } from "@/lib/agents/registeredLoginAccounts";
 import { createAccountRecoveryClient } from "@/lib/ipc/dureAccountRecovery";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
@@ -16,21 +17,21 @@ import { registerDureProviderCredentialProfile } from "@/lib/ipc/dureProviderCre
 import { t } from "@/lib/i18n";
 import type { AccountProfile, Provider } from "@/types";
 
-/** Remote conversations offer only credentials already registered on that server.
- * Personal accounts can be registered by an explicit selection on a local route. */
-export async function sharedConversationAccounts(
+/** Remote conversations offer only credentials already registered on that
+ * server, each with what that server observed of it. Personal accounts can be
+ * registered by an explicit selection on a local route. */
+export function sharedConversationAccounts(
 	target: SharedAgentConversationTarget,
 	provider: Provider,
 	localAccounts: readonly AccountProfile[],
 ): Promise<AccountChoices> {
-	const snapshot = await createAccountRecoveryClient(
-		target.authority.profileId,
-	).get(provider, target.authority);
-	return accountChoices({
+	const local = target.authority.target.source === "local";
+	return readLoginChoices({
+		profileId: target.authority.profileId,
 		provider,
-		profiles: snapshot.profiles,
-		policy: snapshot.policy,
-		accounts: target.authority.target.source === "local" ? localAccounts : [],
+		routeAuthority: target.authority,
+		accounts: local ? localAccounts : [],
+		observeLogins: !local,
 	});
 }
 
@@ -91,15 +92,9 @@ export async function switchSharedConversationAccount(
 			const snapshot = await createAccountRecoveryClient(
 				target.authority.profileId,
 			).get(source.providerId, target.authority);
-			const profile = snapshot.profiles.find(
-				(profile) => profile.referenceId === accountId,
-			);
-			if (!profile) throw new Error(t("agents.runtime.switchFailed"));
-			executionProfile = {
-				kind: "credential_reference",
-				reference_id: profile.referenceId,
-				credential_generation: profile.credentialGeneration,
-			};
+			const registered = registeredLoginProfile(snapshot.profiles, accountId);
+			if (!registered) throw new Error(t("agents.runtime.switchFailed"));
+			executionProfile = registered;
 		}
 	}
 	const result = await client.transition({

@@ -355,6 +355,7 @@ export const agents: Record<string, string> = {
 	"agents.account.keepOnAccountHint": "达到使用上限时等待，而不是转移",
 	"agents.account.keepOnAccountFailed": "无法更改。请重试。",
 	"agents.account.interruptAndSwitchNow": "中断当前任务并立即切换",
+	"agents.account.hostLoginsFailed": "无法读取 {host} 上的账户。",
 	"agents.account.loginOnHost": "在此主机上登录",
 	"agents.account.conversationStaysOnAccount": "{label} 的对话会留在开始它的账号上。要使用其他账号，请启动新的代理。",
 	"agents.account.pinnedFromFirstRun": "从首次启动开始将固定使用所选账户。",
