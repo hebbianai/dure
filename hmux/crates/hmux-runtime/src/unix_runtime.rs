@@ -27,6 +27,7 @@ mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
 mod presentation_checkpoint_writer;
+mod inspection_pace;
 mod process_load;
 mod process_session;
 mod provider_exit_diagnostic;
@@ -2525,7 +2526,11 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     session_host.observe_execution_location(&fence, ExecutionLocationObservation::local())?;
     session_host.observe_agent_identity(
         &fence,
-        runtime_identity::identity_observation(None, Instant::now()),
+        runtime_identity::identity_observation(
+            None,
+            Instant::now(),
+            inspection_pace::INTERVALS[0],
+        ),
     )?;
     if direct_launch::direct_launch_agent(&packet.provider_id, &provider_identity_program).is_some()
     {
@@ -2592,6 +2597,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         discovery_root_retired: AtomicBool::new(false),
         attach_gate: Mutex::new(()),
         stopped: Mutex::new(false),
+        inspection_pace: inspection_pace::InspectionPace::default(),
     });
     if packet.session_class == SessionClass::Standalone {
         let retirement_state = Arc::downgrade(&state);
@@ -2831,6 +2837,7 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         }
     }
     *lock(&state.stopped)? = true;
+    state.inspection_pace.stop();
     #[cfg(feature = "terminal-state-stream")]
     state.viewport_publication.close();
     #[cfg(feature = "terminal-state-stream")]
@@ -3054,6 +3061,7 @@ struct ServerState {
     discovery_root_retired: AtomicBool,
     attach_gate: Mutex<()>,
     stopped: Mutex<bool>,
+    inspection_pace: inspection_pace::InspectionPace,
 }
 
 struct RetirementHandling {
@@ -5860,11 +5868,18 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
     // 드러난다 — 이번에 main을 빨갛게 만든 것이 정확히 그 침묵이었다. 한 번은 남긴다.
     let mut announced_sampler_failure = false;
     let mut load_meter = process_load::ProcessLoadMeter::default();
+    // The wait before each inspection (`inspection_pace`), and the provider
+    // tree's CPU share in the latest load reading.
+    let mut interval = inspection_pace::INTERVALS[0];
+    let mut cpu_percent = None;
     loop {
-        thread::sleep(runtime_identity::INSPECTION_INTERVAL);
+        if !state.inspection_pace.wait(interval) {
+            return;
+        }
         if state.stopped.lock().is_ok_and(|stopped| *stopped) {
             return;
         }
+        let next_at_most = state.inspection_pace.longest_next();
         if sampler.is_none() {
             match SharedProcessSampler::host_default() {
                 Ok(ready) => {
@@ -5883,10 +5898,14 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
         let identity = sampler
             .as_ref()
             .and_then(|sampler| runtime_identity::inspect(provider_pid, sampler));
-        let process_load = sampler
-            .as_ref()
-            .and_then(|sampler| load_meter.measure(provider_pid, sampler, Instant::now()));
-        {
+        let process_load = sampler.as_ref().and_then(|sampler| {
+            load_meter.measure(provider_pid, sampler, Instant::now(), next_at_most)
+        });
+        if let Some(observation) = &process_load {
+            cpu_percent = Some(observation.load.cpu_percent);
+        }
+        let inspected = identity.is_some();
+        let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
             };
@@ -5906,7 +5925,11 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 agent_changed = host
                     .observe_agent_identity(
                         &state.fence,
-                        runtime_identity::identity_observation(identity.agent, Instant::now()),
+                        runtime_identity::identity_observation(
+                            identity.agent,
+                            Instant::now(),
+                            next_at_most,
+                        ),
                     )
                     .unwrap_or(false);
                 metadata_changed = agent_changed;
@@ -5949,6 +5972,7 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                     runtime_state = process_state;
                 }
             }
+            let changed = !inspected || metadata_changed || runtime_state.is_some();
             let mut broadcasts = Vec::with_capacity(2);
             #[cfg(feature = "terminal-state-stream")]
             let agent_prompt_readiness_changed = runtime_state.is_some() || agent_changed;
@@ -5979,7 +6003,15 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             if agent_prompt_readiness_changed {
                 state.agent_prompt_admission.notify();
             }
-        }
+            changed
+        };
+        interval = state.inspection_pace.after(
+            inspection_pace::Inspection {
+                changed,
+                cpu_percent,
+            },
+            Instant::now(),
+        );
     }
 }
 
