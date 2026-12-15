@@ -301,7 +301,8 @@ it is free, otherwise another, which `forwarded.url` names. The app opens it
 again at every launch until `--stop PORT`. A forward connects over the host's
 SSH connection only when something connects to it here. When the ports can't be
 read, the answer still lists the forwards without `listening`, says why in
-`listError`, and exits 1 unless it forwarded or stopped one.
+`listError`, and exits 1 when nothing but the list was asked; a `--forward` or
+`--stop` that worked exits 0.
 
 To use a Dure backend already running on a registered SSH host from this machine,
 run the printed `dure profiles add ID --host APP_SSH_HOST_ID`. It connects with the
