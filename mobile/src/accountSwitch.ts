@@ -86,7 +86,8 @@ export function durationText(compact: string): string {
     const key = unit === "d" ? "account.duration.days" : unit === "h" ? "account.duration.hours" : "account.duration.minutes";
     return t(key, { count });
   });
-  return words.every((word) => word !== undefined) ? words.join(" ") : compact.trim();
+  // A non-breaking space keeps "3d 1h" on one line.
+  return words.every((word) => word !== undefined) ? words.join("\u00a0") : compact.trim();
 }
 
 function withReset(used: string, resetsIn: string | null | undefined): string {
