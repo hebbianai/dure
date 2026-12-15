@@ -27,6 +27,7 @@ fn plan_event(sequence: u64) -> AgentStateReportObservation {
             terminal_only: true,
         }),
         dialog_name: None,
+        always: None,
     });
     event(sequence, asks)
 }

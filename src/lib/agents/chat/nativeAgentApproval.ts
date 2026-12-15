@@ -31,11 +31,22 @@ const CHOICE_OF: ReadonlyMap<string, AgentApprovalChoice> = new Map(
 	]),
 );
 
+/** The choices a card may offer: the provider's, and "Always allow" only
+ * beside the rule it saves. */
+function offeredChoices(request: AgentApprovalRequest): AgentApprovalChoice[] {
+	const offered = request.choices.filter(
+		(choice) => choice !== "approve_always",
+	);
+	return request.alwaysRule && offered.length > 0
+		? [...offered, "approve_always"]
+		: offered;
+}
+
 /** The answers the provider offers, as the card's decisions. */
 export function nativeAgentApprovalDecisions(
 	request: AgentApprovalRequest,
 ): NativeAgentApprovalDecision[] {
-	return request.choices.map((choice) => DECISION_OF[choice]);
+	return offeredChoices(request).map((choice) => DECISION_OF[choice]);
 }
 
 /** The offered choice a card answer names, or nothing for anything else. */
@@ -49,7 +60,9 @@ export function nativeAgentApprovalChoice(
 			: undefined;
 	const choice =
 		typeof decision === "string" ? CHOICE_OF.get(decision) : undefined;
-	return choice && request.choices.includes(choice) ? choice : undefined;
+	return choice && offeredChoices(request).includes(choice)
+		? choice
+		: undefined;
 }
 
 /** The approval as the shared pending-request card renders it: the tool as

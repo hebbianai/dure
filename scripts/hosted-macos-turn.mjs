@@ -45,9 +45,9 @@ const MAIN_AND_RELEASE_WORK = Object.freeze({
   [PUBLIC_WORKFLOW]: (refName) =>
     refName === "main" || refName.startsWith(MERGE_QUEUE_BRANCH_PREFIX) || isReleaseTag(refName),
 });
-// A fix that a release waits for. Only the lead or a maintainer sets it
-// (CONTRIBUTING.md). It is read at every check, so it also works on the run at
-// the front; urgent-pull-request.yml starts a run again that stands further back.
+// A fix that a release waits for. Only a maintainer sets it (CONTRIBUTING.md).
+// It is read at every check, so it also works on the run at the front;
+// urgent-pull-request.yml starts a run again that stands further back.
 export const URGENT_LABEL = "ci: urgent";
 // While the repository has this label, the rule of the line is switched off
 // (docs/maintainers/ci-switches.md). A label can be read at every look; the value

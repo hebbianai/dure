@@ -1262,6 +1262,7 @@ mod tests {
                     terminal_only: true,
                 }),
                 dialog_name: None,
+                always: None,
             }),
             ..failed_turn_report()
         }

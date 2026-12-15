@@ -54,9 +54,9 @@ use super::{
     TerminalReplayError,
 };
 use crate::local_protocol::{
-    AgentApprovalDialog, AgentApprovalDialogDrawing, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateProjection, ProgramStatusProjection,
-    ProgramStatusState,
+    AgentApprovalAlways, AgentApprovalDialog, AgentApprovalDialogDrawing, AgentRuntimeActivity,
+    AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeStateProjection,
+    ProgramStatusProjection, ProgramStatusState,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -76,6 +76,41 @@ const MAX_WAITING_PROMPTS: usize = 16;
 
 /// More names than this of requests nothing waits for are not told apart.
 const MAX_FORGOTTEN_NAMES: usize = 1024;
+
+/// How long an answer waits after the Host first saw its dialog take one.
+/// Claude Code drops a key typed into a dialog it drew moments before: in
+/// 2.1.346, `1` sent within about 125 ms of the drawing is lost, and from
+/// about 150 ms on it is taken.
+pub const APPROVAL_ANSWER_DELAY: Duration = Duration::from_millis(500);
+
+/// Since when the raised approval's dialog takes an answer, and for which
+/// attention.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AnswerableSince {
+    attention_id: String,
+    dialog: String,
+    since: Instant,
+}
+
+/// How long the rule an option saves must stand unchanged on its dialog
+/// before "Always allow" is offered with it and its key is taken. Claude Code
+/// 2.1.346 may first draw the request's own command there, and a wider rule
+/// in its place once it has worked one out. An answer names only its
+/// attention, so this is longer than any answer waits (twice
+/// `APPROVAL_ANSWER_DELAY`, hmux-runtime's budget): a rule that takes the
+/// place of the one a surface showed never settles before that answer is
+/// written or refused.
+pub const ALWAYS_RULE_SETTLE: Duration = Duration::from_millis(1500);
+const _: () = assert!(ALWAYS_RULE_SETTLE.as_millis() > 2 * APPROVAL_ANSWER_DELAY.as_millis());
+
+/// The rule the raised approval's dialog shows for "Always allow", since when
+/// it stands unchanged, and for which attention (`follow_always_rule`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AlwaysRule {
+    attention_id: String,
+    rule: String,
+    since: Instant,
+}
 
 /// What a fold knows of the request a prompt asks.
 #[derive(Clone, Debug)]
@@ -333,14 +368,68 @@ impl TerminalReplay {
     /// Whether `key` typed now answers the raised approval: its dialog takes
     /// an answer (`answerable_dialog`), the key is one of its answers, and the
     /// screen is not in the middle of an update.
-    pub(super) fn takes_answer(&self, key: &str) -> bool {
-        !self.synchronized_update.is_open()
-            && self.answerable_dialog().is_some_and(|dialog| {
-                dialog
-                    .drawing
-                    .as_deref()
-                    .is_some_and(|drawing| drawing.keys.iter().any(|answer| answer == key))
+    /// An option that saves a rule takes its key only while it shows the
+    /// rule that had settled there by `settled_by` (`answerable_always`).
+    pub(super) fn takes_answer(&self, key: &str, settled_by: Instant) -> bool {
+        if self.synchronized_update.is_open() {
+            return false;
+        }
+        let Some(drawing) = self
+            .answerable_dialog()
+            .and_then(|dialog| dialog.drawing.as_deref())
+        else {
+            return false;
+        };
+        drawing.keys.iter().any(|answer| answer == key)
+            || drawing.always.as_ref().is_some_and(|always| {
+                always.key == key && self.answerable_always(settled_by).is_some()
             })
+    }
+
+    /// What allowing the raised approval always saves, as the provider
+    /// writes it: the rule its dialog's option shows now while the dialog
+    /// takes an answer, if it had stood unchanged there for
+    /// `ALWAYS_RULE_SETTLE` by `settled_by` (`AlwaysRule`). Its time starts
+    /// again whenever the dialog shows another rule.
+    pub(super) fn answerable_always(&self, settled_by: Instant) -> Option<AgentApprovalAlways> {
+        let (dialog, shown) = self.answerable_reading()?;
+        let attention_id = self.raised_attention_id()?;
+        let shown = shown.always?;
+        let followed = self
+            .always_rule
+            .as_ref()
+            .filter(|followed| followed.attention_id == attention_id && followed.rule == shown)?;
+        let always = AgentApprovalAlways {
+            rule: dialog.drawing.as_deref()?.always.as_ref()?.saved(&shown),
+        };
+        (settled_by.saturating_duration_since(followed.since) >= ALWAYS_RULE_SETTLE
+            && always.is_valid())
+        .then_some(always)
+    }
+
+    /// Follows, at `now`, the rule the raised approval's dialog shows for
+    /// "Always allow" and since when (`AlwaysRule`), while it takes an
+    /// answer. Any other rule, or none, starts it again.
+    fn follow_always_rule(&mut self, now: Instant) {
+        let Some(attention_id) = self.raised_attention_id() else {
+            return;
+        };
+        let Some((_, shown)) = self.answerable_reading() else {
+            return;
+        };
+        let followed = shown.always.map(|rule| {
+            let since = self
+                .always_rule
+                .as_ref()
+                .filter(|followed| followed.attention_id == attention_id && followed.rule == rule)
+                .map_or(now, |followed| followed.since);
+            AlwaysRule {
+                attention_id: attention_id.to_owned(),
+                rule,
+                since,
+            }
+        });
+        self.always_rule = followed;
     }
 
     /// The dialog of the raised approval while it would take an answer from
@@ -349,6 +438,11 @@ impl TerminalReplay {
     /// the live screen shows it whole (`approval_dialog`). The answer itself
     /// is checked again when it comes (`attention_response_admitted`).
     pub(super) fn answerable_dialog(&self) -> Option<&AgentApprovalDialog> {
+        self.answerable_reading().map(|(dialog, _)| dialog)
+    }
+
+    /// That dialog, and what the screen shows of it.
+    fn answerable_reading(&self) -> Option<(&AgentApprovalDialog, approval_dialog::ShownDialog)> {
         self.reported_prompt()?.approval_request.as_ref()?;
         if self.attention_input_since_raised || !self.program_status.named_dialog_unanswered() {
             return None;
@@ -358,23 +452,76 @@ impl TerminalReplay {
             .root()
             .filter(|status| status.state == ProgramStatusState::Blocked)?;
         let dialog = self.provider_prompt.shown_by(&status)?.dialog()?;
-        self.screen_shows(dialog.drawing.as_deref()?)
-            .then_some(dialog)
+        let shown = self.shown_on_screen(dialog.drawing.as_deref()?)?;
+        Some((dialog, shown))
     }
 
-    fn screen_shows(&self, drawing: &AgentApprovalDialogDrawing) -> bool {
+    /// The identity of the attention that is raised.
+    fn raised_attention_id(&self) -> Option<&str> {
+        self.agent_runtime_state.as_ref()?.attention_id.as_deref()
+    }
+
+    /// The attention and the dialog that would take an answer now.
+    fn answerable_attention(&self) -> Option<(&str, &str)> {
+        let dialog = self.answerable_dialog()?;
+        Some((self.raised_attention_id()?, &dialog.name))
+    }
+
+    /// Follows, at `now`, since when the raised approval's dialog takes an
+    /// answer. Output only starts that, as a frame drawn in several reads may
+    /// show the dialog in part for a moment; a projection the program, the
+    /// provider or the poll leads to (`may_end`) also ends it. Nothing is
+    /// read in the middle of an update.
+    pub(super) fn follow_answerable_dialog(&mut self, now: Instant, may_end: bool) {
+        if self.synchronized_update.is_open() {
+            return;
+        }
+        self.follow_always_rule(now);
+        let followed = match (self.answerable_attention(), &self.answerable_since) {
+            (Some((attention_id, dialog)), Some(since))
+                if since.attention_id == attention_id && since.dialog == dialog =>
+            {
+                return;
+            }
+            (Some((attention_id, dialog)), _) => Some(AnswerableSince {
+                attention_id: attention_id.into(),
+                dialog: dialog.into(),
+                since: now,
+            }),
+            (None, _) if may_end => None,
+            (None, _) => return,
+        };
+        self.answerable_since = followed;
+    }
+
+    /// When an answer to `attention_id` may be written: `APPROVAL_ANSWER_DELAY`
+    /// after its dialog first took one, as the program might drop a key
+    /// before. None where it is not that attention's dialog that takes one,
+    /// or the Host did not follow since when: nothing waits then.
+    pub(super) fn answer_ready_at(&self, attention_id: &str) -> Option<Instant> {
+        let (current, dialog) = self.answerable_attention()?;
+        let since = self.answerable_since.as_ref()?;
+        (current == attention_id && since.attention_id == current && since.dialog == dialog)
+            .then(|| since.since + APPROVAL_ANSWER_DELAY)
+    }
+
+    /// What the live screen shows of `drawing`'s dialog while that takes the
+    /// keys (`approval_dialog`).
+    fn shown_on_screen(
+        &self,
+        drawing: &AgentApprovalDialogDrawing,
+    ) -> Option<approval_dialog::ShownDialog> {
         let (rows, _) = self.terminal.size();
-        (0..rows)
+        let rows = (0..rows)
             .map(|row| self.terminal.row_cells(row))
             .collect::<Result<Vec<_>, _>>()
-            .is_ok_and(|rows| {
-                approval_dialog::takes_keys(
-                    drawing,
-                    &rows,
-                    self.terminal.cursor_position(),
-                    self.provider_prompt.known_waiting(),
-                )
-            })
+            .ok()?;
+        approval_dialog::shown(
+            drawing,
+            &rows,
+            self.terminal.cursor_position(),
+            self.provider_prompt.known_waiting(),
+        )
     }
 
     /// The running provider's question or approval attention, if one stands.

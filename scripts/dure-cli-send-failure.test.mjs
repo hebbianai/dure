@@ -25,8 +25,8 @@ function textFile(text) {
   return file;
 }
 
-/** The backend's answer to the CLI's backend.ping while it serves as many
- * requests as it may: a refusal it expects the same request to get past. */
+/** A backend's own refusal while it serves as many requests as it may: one
+ * it expects the same request to get past. */
 const busy = () => new BackendTransportError("backend_transport_remote_error", {
   details: { code: "backend_busy", disposition: "retry_same" } });
 

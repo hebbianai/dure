@@ -67,10 +67,12 @@ fn awaiting_approval() -> (SessionHost, String) {
                             first_option: "1. Yes".into(),
                             hint: "esc to cancel".into(),
                             keys: vec!["1".into(), "Escape".into()],
+                            always: None,
                         })),
                         terminal_only: false,
                     }),
                     dialog_name: None,
+                    always: None,
                 }),
                 causality: Some(AgentStateReportCausality {
                     sequence: 2,
@@ -412,4 +414,39 @@ fn an_answer_requires_its_negotiated_capability() {
         ),
         Err(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
     );
+}
+
+/// Claude Code drops a key typed into a dialog it drew moments before. An
+/// answer that comes then waits, within its budget, until the dialog has
+/// taken answers for `APPROVAL_ANSWER_DELAY`, and is decided again under the
+/// writer. One whose wait ran out was not written for that dialog.
+#[cfg(unix)]
+#[test]
+fn an_answer_to_a_dialog_drawn_a_moment_ago_waits_for_it() {
+    use crate::agent_prompt_admission::AgentPromptWaitOutcome;
+    use hmux_host::terminal_replay::APPROVAL_ANSWER_DELAY;
+
+    let before = std::time::Instant::now();
+    let (mut host, attention_id) = awaiting_approval();
+    let admission = answer_admission(&answer(&attention_id, "1"));
+    assert_eq!(admission.host_wait(), Some(2 * APPROVAL_ANSWER_DELAY));
+    let ready_at = admission.answer_ready_at(&host, &fence()).unwrap();
+    assert!(before + APPROVAL_ANSWER_DELAY <= ready_at);
+    let response = hmux_host::terminal_replay::AttentionResponse {
+        expected_attention_id: attention_id,
+        key: Some("1".into()),
+        arrived_at: before,
+    };
+    assert!(
+        host.attention_response_waits(&fence(), &response, before)
+            .unwrap()
+    );
+    assert!(
+        !host
+            .attention_response_waits(&fence(), &response, ready_at)
+            .unwrap()
+    );
+    let (reason, _) =
+        admission.wait_refusal(&mut host, &fence(), AgentPromptWaitOutcome::TimedOut, false);
+    assert_eq!(reason, OperationReceiptReason::AttentionChanged);
 }

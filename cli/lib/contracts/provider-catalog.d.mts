@@ -82,6 +82,13 @@ export interface ProviderSpec {
   backendSignIn?: true;
   /** 계정별 설정 디렉터리를 지정하는 환경변수. 있는 프로바이더만 계정 분리·전환을 지원한다. */
   configEnv?: string;
+  /** The provider reads no variable for its state folder, so `configEnv`
+   *  reaches it only through Dure: the managed launcher, the backend's
+   *  sign-in (`dure accounts add`) and removal (`dure accounts remove`). A
+   *  shell prefix would run the provider on the person's own login, so Dure
+   *  never builds one, and accounts are POSIX-only (the launcher is a shell
+   *  script). */
+  accountsThroughDure?: true;
   /** credential root 밖의 canonical 상태를 함께 쓰기 위한 source-owned env assignment. */
   accountSharedStateEnv?: string;
   /** 설정 > 계정 메뉴의 "계정 페이지 열기"가 여는 주소 */

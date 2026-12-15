@@ -132,8 +132,13 @@ const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
         // whether it is trusted (#1787). With `given_fingerprint_v1` the
         // request may carry `fingerprint`, and `trust.given` says what became
         // of it. With `key_v1`, `/ssh/hosts/key` checks a registered Host's
-        // key again and takes a fingerprint the same way.
-        &["key_check_v1", "given_fingerprint_v1", "key_v1"],
+        // key again and takes a fingerprint the same way. With `key_wait_v1`,
+        // `/ssh/hosts/key/ask` reads the card's ask for a Host's key without
+        // a window or a dial, for `dure client host key --wait`. With
+        // `asked_by_v1`, `add` and `key` may carry `askerSessionId`: the
+        // Session the CLI ran in, whose Agent the card names as the one that
+        // asked, as the CLI's word only.
+        &["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
     ),
 ]);
 
@@ -662,6 +667,9 @@ fn required_scope(method: &Method, url: &str) -> Option<RouteScope> {
         // 배포 체인의 웹뷰 리로드 — 프론트 상태와 무관하게 backend가 직접
         // location.reload를 주입한다(스테일 번들/half-boot도 복구된다).
         (&Method::Post, "/webview/reload") => Some(RouteScope::Control),
+        // `dure client host key --wait`: the ask for a Host's key and what
+        // Dure accepted for it, read from disk. It answers nothing.
+        (&Method::Post, "/ssh/hosts/key/ask") => Some(RouteScope::Control),
         (&Method::Post, "/spawn/v2") => Some(RouteScope::Control),
         (&Method::Get, _) if url.starts_with("/spawn/") => Some(RouteScope::Control),
         // QA 라우트는 debug 빌드에만 존재하지만 분류는 항상 Control이다.
@@ -926,6 +934,21 @@ pub fn start(
                         200,
                         serde_json::json!({ "ok": true, "reloaded": reloaded }),
                     ));
+                    continue;
+                }
+
+                if method == Method::Post && url == "/ssh/hosts/key/ask" {
+                    let response = match read_json_body(&mut req) {
+                        Ok(body) => host_key_answer(&body),
+                        Err(error) => json_response(
+                            400,
+                            serde_json::json!({
+                                "ok": false,
+                                "error": { "code": "invalid_request", "message": error }
+                            }),
+                        ),
+                    };
+                    let _ = req.respond(response);
                     continue;
                 }
 
@@ -1868,6 +1891,72 @@ fn read_json_body(req: &mut tiny_http::Request) -> Result<Value, String> {
         .map_err(|error| format!("request body is not valid JSON: {error}"))
 }
 
+/// `POST /ssh/hosts/key/ask`: the ask for the key of the Host `hostId`, or
+/// the card under `name` the wait follows, and the keys Dure accepted for
+/// either, as `dure client host key --wait` polls them.
+fn host_key_answer(body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    host_key_answer_in(crate::ssh::accepted::DureKeys::of_user(), body)
+}
+
+fn host_key_answer_in(
+    keys: Option<crate::ssh::accepted::DureKeys>,
+    body: &Value,
+) -> Response<std::io::Cursor<Vec<u8>>> {
+    let Some(host_id) = body
+        .get("hostId")
+        .and_then(Value::as_str)
+        .filter(|id| crate::ssh::accepted::valid_host_id(id))
+    else {
+        return json_response(
+            400,
+            serde_json::json!({
+                "ok": false,
+                "error": { "code": "invalid_request", "message": "hostId must be an SSH Host ID" }
+            }),
+        );
+    };
+    let name = match body.get("name") {
+        None => None,
+        Some(name) => match name.as_str().filter(|name| crate::ssh::accepted::asks::askable_name(name)) {
+            Some(name) => Some(name),
+            None => {
+                return json_response(
+                    400,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": { "code": "invalid_request", "message": "name must be a known_hosts name Dure asks under" }
+                    }),
+                )
+            }
+        },
+    };
+    let answer = match keys {
+        Some(keys) => keys.key_answer(host_id, name),
+        None => Ok(crate::ssh::accepted::asks::HostKeyAnswer {
+            ask: None,
+            accepted: Vec::new(),
+        }),
+    };
+    match answer {
+        Ok(answer) => json_response(
+            200,
+            serde_json::json!({
+                "ok": true,
+                "hostId": host_id,
+                "ask": answer.ask,
+                "accepted": answer.accepted,
+            }),
+        ),
+        Err(error) => json_response(
+            409,
+            serde_json::json!({
+                "ok": false,
+                "error": { "code": "ssh_host_key_asks_unreadable", "message": error }
+            }),
+        ),
+    }
+}
+
 fn request_header(req: &tiny_http::Request, name: &str) -> Option<String> {
     req.headers()
         .iter()
@@ -2258,7 +2347,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
             })
         );
     }
@@ -2637,6 +2726,7 @@ mod tests {
                 "/transcript",
                 "/hooks/claude",
                 "/webview/reload",
+                "/ssh/hosts/key/ask",
                 "/spawn/v2",
                 "/spawn/",
                 "/qa/",
@@ -2666,6 +2756,53 @@ mod tests {
         assert_eq!(
             found, declared,
             "route-like string literals in server.rs must match the declared allowlist — classify new routes in FRONTEND_ROUTES or required_scope, then add them here"
+        );
+    }
+
+    /// `dure client host key --wait` reads a Host's ask from disk, on the
+    /// control thread, with no window and no dial; it answers nothing.
+    #[test]
+    fn the_host_key_ask_route_reads_the_ask_and_never_answers_it() {
+        use crate::ssh::accepted::DureKeys;
+        assert_eq!(
+            required_scope(&Method::Post, "/ssh/hosts/key/ask"),
+            Some(RouteScope::Control)
+        );
+        assert_eq!(frontend_action(&Method::Post, "/ssh/hosts/key/ask"), None);
+        let read = |keys: Option<DureKeys>, body: Value| {
+            let response = host_key_answer_in(keys, &body);
+            let status = response.status_code().0;
+            let body: Value = serde_json::from_slice(&response.into_reader().into_inner()).unwrap();
+            (status, body)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let at = || Some(DureKeys::at(dir.path().join("ssh")));
+        for body in [
+            serde_json::json!({}),
+            serde_json::json!({ "hostId": "" }),
+            serde_json::json!({ "hostId": "host 1" }),
+            serde_json::json!({ "hostId": 7 }),
+            serde_json::json!({ "hostId": "host-1", "name": "db,other" }),
+            serde_json::json!({ "hostId": "host-1", "name": null }),
+        ] {
+            assert_eq!(read(at(), body.clone()).0, 400, "{body}");
+        }
+        let (status, answer) = read(at(), serde_json::json!({ "hostId": "host-1" }));
+        assert_eq!(status, 200);
+        assert_eq!(
+            answer,
+            serde_json::json!({ "ok": true, "hostId": "host-1", "ask": null, "accepted": [] })
+        );
+        assert_eq!(read(None, serde_json::json!({ "hostId": "host-1" })).1, answer);
+        std::fs::create_dir_all(dir.path().join("ssh")).unwrap();
+        std::fs::write(dir.path().join("ssh/key-asks.json"), b"{not json").unwrap();
+        let (status, refused) = read(at(), serde_json::json!({ "hostId": "host-1" }));
+        assert_eq!(status, 409);
+        assert_eq!(refused["error"]["code"], "ssh_host_key_asks_unreadable");
+        // The file stays as it was: the route reads, it writes nothing.
+        assert_eq!(
+            std::fs::read(dir.path().join("ssh/key-asks.json")).unwrap(),
+            b"{not json"
         );
     }
 
@@ -2819,7 +2956,7 @@ mod tests {
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
                 "ssh_hosts.get_v1": ["trusted_keys_v1"],
-                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1"],
+                "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1"],
             })
         );
         std::fs::remove_dir_all(directory).unwrap();

@@ -3,7 +3,7 @@
 Four parts of the CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
-access; the decision is the lead's or a maintainer's.
+access, and a maintainer decides.
 
 ## The line for hosted macOS runners
 
@@ -72,8 +72,7 @@ gh workflow enable urgent-pull-request.yml --repo hebbianai/dure
 ## Leaving macOS checks to the merge queue
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
-installer to the nightly build, unless they have the label `ci: macos`; the
-installer also builds when they touch what needs it
+installer to the nightly build, unless they have the label `ci: macos`
 ([rule](../../CONTRIBUTING.md#checks-and-review)). While the repository has the
 label `ci: macos on every pull request`, every pull request runs both itself
 again.

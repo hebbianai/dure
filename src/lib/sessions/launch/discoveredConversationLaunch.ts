@@ -30,6 +30,7 @@ import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
+import { sshAgentLaunchFeatures } from "@/lib/settings/providerLaunchFeatures";
 import { useStore } from "@/store";
 import type { Agent, Project, Provider } from "@/types";
 
@@ -322,6 +323,7 @@ export function launchDiscoveredRemoteConversationPane(input: {
 			worktreePath: cwd,
 			branch: "",
 			credential,
+			...sshAgentLaunchFeatures(project, input.provider, state),
 		});
 		const agent: Agent = {
 			...registration,

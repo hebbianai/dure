@@ -122,4 +122,15 @@ describe("providerCapabilities", () => {
 			expect(find(rows, "accountIsolation")?.supported).toBe(true);
 		}
 	});
+
+	it("shows Dure's own sign-in for an account that reaches its provider only through Dure", () => {
+		const login = providerCapabilities("antigravity").find(
+			(row) => row.key === "login",
+		);
+		expect(login).toEqual({
+			key: "login",
+			supported: true,
+			detail: "dure accounts add antigravity",
+		});
+	});
 });

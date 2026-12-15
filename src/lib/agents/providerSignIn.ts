@@ -1,4 +1,7 @@
-import { providerLoginCmd } from "@/lib/agents/providers";
+import {
+	providerAccountRemoveCmd,
+	providerLoginCmd,
+} from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { openCommandTerminalOn } from "@/lib/workspace/dock/openCommandTerminal";
@@ -22,6 +25,25 @@ export function openProviderSignIn(
 	openCommandTerminalOn(api, {
 		title: t("common.loginWithName", { name }),
 		command: providerLoginCmd(provider, account),
+		closeOnSuccess: true,
+	});
+	return true;
+}
+
+/**
+ * Removes an account whose sign-in Dure keeps in its folder
+ * (`providerAccountRemoveCmd`) in a pane of the active Space: the backend
+ * signs it out, then deletes the folder with its sign-in. The pane closes once
+ * that succeeds; a failed one stays open to read. False when the provider's
+ * accounts are not removed this way or no Space is open.
+ */
+export function openProviderAccountRemoval(account: AccountProfile): boolean {
+	const command = providerAccountRemoveCmd(account);
+	const api = getDockview(useStore.getState().activeSpaceId);
+	if (!command || !api) return false;
+	openCommandTerminalOn(api, {
+		title: t("common.removeWithName", { name: account.name }),
+		command,
 		closeOnSuccess: true,
 	});
 	return true;

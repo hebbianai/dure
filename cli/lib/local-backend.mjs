@@ -4,7 +4,6 @@ import {
   accessSync,
   closeSync,
   constants as fsConstants,
-  fstatSync,
   fsyncSync,
   lstatSync,
   linkSync,
@@ -38,6 +37,7 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
+import { readPastAdmission } from "./backend-admission.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -53,11 +53,11 @@ import {
   ControlPlaneContractError,
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
-import { readVerifiedDescriptorText } from "./fd-verified-read.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
 import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
+import { readOwnerFile } from "./owner-file-read.mjs";
 import {
   SERVICE_POLL_MS,
   startedProcess,
@@ -185,40 +185,6 @@ function ensureHome(environment) {
   try { ensureAppRoot(root); } catch (error) { fail("local_backend_root_unsafe", { cause: error }); }
   assertOwnerDirectory(root); // the backend's own admission on top: no link, owner-only
   return root;
-}
-
-export function readOwnerFile(path, maximum) {
-  let descriptor;
-  try {
-    descriptor = openSync(
-      path,
-      fsConstants.O_RDONLY |
-        (fsConstants.O_NOFOLLOW ?? 0) |
-        (fsConstants.O_CLOEXEC ?? 0),
-    );
-    const stat = fstatSync(descriptor, { bigint: true });
-    if (
-      !stat.isFile() ||
-      stat.size < 1n ||
-      stat.size > BigInt(maximum) ||
-      (stat.mode & 0o077n) !== 0n ||
-      (typeof process.getuid === "function" &&
-        stat.uid !== BigInt(process.getuid()))
-    ) {
-      fail("local_backend_descriptor_unsafe");
-    }
-    const text = readVerifiedDescriptorText(descriptor, stat);
-    if (text === null) {
-      fail("local_backend_descriptor_changed");
-    }
-    return text;
-  } catch (error) {
-    if (error instanceof LocalBackendError) throw error;
-    if (error?.code === "ENOENT") return null;
-    fail("local_backend_descriptor_unavailable", { cause: error });
-  } finally {
-    if (descriptor !== undefined) closeSync(descriptor);
-  }
 }
 
 function parseDescriptor(source, root) {
@@ -1248,7 +1214,8 @@ function observeRecordedInstallation(descriptor, environment) {
 }
 
 // A compatible owner may serve this client's versioned protocol and capabilities.
-// Connection does not activate the caller's payload. Explicit updates and
+// Connection does not activate the caller's payload; an owner that refuses the
+// ping while busy answered, so it is asked again. Explicit updates and
 // unavailable-service recovery retain the exact lifecycle contract below.
 async function joinCompatibleService(descriptor, root, environment) {
   if (parseLocalExecutableIdentity(descriptor.controlPlaneIdentity) === null) {
@@ -1258,10 +1225,8 @@ async function joinCompatibleService(descriptor, root, environment) {
     fail("recovering");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
-  const response = await performBackendProfileRequest(
-    profileForDescriptor(descriptor),
-    { body: { schemaVersion: 1 }, operation: "backend.ping" },
-  );
+  const response = await readPastAdmission(() => performBackendProfileRequest(
+    profileForDescriptor(descriptor), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
   }

@@ -1,13 +1,15 @@
-// 주입 번들(src/generated/designModeInject.js)이 소스와 어긋나지 않는지 검사한다.
+// Checks that the inject bundle (src/generated/designModeInject.js) matches its
+// sources.
 //
-// 왜 필요한가: 생성물을 저장소에 커밋하는 방식(이 저장소는 src/contracts/generated
-// 도 그렇게 다룬다)의 유일한 위험은 **조용한 드리프트**다. 픽커나 수집기를 고치고
-// 번들을 다시 만들지 않으면, 우리 창(A단계)은 새 코드로 돌고 사용자 앱 창(B단계)은
-// 옛 코드로 돈다 — 그러면 "창마다 다른 결과"가 되고, 그것을 막으려고 판정을 공유
-// 모듈로 만든 노력이 무의미해진다.
+// Why: committing generated output (this repository does the same with
+// src/contracts/generated) has one risk, silent drift. Change the picker or a
+// collector without rebuilding the bundle, and Dure's own window (stage A) runs
+// the new code while the window of the person's app (stage B) runs the old
+// one. The two windows then disagree, which is what sharing the judgement in
+// one module was meant to prevent.
 //
-// 검사 방식: 번들을 다시 만들어 바이트가 같은지 본다. 해시를 파일에 심는 방식보다
-// 정직하다 — 심은 해시는 갱신을 잊으면 통과하지만, 재빌드 비교는 못 속인다.
+// How: build the bundle again and compare the bytes. A hash written into the
+// file passes when someone forgets to update it; a rebuild cannot be fooled.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,8 +26,8 @@ const viteCli = join(
   "vite.js",
 );
 
-describe("design mode 주입 번들", () => {
-  it("커밋된 번들이 소스와 일치한다", () => {
+describe("design mode inject bundle", () => {
+  it("the committed bundle matches its sources", () => {
     const output = mkdtempSync(join(tmpdir(), "dure-inject-"));
     try {
       execFileSync(
@@ -49,7 +51,7 @@ describe("design mode 주입 번들", () => {
       const onDisk = readFileSync(committed, "utf8");
       if (rebuilt !== onDisk) {
         throw new Error(
-          "주입 번들이 소스와 다릅니다 — `pnpm design-mode:bundle`을 실행해 커밋하세요.",
+          "The inject bundle differs from its sources. Run `pnpm design-mode:bundle` and commit the result.",
         );
       }
       expect(rebuilt).toBe(onDisk);
@@ -58,9 +60,9 @@ describe("design mode 주입 번들", () => {
     }
   });
 
-  it("번들이 IIFE이고 앱 모듈 시스템에 기대지 않는다", () => {
+  it("the bundle is an IIFE and does not rely on the app's module system", () => {
     const bundle = readFileSync(committed, "utf8");
-    // import/export가 남아 있으면 임의 페이지에서 실행되지 않는다.
+    // A leftover import or export would stop it from running on an arbitrary page.
     expect(bundle).not.toMatch(/^\s*import\s/m);
     expect(bundle).not.toMatch(/^\s*export\s/m);
     expect(bundle).toContain("__DURE_DESIGN_MODE__");

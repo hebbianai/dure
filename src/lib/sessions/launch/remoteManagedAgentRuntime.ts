@@ -275,6 +275,11 @@ export async function advanceRemoteManagedAgentRuntime(
 						credentialProfileDirectory,
 					}
 				: {}),
+			// Frozen at registration, so a create sent again matches the
+			// request its Host started with.
+			...(agent.launchFeatures?.length
+				? { launchFeatures: agent.launchFeatures }
+				: {}),
 		});
 		let receipt: RemoteHmuxManagedCreateReceiptV1;
 		switch (resolution.state) {

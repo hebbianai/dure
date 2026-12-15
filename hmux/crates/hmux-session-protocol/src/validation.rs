@@ -34,7 +34,7 @@ impl Default for FrameLimits {
         Self {
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
             max_identifier_bytes: 256,
-            max_capabilities: 64,
+            max_capabilities: crate::MAX_ACCEPTED_CAPABILITIES_V1,
             max_capability_bytes: 128,
             max_capability_token_bytes: 512,
             max_input_bytes: 64 * 1024,
@@ -2214,6 +2214,7 @@ mod tests {
                 whole: false,
                 dialog: None,
                 dialog_name: None,
+                always: None,
             })),
             ..valid.clone()
         };
@@ -3328,6 +3329,87 @@ mod tests {
         }
     }
 
+    /// A Host that predates "Always allow" reads a request from a newer
+    /// reporter, the option and all, as it reads any other (#2078): these
+    /// mirror the released shapes, which deny no unknown field. It finds no
+    /// key there that answers the option, so it never types one.
+    #[test]
+    fn a_host_that_predates_always_reads_its_request_and_takes_no_key_for_it() {
+        use crate::{
+            AgentApprovalChoice, AgentApprovalDialog, AgentApprovalDialogAlways,
+            AgentApprovalDialogDrawing, AgentApprovalRequest,
+        };
+        #[derive(serde::Deserialize)]
+        struct ReleasedRequest {
+            tool_name: String,
+            choices: Vec<AgentApprovalChoice>,
+            dialog: Option<ReleasedDialog>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedDialog {
+            name: String,
+            drawing: Option<ReleasedDrawing>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedDrawing {
+            #[allow(dead_code)]
+            titles: Vec<String>,
+            #[serde(default)]
+            #[allow(dead_code)]
+            lines: Vec<String>,
+            #[allow(dead_code)]
+            questions: Vec<String>,
+            #[allow(dead_code)]
+            first_option: String,
+            #[allow(dead_code)]
+            hint: String,
+            keys: Vec<String>,
+        }
+
+        let newer = AgentApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: "npm run build".into(),
+            choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+            whole: true,
+            dialog: Some(AgentApprovalDialog {
+                name: "approve Bash: npm run build".into(),
+                drawing: Some(Box::new(AgentApprovalDialogDrawing {
+                    titles: vec!["Bash command".into()],
+                    subjects: vec![],
+                    lines: vec!["npm run build".into()],
+                    more_lines: false,
+                    questions: vec!["Do you want to proceed?".into()],
+                    first_option: "1. Yes".into(),
+                    hint: "esc to cancel".into(),
+                    keys: vec!["1".into(), "Escape".into()],
+                    always: Some(AgentApprovalDialogAlways {
+                        key: "2".into(),
+                        before: "Yes, and don’t ask again for: ".into(),
+                        saved_before: "Bash(".into(),
+                        saved_after: ")".into(),
+                    }),
+                })),
+                terminal_only: false,
+            }),
+            dialog_name: None,
+            always: Some(crate::AgentApprovalAlways {
+                rule: "Bash(npm run *)".into(),
+            }),
+        };
+        assert!(newer.is_valid());
+        let sent = serde_json::to_string(&newer).unwrap();
+        assert!(sent.contains(r#""always""#));
+        let read: ReleasedRequest = serde_json::from_str(&sent).unwrap();
+        assert_eq!(read.tool_name, "Bash");
+        assert_eq!(
+            read.choices,
+            [AgentApprovalChoice::Approve, AgentApprovalChoice::Deny]
+        );
+        let dialog = read.dialog.unwrap();
+        assert_eq!(dialog.name, "approve Bash: npm run build");
+        assert_eq!(dialog.drawing.unwrap().keys, ["1", "Escape"]);
+    }
+
     #[test]
     fn an_approval_request_rides_only_with_a_valid_pending_approval() {
         use crate::{
@@ -3355,10 +3437,12 @@ mod tests {
                     first_option: "1. Yes".into(),
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
+                    always: None,
                 })),
                 terminal_only: false,
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
+            always: None,
         };
         // A peer that predates the dialog and `whole` sends neither and ignores
         // both, and one that cannot say the request is whole says nothing of it.

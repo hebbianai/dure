@@ -530,6 +530,24 @@ pub(crate) async fn retry_queued_wakes(
     else {
         return;
     };
+    // A remote backend's message wakes its agent only while the consent it
+    // came under holds: once it stops, the message waits in the inbox
+    // without starting a turn (#1799).
+    let reaching = if queued.iter().any(|queued| remote_profile(queued).is_some()) {
+        crate::client_link::reaching_profile_tags(state).await
+    } else {
+        None
+    };
+    let queued: Vec<&QueuedOrchestrationWakeV1> = queued
+        .iter()
+        .filter(|queued| {
+            remote_profile(queued).is_none_or(|profile| {
+                reaching
+                    .as_ref()
+                    .is_some_and(|reaching| reaching.contains(profile))
+            })
+        })
+        .collect();
     attempted.retain(|receipt_id, _| {
         queued
             .iter()
@@ -554,6 +572,12 @@ pub(crate) async fn retry_queued_wakes(
         attempted.insert(queued.delivery.receipt_id.to_string(), now);
         let _ = retry_queued_wake(state, queued).await;
     }
+}
+
+/// The profile tag of the remote backend whose message `queued` is a wake
+/// of, if it is one.
+fn remote_profile(queued: &QueuedOrchestrationWakeV1) -> Option<&str> {
+    crate::client_link::remote_message_profile_tag(queued.interaction_id.as_deref()?)
 }
 
 async fn retry_queued_wake(

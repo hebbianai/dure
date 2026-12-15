@@ -12,6 +12,7 @@ use crate::local_protocol::{
 };
 use base64::Engine as _;
 
+mod always;
 mod kept;
 mod offered;
 mod plan;
@@ -155,10 +156,12 @@ fn approval_event(sequence: u64, command: u64) -> AgentStateReportObservation {
                 first_option: "1. Yes".into(),
                 hint: "esc to cancel".into(),
                 keys: vec!["1".into(), "Escape".into()],
+                always: None,
             })),
             terminal_only: false,
         }),
         dialog_name: None,
+        always: None,
     });
     event(sequence, asks)
 }
@@ -1351,6 +1354,7 @@ fn an_unsettled_answer_waits_for_a_quiet_program() {
     let answer = AttentionResponse {
         expected_attention_id: assert_asks(&replay, 2),
         key: Some("1".into()),
+        arrived_at: shown,
     };
     for (after_ms, read, admitted) in [
         (0, ProgramStatusRead::Settled, true),

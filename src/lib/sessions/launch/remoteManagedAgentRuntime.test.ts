@@ -43,7 +43,10 @@ vi.mock("@/lib/workspace/dock", async (importOriginal) => ({
 }));
 
 import { launchDiscoveredRemoteConversationPane } from "@/lib/sessions/launch/discoveredConversationLaunch";
-import { ensureRemoteManagedAgentRuntime } from "@/lib/sessions/launch/remoteManagedAgentRuntime";
+import {
+	advanceRemoteManagedAgentRuntime,
+	ensureRemoteManagedAgentRuntime,
+} from "@/lib/sessions/launch/remoteManagedAgentRuntime";
 import { useStore } from "@/store";
 import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
 
@@ -467,6 +470,27 @@ describe("remote managed create commit", () => {
 		).resolves.toMatchObject({ initialPromptAccepted: true });
 		expect(mocks.create).toHaveBeenCalledWith(
 			expect.objectContaining({ initialPrompt: "ship it" }),
+		);
+	});
+
+	it("sends the launch features its Agent keeps, and none for an Agent registered before", async () => {
+		mocks.create.mockResolvedValue({ state: "current", receipt: receipt() });
+		const older = useStore.getState().agents[0];
+		await advanceRemoteManagedAgentRuntime(older, { columns: 100, rows: 40 });
+		expect(mocks.create.mock.lastCall?.[0]).not.toHaveProperty("launchFeatures");
+		useStore.setState((state) => ({
+			agents: state.agents.map((candidate) =>
+				candidate.id === older.id
+					? { ...candidate, launchFeatures: ["experimental_code_mode"] }
+					: candidate,
+			),
+		}));
+		await advanceRemoteManagedAgentRuntime(useStore.getState().agents[0], {
+			columns: 100,
+			rows: 40,
+		});
+		expect(mocks.create).toHaveBeenLastCalledWith(
+			expect.objectContaining({ launchFeatures: ["experimental_code_mode"] }),
 		);
 	});
 

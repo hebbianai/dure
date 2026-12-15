@@ -7,10 +7,13 @@ const NEW_CARD_HOLD_MS = 500;
 /** No click still belongs to a press that began longer ago. */
 const PRESS_MS = 5_000;
 
-/** Whether the card has stood in its place long enough for a press on it to be
- * its own. */
-function useStoodAWhile(stack: readonly string[] | undefined): boolean {
-	const place = JSON.stringify(stack ?? []);
+/** Whether the card has stood in its place, with the answers it offers now,
+ * long enough for a press on it to be its own. */
+function useStoodAWhile(
+	stack: readonly string[] | undefined,
+	offered: unknown,
+): boolean {
+	const place = JSON.stringify([stack ?? [], offered ?? null]);
 	const [stoodIn, setStoodIn] = useState<string>();
 	useEffect(() => {
 		const timer = setTimeout(() => setStoodIn(place), NEW_CARD_HOLD_MS);
@@ -25,13 +28,15 @@ function useStoodAWhile(stack: readonly string[] | undefined): boolean {
 /** The answers of a card that asks a person something: a press that began
  * while the card was new, or had just moved, answers nothing. `stack` names
  * the cards drawn together with this one, itself included; when it changes,
- * the card may have moved, and the hold starts again. A card meant to hold
- * again for a new question is mounted anew, by its key.
+ * the card may have moved, and the hold starts again. `offered` names the
+ * answers the card offers now: an answer that appears moves the others under
+ * the pointer, so the hold starts again too. A card meant to hold again for a
+ * new question is mounted anew, by its key.
  *
  * Spread `pressHandlers` on the card; `answers(click)` says whether a click
  * on one of its answers is the person's answer. */
-export function useHeldAnswers(stack?: readonly string[]) {
-	const held = !useStoodAWhile(stack);
+export function useHeldAnswers(stack?: readonly string[], offered?: unknown) {
+	const held = !useStoodAWhile(stack, offered);
 	// The last press on the card, and whether the card was held as it began.
 	const press = useRef<{ readonly held: boolean; readonly at: number }>(
 		undefined,

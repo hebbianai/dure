@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SshKeyCheck } from "@/lib/ipc";
+import type { SshAskedKeyCheck, SshKeyCheck } from "@/lib/ipc";
 import type { SshConfigScan, SshHostConfig } from "@/types";
 import type {
 	CliHostKeyDependencies,
@@ -65,6 +65,7 @@ async function boot() {
 			async (_host: SshHostConfig, _fingerprint?: string): Promise<SshKeyCheck | undefined> =>
 				undefined,
 		),
+		noteAsker: vi.fn(),
 	};
 	return {
 		store,
@@ -419,9 +420,59 @@ describe("CLI key check of one registered SSH Host", () => {
 			claim: vi.fn(async () => true),
 			hosts: () => [host],
 			checkKey: vi.fn(async () => known),
+			noteAsker: vi.fn(),
 			...overrides,
 		});
 	}
+
+	it("names the Agent in the CLI's Session as the one that asked about a key on the card", async () => {
+		const { noteAsker } = await import("./cliHostRegistration");
+		const { useStore } = await import("@/store");
+		const { forgetSshKeyCardState } = await import("@/lib/ssh/sshKeyCardState");
+		const waiting = {
+			state: "unknown" as const,
+			fingerprint: `SHA256:${"w".repeat(43)}`,
+			keyType: "ssh-ed25519",
+			command: "ssh -- vm.example.test",
+			advice: "Accept it on the card.",
+			refusal: { name: "[vm.example.test]:2222", jumpHost: false, reason: "unknown" as const, connect: "ssh -- vm.example.test" },
+			ask: { state: "waiting" as const, since: "2026-12-15T04:00:00Z" },
+		} satisfies SshAskedKeyCheck;
+		const noted = vi.fn();
+		await key({ hostId: "host-vm1", askerSessionId: "session-asker" }, {
+			checkKey: vi.fn(async () => waiting),
+			noteAsker: noted,
+		});
+		expect(noted).toHaveBeenCalledWith(host, waiting, "session-asker");
+		const refused = await key({ hostId: "host-vm1", askerSessionId: "session\u0007" });
+		expect(refused).toMatchObject({ ok: false, error: { code: "invalid_request" } });
+
+		forgetSshKeyCardState();
+		const { renderHook } = await import("@testing-library/react");
+		const { useSshKeyAsker } = await import("@/lib/ssh/sshKeyCardState");
+		const seen = renderHook(() =>
+			useSshKeyAsker({ hostId: "host-vm1", fingerprint: waiting.fingerprint, since: waiting.ask.since }),
+		);
+		const agents = useStore.getState().agents;
+		useStore.setState({
+			agents: [
+				...agents,
+				{ ...(agents[0] ?? {}), id: "agent-asker", name: "asker", sessionId: "session-asker" } as (typeof agents)[number],
+			],
+		});
+		// Only a waiting card for a key, and only an Agent the app lists.
+		noteAsker(host, known, "session-asker");
+		noteAsker(host, { ...waiting, ask: { state: "declined", since: waiting.ask.since } }, "session-asker");
+		noteAsker(host, waiting, "session-nobody");
+		noteAsker(host, waiting, undefined);
+		seen.rerender();
+		expect(seen.result.current).toBeUndefined();
+		noteAsker(host, waiting, "session-asker");
+		seen.rerender();
+		expect(seen.result.current).toBe("agent-asker");
+		useStore.setState({ agents });
+		forgetSshKeyCardState();
+	});
 
 	it("checks the Host's key again, with a fingerprint where one was given", async () => {
 		const checkKey = vi.fn(async () => known);

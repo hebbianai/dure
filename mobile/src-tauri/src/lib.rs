@@ -35,6 +35,7 @@ pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
 pub mod identity_store;
+pub mod install_source;
 pub mod layout_store;
 mod networks;
 mod offline_pairing;
@@ -170,6 +171,8 @@ pub struct RuntimeInfo {
     pub withheld_over_relay: Vec<&'static str>,
     /// What this build still cannot do, for the standing notice.
     pub limitations: Vec<attach::LimitationReport>,
+    /// Where this copy came from: where Update sends the person.
+    pub install_source: install_source::InstallSource,
 }
 
 #[must_use]
@@ -183,6 +186,7 @@ pub fn runtime_info() -> RuntimeInfo {
         // no attach exists yet. A live attach carries its own authority in
         // `AttachedSession::role`, and that is what the session screen reads.
         limitations: attach::limitation_reports(false),
+        install_source: install_source::install_source(),
     }
 }
 
@@ -786,16 +790,26 @@ async fn resolve_hub_session_successor(
     })?
 }
 
-/// Asks **every** server, directly, and reports on every one of them.
+/// Asks every server, directly, and reports on every one it asks.
 ///
 /// This is the screen the goal is written in terms of: one list of sessions
 /// across every machine, each labelled with the machine it lives on, built by
 /// this device talking to those machines — no laptop in the path, no index, no
-/// broker. See [`census`] for what the bounds are for, and
-/// [`census::CensusMemory`] for the servers it does not dial again at once.
+/// broker. See [`census`] for what the bounds are for,
+/// [`census::CensusMemory`] for the servers it does not dial again at once, and
+/// [`census::HubCoverage`] for those a paired computer is already listing.
 #[tauri::command]
 async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, CommandError> {
-    let servers = server_store::load(&store_path(&app)?)?.servers;
+    // A server a paired computer is already listing for this phone comes from
+    // that computer; the census does not dial it too.
+    let servers: Vec<ServerEntry> = {
+        let coverage = app.state::<census::HubCoverage>();
+        server_store::load(&store_path(&app)?)?
+            .servers
+            .into_iter()
+            .filter(|entry| !coverage.covers(&entry.id, &entry.granted_by))
+            .collect()
+    };
     let keys = key_root(&app)?;
     let targets: Vec<CensusTarget> = servers
         .iter()
@@ -1077,6 +1091,7 @@ async fn hub_probe(
     scanned: String,
     device_label: String,
 ) -> Result<HubProbe, CommandError> {
+    let asked = std::time::Instant::now();
     let generation = device_reset::current_generation();
     let offer = dure_hub_protocol::offer::decode(&scanned).map_err(|error| CommandError {
         code: "hub_offer".to_string(),
@@ -1099,6 +1114,8 @@ async fn hub_probe(
     })??;
 
     let mut probe = remember_layout(&app, probe, generation);
+    app.state::<census::HubCoverage>()
+        .answered(&probe.id, asked, probe.covered.clone());
     if let Some(payload) = direct_pairing_payload {
         let attempt = PairFromScanAttempt {
             scanned: payload,
@@ -1120,6 +1137,21 @@ async fn hub_probe(
 /// 저장된 컴퓨터 하나로 다시 붙는다. 재스캔 없이.
 #[tauri::command]
 async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> {
+    let asked = std::time::Instant::now();
+    let opened = open_hub(&app, &id).await;
+    // What this computer lists is what the census leaves to it; one that did
+    // not answer leaves its servers to the census ([`census::HubCoverage`]).
+    let coverage = app.state::<census::HubCoverage>();
+    match &opened {
+        Ok(probe) => coverage.answered(&id, asked, probe.covered.clone()),
+        Err(_) => coverage.failed(&id, asked),
+    }
+    opened
+}
+
+async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
+    let app = app.clone();
+    let id = id.to_string();
     let generation = device_reset::current_generation();
     let entry = hub_target(&app, &id)?;
     let asked_with = entry.token.clone();
@@ -2650,6 +2682,9 @@ async fn hub_forget(app: AppHandle, id: String) -> Result<bool, CommandError> {
         push::stop_alerts_before_forget(entry).await;
     }
     let _guard = device_reset::mutation_guard(generation)?;
+    // A forgotten computer lists nothing for this phone any more.
+    app.state::<census::HubCoverage>()
+        .failed(&id, std::time::Instant::now());
     unpair::unpair_hub(&pairing_stores(&app)?, &id)
 }
 
@@ -2806,6 +2841,13 @@ fn describe(
             .map(|box_| format!("{}: {}", box_.box_label, box_.detail))
             .collect(),
         push_registration: catalog.push_registration,
+        covered: catalog
+            .sessions
+            .iter()
+            .map(|entry| entry.box_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         newer_phone_feature: Some(ack.newest_phone_feature)
             .filter(|&feature| feature > dure_hub_protocol::hello::NEWEST_PHONE_FEATURE),
     }
@@ -2903,6 +2945,10 @@ pub struct HubProbe {
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
+    /// The boxes this computer listed sessions for, for
+    /// [`census::HubCoverage`]. The screen has no use for it.
+    #[serde(skip)]
+    pub covered: Vec<String>,
     /// The newest phone feature this computer serves, while this phone shows
     /// less ([`dure_hub_protocol::hello::NEWEST_PHONE_FEATURE`]). The screen
     /// then says once that Dure should be updated.
@@ -3067,8 +3113,9 @@ async fn pair_from_scan_attempt(
     })??;
 
     let keys = key_root(&app)?;
+    let through_computer = granted_by.is_some();
     let entries: Vec<ServerEntry> = answer
-        .usable()
+        .adopted(through_computer)
         .map(|host| pairing::to_entry(host, granted_by.as_deref()))
         .collect();
     let guard = device_reset::mutation_guard(generation)?;
@@ -3084,7 +3131,10 @@ async fn pair_from_scan_attempt(
     drop(guard);
 
     let listing = listing(&app)?;
-    let adopted_ids: Vec<&str> = answer.usable().map(|host| host.id.as_str()).collect();
+    let adopted_ids: Vec<&str> = answer
+        .adopted(through_computer)
+        .map(|host| host.id.as_str())
+        .collect();
     Ok(PairingOutcome {
         adopted: listing
             .servers
@@ -3210,6 +3260,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(LiveAttach::production())
         .manage(census::CensusMemory::default())
+        .manage(census::HubCoverage::default())
         .manage(hub_watch::HubWatches::default())
         .manage(push::PushActivations::default());
     // Challenge alerts are caught by the iOS alert delegate (`push_ios`).

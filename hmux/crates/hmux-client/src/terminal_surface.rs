@@ -647,23 +647,35 @@ impl TerminalSurfaceAttachment {
     /// that cannot say which dialog the terminal shows takes no answer from
     /// here. There is no retry.
     ///
+    /// "Always allow" (`ApproveAlways`) names `always_rule`, the rule the
+    /// person was shown it saves, and is offered only while the request's is
+    /// that rule (`AgentApprovalRequest::always`); without one it is refused.
+    /// The Host types its key only while the dialog has shown that rule for
+    /// longer than this answer can wait.
+    ///
     /// `admits` is the caller's own rule for the pending request, read on the
     /// attach that answers it. What it turns down is not written either
     /// (`hmux_attention_response_not_admitted`).
     #[cfg(feature = "local-runtime")]
+    #[allow(clippy::too_many_arguments)]
     pub fn answer_local_approval(
         catalog: &LocalSessionCatalog,
         expected: &SessionFence,
         attention_id: &str,
         choice: hmux_session_protocol::AgentApprovalChoice,
+        always_rule: Option<&str>,
         keys: &[(&str, &str)],
         timeout: Duration,
         admits: impl FnOnce(&hmux_session_protocol::AgentApprovalRequest) -> bool,
     ) -> Result<InputReceipt, ClientError> {
         let mut surface = Self::connect_local_attention_response(catalog, expected)?;
-        let admitted =
-            offered_approval(surface.initial_agent_runtime_state(), attention_id, choice)
-                .map(admits);
+        let admitted = offered_approval(
+            surface.initial_agent_runtime_state(),
+            attention_id,
+            choice,
+            always_rule,
+        )
+        .map(admits);
         let answered = match admitted {
             Some(true) => surface.send_attention_response_confirmed(attention_id, keys, timeout),
             Some(false) => Err(ClientError::transport(
@@ -2330,12 +2342,22 @@ fn offered_approval<'a>(
     runtime: Option<&'a crate::AgentRuntimeStateDescriptor>,
     attention_id: &str,
     choice: hmux_session_protocol::AgentApprovalChoice,
+    always_rule: Option<&str>,
 ) -> Option<&'a hmux_session_protocol::AgentApprovalRequest> {
     runtime
         .filter(|runtime| runtime.attention_id.as_deref() == Some(attention_id))?
         .approval_request
         .as_deref()
-        .filter(|request| request.offered_choices().contains(&choice))
+        .filter(|request| request.offers(choice))
+        .filter(|request| {
+            choice != hmux_session_protocol::AgentApprovalChoice::ApproveAlways
+                || always_rule.is_some_and(|shown| {
+                    request
+                        .always
+                        .as_ref()
+                        .is_some_and(|always| always.rule == shown)
+                })
+        })
 }
 
 fn attention_response_changed() -> ClientError {
@@ -2563,9 +2585,11 @@ mod tests {
     fn an_answer_names_the_pending_approval_and_an_offered_choice() {
         use super::offered_approval;
         let approval_offered = |runtime: Option<&_>, attention_id: &str, choice| {
-            offered_approval(runtime, attention_id, choice).is_some()
+            offered_approval(runtime, attention_id, choice, None).is_some()
         };
-        use hmux_session_protocol::{AgentApprovalChoice, AgentApprovalRequest};
+        use hmux_session_protocol::{
+            AgentApprovalAlways, AgentApprovalChoice, AgentApprovalRequest,
+        };
         let mut pending = crate::AgentRuntimeStateDescriptor {
             progress: None,
             terminal_epoch: "terminal-1".into(),
@@ -2587,6 +2611,7 @@ mod tests {
                 dialog: None,
                 dialog_name: Some("approve Bash: ls".into()),
                 whole: true,
+                always: None,
             })),
             question_request: None,
             held_prompts: None,
@@ -2609,9 +2634,23 @@ mod tests {
             "attention-3",
             AgentApprovalChoice::Approve
         ));
+        // "Always allow" beside the rule it saves, for an answer that names
+        // that rule and no other.
+        pending.approval_request.as_mut().unwrap().always = Some(AgentApprovalAlways {
+            rule: "Bash(ls *)".into(),
+        });
+        let always = AgentApprovalChoice::ApproveAlways;
+        let shown = |rule| offered_approval(Some(&pending), "attention-4", always, rule).is_some();
+        assert!(shown(Some("Bash(ls *)")));
+        assert!(!shown(Some("Bash(ls)")));
+        assert!(!shown(None));
         // A Host that does not say the request's dialog is on the terminal.
         pending.approval_request.as_mut().unwrap().dialog_name = None;
-        for choice in [AgentApprovalChoice::Approve, AgentApprovalChoice::Deny] {
+        for choice in [
+            AgentApprovalChoice::Approve,
+            AgentApprovalChoice::ApproveAlways,
+            AgentApprovalChoice::Deny,
+        ] {
             assert!(!approval_offered(Some(&pending), "attention-4", choice));
         }
         pending.approval_request = None;

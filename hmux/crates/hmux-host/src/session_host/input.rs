@@ -265,6 +265,39 @@ impl SessionHost {
         Ok(replay.attention_response_admitted(response, read, Instant::now()))
     }
 
+    /// Whether one attention response waits at `now` before its key is
+    /// written; see `TerminalReplay::attention_response_waits`.
+    pub fn attention_response_waits(
+        &self,
+        expected_fence: &SessionFence,
+        response: &AttentionResponse,
+        now: Instant,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.attention_response_waits(response, now))
+    }
+
+    /// When one attention response may be written, if it waits for that at
+    /// all; see `TerminalReplay::attention_response_ready_at`.
+    pub fn attention_response_ready_at(
+        &self,
+        expected_fence: &SessionFence,
+        response: &AttentionResponse,
+    ) -> Result<Option<Instant>, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.attention_response_ready_at(response))
+    }
+
     /// Rechecks one draft resolution under the caller's serialized PTY
     /// writer: the draft it names is current and resolvable, and no dialog
     /// would take its keys. Once admitted, its keys act on the text the
