@@ -660,11 +660,13 @@ mod tests {
         )
         .unwrap();
         let person = ProviderStateEnvironment::default();
+        let no_features = crate::launch_features::LaunchFeatures::new();
         let context = |environment| ManagedExecContext {
             provider_state_environment: environment,
             cwd: Path::new("/"),
             path_supplement: None,
             account_moved: false,
+            launch_features: &no_features,
         };
         // A command that is not the provider's own never reaches the launcher.
         let refused =
