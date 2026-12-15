@@ -25,6 +25,7 @@ use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
 use super::agent_chat_request::takes_phone_allow;
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
+use super::shown_text::{shown_provider_words, shown_token};
 use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
@@ -810,15 +811,16 @@ fn project(
             });
             continue;
         }
-        // What the provider said about a failed turn crosses as its class,
-        // status and required version only.
+        // What the provider reported about a failed turn crosses as its
+        // class, status and required version only, each a word drawn as
+        // written.
         if let Some(cause) = AgentTurnFailureCauseV1::read(&row.item.body) {
             items.push(AgentChatItem::TurnFailureCause {
                 sequence: at,
                 client_message_id: prompt,
-                error: cause.error,
+                error: cause.error.and_then(shown_token),
                 status: cause.status,
-                required_runtime_version: cause.required_runtime_version,
+                required_runtime_version: cause.required_runtime_version.and_then(shown_token),
             });
             continue;
         }
@@ -888,10 +890,15 @@ fn project(
                 });
             }
             AgentTimelineItemBodyV1::Error { code, message } => {
+                // A provider's words that could carry a credential or a path
+                // stay here; the phone says Dure's sentence for the reason.
+                let Some(message) = shown_provider_words(message) else {
+                    continue;
+                };
                 items.push(AgentChatItem::Error {
                     sequence: at,
                     message,
-                    code: Some(code),
+                    code: shown_token(code),
                     client_message_id: prompt,
                 });
             }

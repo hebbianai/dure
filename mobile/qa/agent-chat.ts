@@ -5,6 +5,8 @@
  * - `overloaded` (default) and `connection`: a cause that may pass, which
  *   offers Try again;
  * - `runtime`, `model`, `signed-out`: causes the computer has to fix;
+ * - `withheld`: words the computer keeps, as they could carry a credential
+ *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;
  * - `none`: a turn that went well;
  * - `history`: several failures, only the latest offering what to do.
@@ -53,6 +55,7 @@ const FAILURES: Record<string, Failure> = {
     cause: { error: "authentication_failed", status: 401 },
     words: "Failed to authenticate. API Error: 401 OAuth token has expired.",
   },
+  withheld: { reason: "provider_error", cause: { error: "server_error", status: 500 } },
   older: { words: "API Error: 529 Overloaded." },
 };
 

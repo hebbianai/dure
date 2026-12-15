@@ -733,6 +733,72 @@ fn a_failed_turn_crosses_with_its_reason_and_cause() {
     assert_eq!(timeline.latest_failure, None);
 }
 
+/// A provider's words that could carry a credential or a path, such as
+/// another account's profile directory, stay on the computer: the phone gets
+/// the closed reason and words Dure's own sentence for it. The provider's
+/// class crosses only as one word drawn as written.
+#[test]
+fn a_failed_turn_keeps_words_that_could_carry_a_secret() {
+    let rows = vec![
+        of_prompt(4, "message-a", said("user", "Fix the build")),
+        of_prompt(
+            5,
+            "message-a",
+            json!({
+                "type": "provider_evidence", "namespace": "provider.claude",
+                "kind": "turn_failure_cause", "value": {"error": "server\u{202e}error", "status": 500},
+            }),
+        ),
+        of_prompt(
+            6,
+            "message-a",
+            json!({
+                "type": "error", "code": "provider_assistant_error",
+                "message": "ENOENT: open '/Users/someone/.claude-work/.credentials.json'",
+            }),
+        ),
+        of_prompt(
+            7,
+            "message-a",
+            json!({"type": "error", "code": "provider_assistant_error", "message": "Invalid API key sk-ant-***"}),
+        ),
+        of_prompt(
+            8,
+            "message-a",
+            json!({"type": "lifecycle", "state": "turn_failed", "detail": "provider_error"}),
+        ),
+    ];
+    let result = read(
+        &chats(&backend_with_rows(rows, Some("item-8"))),
+        "agent-1",
+        None,
+        None,
+    );
+    let encoded = serde_json::to_string(&result).unwrap();
+    for private in ["/Users/someone", "sk-ant", "\u{202e}"] {
+        assert!(!encoded.contains(private), "{private} crossed: {encoded}");
+    }
+    let timeline = shown(result);
+    assert_eq!(
+        timeline.items[1..],
+        [
+            AgentChatItem::TurnFailureCause {
+                sequence: 5,
+                client_message_id: Some("message-a".to_string()),
+                error: None,
+                status: Some(500),
+                required_runtime_version: None,
+            },
+            AgentChatItem::Status {
+                sequence: 8,
+                state: AgentChatStatus::TurnFailed,
+                reason: Some("provider_error".to_string()),
+                client_message_id: Some("message-a".to_string()),
+            },
+        ]
+    );
+}
+
 /// A row of the running turn, `turn-a`, about `message`, one of its prompts.
 fn of_prompt(sequence: i64, message: &str, body: Value) -> Value {
     let mut row = row(sequence, body);
