@@ -485,6 +485,7 @@ describe("hosted macOS turn wiring", () => {
       }
     }
     expect(gated.sort()).toEqual([
+      "control-plane-macos-artifact.yml build",
       "linux-desktop.yml packages",
       "macos-provisioning-check.yml check",
       "public-repository.yml desktop",
