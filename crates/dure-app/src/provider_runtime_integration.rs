@@ -362,6 +362,18 @@ mod tests {
         }
     }
 
+    /// The QA fake Claude runs these settings' hooks as Claude does, and its
+    /// readiness test (`scripts/qa/fake-provider/fake-claude-readiness.test.mjs`)
+    /// runs it with this vector, so a change to the settings reaches the fake.
+    #[test]
+    fn claude_settings_are_the_vector_the_qa_fake_claude_is_tested_with() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../testdata/claude-managed-hook-settings-v1.json"
+        ))
+        .unwrap();
+        assert_eq!(claude_managed_hook_settings_v1("/managed/hook.sh"), vector);
+    }
+
     #[cfg(unix)]
     #[test]
     fn claude_hook_shim_quotes_both_executables_and_refuses_relative_ones() {

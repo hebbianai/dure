@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dure_app_protocol::MAX_ACCEPTED_BACKEND_CAPABILITIES_V1;
+use dure_app_protocol::{
+    AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1, MAX_ACCEPTED_BACKEND_CAPABILITIES_V1,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -65,14 +67,35 @@ pub struct WireError {
     pub details: Option<Value>,
 }
 
+/// The person's mark a request to `selected` may carry on its turn input:
+/// `origin` to a backend that declares [`AGENT_PERSON_INPUT_CAPABILITY_V1`],
+/// and none to one that doesn't, which would refuse the envelope member. A
+/// request that carries it requires the capability.
+pub fn declared_input_origin(
+    selected: &SelectedProfile,
+    origin: Option<AgentInputOriginV1>,
+) -> Option<AgentInputOriginV1> {
+    origin.filter(|_| {
+        selected
+            .profile
+            .expected
+            .capabilities
+            .iter()
+            .any(|capability| capability == AGENT_PERSON_INPUT_CAPABILITY_V1)
+    })
+}
+
+/// One request line for `selected`. `input_origin`, the person's mark on
+/// turn input, goes beside the body ([`declared_input_origin`]).
 pub fn serialize_request(
     selected: &SelectedProfile,
     request_id: &str,
     operation: &str,
     body: &Value,
     required_capabilities: &[&str],
+    input_origin: Option<AgentInputOriginV1>,
 ) -> Result<Vec<u8>, DureBackendTransportError> {
-    let request = json!({
+    let mut request = json!({
         "schemaVersion": 1,
         "apiVersion": BACKEND_PROTOCOL_API,
         "kind": BACKEND_REQUEST_KIND,
@@ -87,6 +110,9 @@ pub fn serialize_request(
         "body": body,
         "connection": { "mode": "persistent_v1" }
     });
+    if let Some(origin) = input_origin {
+        request["inputOrigin"] = json!(origin);
+    }
     let mut source = serde_json::to_vec(&request).map_err(|_| {
         DureBackendTransportError::new(
             "backend_transport_invalid_request",

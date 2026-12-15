@@ -961,7 +961,7 @@ async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
         .await
         .unwrap();
     store
-        .record_agent_turn_intent(&intent("turn-1"))
+        .record_agent_turn_intent(&intent("turn-1"), None)
         .await
         .unwrap();
     bridge
@@ -970,7 +970,7 @@ async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
         .unwrap();
     bridge.ingest_pushed(&completed(3, "turn-1")).await.unwrap();
     store
-        .record_agent_turn_intent(&intent("turn-2"))
+        .record_agent_turn_intent(&intent("turn-2"), None)
         .await
         .unwrap();
     bridge
@@ -981,7 +981,10 @@ async fn a_later_turns_init_keeps_the_turn_running_and_its_queue_waiting() {
     assert_eq!(session_ready_rows(&running), 1);
     assert_eq!(active_turn(running).as_deref(), Some("turn-2"));
 
-    store.enqueue_agent_turn(&intent("turn-3")).await.unwrap();
+    store
+        .enqueue_agent_turn(&intent("turn-3"), None)
+        .await
+        .unwrap();
     assert!(
         store
             .prepare_queued_agent_turn(&session, &runtime(), 20)
@@ -2055,6 +2058,7 @@ async fn an_unanswered_chat_prompt_shows_once_after_a_terminal_round_trip() {
                 input: "chat question".into(),
                 requested_at_ms: 20,
             },
+            None,
         )
         .await
         .unwrap();

@@ -26,7 +26,7 @@ async fn many_valid_queued_inputs_do_not_overflow_a_conversation_response() {
     for index in 0..70 {
         let mut input = queued_input(index);
         input.input = "한글 입력 ".repeat(4000);
-        store.enqueue_agent_turn(&input).await.unwrap();
+        store.enqueue_agent_turn(&input, None).await.unwrap();
     }
     let encoded = serde_json::to_vec(&tail(&store).await).unwrap();
     // Exercise the existing native transport's 2 MiB response boundary.
@@ -64,9 +64,9 @@ async fn queued_input_cannot_bypass_its_execution_claim() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("queue.sqlite")).await;
     let input = queued_input(1);
-    store.enqueue_agent_turn(&input).await.unwrap();
+    store.enqueue_agent_turn(&input, None).await.unwrap();
     assert!(matches!(
-        store.record_agent_turn_intent(&input).await,
+        store.record_agent_turn_intent(&input, None).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
     ));
     assert!(tail(&store).await.active_turn.is_none());
@@ -80,16 +80,19 @@ async fn accepted_queue_survives_reopen_and_has_one_execution_claim() {
     let store = provision(&path).await;
     let first = queued_input(1);
     let second = queued_input(2);
-    let accepted = store.enqueue_agent_turn(&first).await.unwrap();
-    store.enqueue_agent_turn(&second).await.unwrap();
+    let accepted = store.enqueue_agent_turn(&first, None).await.unwrap();
+    store.enqueue_agent_turn(&second, None).await.unwrap();
     assert!(tail(&store).await.active_turn.is_none());
     let cursor = tail(&store).await.final_cursor;
-    assert_eq!(store.enqueue_agent_turn(&first).await.unwrap(), accepted);
+    assert_eq!(
+        store.enqueue_agent_turn(&first, None).await.unwrap(),
+        accepted
+    );
     assert_eq!(tail(&store).await.final_cursor, cursor);
     let mut conflicting = first.clone();
     conflicting.input = "changed input".into();
     assert!(matches!(
-        store.enqueue_agent_turn(&conflicting).await,
+        store.enqueue_agent_turn(&conflicting, None).await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
     ));
     store.close().await;
@@ -136,7 +139,7 @@ async fn accepted_queue_survives_reopen_and_has_one_execution_claim() {
         Err(DomainStoreErrorV1::IdentityConflict { .. })
     ));
     assert_eq!(
-        right.enqueue_agent_turn(&first).await.unwrap().state,
+        right.enqueue_agent_turn(&first, None).await.unwrap().state,
         AgentQueuedTurnStateV1::Dispatched
     );
 
@@ -152,7 +155,7 @@ async fn accepted_queue_survives_reopen_and_has_one_execution_claim() {
     );
     assert_eq!(
         reopened
-            .record_agent_turn_intent(&claims[0].intent)
+            .record_agent_turn_intent(&claims[0].intent, None)
             .await
             .unwrap()
             .state,
@@ -166,8 +169,8 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
     let store = provision(&root.path().join("queue.sqlite")).await;
     let first = queued_input(1);
     let second = queued_input(2);
-    store.enqueue_agent_turn(&first).await.unwrap();
-    store.enqueue_agent_turn(&second).await.unwrap();
+    store.enqueue_agent_turn(&first, None).await.unwrap();
+    store.enqueue_agent_turn(&second, None).await.unwrap();
     let canceled = store
         .cancel_queued_agent_turn(&cancel(&first), 130)
         .await
@@ -180,9 +183,12 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
             .unwrap(),
         canceled
     );
-    assert_eq!(store.enqueue_agent_turn(&first).await.unwrap(), canceled);
+    assert_eq!(
+        store.enqueue_agent_turn(&first, None).await.unwrap(),
+        canceled
+    );
     assert!(matches!(
-        store.record_agent_turn_intent(&first).await,
+        store.record_agent_turn_intent(&first, None).await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })
     ));
     store
@@ -200,7 +206,7 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
         .await
         .unwrap();
     assert_eq!(
-        store.enqueue_agent_turn(&second).await.unwrap().state,
+        store.enqueue_agent_turn(&second, None).await.unwrap().state,
         AgentQueuedTurnStateV1::Queued
     );
     assert!(
@@ -227,7 +233,7 @@ async fn schema_48_adds_queue_without_changing_existing_conversation_effects() {
     let path = root.path().join("queue-migration.sqlite");
     let store = provision(&path).await;
     let prior = start_turn();
-    store.record_agent_turn_intent(&prior).await.unwrap();
+    store.record_agent_turn_intent(&prior, None).await.unwrap();
     let before = tail(&store).await;
     store.close().await;
     let mut connection = SqliteConnection::connect_with(&writable_connect_options(&path))
@@ -247,11 +253,14 @@ async fn schema_48_adds_queue_without_changing_existing_conversation_effects() {
         dure_app::CURRENT_STORE_SCHEMA_VERSION
     );
     assert_eq!(tail(&migrated).await, before);
-    let replay = migrated.record_agent_turn_intent(&prior).await.unwrap();
+    let replay = migrated
+        .record_agent_turn_intent(&prior, None)
+        .await
+        .unwrap();
     assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
     assert!(!replay.newly_prepared);
     let input = queued_input(1);
-    migrated.enqueue_agent_turn(&input).await.unwrap();
+    migrated.enqueue_agent_turn(&input, None).await.unwrap();
     assert_eq!(
         tail(&migrated).await.queued_inputs.inputs[0].preview,
         input.input
@@ -279,10 +288,10 @@ async fn input_inspection_reads_original_receipts_without_execution_or_mutation(
             .unwrap(),
         None
     );
-    let prepared = store.record_agent_turn_intent(&direct).await.unwrap();
+    let prepared = store.record_agent_turn_intent(&direct, None).await.unwrap();
     assert!(prepared.newly_prepared);
     let queued = queued_input(4);
-    let admission = store.enqueue_agent_turn(&queued).await.unwrap();
+    let admission = store.enqueue_agent_turn(&queued, None).await.unwrap();
     let before = tail(&store).await;
     for _ in 0..2 {
         let AgentInputReceiptV1::Turn { receipt } = store

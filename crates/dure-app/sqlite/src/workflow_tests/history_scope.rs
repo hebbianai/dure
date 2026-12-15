@@ -1155,16 +1155,16 @@ async fn reads_across_dispatches_and_participants_match_the_whole_history() {
     }
 }
 
-/// Schema 77 to 78: a Message's sender can be an agent on another backend,
+/// Schema 78 to 79: a Message's sender can be an agent on another backend,
 /// as a link read it (#1799). A store from before opens at the current
 /// version, and such a sender reads back as it was recorded, beside the
 /// label that groups it.
 #[tokio::test]
-async fn schema_seventy_seven_opens_and_keeps_a_remote_sender() {
+async fn schema_seventy_eight_opens_and_keeps_a_remote_sender() {
     let root = tempdir().unwrap();
     let path = root.path().join("domain.sqlite");
     let store = SqliteDomainStore::open(&path).await.unwrap();
-    sqlx::query("UPDATE store_metadata SET schema_version = 77")
+    sqlx::query("UPDATE store_metadata SET schema_version = 78")
         .execute(&store.pool)
         .await
         .unwrap();

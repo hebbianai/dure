@@ -1798,11 +1798,13 @@ async fn relays(state: &ServiceState) -> Vec<(String, bool)> {
 /// A relay consent lets agents on one backend message agents on another
 /// through this computer, one way. It is given beside both profiles' own
 /// consents, with the host of the backend written into typed, and names
-/// both ends as their profiles pointed.
+/// both ends as their profiles pointed. The listing says relays pass here.
 #[tokio::test]
 async fn a_relay_goes_one_way_and_only_beside_both_consents() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     profiles_on_two_hosts(&state);
+    // The listing says this backend passes relays, for a screen to offer.
+    assert_eq!(listed(&state).await["passesRelays"], true);
     assert_eq!(
         refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
         "client_link_relay_needs_consents"

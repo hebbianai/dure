@@ -1286,8 +1286,12 @@ describe("Dure connected-client pane CLI", () => {
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toContain("dure client pane split");
     expect(result.stdout).toContain("dure client pane close");
-    expect(result.stdout).toContain("dure client workspace open");
     expect(result.stdout).toContain("client_unavailable");
+    // The pane help is the pane commands'; dure client --help lists every client command.
+    const client = await runCli(["client", "--help"], fixture.environment);
+    expect(client).toMatchObject({ code: 0, stderr: "" });
+    expect(client.stdout).toContain("dure client workspace open");
+    expect(client.stdout).toContain("dure client pane split");
   });
 
   it("splits through the existing correlated pane route", async () => {

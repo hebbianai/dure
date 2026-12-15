@@ -2,21 +2,16 @@
 // tables: the commands that set up a server through the Dure app's SSH hosts,
 // then the rest of the backend and profiles groups. Each row shows once.
 
-import { CLIENT_HOST_COMMANDS } from "./app-ssh-hosts.mjs";
 import { BACKEND_COMMANDS } from "./backend-commands-help.mjs";
-import { formatCommandRows } from "./command-help.mjs";
+import { CLIENT_COMMANDS } from "./client-commands-help.mjs";
+import { formatCommandRows, rowsNamed } from "./command-help.mjs";
 import { PROFILES_COMMANDS } from "./profiles-commands-help.mjs";
 
-const rowsOf = (group, ...names) => group.rows.filter((row) => names.includes(row.name));
-
 const SERVER_SETUP_ROWS = [
-  ...CLIENT_HOST_COMMANDS.rows,
-  ...rowsOf(BACKEND_COMMANDS, "install"),
-  ...rowsOf(PROFILES_COMMANDS, "add", "remove"),
-  {
-    usage: ["dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]"],
-    summary: ["Add an app project, on that host with --host; creates no pane or worktree"],
-  },
+  ...CLIENT_COMMANDS.groups.host.rows,
+  ...rowsNamed(BACKEND_COMMANDS, "install"),
+  ...rowsNamed(PROFILES_COMMANDS, "add", "remove"),
+  ...rowsNamed(CLIENT_COMMANDS.groups.project, "add"),
 ];
 
 /** The `dure --help` section that groups the commands that set up a server. */

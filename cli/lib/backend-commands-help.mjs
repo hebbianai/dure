@@ -33,8 +33,13 @@ export const BACKEND_COMMANDS = Object.freeze({
     },
     {
       name: "install",
-      usage: ["dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--json]"],
-      summary: ["Install this release's backend on that Linux host and add profile ID"],
+      usage: [
+        "dure backend install <ID> --host <APP_SSH_HOST_ID> [--allow-downgrade] [--check] [--json]",
+      ],
+      summary: [
+        "Install this release's backend on that Linux host and add profile ID;",
+        "--check only says whether it would, and the room it needs there",
+      ],
     },
     {
       name: "update",

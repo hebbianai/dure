@@ -32,6 +32,53 @@ Dure 通过 Bash 运行配方，因此脚本无需可执行权限。如果项目
 
 Lima 提供 [SSH 端点和密钥](https://lima-vm.io/docs/usage/ssh/)。配方固定了一个回环端口，因此重启后仍保持相同的连接。在支持的 Mac 上，Lima 使用 [Apple 虚拟化](https://lima-vm.io/docs/config/vmtype/vz/)。私有的准备日志写入 `LIMA_HOME` 旁边的同级目录，目录名为 `<LIMA_HOME directory name>-dure-logs`。默认：`~/.lima-dure-logs`。
 
+## 使用 Docker 容器
+
+在本机安装 Docker、Git、OpenSSH 和 Python 3。配方把 SSH 端口发布到本机的回环地址，因此不适用于其他机器上的 Docker 引擎。将 [Docker 配方](https://github.com/hebbianai/dure/blob/main/docs/public/examples/docker/docker.sh)保存为 `.dure/docker.sh`，并将其[清单](/examples/docker/dure.environments.json)保存为 `dure.environments.json`。在项目根目录运行：
+
+~~~bash
+mkdir -p .dure
+curl -fsSL https://raw.githubusercontent.com/hebbianai/dure/main/docs/public/examples/docker/docker.sh -o .dure/docker.sh
+curl -fsSL https://docs.dureai.dev/examples/docker/dure.environments.json -o dure.environments.json
+~~~
+
+该配方构建一个带 SSH 服务器的小型 Ubuntu 24.04 镜像，标签为 `dure-environment-ssh:ubuntu-24.04`，并为每个环境启动一个容器，将其 SSH 端口发布到固定的回环端口。它与 Lima 配方一样，将已提交的 `HEAD` 复制到 `/home/dure/project`，且不挂载任何主机目录。每个环境都有自己的 SSH 密钥，保存在其私有工作目录中；也有自己的 SSH 主机密钥，在容器首次启动时生成。暂停会停止容器，恢复会再次启动它。销毁会删除容器及其密钥；镜像会保留给下一个环境使用，可用 `docker image rm dure-environment-ssh:ubuntu-24.04` 删除。私有日志写入 `~/.dure-docker-logs`。
+
+## 使用通过 SSH 访问的机器
+
+要在已有的机器（例如构建服务器）上工作，请将 [SSH 主机配方](https://github.com/hebbianai/dure/blob/main/docs/public/examples/ssh-host/ssh-host.sh)保存为 `.dure/ssh-host.sh`，并将其[清单](/examples/ssh-host/dure.environments.json)保存为 `dure.environments.json`，然后在脚本顶部设置 `HOST`、`PORT`、`USER`，如果使用密钥文件，还要设置 `KEY_PATH`。请先自己用 `ssh` 连接一次，让它的主机密钥进入你的 `known_hosts`。本机需要 Git、OpenSSH 和 Python 3，该机器需要安装 Git。
+
+每个环境是该机器上 `~/dure-environments` 下以其 ID 命名的一个目录，已提交的 `HEAD` 位于其中的 `project` 文件夹。销毁只删除该目录。此配方没有暂停和恢复：机器的启停由你自己负责。私有日志写入 `~/.dure-ssh-host-logs`。
+
+## 哪些步骤会产生费用
+
+这些配方在你自己的电脑或你已有的机器上运行。如果改用云提供商，每个步骤的计费会有所不同：
+
+| 步骤 | 使用云提供商时 |
+| --- | --- |
+| `create` | 启动计费资源：计算、磁盘，通常还有公网地址。 |
+| `suspend` | 大多数提供商会停止计算费用；磁盘和保留地址仍会计费。 |
+| `resume` | 重新开始计算费用。 |
+| `destroy` | 提供商删除配方创建的所有资源后，费用随之结束。 |
+
+通过 SSH 访问的机器无论 Dure 是否使用，费用都一样；SSH 主机配方只在那里创建一个目录。使用 `dure environment doctor --provision` 进行检查会运行 `create` 和 `destroy`，因此会为两者之间的时间计费。
+
+## 检查配方
+
+在项目根目录检查配方文件，不运行任何脚本：
+
+~~~sh
+dure environment doctor --project "$PWD"
+~~~
+
+它会报告本地后端找到的每个配方，或指出违反下方协议的地方。要端到端检查某一个配方，请加上 `--provision`：
+
+~~~sh
+dure environment doctor --project "$PWD" --recipe docker --provision
+~~~
+
+检查会像**准备环境**一样通过本地后端运行 `create`，报告 create 是否返回了有效结果，用返回的信息通过 SSH 登录并查找项目根目录，然后运行 `destroy`。即使 create 或登录失败，或者你按下 Ctrl-C，destroy 也会运行；再按一次 Ctrl-C 可让环境保持原样。登录检查只把客户机的主机密钥保存在它自己的文件中，绝不写入你的 `known_hosts`。如果 create 返回了 `keyPath`，它不读取你的 SSH 配置，只提供该密钥；否则由你的 SSH 代理和配置决定。**设置 → VM 环境**会像其他环境一样把检查用的环境列为 `Doctor check (<recipe id>)`。`--json` 会把各步骤输出为一份 JSON 报告；任一步骤失败时，命令以状态 2 退出。
+
 ## 配方协议
 
 在项目根目录创建 `dure.environments.json`：
@@ -97,6 +144,7 @@ Stdin 包含一个 JSON 对象，其中有 `schemaVersion`、`action`、`instanc
 
 ~~~sh
 dure environment recipes --project /absolute/repo
+dure environment doctor --project /absolute/repo [--recipe my-vm] [--provision] [--json]
 dure environment create --project /absolute/repo --recipe my-vm \
   --digest sha256:DIGEST_FROM_RECIPES --name task-42 --request-id task-42-vm
 dure environment list
@@ -105,4 +153,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-命令面向本地后端并返回 JSON。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。
+命令面向本地后端并返回 JSON；`doctor` 不加 `--json` 时每个步骤输出一行。创建操作只确认一条待处理记录；请使用 `list` 观察完成情况。确认响应丢失后重试时，请保留返回的 `requestId`。执行生命周期变更前，请先读取最新的 revision。

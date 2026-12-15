@@ -63,6 +63,68 @@ function routeAuthority() {
 }
 
 describe("Dure agent conversation client", () => {
+	it("tells the backend turn input is the person's only when asked", async () => {
+		const turn = {
+			schemaVersion: 1 as const,
+			interactionSessionId: "interaction-1",
+			runtime: read().page.binding.runtime,
+			turnId: "turn-1",
+			clientMessageId: "input-1",
+			input: "Write it to the other folder instead.",
+			requestedAtMs: 10,
+		};
+		const accepted = {
+			intent: turn,
+			state: "accepted",
+			providerReceipt: null,
+			timelineCursor: { epoch: "timeline-1", sequence: 3 },
+			newlyPrepared: true,
+			updatedAtMs: 11,
+		};
+		const queued = {
+			intent: turn,
+			state: "queued",
+			timelineCursor: { epoch: "timeline-1", sequence: 3 },
+		};
+		const invokeCommand = vi.fn(
+			async (_command: string, arguments_: Record<string, unknown>) =>
+				envelope({
+					receipt:
+						arguments_.operation === "agent_conversation.enqueue_turn"
+							? queued
+							: accepted,
+				}),
+		);
+		const client = createDureAgentConversationClient({ invokeCommand });
+		for (const inputOrigin of ["person", undefined] as const) {
+			await client.startTurn(turn, routeAuthority(), inputOrigin);
+			await client.steerTurn(turn, routeAuthority(), inputOrigin);
+			await client.enqueueTurn(turn, routeAuthority(), inputOrigin);
+		}
+		const sent = invokeCommand.mock.calls.map(([, arguments_]) => ({
+			operation: arguments_.operation,
+			inputOrigin: arguments_.inputOrigin,
+			marked: "inputOrigin" in arguments_,
+		}));
+		const operations = [
+			"agent_conversation.start_turn",
+			"agent_conversation.steer_turn",
+			"agent_conversation.enqueue_turn",
+		];
+		expect(sent).toEqual([
+			...operations.map((operation) => ({
+				operation,
+				inputOrigin: "person",
+				marked: true,
+			})),
+			...operations.map((operation) => ({
+				operation,
+				inputOrigin: undefined,
+				marked: false,
+			})),
+		]);
+	});
+
 	it("retains the provider explanation and terminal disposition without replaying a failed command", async () => {
 		const failure = {
 			code: "agent_conversation_provider_failed",

@@ -1,10 +1,17 @@
-//! What the hub's own reader read, as this box's catalog serves it (#1993).
+//! What the hub's own readers read, as this box's catalog serves it (#1246
+//! S4, #1993).
 
 use super::*;
-use crate::layout::{SessionPlacement, SidebarLayout};
+use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
+use crate::host::{LocalBox, RemoteBoxes, RemoteGateway};
+use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
+use crate::server::{CatalogSource as _, LocalSessions};
 use crate::test_hub::BOX_ID;
-use dure_hub_protocol::catalog::HubCatalogEntry;
-use serde_json::json;
+use dure_hub_protocol::catalog::{HubCatalog, HubCatalogEntry};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_session_protocol::AgentApprovalChoice;
+use serde_json::{Value, json};
+use std::time::Duration;
 
 const WORKSPACE: &str = "workspace";
 const EPOCH: &str = "terminal";
@@ -35,31 +42,50 @@ fn working(turns: u64) -> Reading {
 
 struct Rows {
     layout: Arc<LayoutState>,
-    rows: WatchedRows,
+    rows: Arc<WatchedRows>,
 }
 
 impl Rows {
     fn new() -> Self {
         let layout = Arc::new(LayoutState::default());
-        let rows = WatchedRows::new(Arc::clone(&layout));
+        let rows = Arc::new(WatchedRows::new(Arc::clone(&layout)));
         Self { layout, rows }
     }
 
     fn read(&self, key: &str, revision: u64, reading: Reading, now_ms: u64) {
+        self.asking(key, revision, reading, None, now_ms);
+    }
+
+    fn asking(
+        &self,
+        key: &str,
+        revision: u64,
+        reading: Reading,
+        approval: Option<SessionApproval>,
+        now_ms: u64,
+    ) {
+        let terminal_epoch = reading.terminal_epoch.clone();
         self.rows.read(Read {
             key,
             workspace_id: WORKSPACE,
+            terminal_epoch: &terminal_epoch,
             revision,
             reading,
+            approval,
             now_ms,
         });
     }
 
-    /// The row of `key` in this box's catalog, as served at `now_ms`.
+    /// The row of `key` in this box's catalog, as a build that lists
+    /// `live_states.v1` serves it at `now_ms`.
     fn served(&self, key: &str, now_ms: u64) -> Option<SessionPresentation> {
+        self.served_by(key, now_ms, true)
+    }
+
+    fn served_by(&self, key: &str, now_ms: u64, states: bool) -> Option<SessionPresentation> {
         let mut rows = vec![row(key)];
         self.rows
-            .serve(&mut rows, &self.layout.get_with_screen().1, now_ms);
+            .serve(&mut rows, &self.layout.get_with_screen().1, now_ms, states);
         rows.remove(0).presentation
     }
 }
@@ -171,8 +197,12 @@ fn a_new_generation_dates_nothing() {
     let mut row = row("a");
     row.terminal_epoch = "terminal-2".into();
     let mut served = vec![row];
-    rows.rows
-        .serve(&mut served, &rows.layout.get_with_screen().1, T0 + 2_000);
+    rows.rows.serve(
+        &mut served,
+        &rows.layout.get_with_screen().1,
+        T0 + 2_000,
+        true,
+    );
     let served = served.remove(0).presentation.unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, None);
@@ -220,11 +250,25 @@ fn nothing_is_invented_for_a_row_the_reader_cannot_vouch_for() {
     rows.rows.read(Read {
         key: "elsewhere",
         workspace_id: "another-workspace",
+        terminal_epoch: EPOCH,
         revision: 1,
         reading: working(0),
+        approval: None,
         now_ms: T0,
     });
     assert_eq!(rows.served("elsewhere", T0), None);
+
+    // A Host whose state names another generation than its binding does.
+    rows.rows.read(Read {
+        key: "misnamed",
+        workspace_id: WORKSPACE,
+        terminal_epoch: EPOCH,
+        revision: 1,
+        reading: reading("terminal-0", "working", "none", 0),
+        approval: None,
+        now_ms: T0,
+    });
+    assert_eq!(rows.served("misnamed", T0), None);
 
     assert_eq!(rows.served("never-read", T0), None);
 
@@ -325,16 +369,15 @@ fn a_catalog_serves_by_the_layout_it_read() {
     let (_, before) = rows.layout.get_with_screen();
     rows.layout.publish(seating(&["a"]));
     let mut served = vec![row("a")];
-    rows.rows.serve(&mut served, &before, T0);
+    rows.rows.serve(&mut served, &before, T0, true);
     assert_eq!(state(served[0].presentation.as_ref()), Some("working"));
     let mut served = vec![row("a")];
     rows.rows
-        .serve(&mut served, &rows.layout.get_with_screen().1, T0);
+        .serve(&mut served, &rows.layout.get_with_screen().1, T0, true);
     assert_eq!(served[0].presentation, None);
 }
 
-/// A complete pass keeps only the agents it listed, and a stopped reader
-/// keeps nothing.
+/// A complete pass keeps only the agents it listed.
 #[test]
 fn a_pass_keeps_only_what_it_listed() {
     let rows = Rows::new();
@@ -343,8 +386,31 @@ fn a_pass_keeps_only_what_it_listed() {
     rows.rows.keep_only(&BTreeSet::from(["a".to_owned()]));
     assert!(rows.served("a", T0).is_some());
     assert_eq!(rows.served("b", T0), None);
-    rows.rows.clear();
-    assert_eq!(rows.served("a", T0), None);
+}
+
+/// The rows stand, with their times, while either writer writes them: the
+/// alert watch stopping costs the rows' reader nothing. Once neither writes
+/// them, nothing is held, and the next reading is a first one.
+#[test]
+fn the_rows_stand_while_a_writer_writes_them() {
+    let rows = Rows::new();
+    rows.rows.joins(Writer::Alerts);
+    rows.rows.joins(Writer::Rows);
+    rows.read("a", 1, idle(0), T0);
+    rows.read("a", 2, working(0), T0 + 1_000);
+    rows.rows.leaves(Writer::Alerts);
+    assert_eq!(
+        rows.served("a", T0 + 1_000).unwrap().activity_at,
+        Some(T0 + 1_000)
+    );
+
+    rows.rows.joins(Writer::Alerts);
+    rows.rows.leaves(Writer::Rows);
+    assert!(rows.served("a", T0 + 1_000).is_some());
+    rows.rows.leaves(Writer::Alerts);
+    assert_eq!(rows.served("a", T0 + 1_000), None);
+    rows.read("a", 3, idle(1), T0 + 2_000);
+    assert_eq!(rows.served("a", T0 + 2_000).unwrap().activity_at, None);
 }
 
 /// Whether a phone asked for the catalog lately, which the reader paces by.
@@ -366,4 +432,358 @@ fn the_oldest_read_goes_first() {
     }
     assert_eq!(rows.served("agent-0", T0), None);
     assert!(rows.served(&format!("agent-{MAX_HELD}"), T0).is_some());
+}
+
+/// An approval as the desktop publishes it.
+fn asks(attention_id: &str) -> SessionApproval {
+    SessionApproval {
+        attention_id: attention_id.into(),
+        request: SessionApprovalRequest {
+            tool_name: "Bash".into(),
+            summary: Some("ls -la".into()),
+            choices: vec!["approve".into(), "deny".into()],
+            dialog_name: Some("approve Bash: ls -la".into()),
+            whole: true,
+        },
+    }
+}
+
+fn blocked() -> Reading {
+    reading(EPOCH, "waiting", "approval_required", 0)
+}
+
+/// A build that does not list `live_states.v1` serves a row only the
+/// approval its reading holds: no state, no time, and a row whose reading
+/// holds none is left as it is. A stale one is not served.
+#[test]
+fn without_live_states_a_row_gets_its_approval_alone() {
+    let rows = Rows::new();
+    rows.read("idle", 1, idle(0), T0);
+    rows.asking("asking", 1, blocked(), Some(asks("attention-1")), T0);
+    assert_eq!(rows.served_by("idle", T0, false), None);
+    assert_eq!(
+        rows.served_by("asking", T0, false),
+        Some(SessionPresentation {
+            approval: Some(asks("attention-1")),
+            ..SessionPresentation::default()
+        })
+    );
+    assert_eq!(rows.served_by("asking", T0 + FRESH_MS + 1, false), None);
+
+    let served = rows.served("asking", T0).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("blocked"));
+    assert_eq!(served.approval, Some(asks("attention-1")));
+}
+
+/// An approval follows the generation the agent's binding names, as S3's
+/// did: a reading whose state names another generation still serves it, and
+/// no state.
+#[test]
+fn an_approval_follows_the_generation_its_binding_names() {
+    let rows = Rows::new();
+    rows.rows.read(Read {
+        key: "a",
+        workspace_id: WORKSPACE,
+        terminal_epoch: EPOCH,
+        revision: 1,
+        reading: reading("e1", "waiting", "approval_required", 0),
+        approval: Some(asks("attention-1")),
+        now_ms: T0,
+    });
+    assert_eq!(
+        rows.served("a", T0),
+        Some(SessionPresentation {
+            approval: Some(asks("attention-1")),
+            ..SessionPresentation::default()
+        })
+    );
+}
+
+/// A reading after the request was answered takes it away.
+#[test]
+fn an_answered_request_goes_with_the_next_reading() {
+    let rows = Rows::new();
+    rows.asking("a", 1, blocked(), Some(asks("attention-1")), T0);
+    rows.read("a", 2, working(0), T0 + 1_000);
+    assert_eq!(rows.served_by("a", T0 + 1_000, false), None);
+    assert_eq!(rows.served("a", T0 + 1_000).unwrap().approval, None);
+}
+
+/// The screen's published layout takes the approval with the rest of each
+/// row it seats: before it publishes, and on a row it does not seat, the
+/// hub's approval is served.
+#[test]
+fn the_screen_takes_an_approval_with_its_row() {
+    let rows = Rows::new();
+    rows.asking("seated", 1, blocked(), Some(asks("attention-1")), T0);
+    rows.asking("unseated", 1, blocked(), Some(asks("attention-2")), T0);
+    rows.layout.set(seating(&["seated"]));
+    let approval = |key: &str| {
+        rows.served_by(key, T0, false)
+            .and_then(|presentation| presentation.approval)
+            .map(|approval| approval.attention_id)
+    };
+    assert_eq!(approval("seated").as_deref(), Some("attention-1"));
+
+    rows.layout.publish(seating(&["seated"]));
+    assert_eq!(approval("seated"), None, "the screen's row is the screen's");
+    assert_eq!(approval("unseated").as_deref(), Some("attention-2"));
+
+    rows.layout.set(seating(&["seated"]).kept());
+    assert_eq!(approval("seated").as_deref(), Some("attention-1"));
+}
+
+/// The request a reading holds that a person can answer now: the agent
+/// runs and waits on an approval, its Host reported a valid request, and an
+/// alert can name its attention id and generation.
+#[test]
+fn a_pending_request_is_one_that_can_be_answered_now() {
+    // The Host's whole state, of which only the request is read here.
+    let reported = json!({
+        "approval_request": {
+            "tool_name": "Bash",
+            "summary": "ls",
+            "choices": ["approve", "deny"],
+            "dialog_name": "approve Bash: ls",
+        },
+    });
+    let asking = blocked();
+    let (attention_id, request) = pending(&asking, &reported).unwrap();
+    assert_eq!(attention_id, "attention-1");
+    assert_eq!(request.tool_name, "Bash");
+
+    let mut invalid = reported.clone();
+    invalid["approval_request"]["choices"] = json!(["approve"]);
+    for state in [json!({}), invalid] {
+        assert!(pending(&asking, &state).is_none(), "{state}");
+    }
+
+    let mut exited = blocked();
+    exited.lifecycle = AgentRuntimeLifecycle::Exited;
+    let mut unnamed = blocked();
+    unnamed.attention_id = Some("attention 1".into());
+    let mut unnamed_generation = blocked();
+    unnamed_generation.terminal_epoch = String::new();
+    for reading in [idle(0), exited, unnamed, unnamed_generation] {
+        assert!(pending(&reading, &reported).is_none(), "{reading:?}");
+    }
+}
+
+/// The approval is what the desktop publishes of the Host's request: the
+/// characters that only format text are dropped, so no request reads as
+/// another, and a summary with nothing left is none. Dropping any, it no longer
+/// says the whole request.
+#[test]
+fn the_approval_is_what_the_desktop_publishes() {
+    let asks = |tool_name: &str, summary: &str| AgentApprovalRequest {
+        tool_name: tool_name.into(),
+        summary: summary.into(),
+        choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
+        dialog: None,
+        dialog_name: Some("approve Bash: x".into()),
+        whole: true,
+        always: None,
+    };
+    let request = |summary: &str| asks("Ba\u{200B}sh", summary);
+    let shown = approval("attention-1", &request("rm -rf\u{202E}gpj.exe\n\tbuild"));
+    assert_eq!(
+        shown,
+        SessionApproval {
+            attention_id: "attention-1".into(),
+            request: SessionApprovalRequest {
+                tool_name: "Bash".into(),
+                summary: Some("rm -rfgpj.exe\n\tbuild".into()),
+                choices: vec!["approve".into(), "deny".into()],
+                dialog_name: Some("approve Bash: x".into()),
+                whole: false,
+            },
+        }
+    );
+    for (tool_name, summary, whole) in [
+        ("Bash", "rm -rf build\n\tls", true),
+        ("Bash", "", true),
+        ("Bash", "rm -rf\u{202E}gpj.exe", false),
+        ("Bash", "\u{FEFF}", false),
+        ("Ba\u{200B}sh", "ls", false),
+    ] {
+        let shown = approval("attention-1", &asks(tool_name, summary));
+        assert_eq!(shown.request.whole, whole, "{tool_name:?} {summary:?}");
+    }
+    let partial = AgentApprovalRequest {
+        whole: false,
+        ..asks("Write", "/tmp/a")
+    };
+    assert!(!approval("attention-1", &partial).request.whole);
+    // Without its dialog on the terminal, no choice can be given.
+    let elsewhere = AgentApprovalRequest {
+        dialog_name: None,
+        ..request("ls")
+    };
+    let shown = approval("attention-1", &elsewhere).request;
+    assert_eq!((shown.choices, shown.dialog_name), (vec![], None));
+    for nothing in ["", "\u{200B}\u{FEFF}"] {
+        assert_eq!(
+            approval("attention-1", &request(nothing)).request.summary,
+            None
+        );
+    }
+}
+
+/// This box, with these sessions.
+struct ThisBox(Vec<SessionDescriptor>);
+
+impl LocalBox for ThisBox {
+    fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
+        unreachable!("the list opens no session")
+    }
+
+    fn census(&self, _: Duration) -> Result<Vec<SessionDescriptor>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
+/// The remote box `rows_of` lists, with sessions of the same ids as this
+/// box's.
+struct TheRemoteBox;
+
+impl RemoteBoxes for TheRemoteBox {
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        rows_of(&host.id)
+    }
+
+    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+        unreachable!("no phone attaches")
+    }
+}
+
+/// One of this box's sessions, in the Host generation the readings name.
+fn session(session_id: &str) -> SessionDescriptor {
+    let mut session = crate::test_hub::descriptor();
+    session.session_id = session_id.into();
+    session.workspace_id = WORKSPACE.into();
+    session.terminal_epoch = EPOCH.into();
+    session
+}
+
+/// This box's `sessions` and the remote box's, as a phone lists them from a
+/// build without `live_states.v1`.
+fn listed(rows: Option<&Rows>, sessions: Vec<SessionDescriptor>) -> HubCatalog {
+    let LocalSessions {
+        box_id,
+        box_label,
+        layout,
+        chats,
+        remotes,
+        unplaced,
+        ..
+    } = sessions_reaching(Arc::new(TheRemoteBox));
+    LocalSessions {
+        box_id,
+        box_label,
+        layout,
+        chats,
+        local: Arc::new(ThisBox(sessions)),
+        remotes,
+        unplaced,
+        rows: rows.map(|rows| Arc::clone(&rows.rows)),
+        live_states: false,
+    }
+    .catalog()
+}
+
+/// Each listed row's presentation that holds an approval, as the phone reads
+/// it, by box and session.
+fn approvals(catalog: &HubCatalog) -> Vec<(String, String, Value)> {
+    let catalog = serde_json::to_value(catalog).unwrap();
+    catalog["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| !row["presentation"]["approval"].is_null())
+        .map(|row| {
+            let field = |name: &str| row[name].as_str().unwrap().to_owned();
+            (
+                field("box_id"),
+                field("session_id"),
+                row["presentation"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The approval read of a session reaches that session's row on this box,
+/// read in its Host generation: not its neighbour, not the remote box's row
+/// of the same id, and not a row of another workspace or terminal epoch.
+#[test]
+fn the_catalog_serves_an_approval_on_its_sessions_row_alone() {
+    let rows = Rows::new();
+    let now = now_ms();
+    rows.asking("seated", 1, blocked(), Some(asks("attention-1")), now);
+    let before = reading("terminal-before", "waiting", "approval_required", 0);
+    rows.asking("unseated", 1, before, Some(asks("attention-2")), now);
+    rows.rows.read(Read {
+        key: "other",
+        workspace_id: "another-workspace",
+        terminal_epoch: EPOCH,
+        revision: 1,
+        reading: blocked(),
+        approval: Some(asks("attention-3")),
+        now_ms: now,
+    });
+    let sessions = ["seated", "unseated", "other", "neighbour"].map(session);
+
+    let catalog = listed(Some(&rows), sessions.into());
+    assert_eq!(
+        catalog
+            .sessions
+            .iter()
+            .filter(|row| row.box_id == REMOTE_BOX)
+            .count(),
+        2
+    );
+    // The presentation the phone's `approval_detail` reads: the attention id
+    // its alert names, and what that request asks.
+    assert_eq!(
+        approvals(&catalog),
+        [(
+            BOX_ID.to_owned(),
+            "seated".to_owned(),
+            json!({
+                "approval": {
+                    "attentionId": "attention-1",
+                    "request": {
+                        "toolName": "Bash",
+                        "summary": "ls -la",
+                        "choices": ["approve", "deny"],
+                        "dialogName": "approve Bash: ls -la",
+                        "whole": true,
+                    },
+                },
+            }),
+        )]
+    );
+}
+
+/// Without an approval read of its sessions, the catalog of a build without
+/// `live_states.v1` is as it is where nothing reads: none was read, the last
+/// reading held none, it showed only a state, or it is of a session this box
+/// does not list.
+#[test]
+fn without_an_approval_read_the_catalog_is_as_where_nothing_reads() {
+    let sessions = || vec![session("seated"), session("unseated")];
+    let nothing_reads = listed(None, sessions());
+    assert!(approvals(&nothing_reads).is_empty());
+
+    let rows = Rows::new();
+    assert_eq!(listed(Some(&rows), sessions()), nothing_reads);
+    let now = now_ms();
+    rows.asking("seated", 1, blocked(), Some(asks("attention-1")), now);
+    rows.read("seated", 2, idle(0), now);
+    rows.read("unseated", 1, working(0), now);
+    rows.asking("elsewhere", 1, blocked(), Some(asks("attention-2")), now);
+    assert_eq!(listed(Some(&rows), sessions()), nothing_reads);
 }

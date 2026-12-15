@@ -345,7 +345,11 @@ async fn recovery_pool_fixture_on(
         input: "Create the requested marketing draft".into(),
         requested_at_ms: now_ms().unwrap(),
     };
-    state.store.record_agent_turn_intent(&input).await.unwrap();
+    state
+        .store
+        .record_agent_turn_intent(&input, None)
+        .await
+        .unwrap();
     let mut mutations = Vec::new();
     if let Some(resets_at_ms) = reset_at_ms {
         mutations.push(dure_app::AgentTimelineMutationV1::Append {

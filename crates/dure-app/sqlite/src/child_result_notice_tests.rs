@@ -140,7 +140,7 @@ async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it
         "child-results-1",
         "Your child Run **work-5** finished a turn.",
     );
-    store.enqueue_agent_turn(&queued).await.unwrap();
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
     store
         .put_child_result_notices(&[
             notice("work-5", Some("child-results-1")),
@@ -230,7 +230,7 @@ async fn a_queued_notice_reads_as_its_records_say_and_takes_no_part_once_it_left
         "child-results-1",
         "Your child Run **work-5** finished a turn.",
     );
-    store.enqueue_agent_turn(&queued).await.unwrap();
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
     let first = notice("work-5", Some("child-results-1"));
     store
         .replace_child_result_notices(&[(None, first.clone())])
@@ -257,7 +257,7 @@ async fn a_queued_notice_reads_as_its_records_say_and_takes_no_part_once_it_left
     assert!(receipt.intent.input.starts_with(&preview));
     // A person's own queued input reads as they wrote it.
     let own = queued_notice("person-1", "Also mention the new keyboard shortcut.");
-    store.enqueue_agent_turn(&own).await.unwrap();
+    store.enqueue_agent_turn(&own, None).await.unwrap();
     assert_eq!(
         tail(&store).await.queued_inputs.inputs[1].preview,
         "Also mention the new keyboard shortcut."
@@ -312,7 +312,7 @@ async fn a_notice_is_taken_and_withdrawn_as_it_read_then_and_takes_no_part_after
         "child-results-1",
         "Your child Run **work-5** finished a turn.",
     );
-    store.enqueue_agent_turn(&withdrawn).await.unwrap();
+    store.enqueue_agent_turn(&withdrawn, None).await.unwrap();
     store
         .put_child_result_notices(&[
             notice("work-5", Some("child-results-1")),
@@ -352,7 +352,7 @@ async fn a_notice_is_taken_and_withdrawn_as_it_read_then_and_takes_no_part_after
         "child-results-2",
         "Your child Run **work-7** finished a turn.",
     );
-    store.enqueue_agent_turn(&taken).await.unwrap();
+    store.enqueue_agent_turn(&taken, None).await.unwrap();
     store
         .put_child_result_notices(&[
             notice("work-7", Some("child-results-2")),
@@ -386,12 +386,12 @@ async fn a_long_notice_previews_as_much_as_a_persons_input_of_the_same_words() {
     let mut part = notice("work-5", Some("child-results-1"));
     part.pending.as_mut().unwrap().markdown = words.clone();
     store
-        .enqueue_agent_turn(&queued_notice("child-results-1", "queued words"))
+        .enqueue_agent_turn(&queued_notice("child-results-1", "queued words"), None)
         .await
         .unwrap();
     store.put_child_result_notices(&[part]).await.unwrap();
     store
-        .enqueue_agent_turn(&queued_notice("person-1", &words))
+        .enqueue_agent_turn(&queued_notice("person-1", &words), None)
         .await
         .unwrap();
     let inputs = tail(&store).await.queued_inputs.inputs;
@@ -410,7 +410,7 @@ async fn a_person_withdraws_only_the_notice_revision_they_saw_and_hears_it() {
         "child-results-1",
         "Your child Run **work-5** finished a turn.",
     );
-    store.enqueue_agent_turn(&queued).await.unwrap();
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
     store
         .put_child_result_notices(&[notice("work-5", Some("child-results-1"))])
         .await
