@@ -77,16 +77,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
-      # main's Ghostty proof cache is saved only by main's runs of the Hmux job,
-      # which a push skips once the merge queue checked it. A push whose cache
-      # key has no cache yet runs that job once more (#1598).
-      - name: Look for main's Ghostty proof cache
-        id: ghostty-cache
+      # Some caches are saved only by main's runs of a job, which a push skips
+      # once the merge queue checked it. When main's copy of one no longer fits
+      # the pushed commit, the push runs that job once more (#1598,
+      # scripts/lib/main-caches.mjs).
+      - name: Look for main's caches that no longer fit the commit
+        id: main-caches
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
-        run: node scripts/public-ci.mjs ghostty-cache
+          CI_LAST_RUN_SHA: ${{ steps.push-base.outputs.last-run }}
+        run: node scripts/public-ci.mjs main-caches
       # A pull request leaves its macOS checks to the merge queue unless a label
       # asks for them. A dispatch on its branch runs all of them, too.
       - name: Look for a label that asks for the macOS checks
@@ -104,7 +106,7 @@ jobs:
           CI_BASE_SHA: ${{ env.EVENT_BASE_SHA || steps.push-base.outputs.checked == 'true' && steps.push-base.outputs.sha || '' }}
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
-          CI_GHOSTTY_CACHE_STALE: ${{ steps.ghostty-cache.outputs.stale }}
+          CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -414,6 +416,12 @@ jobs:
             crates/dure-hub-client
             crates/dure-team-qa
           shared-key: hub-protocol-${{ matrix.os }}
+          # Only main's runs save it, so pull requests and merge queue entries
+          # restore main's copy instead of each filling the cache space with
+          # their own. A push refills it when the commits since main's last
+          # checked run change what its key covers, or main's copy is old
+          # (main-caches.mjs).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
       - name: Test desktop and mobile wire format
@@ -468,6 +476,11 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
+      - name: Name the caches only main keeps
+        # Their keys end in a hash of git's copy of their inputs, which the plan
+        # computes the same way to see whether main has a copy (main-caches.mjs).
+        id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
         # Building it takes two minutes. The key covers the pin, the recipe and
         # the builder. The script compares every restored file with the proof's
@@ -478,7 +491,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
@@ -574,6 +587,11 @@ jobs:
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Name the caches only main keeps
+        # Their keys end in a hash of git's copy of their inputs, which the plan
+        # computes the same way to see whether main has a copy (main-caches.mjs).
+        id: main-cache-keys
+        run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
         # Building it takes two minutes. The key covers the pin, the recipe and
         # the builder. The script compares every restored file with the proof's
@@ -584,7 +602,7 @@ jobs:
           path: |
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-ghostty-vt-proof.mjs', 'hmux/crates/terminal-core-ghostty/**') }}
+          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
       - name: Restore the pinned Ghostty VT build inputs
         # The proof script hash-checks these inputs on every run; the cache only
         # saves the anonymous release download, which times out under load.
@@ -613,6 +631,19 @@ jobs:
             ${{ runner.temp }}/dure-ghostty-vt/artifacts
             ${{ runner.temp }}/dure-ghostty-vt/targets
           key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
+      - name: Restore the Hmux runtime build's dependencies
+        # stage-hmux-runtime.sh builds in its own folder, which the Rust cache
+        # above leaves out. Only main's runs keep a copy, and a push refills it
+        # when main has none for the current dependencies and toolchain
+        # (scripts/lib/main-caches.mjs). Other runs fall back to main's newest
+        # copy; main builds a new one from scratch, so copies never pile up
+        # what older ones held.
+        id: runtime-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hmux/target/agent-tools-build
+          key: hmux-runtime-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.hmux-runtime-build }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('hmux-runtime-build-{0}-{1}-', runner.os, runner.arch) || '' }}
       - name: Stand in for the Hmux CLI
         # The checks run the staged hmux-runtime, but only need the CLI's file:
         # tauri-build copies it. The stand-in leaves a mark and fails, and the
@@ -639,6 +670,12 @@ jobs:
             echo "::error::A desktop check ran the stand-in for $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."
             exit 1
           fi
+      - name: Keep the Hmux runtime build's dependencies
+        if: github.ref == 'refs/heads/main' && steps.runtime-build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: hmux/target/agent-tools-build
+          key: ${{ steps.runtime-build-cache.outputs.cache-primary-key }}
 
   relay:
     name: Relay checks

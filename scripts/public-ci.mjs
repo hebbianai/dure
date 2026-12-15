@@ -38,7 +38,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { readGhosttyProofCacheStale } from "./lib/ghostty-proof-cache.mjs";
+import { cacheHashes, readMainCaches } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
 import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
 import { macosRequest } from "./lib/pull-request-macos-checks.mjs";
@@ -189,6 +189,27 @@ export function findPushBase({
   return { base: history[at], checked: true };
 }
 
+/**
+ * The commit of main's newest checked push or dispatch run: the newest strict
+ * first-parent ancestor of head in checkedCommits, before findPushBase moves up
+ * through the queue's checks. A failed or cancelled run never advances it, so
+ * the range from it to head holds every commit no main run finished.
+ */
+export function lastCheckedMainRun({
+  head,
+  checkedCommits,
+  cwd = process.cwd(),
+  environment = process.env,
+  depth = PUSH_BASE_SEARCH_DEPTH,
+}) {
+  if (!COMMIT_SHA.test(head ?? "")) throw new Error("push base lookup needs the full head commit");
+  const history = gitIn(cwd, environment)(["rev-list", "--first-parent", `--max-count=${depth + 1}`, head])
+    .toString()
+    .trim()
+    .split("\n");
+  return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
+}
+
 function listSuccessfulRuns(environment, event, branch) {
   return JSON.parse(
     execFileSync(
@@ -214,8 +235,8 @@ export function planPublicCi({
   head,
   // Why somebody wants the macOS checks on this pull request (macosRequest).
   macosRequested = null,
-  // Whether main has no Ghostty proof cache for the current inputs (lib/ghostty-proof-cache.mjs).
-  ghosttyProofCacheStale = false,
+  // The jobs whose cache main's copy no longer fits (lib/main-caches.mjs).
+  staleMainCacheJobs = [],
   cwd = process.cwd(),
   environment = process.env,
 }) {
@@ -251,10 +272,12 @@ export function planPublicCi({
     const rustJobs = Object.fromEntries(
       Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
     );
-    // main's Ghostty proof cache is saved only by main's runs of the Hmux job: a
-    // push whose cache key has no cache yet runs it once more (#1598).
-    const refill = eventName === "push" && ghosttyProofCacheStale && !rustJobs.runHmuxChecks;
-    if (refill) rustJobs.runHmuxChecks = true;
+    // Some caches are saved only by main's runs of a job: a push for which
+    // main's copy of one no longer fits runs that job once more (#1598).
+    const refill = eventName === "push"
+      ? staleMainCacheJobs.filter((job) => Object.hasOwn(rustJobs, job) && !rustJobs[job])
+      : [];
+    for (const job of refill) rustJobs[job] = true;
     const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
     const macosHere = macosRequested;
     const macosInQueue = eventName === "pull_request" && needsMacos && !macosHere;
@@ -270,8 +293,8 @@ export function planPublicCi({
       runLinuxLints,
       ...(eventName === "pull_request" && needsMacos && macosHere ? { macosHere } : {}),
       comparisonBase: base.toLowerCase(),
-      reason: refill && (checkedByQueue || scopes.length === 0)
-        ? "ghostty-proof-cache-refill"
+      reason: refill.length > 0 && (checkedByQueue || scopes.length === 0)
+        ? "main-cache-refill"
         : checkedByQueue
         ? "checked-in-merge-queue"
         : scopes.length > 0
@@ -313,7 +336,7 @@ function main() {
       base: process.env.CI_BASE_SHA,
       head: process.env.CI_HEAD_SHA,
       macosRequested: process.env.CI_MACOS_REQUEST || null,
-      ghosttyProofCacheStale: process.env.CI_GHOSTTY_CACHE_STALE === "true",
+      staleMainCacheJobs: (process.env.CI_STALE_MAIN_CACHES ?? "").split(",").filter(Boolean),
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     appendFileSync(
@@ -331,36 +354,48 @@ function main() {
     // Any lookup error fails closed: the run fails and the base stays put.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
+    const checkedCommits = new Set(
+      CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(listSuccessfulRuns(process.env, event, "main"))]),
+    );
     const { base, checked } = findPushBase({
       head,
-      checkedCommits: new Set(
-        CHECKED_MAIN_EVENTS.flatMap((event) => [
-          ...checkedMainCommits(listSuccessfulRuns(process.env, event, "main")),
-        ]),
-      ),
+      checkedCommits,
       queueEntries: checkedQueueEntries(listSuccessfulRuns(process.env, "merge_group")),
     });
-    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\n`);
-    console.log(JSON.stringify({ head, base, checked }));
-  } else if (command === "ghostty-cache") {
-    // Only an optimization: when it can't tell, the Hmux job stays as planned.
+    const lastRun = lastCheckedMainRun({ head, checkedCommits });
+    appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);
+    console.log(JSON.stringify({ head, base, checked, lastRun }));
+  } else if (command === "main-caches") {
+    // Only an optimization: when it can't tell, every job stays as planned.
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
-    let stale = false;
+    let stale = [];
     try {
-      const found = readGhosttyProofCacheStale({
-        cwd: process.cwd(), head: process.env.CI_HEAD_SHA, repository: process.env.GITHUB_REPOSITORY, api: gitHubApi,
+      const caches = readMainCaches({
+        cwd: process.cwd(),
+        head: process.env.CI_HEAD_SHA,
+        lastRun: process.env.CI_LAST_RUN_SHA || null,
+        repository: process.env.GITHUB_REPOSITORY,
+        api: gitHubApi,
       });
-      stale = found.stale;
-      console.log(JSON.stringify(found));
+      stale = caches.filter((cache) => cache.stale).map((cache) => cache.job);
+      for (const cache of caches.filter((cache) => cache.error))
+        console.log(`Could not tell whether main's ${cache.name} cache is current: ${cache.error}`);
+      console.log(JSON.stringify(caches));
     } catch (error) {
-      console.log(`Could not tell whether main's Ghostty proof cache is current: ${error.message}`);
+      console.log(`Could not tell whether main's caches are current: ${error.message}`);
     }
-    appendFileSync(process.env.GITHUB_OUTPUT, `stale=${stale}\n`);
+    appendFileSync(process.env.GITHUB_OUTPUT, `stale=${[...new Set(stale)].join(",")}\n`);
+  } else if (command === "cache-keys") {
+    // The hashes that the keys of the caches only main keeps end in.
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const hashes = cacheHashes({ cwd: process.cwd() });
+    appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(hashes).map(([name, hash]) => `${name}=${hash}\n`).join(""));
+    console.log(JSON.stringify(hashes));
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|ghostty-cache|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|plan|push-base|main-caches|cache-keys|check>");
   }
 }
 
