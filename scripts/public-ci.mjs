@@ -235,7 +235,7 @@ export function planPublicCi({
   head,
   // Why somebody wants the macOS checks on this pull request (macosRequest).
   macosRequested = null,
-  // The jobs whose cache on main is older than its inputs (lib/main-caches.mjs).
+  // The jobs whose cache main's copy no longer fits (lib/main-caches.mjs).
   staleMainCacheJobs = [],
   cwd = process.cwd(),
   environment = process.env,
@@ -272,8 +272,8 @@ export function planPublicCi({
     const rustJobs = Object.fromEntries(
       Object.entries(RUST_JOB_SCOPES).map(([job, consumed]) => [job, consumed.some((scope) => scopes.includes(scope))]),
     );
-    // Some caches are saved only by main's runs of a job: a push whose cache
-    // is older than its inputs runs that job once more (#1598).
+    // Some caches are saved only by main's runs of a job: a push for which
+    // main's copy of one no longer fits runs that job once more (#1598).
     const refill = eventName === "push"
       ? staleMainCacheJobs.filter((job) => Object.hasOwn(rustJobs, job) && !rustJobs[job])
       : [];

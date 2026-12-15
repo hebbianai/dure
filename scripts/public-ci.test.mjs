@@ -31,6 +31,7 @@ import {
   checkedMainCommits,
   checkedQueueEntries,
   findPushBase,
+  lastCheckedMainRun,
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
@@ -243,7 +244,7 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow)).not.toContain("github.event.before");
   });
 
-  it("runs the job that refills each of main's caches on a push to main whose cache is older than its inputs (#1598)", () => {
+  it("runs the job that refills each of main's caches on a push to main that its copy no longer fits (#1598)", () => {
     const fixture = repositoryFixture();
     fixture.write("src/app.ts");
     const head = fixture.commit();
@@ -266,8 +267,10 @@ describe("public CI main pushes", () => {
     // An unknown name adds nothing.
     expect(planPublicCi({ ...checked, staleMainCacheJobs: ["runCodeChecks", "nope"] })).toMatchObject({ reason: "checked-in-merge-queue" });
     // Pull requests and merge queue entries never fill main's caches.
-    for (const eventName of ["pull_request", "merge_group"])
-      expect(planPublicCi({ ...checked, eventName, base: fixture.base, staleMainCacheJobs: refilled }).runHmuxChecks).toBe(false);
+    for (const eventName of ["pull_request", "merge_group"]) {
+      const event = { ...checked, eventName, base: fixture.base };
+      expect(planPublicCi({ ...event, staleMainCacheJobs: refilled }), eventName).toEqual(planPublicCi(event));
+    }
   });
 
   it("looks for main's caches only on a push to main, and plans with what it found", () => {
@@ -432,6 +435,15 @@ describe("public CI main push base", () => {
   };
   const pushBase = (fixture, head, checked, options = {}) =>
     findPushBase({ cwd: fixture.cwd, head, checkedCommits: new Set(checked), ...options });
+
+  it("names main's newest checked run, which the merge queue's checks never move", () => {
+    const { fixture, commits } = mainHistory(4);
+    const lastRun = (head, checked) =>
+      lastCheckedMainRun({ cwd: fixture.cwd, head, checkedCommits: new Set(checked) });
+    expect(lastRun(commits[4], [commits[1], commits[2], commits[4]])).toBe(commits[2]);
+    expect(lastRun(commits[4], [commits[4]])).toBeNull();
+    expect(() => lastRun("main", [])).toThrow("full head commit");
+  });
 
   it("starts from the newest earlier checked commit, never from its own", () => {
     const { fixture, commits } = mainHistory(4);

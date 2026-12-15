@@ -78,8 +78,9 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
         run: node scripts/public-ci.mjs push-base
       # Some caches are saved only by main's runs of a job, which a push skips
-      # once the merge queue checked it. A push whose cache main's copy no
-      # longer fits runs that job once more (#1598, scripts/lib/main-caches.mjs).
+      # once the merge queue checked it. When main's copy of one no longer fits
+      # the pushed commit, the push runs that job once more (#1598,
+      # scripts/lib/main-caches.mjs).
       - name: Look for main's caches that no longer fit the commit
         id: main-caches
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -441,7 +442,8 @@ jobs:
           # Only main's runs save it, so pull requests and merge queue entries
           # restore main's copy instead of each filling the cache space with
           # their own. A push refills it when the commits since main's last
-          # checked run change a file its key reads (main-caches.mjs).
+          # checked run change what its key covers, or main's copy is old
+          # (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check shared protocol formatting
         run: cargo fmt --manifest-path crates/dure-hub-protocol/Cargo.toml --all --check
