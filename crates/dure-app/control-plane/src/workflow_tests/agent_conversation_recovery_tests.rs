@@ -839,6 +839,17 @@ async fn queued_input_wakes_a_hibernated_headless_chat() {
 /// to run again, and wakes it (#2071).
 #[tokio::test]
 async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::Hearing::NextStep).await;
+}
+
+/// A remote backend's message (#1799), heard only in a turn of its own,
+/// reaches and wakes a hibernated Chat Agent the same way.
+#[tokio::test]
+async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
+    a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::Hearing::OwnTurn).await;
+}
+
+async fn a_message_reaches_and_wakes_a_hibernated_chat(hearing: crate::agent_inbox::Hearing) {
     let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
     let hibernation = hibernate_and_stay_asleep(&state, &binding, &runtime).await;
 
@@ -853,12 +864,16 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
     inbox
         .deliver(
             &state,
-            crate::agent_inbox::InboxMessageIds {
-                interaction_id: "message-child-done".into(),
-                input_id: "message-child-done".into(),
+            crate::agent_inbox::InboxMessage {
+                ids: crate::agent_inbox::InboxMessageIds {
+                    interaction_id: "message-child-done".into(),
+                    input_id: "message-child-done".into(),
+                },
+                title: "Child finished".into(),
+                markdown: "The worker finished: PR opened.".into(),
+                from: None,
+                hearing,
             },
-            "Child finished".into(),
-            "The worker finished: PR opened.".into(),
         )
         .await
         .unwrap();
