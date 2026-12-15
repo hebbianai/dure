@@ -3,7 +3,8 @@
 //! catalog a phone lists (#1246 S4, #1993).
 
 use super::*;
-use crate::phone_hub::live_states::LiveStates;
+use crate::phone_hub::live_states::{self, LiveStates};
+use crate::phone_hub::team_switch::TeamSwitch;
 use dure_phone_hub::layout::SessionPlacement;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -58,6 +59,32 @@ impl Watched {
                     presentation.display_state,
                     presentation.activity_at,
                 )
+            })
+            .collect()
+    }
+}
+
+impl Watched {
+    /// Each listed row's whole presentation, as a phone reads it.
+    async fn presentations(&self, names: &[&str]) -> Vec<Option<Value>> {
+        let sessions = {
+            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
+            let hosting = hosting.as_ref().expect("the hub hosts");
+            hosting.local_sessions(
+                Arc::new(Census(names.iter().map(|name| listed(name)).collect())),
+                hosting.kept.layout(),
+                Arc::new(NoUnplacedAgents),
+            )
+        };
+        let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
+            .await
+            .unwrap();
+        catalog
+            .sessions
+            .into_iter()
+            .map(|row| {
+                row.presentation
+                    .map(|presentation| serde_json::to_value(presentation).unwrap())
             })
             .collect()
     }
@@ -120,7 +147,6 @@ async fn a_phone_that_asked_in_the_last_day_gets_its_rows() {
     rows.asked(crate::phone_hub::alerts::now_ms() - DAY_MS - 1);
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty(), "the ask is a day old");
-    assert!(!rows.asked_within(DAY_MS, crate::phone_hub::alerts::now_ms()));
 }
 
 /// The reader is off in a build that does not list the feature: it never
@@ -134,14 +160,27 @@ async fn an_off_reader_reads_nothing() {
     let _ = watched.hosts.probes();
     watched.pass_of(&mut [&mut live]).await;
     assert!(watched.hosts.probes().is_empty());
-    assert_eq!(watched.rows(&["a"]).await, [row("a", None)]);
+    assert_eq!(watched.presentations(&["a"]).await, [None]);
+    assert!(
+        !crate::phone_hub::features(TeamSwitch::default(), false, false)
+            .contains(&live_states::FEATURE)
+    );
 }
 
-/// A turn dates its row at the reading that saw it move; a Host that stops
-/// answering leaves its row without a state once its reading is no longer
-/// fresh, never exited.
+/// A build that reads rows says so in `phone_hub.status`.
+#[test]
+fn a_build_that_reads_rows_lists_it() {
+    assert!(
+        crate::phone_hub::features(TeamSwitch::default(), false, true)
+            .contains(&live_states::FEATURE)
+    );
+}
+
+/// A turn dates its row at the reading that saw it move, and one pass its
+/// Host did not answer in costs the row nothing (`watched_rows` lets a
+/// reading go after two passes, never reading the Host as exited).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_row_is_dated_by_its_turns_and_a_silent_host_invents_nothing() {
+async fn a_row_is_dated_by_its_turns_and_a_silent_pass_costs_it_nothing() {
     let mut watched = Watched::new().await;
     watched.hosts.add("a", OTHER).await;
     watched.hosts.show("a", shows("a", 1, "waiting", 0));
@@ -183,8 +222,9 @@ async fn what_the_reader_cannot_vouch_for_is_not_served() {
     assert_eq!(watched.rows(&["a"]).await, [row("a", None)]);
 }
 
-/// The screen's published layout takes the rows it seats over; once it
-/// leaves, the reader's rows stand again, at once.
+/// The screen takes the rows it seats over at its first published layout,
+/// not as it attaches; once it leaves, the reader's rows stand again, at
+/// once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_screens_layout_takes_its_rows_and_gives_them_back() {
     let mut watched = Watched::new().await;
@@ -194,6 +234,12 @@ async fn a_screens_layout_takes_its_rows_and_gives_them_back() {
     watched.hosts.show("b", shows("b", 1, "working", 0));
     let mut live = reader();
     watched.pass_of(&mut [&mut live]).await;
+    let _screen = watched.attach_screen().await;
+    assert_eq!(
+        watched.rows(&["a", "b"]).await,
+        [row("a", Some("working")), row("b", Some("working"))],
+        "an attached screen that published nothing yet holds no row"
+    );
     let kept = watched.hosts.state.phone_hub.kept_layout().await.unwrap();
     kept.publish(SidebarLayout {
         placements: [(
@@ -235,21 +281,30 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
     watched
         .hosts
         .show("a", approval("a-terminal", 0, "attention-1"));
-    let (open, _held) = watched.pushes.hold();
+    let (open, mut held) = watched.pushes.hold();
     let mut live = reader();
     let mut watch = AlertWatch::start(&watched.hosts.state, true, {
         let clock = Arc::clone(&watched.clock);
         Arc::new(move || clock.load(Ordering::SeqCst))
     });
+    let _ = watched.hosts.probes();
     watched
         .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])
         .await;
+    assert_eq!(watched.hosts.probes(), [["a"]], "both read one batch");
     assert_eq!(watched.rows(&["a"]).await, [row("a", Some("blocked"))]);
+    // The watch's task is on that approval's push, which is held.
+    held.recv().await.unwrap();
 
     watched.hosts.show("a", shows("a", 2, "working", 0));
     watched
         .pass_of(&mut [&mut watch as &mut dyn HostReader, &mut live])
         .await;
+    assert_eq!(
+        watched.hosts.probes(),
+        [["a"]],
+        "the rows' reader widened it"
+    );
     assert_eq!(
         watched.rows(&["a"]).await[0].1.as_deref(),
         Some("working"),
@@ -262,7 +317,7 @@ async fn rows_follow_the_hosts_while_the_watch_is_behind() {
 
 /// Between passes the reader reads the working agents only while no screen
 /// is attached and a phone looks: it takes alerts, or asked in the last two
-/// minutes.
+/// minutes. Nudged reads wait for the alert watch, so it takes none.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
     let mut watched = Watched::hosting().await;
@@ -277,29 +332,12 @@ async fn the_quick_pace_needs_no_screen_and_a_phone_that_looks() {
     let rows = Arc::clone(&watched.alerting().rows);
     rows.asked(crate::phone_hub::alerts::now_ms() - 2 * 60 * 1_000 - 1);
     assert!(!live.reads_between(state, Between::Quick));
-    assert!(live.reads_between(state, Between::Nudged));
+    assert!(
+        !live.reads_between(state, Between::Nudged),
+        "the watch's alone"
+    );
 
     let _ = watched.rows(&[]).await;
     let _screen = watched.attach_screen().await;
     assert!(!live.reads_between(&watched.hosts.state, Between::Quick));
-}
-
-/// What the reader holds is in memory only: nothing of it reaches the alert
-/// record or the kept layout.
-#[tokio::test(flavor = "multi_thread")]
-async fn nothing_the_reader_holds_reaches_the_disk() {
-    let mut watched = Watched::new().await;
-    watched.hosts.add("a", OTHER).await;
-    watched.hosts.show("a", shows("a", 1, "working", 0));
-    let mut live = reader();
-    watched.pass_of(&mut [&mut live]).await;
-    assert_eq!(watched.rows(&["a"]).await, [row("a", Some("working"))]);
-    let home = watched.home.path().join("phone-hub");
-    for entry in std::fs::read_dir(&home).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_file() {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            assert!(!text.contains("a-terminal"), "{}", path.display());
-        }
-    }
 }

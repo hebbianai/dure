@@ -58,7 +58,8 @@ impl Rows {
     /// The row of `key` in this box's catalog, as served at `now_ms`.
     fn served(&self, key: &str, now_ms: u64) -> Option<SessionPresentation> {
         let mut rows = vec![row(key)];
-        self.rows.serve(&mut rows, now_ms);
+        self.rows
+            .serve(&mut rows, &self.layout.get_with_screen().1, now_ms);
         rows.remove(0).presentation
     }
 }
@@ -170,7 +171,8 @@ fn a_new_generation_dates_nothing() {
     let mut row = row("a");
     row.terminal_epoch = "terminal-2".into();
     let mut served = vec![row];
-    rows.rows.serve(&mut served, T0 + 2_000);
+    rows.rows
+        .serve(&mut served, &rows.layout.get_with_screen().1, T0 + 2_000);
     let served = served.remove(0).presentation.unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, None);
@@ -293,6 +295,42 @@ fn a_turn_the_screen_held_is_never_dated_again() {
         rows.served("a", T0 + 4_000).unwrap().activity_at,
         Some(T0 + 4_000)
     );
+}
+
+/// A screen that held the row only between two readings dated the turn it
+/// saw: the reading after it does not date it again.
+#[test]
+fn a_screen_held_between_two_readings_is_not_dated_again() {
+    let rows = Rows::new();
+    rows.read("a", 1, working(0), T0);
+    rows.layout.publish(seating(&["a"]));
+    rows.layout.set(seating(&["a"]).kept());
+    rows.read("a", 2, idle(1), T0 + 15_000);
+    assert_eq!(rows.served("a", T0 + 15_000).unwrap().activity_at, None);
+    rows.read("a", 3, working(1), T0 + 30_000);
+    assert_eq!(
+        rows.served("a", T0 + 30_000).unwrap().activity_at,
+        Some(T0 + 30_000),
+        "a turn after that dates the row again"
+    );
+}
+
+/// The rows a catalog serves are held by the layout it presented them with:
+/// a screen that publishes meanwhile does not split one row between two
+/// owners.
+#[test]
+fn a_catalog_serves_by_the_layout_it_read() {
+    let rows = Rows::new();
+    rows.read("a", 1, working(0), T0);
+    let (_, before) = rows.layout.get_with_screen();
+    rows.layout.publish(seating(&["a"]));
+    let mut served = vec![row("a")];
+    rows.rows.serve(&mut served, &before, T0);
+    assert_eq!(state(served[0].presentation.as_ref()), Some("working"));
+    let mut served = vec![row("a")];
+    rows.rows
+        .serve(&mut served, &rows.layout.get_with_screen().1, T0);
+    assert_eq!(served[0].presentation, None);
 }
 
 /// A complete pass keeps only the agents it listed, and a stopped reader

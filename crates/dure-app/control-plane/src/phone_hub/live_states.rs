@@ -8,7 +8,8 @@
 //! widens the pass only while a phone is paired and either takes alerts or
 //! asked for the catalog in the last day; between passes it reads the
 //! working agents at the quick pace only while no screen is attached and a
-//! phone takes alerts or asked in the last two minutes.
+//! phone takes alerts or asked in the last two minutes. It leaves nudged
+//! reads to the alert watch.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -157,19 +158,18 @@ impl HostReader for LiveStates {
         }
     }
 
-    /// Between two passes it reads what it is nudged to read, and the
-    /// working agents while no screen is attached and a phone takes alerts
-    /// or asked for the catalog in the last two minutes.
-    fn reads_between(&mut self, _: &ServiceState, between: Between) -> bool {
-        let Some(alerting) = &self.reading else {
+    /// Between two passes it reads the working agents while no screen is
+    /// attached and a phone takes alerts or asked for the catalog in the last
+    /// two minutes, as the hub stands then. It takes no nudged read: those
+    /// wait for the alert watch to look, and a read the watch sat out would
+    /// answer that the session is not here (`Nudges::here`).
+    fn reads_between(&mut self, state: &ServiceState, between: Between) -> bool {
+        if self.reading.is_none() || between != Between::Quick {
             return false;
-        };
-        match between {
-            Between::Nudged => true,
-            Between::Quick => {
-                !alerting.screen.attached() && alerting.looked_at(ASKED_QUICK_MS, (self.now_ms)())
-            }
         }
+        state.phone_hub.alerting().is_some_and(|alerting| {
+            !alerting.screen.attached() && alerting.looked_at(ASKED_QUICK_MS, (self.now_ms)())
+        })
     }
 
     fn reads_working(&self) -> bool {

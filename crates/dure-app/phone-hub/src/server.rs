@@ -1024,7 +1024,7 @@ impl CatalogSource for LocalSessions {
         if let Some(rows) = &self.rows {
             rows.asked(super::watched_rows::now_ms());
         }
-        let mut layout = self.layout.get();
+        let (mut layout, screen) = self.layout.get_with_screen();
         // Chat-owned agents live on the backend, not in Hmux: a census that
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
@@ -1074,7 +1074,11 @@ impl CatalogSource for LocalSessions {
                         watched.serve(&mut catalog.sessions);
                     }
                     if let Some(rows) = &self.rows {
-                        rows.serve(&mut catalog.sessions, super::watched_rows::now_ms());
+                        rows.serve(
+                            &mut catalog.sessions,
+                            &screen,
+                            super::watched_rows::now_ms(),
+                        );
                     }
                 }
                 Err(error) => catalog.unreachable.push(UnreachableBox {

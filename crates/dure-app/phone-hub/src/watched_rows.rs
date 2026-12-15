@@ -11,7 +11,7 @@
 //! holds it.
 
 use crate::attention::Reading;
-use crate::layout::LayoutState;
+use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
 use dure_hub_protocol::catalog::{HubCatalogEntry, SessionPresentation};
 use std::collections::{BTreeSet, HashMap};
@@ -50,6 +50,9 @@ struct Row {
     activity_at_ms: Option<u64>,
     /// The attached screen held the row at that reading.
     screen_held: bool,
+    /// How many layouts a screen had published by that reading: if it moved
+    /// by the next, a screen may have held the row in between.
+    publishes: u64,
     /// The order it was read in, for which to let go first.
     order: u64,
 }
@@ -99,10 +102,12 @@ impl WatchedRows {
     /// or ended since the reading before of the same Host generation, at
     /// this reading's time. It dates nothing on a first reading, a new
     /// generation, while the screen holds the row, or on the first reading
-    /// after it did: the screen dated that turn, and a later time would bring
-    /// back a result the person dismissed.
+    /// after a screen may have held it, even between two readings: the
+    /// screen dated that turn, and a later time would bring back a result the
+    /// person dismissed.
     pub fn read(&self, read: Read<'_>) {
-        let screen_held = self.layout.screen_seats(read.key);
+        let screen = self.layout.screen_hold(read.key);
+        let screen_held = screen.holds;
         let mut held = self.held();
         held.reads += 1;
         let order = held.reads;
@@ -117,6 +122,7 @@ impl WatchedRows {
                 let row = held.by_key.get_mut(read.key).expect("just read");
                 row.read_at_ms = read.now_ms;
                 row.screen_held = screen_held;
+                row.publishes = screen.publishes;
                 row.order = order;
                 if screen_held {
                     row.activity_at_ms = None;
@@ -126,7 +132,7 @@ impl WatchedRows {
         }
         let activity_at_ms = match before {
             _ if screen_held => None,
-            Some(before) if before.screen_held => None,
+            Some(before) if before.screen_held || before.publishes != screen.publishes => None,
             Some(before) if row_state::turn_moved(Some(&before.reading), &read.reading) => {
                 Some(read.now_ms)
             }
@@ -142,6 +148,7 @@ impl WatchedRows {
                 read_at_ms: read.now_ms,
                 activity_at_ms,
                 screen_held,
+                publishes: screen.publishes,
                 order,
             },
         );
@@ -187,13 +194,14 @@ impl WatchedRows {
             .is_some_and(|asked| now_ms.saturating_sub(asked) <= within_ms)
     }
 
-    /// Gives each of this box's `rows` the screen does not hold what its
+    /// Gives each of this box's `rows` that `screen` does not hold what its
     /// Host showed: its state, the flags beside it and its last activity
-    /// time, from a fresh reading of the row's own Host generation.
-    pub fn serve(&self, rows: &mut [HubCatalogEntry], now_ms: u64) {
+    /// time, from a fresh reading of the row's own Host generation. `screen`
+    /// is read with the layout the rows were presented by.
+    pub fn serve(&self, rows: &mut [HubCatalogEntry], screen: &ScreenRows, now_ms: u64) {
         let held = self.held();
         for row in rows {
-            if self.layout.screen_seats(&row.session_id) {
+            if screen.holds(&row.session_id) {
                 continue;
             }
             let Some(watched) = held.by_key.get(&row.session_id).filter(|watched| {
