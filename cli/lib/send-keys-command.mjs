@@ -10,7 +10,8 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
  * before it, as one write with --draft-guard-wait-ms. */
 const DRAFT_GUARDED_KEY_CAPABILITY = "draft_guarded_key_input_v1";
 /** It also guards the keys after the last submitting key through the last
- * digit, which chooses an option without Enter. */
+ * digit, which chooses an option without Enter, where the session's Host
+ * guards keys; elsewhere the receipt names that digit (`unguardedKeyIndex`). */
 const DRAFT_GUARDED_OPTION_KEY_CAPABILITY = "draft_guarded_option_key_input_v1";
 /** The Hmux process budget beyond any draft wait it is asked for. */
 const KEY_BATCH_TIMEOUT_MS = 15_000;
@@ -104,19 +105,34 @@ function choosesOption(name) {
   return submitsInput(name) || /^[0-9]$/.test(baseKey(name).base);
 }
 
-/** The Hmux capability that guards every key of a batch that chooses an
- * option, or null when none does. Guarded submits cover a batch whose last
- * such key submits; a digit after the last Enter needs guarded digits. */
-function guardCapability(keys) {
+/** Whether a digit follows the batch's last submitting key: only an Hmux
+ * that guards digits guards it. */
+function digitAfterLastSubmit(keys) {
   const last = keys.findLast(choosesOption);
-  if (last === undefined) return null;
-  return submitsInput(last) ? DRAFT_GUARDED_KEY_CAPABILITY : DRAFT_GUARDED_OPTION_KEY_CAPABILITY;
+  return last !== undefined && !submitsInput(last);
+}
+
+/** Why keys that choose an option reached the terminal as typed, when the
+ * guard was asked for, or null when every one was guarded. */
+function unguardedCause(keys, { draftGuard, guardRequested, digitsGuarded }, receipt) {
+  if (draftGuard && receipt.draftGuarded !== true) {
+    return guardRequested ? "its Hmux runtime predates draft-guarded keys. Restart that session"
+      : "the selected hmux predates draft-guarded keys. Update Hmux";
+  }
+  if (Number.isInteger(receipt.unguardedKeyIndex)) {
+    return `its Hmux runtime predates draft-guarded digits, so the digit at keyIndex ${receipt.unguardedKeyIndex} ` +
+      "was written as typed. Restart that session";
+  }
+  return !digitsGuarded && digitAfterLastSubmit(keys)
+    ? "the selected hmux predates draft-guarded digits, so the digits after the last Enter were written as typed. Update Hmux"
+    : null;
 }
 
 /** One record per key. Keys written as typed take consecutive records. Only
  * a guarded request reports guarded writes, whose keys share their write's
  * record, which may follow refused attempts: the records only need to be in
- * order, and the batch is `atomic` exactly when it is one write. */
+ * order, and the batch is `atomic` exactly when it is one write. Only a
+ * guarded batch names a digit its Host could not guard. */
 function validReceipt(payload, binding, count, guardRequested) {
   const receipt = payload?.receipt;
   if (payload?.schemaVersion !== 1 || payload.ok !== true ||
@@ -125,6 +141,10 @@ function validReceipt(payload, binding, count, guardRequested) {
     !Array.isArray(receipt.keys) || receipt.keys.length !== count) return false;
   const guarded = guardRequested && receipt.draftGuarded === true;
   if (guardRequested ? typeof receipt.draftGuarded !== "boolean" : receipt.draftGuarded !== undefined) return false;
+  const unguarded = receipt.unguardedKeyIndex;
+  if (unguarded !== undefined && !(guarded && Number.isInteger(unguarded) && unguarded >= 0 && unguarded < count)) {
+    return false;
+  }
   let previous;
   let oneWrite = true;
   const ordered = receipt.keys.every((record) => {
@@ -201,10 +221,11 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   if (!supportsHmuxCapability(manifest, "semantic_key_input_v1")) {
     return { ...failure("capability_unavailable", "Hmux semantic_key_input_v1 is unavailable; update the channel runtime."), target };
   }
-  // Only a batch that chooses an option waits for the person; other keys go as typed.
-  const capability = guardCapability(keys);
-  const draftGuard = capability ? guard.draftGuard : null;
-  const guardRequested = Boolean(draftGuard) && supportsHmuxCapability(manifest, capability);
+  // Only a batch with a key the selected hmux guards waits for the person;
+  // other keys go as typed. An hmux that predates guarded digits guards submits.
+  const digitsGuarded = supportsHmuxCapability(manifest, DRAFT_GUARDED_OPTION_KEY_CAPABILITY);
+  const draftGuard = keys.some(digitsGuarded ? choosesOption : submitsInput) ? guard.draftGuard : null;
+  const guardRequested = Boolean(draftGuard) && supportsHmuxCapability(manifest, DRAFT_GUARDED_KEY_CAPABILITY);
   const result = await runBoundedCommand([executable, "--json", "command-input",
     "--target", binding.sessionId, "--workspace", binding.workspaceId, "--expected-fence-json", fence,
     ...(guardRequested ? ["--draft-guard-wait-ms", String(draftGuard.waitMs)] : []),
@@ -212,11 +233,9 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   { timeoutMs: KEY_BATCH_TIMEOUT_MS + (guardRequested ? draftGuard.waitMs : 0) });
   const payload = decode(result.stdout);
   if (result.kind === "success" && validReceipt(payload, binding, keys.length, guardRequested)) {
-    if (draftGuard && payload.receipt.draftGuarded !== true) {
-      warnUnguardedDelivery("dure send-keys", name, guardRequested
-        ? "its Hmux runtime predates draft-guarded keys. Restart that session"
-        : "the selected hmux predates draft-guarded keys. Update Hmux");
-    }
+    const cause = guard.draftGuard
+      ? unguardedCause(keys, { draftGuard, guardRequested, digitsGuarded }, payload.receipt) : null;
+    if (cause) warnUnguardedDelivery("dure send-keys", name, cause);
     return { ok: true, target, receipt: payload.receipt };
   }
   if (payload?.schemaVersion === 1 && payload.ok === false && typeof payload.error?.code === "string") {

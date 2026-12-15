@@ -361,7 +361,7 @@ dure read worker -n 80 --json     # one snapshot with lines[] and sequenceThroug
 dure send worker "run the tests"  # text plus Enter
 dure send worker --from ci-bot "build is green"  # arrives as "[dure send · from <you> · label ci-bot] build is green"
 dure send worker --stdin --no-enter
-dure send-keys worker Escape      # Escape on its own: never before Enter in one call
+dure send-keys worker Escape      # Escape on its own: never before Enter or a digit in one call
 dure send-keys worker Up Enter    # recall and resubmit, as one guarded write
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json  # headless, no pane required
 ```

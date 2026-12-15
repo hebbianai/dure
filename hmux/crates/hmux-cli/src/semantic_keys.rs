@@ -133,12 +133,15 @@ const WAITING_FOR_USER: &str = "the target terminal is waiting for its user (uns
 /// option are draft-guarded transactions ([`guarded_writes`]), which every
 /// key in one reports: each waits up to that long (shared by the batch)
 /// while the terminal is the person's, then refuses with nothing of it
-/// written. Keys after the last such key are written as typed. A key that
-/// encodes a lone ESC cannot precede another key in one write (see
-/// [`terminal_state_protocol::encodes_lone_escape`]), so a batch with one
-/// before a key that chooses an option is refused before anything is
+/// written. Keys after the last such key are written as typed. A Host that
+/// guards a lone submit but no keys still guards a batch whose guarded
+/// writes are lone submits, with its digits typed: the report names the
+/// first such digit (`unguardedKeyIndex`). A key that encodes a lone ESC
+/// cannot precede another key in one write (see
+/// [`terminal_state_protocol::encodes_lone_escape`]), so a batch with one in
+/// a guarded write before its last key is refused before anything is
 /// written. A batch that is one write is `atomic`. A Host that cannot guard
-/// the batch gets every key as typed, and the report says
+/// any write of the batch gets every key as typed, and the report says
 /// `draftGuarded: false`.
 pub(super) fn send_batch(
     surface: &mut TerminalSurfaceAttachment,
@@ -147,14 +150,23 @@ pub(super) fn send_batch(
 ) -> Value {
     let terminal_epoch = surface.current_frame().terminal_epoch().to_string();
     let started = Instant::now();
-    let guarded = draft_guard
-        .map(|wait| (wait, guarded_writes(&keys)))
-        .filter(|(_, writes)| {
-            writes.iter().all(|write| match write {
-                Write::Typed(_) => true,
-                Write::Guarded(keys) => surface.supports_draft_guarded_keys(keys),
+    let guarded = draft_guard.and_then(|wait| {
+        [GuardReach::Choices, GuardReach::Submits]
+            .into_iter()
+            .map(|reach| (reach, guarded_writes(&keys, reach)))
+            .find(|(_, writes)| {
+                writes.iter().all(|write| match write {
+                    Write::Typed(_) => true,
+                    Write::Guarded(keys) => surface.supports_draft_guarded_keys(keys),
+                })
             })
-        });
+            .filter(|(_, writes)| {
+                writes
+                    .iter()
+                    .any(|write| matches!(write, Write::Guarded(_)))
+            })
+            .map(|(reach, writes)| (wait, reach, writes))
+    });
     let mut report = json!({"schemaVersion": 1, "ok": false,
         "receipt": {"terminalEpoch": terminal_epoch, "keys": []}});
     if draft_guard.is_some() {
@@ -162,7 +174,13 @@ pub(super) fn send_batch(
     }
     if let Some(index) = guarded
         .as_ref()
-        .and_then(|_| lone_escape_before_choice(&keys))
+        .and_then(|(_, reach, _)| unguarded_choice(&keys, *reach))
+    {
+        report["receipt"]["unguardedKeyIndex"] = index.into();
+    }
+    if let Some(index) = guarded
+        .as_ref()
+        .and_then(|(_, reach, _)| lone_escape_in_guarded_write(&keys, *reach))
     {
         report["error"] = json!({"code": "hmux_key_input_escape_before_submit",
             "message": format!(
@@ -175,7 +193,7 @@ pub(super) fn send_batch(
         return report;
     }
     let (wait, writes) = match guarded {
-        Some((wait, writes)) => (Some(wait), writes),
+        Some((wait, _, writes)) => (Some(wait), writes),
         None => (None, keys.into_iter().map(Write::Typed).collect()),
     };
     let wait_deadline = started + wait.unwrap_or_default();
@@ -265,14 +283,34 @@ enum Write {
     Guarded(Vec<KeyInputIntent>),
 }
 
+/// Which keys a batch's guarded writes end in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GuardReach {
+    /// Every key that chooses an option, on a Host that guards keys.
+    Choices,
+    /// Submitting keys only, on a Host that guards a lone submit but no keys
+    /// (an Hmux Host from before draft-guarded keys).
+    Submits,
+}
+
+impl GuardReach {
+    fn ends_write(self, key: &NamedKey) -> bool {
+        match self {
+            Self::Choices => key.chooses_option(),
+            Self::Submits => key.submits(),
+        }
+    }
+}
+
 /// A guarded batch's writes: each submitting key with the keys before it is
 /// one guarded write, which ends in its own submit, so the Host folds it as
-/// edits then a submit and it leaves no draft behind. After the last one,
-/// the keys through the last digit are one more guarded write. It leaves
-/// its keys unsubmitted, as typed keys would, so it is the batch's last
-/// guarded write, and none of the batch waits behind its own keys. The keys
-/// after it are written as typed.
-fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
+/// edits then a submit and it leaves no draft behind. With the reach of
+/// `Choices`, the keys after the last one through the last digit are one
+/// more guarded write. It leaves its keys unsubmitted, as typed keys would,
+/// so it is the batch's last guarded write, and none of the batch waits
+/// behind its own keys. The keys after the last guarded write are written as
+/// typed.
+fn guarded_writes(keys: &[NamedKey], reach: GuardReach) -> Vec<Write> {
     let mut writes = Vec::new();
     let mut run = Vec::new();
     for key in keys {
@@ -283,7 +321,7 @@ fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
             ));
         }
     }
-    if let Some(last) = run.iter().rposition(NamedKey::chooses_option) {
+    if let Some(last) = run.iter().rposition(|key| reach.ends_write(key)) {
         writes.push(Write::Guarded(
             run.drain(..=last).map(KeyInputIntent::from).collect(),
         ));
@@ -292,12 +330,25 @@ fn guarded_writes(keys: &[NamedKey]) -> Vec<Write> {
     writes
 }
 
+/// The first key that chooses an option but that `reach` leaves typed: a
+/// digit after the last submitting key, when only submits are guarded.
+fn unguarded_choice(keys: &[NamedKey], reach: GuardReach) -> Option<usize> {
+    let after = keys
+        .iter()
+        .rposition(NamedKey::submits)
+        .map_or(0, |last| last + 1);
+    keys[after..]
+        .iter()
+        .position(|key| key.chooses_option() && !reach.ends_write(key))
+        .map(|index| after + index)
+}
+
 /// The first key that encodes a lone ESC and would share a guarded write
-/// with a key after it: a key that chooses an option follows it.
-fn lone_escape_before_choice(keys: &[NamedKey]) -> Option<usize> {
+/// with a key after it: a key that ends a guarded write follows it.
+fn lone_escape_in_guarded_write(keys: &[NamedKey], reach: GuardReach) -> Option<usize> {
     keys.iter().enumerate().position(|(index, key)| {
         encodes_lone_escape(&KeyInputIntent::from(key.clone()))
-            && keys[index + 1..].iter().any(NamedKey::chooses_option)
+            && keys[index + 1..].iter().any(|key| reach.ends_write(key))
     })
 }
 
@@ -389,8 +440,8 @@ mod tests {
         let parse = |names: &[&str]| -> Vec<NamedKey> {
             names.iter().map(|name| name.parse().unwrap()).collect()
         };
-        let shape = |names: &[&str]| {
-            guarded_writes(&parse(names))
+        let shape_within = |names: &[&str], reach| {
+            guarded_writes(&parse(names), reach)
                 .into_iter()
                 .map(|write| match write {
                     Write::Typed(key) => format!("typed {}", key.code),
@@ -401,6 +452,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let shape = |names: &[&str]| shape_within(names, GuardReach::Choices);
         assert_eq!(shape(&["Down", "Enter"]), ["guarded ArrowDown Enter"]);
         assert_eq!(
             shape(&["y", "Enter", "n", "Enter"]),
@@ -440,19 +492,59 @@ mod tests {
             ]
         );
 
-        // A lone ESC before a key that chooses an option would read as Alt
-        // plus the next key in its guarded write; after the last one it goes
-        // as typed.
-        for (names, index) in [
-            (&["Escape", "Up", "Enter"][..], Some(0)),
-            (&["y", "Enter", "n", "M-Escape", "Enter"][..], Some(3)),
-            (&["C-3", "Enter"][..], Some(0)),
-            (&["Escape", "1"][..], Some(0)),
-            (&["Enter", "Escape"][..], None),
-            (&["1", "Escape"][..], None),
-            (&["Down", "3", "Enter"][..], None),
+        // A Host that guards only a lone submit keeps the guard on the
+        // submits, and the digits after the last one go as typed.
+        assert_eq!(
+            shape_within(&["y", "Enter", "1"], GuardReach::Submits),
+            ["guarded KeyY Enter", "typed Digit1"]
+        );
+        for (names, reach, index) in [
+            (&["Enter", "Down", "1"][..], GuardReach::Submits, Some(2)),
+            (&["1", "2"][..], GuardReach::Submits, Some(0)),
+            (&["Enter", "1"][..], GuardReach::Choices, None),
+            (&["1", "Enter", "Down"][..], GuardReach::Submits, None),
         ] {
-            assert_eq!(lone_escape_before_choice(&parse(names)), index, "{names:?}");
+            assert_eq!(
+                unguarded_choice(&parse(names), reach),
+                index,
+                "{names:?} {reach:?}"
+            );
+        }
+
+        // A lone ESC before a key that ends a guarded write would read as Alt
+        // plus the next key in it; after the last one it goes as typed.
+        for (names, reach, index) in [
+            (&["Escape", "Up", "Enter"][..], GuardReach::Choices, Some(0)),
+            (
+                &["y", "Enter", "n", "M-Escape", "Enter"][..],
+                GuardReach::Choices,
+                Some(3),
+            ),
+            (&["C-3", "Enter"][..], GuardReach::Choices, Some(0)),
+            (&["Escape", "1"][..], GuardReach::Choices, Some(0)),
+            (&["Escape", "1"][..], GuardReach::Submits, None),
+            (&["Enter", "Escape"][..], GuardReach::Choices, None),
+            (&["1", "Escape"][..], GuardReach::Choices, None),
+            (&["Down", "3", "Enter"][..], GuardReach::Choices, None),
+        ] {
+            assert_eq!(
+                lone_escape_in_guarded_write(&parse(names), reach),
+                index,
+                "{names:?} {reach:?}"
+            );
+        }
+    }
+
+    /// `dure send-keys` asks for the guard on the same keys: both read this
+    /// table (#2201).
+    #[test]
+    fn keys_that_choose_an_option_are_the_shared_table() {
+        let table: Value =
+            serde_json::from_str(include_str!("../testdata/option-keys-v1.json")).unwrap();
+        for row in table["keys"].as_array().unwrap() {
+            let key: NamedKey = row["key"].as_str().unwrap().parse().unwrap();
+            assert_eq!(key.submits(), row["submits"], "{row}");
+            assert_eq!(key.chooses_option(), row["choosesOption"], "{row}");
         }
     }
 

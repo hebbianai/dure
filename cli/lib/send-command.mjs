@@ -102,7 +102,7 @@ while it reports a dialog can leave that report standing in a shell without prom
 which holds every guarded send until a program reports again or the terminal resets;
 --ignore-draft writes then.
 dure enter waits for the same guard before its Enter, and dure send-keys before each
-Enter, which it writes as one guarded write with the keys before it.
+Enter or digit, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
 for an Agent, in that Agent's managed Session or a Chat agent's tool shell, or
 "[dure send · unregistered] " otherwise. AGENT is the name the app's Agent list shows or,
@@ -223,7 +223,7 @@ with dure read that only your text stands at the prompt, then use --ignore-draft
 A session started before the guard gets an unguarded Enter and a warning on stderr. A
 session whose Host predates Dure 0.2.76 guards drafts and reported prompts but not a
 dialog its program reports; restart it to guard dialogs too. dure send-keys waits for
-the same guard before each Enter and takes the same options.
+the same guard before each Enter or digit and takes the same options.
 `;
 
 function extractSource(args) {

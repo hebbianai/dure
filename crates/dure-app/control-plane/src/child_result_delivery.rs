@@ -1137,7 +1137,7 @@ pub(crate) fn result_message(
         // Guarded input waits while the dialog is open; only an explicit
         // `--ignore-draft` answers it from outside the terminal.
         ChildOutcomeV1::DialogOpen => format!(
-            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
+            "Read its {record} with `{command} {target}`. `dure send {name}` and `dure send-keys {name}` with Enter or a digit are refused until it closes; `dure send-keys {name} <key...> --ignore-draft` answers it, so use that only when the user asks."
         ),
         // Tracked and inbox messages are agent prompts the text holds, and
         // each one sent again joins them. A plain guarded send is refused
