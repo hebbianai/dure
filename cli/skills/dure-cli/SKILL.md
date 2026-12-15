@@ -179,6 +179,7 @@ dure accounts list                # each login once, per provider: IDs, profile 
 dure recovery get codex --json    # adds policy, generations and registeredAccounts
 dure runs switch-account worker --account ACCOUNT --json  # preview only; ACCOUNT is a name or ID
 dure runs switch-account worker --account ACCOUNT --confirm-restart --json
+dure runs switch-account worker --account ACCOUNT --confirm-restart --when-idle --json  # switches once idle
 ```
 
 Agents launched, resumed or imported by the app have no Run record; select them
@@ -230,7 +231,11 @@ account.
 The preview's `source` is `running` or `stopped`. Applying to a `running` Agent
 restarts its provider process, so background work it started (shells, subagents,
 workflows) ends with it and is not resumed. Not every session reports that work
-before a switch, so let it finish before you apply.
+before a switch, so let it finish before you apply. With `--confirm-restart`,
+`--when-idle` waits for you: it sends the same switch again until the backend
+admits it, up to `--timeout SECONDS` (default a day). Stderr names what it waits on.
+It waits only for work the session reports, and it is refused inside the Agent it
+would switch.
 
 The lower-level equivalent is `dure runtime get AGENT_ID --json`, then:
 
@@ -279,8 +284,8 @@ dure runs resume worker --confirm-restart --json
 A name selects an Agent in the app's list before earlier Runs of that name. Use
 `project/name`, or the exact Agent or operation ID, when names are ambiguous. `open` places the
 current existing runtime without launching another provider. `resume` preserves
-the conversation: a confirmed stopped source with a waiting deferred target uses
-backend wake; an existing native source uses the local recovery broker. A Chat
+the conversation: a confirmed stopped source with a waiting deferred target, such
+as a hibernated terminal or Chat Agent, uses backend wake; an existing native source uses the local recovery broker. A Chat
 Agent whose provider process ended relaunches on the same conversation through
 the backend's recover; a running one is left as it is, so the restart is safe to
 repeat. An Agent whose runtime change, such as an account switch, did not start

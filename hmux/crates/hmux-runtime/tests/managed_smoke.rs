@@ -5215,6 +5215,7 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
                     hint: "esc to cancel".into(),
                     keys: vec!["1".into(), "Escape".into()],
                 })),
+                terminal_only: false,
             }),
             dialog_name: None,
         }),

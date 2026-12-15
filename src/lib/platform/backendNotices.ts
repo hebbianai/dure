@@ -48,20 +48,29 @@ function appBackendNotice(
 }
 
 /** Configured SSH backends this app can't fully use: each line says why,
- * and the notice opens the page that lists every backend. */
+ * and the notice opens the page that lists every backend. A replaced backend
+ * can't be used here at all until it is pinned again, so it names the notice
+ * when there is one (#1932). */
 function backendReleaseNotice(
 	backends: readonly BackendStatus[],
 	appVersion: string | undefined,
 ): BackendNotice | null {
+	const replaced = backends.filter((backend) => backend.kind === "replaced");
 	const outdated = backends.flatMap((backend) =>
 		backend.kind === "outdated" ? [backend] : [],
 	);
-	if (outdated.length === 0) return null;
+	if (replaced.length === 0 && outdated.length === 0) return null;
 	return {
 		id: "backend-release",
-		label: t("workspace.backendSkew.outdated"),
+		label:
+			replaced.length > 0
+				? t("workspace.backendSkew.replaced")
+				: t("workspace.backendSkew.outdated"),
 		detail: [
-			...(appVersion
+			...replaced.map(({ profileId: backend }) =>
+				t("workspace.backendRelease.replaced", { backend }),
+			),
+			...(appVersion && outdated.length > 0
 				? [t("workspace.backendRelease.app", { app: appVersion })]
 				: []),
 			...outdated.map(({ profileId: backend, reason }) =>

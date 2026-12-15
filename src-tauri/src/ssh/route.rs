@@ -372,6 +372,11 @@ pub(super) fn asked_key_types() -> Vec<&'static str> {
     types
 }
 
+/// `name` as one of the host key algorithms this client asks for.
+pub(super) fn known_algorithm(name: &str) -> Option<&'static str> {
+    HOST_KEY_PREFERENCE.into_iter().find(|algorithm| *algorithm == name)
+}
+
 fn algorithm_key_type(algorithm: &'static str) -> &'static str {
     match algorithm {
         "rsa-sha2-512" | "rsa-sha2-256" => "ssh-rsa",

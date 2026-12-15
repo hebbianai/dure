@@ -15,6 +15,7 @@ import {
 	clearMaintenanceLaneInterval,
 	setMaintenanceLaneInterval,
 } from "@/lib/scheduling/maintenanceLaneInterval";
+import { accountReadingsBehind } from "@/lib/usage/accountReadingsBehind";
 import { accountUsageProfiles } from "@/lib/usage/accountUsageProfiles";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { prepareUsageRefresh } from "@/lib/usage/usageRefreshPreparation";
@@ -23,7 +24,8 @@ import type { AccountProfile } from "@/types";
 /** 5h/24h usage windows plus the Claude collector state, refreshed every
  *  2 minutes. `setCollector` stays exposed because the install flows differ
  *  per screen (the badge shows an error dialog, settings stays silent), so
- *  installs live at the call sites. */
+ *  installs live at the call sites. A view that starts showing account
+ *  readings calls `checkWhenBehind`. */
 export function useRecentUsage(accounts: readonly AccountProfile[]) {
 	const [u5, setU5] = useState<UsageRecentReport | null>(null);
 	const [u24, setU24] = useState<UsageRecentReport | null>(null);
@@ -37,10 +39,14 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 	const refresh = useRef<(provider: UsageRefreshProvider) => Promise<void>>(
 		async () => {},
 	);
+	const checkWhenBehind = useRef<
+		(providers: readonly UsageRefreshProvider[]) => Promise<void>
+	>(async () => {});
 
 	useEffect(() => {
 		let stop = false;
-		let refreshing = false;
+		// The refresh this effect runs, if any; one at a time.
+		let running: Promise<void> | null = null;
 		setRefreshing(null);
 		setRefreshError(null);
 		const load = () => {
@@ -56,9 +62,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		// every registered account; load runs regardless of sync failure.
 		const catalog = accountUsageProfilesSync(accountUsageProfiles(accounts));
 		void catalog.catch(() => {}).then(load);
-		refresh.current = async (provider) => {
-			if (stop || refreshing) return;
-			refreshing = true;
+		const run = async (provider: UsageRefreshProvider) => {
 			setRefreshing(provider);
 			setRefreshError(null);
 			try {
@@ -73,8 +77,31 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 			} catch {
 				if (!stop) setRefreshError(provider);
 			} finally {
-				refreshing = false;
 				if (!stop) setRefreshing(null);
+			}
+		};
+		const refreshNow = (provider: UsageRefreshProvider) => {
+			if (stop || running) return Promise.resolve();
+			const started = run(provider).finally(() => {
+				running = null;
+			});
+			running = started;
+			return started;
+		};
+		const idle = async () => {
+			while (running) await running;
+		};
+		refresh.current = refreshNow;
+		// Readings shown while the check's schedule is behind, as after a
+		// sleep, get the same check a refresh starts, one provider at a time
+		// and after any refresh already running.
+		checkWhenBehind.current = async (providers) => {
+			for (const provider of providers) {
+				await idle();
+				if (stop || !(await accountReadingsBehind(provider))) continue;
+				await idle();
+				if (stop) return;
+				await refreshNow(provider);
 			}
 		};
 		claudeCollectorStatus()
@@ -99,5 +126,7 @@ export function useRecentUsage(accounts: readonly AccountProfile[]) {
 		refreshing,
 		refreshError,
 		refresh: (provider: UsageRefreshProvider) => refresh.current(provider),
+		checkWhenBehind: (providers: readonly UsageRefreshProvider[]) =>
+			checkWhenBehind.current(providers),
 	};
 }

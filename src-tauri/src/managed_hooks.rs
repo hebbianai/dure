@@ -338,7 +338,8 @@ fn managed_hook_executable(provider_id: &str) -> Option<String> {
 
 /// The Claude command with the launch's one `--settings`: the published
 /// managed settings, composed on Unix with the settings that depend on the
-/// account and project and those of a conversation moved to another account.
+/// account and project, those of a conversation moved to another account and
+/// those of the features the launch turns on.
 fn claude_command(
     managed_settings: &Path,
     context: &ManagedExecContext<'_>,
@@ -353,17 +354,31 @@ fn claude_command(
         )?;
     let settings = managed_settings.to_string_lossy().into_owned();
     #[cfg(unix)]
-    let settings = if context.account_moved {
-        dure_provider_profile::claude_settings::compose_beside(&settings, |document| {
-            dure_provider_adapter::merge_native_provider_launch_settings(
-                document,
-                dure_provider_adapter::native_provider_moved_account_settings(
-                    &dure_app::ProviderIdV1::new("claude").expect("the Claude provider ID is valid"),
-                ),
+    let settings = {
+        use dure_provider_adapter::{
+            merge_native_provider_launch_settings, native_provider_launch_feature_settings,
+            native_provider_moved_account_settings,
+        };
+        let claude =
+            dure_app::ProviderIdV1::new("claude").expect("the Claude provider ID is valid");
+        let mut launch = serde_json::Map::new();
+        if context.account_moved {
+            merge_native_provider_launch_settings(
+                &mut launch,
+                native_provider_moved_account_settings(&claude),
             );
-        })?
-    } else {
-        settings
+        }
+        merge_native_provider_launch_settings(
+            &mut launch,
+            native_provider_launch_feature_settings(&claude, context.launch_features),
+        );
+        if launch.is_empty() {
+            settings
+        } else {
+            dure_provider_profile::claude_settings::compose_beside(&settings, |document| {
+                merge_native_provider_launch_settings(document, launch);
+            })?
+        }
     };
     #[cfg(unix)]
     let settings = dure_provider_profile::claude_account_settings::prepare_arguments(
@@ -533,6 +548,8 @@ pub(crate) struct ManagedExecContext<'a> {
     /// Dure moved the resumed conversation to another account
     /// ([`crate::conversation_account`]).
     pub(crate) account_moved: bool,
+    /// The provider features the launch turns on ([`crate::launch_features`]).
+    pub(crate) launch_features: &'a crate::launch_features::LaunchFeatures,
 }
 
 /// Pin commands launched inside a managed provider to this exact app channel.
@@ -1034,7 +1051,11 @@ mod tests {
             std::collections::BTreeSet::from(["CLAUDE_CONFIG_DIR".into()]),
         )
         .unwrap();
-        let launch_as = |account_moved, command| {
+        let no_features = crate::launch_features::LaunchFeatures::new();
+        let code_mode = crate::launch_features::LaunchFeatures::from([
+            dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+        ]);
+        let launch_with = |account_moved, launch_features, command| {
             claude_command(
                 &path,
                 &ManagedExecContext {
@@ -1042,11 +1063,13 @@ mod tests {
                     cwd: &cwd,
                     path_supplement: None,
                     account_moved,
+                    launch_features,
                 },
                 Some(home.as_path()),
                 command,
             )
         };
+        let launch_as = |account_moved, command| launch_with(account_moved, &no_features, command);
         let launch = |command| launch_as(false, command);
         assert_eq!(
             launch("claude --resume conversation-1").unwrap(),
@@ -1092,6 +1115,29 @@ mod tests {
         let env = moved.as_object_mut().unwrap().remove("env");
         assert_eq!(env, Some(json!({ "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1" })));
         assert_eq!(moved, composed);
+        // Code Mode turned on in Settings joins the same document, beside a
+        // move or without one.
+        let environment = |account_moved| {
+            let featured = settings(
+                launch_with(account_moved, &code_mode, "claude --resume conversation-1").unwrap(),
+            );
+            let mut featured: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(featured).unwrap()).unwrap();
+            let env = featured.as_object_mut().unwrap().remove("env");
+            assert_eq!(featured, composed);
+            env
+        };
+        assert_eq!(
+            environment(false),
+            Some(json!({ "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1" }))
+        );
+        assert_eq!(
+            environment(true),
+            Some(json!({
+                "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1",
+                "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1",
+            }))
+        );
 
         std::fs::remove_dir_all(app_root).unwrap();
     }
