@@ -103,6 +103,10 @@ pub(crate) struct Notices {
     pub(super) store: Arc<NoticeStore>,
     /// The relayed notices answered lately, by their server and its id.
     relayed: Mutex<VecDeque<Relayed>>,
+    /// Tests that charge relays without hosting a phone say one would take
+    /// them.
+    #[cfg(test)]
+    phone_takes_relays: std::sync::atomic::AtomicBool,
 }
 
 struct Admission {
@@ -343,11 +347,20 @@ impl Notices {
             feed: Mutex::new(Feed::default()),
             store: Arc::new(NoticeStore::default()),
             relayed: Mutex::new(VecDeque::new()),
+            #[cfg(test)]
+            phone_takes_relays: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub(crate) fn on(&self) -> bool {
         self.on
+    }
+
+    /// Have relays charged as though a phone would take them.
+    #[cfg(test)]
+    pub(crate) fn let_a_phone_take_relays(&self) {
+        self.phone_takes_relays
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn feed(&self) -> MutexGuard<'_, Feed> {
@@ -774,6 +787,12 @@ async fn relay(
             "phone_hub_notice_origin_refused",
         ));
     }
+    // A relayed notice is for the phones alone, so one no phone would take is
+    // answered before anything is charged: it would only spend this
+    // computer's day and pace, and hold back its own notices.
+    if let Err(not_sent) = state.phone_hub.relay_reaches_a_phone(origin.key.as_deref()) {
+        return Ok(not_relayed(&not_sent));
+    }
     let claim = match notices.claim_relayed(&origin.server, &origin.notice, Instant::now()) {
         Ok(claim) => claim,
         Err(answer) => return Ok(answer),
@@ -792,6 +811,18 @@ async fn relay(
         claim.answered(&answer);
     }
     Ok(answer)
+}
+
+/// The answer to a relayed notice no phone would take now: nothing was
+/// charged, kept or sent.
+fn not_relayed(phone: &PhonePart) -> Value {
+    json!({
+        "schemaVersion": 1,
+        "status": "not_delivered",
+        "agent": Value::Null,
+        "desktop": DesktopReceipt::not_sent("relayed").json(),
+        "phone": phone.json(),
+    })
 }
 
 /// Whether `key` names no agent of this backend: neither an agent's id nor a
@@ -924,44 +955,12 @@ impl PhoneHubService {
     /// push service is configured and a phone that takes messages is
     /// registered with it.
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
-        let Some(key) = notice.key else {
-            return PhonePart::NotSent("no_agent");
+        let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
+        let (alerting, subject) = match self.notice_route(notice.key, agent_id) {
+            Ok(route) => route,
+            Err(not_sent) => return not_sent,
         };
-        let Some(alerting) = self.alerting() else {
-            return PhonePart::NotSent("no_phone");
-        };
-        if !alerting.owner.rules().agent_messages {
-            return PhonePart::NotSent("off");
-        }
-        let agent_id = notice.sender.map_or(key, |sender| sender.agent_id.as_str());
-        if super::watch::muted(&alerting.layout.get(), key, agent_id) {
-            return PhonePart::NotSent("muted");
-        }
-        if !alerting.push.configured() {
-            return PhonePart::NotSent("no_push_service");
-        }
-        let takers: Vec<_> = match alerting.registry.load() {
-            Ok(devices) => devices
-                .into_iter()
-                .filter(|device| {
-                    device
-                        .push
-                        .as_ref()
-                        .is_some_and(|subscription| subscription.accepts(PushKind::Message))
-                })
-                .collect(),
-            Err(_) => return PhonePart::NotSent("no_phone"),
-        };
-        if takers.is_empty() {
-            return PhonePart::NotSent("no_phone");
-        }
-        if !takers.iter().any(|device| device.alerted().is_some()) {
-            return PhonePart::NotSent("not_registered");
-        }
-        let (Ok(subject), Ok(notice_id)) = (
-            PushId::try_from(key.to_string()),
-            PushId::try_from(notice.id.to_string()),
-        ) else {
+        let Ok(notice_id) = PushId::try_from(notice.id.to_string()) else {
             return PhonePart::NotSent("no_agent");
         };
         self.notices
@@ -977,6 +976,72 @@ impl PhoneHubService {
         };
         tokio::spawn(raise(alerting, alert));
         PhonePart::Queued
+    }
+
+    /// Whether a phone would be sent a relayed notice from the sender `key`
+    /// now, as [`Self::notice_to_phones`] decides it, without keeping or
+    /// sending anything.
+    fn relay_reaches_a_phone(&self, key: Option<&str>) -> Result<(), PhonePart> {
+        if key.is_none() {
+            return Err(PhonePart::NotSent("no_agent"));
+        }
+        #[cfg(test)]
+        if self
+            .notices
+            .phone_takes_relays
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(());
+        }
+        self.notice_route(key, None).map(drop)
+    }
+
+    /// The phones a notice from the sender `key` would go to now and the
+    /// key they list it under, or why it would go to none. `agent_id` is the
+    /// agent's own id when the sender is one of this backend's; a muted
+    /// seat holds either.
+    fn notice_route(
+        &self,
+        key: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> Result<(Alerting, PushId), PhonePart> {
+        let Some(key) = key else {
+            return Err(PhonePart::NotSent("no_agent"));
+        };
+        let Some(alerting) = self.alerting() else {
+            return Err(PhonePart::NotSent("no_phone"));
+        };
+        if !alerting.owner.rules().agent_messages {
+            return Err(PhonePart::NotSent("off"));
+        }
+        if super::watch::muted(&alerting.layout.get(), key, agent_id.unwrap_or(key)) {
+            return Err(PhonePart::NotSent("muted"));
+        }
+        if !alerting.push.configured() {
+            return Err(PhonePart::NotSent("no_push_service"));
+        }
+        let takers: Vec<_> = match alerting.registry.load() {
+            Ok(devices) => devices
+                .into_iter()
+                .filter(|device| {
+                    device
+                        .push
+                        .as_ref()
+                        .is_some_and(|subscription| subscription.accepts(PushKind::Message))
+                })
+                .collect(),
+            Err(_) => return Err(PhonePart::NotSent("no_phone")),
+        };
+        if takers.is_empty() {
+            return Err(PhonePart::NotSent("no_phone"));
+        }
+        if !takers.iter().any(|device| device.alerted().is_some()) {
+            return Err(PhonePart::NotSent("not_registered"));
+        }
+        let Ok(subject) = PushId::try_from(key.to_string()) else {
+            return Err(PhonePart::NotSent("no_agent"));
+        };
+        Ok((alerting, subject))
     }
 }
 

@@ -204,12 +204,9 @@ pub const MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER: &str = "__HMUX_EXACT_CO
 
 pub const DEFAULT_INTERACTIVE_TERM: &str = "xterm-256color";
 pub const DEFAULT_INTERACTIVE_COLORTERM: &str = "truecolor";
-pub const PROVIDER_STATE_ENVIRONMENT_CAPABILITY: &str = "provider_state_environment_v1";
-/// Provider-state mutations may explicitly remove inherited selectors before
-/// a provider child is spawned. Older Hosts must reject these mutations rather
-/// than silently inheriting their own launch environment.
-pub const PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY: &str =
-    "provider_state_environment_removal_v1";
+pub use hmux_session_protocol::{
+    PROVIDER_STATE_ENVIRONMENT_CAPABILITY, PROVIDER_STATE_ENVIRONMENT_REMOVAL_CAPABILITY,
+};
 
 fn managed_stop_requirement_capability(version: u16) -> Option<&'static str> {
     match version {

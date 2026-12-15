@@ -339,6 +339,7 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.managedAgentDone.title": "由其他代理管理的代理完成回合",
 	"settings.notifications.event.managedAgentDone.desc": "关闭时，只有不受其他代理管理的代理会在完成回合时通知你。审批、提问和退出对所有代理都会通知。",
 	"notifications.agentMessage.personTitle": "来自命令的消息",
+	"notifications.agentMessage.serverCommandTitle": "来自 {server} 上命令的消息",
 	"settings.notifications.enable.desc": "针对后台事件的基础系统通知。",
 	"settings.nav.keyword.version": "版本",
 	"settings.appearance.scheme.bundledCredit": "内置的 {n} 种配色方案由 iTerm2-Color-Schemes 提供（MIT 许可）",

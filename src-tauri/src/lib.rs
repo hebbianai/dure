@@ -2292,6 +2292,8 @@ pub fn run() {
             hub::commands::hub_code_withdraw,
             hub::commands::hub_push_agent_notification,
             hub::commands::hub_notice_receipt,
+            hub::commands::hub_relay_notice,
+            hub::commands::hub_shown_server_name,
             hub::commands::hub_push_service,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
