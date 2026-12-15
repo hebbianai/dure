@@ -6,27 +6,78 @@ import {
 	fireEvent,
 	render,
 	screen,
+	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
-import { repinDureBackend } from "@/lib/ipc/dureBackendActions";
-import { useBackendActionStore } from "@/lib/platform/backendActions";
+import {
+	checkDureBackendSetup,
+	repinDureBackend,
+	setupDureBackend,
+} from "@/lib/ipc/dureBackendActions";
+import {
+	askBackendSetup,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { useStore } from "@/store";
+import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
 	openExternalUrl: vi.fn(async () => {}),
 }));
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
+	checkDureBackendSetup: vi.fn(),
+	setupDureBackend: vi.fn(),
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
+}));
+vi.mock("@/lib/ssh/sshHostTrust", () => ({
+	askOnSshKeyCard: vi.fn(),
+}));
+// The platform comes from its one adapter, never the test machine's own
+// navigator: jsdom names the OS it runs on in its user agent.
+const platform = vi.hoisted(() => ({
+	current: "linux" as "macos" | "linux" | "windows" | "unknown",
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	detectDesktopPlatform: () => platform.current,
+}));
+const catalog = vi.hoisted(() => ({
+	read: vi.fn(async (): Promise<unknown[]> => []),
+}));
+vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureBackendProfiles")>()),
+	listDureBackendProfilesIfAny: catalog.read,
 }));
 
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
 
-function show(backends: BackendStatus[]) {
+const sshHost = (
+	id: string,
+	name: string,
+	overrides: Partial<SshHostConfig> = {},
+): SshHostConfig => ({
+	id,
+	name,
+	host: `${id}.example.test`,
+	port: 22,
+	user: "dure",
+	auth: "auto",
+	...overrides,
+});
+
+function show(
+	backends: BackendStatus[],
+	hosts: SshHostConfig[] = [],
+	onClose = () => {},
+) {
+	useStore.setState({ sshHosts: hosts });
 	useBackendCompatibilityStore.setState({
 		compatibility: {
 			mode: "current",
@@ -47,18 +98,29 @@ function show(backends: BackendStatus[]) {
 		},
 		backends,
 	});
-	return render(<BackendsPage />);
+	return render(<BackendsPage onClose={onClose} />);
 }
 
 const row = (profileId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-row="${profileId}"]`);
 
-beforeEach(() => setLang("en"));
+beforeEach(() => {
+	setLang("en");
+	// The Windows app lists no Host: the page reads as on Linux, wherever the
+	// test runs.
+	platform.current = "linux";
+});
 afterEach(() => {
 	cleanup();
+	vi.restoreAllMocks();
+	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
 	useBackendActionStore.setState({ runs: {} });
+	useStore.setState({ sshHosts: [] });
 });
+
+const hostRow = (hostId: string) =>
+	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
 
 describe("BackendsPage", () => {
 	it("says how each backend stands, with its release and where it runs", () => {
@@ -77,11 +139,33 @@ describe("BackendsPage", () => {
 				reason: "fix",
 				version: "0.2.94",
 			},
-			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
-			{ profileId: "staging", remote: null, kind: "unreachable" },
-			{ profileId: "ci", remote, kind: "current", version: "0.2.117" },
-			{ profileId: "new", remote, kind: "checking" },
-			{ profileId: "lab", remote, kind: "replaced" },
+			{
+				profileId: "gpu-box",
+				remote,
+				kind: "behind",
+				version: "0.2.110",
+			},
+			{
+				profileId: "staging",
+				remote: null,
+				kind: "unreachable",
+			},
+			{
+				profileId: "ci",
+				remote,
+				kind: "current",
+				version: "0.2.117",
+			},
+			{
+				profileId: "new",
+				remote,
+				kind: "checking",
+			},
+			{
+				profileId: "lab",
+				remote,
+				kind: "replaced",
+			},
 		]);
 
 		expect(
@@ -125,7 +209,12 @@ describe("BackendsPage", () => {
 
 	it("opens the update steps from a backend that needs an update", () => {
 		show([
-			{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" },
+			{
+				profileId: "gpu-box",
+				remote,
+				kind: "behind",
+				version: "0.2.110",
+			},
 		]);
 
 		fireEvent.click(screen.getByRole("button", { name: "How to update it" }));
@@ -143,7 +232,13 @@ describe("BackendsPage", () => {
 					finish = () => resolve({ kind: "done", version: null });
 				}),
 		);
-		show([{ profileId: "lab", remote, kind: "replaced" }]);
+		show([
+			{
+				profileId: "lab",
+				remote,
+				kind: "replaced",
+			},
+		]);
 
 		fireEvent.click(screen.getByRole("button", { name: "Pin again" }));
 
@@ -178,8 +273,16 @@ describe("BackendsPage", () => {
 				message: "could not connect to that SSH host",
 			});
 		show([
-			{ profileId: "lab", remote, kind: "replaced" },
-			{ profileId: "vm", remote, kind: "replaced" },
+			{
+				profileId: "lab",
+				remote,
+				kind: "replaced",
+			},
+			{
+				profileId: "vm",
+				remote,
+				kind: "replaced",
+			},
 		]);
 		// Rows sort by name within a status, so lab's comes first.
 		await act(async () => {
@@ -245,5 +348,271 @@ describe("BackendsPage", () => {
 	it("says so when no SSH backend is configured", () => {
 		show([]);
 		expect(screen.getByText("No SSH backends")).toBeTruthy();
+	});
+});
+
+describe("BackendsPage with SSH Hosts", () => {
+	const build = sshHost("ssh-build", "Build box");
+	const gpu = sshHost("ssh-gpu", "GPU");
+	const laptop = sshHost("ssh-laptop", "Laptop", { auth: "password" });
+	const pinned = (address = build.host) =>
+		testDureBackendProfile("build", "ssh", {
+			target: {
+				source: "ssh",
+				hostId: "build",
+				remote: { host: address, port: 22, user: "dure" },
+			},
+			hostId: build.id,
+		});
+	const linked: BackendStatus = {
+		profileId: "build",
+		remote,
+		kind: "current",
+		version: "0.2.117",
+	};
+	/** Shows the page over `profiles`, once the catalog is read. */
+	async function showRead(
+		profiles: unknown[],
+		...args: Parameters<typeof show>
+	) {
+		catalog.read.mockResolvedValue(profiles);
+		const view = show(...args);
+		await act(async () => {});
+		return view;
+	}
+
+	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
+		await showRead([pinned()], [linked], [laptop, gpu, build]);
+
+		expect(row("build")?.textContent).toContain("Build box");
+		expect(
+			Array.from(document.querySelectorAll("[data-backend-host-row]"), (element) =>
+				element.getAttribute("data-backend-host-row"),
+			),
+		).toEqual(["ssh-gpu", "ssh-laptop"]);
+		expect(hostRow("ssh-gpu")?.textContent).toBe("GPUNo backendSet up…");
+		// A password Host says why, whole, and offers nothing.
+		expect(hostRow("ssh-laptop")?.textContent).toContain(
+			"Signs in with a password, which only this app holds.",
+		);
+		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
+	});
+
+	it("offers Set up again where the backend was set up for the Host's earlier address", async () => {
+		await showRead([pinned("old.example.test")], [linked], [build]);
+
+		expect(row("build")?.textContent).toContain("build");
+		expect(hostRow("ssh-build")?.textContent).toContain("Moved");
+		expect(hostRow("ssh-build")?.textContent).toContain(
+			"Its backend was set up for the address it had before.",
+		);
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
+		catalog.read.mockReturnValue(new Promise(() => {}));
+		show([linked], [build, gpu]);
+		await act(async () => {});
+		expect(document.querySelector("[data-backend-host-row]")).toBeNull();
+		cleanup();
+
+		catalog.read.mockRejectedValue({ code: "backend_transport_reference_unavailable" });
+		show([linked], [build, gpu]);
+		await act(async () => {});
+		expect(hostRow("ssh-gpu")?.textContent).toContain(
+			"This computer's backend profiles can't be read now",
+		);
+		expect(hostRow("ssh-gpu")?.textContent).not.toContain("No backend");
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+	});
+
+	it("says where another Host has the backend's address on the backend's one row, without messages or a Set up", async () => {
+		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
+		await showRead([pinned()], [linked], [build, twin]);
+
+		// build-box has one row, its backend's, with its release line.
+		expect(hostRow("ssh-build")).toBeNull();
+		const backendRow = row("build");
+		expect(backendRow?.textContent).toContain("Build box");
+		expect(backendRow?.textContent).toContain("0.2.117");
+		expect(backendRow?.textContent).toContain(
+			"Build 2 has the same address, so this app can't tell which of the two its agents run on.",
+		);
+		expect(backendRow?.textContent).toContain("Address shared");
+		expect(backendRow?.querySelector("[data-backend-messages]")).toBeNull();
+		expect(within(backendRow!).queryByRole("button", { name: "Turn on…" })).toBeNull();
+		// Without a second Host there, the same row lets its agents message.
+		cleanup();
+		await showRead([pinned()], [linked], [build]);
+		expect(row("build")?.querySelector("[data-backend-messages]")).not.toBeNull();
+		cleanup();
+		await showRead([pinned()], [linked], [build, twin]);
+
+		expect(hostRow("ssh-build-2")?.textContent).toContain(
+			"Build box has the same address",
+		);
+		expect(hostRow("ssh-build-2")?.textContent).not.toContain("No backend");
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+	});
+
+	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			refusal: null,
+		});
+		let stage: (progress: { stage: "download"; name: string }) => void = () => {};
+		vi.mocked(setupDureBackend).mockImplementation(
+			(_hostId, _profileId, onStage) =>
+				new Promise(() => {
+					stage = onStage;
+				}),
+		);
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		expect(screen.getByText("Checking GPU…")).toBeTruthy();
+		await act(async () => {});
+		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
+		expect(
+			screen.getByText("It needs about 1011MB in dure's home there; 128GB is free."),
+		).toBeTruthy();
+		expect(
+			screen.getByText(/Anyone who can log in as dure there controls this backend/),
+		).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+		await act(async () => {});
+		expect(setupDureBackend).toHaveBeenCalledWith("ssh-gpu", "gpu", expect.any(Function));
+		act(() => stage({ stage: "download", name: "Dure_0.2.117_amd64.deb" }));
+		expect(hostRow("ssh-gpu")?.textContent).toContain(
+			"Downloading and verifying Dure_0.2.117_amd64.deb…",
+		);
+		expect(screen.getByRole("button", { name: "Setting up…" })).toBeTruthy();
+		// The button and the stage say it; the row's word for no backend waits.
+		expect(hostRow("ssh-gpu")?.textContent).not.toContain("No backend");
+	});
+
+	it("says why the Host can't take this release, and its row keeps the reason", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: null,
+			freeBytes: null,
+			refusal: {
+				code: "backend_install_host_is_mac",
+				message: "dure backend install sets up Linux hosts",
+			},
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		const refusal = "This host is a Mac. Install the Dure app there and open it: it runs its own backend.";
+		expect(screen.getByRole("dialog").textContent).toContain(refusal);
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(true);
+
+		// What the host is, said plainly: no error tone and nothing to retry.
+		expect(screen.getByRole("dialog").querySelector(".text-destructive")).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(hostRow("ssh-gpu")?.textContent).toContain(refusal);
+		expect(hostRow("ssh-gpu")?.textContent).toContain("How to set one up");
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
+		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+		expect(setupDureBackend).not.toHaveBeenCalled();
+	});
+
+	it("keeps Set up again, in the error tone, for a refusal a retry can fix", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 612_368_384,
+			freeBytes: 412_090_368,
+			refusal: {
+				code: "backend_install_disk_insufficient",
+				message: "that host does not have room for this release",
+			},
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("asks on the Host's key card when this app doesn't trust its key yet, and trusts nothing itself", async () => {
+		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue("waiting");
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		const onClose = vi.fn();
+		await showRead([], [], [gpu], onClose);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"This app doesn't trust GPU's key yet. Connect once and accept its key, then set it up.",
+		);
+		expect(dialog.textContent).not.toContain("couldn't check");
+		expect(dialog.querySelector(".text-destructive")).toBeNull();
+
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await act(async () => {});
+		expect(askOnSshKeyCard).toHaveBeenCalledWith(gpu);
+		// The card waits in front with the key's fingerprint: Settings gives way.
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it("checks again when the Host's key was trusted meanwhile", async () => {
+		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue("trusted");
+		vi.mocked(checkDureBackendSetup)
+			.mockResolvedValueOnce({
+				kind: "refused",
+				code: "backend_profiles_add_host_key_unknown",
+				message: "no key is trusted for that SSH host",
+			})
+			.mockResolvedValueOnce({
+				kind: "checked",
+				neededBytes: 612_368_384,
+				freeBytes: 137_763_823_616,
+				refusal: null,
+			});
+		const onClose = vi.fn();
+		await showRead([], [], [gpu], onClose);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+		await act(async () => {});
+		expect(checkDureBackendSetup).toHaveBeenCalledTimes(2);
+		expect(onClose).not.toHaveBeenCalled();
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
+	});
+
+	it("opens the confirmation Add Host asked for", async () => {
+		vi.mocked(checkDureBackendSetup).mockReturnValue(new Promise(() => {}));
+		askBackendSetup("ssh-gpu");
+		await showRead([], [], [build, gpu]);
+
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"Set up a Dure backend on GPU?",
+		);
+		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
+	});
+
+	it("lists no Host in the Windows app", async () => {
+		platform.current = "windows";
+		await showRead([], [], [gpu]);
+		expect(hostRow("ssh-gpu")).toBeNull();
 	});
 });

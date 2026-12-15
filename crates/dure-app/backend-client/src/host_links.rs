@@ -78,6 +78,20 @@ pub fn host_links(root: &Path) -> Result<Vec<(String, String)>, DureBackendTrans
     }
 }
 
+/// The links a profile listing goes by: none where the file can't be read
+/// (a later release's format, a hand edit, one another account could have
+/// written). Links only narrow which profile is a Host's backend, so without
+/// them each profile is matched by address, as before links, and the list
+/// stays whole. The second value says why none were read.
+pub fn host_links_or_none(
+    root: &Path,
+) -> (Vec<(String, String)>, Option<DureBackendTransportError>) {
+    match host_links(root) {
+        Ok(links) => (links, None),
+        Err(error) => (Vec::new(), Some(error)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +150,30 @@ mod tests {
             host_links(root.path()).unwrap_err().code,
             "backend_transport_reference_unavailable"
         );
+        // A listing goes by no links then, and says why.
+        let (links, why) = host_links_or_none(root.path());
+        assert_eq!(links, []);
+        assert_eq!(why.unwrap().code, "backend_transport_reference_unavailable");
+    }
+
+    #[test]
+    fn a_later_link_format_leaves_a_listing_without_links() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(HOST_LINKS_FILE);
+        std::fs::write(
+            &path,
+            r#"{"schemaVersion":2,"kind":"dure.backend_hosts","links":[]}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(host_links(root.path()).is_err());
+        let (links, why) = host_links_or_none(root.path());
+        assert_eq!(links, []);
+        assert!(why.is_some());
+
+        std::fs::remove_file(&path).unwrap();
+        let (links, why) = host_links_or_none(root.path());
+        assert_eq!(links, []);
+        assert!(why.is_none());
     }
 }

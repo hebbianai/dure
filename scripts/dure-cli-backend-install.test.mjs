@@ -596,7 +596,7 @@ describe("dure backend install", () => {
         return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).links : null;
       },
       run: () => installSshBackend({ profileId: "vm-1", hostId: HOST.id }, given),
-      // `dure backend install --check` on the same computer, host and release.
+      // `dure backend check` on the same computer, host and release.
       check: () => checkSshBackendInstall({ profileId: "vm-1", hostId: HOST.id }, given),
     };
   }
@@ -742,7 +742,7 @@ describe("dure backend install", () => {
     expect(host.calls).toEqual(["facts"]);
   });
 
-  it("asks for the room --check says it needs, so --check says yes exactly when it installs", async () => {
+  it("asks for the room dure backend check says it needs, so the check says yes exactly when it installs", async () => {
     // A payload that unpacks to one byte over 1000 KiB, so rounding counts.
     const payload = gzipSync(Buffer.alloc(PAYLOAD_KIB * 1024 + 1, 7));
     for (const { release, neededKiB } of [
@@ -792,10 +792,10 @@ describe("dure backend install", () => {
   it("refuses a payload whose trailer can't give its unpacked size, before streaming it", async () => {
     for (const [bytes, detail, checked] of [
       // Bytes that don't compress: the trailer records less than the archive,
-      // as a size cut by its 4 GiB modulo would. --check refuses it too.
+      // as a size cut by its 4 GiB modulo would. The check refuses it too.
       [gzipSync(randomBytes(64 * 1024)), "so its unpacked size is unknown", "refused"],
       // Two gzip members, which the release never writes: the last trailer
-      // gives the last member's size only. --check reads that trailer alone.
+      // gives the last member's size only. The check reads that trailer alone.
       [Buffer.concat([payloadArchive(), payloadArchive(2)]), "it is not one gzip member", "cannot tell"],
     ]) {
       const host = linuxHost();
@@ -1093,7 +1093,7 @@ function computer({ profile = {}, link } = {}) {
   };
 }
 
-describe("dure backend install --check", () => {
+describe("dure backend check", () => {
   function checker(host, { bytes = payloadArchive(), ranges = true, name = PAYLOAD } = {}) {
     const root = scratch("dure-backend-install-check-");
     writeFileSync(

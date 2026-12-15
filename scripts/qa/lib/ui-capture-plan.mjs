@@ -19,6 +19,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "backend-host-setup": {
+    page: "scripts/qa/backend-host-setup.fixture.html",
+    viewport: { width: 900, height: 1000 },
+    about: "Settings → Backends with SSH Hosts; ?scene= opens Set up or Add Host",
+  },
   "iphone-mirroring": {
     page: "scripts/qa/iphone-mirroring.fixture.html",
     viewport: { width: 440, height: 900 },

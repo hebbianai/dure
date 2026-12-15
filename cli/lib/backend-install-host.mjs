@@ -229,7 +229,7 @@ const BACKEND_MARGIN_KIB = 64 * 1024;
  * the payloads gives its Debian package's installed size (`packageKiB`) and
  * needs twice that, as it always did. Answers `neededKiB`, and a `refusal`
  * when the host's home has less free, or did not say how much. The install
- * refuses with it; `--check` reports both. */
+ * refuses with it; `dure backend check` reports both. */
 export function installSpace(freeKiB, { payloadKiB, packageKiB }) {
   if ((payloadKiB === undefined) === (packageKiB === undefined)) {
     throw new Error("backend_install_size_invalid");

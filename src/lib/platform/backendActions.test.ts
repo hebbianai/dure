@@ -8,7 +8,9 @@ import {
 	type BackendAction,
 	type BackendActionFailure,
 	type BackendActionRun,
+	type BackendActionSubject,
 	backendActionFailure,
+	backendActionFailureIsFact,
 	backendActionWaits,
 	offeredBackendAction,
 	shownBackendAction,
@@ -50,7 +52,10 @@ function pendingUpdate(stages: BackendUpdateProgress[]) {
 	let finish: (outcome: BackendActionOutcome) => void = () => {};
 	let report: (progress: BackendUpdateProgress) => void = () => {};
 	const update = vi.fn(
-		(_id: string, onStage: (progress: BackendUpdateProgress) => void) => {
+		(
+			_subject: BackendActionSubject,
+			onStage: (progress: BackendUpdateProgress) => void,
+		) => {
 			report = onStage;
 			for (const stage of stages) onStage(stage);
 			return new Promise<BackendActionOutcome>((resolve) => {
@@ -229,8 +234,17 @@ describe("the run a row shows", () => {
 	it("gives way to the status once the backend is read anew", () => {
 		for (const status of [
 			behind("vm-1", "0.2.118"),
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.121" },
-			{ profileId: "vm-1", remote, kind: "unreachable" },
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "current",
+				version: "0.2.121",
+			},
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "unreachable",
+			},
 		] satisfies BackendStatus[])
 			expect(shownBackendAction(status, ended)).toBeUndefined();
 	});
@@ -244,7 +258,11 @@ describe("the run a row shows", () => {
 		} as const;
 		expect(
 			shownBackendAction(
-				{ profileId: "vm-1", remote, kind: "unreachable" },
+				{
+					profileId: "vm-1",
+					remote,
+					kind: "unreachable",
+				},
 				running,
 			),
 		).toBe(running);
@@ -338,6 +356,29 @@ describe("which action a backend offers", () => {
 			),
 		).toBe("repin");
 	});
+
+	it("offers no Set up on a host the backend doesn't run on, and Set up again after a failure", () => {
+		const run = (fields: object) =>
+			({ basis: "absent", ...fields }) as BackendActionRun;
+		for (const failure of ["mac", "system"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(true);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBeNull();
+		}
+		for (const failure of ["room", "connection", "hostKey"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(false);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBe("setup");
+		}
+	});
 });
 
 describe("the status a row shows", () => {
@@ -380,7 +421,12 @@ describe("ended runs", () => {
 		watchReads([replaced]);
 		expect(run("vm-1")).toMatchObject({ phase: "done" });
 		watchReads([
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.124" },
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "current",
+				version: "0.2.124",
+			},
 		]);
 		expect(run("vm-1")).toBeUndefined();
 		watchReads([replaced]);
@@ -443,7 +489,10 @@ describe("re-pinning a backend from Settings", () => {
 			progress: null,
 		});
 		await started;
-		expect(repin).toHaveBeenCalledWith("vm-1", expect.any(Function));
+		expect(repin).toHaveBeenCalledWith(
+			{ profileId: "vm-1" },
+			expect.any(Function),
+		);
 		expect(run("vm-1")).toEqual({
 			action: "repin",
 			basis: "replaced:",

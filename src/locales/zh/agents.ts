@@ -401,6 +401,8 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.unreachable": "无法连接 {host} 上的 Dure 后端。可在“设置”→“后端”中查看其状态。",
 	"agents.hostBackend.replaced": "{host} 上现在运行的是另一个后端。请在“设置”→“后端”中重新固定它，然后重试。",
 	"agents.hostBackend.outdated": "{host} 上的 Dure 后端版本过旧，无法启动此 Agent。请在“设置”→“后端”中更新它，然后重试。",
+	"agents.hostBackend.moved": "{host} 的后端是按之前的地址设置的。请在设置 → 后端中重新设置。",
+	"agents.hostBackend.shared": "另一台主机与 {host} 地址相同，此应用无法显示这个后端的代理。要使用它，请移除这两台主机中的一台。",
 	"agents.hostBackend.codeModeSettingNotApplied":
 		"此应用的 Code Mode 设置暂不适用于通过 {host} 的后端启动的 Agent。",
 	"agents.remote.cliNotFound": "{host} 上未安装 {provider}，或在 PATH 中找不到 {command}。",

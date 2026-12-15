@@ -71,12 +71,11 @@ import {
 // One computer at a time: the host holds a lock while it installs. A release
 // older than the one installed or running there is refused.
 //
-// `dure backend install --check` makes the same refusals without changing the
-// host or downloading the payload: it reads the host and the payload's first
-// two bytes and last four (an older release's Debian package: its first
-// bytes), and says how much room the install needs there and how much is
-// free, and whether the install will first ask the host to let the user
-// linger.
+// `dure backend check` makes the same refusals without changing the host or
+// downloading the payload: it reads the host and the payload's first two
+// bytes and last four (an older release's Debian package: its first bytes),
+// and says how much room the install needs there and how much is free, and
+// whether the install will first ask the host to let the user linger.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -169,11 +168,11 @@ async function keepBackendAfterLogout(run, assessed) {
 }
 
 /** What a gzip payload of `size` bytes unpacks to, in KiB, from its first two
- * bytes (`head`) and its last four (`trailer`), as the install and `--check`
- * both read it: a gzip member records its unpacked size last (RFC 1952
- * ISIZE), modulo 4 GiB. A recorded size below the archive's own was cut by
- * that modulo, since no payload compresses so badly; the size is then
- * unknown, and neither goes ahead. */
+ * bytes (`head`) and its last four (`trailer`), as the install and
+ * `dure backend check` both read it: a gzip member records its unpacked size
+ * last (RFC 1952 ISIZE), modulo 4 GiB. A recorded size below the archive's
+ * own was cut by that modulo, since no payload compresses so badly; the size
+ * is then unknown, and neither goes ahead. */
 function unpackedSizeKiB(size, head, trailer) {
   if (
     size < GZIP_MIN_BYTES ||
@@ -196,8 +195,8 @@ function unpackedSizeKiB(size, head, trailer) {
 /** The downloaded payload `file`: the bytes to send, and its size as its
  * trailer says once the file is one gzip archive that unpacks to exactly
  * that. The release writes one gzip member; in a file of several, the last
- * trailer gives only the last member's size, which `--check`, reading that
- * trailer alone, cannot tell. */
+ * trailer gives only the last member's size, which `dure backend check`,
+ * reading that trailer alone, cannot tell. */
 async function readPayload(file) {
   const fd = openSync(file, "r");
   let size;
@@ -292,7 +291,7 @@ async function releaseDebPackageSize({ packageVersion, fetchImpl }, name) {
  * asset for an architecture, the tar entry of that tree in what is sent, what
  * the downloaded asset gives (`data`, the byte range to send, and `size`, for
  * `installSpace`), and the same size read from the release without
- * downloading it, for `--check`.
+ * downloading it, for `dure backend check`.
  */
 const RELEASE_FORMATS = Object.freeze([
   {

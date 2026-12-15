@@ -1,4 +1,4 @@
-// `dure backend install --check` against a real sshd: this checkout's CLI
+// `dure backend check` against a real sshd: this checkout's CLI
 // reads this machine as an SSH host through its own loopback sshd, with the
 // keys a stand-in app trusts for the Host, and says whether this release
 // would install there. Everything lives in one disposable folder: HOME,
@@ -166,7 +166,7 @@ try {
   const result = await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [cli, "backend", "install", "qa-check", "--host", host.id, "--check", "--json"],
+      [cli, "backend", "check", "qa-check", "--host", host.id, "--json"],
       {
         stdio: ["ignore", "pipe", "pipe"],
         env: {

@@ -28,6 +28,21 @@ import {
 	terminalViewportSelectionText,
 } from "./TerminalViewportDomRenderer";
 
+// The renderer reads the platform once, at import: it is Linux here wherever
+// the tests run, and macOS where a test imports the renderer again on a Mac.
+const platform = vi.hoisted(() => ({
+	current: "linux" as "macos" | "linux" | "windows" | "unknown",
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>();
+	return {
+		...actual,
+		detectDesktopPlatform: () => platform.current,
+		isMacPlatform: () => platform.current === "macos",
+	};
+});
+
 interface TestCell {
 	readonly text: string;
 	readonly width?: number;
@@ -615,10 +630,10 @@ describe("TerminalViewportDomRenderer", () => {
 
 	it("leaves the clipping to the host on macOS", async () => {
 		vi.resetModules();
-		const platform = vi.spyOn(navigator, "platform", "get");
-		platform.mockReturnValue("MacIntel");
-		const onMac = await import("./TerminalViewportDomRenderer");
-		platform.mockRestore();
+		platform.current = "macos";
+		const onMac = await import("./TerminalViewportDomRenderer").finally(() => {
+			platform.current = "linux";
+		});
 		const host = document.createElement("div");
 		onMac
 			.createTerminalViewportDomRenderer()
