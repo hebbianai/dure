@@ -314,7 +314,9 @@ describe("reading a target's send delivery while its backend is busy", () => {
     const f = refusingBackend("recovering", Infinity);
     await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
       code: "dure_send_delivery_unreadable", message: "its backend refused the read (recovering)",
-      cause: { details: { code: "recovering", disposition: "retry_same" } },
+      cause: { details: { code: "recovering", disposition: "retry_same" },
+        message: "the backend rejected the request. It was still switching to a new generation after about 4 s; " +
+          "run the same command again shortly" },
     });
     expect(f.requests).toHaveLength(4);
     expect(f.pauses).toEqual([250, 1_000, 3_000]);

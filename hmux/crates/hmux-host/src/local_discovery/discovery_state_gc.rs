@@ -6,6 +6,7 @@ use super::{PRESENTATION_CHECKPOINT_MAX_BYTES, PresentationCheckpoint};
 use crate::local_protocol::ProcessProof;
 use fs2::FileExt;
 use serde::Serialize;
+use serde_json::error::Category;
 #[cfg(any(unix, windows))]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -30,6 +31,8 @@ const QUARANTINE_COLD_HISTORY_PREFIX: &str = ".gc-history_";
 const PRESENTATION_CHECKPOINT_FILE_NAME: &str = "presentation.json";
 const MANIFEST_FILE_NAME: &str = "manifest.json";
 const LIFETIME_LOCK_FILE_NAME: &str = "lifetime.lock";
+const UNREADABLE_MANIFEST_DIAGNOSTIC: &str =
+    "current manifest is unreadable here, maybe from a newer Hmux; session kept";
 const DEFAULT_MINIMUM_AGE_MS: u64 = 24 * 60 * 60 * 1_000;
 const DEFAULT_MAXIMUM_AGE_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 const DEFAULT_MAX_SESSION_ENTRIES: usize = 512;
@@ -850,7 +853,7 @@ impl DiscoveryRoot {
                     continue;
                 }
                 let kind = match read_current_manifest_for_gc(self, &session_path) {
-                    Some(DiscoveryManifest::Ready(ready)) => {
+                    Ok(Some(DiscoveryManifest::Ready(ready))) => {
                         if policy.selection != DiscoveryGcSelection::AllEligible {
                             report.protected_sessions += 1;
                             continue;
@@ -884,11 +887,21 @@ impl DiscoveryRoot {
                             }
                         }
                     }
-                    Some(DiscoveryManifest::Starting(_) | DiscoveryManifest::Exited(_)) => {
+                    Ok(Some(DiscoveryManifest::Starting(_) | DiscoveryManifest::Exited(_))) => {
                         report.protected_sessions += 1;
                         continue;
                     }
-                    None => {
+                    Err(_) => {
+                        report.protected_sessions += 1;
+                        push_diagnostic(
+                            &mut report,
+                            policy,
+                            &relative_path,
+                            UNREADABLE_MANIFEST_DIAGNOSTIC,
+                        );
+                        continue;
+                    }
+                    Ok(None) => {
                         let process_proofs = match retired_process_proofs(
                             self,
                             &session_path,
@@ -1586,19 +1599,34 @@ fn is_cold_history_directory_name(name: &str) -> bool {
     })
 }
 
+/// `Ok(None)` when the session has no manifest any Hmux could have written:
+/// none at all, or one that isn't JSON, as a crash can leave. Any other
+/// manifest this reader refuses (a newer version or format, more capabilities
+/// or bytes than this build accepts) or can't read is an error and never
+/// counts as missing, so cleanup keeps that session.
 fn read_current_manifest_for_gc(
     root: &DiscoveryRoot,
     session_path: &Path,
-) -> Option<DiscoveryManifest> {
+) -> Result<Option<DiscoveryManifest>, DiscoveryError> {
     let manifest_path = session_path.join(MANIFEST_FILE_NAME);
-    if !matches!(private_storage::path_entry_exists(&manifest_path), Ok(true)) {
-        return None;
+    if !private_storage::path_entry_exists(&manifest_path)? {
+        return Ok(None);
     }
-    read_current_manifest_at(&manifest_path, root.limits()).ok()
+    match read_current_manifest_at(&manifest_path, root.limits()) {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(error) if manifest_is_not_json(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-fn current_manifest_is_valid(root: &DiscoveryRoot, session_path: &Path) -> bool {
-    read_current_manifest_for_gc(root, session_path).is_some()
+/// Every Hmux writes a manifest as one complete JSON document, so bytes that
+/// aren't JSON came from a crash or damage, not from a newer writer. Well-formed
+/// JSON in a shape this build doesn't know is a newer writer's record.
+fn manifest_is_not_json(error: &DiscoveryError) -> bool {
+    let DiscoveryError::Serialization(error) = error else {
+        return false;
+    };
+    matches!(error.classify(), Category::Syntax | Category::Eof)
 }
 
 fn candidate_manifest_matches(
@@ -1607,13 +1635,16 @@ fn candidate_manifest_matches(
     kind: &CandidateKind,
 ) -> bool {
     match kind {
-        CandidateKind::Debris => !current_manifest_is_valid(root, session_path),
+        CandidateKind::Debris => {
+            matches!(read_current_manifest_for_gc(root, session_path), Ok(None))
+        }
         CandidateKind::AbandonedReady {
             expected_generation,
-        } => read_current_manifest_for_gc(root, session_path).is_some_and(|manifest| {
-            matches!(manifest, DiscoveryManifest::Ready(_))
-                && manifest.generation() == *expected_generation
-        }),
+        } => matches!(
+            read_current_manifest_for_gc(root, session_path),
+            Ok(Some(manifest @ DiscoveryManifest::Ready(_)))
+                if manifest.generation() == *expected_generation
+        ),
     }
 }
 
@@ -1624,7 +1655,7 @@ fn active_and_retired_process_proofs(
     policy: &DiscoveryGcPolicy,
     scanned_entries: &mut usize,
 ) -> Result<Option<Vec<ProcessProof>>, DiscoveryError> {
-    let Some(DiscoveryManifest::Ready(ready)) = read_current_manifest_for_gc(root, session_path)
+    let Some(DiscoveryManifest::Ready(ready)) = read_current_manifest_for_gc(root, session_path)?
     else {
         return Ok(None);
     };

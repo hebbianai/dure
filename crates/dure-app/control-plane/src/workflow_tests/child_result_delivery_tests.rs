@@ -939,13 +939,15 @@ async fn a_chat_child_whose_session_ended_is_reported_once_and_keeps_reporting()
 /// of each turn it is asked to start and each message steered into a running
 /// turn, as the Claude and Codex Chat runtimes take them. It can be made a
 /// provider without a mid-turn channel, as Pi and OpenCode are, or one that
-/// refuses a steer, as a turn that ends just as the steer arrives does.
+/// refuses a steer it was given with a code of its own: a turn that ends just
+/// as the steer arrives (`turn_not_running`), or a Claude query that cannot
+/// take one (`steer_unsupported`).
 #[derive(Default)]
 pub(super) struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
     steers: StdMutex<Vec<String>>,
     lacks_steering: AtomicBool,
-    refuses_steers: AtomicBool,
+    steer_refusal: StdMutex<Option<&'static str>>,
 }
 
 impl RecordingCommands {
@@ -961,8 +963,8 @@ impl RecordingCommands {
         self.lacks_steering.store(true, Ordering::SeqCst);
     }
 
-    pub(super) fn refuse_steers(&self) {
-        self.refuses_steers.store(true, Ordering::SeqCst);
+    pub(super) fn refuse_steers(&self, code: &'static str) {
+        *self.steer_refusal.lock().unwrap() = Some(code);
     }
 }
 
@@ -985,11 +987,11 @@ impl AgentProviderCommands for RecordingCommands {
         _: &'a AgentInteractionBindingV1,
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a> {
-        if self.refuses_steers.load(Ordering::SeqCst) {
-            return Box::pin(async {
+        if let Some(code) = *self.steer_refusal.lock().unwrap() {
+            return Box::pin(async move {
                 Err(crate::agent_conversation::AgentProviderCommandErrorV1::new(
-                    "turn_not_running",
-                    "the turn already ended",
+                    code,
+                    "the provider did not take the steer",
                 ))
             });
         }
@@ -1409,7 +1411,7 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     let (_root, state, _launcher, prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     let busy = BusyCoordinator::start(&state).await;
-    busy.provider.refuse_steers();
+    busy.provider.refuse_steers("turn_not_running");
     let conversation = busy.coordinator.binding.clone();
     let mut deliveries = ChildResultDeliveries::new(&state);
 

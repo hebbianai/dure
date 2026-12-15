@@ -9,7 +9,7 @@ access, and a maintainer decides.
 
 Runs outside `main`, its merge queue and releases stand in one line for hosted
 macOS runners and start one at a time, behind the merge queue
-([rule](../../CONTRIBUTING.md#checks-and-review),
+([rule](ci.md#the-line-for-hosted-macos-runners),
 [decision](../../scripts/lib/hosted-macos-line.mjs)). While the repository has
 the label `ci: macos line off`, the rule before it applies: a run yields to a
 release for 5 hours and to `main` and the merge queue for 90 minutes, counted
@@ -73,7 +73,7 @@ gh workflow enable urgent-pull-request.yml --repo hebbianai/dure
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
 installer to the nightly build, unless they have the label `ci: macos`
-([rule](../../CONTRIBUTING.md#checks-and-review)). While the repository has the
+([rule](ci.md#macos-checks-on-a-pull-request)). While the repository has the
 label `ci: macos on every pull request`, every pull request runs both itself
 again.
 

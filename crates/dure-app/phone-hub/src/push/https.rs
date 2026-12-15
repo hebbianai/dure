@@ -12,6 +12,16 @@ use url::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The most of an answer's body read: a status and a key id.
+const MAX_ANSWER_BYTES: u64 = 1024;
+
+/// What an answer's JSON body says, when it says it.
+#[derive(Default, serde::Deserialize)]
+struct Said {
+    status: Option<String>,
+    key: Option<String>,
+}
+
 pub(super) struct HttpsPush {
     roots: RootCerts,
     /// For the whole request. Nothing else ends a request to a service that
@@ -54,9 +64,24 @@ impl PushHttp for HttpsPush {
             .post(url.as_str())
             .content_type("application/json")
             .send(&body)
-            .map(|response| Answer {
-                status: response.status().as_u16(),
-                retry_after: retry_after(&response),
+            .map(|mut response| {
+                let status = response.status().as_u16();
+                let retry_after = retry_after(&response);
+                // A body that is not one, or too long, says nothing.
+                let said: Said = response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_ANSWER_BYTES)
+                    .read_to_vec()
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+                Answer {
+                    status,
+                    retry_after,
+                    said: said.status,
+                    key: said.key,
+                }
             })
             .map_err(|_| Unreachable)
     }

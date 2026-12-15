@@ -1325,6 +1325,50 @@ async fn the_watch_runs_only_while_on_and_a_phone_takes_alerts() {
     );
 }
 
+/// A phone that spoke V2 is never asked about by the hub, whatever its last
+/// answer was and however long it waits: asking would register it anew, and
+/// the service would send it a challenge, a banner when Dure is not in
+/// front. The hub decides by what the device list keeps, so a backend that
+/// just started holds to it too (#660 S3).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hub_never_asks_about_a_phone_that_spoke_v2() {
+    let mut watched = Watched::hosting().await;
+    watched.hosts.add("a", OTHER).await;
+    watched.hosts.show("a", approval("e1", 0, "attention-1"));
+    watched.pushes.registers.store(503, Ordering::SeqCst);
+    let alerting = watched.alerting();
+    let device = alerting.registry.register("phone".into()).unwrap();
+    let subscription = PushSubscription {
+        token: "aa".repeat(32).try_into().unwrap(),
+        environment: ApnsEnvironment::Sandbox,
+        preference: PushPreference::All,
+        language: PushLanguage::En,
+    };
+    let grant = dure_phone_hub::push::test_grant::TestPhoneKey::default().grant(
+        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        &subscription,
+        1,
+        1,
+        u64::MAX / 2,
+    );
+    alerting
+        .registry
+        .set_push_v2(&device.token, Some(subscription), Some(grant))
+        .unwrap();
+    for after in [0, 20, 60 * 60, 24 * 60 * 60] {
+        watched.later(Duration::from_secs(after));
+        assert_eq!(watched.pass().await, []);
+        alerting.registrations.settled().await;
+        assert_eq!(
+            watched.pushes.registrations.load(Ordering::SeqCst),
+            0,
+            "{after} s"
+        );
+    }
+    // Nothing reaches the phone, so the watch reads no agent.
+    assert_eq!(watched.hosts.probes(), Vec::<Vec<String>>::new());
+}
+
 /// A phone's subscription starts no watch until the push service took it.
 /// The hub asks again: soon, then later and later, while the service does not
 /// answer, and an hour later once it refused. What it took, the watch serves

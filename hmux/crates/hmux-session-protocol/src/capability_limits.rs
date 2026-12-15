@@ -1,4 +1,5 @@
-//! How many capability names one Hmux capability list may carry.
+//! What one Hmux capability list may carry: how many names, and which names
+//! no Host lists any more.
 //!
 //! A Host lists its capabilities in its discovery manifest, a client lists the
 //! ones it asks for in its hello, and the Host answers with the ones it
@@ -21,6 +22,18 @@ pub const MAX_ACCEPTED_CAPABILITIES_V1: usize = 256;
 /// change: readers accept more first, and builds list more only once those
 /// readers are the oldest in use.
 pub const MAX_ADVERTISED_CAPABILITIES_V1: usize = 64;
+
+/// Capabilities Hosts once listed and no longer do. A client that predates a
+/// retirement may still ask for the name, so a retired name never comes back
+/// with another meaning.
+pub const RETIRED_CAPABILITIES_V1: &[&str] = &[
+    "terminal_control",
+    "provider_exit_inspection",
+    "recovered_presentation_v1",
+    "provider_runtime_environment_v1",
+    "ordered_snapshot_refresh_v1",
+    crate::LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+];
 
 const _: () = assert!(
     MAX_ADVERTISED_CAPABILITIES_V1 <= MAX_ACCEPTED_CAPABILITIES_V1,

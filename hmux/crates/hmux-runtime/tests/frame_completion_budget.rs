@@ -312,10 +312,8 @@ fn attach_with_timed_reader(
         transport,
         fence,
         token,
-        ConnectionOptions::new(LocalAttachRole::Observer, None).with_optional_capabilities(&[
-            "ordered_snapshot_refresh_v1",
-            "screen_snapshot_profile_v1",
-        ]),
+        ConnectionOptions::new(LocalAttachRole::Observer, None)
+            .with_optional_capabilities(&["screen_snapshot_profile_v1"]),
     )
     .unwrap()
 }

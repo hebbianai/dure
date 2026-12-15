@@ -152,12 +152,14 @@ if (process.argv[2] === 'serve' && serveMs) {
       if (!source.includes("\n")) return;
       const request = JSON.parse(source.trim());
       requests.push(request);
-      if (onRequest?.({ descriptor, writeDescriptor, socket }) === false) return;
+      // onRequest answers false to answer nothing, or { error } to refuse.
+      const answer = onRequest?.({ descriptor, writeDescriptor, socket });
+      if (answer === false) return;
       socket.end(
         `${JSON.stringify({
           schemaVersion: 1,
           apiVersion: "dure.backend-transport/v1",
-          kind: "dure.backend.response",
+          kind: answer?.error ? "dure.backend.error" : "dure.backend.response",
           requestId: request.requestId,
           backend: {
             id: "dure-local",
@@ -166,7 +168,7 @@ if (process.argv[2] === 'serve' && serveMs) {
             capabilities,
             observedAtMs: Date.now(),
           },
-          result: { schemaVersion: 1, status },
+          ...(answer?.error ? { error: answer.error } : { result: { schemaVersion: 1, status } }),
         })}\n`,
       );
     });
@@ -661,6 +663,48 @@ describe("compatible same-build backend reuse", () => {
     expect(new Set(state.requests.map((request) => request.operation))).toEqual(new Set(["backend.ping"]));
     expect(readFileSync(state.log, "utf8")).toBe("");
   }, 10_000);
+});
+
+// While every request slot is in use, the control plane refuses even
+// backend.ping at admission (admit_request), and frees a slot within seconds.
+describe("joining a backend whose request slots are all in use", () => {
+  /** onRequest for an owner that refuses `busy.pings` more requests as busy. */
+  function busyOwner() {
+    const busy = { pings: 0 };
+    const onRequest = () => {
+      if (busy.pings <= 0) return undefined;
+      busy.pings -= 1;
+      return { error: { code: "backend_busy", message: "backend request capacity is exhausted",
+        details: { disposition: "retry_same" } } };
+    };
+    return { busy, onRequest };
+  }
+
+  it("asks again and joins the owner once it answers, without restarting it", async () => {
+    const { busy, onRequest } = busyOwner();
+    busy.pings = 2;
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, onRequest });
+    const before = readFileSync(state.descriptorPath);
+    const selected = await state.select();
+    expect(selected.profile.expected.generation).toBe(state.descriptor.generation);
+    expect(state.requests.map((request) => request.operation)).toEqual(Array(3).fill("backend.ping"));
+    expect(readFileSync(state.log, "utf8")).toBe("");
+    expect(readFileSync(state.descriptorPath)).toEqual(before);
+  }, 10_000);
+
+  it("says how long it stayed busy and to run the send again when the real CLI's send is refused", async () => {
+    const { busy, onRequest } = busyOwner();
+    const state = await fixture({ sameBuild: true, capabilities: CONTROL_PLANE_CAPABILITIES, onRequest });
+    await state.runCli("backend", "reconcile", "--json");
+    const pings = state.requests.length;
+    busy.pings = Infinity;
+    await expect(state.runCli("send", "session-2125", "hello")).rejects.toMatchObject({
+      stderr: expect.stringContaining("The backend cannot be used (backend_busy): the backend rejected the request. " +
+        "All its request slots stayed in use for about 4 s; run the same command again shortly. Nothing was sent."),
+    });
+    expect(state.requests.slice(pings).map((request) => request.operation)).toEqual(Array(4).fill("backend.ping"));
+    expect(readFileSync(state.log, "utf8")).toBe("");
+  }, 15_000);
 });
 
 // A slower machine's new control plane can take longer than 4 s to open or
