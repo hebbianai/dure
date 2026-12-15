@@ -77,6 +77,7 @@ pub mod managed_conversation_identity;
 mod managed_create_recovery_test_support;
 mod managed_provider_connection;
 mod managed_rehost_preflight;
+pub mod slow_statement_log;
 pub use managed_rehost_preflight::managed_rehost_preflight;
 mod managed_rehost_recovery;
 mod managed_structured_runtime;
@@ -1228,9 +1229,18 @@ fn ensure_owner_subdirectory(parent: &Path, name: &str) -> Result<PathBuf, Contr
 }
 
 fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
+    checked_owner_file(OpenOptions::new().read(true).write(true), path)
+}
+
+/// [`owner_file`], opened to append.
+fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
+    checked_owner_file(OpenOptions::new().append(true), path)
+}
+
+/// Opens or creates the owner-only regular file at `path` with `options`,
+/// never through a link.
+fn checked_owner_file(options: &mut OpenOptions, path: &Path) -> Result<File, ControlPlaneError> {
+    let file = options
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)

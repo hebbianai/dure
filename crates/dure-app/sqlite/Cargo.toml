@@ -21,9 +21,6 @@ sha2 = "0.10"
 # enabled; no extension loading or (de)serialization.
 sqlx ={ version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "sqlite-unlock-notify"] }
 tokio = { version = "1", features = ["time"] }
-# SQLx reports each statement it ran as a `tracing` event; the slow-statement
-# log is the subscriber that keeps the slow ones.
-tracing = "0.1"
 
 [dev-dependencies]
 tempfile = "3"

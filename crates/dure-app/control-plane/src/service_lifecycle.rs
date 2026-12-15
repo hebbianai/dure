@@ -406,7 +406,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     .await?;
     // The store's slow statements, in this backend's own directory, which
     // `prepare` made owner-only.
-    if let Err(error) = dure_app_sqlite::slow_statements::install(&backend_root.join("logs")) {
+    if let Err(error) = crate::slow_statement_log::install(&backend_root) {
         eprintln!("Dure slow-statement log is off: {error}");
     }
     let descriptor = &prepared.runtime.state.descriptor;
