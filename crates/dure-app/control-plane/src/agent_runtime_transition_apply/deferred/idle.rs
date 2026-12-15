@@ -254,20 +254,19 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         {
             windows = Some(Err(error));
         }
-        let listed = match status.observed_at_ms {
-            Some(now_ms) => state
-                .store
-                .agent_runtime_native_candidates(cursor.as_ref(), now_ms)
-                .await
-                .ok(),
-            None => None,
-        };
-        let Some(candidates) = listed else {
-            windows = None;
-            cursor = None;
-            status.reason_code = Some("runtime_idle_candidates_unavailable".into());
-            state.runtime_idle.publish(&state, status).await;
-            continue;
+        let candidates = match state
+            .store
+            .agent_runtime_native_candidates(cursor.as_ref())
+            .await
+        {
+            Ok(candidates) => candidates,
+            Err(_) => {
+                windows = None;
+                cursor = None;
+                status.reason_code = Some("runtime_idle_candidates_unavailable".into());
+                state.runtime_idle.publish(&state, status).await;
+                continue;
+            }
         };
         status.partial = cursor.is_some() || candidates.len() == 64;
         cursor = if candidates.len() == 64 {
@@ -461,6 +460,11 @@ async fn capture(
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
     };
+    // The Host pass read this exact Host gone, and no rehost replaced it:
+    // there is nothing to inspect or publish.
+    if state.host_absences.archives(native) {
+        return Err("runtime_idle_host_gone".into());
+    }
     let inspected = inspect_native_source(state, &selection, native).await;
     // Healthy sessions retain the existing hot path. A retired or missing
     // descriptor needs durable successor publication before idle observation.

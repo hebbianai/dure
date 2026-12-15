@@ -228,21 +228,9 @@ impl FakeHosts {
         );
     }
 
-    /// The Agents the store holds an absence for, in Agent order.
-    async fn absences(&self) -> Vec<String> {
-        let pool = sqlx::SqlitePool::connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
-        )
-        .await
-        .unwrap();
-        let absences = sqlx::query_scalar(
-            "SELECT agent_id FROM agent_runtime_host_absences ORDER BY agent_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        pool.close().await;
-        absences
+    /// The Agents the Host pass archived, in Agent order.
+    fn archived(&self) -> Vec<String> {
+        self.state.host_absences.archived()
     }
 
     async fn set_runner_principal(&self, name: &str, principal: &str) {
@@ -860,7 +848,7 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
         vec![names(&["a", "b", "c", "d", "e", "f"])]
     );
     assert_eq!(recorder.last(), (true, names(&["a"])));
-    assert_eq!(hosts.absences().await, names(&["b", "c"]));
+    assert_eq!(hosts.archived(), names(&["b", "c"]));
     read(&mut pass, &mut recorder).await;
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
@@ -887,7 +875,8 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
 /// Agents, 572 have no Host record and 120 a record of a generation that
 /// exited, 70 Hosts are stale and 47 healthy. The first pass probes all of
 /// them in 7 batches; every later one only the 117 whose Host may still
-/// answer, in one.
+/// answer, in one. A restarted backend, which starts with no archive, and a
+/// pass a day later each probe all of them once more.
 #[tokio::test]
 async fn archived_agents_leave_the_probe_batches() {
     let mut hosts = FakeHosts::new().await;
@@ -912,13 +901,26 @@ async fn archived_agents_leave_the_probe_batches() {
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     let sizes = |probes: Vec<Vec<String>>| probes.iter().map(Vec::len).collect::<Vec<_>>();
-    for expected in [vec![128, 128, 128, 128, 128, 128, 41], vec![117], vec![117]] {
-        pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
-            .await
-            .unwrap();
-        assert_eq!(sizes(hosts.probes()), expected);
-        assert_eq!(recorder.last().1.len(), 47);
-    }
+    let every = vec![128, 128, 128, 128, 128, 128, 41];
+    let mut passes = async |hosts: &FakeHosts, expected: &[Vec<usize>]| {
+        for expected in expected {
+            pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+                .await
+                .unwrap();
+            assert_eq!(&sizes(hosts.probes()), expected);
+            assert_eq!(recorder.last().1.len(), 47);
+        }
+    };
+    passes(&hosts, &[every.clone(), vec![117], vec![117]]).await;
+    assert_eq!(hosts.archived().len(), 692);
+
+    // A restart: the backend starts with no archive.
+    hosts.state.host_absences = HostAbsences::default();
+    passes(&hosts, &[every.clone(), vec![117]]).await;
+
+    // A day later the pass reads every archived Host once more.
+    hosts.state.host_absences.pass(absences::HOLDS);
+    passes(&hosts, &[every, vec![117]]).await;
 }
 
 /// A Host that answers `stale_transport` may still come back (a slow or
@@ -938,7 +940,7 @@ async fn a_stale_transport_host_writes_no_absence() {
         assert_eq!(hosts.probes(), vec![names(&["a"])]);
         assert_eq!(recorder.last(), (true, Vec::new()));
     }
-    assert_eq!(hosts.absences().await, Vec::<String>::new());
+    assert_eq!(hosts.archived(), Vec::<String>::new());
 }
 
 /// A managed rehost that names a session as its source runs the successor
@@ -989,7 +991,7 @@ async fn a_source_a_managed_rehost_names_is_not_archived() {
         .await
         .unwrap();
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "b"])]);
-    assert_eq!(hosts.absences().await, names(&["a"]));
+    assert_eq!(hosts.archived(), names(&["a"]));
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();
@@ -1014,7 +1016,7 @@ async fn a_healthy_reading_drops_an_absence() {
         .await
         .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
-    assert_eq!(hosts.absences().await, names(&["a"]));
+    assert_eq!(hosts.archived(), names(&["a"]));
 
     hosts.show("a", resting(1));
     nudges.nudge("a-session");
@@ -1026,7 +1028,7 @@ async fn a_healthy_reading_drops_an_absence() {
     .await
     .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
-    assert_eq!(hosts.absences().await, Vec::<String>::new());
+    assert_eq!(hosts.archived(), Vec::<String>::new());
     pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
         .await
         .unwrap();

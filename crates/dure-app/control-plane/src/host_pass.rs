@@ -9,11 +9,11 @@
 //! terminal Agent; a reader still sees only the Agents it asks for.
 //!
 //! A probe that shows an Agent's exact Host generation gone for good (no Host
-//! record for its session, or that generation exited) archives the Agent in
-//! the store, so the next passes list it no more until a day has gone by or a
-//! new generation replaces it ([`dure_app_sqlite::AGENT_HOST_ABSENCE_HOLDS_MS`]).
-//! A session a managed rehost replaced is not archived: the idle scan still
-//! publishes its successor. A healthy reading drops an absence.
+//! record for its session, or that generation exited) archives the Agent
+//! ([`HostAbsences`]): the next passes probe it no more until a day has gone
+//! by or a new generation replaces it. A session a managed rehost replaced is
+//! not archived, as the idle scan still publishes its successor. A healthy
+//! reading drops an archive.
 //!
 //! Between two passes the same loop reads a few Agents again, for the readers
 //! that read between passes (the phone hub's watch, child-result delivery):
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStore};
-use dure_app_sqlite::{AgentHostVerdictV1, NativeTerminalAgentV1};
+use dure_app_sqlite::NativeTerminalAgentV1;
 use serde::Deserialize;
 use tokio::sync::{Notify, watch};
 use tokio::time::{Duration, Instant, MissedTickBehavior};
@@ -35,6 +35,9 @@ use crate::hmux_session_inspection::{
     AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle, AgentRuntimeState,
 };
 use crate::{ServiceState, query_hmux_sessions};
+
+mod absences;
+pub(crate) use absences::HostAbsences;
 
 pub(crate) const PASS_INTERVAL: Duration = Duration::from_secs(15);
 /// The quick pace, between two passes, of the Agents last read working.
@@ -398,6 +401,15 @@ impl HostPass {
                 }
                 Err(_) => return Err("host_pass_store_failed"),
             };
+            // An archived Agent's Host is gone: nothing probes it and no
+            // reader is offered it, unless recovery still owns an attempt.
+            if !agent.unfinished_attempt
+                && authority
+                    .as_ref()
+                    .is_some_and(|authority| state.host_absences.archives(authority))
+            {
+                continue;
+            }
             let wanted_by = readers
                 .iter_mut()
                 .enumerate()
@@ -610,24 +622,23 @@ fn end_between(readers: &mut [&mut dyn HostReader], takers: &[bool]) {
 }
 
 /// Every Agent of this pass in Agent order: recovery's candidates, or every
-/// open native terminal Agent. Neither holds an archived Agent.
+/// open native terminal Agent.
 async fn list(
     state: &ServiceState,
     every_agent: bool,
 ) -> Result<Vec<NativeTerminalAgentV1>, &'static str> {
-    let now_ms = crate::now_ms().map_err(|_| "host_pass_clock_unavailable")?;
     let mut agents = Vec::<NativeTerminalAgentV1>::new();
     loop {
         let after = agents.last().map(|agent| agent.agent_id.clone());
         let page = if every_agent {
             state
                 .store
-                .agent_native_terminal_agents(after.as_ref(), BATCH, now_ms)
+                .agent_native_terminal_agents(after.as_ref(), BATCH)
                 .await
         } else {
             state
                 .store
-                .agent_native_recovery_candidates(after.as_ref(), BATCH, now_ms)
+                .agent_native_recovery_candidates(after.as_ref(), BATCH)
                 .await
                 .map(|page| page.into_iter().map(Into::into).collect())
         }
@@ -668,17 +679,14 @@ impl ProbeReceipt {
         self.status == "healthy" && self.is_generation(authority)
     }
 
-    /// How this probe shows the checkpoint's Host generation gone for good:
-    /// the session has no Host record at all, or its record is exactly this
-    /// generation, exited. Every other answer may still change.
-    fn gone(&self, authority: &AgentCheckpointBindingAuthorityV1) -> Option<AgentHostVerdictV1> {
-        if !self.is_session(authority) {
-            return None;
-        }
+    /// Whether this probe shows the checkpoint's Host generation gone for
+    /// good: the session has no Host record at all, or its record is exactly
+    /// this generation, exited. Every other answer may still change.
+    fn gone(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
         match self.status.as_str() {
-            "not_found" => Some(AgentHostVerdictV1::NotFound),
-            "exited" if self.is_generation(authority) => Some(AgentHostVerdictV1::Exited),
-            _ => None,
+            "not_found" => self.is_session(authority),
+            "exited" => self.is_generation(authority),
+            _ => false,
         }
     }
 
@@ -710,7 +718,7 @@ struct Probed<'a> {
     /// The targets whose exact Host answered healthy, read or not.
     healthy: Vec<&'a Target>,
     /// The targets whose exact Host generation is gone for good.
-    gone: Vec<(&'a Target, AgentHostVerdictV1)>,
+    gone: Vec<&'a Target>,
 }
 
 /// Probes one batch of exact Hosts. A Host the batch cannot reach shows
@@ -758,42 +766,22 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
             if let Some((runtime, reported)) = probe.runtime() {
                 probed.readings.push((target, runtime, reported));
             }
-        } else if let Some(verdict) = receipt
-            .results
-            .iter()
-            .find_map(|probe| probe.gone(authority))
-        {
-            probed.gone.push((target, verdict));
+        } else if receipt.results.iter().any(|probe| probe.gone(authority)) {
+            probed.gone.push(target);
         }
     }
     Ok(probed)
 }
 
-/// Keeps the store's absences true to what a batch showed: archives each
-/// Agent whose exact Host generation is gone, unless a managed rehost replaced
-/// its session, and drops each absence a healthy Host proves wrong. A store
-/// that cannot record them costs only their probes in the next pass.
+/// Keeps the archive true to what a batch showed: drops the archive a healthy
+/// Host proves wrong, and archives each Agent whose exact Host generation is
+/// gone, unless a managed rehost replaced its session.
 async fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
-    let healthy = probed
-        .healthy
-        .iter()
-        .map(|target| &target.authority)
-        .collect::<Vec<_>>();
-    if let Err(error) = state.store.clear_agent_host_absences(&healthy).await {
-        eprintln!("Dure Host pass could not read its Agents' Host absences: {error}");
+    for target in &probed.healthy {
+        state.host_absences.clear(&target.authority);
     }
-    let gone = unreplaced(state, &probed.gone).await;
-    if gone.is_empty() {
-        return;
-    }
-    let Ok(now_ms) = crate::now_ms() else {
-        return;
-    };
-    if let Err(error) = state.store.record_agent_host_absences(&gone, now_ms).await {
-        eprintln!(
-            "Dure Host pass could not archive {} Agents whose Host is gone: {error}",
-            gone.len()
-        );
+    for target in unreplaced(state, &probed.gone).await {
+        state.host_absences.record(&target.authority);
     }
 }
 
@@ -802,10 +790,7 @@ async fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
 /// store's authority names the successor, the idle scan publishes it
 /// (`publish_completed_successor_locked`), which an archived Agent never
 /// reaches. A journal that cannot be read archives nothing.
-async fn unreplaced<'a>(
-    state: &ServiceState,
-    gone: &[(&'a Target, AgentHostVerdictV1)],
-) -> Vec<(&'a AgentCheckpointBindingAuthorityV1, AgentHostVerdictV1)> {
+async fn unreplaced<'a>(state: &ServiceState, gone: &[&'a Target]) -> Vec<&'a Target> {
     use hmux_client::recovery_journal::{
         ManagedRehostResolutionLookup, resolve_managed_rehost_current,
     };
@@ -816,7 +801,7 @@ async fn unreplaced<'a>(
     let root = state.hmux_identity.discovery_root.clone();
     let sources = gone
         .iter()
-        .map(|(target, _)| {
+        .map(|target| {
             let authority = &target.authority;
             (
                 authority.runtime_workspace_id.clone(),
@@ -841,9 +826,7 @@ async fn unreplaced<'a>(
     };
     gone.iter()
         .zip(unreplaced)
-        .filter_map(|((target, verdict), unreplaced)| {
-            unreplaced.then_some((&target.authority, *verdict))
-        })
+        .filter_map(|(target, unreplaced)| unreplaced.then_some(*target))
         .collect()
 }
 

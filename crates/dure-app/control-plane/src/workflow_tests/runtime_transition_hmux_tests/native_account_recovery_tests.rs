@@ -361,7 +361,7 @@ async fn signed_out_switches(state: &ServiceState) -> serde_json::Value {
 async fn recovery_rows(state: &ServiceState, agent_id: &AgentIdV1) -> usize {
     state
         .store
-        .agent_native_recovery_candidates(None, 128, crate::now_ms().unwrap())
+        .agent_native_recovery_candidates(None, 128)
         .await
         .unwrap()
         .into_iter()
