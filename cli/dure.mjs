@@ -70,7 +70,6 @@ import {
   runOrchestrationStatusFromCli,
 } from "./lib/orchestration-status-command.mjs";
 import {
-  CLIENT_PRESENTATION_HELP,
   clientPresentationErrorReport,
   clientPresentationExitCode,
   clientPresentationJsonRequested,
@@ -82,8 +81,9 @@ import {
 import {
   requestAppControl as requestAppControlRequest,
 } from "./lib/app-control-client.mjs";
-import { APP_SSH_HOST_ID_SOURCE, SERVER_SETUP_HELP } from "./lib/app-ssh-hosts.mjs";
-import { BACKEND_COMMANDS_HELP } from "./lib/backend-commands-help.mjs";
+import { APP_SSH_HOST_ID_SOURCE } from "./lib/app-ssh-hosts.mjs";
+import { BACKEND_COMMANDS, BACKEND_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/backend-commands-help.mjs";
+import { commandGroupHelp, commandUsage, hasCommand, unknownCommand } from "./lib/command-help.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
@@ -499,8 +499,15 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(subcommand, opts) {
+  const help = commandGroupHelp(BACKEND_COMMANDS, opts.rest);
+  if (help !== undefined) {
+    process.stdout.write(`${help}\n`);
+    return;
+  }
+  if (!hasCommand(BACKEND_COMMANDS, subcommand)) fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
   const setup = { install: "runBackendInstallCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
-  if (Object.hasOwn(setup, subcommand ?? "")) return await cmdBackendSetup(setup[subcommand], opts);
+  if (Object.hasOwn(setup, subcommand)) return await cmdBackendSetup(setup[subcommand], opts);
   if (subcommand === "reconcile" || subcommand === "activate") {
     if (
       opts.rest.length !== 1 ||
@@ -508,14 +515,10 @@ async function cmdBackend(subcommand, opts) {
       opts.timeoutMs !== undefined ||
       opts.probeBudgetMs !== undefined
     ) {
-      fail("Usage: dure backend <reconcile|activate> [--backend ID] [--json]");
+      fail(usage);
     }
-    const { runBackendReconcileFromCli } = await import(
-      "./lib/backend-reconcile.mjs"
-    );
-    const { selectBackendProfileForRequest } = await import(
-      "./lib/local-backend.mjs"
-    );
+    const { runBackendReconcileFromCli } = await import("./lib/backend-reconcile.mjs");
+    const { selectBackendProfileForRequest } = await import("./lib/local-backend.mjs");
     process.exitCode = await runBackendReconcileFromCli({
       explicitId: opts.backendSpecified ? opts.backend : undefined,
       json: Boolean(opts.json),
@@ -529,14 +532,9 @@ async function cmdBackend(subcommand, opts) {
     });
     return;
   }
-  if (
-    (subcommand !== "status" && subcommand !== "health") ||
-    opts.rest.length !== 1
-  ) {
-    fail(
-      "Usage: dure backend <status|health> [--json] [--timeout-ms N] [--probe-budget-ms N]",
-    );
-  }
+  // A subcommand the table lists but nothing here runs is refused, never run as status.
+  if (subcommand !== "status" && subcommand !== "health") fail(unknownCommand(BACKEND_COMMANDS, subcommand));
+  if (opts.rest.length !== 1) fail(usage);
   const deadlineMs = parseBackendMilliseconds(opts.timeoutMs, {
     name: "--timeout-ms",
     fallback: DEFAULT_BACKEND_DEADLINE_MS,
@@ -1451,7 +1449,7 @@ async function cmdClient(args) {
       collectSpace: (spaceId) => collectSpaceReport("show", spaceId),
     });
     if (report.help) {
-      process.stdout.write(`${CLIENT_PRESENTATION_HELP}\n`);
+      process.stdout.write(`${report.text}\n`);
       return;
     }
     process.stdout.write(

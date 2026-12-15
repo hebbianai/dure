@@ -50,6 +50,10 @@ export type TeamQuery =
 			range: TeamRange;
 			limit: number;
 	  }
+	/** A conversation's messages, top-level ones and replies alike, in
+	 * their order. A host offers it with `messages.read.v1`; one that does
+	 * not refuses it as `feature_missing`. */
+	| { read: "messages"; conversation: ConversationId; range: TeamRange; limit: number }
 	| { read: "granted"; resource: TeamResourceRef }
 	/** Who is in a conversation, in principal id order after `after`: the
 	 * host's word, asked only by whoever may read it. */

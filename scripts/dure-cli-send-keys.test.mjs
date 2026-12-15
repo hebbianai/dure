@@ -7,10 +7,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
+/** The keys hmux guards, shared with hmux-cli's NamedKey tests (#2201). */
+const OPTION_KEYS = JSON.parse(
+  readFileSync(new URL("../hmux/crates/hmux-cli/testdata/option-keys-v1.json", import.meta.url), "utf8"),
+).keys;
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
-const KEY_CAPABILITIES = ["semantic_key_input_v1", "draft_guarded_key_input_v1"];
+const KEY_CAPABILITIES = ["semantic_key_input_v1", "draft_guarded_key_input_v1", "draft_guarded_option_key_input_v1"];
 
 function fixture({ source = "local", fence = true, capabilities = KEY_CAPABILITIES, response, failure = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-keys-"));
@@ -122,7 +126,7 @@ describe("dure send-keys", () => {
     }
   });
 
-  describe("a batch with Enter", () => {
+  describe("a batch with Enter or a digit", () => {
     const keyReceipt = (ids, extra = { draftGuarded: true }) => ({ schemaVersion: 1, ok: true, sessionId: "session-1",
       workspaceId: "workspace-1", receipt: { terminalEpoch: "epoch-1",
         keys: ids.map((recordId) => ({ recordId, state: "written_to_pty" })), ...extra } });
@@ -144,6 +148,12 @@ describe("dure send-keys", () => {
       [["Ctrl+Shift+j"], "30000", ["21"], true],
       [["Down", "Enter", "--ignore-draft"], null, ["21", "22"], false],
       [["Down", "C-c", "--draft-wait", "5"], null, ["21", "22"], false],
+      // A digit picks a dialog's option without Enter (#2201).
+      [["1"], "30000", ["21"], true],
+      [["Shift+3", "--draft-wait", "5"], "5000", ["21"], true],
+      [["Down", "2", "Up"], "30000", ["21", "21", "22"], false],
+      [["y", "Enter", "1"], "30000", ["21", "21", "22"], false],
+      [["1", "--ignore-draft"], null, ["21"], false],
     ])("asks Hmux to guard %j with a %s ms wait, keys in order", (args, wait, ids, atomic) => {
       const flag = args.findIndex((arg) => arg.startsWith("--"));
       const keys = flag < 0 ? args : args.slice(0, flag);
@@ -217,6 +227,60 @@ describe("dure send-keys", () => {
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe(null);
       expect(result.stderr).toContain("the selected hmux predates draft-guarded keys. Update Hmux");
+    });
+
+    it("asks an hmux that guards only submits to guard digits before the last Enter", () => {
+      const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21"], { draftGuarded: true, atomic: true }) });
+      const result = f.run(["worker", "3", "Enter"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(guardFlag(f)).toBe("30000");
+      expect(result.stderr).toBe("");
+    });
+
+    it.each(OPTION_KEYS)("asks for the guard on the keys hmux guards: $key", ({ key, submits, choosesOption }) => {
+      for (const [capabilities, guarded] of [[KEY_CAPABILITIES, choosesOption], [KEY_CAPABILITIES.slice(0, 2), submits]]) {
+        const f = fixture({ capabilities, response: keyReceipt(["21"], guarded ? { draftGuarded: true, atomic: true } : {}) });
+        const result = f.run(["worker", key, "--json"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(guardFlag(f)).toBe(guarded ? "30000" : null);
+      }
+    });
+
+    it("keeps an older hmux's guard on Enter and names the digit after it that went as typed", () => {
+      const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21", "22", "23"]) });
+      const result = f.run(["worker", "y", "Enter", "Down", "1", "--json"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(guardFlag(f)).toBe("30000");
+      expect(JSON.parse(result.stdout).receipt).toMatchObject({ draftGuarded: true, unguardedKeyIndex: 3 });
+      expect(result.stderr).toContain("the selected hmux predates draft-guarded digits, so the digit at keyIndex 3 was written as typed. Update Hmux");
+    });
+
+    it("writes a lone digit as typed with a warning when the selected hmux cannot guard it", () => {
+      const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21"], {}) });
+      const result = f.run(["worker", "1"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(guardFlag(f)).toBe(null);
+      expect(result.stderr).toContain("the selected hmux predates draft-guarded digits");
+    });
+
+    it("warns when a session's Host guarded the Enter but not the digit after it", () => {
+      const f = fixture({ response: keyReceipt(["21", "22"], { draftGuarded: true, unguardedKeyIndex: 1 }) });
+      const result = f.run(["worker", "Enter", "1", "--json"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(guardFlag(f)).toBe("30000");
+      expect(JSON.parse(result.stdout).receipt.unguardedKeyIndex).toBe(1);
+      expect(result.stderr).toContain("its Hmux runtime predates draft-guarded digits, so the digit at keyIndex 1 was written as typed. Restart that session");
+    });
+
+    it.each([
+      { draftGuarded: true, unguardedKeyIndex: 2 },
+      { draftGuarded: true, unguardedKeyIndex: "1" },
+      { draftGuarded: false, unguardedKeyIndex: 1 },
+    ])("does not claim delivery from a receipt that names an impossible unguarded digit: %j", (extra) => {
+      const f = fixture({ response: keyReceipt(["21", "22"], extra) });
+      const result = f.run(["worker", "Enter", "1", "--json"]);
+      expect(result.status).not.toBe(0);
+      expect(JSON.parse(result.stdout).error.deliveryState).toBe("outcome_unknown");
     });
 
     it.each([

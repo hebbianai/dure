@@ -16,6 +16,28 @@ use crate::notify::NotificationPref;
 use crate::policy::PolicyFacts;
 use crate::retention::Retention;
 
+/// Which of a conversation's messages a page is read from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Among {
+    /// Its top-level messages.
+    TopLevel,
+    /// The replies to the top-level message with this number.
+    Replies(u64),
+    /// Every message, top-level ones and replies alike.
+    All,
+}
+
+impl Among {
+    /// Whether a message with `thread_root` is one of these.
+    pub fn holds(self, thread_root: Option<u64>) -> bool {
+        match self {
+            Self::TopLevel => thread_root.is_none(),
+            Self::Replies(root) => thread_root == Some(root),
+            Self::All => true,
+        }
+    }
+}
+
 /// What the disk a store writes to has left.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Disk {
@@ -133,16 +155,12 @@ pub trait HostFacts: PolicyFacts + Membership {
     /// The message its author sent under `client_id`, if it arrived before.
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
 
-    /// A conversation's top-level messages in `range`, ascending, at most
-    /// `limit`.
-    fn timeline(&self, conversation: &ResourceId, range: Range, limit: usize) -> Vec<Message>;
-
-    /// The replies to one top-level message in `range`, ascending, at most
-    /// `limit`.
-    fn replies(
+    /// The messages of a conversation `among` its top level, one thread or
+    /// both, in `range`, ascending, at most `limit`.
+    fn messages(
         &self,
         conversation: &ResourceId,
-        root: u64,
+        among: Among,
         range: Range,
         limit: usize,
     ) -> Vec<Message>;

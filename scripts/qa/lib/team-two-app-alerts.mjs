@@ -6,14 +6,17 @@
 // - four direct messages while her app is asleep: one summary;
 // - a direct message in the conversation she looks at: none, while a mention
 //   elsewhere still alerts;
-// - an edit and a deletion of messages that alerted: no new alert, and the
-//   withdrawal answers that it is unsupported here (Linux);
+// - an edit and a deletion of messages that alerted: no new alert, and each
+//   one's notification is closed on the notification server that showed it
+//   (#1937);
 // - after the host restarts, and after the relay drops: nothing again, then
 //   one for the next message;
 // - team chat off, a direct message and a mention meanwhile, on again: none;
 // - with Zoe's main window closed: still one, from her torn-out window;
 // - what came while her app was closed: one notification as it starts again,
-//   and none on a start with nothing new, then one for the next message.
+//   and none on a start with nothing new, then one for the next message;
+// - a mention in a thread reply while her app was closed: one as it starts,
+//   and the conversation's unread count holds it (#1938).
 // Before a restart it waits as long as an alert may still be held, so a copy
 // would be counted.
 // Zoe's app is left on the plans channel, as the run's next steps expect.
@@ -28,15 +31,36 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** The steps, over the run's own windows, people, log, backends and relay. */
 export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backendOf, stopBackend, relay, relayBinary, switches }) {
   const notifyLog = () => path.join(joiner.notify, "notify.log");
-  /** Every Notify call Zoe's app made since its session bus began. */
-  const notifications = () => {
+  /** Every message logged on Zoe's session bus since it began, as
+   * dbus-monitor printed it: its kind, header fields, strings and numbers. */
+  const messages = () => {
     const text = fs.existsSync(notifyLog()) ? fs.readFileSync(notifyLog(), "utf8") : "";
-    return text
-      .split(/\n(?=method call )/)
-      .filter((block) => block.includes("member=Notify"))
-      .map((block) => {
-        const strings = [...block.matchAll(/^\s+string "((?:[^"\\]|\\.)*)"\s*$/gm)].map((found) => found[1]);
-        return { app: strings[0], summary: strings[2], body: strings[3] };
+    return text.split(/\n(?=(?:method call|method return|signal|error) )/).map((block) => {
+      const header = block.split("\n", 1)[0];
+      const field = (name) => (header.match(new RegExp(`\\b${name}=([^ ;]+)`)) || [])[1];
+      return {
+        kind: (header.match(/^(method call|method return|signal|error) /) || [])[1],
+        member: field("member"),
+        sender: field("sender"),
+        destination: field("destination"),
+        serial: field("serial"),
+        replySerial: field("reply_serial"),
+        strings: [...block.matchAll(/^\s+string "((?:[^"\\]|\\.)*)"\s*$/gm)].map((found) => found[1]),
+        numbers: [...block.matchAll(/^\s+uint32 (\d+)\s*$/gm)].map((found) => Number(found[1])),
+      };
+    });
+  };
+  /** Every Notify call Zoe's app made since its session bus began, with the
+   * id the server that showed it answered, and that server's bus name. */
+  const notifications = () => {
+    const all = messages();
+    return all
+      .filter((message) => message.kind === "method call" && message.member === "Notify")
+      .map((call) => {
+        const answer = all.find(
+          (message) => message.kind === "method return" && message.destination === call.sender && message.replySerial === call.serial,
+        );
+        return { app: call.strings[0], summary: call.strings[2], body: call.strings[3], id: answer?.numbers[0], server: answer?.sender };
       });
   };
   let counted = 0;
@@ -65,6 +89,30 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
   async function expectQuiet(what, ms = 8_000) {
     await sleep(ms);
     return expectAlerts([], what, 0);
+  }
+  /** Waits until the newest notification saying `text` is withdrawn after
+   * the bus logged `since` messages: Zoe's app then asks the server that
+   * showed it to close it by the id it answered, and that server says it
+   * closed it for that call (reason 3). One closed before, as it was shown,
+   * does not count. */
+  async function expectWithdrawn(text, since, what, ms = 30_000) {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      const shown = notifications().filter((notice) => String(notice.body).includes(text));
+      const notice = shown[shown.length - 1];
+      const all = messages().slice(since);
+      const of = (message, member) =>
+        notice?.id !== undefined && message.member === member && message.numbers[0] === notice.id;
+      const asked = all.some((message) => message.kind === "method call" && of(message, "CloseNotification") && message.destination === notice.server);
+      const closed = all.some((message) => message.kind === "signal" && of(message, "NotificationClosed") && message.sender === notice.server && message.numbers[1] === 3);
+      if (asked && closed) {
+        log(`alerts: ${what}: withdrawn ${JSON.stringify(notice)}`);
+        results.push({ what, withdrawn: notice });
+        return;
+      }
+      if (Date.now() > deadline) throw new Error(`${what}: not withdrawn (${JSON.stringify({ notice, asked, closed })})`);
+      await sleep(250);
+    }
   }
   /** As long as an alert may still wait before it goes: its author's name
    * (10 s), then a burst gathering (up to 6 s). A copy would come by then. */
@@ -161,10 +209,10 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     log(`zoe: the app started again (${what})`);
   }
 
-  /** What Ada's app's own team commands answer, with no key pressed in any
-   * window. */
-  async function adaCommand(script, args) {
-    const answer = await owner.call("POST", "/execute/async", {
+  /** What a person's app's own team commands answer, with no key pressed in
+   * any window. */
+  async function appCommand(window, who, script, args) {
+    const answer = await window.call("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
         const args = arguments;
         const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -183,30 +231,52 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
         (async () => { ${script} })().then((value) => done(JSON.stringify(value)), (error) => done("error " + JSON.stringify(error && (error.code || error.message) || error)));`,
       args,
     });
-    if (String(answer).startsWith("error")) throw new Error(`ada: ${answer}`);
+    if (String(answer).startsWith("error")) throw new Error(`${who}: ${answer}`);
     return JSON.parse(answer);
   }
+  const adaCommand = (script, args) => appCommand(owner, "ada", script, args);
   /** Ada posts to the direct conversation or to plans, naming Zoe there, and
-   * gets back where each went. */
-  async function adaPosts(where, bodies) {
+   * gets back where each went. Under `root`, one she sent, each is a reply
+   * in its thread. */
+  async function adaPosts(where, bodies, root) {
     const sent = await adaCommand(
-      `const [where, bodies] = args;
+      `const [where, bodies, root] = args;
         const { conversations, everyone, command } = await team();
         const ada = everyone.find((each) => each.handle === "ada").principal;
         const target = where === "dm" ? conversations.find((each) => each.kind === "dm") : conversations.find((each) => each.name === "plans");
         const mentions = where === "plans" ? everyone.filter((each) => each.handle === "zoe").map((each) => each.principal) : [];
+        // A reply names the root it answers beside the command, as the app's
+        // own client sends it (src/lib/ipc/teamClient.ts).
+        const thread = root ? { thread: root.seq } : {};
+        const under = root ? { author: root.author, clientId: root.clientId } : undefined;
         const sent = [];
         for (const body of bodies) {
           const clientId = crypto.randomUUID();
-          const reply = await command({ do: "post", conversation: target.id, body: where === "plans" ? "@zoe " + body : body, mentions, clientId });
+          const reply = await command({ do: "post", conversation: target.id, ...thread, body: where === "plans" ? "@zoe " + body : body, mentions, clientId }, under);
           const seq = Number((JSON.stringify(reply).match(/"seq":(\\d+)/) || [])[1]);
           sent.push({ conversation: target.id, seq, clientId, author: ada, reply });
         }
         return sent;`,
-      [where, bodies],
+      [where, bodies, root],
     );
-    log(`ada: posted to ${where}: ${JSON.stringify(sent.map(({ seq }) => seq))}`);
+    log(`ada: posted to ${where}${root ? ` under ${root.seq}` : ""}: ${JSON.stringify(sent.map(({ seq }) => seq))}`);
     return sent;
+  }
+  /** What Zoe's app lists for the conversation named `name`: what she has not
+   * read there, and how many of those name her. */
+  async function zoeListed(name) {
+    const listed = await appCommand(
+      joiner,
+      "zoe",
+      `const [name] = args;
+        const { organization } = await team();
+        const read = await invoke("plugin:team|query", { organization, query: { read: "conversations", limit: 100 } });
+        const item = read.read.with.items.find((each) => each.conversation.name === name);
+        return { unread: item.unread, mentions: item.mentions, lastSeq: item.conversation.lastSeq };`,
+      [name],
+    );
+    log(`zoe: lists ${name} as ${JSON.stringify(listed)}`);
+    return listed;
   }
   /** Ada edits or deletes one of her messages. */
   async function adaChanges(message, change) {
@@ -283,17 +353,23 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await adaPosts("plans", ["one more thing on the plan"]);
     await expectAlerts(["one more thing on the plan"], "a mention in plans while Zoe looks at the direct conversation");
 
-    // Slice 5: what alerted is edited or deleted. No new alert; here the
-    // withdrawal is unsupported, and the next message still alerts.
+    // Slice 5: what alerted is edited or deleted. Its notification is
+    // withdrawn, with no new alert, and the next message still alerts.
     await zoeInWork();
     const [edited] = await adaPosts("dm", ["The meeting is at 3"]);
     await expectAlerts(["The meeting is at 3"], "a direct message, before Ada edits it");
+    const beforeEdit = messages().length;
     await adaChanges(edited, "The meeting is at 4");
+    await expectWithdrawn("The meeting is at 3", beforeEdit, "its edit");
     await expectQuiet("its edit", HELD_MS);
     // In the direct conversation: the run's own deletion is in plans, later.
     const [deleted] = await adaPosts("dm", ["a message Ada takes back"]);
     await expectAlerts(["a message Ada takes back"], "a direct message, before Ada deletes it");
+    displayShot("before-withdrawal");
+    const beforeDeletion = messages().length;
     await adaChanges(deleted, "delete");
+    await expectWithdrawn("a message Ada takes back", beforeDeletion, "its deletion");
+    displayShot("withdrawn");
     await expectQuiet("its deletion", HELD_MS);
     const withdrawn = await joiner.call("POST", "/execute/async", {
       script: `const done = arguments[arguments.length - 1];
@@ -302,9 +378,11 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
       args: [],
     });
     log(`zoe: notification_withdraw answers ${withdrawn}`);
-    // The command is #1920's: an app without it fails here.
+    // The command is #1920's: an app without it fails here. An event that
+    // never alerted withdraws nothing.
     if (String(withdrawn).startsWith("error")) throw new Error(`zoe: notification_withdraw failed: ${withdrawn}`);
-    if (JSON.parse(withdrawn).supported !== false) throw new Error(`withdraw should be unsupported here: ${withdrawn}`);
+    const receipt = JSON.parse(withdrawn);
+    if (receipt.supported !== true || receipt.withdrawn !== 0) throw new Error(`withdraw should be supported here, with nothing taken: ${withdrawn}`);
     await adaPosts("dm", ["still alerting after an edit and a deletion?"]);
     await expectAlerts(["still alerting after an edit and a deletion?"], "the next direct message after an edit and a deletion");
 
@@ -404,6 +482,26 @@ export function teamChatAlerts({ log, evidence, owner, joiner, ada, zoe, backend
     await zoeInWork();
     await adaPosts("dm", ["one more after the second start"]);
     await expectAlerts(["one more after the second start"], "a direct message after the second start", 180_000);
+
+    // #1938: a mention in a thread reply that came while Zoe's app was
+    // closed alerts once as it starts, as itself, and what she has not read
+    // in plans counts it.
+    const [root] = await adaPosts("plans", ["who takes the launch notes?"]);
+    await expectAlerts(["who takes the launch notes?"], "a mention in plans that a thread begins with");
+    await expectQuiet("no copy of it", HELD_MS);
+    const unreadBefore = await zoeListed("plans");
+    await quitZoe("before Ada replies in a thread");
+    await adaPosts("plans", ["could you take them this time?"], root);
+    await sleep(3_000);
+    await startZoe("after Ada replied in a thread");
+    await expectAlerts(["could you take them this time?"], "a mention in a thread reply while Zoe's app was closed, as one notification", 180_000);
+    displayShot("catch-up-thread");
+    await expectQuiet("no copy of it", HELD_MS);
+    const unreadAfter = await zoeListed("plans");
+    if (unreadAfter.unread !== unreadBefore.unread + 1 || unreadAfter.mentions !== unreadBefore.mentions + 1) {
+      throw new Error(`zoe: plans should count the reply: ${JSON.stringify({ unreadBefore, unreadAfter })}`);
+    }
+    await joiner.shot("alerts-rail-unread-thread");
 
     // Back where the run goes on: both on the plans channel. A click on the
     // Channels tab while it is open would fold the sidebar.

@@ -14,6 +14,7 @@
     "signatures.v1",
     "limits.v1",
     "moderation.v1",
-    "conversations.members.v1"
+    "conversations.members.v1",
+    "messages.read.v1"
   ]
 }

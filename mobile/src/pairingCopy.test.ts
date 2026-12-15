@@ -27,10 +27,39 @@ describe("describePairingError", () => {
     });
   });
 
+  /**
+   * A key the phone's secure store does not keep: the phone says what to do in
+   * its own language, not the store's sentence and status.
+   */
+  it("words a pairing key this phone could not save, with the advice to reset", () => {
+    const notSaved = {
+      code: "identity_not_kept",
+      message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
+    };
+
+    speak("en");
+    expect(describePairingError(notSaved)).toEqual({
+      title: "This phone couldn't save the pairing key. Reset device in Settings, then pair again.",
+      detail: "identity_not_kept",
+    });
+    speak("ko");
+    expect(describePairingError(notSaved)).toEqual({
+      title: "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요.",
+      detail: "identity_not_kept",
+    });
+  });
+
   it("keeps the sentence of every other failure", () => {
     expect(describePairingError({ code: "hub_unreachable", message: "No route" })).toEqual({
       title: "No route",
       detail: "hub_unreachable",
+    });
+    // A key store error other than a key it did not keep, such as a delete
+    // after a pairing that worked, gives no advice to reset.
+    const deleteFailed = { code: "identity_io", message: "delete the SSH key failed: refused" };
+    expect(describePairingError(deleteFailed)).toEqual({
+      title: "delete the SSH key failed: refused",
+      detail: "identity_io",
     });
     expect(describePairingError(new Error("broke"))).toEqual({ title: "Error: broke" });
   });

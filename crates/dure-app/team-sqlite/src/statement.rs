@@ -241,6 +241,11 @@ statements! {
     MESSAGES_BEFORE = message_where!(
         "conversation = ?1 AND thread_root IS ?2 AND seq < ?3 ORDER BY seq DESC LIMIT ?4"
     );
+    /// Every message of a conversation, top-level ones and replies alike.
+    EVERY_MESSAGE_AFTER =
+        message_where!("conversation = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3");
+    EVERY_MESSAGE_BEFORE =
+        message_where!("conversation = ?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3");
     ADD_MESSAGE =
         "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
                               mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,

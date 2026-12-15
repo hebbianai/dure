@@ -13,7 +13,7 @@
 //! replaces it. Every error the store answers is an error, so a key is "not
 //! there" only when the store says so.
 
-use crate::credential_store::{self, CredentialKind, CredentialStore, Holder};
+use crate::credential_store::{self, CredentialKind, CredentialStore, Holder, NotKept};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -33,6 +33,14 @@ impl fmt::Display for KeySlotError {
 }
 
 impl std::error::Error for KeySlotError {}
+
+impl KeySlotError {
+    /// The store's refusal, when the step that failed is a key the store did
+    /// not keep ([`KeySlot::write`]): a caller can say what to do about it.
+    pub fn not_kept(&self) -> Option<NotKept> {
+        self.source.get_ref()?.downcast_ref::<NotKept>().copied()
+    }
+}
 
 /// A kind of key kept in slots: the credential kind the store keeps it as,
 /// and what an error calls reading, keeping and deleting one.
@@ -99,7 +107,10 @@ impl<'a> KeySlot<'a> {
         {
             Ok(Holder::Store) => self.remove_file(),
             Ok(Holder::Caller) => write_private_file(self.path, contents),
-            Err(error) => Err(Self::failed(self.kind.keep, error)),
+            Err(error) => Err(KeySlotError {
+                operation: self.kind.keep,
+                source: io::Error::other(error),
+            }),
         }
     }
 

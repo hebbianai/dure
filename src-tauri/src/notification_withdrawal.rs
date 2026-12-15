@@ -1,17 +1,25 @@
-//! Withdrawing a notification this app delivered (#1631): a team chat alert
-//! whose message was taken down, deleted or edited is taken off the system's
-//! notification list.
+//! Withdrawing a notification this app delivered (#1631, #1937): a team chat
+//! alert whose message was taken down, deleted or edited is taken off the
+//! system's notification list.
 //!
-//! Only bundled Dure on macOS can: its notification center keeps each
-//! request's identifier, remembered here by the exact event id the renderer
-//! gave. Elsewhere notifications go through the notification plugin, which
-//! keeps no handle to remove one later, so a withdrawal answers that it is
-//! unsupported and changes nothing. The event id stays claimed either way: a
-//! withdrawn message never alerts again.
+//! The system names each notification it shows, and that name is remembered
+//! here by the exact event id the renderer gave: the request identifier
+//! bundled Dure gives macOS's notification center, or the id a freedesktop
+//! notification server answers on Linux. Unbundled macOS builds send through
+//! the installed app's bridge, which keeps no such name, so there a
+//! withdrawal answers that it is unsupported and changes nothing. The event
+//! id stays claimed either way: a withdrawn message never alerts again.
 
+#[cfg(not(target_os = "macos"))]
+use crate::freedesktop_notifications as system;
+#[cfg(target_os = "macos")]
+use crate::macos_notification_center as system;
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
+
+/// How the system names a notification it shows.
+type Delivered = system::Delivered;
 
 /// As many as the exact event dedupe keeps.
 const REMEMBERED: usize = 256;
@@ -20,27 +28,47 @@ const MAX_WITHDRAWN: usize = REMEMBERED;
 /// The longest event id a withdrawal takes.
 const MAX_EVENT_ID_BYTES: usize = 512;
 
-/// The request identifiers of the newest notifications delivered, by event id.
-#[derive(Default)]
-struct DeliveredNotifications {
+/// How the system names the newest notifications delivered, by event id.
+struct DeliveredNotifications<H> {
     order: VecDeque<String>,
-    identifiers: HashMap<String, String>,
+    identifiers: HashMap<String, H>,
     /// Event ids asked back before their notification went out: it never
     /// goes.
     early: VecDeque<String>,
 }
 
-impl DeliveredNotifications {
-    /// Notes the request a notification goes out as; false when it was
-    /// asked back already, and so must not go.
-    fn remember(&mut self, event_id: &str, identifier: &str, limit: usize) -> bool {
-        if let Some(index) = self.early.iter().position(|early| early == event_id) {
-            self.early.remove(index);
+impl<H> Default for DeliveredNotifications<H> {
+    fn default() -> Self {
+        Self {
+            order: VecDeque::new(),
+            identifiers: HashMap::new(),
+            early: VecDeque::new(),
+        }
+    }
+}
+
+impl<H> DeliveredNotifications<H> {
+    /// Whether this event's notification may go: false, once, when it was
+    /// asked back before it went.
+    fn may_go(&mut self, event_id: &str) -> bool {
+        match self.early.iter().position(|early| early == event_id) {
+            Some(index) => {
+                self.early.remove(index);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// Notes how the system names this event's notification; false when it
+    /// was asked back already, and so must not go or stay.
+    fn remember(&mut self, event_id: &str, identifier: H, limit: usize) -> bool {
+        if !self.may_go(event_id) {
             return false;
         }
         if self
             .identifiers
-            .insert(event_id.to_string(), identifier.to_string())
+            .insert(event_id.to_string(), identifier)
             .is_none()
         {
             self.order.push_back(event_id.to_string());
@@ -56,7 +84,7 @@ impl DeliveredNotifications {
     /// The identifiers delivered for these event ids, forgotten as they are
     /// given. An id not delivered yet is noted, so its notification never
     /// goes; one forgotten gives none.
-    fn take(&mut self, event_ids: &[String], limit: usize) -> Vec<String> {
+    fn take(&mut self, event_ids: &[String], limit: usize) -> Vec<H> {
         let mut taken = Vec::new();
         for event_id in event_ids {
             match self.identifiers.remove(event_id) {
@@ -79,35 +107,46 @@ impl DeliveredNotifications {
     }
 }
 
-impl DeliveredNotifications {
-    /// Whether this event is still remembered as this request: not once a
-    /// withdrawal took it.
-    fn holds(&self, event_id: &str, identifier: &str) -> bool {
+impl<H: PartialEq> DeliveredNotifications<H> {
+    /// Whether this event is still remembered as this notification: not
+    /// once a withdrawal took it.
+    fn holds(&self, event_id: &str, identifier: &H) -> bool {
         self.identifiers
             .get(event_id)
             .is_some_and(|kept| kept == identifier)
     }
 }
 
-fn delivered() -> &'static Mutex<DeliveredNotifications> {
-    static DELIVERED: OnceLock<Mutex<DeliveredNotifications>> = OnceLock::new();
+fn delivered() -> &'static Mutex<DeliveredNotifications<Delivered>> {
+    static DELIVERED: OnceLock<Mutex<DeliveredNotifications<Delivered>>> = OnceLock::new();
     DELIVERED.get_or_init(|| Mutex::new(DeliveredNotifications::default()))
 }
 
-/// Notes the request a notification goes out as, before it goes: false
-/// when it was asked back already, and so must not go.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn remember_delivered(event_id: &str, identifier: &str) -> bool {
+/// Notes how the system names this event's notification: false when it was
+/// asked back already, and so must not go, or must go again at once. A
+/// sender that names its notification before it goes notes it then; one
+/// whose system names it as it is shown notes it after.
+pub(crate) fn remember_delivered(event_id: &str, identifier: Delivered) -> bool {
     delivered()
         .lock()
         .expect("delivered notifications lock poisoned")
         .remember(event_id, identifier, REMEMBERED)
 }
 
-/// Whether a notification that went out is still remembered: false when a
-/// withdrawal took it meanwhile, while macOS was adding it.
+/// Whether this event's notification may go, for a sender that learns its
+/// name only once it is shown: false when it was asked back already.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn may_deliver(event_id: &str) -> bool {
+    delivered()
+        .lock()
+        .expect("delivered notifications lock poisoned")
+        .may_go(event_id)
+}
+
+/// Whether a notification noted before it went is still remembered: false
+/// when a withdrawal took it meanwhile, while the system was adding it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn still_delivered(event_id: &str, identifier: &str) -> bool {
+pub(crate) fn still_delivered(event_id: &str, identifier: &Delivered) -> bool {
     delivered()
         .lock()
         .expect("delivered notifications lock poisoned")
@@ -154,6 +193,7 @@ pub async fn notification_withdraw(
     }
 }
 
+/// Only bundled Dure sends through macOS's notification center.
 #[cfg(target_os = "macos")]
 fn can_withdraw(app: &tauri::AppHandle) -> bool {
     crate::desktop_notification::sends_as_dure_app(app)
@@ -161,24 +201,15 @@ fn can_withdraw(app: &tauri::AppHandle) -> bool {
 
 #[cfg(not(target_os = "macos"))]
 fn can_withdraw(_app: &tauri::AppHandle) -> bool {
-    false
+    true
 }
 
-#[cfg(target_os = "macos")]
-async fn withdraw_now(identifiers: Vec<String>) -> usize {
+async fn withdraw_now(identifiers: Vec<Delivered>) -> usize {
     let withdrawn = identifiers.len();
     if withdrawn > 0 {
-        let _ = tokio::task::spawn_blocking(move || {
-            crate::macos_notification_center::withdraw(&identifiers)
-        })
-        .await;
+        let _ = tokio::task::spawn_blocking(move || system::withdraw(&identifiers)).await;
     }
     withdrawn
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn withdraw_now(_identifiers: Vec<String>) -> usize {
-    0
 }
 
 #[cfg(test)]
@@ -187,34 +218,34 @@ mod tests {
 
     #[test]
     fn a_delivered_notification_is_found_once_by_its_event_id() {
-        let mut delivered = DeliveredNotifications::default();
+        let mut delivered = DeliveredNotifications::<&str>::default();
         assert!(delivered.remember("team:a", "dure-target-v2:a", 4));
         assert!(delivered.remember("team:b", "dure-target-v2:b", 4));
         assert_eq!(
             delivered.take(&["team:b".to_string(), "team:unknown".to_string()], 4),
-            vec!["dure-target-v2:b".to_string()]
+            vec!["dure-target-v2:b"]
         );
         assert!(delivered.take(&["team:b".to_string()], 4).is_empty());
         assert_eq!(
             delivered.take(&["team:a".to_string()], 4),
-            vec!["dure-target-v2:a".to_string()]
+            vec!["dure-target-v2:a"]
         );
         assert!(delivered.order.is_empty());
     }
 
     #[test]
     fn a_notification_taken_while_it_goes_is_no_longer_held() {
-        let mut delivered = DeliveredNotifications::default();
+        let mut delivered = DeliveredNotifications::<&str>::default();
         assert!(delivered.remember("team:d", "dure-target-v2:d", 4));
-        assert!(delivered.holds("team:d", "dure-target-v2:d"));
-        assert!(!delivered.holds("team:d", "dure-target-v2:other"));
+        assert!(delivered.holds("team:d", &"dure-target-v2:d"));
+        assert!(!delivered.holds("team:d", &"dure-target-v2:other"));
         delivered.take(&["team:d".to_string()], 4);
-        assert!(!delivered.holds("team:d", "dure-target-v2:d"));
+        assert!(!delivered.holds("team:d", &"dure-target-v2:d"));
     }
 
     #[test]
     fn a_notification_asked_back_before_it_goes_never_goes() {
-        let mut delivered = DeliveredNotifications::default();
+        let mut delivered = DeliveredNotifications::<&str>::default();
         assert!(delivered.take(&["team:c".to_string()], 4).is_empty());
         assert!(!delivered.remember("team:c", "dure-target-v2:c", 4));
         // Once: the same event later goes as any other.
@@ -225,11 +256,31 @@ mod tests {
         assert_eq!(delivered.early.len(), 4);
     }
 
+    /// A sender whose system names the notification only as it shows it
+    /// (Linux): asked first whether it may go, it notes the name after.
+    #[test]
+    fn a_notification_named_as_it_is_shown_is_kept_only_while_wanted() {
+        let mut delivered = DeliveredNotifications::<u32>::default();
+        // Asked back before it went: it never goes, once.
+        delivered.take(&["team:e".to_string()], 4);
+        assert!(!delivered.may_go("team:e"));
+        assert!(delivered.may_go("team:e"));
+        // Asked back while it went: it is not kept, so it goes again at once.
+        assert!(delivered.may_go("team:f"));
+        assert!(delivered.take(&["team:f".to_string()], 4).is_empty());
+        assert!(!delivered.remember("team:f", 7, 4));
+        assert!(delivered.identifiers.is_empty());
+        // Not asked back: kept, and found by the next withdrawal.
+        assert!(delivered.may_go("team:g"));
+        assert!(delivered.remember("team:g", 8, 4));
+        assert_eq!(delivered.take(&["team:g".to_string()], 4), vec![8]);
+    }
+
     #[test]
     fn it_remembers_only_the_newest_notifications() {
-        let mut delivered = DeliveredNotifications::default();
+        let mut delivered = DeliveredNotifications::<String>::default();
         for index in 0..6 {
-            delivered.remember(&format!("team:{index}"), &format!("id-{index}"), 4);
+            delivered.remember(&format!("team:{index}"), format!("id-{index}"), 4);
         }
         assert_eq!(delivered.identifiers.len(), 4);
         assert!(delivered.take(&["team:1".to_string()], 4).is_empty());
@@ -238,7 +289,7 @@ mod tests {
             vec!["id-5".to_string()]
         );
         // The same event again keeps one entry, with its newest request.
-        delivered.remember("team:2", "id-2b", 4);
+        delivered.remember("team:2", "id-2b".to_string(), 4);
         assert_eq!(delivered.order.len(), 3);
         assert_eq!(
             delivered.take(&["team:2".to_string()], 4),
