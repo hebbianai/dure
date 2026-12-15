@@ -9,8 +9,10 @@ const LIST: &str =
 /// that it can't read it. None may be one this backend does not have.
 #[tokio::test]
 async fn this_backend_has_every_operation_the_desktop_sends() {
-    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
     make_fixture_mutation_authority(&mut state);
+    // The desktop answers a notice only to a backend that told it one.
+    state.phone_hub.notices = crate::phone_hub::notices::Notices::new(root.path(), true);
     let list: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_str(LIST).unwrap();
     let mut sent = 0;
     for (sender, operations) in list {

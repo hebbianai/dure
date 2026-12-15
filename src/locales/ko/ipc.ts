@@ -21,6 +21,8 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.requestFailed": "에이전트 대화 요청에 실패했습니다.",
 	"ipc.agentRuntime.invalidResponse": "에이전트 런타임 응답이 올바르지 않습니다.",
 	"ipc.agentRuntime.requestFailed": "에이전트 런타임 요청에 실패했습니다.",
+	"ipc.agentNotices.invalidResponse": "에이전트 메시지 응답이 올바르지 않습니다.",
+	"ipc.agentNotices.requestFailed": "에이전트 메시지 요청에 실패했습니다.",
 	"ipc.agentConversation.deliveryUnconfirmed": "메시지 전달 여부를 확인하지 못했습니다. 다시 보내기 전에 대화를 확인하세요.",
 	"ipc.dureBackend.generationChanged": "Dure 백엔드 세대가 변경되었습니다. 같은 요청으로 다시 시도하세요.",
 	"ipc.dureBackend.operationNotListed": "이 버전의 Dure에서는 할 수 없는 작업입니다. Dure를 업데이트한 뒤 다시 시도하세요.",

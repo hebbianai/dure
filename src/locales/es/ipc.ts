@@ -21,6 +21,8 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.requestFailed": "La solicitud de conversación del agente falló.",
 	"ipc.agentRuntime.invalidResponse": "La respuesta del entorno de ejecución del agente no es válida.",
 	"ipc.agentRuntime.requestFailed": "La solicitud al entorno de ejecución del agente falló.",
+	"ipc.agentNotices.invalidResponse": "La respuesta con los mensajes de los agentes no es válida.",
+	"ipc.agentNotices.requestFailed": "La solicitud de los mensajes de los agentes falló.",
 	"ipc.agentConversation.deliveryUnconfirmed": "No se pudo confirmar la entrega del mensaje. Revisa la conversación antes de volver a enviarlo.",
 	"ipc.dureBackend.generationChanged": "La generación del backend de Dure cambió. Reintenta con la misma solicitud.",
 	"ipc.dureBackend.operationNotListed": "Esta versión de Dure no puede hacer esto. Actualiza Dure y vuelve a intentarlo.",

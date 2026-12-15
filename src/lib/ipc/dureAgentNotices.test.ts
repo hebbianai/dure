@@ -1,0 +1,202 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+	type DureAgentNoticeEventV1,
+	subscribeDureAgentNotices,
+} from "@/lib/ipc/dureAgentNotices";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+
+function envelope(result: Record<string, unknown>) {
+	return {
+		schemaVersion: 1,
+		backendId: "backend-local",
+		backendGeneration: "generation-1",
+		routeAuthority: testDureBackendRouteAuthority(
+			"backend-local",
+			"generation-1",
+		),
+		result,
+	};
+}
+
+function event(body: Record<string, unknown>) {
+	return {
+		schemaVersion: 1,
+		kind: "event",
+		subscriptionId: "agent-notices-1",
+		backendId: "backend-local",
+		backendGeneration: "generation-1",
+		event: {
+			schemaVersion: 1,
+			topic: "phone_hub.notices",
+			subscriptionRequestId: "request-1",
+			...body,
+		},
+	};
+}
+
+const SUBSCRIBER = `s.${"a".repeat(32)}`;
+
+function notice(sender: unknown = null, extra: Record<string, unknown> = {}) {
+	return {
+		subscriber: SUBSCRIBER,
+		notice: { id: "n.1", text: "Build is green", sender },
+		...extra,
+	};
+}
+
+function subscribe(
+	invokeCommand: (command: string) => Promise<unknown>,
+	channel = { onmessage: (_message: unknown) => {} },
+) {
+	const events: DureAgentNoticeEventV1[] = [];
+	const opened = subscribeDureAgentNotices(
+		"local",
+		(next) => events.push(next),
+		{
+			invokeCommand,
+			channelFactory: () => channel,
+			subscriptionId: () => "agent-notices-1",
+		},
+	);
+	return { events, opened, channel };
+}
+
+describe("subscribeDureAgentNotices", () => {
+	it("opens the backend's notice feed and reads each notice with its subscriber", async () => {
+		const channel = { onmessage: (_message: unknown) => {} };
+		const invokeCommand = vi.fn(async (command: string) => {
+			if (command === "dure_backend_subscribe") {
+				return envelope({ schemaVersion: 1, subscriber: SUBSCRIBER });
+			}
+			if (command === "dure_backend_unsubscribe") return true;
+			throw new Error(command);
+		});
+		const { events, opened } = subscribe(invokeCommand, channel);
+		const subscription = await opened;
+		expect(invokeCommand).toHaveBeenCalledWith("dure_backend_subscribe", {
+			route: { kind: "selected", profileId: "local" },
+			subscriptionId: "agent-notices-1",
+			operation: "phone_hub.notices.subscribe",
+			body: { schemaVersion: 1 },
+			channel,
+		});
+		const sender = {
+			agentId: "agent-1",
+			key: "session-1",
+			name: "Builder",
+			project: "dure",
+		};
+		channel.onmessage(event(notice(sender)));
+		channel.onmessage(event(notice(null)));
+		channel.onmessage(event({ resync: true }));
+		expect(events).toEqual([
+			{
+				kind: "notice",
+				id: "n.1",
+				text: "Build is green",
+				subscriber: SUBSCRIBER,
+				sender,
+			},
+			{
+				kind: "notice",
+				id: "n.1",
+				text: "Build is green",
+				subscriber: SUBSCRIBER,
+				sender: null,
+			},
+			{ kind: "resync" },
+		]);
+		await subscription?.close();
+	});
+
+	it("ends its trust in a notice without a subscriber, an id or a sane sender", async () => {
+		for (const malformed of [
+			notice(null, { subscriber: undefined }),
+			notice(null, { subscriber: "s 1" }),
+			{
+				subscriber: SUBSCRIBER,
+				notice: { id: "n 1", text: "x", sender: null },
+			},
+			{ subscriber: SUBSCRIBER, notice: { id: "n.1", text: 1, sender: null } },
+			{ resync: true, ...notice(null) },
+			{},
+		]) {
+			const channel = { onmessage: (_message: unknown) => {} };
+			const { events, opened } = subscribe(async (command) => {
+				if (command === "dure_backend_subscribe") {
+					return envelope({ schemaVersion: 1, subscriber: SUBSCRIBER });
+				}
+				return true;
+			}, channel);
+			await opened;
+			channel.onmessage(event(malformed));
+			expect(
+				events.map((next) => next.kind),
+				JSON.stringify(malformed),
+			).toEqual(["error"]);
+		}
+	});
+
+	it("reads a backend that does not take notices as no feed", async () => {
+		const { opened } = subscribe(async () => {
+			throw {
+				code: "backend_operation_unsupported",
+				message: "backend operation is unsupported",
+			};
+		});
+		await expect(opened).resolves.toBeNull();
+
+		const failing = subscribe(async () => {
+			throw { code: "backend_transport_unavailable", message: "down" };
+		});
+		await expect(failing.opened).rejects.toMatchObject({
+			code: "backend_transport_unavailable",
+		});
+	});
+
+	it("reads a sender out of shape as no sender, and keeps the notice", async () => {
+		const longId = `agent-workflow-${"f".repeat(64)}`;
+		const channel = { onmessage: (_message: unknown) => {} };
+		const { events, opened } = subscribe(async (command) => {
+			if (command === "dure_backend_subscribe") {
+				return envelope({ schemaVersion: 1, subscriber: SUBSCRIBER });
+			}
+			return true;
+		}, channel);
+		await opened;
+		channel.onmessage(
+			event(notice({ agentId: longId, key: longId, name: "Workflow" })),
+		);
+		for (const unread of [
+			{ agentId: "agent-1", key: "session-1" },
+			{ agentId: "agent 1", key: "session-1", name: "x" },
+			{ agentId: "a".repeat(161), key: "session-1", name: "x" },
+			{ agentId: "agent-1", key: "session 1", name: "x" },
+			{ agentId: "agent-1", key: "session-1", name: "x", project: 1 },
+		]) {
+			channel.onmessage(event(notice(unread)));
+		}
+		expect(events.map((next) => next.kind === "notice" && next.sender)).toEqual(
+			[
+				{ agentId: longId, key: longId, name: "Workflow" },
+				null,
+				null,
+				null,
+				null,
+				null,
+			],
+		);
+	});
+
+	it("refuses an opening that names no subscriber", async () => {
+		const { opened } = subscribe(async (command) => {
+			if (command === "dure_backend_subscribe") {
+				return envelope({ schemaVersion: 1 });
+			}
+			return true;
+		});
+		await expect(opened).rejects.toMatchObject({
+			code: "agent_notices_response_invalid",
+		});
+	});
+});

@@ -446,6 +446,18 @@ impl Notices {
         Ok((subscriber, receiver))
     }
 
+    /// How many apps read the notices now.
+    #[cfg(test)]
+    pub(crate) fn subscribers(&self) -> usize {
+        self.feed().subscribers.len()
+    }
+
+    /// How many notices wait for their apps' answers now.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.feed().waits.len()
+    }
+
     /// A subscriber left: no notice waits for it any longer.
     pub(crate) fn leave(&self, subscriber: &str) {
         let mut feed = self.feed();
@@ -1013,7 +1025,8 @@ pub(crate) async fn handle_subscription(
     .await
 }
 
-/// Leaves the feed however the stream ends.
+/// Leaves the feed however the stream ends. No `Debug`: the subscriber is
+/// what answers for the app.
 struct Subscribed {
     state: Arc<ServiceState>,
     subscriber: String,
@@ -1034,7 +1047,7 @@ async fn stream(
 ) -> io::Result<()> {
     let _subscribed = Subscribed {
         state: Arc::clone(&state),
-        subscriber,
+        subscriber: subscriber.clone(),
     };
     let (mut reader, mut writer) = stream.into_split();
     loop {
@@ -1048,10 +1061,14 @@ async fn stream(
         let Some(event) = event else {
             return Ok(());
         };
+        // The subscriber each event is for, so an app whose feed opened again
+        // answers under the subscriber it is now. It is a random id, read
+        // only by this backend's own user, and printed nowhere.
         let body = json!({
             "schemaVersion": 1,
             "topic": TOPIC,
             "subscriptionRequestId": request_id,
+            "subscriber": subscriber,
             "notice": {
                 "id": event.id,
                 "text": event.text,
