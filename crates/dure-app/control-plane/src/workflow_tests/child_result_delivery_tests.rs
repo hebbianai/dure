@@ -1260,7 +1260,8 @@ async fn held(
 }
 
 /// The coordinator's conversation rows that hold Dure's notice under
-/// `input_id`, with the turn each one is in.
+/// `input_id`, with the turn each one is in. Dure's input written as the
+/// person's message fails the test.
 async fn message_rows(
     state: &ServiceState,
     conversation: &AgentInteractionBindingV1,
@@ -1279,13 +1280,20 @@ async fn message_rows(
             AgentTimelineItemBodyV1::Notice { markdown, .. } => {
                 Some((row.item.turn_id.map(|turn| turn.to_string()), markdown))
             }
-            _ => None,
+            body => {
+                assert!(
+                    !body.is_turn_input(),
+                    "{input_id} is the person's message: {body:?}"
+                );
+                None
+            }
         })
         .collect()
 }
 
 /// The input ID of the one notice row in the coordinator's conversation
-/// whose text starts with `text`.
+/// whose text starts with `text`. Such text in the person's message fails
+/// the test.
 async fn message_starting(
     state: &ServiceState,
     conversation: &AgentInteractionBindingV1,
@@ -1298,9 +1306,19 @@ async fn message_starting(
     let ids: Vec<_> = page
         .rows
         .into_iter()
-        .filter(|row| {
-            matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { markdown, .. }
-                if markdown.starts_with(text))
+        .filter(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Notice { markdown, .. } => markdown.starts_with(text),
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::User,
+                markdown,
+            } => {
+                assert!(
+                    !markdown.starts_with(text),
+                    "the person's message: {markdown}"
+                );
+                false
+            }
+            _ => false,
         })
         .filter_map(|row| row.item.client_message_id.map(|id| id.to_string()))
         .collect();
@@ -2438,6 +2456,10 @@ async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader
         .await
         .unwrap();
 
+    // A read of the queue is no observation: it waits for this backend's
+    // authority, which the fixture's descriptor gives it.
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
     let state = Arc::new(state);
     let body = json!({
         "schemaVersion": 1,
@@ -2480,6 +2502,59 @@ async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader
         serde_json::to_vec(&before).unwrap()
     );
     assert!(!serde_json::to_string(&v7).unwrap().contains("notice"));
+    // The steered result is the user message main wrote, and the queued one
+    // has main's three keys and nothing else.
+    let steered = v7["page"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["item"]["clientMessageId"] == notices[0]["item"]["clientMessageId"])
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string(&steered["item"]["body"]).unwrap(),
+        serde_json::to_string(&json!({
+            "type": "message",
+            "role": "user",
+            "markdown": notices[0]["item"]["body"]["markdown"],
+        }))
+        .unwrap()
+    );
+    assert!(
+        steered["item"]["body"]["markdown"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your child Run **work-5** finished a turn")
+    );
+    let v7_queued = &v7["page"]["queuedInputs"]["inputs"][0];
+    let mut keys: Vec<_> = v7_queued.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["clientMessageId", "preview", "sequence"]);
+    assert_eq!(v7_queued["preview"], queued["preview"]);
+
+    // A read of the queue answers each reader in its own form too.
+    let queue_body = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "afterSequence": 0,
+    });
+    let read_queue = |capability: &'static str| {
+        request_over_test_connection(
+            Arc::clone(&state),
+            "agent_conversation.read_queue",
+            capability,
+            queue_body.clone(),
+        )
+    };
+    let queue_v7 = read_queue("agent_conversation.read_queue").await;
+    assert_eq!(
+        queue_v7["result"]["page"]["inputs"], v7["page"]["queuedInputs"]["inputs"],
+        "{queue_v7:#}"
+    );
+    let queue_typed = read_queue("agent_conversation.read.v8").await;
+    assert_eq!(
+        queue_typed["result"]["page"]["inputs"], typed["page"]["queuedInputs"]["inputs"],
+        "{queue_typed:#}"
+    );
     // A user message row is written as main wrote it, key for key.
     assert_eq!(
         serde_json::to_string(&AgentTimelineItemBodyV1::Message {
@@ -2506,8 +2581,25 @@ async fn a_v7_reader_reads_a_lead_with_notices_exactly_as_before_and_a_v8_reader
     assert_eq!(subscribed_typed["result"]["read"], typed);
 }
 
+/// Where the person pressed Stop.
+enum StopFrom {
+    /// The desktop or the CLI, over the backend's connection.
+    Connection,
+    /// The phone, through the hub's chat.
+    Phone,
+}
+
 #[tokio::test]
 async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_waits_again() {
+    a_dropped_notice_waits_again(StopFrom::Connection).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_on_the_phone_waits_again() {
+    a_dropped_notice_waits_again(StopFrom::Phone).await;
+}
+
+async fn a_dropped_notice_waits_again(stop: StopFrom) {
     let (_root, state, _launcher, _) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
     let lead = BusyLead::start(&state, &["work-5"]).await;
@@ -2525,22 +2617,46 @@ async fn a_notice_claude_dropped_when_the_person_stopped_the_turn_waits_again() 
     let mut state = state;
     make_fixture_mutation_authority(&mut state);
     let state = Arc::new(state);
-    let stopped = request_over_test_connection(
-        Arc::clone(&state),
-        "agent_conversation.interrupt_turn",
-        "agent_conversation.interrupt_turn",
-        json!({
-            "schemaVersion": 1,
-            "interactionSessionId": binding.interaction_session_id,
-            "runtime": binding.runtime,
-            "turnId": "child-turn",
-            "clientMessageId": "child-message",
-            "interruptRequestId": "stop-1",
-            "requestedAtMs": 10,
-        }),
-    )
-    .await;
-    assert!(stopped.get("result").is_some(), "{stopped:#}");
+    let interrupt = json!({
+        "schemaVersion": 1,
+        "interactionSessionId": binding.interaction_session_id,
+        "runtime": binding.runtime,
+        "turnId": "child-turn",
+        "clientMessageId": "child-message",
+        "interruptRequestId": "stop-1",
+        "requestedAtMs": 10,
+    });
+    match stop {
+        StopFrom::Connection => {
+            let stopped = request_over_test_connection(
+                Arc::clone(&state),
+                "agent_conversation.interrupt_turn",
+                "agent_conversation.interrupt_turn",
+                interrupt,
+            )
+            .await;
+            assert!(stopped.get("result").is_some(), "{stopped:#}");
+        }
+        StopFrom::Phone => {
+            use dure_phone_hub::agent_chat::ChatBackend as _;
+            let chats = crate::phone_hub::test_support::chat_backend(Arc::downgrade(&state));
+            let stopped = tokio::task::spawn_blocking(move || {
+                chats.request(
+                    "local",
+                    "agent_conversation.interrupt_turn",
+                    interrupt,
+                    std::time::Duration::from_secs(10),
+                )
+            })
+            .await
+            .unwrap();
+            assert!(
+                stopped.is_ok(),
+                "{:?}",
+                stopped.err().map(|failure| failure.code)
+            );
+        }
+    }
     let queue = lead.queue(&state).await;
     assert_eq!(queue.len(), 1, "{queue:#?}");
     assert!(

@@ -1547,9 +1547,7 @@ impl AgentTimelineReadV1 {
                         row
                     })
                     .collect();
-                for input in &mut page.queued_inputs.inputs {
-                    input.notice = None;
-                }
+                page.queued_inputs = page.queued_inputs.into_v7();
                 Self::Page { page }
             }
             reset => reset,

@@ -3993,7 +3993,8 @@ async fn dispatch_authorized(
             .await;
     }
     if let Some(result) = boxed_operation(|| {
-        state.agent_conversations.dispatch_as(
+        child_result_notices::serve(
+            state,
             &request.operation,
             &request.body,
             agent_conversation_api::ReadForm::of(&request.expected.required_capabilities),
@@ -4001,11 +4002,6 @@ async fn dispatch_authorized(
     })
     .await
     {
-        if request.operation == agent_conversation_api::INTERRUPT_TURN_OPERATION
-            && let Ok(interrupted) = &result
-        {
-            child_result_notices::requeue_dropped(state, interrupted).await;
-        }
         return result.map_err(agent_conversation_api_error);
     }
     match request.operation.as_str() {

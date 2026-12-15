@@ -38,7 +38,8 @@ export function agentNoticeGroups(
 	return groups;
 }
 
-/** The translation key that says what became of one child or group. */
-export function agentNoticeOutcomeKey(outcome: ChildOutcomeV1) {
-	return `agents.chat.notice.one.${outcome}` as const;
+/** The translation key that says what became of `count` children of one
+ * outcome, named together as `{names}`. */
+export function agentNoticeOutcomeKey(outcome: ChildOutcomeV1, count: number) {
+	return `agents.chat.notice.${outcome}.${count === 1 ? "one" : "other"}` as const;
 }

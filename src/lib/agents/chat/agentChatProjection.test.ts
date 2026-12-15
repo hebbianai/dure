@@ -828,7 +828,58 @@ describe("agent chat projection", () => {
 		});
 		// The chip stays on the person's prompt, and the timer counts from it.
 		expect(facts.lastUserKey).toBe("timeline:timeline-1:2");
-		expect(facts.lastUserAtMs).toBe(2000);
+		expect(facts.liveSinceMs).toBe(2000);
+	});
+
+	it("counts a turn Dure's notice began from that turn, not the person's earlier prompt", () => {
+		const transcript = page(6);
+		const row = (
+			sequence: number,
+			turn: { turnId: string; clientMessageId: string },
+			body: AgentTimelinePageV1["rows"][number]["item"]["body"],
+		): AgentTimelinePageV1["rows"][number] => ({
+			cursor: { epoch: "timeline-1", sequence },
+			item: {
+				itemId: `row-${sequence}`,
+				...turn,
+				providerMessageId: null,
+				body,
+				createdAtMs: sequence * 60_000,
+			},
+		});
+		const asked = { turnId: "turn-1", clientMessageId: "message-1" };
+		const noticed = { turnId: "turn-2", clientMessageId: "child-results-1" };
+		transcript.rows = [
+			row(1, asked, { type: "lifecycle", state: "turn_started", detail: null }),
+			row(2, asked, {
+				type: "message",
+				role: "user",
+				markdown: "Fix three issues with workers",
+			}),
+			row(3, asked, { type: "lifecycle", state: "turn_completed", detail: null }),
+			row(40, noticed, {
+				type: "lifecycle",
+				state: "turn_started",
+				detail: null,
+			}),
+			row(41, noticed, {
+				type: "notice",
+				notice: {
+					kind: "child_results",
+					parts: [
+						{ agentId: "agent-5", name: "work-5", outcome: "turn_completed" },
+					],
+					revision: "3f2a",
+				},
+				markdown: "Your child Run **work-5** finished a turn.",
+			}),
+		];
+		const facts = transcriptTailFacts(
+			projectAgentChatTranscript(transcript.rows),
+			noticed,
+		);
+		expect(facts.lastUserKey).toBe("timeline:timeline-1:2");
+		expect(facts.liveSinceMs).toBe(41 * 60_000);
 	});
 
 	it("segments consecutive tool rows into one strip without reordering", () => {

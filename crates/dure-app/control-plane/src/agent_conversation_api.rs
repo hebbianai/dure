@@ -47,9 +47,10 @@ pub const INTERRUPT_TURN_OPERATION: &str = "agent_conversation.interrupt_turn";
 pub const READ_V8_CAPABILITY: &str = "agent_conversation.read.v8";
 pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
 
-/// The form of a conversation read a client asked for. A client that names
-/// v8 sees Dure's notices typed; every other one sees the read exactly as
-/// v7 answered it, a notice being the user message it was before.
+/// The form of a conversation read a client asked for: its page, its
+/// subscription and a read of its queue. A client that names v8 sees Dure's
+/// notices typed; every other one sees them exactly as v7 answered, a notice
+/// being the user message it was before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadForm {
     V7,
@@ -422,7 +423,7 @@ where
             CREATE_OPERATION => Some(self.create(body).await),
             INSPECT_OPERATION => Some(self.inspect(body).await),
             READ_OPERATION => Some(self.read(body, form).await),
-            READ_QUEUE_OPERATION => Some(self.read_queue(body).await),
+            READ_QUEUE_OPERATION => Some(self.read_queue(body, form).await),
             INSPECT_INPUT_OPERATION => Some(self.inspect_input(body).await),
             START_TURN_OPERATION => Some(self.start_turn(body).await),
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
@@ -835,7 +836,11 @@ where
         Ok(json!({ "schemaVersion": 1, "input": self.service.inspect_input(&request).await? }))
     }
 
-    async fn read_queue(&self, body: &Value) -> Result<Value, AgentConversationApiErrorV1>
+    async fn read_queue(
+        &self,
+        body: &Value,
+        form: ReadForm,
+    ) -> Result<Value, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
@@ -845,6 +850,10 @@ where
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
         let page = self.service.read_queue(&request).await?;
+        let page = match form {
+            ReadForm::V8 => page,
+            ReadForm::V7 => page.into_v7(),
+        };
         Ok(json!({"schemaVersion": 1, "page": page}))
     }
 

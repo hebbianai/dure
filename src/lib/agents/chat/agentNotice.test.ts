@@ -54,8 +54,11 @@ describe("agent notices", () => {
 			{ outcome: "turn_completed", names: ["work-5", "Billing fix"] },
 			{ outcome: "input_required", names: ["work-7"] },
 		]);
-		expect(agentNoticeOutcomeKey("held_prompts")).toBe(
-			"agents.chat.notice.one.held_prompts",
+		expect(agentNoticeOutcomeKey("held_prompts", 1)).toBe(
+			"agents.chat.notice.held_prompts.one",
+		);
+		expect(agentNoticeOutcomeKey("held_prompts", 2)).toBe(
+			"agents.chat.notice.held_prompts.other",
 		);
 	});
 });

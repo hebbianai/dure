@@ -82,13 +82,19 @@ impl ChildResultNoticeV1 {
     /// the parent read it, so it waits again, unless a newer one waits.
     /// Returns whether it does.
     pub fn unhear(&mut self, dropped: &[AgentClientMessageIdV1]) -> bool {
+        // A steer its pass recorded and had not yet heard when the turn
+        // stopped: it waits, in no notice now.
+        if let Some(pending) = &mut self.pending {
+            if !dropped.contains(&pending.input_id) {
+                return false;
+            }
+            pending.input_id = dropped_input_id(&pending.input_id);
+            return true;
+        }
         let Some(part) = &self.heard_part else {
             return false;
         };
-        if self.pending.is_some()
-            || !dropped.contains(&part.input_id)
-            || self.heard.as_ref() != Some(&part.marker)
-        {
+        if !dropped.contains(&part.input_id) || self.heard.as_ref() != Some(&part.marker) {
             return false;
         }
         self.heard = None;
@@ -97,8 +103,7 @@ impl ChildResultNoticeV1 {
         }
         // It is in no notice now: the next one to the parent holds it.
         self.pending = self.heard_part.take().map(|mut part| {
-            part.input_id = AgentClientMessageIdV1::new(format!("{}-dropped", part.input_id))
-                .unwrap_or(part.input_id);
+            part.input_id = dropped_input_id(&part.input_id);
             part
         });
         true
@@ -142,6 +147,12 @@ impl ChildResultPendingNoticeV1 {
         }
         Ok(())
     }
+}
+
+/// Where a part a provider dropped is recorded until a notice holds it
+/// again: an ID no input is sent under.
+fn dropped_input_id(id: &AgentClientMessageIdV1) -> AgentClientMessageIdV1 {
+    AgentClientMessageIdV1::new(format!("{id}-dropped")).unwrap_or_else(|_| id.clone())
 }
 
 /// The notice that holds these parts' waiting outcomes, and the words the
@@ -324,6 +335,20 @@ mod tests {
         // A turn heard before it stays heard.
         assert_eq!(record.heard_turn.as_deref(), Some("turn_completed:epoch:1"));
         assert!(!record.unhear(std::slice::from_ref(&steered)));
+    }
+
+    /// The turn stopped between the steer and the pass that heard it.
+    #[test]
+    fn a_part_still_waiting_on_a_dropped_steer_waits_in_no_notice() {
+        let mut record = notice(Some(pending("Your child Run **work-5** needs input.")));
+        let steered = record.pending.as_ref().unwrap().input_id.clone();
+        let other = AgentClientMessageIdV1::new("child-results-2").unwrap();
+        assert!(!record.unhear(std::slice::from_ref(&other)));
+        assert!(record.unhear(std::slice::from_ref(&steered)));
+        let pending = record.pending.as_ref().unwrap();
+        assert_eq!(pending.input_id.as_str(), format!("{steered}-dropped"));
+        assert_eq!(pending.marker, "input_required:epoch:1:attention-2");
+        assert_eq!(record.heard.as_deref(), Some("turn_completed:epoch:1"));
     }
 
     fn waiting(name: &str, outcome: ChildOutcomeV1) -> ChildResultNoticeV1 {

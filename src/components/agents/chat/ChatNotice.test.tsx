@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatNotice, QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -34,8 +34,8 @@ describe("Dure's notice", () => {
 				rowKey="row-1"
 			/>,
 		);
-		const title = t("agents.chat.notice.one.turn_completed", {
-			name: "work-5",
+		const title = t("agents.chat.notice.turn_completed.one", {
+			names: "work-5",
 		});
 		expect(screen.getByText(title)).toBeTruthy();
 		// What the child wrote is behind the disclosure, never its title.
@@ -83,12 +83,34 @@ describe("Dure's notice", () => {
 		).toBeTruthy();
 		expect(
 			screen.getByText(
-				t("agents.chat.notice.one.input_required", { name: "Login provider" }),
+				t("agents.chat.notice.input_required.one", {
+					names: "Login provider",
+				}),
 			),
 		).toBeTruthy();
 		expect(
 			container.querySelector("[data-dure-notice] svg")?.getAttribute("class"),
 		).toContain("text-status-warn");
+	});
+
+	it("says what became of several children of one outcome together", () => {
+		const notice: AgentNoticeV1 = {
+			kind: "child_results",
+			parts: [
+				{ agentId: "agent-5", name: "work-5", outcome: "input_required" },
+				{ agentId: "agent-6", name: "work-6", outcome: "input_required" },
+			],
+			revision: "5d0e",
+		};
+		const { container } = render(
+			<ChatNotice notice={notice} markdown="" rowKey="row-3" />,
+		);
+		const together = t("agents.chat.notice.input_required.other", {
+			names: listOf(["work-5", "work-6"]),
+		});
+		expect(container.querySelector("summary")?.textContent).toBe(
+			`${t("agents.chat.notice.many", { count: 2 })}\u00a0· ${together}`,
+		);
 	});
 
 	it("waits in the queue with one action, which drops it", () => {

@@ -1,4 +1,5 @@
 import { Bell, BellRing, X } from "lucide-react";
+import { Fragment } from "react";
 import {
 	ChatSystemRow,
 	ChatSystemSeparator,
@@ -12,29 +13,49 @@ import {
 	agentNoticeOutcomeKey,
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 
 /** What a notice says at a glance, in this app's words: the child and what
  * became of it, or how many need a look and what became of each. Nothing a
- * child wrote is part of it. */
+ * child wrote is part of it. It wraps between its phrases, each whole
+ * where it fits, rather than cutting off what became of a child. */
 function NoticeTitle({ notice }: { notice: AgentNoticeV1 }) {
 	const groups = agentNoticeGroups(notice, useNoticeChildName());
-	const phrases = groups.map(({ outcome, names }) => (
-		<span key={outcome} className="min-w-0 truncate">
-			{t(agentNoticeOutcomeKey(outcome), { name: names.join(", ") })}
-		</span>
-	));
-	if (notice.parts.length === 1) return phrases[0];
+	const phrases = groups.map(({ outcome, names }) => ({
+		key: outcome,
+		phrase: t(agentNoticeOutcomeKey(outcome, names.length), {
+			names: listOf(names),
+		}),
+	}));
+	const said =
+		notice.parts.length === 1
+			? phrases
+			: [
+					{
+						key: "many",
+						phrase: t("agents.chat.notice.many", {
+							count: notice.parts.length,
+						}),
+					},
+					...phrases,
+				];
 	return (
-		<>
-			<span className="shrink-0">
-				{t("agents.chat.notice.many", { count: notice.parts.length })}
-			</span>
-			{phrases.flatMap((phrase, index) => [
-				<ChatSystemSeparator key={`separator-${index}`} />,
-				phrase,
-			])}
-		</>
+		<span className="min-w-0 break-words">
+			{said.map(({ key, phrase }, index) => (
+				<Fragment key={key}>
+					{index > 0 && " "}
+					<span className="inline-block max-w-full">
+						{phrase}
+						{index < said.length - 1 && (
+							<>
+								{"\u00a0"}
+								<ChatSystemSeparator />
+							</>
+						)}
+					</span>
+				</Fragment>
+			))}
+		</span>
 	);
 }
 
@@ -87,7 +108,7 @@ export function QueuedNotice({
 				aria-hidden="true"
 				className={`mr-0.5 size-3.5 shrink-0${attention ? " text-status-warn" : ""}`}
 			/>
-			<span className="flex min-w-0 flex-1 items-center gap-1">
+			<span className="min-w-0 flex-1">
 				<NoticeTitle notice={notice} />
 			</span>
 			<IconButton

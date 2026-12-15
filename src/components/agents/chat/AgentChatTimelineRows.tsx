@@ -732,7 +732,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 		: (page.latestFailure?.itemId ?? null);
 	const shimmerTurnId = shimmerTurn?.turnId;
 	const shimmerTurnClientMessageId = shimmerTurn?.clientMessageId;
-	const { lastUserKey, activeTurnRunningTool, lastUserAtMs } = useMemo(
+	const { lastUserKey, activeTurnRunningTool, liveSinceMs } = useMemo(
 		() =>
 			transcriptTailFacts(
 				transcript,
@@ -857,7 +857,7 @@ export const TranscriptContents = memo(function TranscriptContents({
 						!heldPrompts.has(shimmerTurn.clientMessageId) && (
 							<TextShimmer>{t("agents.chat.streaming")}</TextShimmer>
 						)}
-					{lastUserAtMs !== null && <LiveElapsed startedAtMs={lastUserAtMs} />}
+					{liveSinceMs !== null && <LiveElapsed startedAtMs={liveSinceMs} />}
 				</div>
 			),
 		});

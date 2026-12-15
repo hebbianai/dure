@@ -30,7 +30,8 @@ use dure_app::{
 };
 
 use crate::agent_conversation_api::{
-    AgentConversationApiErrorV1, InputState, refused_steer_requeue_id,
+    AgentConversationApiErrorV1, INTERRUPT_TURN_OPERATION, InputState, ReadForm,
+    refused_steer_requeue_id,
 };
 use crate::agent_inbox::input_intent;
 use crate::{BackendDispatchError, ServiceState, now_ms};
@@ -95,18 +96,50 @@ async fn pass(
     Ok(notice.parts.into_values().collect())
 }
 
+/// Serves one agent conversation operation for a client, a read in `form`.
+/// Whichever client stopped a turn, what Dure's notices it dropped gave the
+/// parent waits again ([`requeue_dropped`]).
+pub(crate) async fn serve(
+    state: &ServiceState,
+    operation: &str,
+    body: &serde_json::Value,
+    form: ReadForm,
+) -> Option<Result<serde_json::Value, AgentConversationApiErrorV1>> {
+    let result = state
+        .agent_conversations
+        .dispatch_as(operation, body, form)
+        .await?;
+    if operation == INTERRUPT_TURN_OPERATION
+        && let Ok(interrupted) = &result
+    {
+        requeue_dropped(state, interrupted).await;
+    }
+    Some(result)
+}
+
+/// How many times a pass that puts back what a Stop dropped is tried: each
+/// try reads the notice again, after a pass that ran meanwhile or a turn
+/// that took the waiting notice.
+const REQUEUE_TRIES: usize = 3;
+
 /// The person stopped a turn (`interrupt`, its answer), and its provider
-/// dropped the inputs it had not read yet. What a notice of Dure's among them
+/// dropped the steers it had not read yet. What a notice of Dure's among them
 /// gave the parent waits again, and is queued at once for the next turn: the
 /// stopped one may read as running until its provider reports it ended, and
-/// would drop it again. Best effort: the turn is stopped either way.
-pub(crate) async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
+/// would drop it again. The turn's own prompt is not sent again: the person
+/// stopped the turn it began. Best effort: the turn is stopped either way,
+/// and what waits again is recorded, so a later pass or a restart queues it
+/// if these tries don't.
+async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json::Value) {
     let receipt = &interrupt["receipt"];
+    let own = receipt["request"]["clientMessageId"].as_str();
     let dropped: Vec<_> = receipt["providerReceipt"]["cancelledClientMessageIds"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|id| AgentClientMessageIdV1::new(id.as_str()?).ok())
+        .filter_map(|id| id.as_str())
+        .filter(|id| Some(*id) != own)
+        .filter_map(|id| AgentClientMessageIdV1::new(id).ok())
         .collect();
     let Some(conversation) = receipt["request"]["interactionSessionId"]
         .as_str()
@@ -132,9 +165,14 @@ pub(crate) async fn requeue_dropped(state: &ServiceState, interrupt: &serde_json
             .await
             .map_err(failed)?
             .ok_or_else(|| BackendDispatchError::from("agent_conversation_not_found"))?;
-        pass(state, &binding, Vec::new(), Steering::QueueOnly)
-            .await
-            .map(|_| ())
+        let mut tries = 1;
+        loop {
+            match pass(state, &binding, Vec::new(), Steering::QueueOnly).await {
+                Ok(_) => return Ok(()),
+                Err(_) if tries < REQUEUE_TRIES => tries += 1,
+                Err(error) => return Err(error),
+            }
+        }
     };
     if let Err(error) = requeued.await {
         eprintln!(

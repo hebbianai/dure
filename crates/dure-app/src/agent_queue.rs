@@ -58,6 +58,18 @@ pub struct AgentQueuedInputPageV1 {
     pub next_after: Option<i64>,
 }
 
+impl AgentQueuedInputPageV1 {
+    /// The page as a reader before typed notices reads it: Dure's notice is
+    /// an input like any other, its text the preview.
+    #[must_use]
+    pub fn into_v7(mut self) -> Self {
+        for input in &mut self.inputs {
+            input.notice = None;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentQueueReadRequestV1 {

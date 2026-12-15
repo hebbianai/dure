@@ -147,10 +147,13 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// Capabilities whose newer form the app asks for wherever the backend
 /// declares it. A backend that predates the newer form answers the older,
 /// which the app still reads: a conversation read without typed notices
-/// (#1795).
+/// (#1795). A read of the conversation's queue has no capability of its own
+/// for them; it asks for the read's, which only a backend with typed queued
+/// notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
     ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+    ("agent_conversation.read_queue", "agent_conversation.read.v8"),
 ];
 
 /// The form of `capability` to ask a backend that declares `declared`.
@@ -187,13 +190,14 @@ mod tests {
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v8"),
             ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+            ("agent_conversation.read_queue", "agent_conversation.read.v8"),
         ] {
             assert_eq!(super::declared_form(capability, &newer), typed);
             assert_eq!(super::declared_form(capability, &older), capability);
         }
         assert_eq!(
-            super::declared_form("agent_conversation.read_queue", &newer),
-            "agent_conversation.read_queue"
+            super::declared_form("agent_conversation.inspect_input", &newer),
+            "agent_conversation.inspect_input"
         );
     }
 
