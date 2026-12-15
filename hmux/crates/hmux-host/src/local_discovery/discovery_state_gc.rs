@@ -6,6 +6,7 @@ use super::{PRESENTATION_CHECKPOINT_MAX_BYTES, PresentationCheckpoint};
 use crate::local_protocol::ProcessProof;
 use fs2::FileExt;
 use serde::Serialize;
+use serde_json::error::Category;
 #[cfg(any(unix, windows))]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -1598,10 +1599,11 @@ fn is_cold_history_directory_name(name: &str) -> bool {
     })
 }
 
-/// `Ok(None)` only when the session has no current manifest. A manifest this
-/// reader refuses, such as one a newer Hmux wrote past this build's limits or
-/// in a newer format, is an error and never counts as missing, so cleanup
-/// keeps that session.
+/// `Ok(None)` when the session has no manifest any Hmux could have written:
+/// none at all, or one that isn't JSON, as a crash can leave. Any other
+/// manifest this reader refuses (a newer version or format, more capabilities
+/// or bytes than this build accepts) or can't read is an error and never
+/// counts as missing, so cleanup keeps that session.
 fn read_current_manifest_for_gc(
     root: &DiscoveryRoot,
     session_path: &Path,
@@ -1610,7 +1612,21 @@ fn read_current_manifest_for_gc(
     if !private_storage::path_entry_exists(&manifest_path)? {
         return Ok(None);
     }
-    read_current_manifest_at(&manifest_path, root.limits()).map(Some)
+    match read_current_manifest_at(&manifest_path, root.limits()) {
+        Ok(manifest) => Ok(Some(manifest)),
+        Err(error) if manifest_is_not_json(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Every Hmux writes a manifest as one complete JSON document, so bytes that
+/// aren't JSON came from a crash or damage, not from a newer writer. Well-formed
+/// JSON in a shape this build doesn't know is a newer writer's record.
+fn manifest_is_not_json(error: &DiscoveryError) -> bool {
+    let DiscoveryError::Serialization(error) = error else {
+        return false;
+    };
+    matches!(error.classify(), Category::Syntax | Category::Eof)
 }
 
 fn candidate_manifest_matches(

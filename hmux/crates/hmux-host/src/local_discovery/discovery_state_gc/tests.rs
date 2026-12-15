@@ -1554,22 +1554,38 @@ fn kept_for_an_unreadable_manifest(
     })
 }
 
+fn exited_fixture(root: &DiscoveryRoot, session_id: &str) -> SessionDiscovery {
+    publish_exited(
+        root,
+        session_id,
+        ProcessProof {
+            process_id: 400,
+            start_marker: format!("{session_id}-host"),
+        },
+        ProcessProof {
+            process_id: 401,
+            start_marker: format!("{session_id}-provider"),
+        },
+    )
+}
+
+fn apply_gc(root: &DiscoveryRoot, policy: &DiscoveryGcPolicy) -> DiscoveryGcReport {
+    let maintenance = root.acquire_maintenance_exclusive().unwrap();
+    root.collect_garbage_locked_with_process_probe(
+        &maintenance,
+        DiscoveryGcMode::Apply,
+        policy,
+        &BTreeSet::new(),
+        |_| DiscoveryGcProcessStatus::Absent,
+    )
+    .unwrap()
+}
+
 #[test]
 fn an_older_reader_keeps_an_exited_session_whose_manifest_lists_more_than_it_accepts() {
     let temp = TempDir::new().unwrap();
     let root = root(&temp);
-    let newer = publish_exited(
-        &root,
-        "newer-host",
-        ProcessProof {
-            process_id: 300,
-            start_marker: "newer-host".into(),
-        },
-        ProcessProof {
-            process_id: 301,
-            start_marker: "newer-provider".into(),
-        },
-    );
+    let newer = exited_fixture(&root, "newer-host");
     // A newer Host lists more capabilities than a reader of this build's age
     // accepts. Only an older reader refuses its manifest.
     let mut listing = match newer.read_manifest().unwrap() {
@@ -1600,17 +1616,8 @@ fn an_older_reader_keeps_an_exited_session_whose_manifest_lists_more_than_it_acc
     assert!(read_current_manifest_at(&manifest_path, older.limits()).is_err());
     let mut policy = immediate_policy();
     policy.selection = DiscoveryGcSelection::AllEligible;
-    let maintenance = older.acquire_maintenance_exclusive().unwrap();
 
-    let report = older
-        .collect_garbage_locked_with_process_probe(
-            &maintenance,
-            DiscoveryGcMode::Apply,
-            &policy,
-            &BTreeSet::new(),
-            |_| DiscoveryGcProcessStatus::Absent,
-        )
-        .unwrap();
+    let report = apply_gc(&older, &policy);
 
     assert_eq!(report.planned_sessions, 0, "{report:?}");
     assert_eq!(report.removed_sessions, 0, "{report:?}");
@@ -1627,35 +1634,125 @@ fn an_older_reader_keeps_an_exited_session_whose_manifest_lists_more_than_it_acc
 }
 
 #[test]
-fn a_manifest_this_build_cannot_parse_is_kept_and_a_missing_one_is_still_debris() {
+fn an_older_reader_keeps_a_session_whose_manifest_is_larger_than_it_accepts() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let newer = exited_fixture(&root, "larger-manifest");
+    let manifest_bytes = fs::metadata(newer.path().join(MANIFEST_FILE_NAME))
+        .unwrap()
+        .len() as usize;
+    let older = DiscoveryRoot::open_with_limits(
+        root.path(),
+        ManifestLimits {
+            max_manifest_bytes: manifest_bytes - 1,
+            ..ManifestLimits::default()
+        },
+    )
+    .unwrap();
+
+    let report = apply_gc(&older, &immediate_policy());
+
+    assert_eq!(report.removed_sessions, 0, "{report:?}");
+    assert!(
+        kept_for_an_unreadable_manifest(&report, &older, newer.path()),
+        "{report:?}"
+    );
+    assert!(matches!(
+        newer.read_manifest(),
+        Ok(DiscoveryManifest::Exited(_))
+    ));
+}
+
+#[test]
+fn a_manifest_in_a_newer_version_or_format_is_kept() {
+    let temp = TempDir::new().unwrap();
+    let root = root(&temp);
+    let newer_version = exited_fixture(&root, "newer-version");
+    let version_path = newer_version.path().join(MANIFEST_FILE_NAME);
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&version_path).unwrap()).unwrap();
+    manifest["manifest"]["common"]["schema_version"] = serde_json::Value::from(2);
+    fs::write(&version_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let newer_format = create_empty_session(&root, "newer-format");
+    let mut record =
+        private_storage::open_new_file(&newer_format.join(MANIFEST_FILE_NAME)).unwrap();
+    record
+        .write_all(br#"{"lifecycle":"a_lifecycle_from_a_newer_hmux","manifest":{}}"#)
+        .unwrap();
+    drop(record);
+
+    let report = apply_gc(&root, &immediate_policy());
+
+    assert_eq!(report.removed_sessions, 0, "{report:?}");
+    for kept in [newer_version.path(), newer_format.as_path()] {
+        assert!(kept.exists());
+        assert!(
+            kept_for_an_unreadable_manifest(&report, &root, kept),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_that_is_not_json_is_debris_once_the_grace_period_passes() {
     let temp = TempDir::new().unwrap();
     let root = root(&temp);
     let missing = create_empty_session(&root, "missing-manifest");
-    let unparsed = create_empty_session(&root, "newer-format");
-    let mut manifest = private_storage::open_new_file(&unparsed.join(MANIFEST_FILE_NAME)).unwrap();
-    manifest
-        .write_all(br#"{"state":"a-state-from-a-newer-hmux","schemaVersion":2}"#)
-        .unwrap();
-    drop(manifest);
-    let maintenance = root.acquire_maintenance_exclusive().unwrap();
+    let truncated = exited_fixture(&root, "truncated-manifest");
+    let truncated_path = truncated.path().join(MANIFEST_FILE_NAME);
+    let whole = fs::read(&truncated_path).unwrap();
+    fs::write(&truncated_path, &whole[..whole.len() / 2]).unwrap();
+    let garbled = create_empty_session(&root, "garbled-manifest");
+    let mut record = private_storage::open_new_file(&garbled.join(MANIFEST_FILE_NAME)).unwrap();
+    record.write_all(b"{not-json").unwrap();
+    drop(record);
+    let sessions = [missing.as_path(), truncated.path(), garbled.as_path()];
+    let mut within_grace = immediate_policy();
+    within_grace.minimum_age_ms = DEFAULT_MINIMUM_AGE_MS;
+    within_grace.maximum_age_ms = DEFAULT_MAXIMUM_AGE_MS;
 
-    let report = root
-        .collect_garbage_locked_with_process_probe(
-            &maintenance,
-            DiscoveryGcMode::Apply,
-            &immediate_policy(),
-            &BTreeSet::new(),
-            |_| DiscoveryGcProcessStatus::Absent,
+    let fresh = apply_gc(&root, &within_grace);
+
+    assert_eq!(fresh.removed_sessions, 0, "{fresh:?}");
+    assert_eq!(fresh.protected_sessions, 3, "{fresh:?}");
+    assert!(fresh.diagnostics.is_empty(), "{fresh:?}");
+    assert!(sessions.iter().all(|session| session.exists()));
+
+    let expired = apply_gc(&root, &immediate_policy());
+
+    assert_eq!(expired.removed_sessions, 3, "{expired:?}");
+    assert!(sessions.iter().all(|session| !session.exists()));
+}
+
+#[test]
+fn only_bytes_that_are_not_json_count_as_a_missing_manifest() {
+    let parse = |bytes: &[u8]| {
+        DiscoveryError::Serialization(
+            serde_json::from_slice::<DiscoveryManifest>(bytes).unwrap_err(),
         )
-        .unwrap();
-
-    assert_eq!(report.removed_sessions, 1, "{report:?}");
-    assert!(!missing.exists());
-    assert!(unparsed.exists());
-    assert!(
-        kept_for_an_unreadable_manifest(&report, &root, &unparsed),
-        "{report:?}"
-    );
+    };
+    for not_json in [
+        &b""[..],
+        b"{not-json",
+        br#"{"lifecycle":"exited","manifest":{"#,
+    ] {
+        assert!(manifest_is_not_json(&parse(not_json)));
+    }
+    let refused = [
+        parse(br#"{"lifecycle":"a_lifecycle_from_a_newer_hmux","manifest":{}}"#),
+        DiscoveryError::io(
+            "read manifest",
+            Path::new(MANIFEST_FILE_NAME),
+            io::Error::other("device error"),
+        ),
+        DiscoveryError::ManifestTooLarge {
+            actual: 300 * 1024,
+            maximum: 256 * 1024,
+        },
+    ];
+    for error in refused {
+        assert!(!manifest_is_not_json(&error), "{error:?}");
+    }
 }
 
 #[test]

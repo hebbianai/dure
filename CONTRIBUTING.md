@@ -768,8 +768,8 @@ refuses a list longer than its own limit.
   and the Hmux runtime's own broker and cleanup. A reader that refuses a
   manifest acts as if that session were not there: it leaves it out of lists,
   can't attach to it and lets a new standalone session take its name. Its
-  cleanup keeps a session whose manifest it can't read; cleanup in readers
-  that predate that rule may remove the session once it has exited. A phone
+  cleanup keeps such a session; cleanup in readers that predate that rule may
+  remove it once it has exited. A phone
   counts only its hello_acks, which list no more than its own hello asked for.
 - Retiring a capability that no supported peer needs any more buys room without
   a raise.
