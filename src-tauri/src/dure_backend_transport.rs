@@ -13,9 +13,7 @@ pub(crate) mod subscription;
 
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
-use operation_capability::{
-    operation_body_capability, window_may_send, window_operation_capability, WindowRefusal,
-};
+use operation_capability::{operation_body_capability, window_may_send, WindowRefusal};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
