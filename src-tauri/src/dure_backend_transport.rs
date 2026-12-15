@@ -456,6 +456,28 @@ impl DureBackendTransportState {
     }
 }
 
+/// Each backend profile of this app's root that loses a pinned host key in
+/// Dure (`ssh::accepted`) also loses this app's own links to it: its cached
+/// request connection closes and its subscriptions connect again, which its
+/// copy now refuses. A session already attached through it (`dure attach`,
+/// its own process) stays until it closes, as the key popover says.
+pub(crate) fn end_links_of_profiles_that_lose_a_key(app: &tauri::AppHandle) {
+    use tauri::Manager as _;
+    let app = app.clone();
+    crate::ssh::accepted::tell_lost_to(move |root, profiles| {
+        if !app_root().is_ok_and(|own| own == root) {
+            return;
+        }
+        let app = app.clone();
+        let profiles = profiles.to_vec();
+        tauri::async_runtime::spawn(async move {
+            if let Some(transport) = app.try_state::<DureBackendTransportState>() {
+                transport.end_links_of_withdrawn_profiles(&profiles).await;
+            }
+        });
+    });
+}
+
 /// The Dure application root every backend request resolves profiles in.
 pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
     crate::app_home::app_root_resolution()
