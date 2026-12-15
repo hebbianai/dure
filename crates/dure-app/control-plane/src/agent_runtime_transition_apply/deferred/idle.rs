@@ -460,18 +460,20 @@ async fn capture(
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
     };
-    // The Host pass read this exact Host gone, and no rehost replaced it:
-    // there is nothing to inspect or publish.
-    if state.host_absences.archives(native) {
-        return Err("runtime_idle_host_gone".into());
-    }
-    let inspected = inspect_native_source(state, &selection, native).await;
+    // The Host pass read this exact Host gone, so a session show would show
+    // only that: all that may be left is a managed rehost's successor to
+    // publish.
+    let inspected = if state.host_absences.archives(native) {
+        None
+    } else {
+        Some(inspect_native_source(state, &selection, native).await)
+    };
     // Healthy sessions retain the existing hot path. A retired or missing
     // descriptor needs durable successor publication before idle observation.
     let needs_publication = match &inspected {
-        Ok(inspection) => inspection.is_exited_exact(),
-        Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
-        Err(_) => false,
+        None | Some(Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable)) => true,
+        Some(Ok(inspection)) => inspection.is_exited_exact(),
+        Some(Err(_)) => false,
     };
     let inspection = if needs_publication
         && crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
@@ -495,7 +497,7 @@ async fn capture(
         };
         inspect_native_source(state, &selection, native).await
     } else {
-        inspected
+        inspected.ok_or("runtime_idle_host_gone")?
     }
     .map_err(|error| error.code().to_owned())?;
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {

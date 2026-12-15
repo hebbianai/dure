@@ -322,6 +322,28 @@ mod tests {
         assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
     }
 
+    /// Recovery still owns an unfinished attempt of an Agent the Host pass
+    /// archived, so the pass still probes its Host while the owner watches it.
+    #[tokio::test]
+    async fn an_archived_agent_with_an_unfinished_attempt_is_still_probed() {
+        let mut hosts = FakeHosts::new().await;
+        let agent_id = hosts.add("a", RECOVERING).await;
+        hosts.show("a", resting(3));
+        unfinished_attempt(&hosts, &agent_id).await;
+        watch(&hosts, &agent_id, 3);
+        let authority = hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        hosts.state.host_absences.record(&authority);
+        let mut sent = BTreeSet::new();
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, NOBODY);
+        assert_eq!(hosts.probes(), [["a"]]);
+    }
+
     /// A pass forgets which Agents it watched: once the attempt settled, a
     /// failure of the same Agent is an episode like any other.
     #[tokio::test]

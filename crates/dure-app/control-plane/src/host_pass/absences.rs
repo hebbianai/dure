@@ -4,11 +4,11 @@
 //! generation its checkpoint names gone for good: the discovery root has no
 //! Host record for the session, or records that generation as exited. Neither
 //! comes back, and Resume or a rehost publishes a new generation, which the
-//! archive does not name. For [`HOLDS`] the listings that only want live
-//! runtimes (the pass's own and the idle scan's) leave an archived Agent out
-//! before any `hmux` probe or `session show`. After that the pass reads its
-//! Host once more: a Host still gone archives it again, and a healthy reading
-//! drops it, as any healthy reading of that generation does.
+//! archive does not name. For [`HOLDS`] the pass does not probe an archived
+//! Agent, and the idle scan runs no `session show` for it, only the
+//! publication of a successor a managed rehost may have left. After that the
+//! pass reads its Host once more: a Host still gone archives it again, and a
+//! healthy reading drops it, as any healthy reading of that generation does.
 //!
 //! In memory only: the fact is Hmux's, so a restarted backend reads each Host
 //! once and archives again. Nothing else reads it: the Agent stays open, and
@@ -20,11 +20,12 @@ use std::time::{Duration, Instant};
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
 
-/// How long an archived Agent stays out of the live listings before the
-/// Host pass reads its Host again.
+/// How long the Host pass leaves an archived Agent's Host unprobed before it
+/// reads it again. Measured on the backend's monotonic clock, which a
+/// sleeping computer does not advance.
 pub(crate) const HOLDS: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The Agents archived out of the live listings, each with the Host
+/// The Agents whose Host the pass leaves unprobed, each with the Host
 /// generation that is gone and since when.
 #[derive(Default)]
 pub(crate) struct HostAbsences {
@@ -109,9 +110,9 @@ impl HostAbsences {
         }
     }
 
-    /// Whether the live listings leave the Agent out: it was archived less
-    /// than [`HOLDS`] ago for the generation `authority` names, its current
-    /// one. A new generation is never archived by an older one's absence.
+    /// Whether the Agent is archived: less than [`HOLDS`] ago for the
+    /// generation `authority` names, its current one. A new generation is
+    /// never archived by an older one's absence.
     pub(crate) fn archives(&self, authority: &AgentCheckpointBindingAuthorityV1) -> bool {
         let now = self.now();
         self.absences()

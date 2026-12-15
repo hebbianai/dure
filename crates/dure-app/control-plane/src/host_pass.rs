@@ -10,10 +10,9 @@
 //!
 //! A probe that shows an Agent's exact Host generation gone for good (no Host
 //! record for its session, or that generation exited) archives the Agent
-//! ([`HostAbsences`]): the next passes probe it no more until a day has gone
-//! by or a new generation replaces it. A session a managed rehost replaced is
-//! not archived, as the idle scan still publishes its successor. A healthy
-//! reading drops an archive.
+//! ([`HostAbsences`]): the next passes do not probe it until a day has gone
+//! by or a new generation replaces it, and its readers see it as a Host that
+//! did not answer, as they did. A healthy reading drops an archive.
 //!
 //! Between two passes the same loop reads a few Agents again, for the readers
 //! that read between passes (the phone hub's watch, child-result delivery):
@@ -401,15 +400,6 @@ impl HostPass {
                 }
                 Err(_) => return Err("host_pass_store_failed"),
             };
-            // An archived Agent's Host is gone: nothing probes it and no
-            // reader is offered it, unless recovery still owns an attempt.
-            if !agent.unfinished_attempt
-                && authority
-                    .as_ref()
-                    .is_some_and(|authority| state.host_absences.archives(authority))
-            {
-                continue;
-            }
             let wanted_by = readers
                 .iter_mut()
                 .enumerate()
@@ -419,8 +409,16 @@ impl HostPass {
                         .then_some(index)
                 })
                 .collect::<Vec<_>>();
+            // An archived Agent's Host is gone: its readers see a Host that
+            // did not answer without a probe, unless recovery still owns an
+            // attempt of it.
+            let archived = !agent.unfinished_attempt
+                && authority
+                    .as_ref()
+                    .is_some_and(|authority| state.host_absences.archives(authority));
             if let Some(authority) = authority
                 && !wanted_by.is_empty()
+                && !archived
             {
                 targets.push(Target {
                     agent_id: agent.agent_id.clone(),
@@ -533,7 +531,7 @@ impl HostPass {
         let mut answered = BTreeSet::new();
         for batch in targets.chunks(BATCH as usize) {
             let probed = probe(state, batch).await?;
-            settle_absences(state, &probed).await;
+            settle_absences(state, &probed);
             let readings = probed
                 .readings
                 .into_iter()
@@ -775,59 +773,15 @@ async fn probe<'a>(state: &ServiceState, batch: &'a [Target]) -> Result<Probed<'
 
 /// Keeps the archive true to what a batch showed: drops the archive a healthy
 /// Host proves wrong, and archives each Agent whose exact Host generation is
-/// gone, unless a managed rehost replaced its session.
-async fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
+/// gone. A managed rehost's source is archived too: the idle scan still
+/// publishes its successor.
+fn settle_absences(state: &ServiceState, probed: &Probed<'_>) {
     for target in &probed.healthy {
         state.host_absences.clear(&target.authority);
     }
-    for target in unreplaced(state, &probed.gone).await {
+    for target in &probed.gone {
         state.host_absences.record(&target.authority);
     }
-}
-
-/// The gone generations whose session no managed rehost names as its source.
-/// A rehost retires its source and runs the successor elsewhere; until the
-/// store's authority names the successor, the idle scan publishes it
-/// (`publish_completed_successor_locked`), which an archived Agent never
-/// reaches. A journal that cannot be read archives nothing.
-async fn unreplaced<'a>(state: &ServiceState, gone: &[&'a Target]) -> Vec<&'a Target> {
-    use hmux_client::recovery_journal::{
-        ManagedRehostResolutionLookup, resolve_managed_rehost_current,
-    };
-
-    if gone.is_empty() {
-        return Vec::new();
-    }
-    let root = state.hmux_identity.discovery_root.clone();
-    let sources = gone
-        .iter()
-        .map(|target| {
-            let authority = &target.authority;
-            (
-                authority.runtime_workspace_id.clone(),
-                authority.binding.session_id.clone(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let Ok(unreplaced) = tokio::task::spawn_blocking(move || {
-        sources
-            .iter()
-            .map(|(workspace, session)| {
-                matches!(
-                    resolve_managed_rehost_current(&root, workspace, session),
-                    Ok(ManagedRehostResolutionLookup::NotFound)
-                )
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    else {
-        return Vec::new();
-    };
-    gone.iter()
-        .zip(unreplaced)
-        .filter_map(|(target, unreplaced)| unreplaced.then_some(*target))
-        .collect()
 }
 
 #[cfg(test)]

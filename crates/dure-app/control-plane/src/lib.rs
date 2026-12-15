@@ -792,7 +792,7 @@ struct ServiceState {
     /// The runtimes an account switch started that recovery waits on.
     native_recovery_watches: agent_recovery::TargetWatches,
     /// The native terminal Agents whose Host generation the Host pass read
-    /// gone, which the live listings leave out.
+    /// gone, which the pass leaves unprobed for a day.
     host_absences: host_pass::HostAbsences,
     stable_runtime_requests: agent_runtime_recovery::StableRuntimeRequests,
     managed_rehost_recovery_wake: Notify,

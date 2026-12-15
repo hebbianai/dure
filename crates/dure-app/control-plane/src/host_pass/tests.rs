@@ -228,6 +228,14 @@ impl FakeHosts {
         );
     }
 
+    /// How many times `hmux` ran since the last call to [`Self::probes`].
+    fn calls(&self) -> usize {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
+
     /// The Agents the Host pass archived, in Agent order.
     fn archived(&self) -> Vec<String> {
         self.state.host_absences.archived()
@@ -368,6 +376,8 @@ struct Recorder {
     ended: Option<tokio::sync::mpsc::UnboundedSender<(bool, Vec<String>)>>,
     /// The Agents the pass skipped for an unreadable authority.
     unread: Vec<String>,
+    /// The Agents the pass offered it, since a test last took them.
+    offered: Vec<String>,
 }
 
 impl Recorder {
@@ -391,9 +401,10 @@ impl HostReader for Recorder {
     fn wants(
         &mut self,
         _: &ServiceState,
-        _: &NativeTerminalAgentV1,
+        agent: &NativeTerminalAgentV1,
         _: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
+        self.offered.push(agent.agent_id.as_str().into());
         true
     }
 
@@ -849,9 +860,14 @@ async fn a_host_gone_for_good_archives_its_agent_until_it_resumes() {
     );
     assert_eq!(recorder.last(), (true, names(&["a"])));
     assert_eq!(hosts.archived(), names(&["b", "c"]));
+    recorder.offered.clear();
     read(&mut pass, &mut recorder).await;
     assert_eq!(probed_in_order(&hosts), vec![names(&["a", "d", "e", "f"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
+    // Its readers are still offered an archived Agent, which reads as a Host
+    // that did not answer, as it did before the archive.
+    recorder.offered.sort();
+    assert_eq!(recorder.offered, names(&["a", "b", "c", "d", "e", "f"]));
 
     hosts.resume("b").await;
     read(&mut pass, &mut recorder).await;
@@ -943,29 +959,39 @@ async fn a_stale_transport_host_writes_no_absence() {
     assert_eq!(hosts.archived(), Vec::<String>::new());
 }
 
-/// A managed rehost that names a session as its source runs the successor
-/// elsewhere and retires the source, so the source probes as gone while the
-/// idle scan still has the successor to publish. The pass archives no such
-/// Agent, and probes it again.
+/// The idle scan runs no `session show` for an archived Agent: the Host pass
+/// read its exact Host gone. A managed rehost may still have left a successor
+/// to publish, which it looks for in the rehost journal, as it does for a
+/// Host it reads gone itself.
 #[tokio::test]
-async fn a_source_a_managed_rehost_names_is_not_archived() {
+async fn the_idle_scan_shows_no_archived_session_but_looks_for_its_successor() {
+    use crate::agent_runtime_transition_apply::deferred::idle::hibernate_if_host_idle;
     use hmux_client::recovery_journal::{
         PreparedRecoveryIdentity, RecoveryReservationState, reserve_prepared,
     };
     use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX};
 
-    let mut hosts = FakeHosts::new().await;
-    for name in ["a", "b"] {
-        hosts.add(name, OTHER).await;
-        hosts.answer(name, probed(name, "not_found"));
-    }
+    let hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    hosts.state.host_absences.record(&authority);
+    let idle = || hibernate_if_host_idle(&hosts.state, &agent_id, 1, Duration::from_secs(60));
+    assert_eq!(idle().await, Err("runtime_idle_host_gone".to_owned()));
+    assert_eq!(hosts.calls(), 0);
+
     let operation = "recovery4_0123456789abcdef_0000000000000000000000000000000000000000000000000000000000000000";
     let RecoveryReservationState::Pending(_) = reserve_prepared(
         &hosts.state.hmux_identity.discovery_root,
         PreparedRecoveryIdentity {
             recovery_id: format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}"),
-            source_session_id: "b-session".into(),
-            source_workspace_id: "b-workspace".into(),
+            source_session_id: "a-session".into(),
+            source_workspace_id: "a-workspace".into(),
             action: MANAGED_REHOST_RECOVERY_ACTION,
             legacy_request_fingerprint: None,
         },
@@ -985,17 +1011,9 @@ async fn a_source_a_managed_rehost_names_is_not_archived() {
     .unwrap() else {
         panic!("a fresh rehost fixture must be pending")
     };
-    let mut recorder = Recorder::widening();
-    let mut pass = HostPass::default();
-    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
-        .await
-        .unwrap();
-    assert_eq!(probed_in_order(&hosts), vec![names(&["a", "b"])]);
-    assert_eq!(hosts.archived(), names(&["a"]));
-    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
-        .await
-        .unwrap();
-    assert_eq!(hosts.probes(), vec![names(&["b"])]);
+    let pending = idle().await.unwrap_err();
+    assert!(pending.contains("rehost"), "{pending}");
+    assert_eq!(hosts.calls(), 0);
 }
 
 /// A healthy reading proves an absence wrong, as when a backend read the
