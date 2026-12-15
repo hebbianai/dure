@@ -52,6 +52,9 @@ pub(crate) fn apply_pty_input(
     #[cfg(feature = "terminal-state-stream")] timing_correlation: Option<InputTimingCorrelation>,
     #[cfg(not(feature = "terminal-state-stream"))] _timing_correlation: Option<()>,
 ) -> Result<InputApplication> {
+    // A person at one of the Host's panes: its program is inspected at the
+    // first step while they are.
+    state.inspection_pace.saw_input(std::time::Instant::now());
     #[cfg(feature = "terminal-state-stream")]
     let started = std::time::Instant::now();
     loop {

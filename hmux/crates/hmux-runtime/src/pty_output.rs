@@ -52,7 +52,11 @@ pub(super) fn output_loop(state: Arc<ServerState>) {
         drop(input);
         let mut reports = OutputReports::new(&state);
         match read {
-            OutputRead::Applied(publication) => publication.publish(&state, &mut reports),
+            OutputRead::Applied(publication) => {
+                // A program that writes is inspected at the first step again.
+                state.inspection_pace.saw_output();
+                publication.publish(&state, &mut reports);
+            }
             OutputRead::MutationStopped(stop) => reports.push(OutputReport::MutationStopped(stop)),
             OutputRead::Discarded | OutputRead::Idle => {}
             OutputRead::Closed => break,
