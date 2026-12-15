@@ -340,7 +340,7 @@ export const ko: Record<string, string> = {
   "agentChat.tool.failed": "실패",
   "agentChat.tool.canceled": "중지됨",
   "agentChat.tool.unknown": "알 수 없음",
-  "agentChat.status.turnFailed": "턴이 실패했습니다.",
+  "agentChat.status.turnFailed": "응답에 실패했습니다.",
   "agentChat.status.turnCanceled": "턴이 중지되었습니다.",
   "agentChat.status.sessionFailed": "에이전트를 실행하지 못했습니다.",
   "agentChat.status.sessionExited": "에이전트가 멈췄습니다.",
