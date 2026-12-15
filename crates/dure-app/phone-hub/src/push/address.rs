@@ -39,18 +39,29 @@ struct Override {
     endpoint: String,
 }
 
-/// A request the push service serves, under its base URL.
+/// A request the push service serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Route {
     Register,
     Send,
 }
 
-impl Route {
-    fn path(self) -> &'static str {
-        match self {
-            Self::Register => "v1/register",
-            Self::Send => "v1/send",
+/// The API a request is made in: v1 for a phone that never spoke V2, v2 with
+/// its grant (#660 S3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Api {
+    V1,
+    V2,
+}
+
+impl Api {
+    /// Each request's path under the base URL.
+    fn path(self, route: Route) -> &'static str {
+        match (self, route) {
+            (Self::V1, Route::Register) => "v1/register",
+            (Self::V1, Route::Send) => "v1/send",
+            (Self::V2, Route::Register) => "v2/register",
+            (Self::V2, Route::Send) => "v2/send",
         }
     }
 }
@@ -74,10 +85,23 @@ pub(super) struct Resolved {
 }
 
 impl Resolved {
-    pub(super) fn url(&self, route: Route) -> Url {
+    pub(super) fn url(&self, api: Api, route: Route) -> Url {
         self.base
-            .join(route.path())
+            .join(api.path(route))
             .expect("a route is a relative path under a base that ends in '/'")
+    }
+
+    /// What a signed v2 request names as the service it is for, so it cannot
+    /// be replayed to another: the base URL as the service's
+    /// `DURE_PUSH_AUDIENCE` lists it, ending in '/'.
+    pub(super) fn audience(&self) -> &str {
+        self.base.as_str()
+    }
+
+    /// Whether it is the official service, which serves `/v2`: a `/v2` it
+    /// answers 404 to is never retried over `/v1`.
+    pub(super) fn official(&self) -> bool {
+        self.official
     }
 }
 

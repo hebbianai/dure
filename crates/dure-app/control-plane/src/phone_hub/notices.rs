@@ -943,7 +943,7 @@ impl PhoneHubService {
         if takers.is_empty() {
             return PhonePart::NotSent("no_phone");
         }
-        if !takers.iter().any(|device| device.registered) {
+        if !takers.iter().any(|device| device.alerted().is_some()) {
             return PhonePart::NotSent("not_registered");
         }
         let (Ok(subject), Ok(notice_id)) = (

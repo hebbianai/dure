@@ -473,7 +473,7 @@ impl AlertOwner {
         // With no service at all, sending refuses each phone for good.
         let not_taken: HashSet<String> = wanting
             .into_iter()
-            .filter(|device| !device.registered && push.configured())
+            .filter(|device| device.alerted().is_none() && push.configured())
             .map(|device| device.device_id)
             .collect();
         let stale = kind == PushKind::Done

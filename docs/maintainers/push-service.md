@@ -13,7 +13,7 @@ passes on the app's own alerts. Either way an event id goes out once. An app who
 backend does not host the hub hosts it itself and sends only while it is open.
 Every build sends to the official service, compiled in as a base URL
 (`OFFICIAL` in `crates/dure-app/phone-hub/src/push/address.rs`), and joins
-`v1/register` and `v1/send` onto it. A self-hosted service is named in
+`v1/…` or `v2/…` onto it. A self-hosted service is named in
 `$DURE_HOME/hub-push-service.json`, which the app and its backend share, so it
 holds through the hub's move to the backend and through Start over:
 `{"hub_push_service_version": 1, "endpoint": "https://…/"}`. It is read again
@@ -29,13 +29,42 @@ nothing and does not watch its agents for alerts. QA points a disposable home
 at a test service with that file, or, in a debug build, records every request
 to a file with `DURE_QA_PUSH_RECORD`.
 
-A backend sends to a phone only once the service took its registration with a
-`200`. Until then it keeps the phone's choice and asks again: about 15 s after
-no answer or a 5xx, growing to 5 min, and an hour after a refusal such as a
+Every hub's catalog advertises `push_registration: 2` (#660 S3). A phone on
+0.1.9 or later then sends `UpdatePushSubscriptionV2` with a grant on every
+foreground sync, and the hub registers it over `/v2/register`. The device
+list keeps how each phone registers (`push_api` in `hub-devices.json`,
+`push/record.rs`):
+
+- A phone that spoke V2 is sent alerts over `/v2/send` only, with its grant,
+  while the service holds that exact grant registered and the grant has not
+  ended. It is never sent anything over v1, which has no epoch to take a
+  forgotten computer back. Its `registered` (v1) stays false, so a backend
+  from before V2 sends it nothing; an app-hosted hub from before V2 still
+  sends v1 to every phone that takes alerts, which only an allowlisted
+  computer gets through. A grant the phone renews at a sync, of the same key
+  and no older epoch, keeps the registration while the service is asked.
+- **The computer never registers a V2 phone on its own.** The re-ask below and
+  the send-`403` re-ask skip it, whatever its last answer was. After a `403`
+  or a lost binding its alerts pause until the phone opens Dure again, and its
+  own sync then answers the service's challenge in the foreground, with no
+  banner.
+- A `404` on `/v2/register` falls back to `/v1/register` only for a custom
+  service, whose operator lists the computer there (`V1Fallback`). From the
+  official service it is `service_outdated`. A `/v2/send` never falls back:
+  its `404` ends the registration until the phone's next sync.
+- Grants move with the hub. A takeover moves `hub-devices.json`, written
+  owner-only and atomically, with each phone's grant and `push_api`. Start
+  over sets the whole `phone-hub/` folder aside, so grants issued to the old
+  fingerprint, which also name it, are never used again.
+
+A phone that never spoke V2 (up to 0.1.8) registers over v1, as before. A
+backend sends to it only once the service took its registration with a `200`.
+Until then it keeps the phone's choice and asks again: about 15 s after no
+answer or a 5xx, growing to 5 min, and an hour after a refusal such as a
 `403`. With no phone taken it does not watch its agents either. A `403` to an
 alert has it ask at once, once for a burst, whether the service still takes
-the phone. So a computer added to the service starts to alert within about an
-hour, or when the phone next opens Dure.
+the phone. So a computer added to the allowlist starts to alert within about
+an hour, or when the phone next opens Dure.
 
 ## Who may send
 

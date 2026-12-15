@@ -17,7 +17,7 @@ fn send_url(folder: &Path) -> Result<String, &'static str> {
     let address = Address::Home(folder.to_path_buf());
     address
         .resolve()
-        .map(|service| service.url(Route::Send).to_string())
+        .map(|service| service.url(Api::V1, Route::Send).to_string())
 }
 
 #[test]
@@ -27,11 +27,11 @@ fn without_an_override_both_routes_go_to_the_official_service() {
         .resolve()
         .unwrap();
     assert_eq!(
-        service.url(Route::Register).as_str(),
+        service.url(Api::V1, Route::Register).as_str(),
         "https://push.dureai.dev/v1/register"
     );
     assert_eq!(
-        service.url(Route::Send).as_str(),
+        service.url(Api::V1, Route::Send).as_str(),
         "https://push.dureai.dev/v1/send"
     );
     assert_eq!(
@@ -181,7 +181,11 @@ fn a_changed_override_is_read_at_the_next_use() {
 fn a_given_base_is_used_as_is_and_none_is_no_service() {
     let given = Address::Given(Some("https://push.invalid".into()));
     assert_eq!(
-        given.resolve().unwrap().url(Route::Register).as_str(),
+        given
+            .resolve()
+            .unwrap()
+            .url(Api::V1, Route::Register)
+            .as_str(),
         "https://push.invalid/v1/register"
     );
     assert_eq!(Address::Given(None).resolve(), Err(NO_SERVICE));
@@ -243,4 +247,27 @@ fn a_status_field_from_another_build_reads_as_unknown() {
     ] {
         assert_eq!(read(older.clone()), None, "{older}");
     }
+}
+
+/// The service a v2 request names is the one the push service lists: both
+/// normalize an endpoint as these shared vectors say (`readAudience`).
+#[test]
+fn the_audience_is_the_one_the_push_service_lists() {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../dure-hub-protocol/testdata/push-audience-v1.json"
+    ))
+    .unwrap();
+    for vector in vectors["vectors"].as_array().unwrap() {
+        let endpoint = vector["endpoint"].as_str().unwrap();
+        let given = Address::Given(Some(endpoint.to_owned())).resolve().unwrap();
+        assert_eq!(
+            given.audience(),
+            vector["audience"].as_str().unwrap(),
+            "{endpoint}"
+        );
+    }
+    let official = Address::Home(tempfile::tempdir().unwrap().path().to_path_buf());
+    let official = official.resolve().unwrap();
+    assert!(official.official());
+    assert_eq!(official.audience(), "https://push.dureai.dev/");
 }
