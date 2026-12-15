@@ -73,9 +73,9 @@ take one, this computer holds it for at most an hour from each time it reads
 it, and at most 16 relays from A at once; past either, it is reported to A as
 not delivered, as is what is held when B or the relay is withdrawn. Withdrawing
 A stops reading A: what A holds waits there until it expires, or until A is
-turned on again, when it is reported not delivered. A relay reaches an agent at most twice:
-this computer keeps what became of it as soon as B answers, and B finds one it
-was given before.`;
+turned on again, when it is reported not delivered. A relay reaches an agent at
+most once while B's record of it lasts: this computer keeps what became of it as
+soon as B answers, and B finds one it was given before.`;
 
 function refusal(message, code) {
   return Object.assign(new Error(message), { code });

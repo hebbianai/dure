@@ -1238,3 +1238,52 @@ async fn b_queues_a_relay_for_a_chat_agent_and_never_steers() {
         Some(AgentQueuedTurnStateV1::Queued)
     );
 }
+
+/// A relay that names the backend it came from settles not delivered before
+/// it asks for any gate: with a delivery in flight and a withdrawal queued
+/// behind it on that backend's gate, a second read of the gate would wait
+/// behind the withdrawal, which waits for the first.
+#[tokio::test]
+async fn a_relay_to_the_backend_it_came_from_settles_without_waiting_on_a_gate() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let gate = state.client_links.gate("remote-a");
+    let generation = *gate.read().await;
+    let in_flight = Arc::clone(&gate).read_owned().await;
+    let links = Arc::clone(&state.client_links);
+    let withdrawing = tokio::spawn(async move {
+        links.close_gates_while(&["remote-a"], async {}).await;
+    });
+    // The writer is queued: no new read is granted until it has been.
+    for _ in 0..200 {
+        if gate.try_read().is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(gate.try_read().is_err());
+    let held = entry(
+        9,
+        ClientOutboxRecipientV1::Relay(dure_app::ClientOutboxRelayV1 {
+            profile_id: "remote-a".into(),
+            agent_id: coordinator(),
+        }),
+        "hi",
+    );
+    let decided = tokio::time::timeout(
+        Duration::from_secs(2),
+        decide(
+            &state,
+            &consent,
+            (&gate, generation),
+            &mut held.clone(),
+            &budgets(),
+            &HashMap::new(),
+            Instant::now(),
+        ),
+    )
+    .await
+    .expect("it never waits on the gate");
+    assert_eq!(decided, NOT_DELIVERED);
+    drop(in_flight);
+    withdrawing.await.unwrap();
+}

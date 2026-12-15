@@ -18,11 +18,12 @@
 //!   within the relay's budgets, and holding A's, B's and the relay's gates,
 //!   so a withdrawal of any of them waits for it and nothing goes after.
 //!
-//! A relay is given at most twice. B finds one it was given before by its
-//! digest, whichever Session or conversation took it, and this computer
-//! keeps the outcome as soon as B answers, so only a crash between B's
-//! answer and that record makes it ask B again, and B still finds it there.
-//! What isn't covered is a message B accepted whose record on B was lost.
+//! A relay is given at most once while B's record of it lasts. B finds one
+//! it was given before by its digest, whichever Session or conversation
+//! took it, and this computer keeps the outcome as soon as B answers, so
+//! only a crash between B's answer and that record makes it ask B again,
+//! and B still finds it there. A message B accepted whose record on B was
+//! lost could be given again.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -249,12 +250,6 @@ pub(crate) async fn decide(
     if let Some(until) = waiting.get(&lane) {
         return wait(*until);
     }
-    // The relay's budget is spent on every attempt, delivered or not: it
-    // bounds how often this computer reaches B for A.
-    let ready = lock(budgets).relay_ready_at(to, now);
-    if ready > now {
-        return wait(ready);
-    }
     let not_delivered = || {
         keep(
             state,
@@ -263,6 +258,18 @@ pub(crate) async fn decide(
             ClientLinkDeliveryOutcomeV1::NotDelivered,
         )
     };
+    // A relay to the backend it came from is no relay: no consent can hold
+    // for it. It settles before any gate or budget is touched, so A's gate
+    // is never asked for twice.
+    if to == from {
+        return not_delivered().await;
+    }
+    // The relay's budget is spent on every attempt, delivered or not: it
+    // bounds how often this computer reaches B for A.
+    let ready = lock(budgets).relay_ready_at(to, now);
+    if ready > now {
+        return wait(ready);
+    }
     // A child's result is never relayed.
     let ClientOutboxContentV1::Message { text } = &entry.content else {
         return not_delivered().await;
@@ -284,6 +291,9 @@ pub(crate) async fn decide(
         ),
     ];
     gates.sort_by(|left, right| left.0.cmp(&right.0));
+    // One read of each gate: a second read of one held, behind a writer
+    // that waits for the first, would never be granted.
+    gates.dedup_by(|right, left| right.0 == left.0);
     let mut open = Vec::with_capacity(gates.len());
     for (name, gate) in gates {
         open.push((name, gate.read_owned().await));
