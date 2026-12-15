@@ -8,6 +8,7 @@ pub use command::{CommandSpec, OutputLimitAction};
 mod input;
 #[cfg(unix)]
 pub mod launch_umask;
+pub mod launcher_environment;
 mod platform;
 mod supervisor;
 

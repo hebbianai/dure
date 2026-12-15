@@ -9,9 +9,11 @@
 # removed.
 #
 # With DURE_LINUX_SMOKE_TERMINAL=1 it also opens a terminal pane and runs a
-# command and `dure ls` there, writing a proof file. The Dure CLI the app
-# installed opens that pane in a new Space and types into it through the app's
-# own pane actions, so the step does not depend on the first-run screen's layout.
+# command, `python3 -c 1` and `dure ls` there, writing a proof file. The Dure
+# CLI the app installed opens that pane in a new Space and types into it through
+# the app's own pane actions, so the step does not depend on the first-run
+# screen's layout. The terminal, and the managed agent of the agent step, must
+# get the person's environment: nothing the AppImage launcher set for the app.
 #
 # usage: linux-package-smoke.sh <AppImage or installed dure executable>
 #   DISPLAY                     required, for example from `xvfb-run -a`
@@ -49,6 +51,10 @@ seconds=${DURE_LINUX_SMOKE_SECONDS:-120}
 evidence=${DURE_LINUX_SMOKE_EVIDENCE:-}
 terminal=${DURE_LINUX_SMOKE_TERMINAL:-0}
 agent=${DURE_LINUX_SMOKE_AGENT:-0}
+if [ "$terminal" = 1 ] && ! command -v python3 >/dev/null 2>&1; then
+  echo "the terminal step runs python3; install it" >&2
+  exit 2
+fi
 if [ "$agent" = 1 ]; then
   [ "$terminal" = 1 ] || {
     echo "the agent step runs in the terminal pane; set DURE_LINUX_SMOKE_TERMINAL=1" >&2
@@ -65,6 +71,7 @@ if [ "$agent" = 1 ]; then
 fi
 root=$(mktemp -d "${TMPDIR:-/tmp}/dure-linux-smoke.XXXXXX")
 app_pid=
+appdir=
 discovery="$root/discovery"
 proof="$root/terminal-proof"
 
@@ -101,6 +108,27 @@ owned_hmux_processes() {
       hmux | hmux-runtime) echo "$pid" ;;
     esac
   done
+}
+
+# The AppImage's own folder, as its launcher gave it to the app; empty for an
+# installed package.
+launcher_appdir() {
+  for pid in $(owned_processes); do
+    { tr '\0' '\n' <"/proc/$pid/environ"; } 2>/dev/null | sed -n 's/^APPDIR=//p'
+  done | head -n 1
+}
+
+# Fails when the NUL-separated environment in $2, of the process named in $1,
+# has a variable naming the AppImage or a value inside its folder.
+require_person_environment() {
+  environment=$(tr '\0' '\n' <"$2") || fail "could not read the environment of $1"
+  found=$(printf '%s\n' "$environment" | grep -E '^(APPDIR|APPIMAGE|ARGV0|OWD)=' || true)
+  if [ -n "$appdir" ]; then
+    found="$found
+$(printf '%s\n' "$environment" | grep -F "$appdir" || true)"
+  fi
+  found=$(printf '%s\n' "$found" | sed -n 's/=.*//p' | sort -u | tr '\n' ' ')
+  [ -z "$found" ] || fail "$1 has the AppImage launcher's environment: $found"
 }
 
 screenshot() {
@@ -219,6 +247,7 @@ if grep -q 'backend reconcile failed' "$root/app.log"; then
   fail "the app reported a backend failure"
 fi
 geometry=$(xdotool getwindowgeometry "$window" | tr '\n' ' ')
+appdir=$(launcher_appdir)
 screenshot started
 
 # Run the Dure CLI the app installed against the app, from outside it, and print
@@ -276,8 +305,9 @@ if [ "$terminal" = 1 ]; then
     sleep 2
     elapsed=$((elapsed + 2))
   done
-  # The shell, then the Dure CLI the app installed, as a user would run it.
-  type_in_terminal "{ echo \$((6*7)); command -v dure; dure ls; echo dure-exit=\$?; } > $proof 2>&1" ||
+  # The shell, Python, then the Dure CLI the app installed, as a user would run
+  # them; and the environment the terminal's shell started with.
+  type_in_terminal "{ echo \$((6*7)); command -v dure; python3 -c 1; echo python-exit=\$?; cp /proc/\$\$/environ $root/terminal-environ; dure ls; echo dure-exit=\$?; } > $proof 2>&1" ||
     fail "the terminal pane did not take the command"
   elapsed=0
   until grep -q '^dure-exit=' "$proof" 2>/dev/null; do
@@ -296,8 +326,10 @@ if [ "$terminal" = 1 ]; then
     "$root/"*) ;;
     *) fail "dure in the terminal is not the Dure CLI the app installed: $(cat "$proof")" ;;
   esac
+  grep -qx 'python-exit=0' "$proof" || fail "python3 failed in the terminal: $(cat "$proof")"
+  require_person_environment "the terminal" "$root/terminal-environ"
   grep -qx 'dure-exit=0' "$proof" || fail "dure ls failed in the terminal: $(cat "$proof")"
-  terminal_result="command and dure ls ran in an Hmux terminal pane"
+  terminal_result="command, python3 and dure ls ran in an Hmux terminal pane"
 fi
 
 agent_result=skipped
@@ -339,6 +371,7 @@ if [ "$agent" = 1 ]; then
   done
   sed -n '/^run-exit=/,$p' "$agent_proof" | grep -q 'smoke-agent' ||
     fail "dure ls does not list the started agent: $(cat "$agent_proof")"
+  require_person_environment "the managed agent" "/proc/$provider/environ"
   sleep 5
   screenshot agent
   agent_result="managed agent smoke-agent started (provider pid $provider)"

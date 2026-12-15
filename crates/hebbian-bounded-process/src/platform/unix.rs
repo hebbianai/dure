@@ -139,6 +139,8 @@ fn spawn_unix_bound_command(
         .process_group(0);
     if specification.clears_environment() {
         command.env_clear();
+    } else {
+        crate::launcher_environment::restore(&mut command);
     }
     command.envs(specification.environment().iter().cloned());
     if let Some(directory) = specification.current_directory() {

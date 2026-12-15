@@ -86,7 +86,7 @@ Every smoke through the app runner builds it.
 | Mobile | `pnpm test:mobile-simulator` | Apple silicon, app runner | Xcode and its iOS Simulator |
 | | `pnpm test:mobile-android` | Apple silicon, app runner | a JDK and the Android SDK in `ANDROID_HOME` (default `~/Library/Android/sdk`) with build-tools 35.0.0, platform android-35, the emulator and the android-35 arm64-v8a Google Play system image; it creates its own emulator and adb server |
 | Windows desktop | `pnpm app:windows:doctor`, `pnpm app:windows:verify` | Windows x86_64 | see [Windows and Linux desktop](../../CONTRIBUTING.md#windows-and-linux-desktop) |
-| Linux desktop | `pnpm app:linux:doctor`, then `sh scripts/qa/linux-package-smoke.sh <AppImage or installed dure>` | Linux | a display (`xvfb-run -a`), `xdotool`, `setsid` and `jq`; with `DURE_LINUX_SMOKE_AGENT=1`, the fake `claude` first on `PATH` |
+| Linux desktop | `pnpm app:linux:doctor`, then `sh scripts/qa/linux-package-smoke.sh <AppImage or installed dure>` | Linux | a display (`xvfb-run -a`), `xdotool`, `setsid` and `jq`; with `DURE_LINUX_SMOKE_TERMINAL=1`, python3; with `DURE_LINUX_SMOKE_AGENT=1`, the fake `claude` first on `PATH` |
 | Frontend performance | `pnpm perf:frontend`, `pnpm perf:desktop-stress` | any OS | Playwright's Chromium |
 
 A smoke that cannot run says what it is missing, and most check their platform
