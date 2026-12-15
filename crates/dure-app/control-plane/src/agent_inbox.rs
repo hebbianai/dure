@@ -45,6 +45,11 @@ pub(crate) struct InboxMessage {
     /// claimed sender (#1799). Never a request's claim.
     pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
+    /// Whether a Chat shows it as Dure's notice of who it is from: a
+    /// Message from an agent on another backend (#1799). A child Run's
+    /// result from there is not one yet, since that notice would say what
+    /// became of the Run; it reads as its framed text.
+    pub(crate) chat_notice: bool,
 }
 
 /// When a conversation's agent hears a Message.
@@ -146,7 +151,12 @@ impl AgentInbox {
                     message.ids.input_id,
                     message.markdown,
                     message.hearing,
-                    message.from.as_ref().and_then(notice_sender).as_ref(),
+                    message
+                        .from
+                        .as_ref()
+                        .filter(|_| message.chat_notice)
+                        .and_then(notice_sender)
+                        .as_ref(),
                 )
                 .await
             }
@@ -249,9 +259,8 @@ async fn open_message(
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
 /// or only in a turn of its own
 /// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
-/// Gives the conversation's agent `input`. A Message from someone, which
-/// waits for a turn of its own, waits as Dure's notice of who it is from
-/// (#1799); the agent's input is `input`, as this backend framed it.
+/// One `from` someone waits as Dure's notice of who it is from (#1799);
+/// the agent's input is `input`, as this backend framed it.
 async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,

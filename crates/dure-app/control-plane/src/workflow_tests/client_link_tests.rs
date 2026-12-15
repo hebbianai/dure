@@ -1678,6 +1678,9 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    // A child Run's result is no remote message: it reads as its framed
+    // text, since a notice of it would say what became of the Run (#1799).
+    assert_eq!(queued[0].notice, None);
     keeper.abort();
 }
 

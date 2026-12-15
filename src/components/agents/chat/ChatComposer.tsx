@@ -144,10 +144,9 @@ export function ChatComposer({
 	const failureAsksForModel =
 		!session.activeTurn &&
 		pageFailure !== undefined &&
-		presentTurnFailure(
-			pageFailure.reason,
-			pageFailure.cause,
-		).recoveries.includes("choose_model");
+		presentTurnFailure(pageFailure.reason, pageFailure.cause).recoveries.includes(
+			"choose_model",
+		);
 	const [submittingAuthority, setSubmittingAuthority] = useState<string | null>(
 		null,
 	);
@@ -219,31 +218,16 @@ export function ChatComposer({
 		),
 	];
 	blockedRef.current = disabled || replacementInFlight || draftMoving;
-	const {
-		deferSubmit,
-		attachments,
-		clear: clearAttachments,
-		remove: removeAttachment,
-		inputProps: attachmentInput,
-	} = usePromptAttachments({
+	const { deferSubmit, attachments, clear: clearAttachments, remove: removeAttachment, inputProps: attachmentInput } = usePromptAttachments({
 		attachments: composed.attachments,
 		setAttachments,
-		scope:
-			disabled || replacementInFlight || draftMoving || !authority
-				? null
-				: `${authority}:${draftEpoch}`,
-		unavailable:
-			attachmentTarget.kind === "unavailable"
-				? t("agents.chat.attachmentUnavailable")
-				: undefined,
-		imageName: (ext, index) =>
-			`pasted-${session.page?.finalCursor.sequence ?? 0}-${index + 1}.${ext}`,
+		scope: disabled || replacementInFlight || draftMoving || !authority ? null : `${authority}:${draftEpoch}`,
+		unavailable: attachmentTarget.kind === "unavailable" ? t("agents.chat.attachmentUnavailable") : undefined,
+		imageName: (ext, index) => `pasted-${session.page?.finalCursor.sequence ?? 0}-${index + 1}.${ext}`,
 		onText: (text) => setDraft((current) => current + text),
 		onError: (message) => setAttachmentError({ message }),
 		onAttach: () => setAttachmentError(null),
-		onReadyToSubmit: () => {
-			void submit();
-		},
+		onReadyToSubmit: () => { void submit(); },
 	});
 	useEffect(
 		() => () => {
@@ -306,8 +290,7 @@ export function ChatComposer({
 			// The model picker is locked while a turn runs, and a provider
 			// command must not be steered into one as plain text.
 			const { command } = resolution;
-			const waitsForTurn =
-				command.kind === "provider" || command.id === "model";
+			const waitsForTurn = command.kind === "provider" || command.id === "model";
 			if (waitsForTurn && (session.sending || session.activeTurn)) {
 				setCommandNotice(t("agents.chat.commandBusy", { name: command.name }));
 				return;
@@ -457,9 +440,7 @@ export function ChatComposer({
 
 	const commandQuery = inputDisabled ? null : slashCommandQuery(draft);
 	const paletteCommands =
-		commandQuery === null
-			? []
-			: matchSlashCommands(slashCommands, commandQuery);
+		commandQuery === null ? [] : matchSlashCommands(slashCommands, commandQuery);
 	const palette = useComposerPalette({
 		items: paletteCommands,
 		draft,
@@ -515,9 +496,7 @@ export function ChatComposer({
 					)}
 					{session.actionError && !exitedSendReturning && (
 						<ChatAlert className="mb-2 flex-wrap items-center">
-							<ActionErrorText
-								presentation={presentActionError(session.actionError)}
-							/>
+							<ActionErrorText presentation={presentActionError(session.actionError)} />
 							{!session.retryTurnAvailable && (
 								<IconButton
 									title={t("common.close")}
@@ -736,8 +715,7 @@ export function ChatComposer({
 							catalog={historyFacts.catalog}
 							catalogSource={catalogSource}
 							busy={
-								disabled ||
-								draftMoving ||
+								disabled || draftMoving ||
 								replacementInFlight ||
 								submissionInFlight ||
 								session.sending ||
@@ -756,12 +734,7 @@ export function ChatComposer({
 					<AgentSlackShare
 						key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
 						identity={session.draftIdentity}
-						disabled={
-							disabled ||
-							draftMoving ||
-							replacementInFlight ||
-							session.phase !== "ready"
-						}
+						disabled={disabled || draftMoving || replacementInFlight || session.phase !== "ready"}
 					/>
 				</>
 			}

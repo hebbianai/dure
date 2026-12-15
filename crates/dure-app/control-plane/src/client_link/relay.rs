@@ -144,6 +144,7 @@ async fn deliver_here(
                 markdown,
                 from: Some(relayed_sender(&request.from_profile_id)),
                 hearing: Hearing::OwnTurn,
+                chat_notice: true,
             },
         )
         .await;

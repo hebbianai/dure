@@ -849,6 +849,7 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
         markdown: "The worker finished: PR opened.".into(),
         from: None,
         hearing: crate::agent_inbox::Hearing::NextStep,
+        chat_notice: false,
     })
     .await;
 }
@@ -877,6 +878,7 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
             ),
         )),
         hearing: crate::agent_inbox::Hearing::OwnTurn,
+        chat_notice: true,
     })
     .await;
 }
