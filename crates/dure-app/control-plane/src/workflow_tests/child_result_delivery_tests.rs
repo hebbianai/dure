@@ -2666,6 +2666,7 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
                     "agent_conversation.interrupt_turn",
                     interrupt,
                     std::time::Duration::from_secs(10),
+                    None,
                 )
             })
             .await

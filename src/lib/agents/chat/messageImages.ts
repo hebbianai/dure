@@ -39,17 +39,21 @@ export interface PresentedMessageFile {
 
 /** A person's message as its bubble shows it. The images are the ones the
  * message holds (`images`), then the image files the composer attached by
- * reference; every other attached file shows by name (`files`). The
- * reference lines leave the text (`splitPromptAttachments`). An `[Image #N]`
- * token that stands for a shown image leaves the text too, so the thumbnail
- * takes its place; a token with no image stays as written. */
+ * reference; every other attached file shows by name (`files`). Files the
+ * composer uploaded to a Host (`filesHost`, its name) stay there, where the
+ * app cannot read them back: their images are counted (`imagesOnHost`), not
+ * shown. The reference lines leave the text (`splitPromptAttachments`). An
+ * `[Image #N]` token that stands for a shown image leaves the text too, so
+ * the thumbnail takes its place; a token with no image stays as written. */
 export function presentUserMessage(
 	markdown: string,
 	images: readonly MessageImageV1[] = [],
+	filesHost?: string,
 ): {
 	text: string;
 	images: PresentedMessageImage[];
 	files: PresentedMessageFile[];
+	imagesOnHost?: { host: string; count: number };
 } {
 	const { body, attachments } = splitPromptAttachments(markdown);
 	const shown = new Set(
@@ -61,14 +65,21 @@ export function presentUserMessage(
 			source: { kind: "chat_attachment" as const, path },
 			fileName,
 		}));
+	const imagesOnHost =
+		filesHost !== undefined && attachedImages.length > 0
+			? { host: filesHost, count: attachedImages.length }
+			: undefined;
 	return {
 		text: withoutImageTokens(body, shown),
-		images: [...images, ...attachedImages].map((image, position) => ({
-			...image,
-			key: `${position}:${JSON.stringify(image.source)}`,
-		})),
+		images: [...images, ...(imagesOnHost ? [] : attachedImages)].map(
+			(image, position) => ({
+				...image,
+				key: `${position}:${JSON.stringify(image.source)}`,
+			}),
+		),
 		files: attachments
 			.filter(({ fileName }) => !isShownImageFile(fileName))
 			.map(({ path, fileName }) => ({ fileName, path })),
+		...(imagesOnHost ? { imagesOnHost } : {}),
 	};
 }

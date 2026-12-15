@@ -277,7 +277,7 @@ impl PhoneHubRequests for Transport {
         body: Value,
     ) -> Result<Value, BackendHubError> {
         self.0
-            .request_result(LOCAL_PROFILE, operation, body)
+            .request_result(LOCAL_PROFILE, operation, body, None)
             .await
             .map_err(|error| BackendHubError::from_transport(&error))
     }

@@ -8,12 +8,6 @@ const EVENT_OBSERVATION_API_VERSION =
 const KIND = "dure.orchestration_event_observation";
 const METHOD = "events.inspect.exact-session";
 const MAX_SESSION_BYTES = 16 * 1024;
-const HELP = `Usage: dure orchestration events-canary --session-file PATH [--backend ID] [--after N] [--limit N] [--timeout-ms N] [--json]
-
-Observe an existing exact session without enrolling, acknowledging, or repairing it.
-The file must contain WorkflowSessionGenerationV1 from the selected session receipt.
-Defaults: after=0, limit=10 (maximum 128), timeout-ms=10000 (maximum 30000).
-An empty window does not certify prompt delivery or a usable pane.`;
 const SESSION_KEYS = [
   "sessionId",
   "workspaceId",
@@ -186,10 +180,6 @@ export async function runEventCanaryCommand(
     request = requestOrchestration,
   } = {},
 ) {
-  if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
-    output(`${HELP}\n`);
-    return 0;
-  }
   try {
     const options = parseArguments(args);
     const session = readSession(options["--session-file"]);

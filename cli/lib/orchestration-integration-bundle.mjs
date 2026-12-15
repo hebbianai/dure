@@ -79,6 +79,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "app-ssh-host-key-wait.mjs",
   "command-help.mjs",
   "client-commands-help.mjs",
+  "backend-host-links.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

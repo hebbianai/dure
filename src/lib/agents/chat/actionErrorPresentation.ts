@@ -24,6 +24,9 @@ export interface ActionErrorPresentation {
 	readonly message: string;
 	/** The raw backend token, kept when it is not already the message. */
 	readonly detail?: string;
+	/** What the system said, in its own words, without its code: a quieter
+	 * line under the sentence. */
+	readonly cause?: string;
 	/** When the action failed, where that is known. */
 	readonly atMs?: number;
 }
