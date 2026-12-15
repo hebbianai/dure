@@ -41,6 +41,7 @@ import {
   verifyUpdaterSignature,
 } from "../cli/lib/updater-signature.mjs";
 import {
+  LINUX_BACKEND_PAYLOAD_ROOT,
   LINUX_BACKEND_PAYLOADS,
   RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
   verifyUpdaterSignature as verifyPublishedSignature,
@@ -159,10 +160,7 @@ describe("the installer's fixed parts", () => {
   });
 
   it("unpacks the payload's top entry that Linux packaging writes", () => {
-    const packaging = readFileSync(new URL("./linux-release-packages.mjs", import.meta.url), "utf8");
-    expect(packaging).toContain('const DURE_CLI = "resources/dure-cli";');
-    expect(packaging).toContain("const top = path.basename(DURE_CLI);");
-    expect(BACKEND_PAYLOAD_ROOT).toBe("dure-cli");
+    expect(BACKEND_PAYLOAD_ROOT).toBe(LINUX_BACKEND_PAYLOAD_ROOT);
   });
 });
 

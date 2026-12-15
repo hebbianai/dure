@@ -383,6 +383,24 @@ describe("a publish reuses a verify receipt only for the same, unchanged draft",
     expect(reuse(receipt, values)).toEqual({ mismatch: field });
   });
 
+  test("reuses a Linux draft's receipt with both backend payloads or neither, never one", () => {
+    const linuxDraft = (backend) => {
+      const named = releaseAssetNames(tag, { linux: true, backend }).map((name, index) => ({
+        name, size: index + 1, digest: `sha256:${String(index % 10).repeat(64)}`,
+      }));
+      const release = { ...draft, assets: named.map((asset, index) => ({ id: index + 1, ...asset, state: "uploaded" })) };
+      return { named, release };
+    };
+    for (const backend of [true, false]) {
+      const { named, release } = linuxDraft(backend);
+      const receipt = verified({ assets: named, release });
+      expect(reuse(receipt, { linux: true, release })).toEqual({ assets: named });
+    }
+    const { named, release } = linuxDraft(true);
+    const half = named.filter((asset) => !asset.name.startsWith("Dure_backend_0.2.29_linux_x86_64"));
+    expect(reuse(verified({ assets: half, release }), { linux: true, release })).toEqual({ mismatch: "assets" });
+  });
+
   test("names the asset of a draft that changed since the verify", () => {
     const changed = (remote) => ({ release: { ...draft, assets: remote } });
     const [first] = draft.assets;

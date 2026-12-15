@@ -535,8 +535,9 @@ How the packages are made:
    architectures' packages in parallel within 10 minutes, retrying once (a
    stalled download once used the job's whole two hours, #836). The download
    action checks each archive's digest, and signing refuses anything but this
-   version's four packages and two backend payloads as regular nonempty files.
-   It signs the six files with the existing
+   version's four packages and two backend payloads as regular nonempty files
+   (a source from before the payloads builds the four packages alone).
+   It signs them with the existing
    `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
    through the pinned Tauri CLI, checks every signature against the tag's
    updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`

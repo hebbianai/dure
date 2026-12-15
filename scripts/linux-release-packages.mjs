@@ -13,8 +13,9 @@
 //     - Debian package: add the staged Dure CLI payload through dpkg-deb.
 //     - Backend payload: the staged Dure CLI payload alone, as a gzip tar in
 //       <bundle-root>/backend, which `dure backend install` sends to a Linux
-//       host in place of the whole Debian package; check it unpacks to that
-//       payload.
+//       host in place of the whole Debian package. Written anew on every run
+//       and checked to unpack to exactly that payload before it replaces the
+//       previous one.
 //     Tauri's own copies cannot carry the payload: its Debian archive writer
 //     follows symbolic links (and fails on a linked directory), and linuxdeploy
 //     would rewrite the payload's executables. The payload goes to the app's
@@ -25,7 +26,8 @@
 //     backend payload written for this version and architecture.
 //   sign <package-directory> <new-output-directory>
 //     On the signing host: check that exactly this version's packages and
-//     backend payloads arrived as regular nonempty files, then sign every one
+//     backend payloads (or, from a source before them, the packages alone)
+//     arrived as regular nonempty files, then sign every one
 //     with the updater key from the environment through the pinned Tauri CLI,
 //     check each signature against this commit's updater public key and write
 //     them plus signatures. Key material only ever reaches the Tauri CLI's
@@ -40,9 +42,11 @@ import { fileURLToPath } from "node:url";
 import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
 import {
+  LINUX_BACKEND_PAYLOAD_ROOT,
   LINUX_BACKEND_PAYLOADS,
   linuxReleaseAssetNames,
   verifyUpdaterSignature,
+  withBackendPayloads,
 } from "./lib/public-release-contract.mjs";
 
 /** Where the bundle root keeps each format, and its file name's ending. */
@@ -56,10 +60,11 @@ function readConfig(root) {
   return JSON.parse(fs.readFileSync(path.join(root, "src-tauri/tauri.conf.json"), "utf8"));
 }
 
-/** This version's packages and backend payloads, of one architecture or all. */
-const packagesFor = (version, arch) => [
+/** This version's packages and, unless `backend` is false, its backend
+ * payloads, of one architecture or all. */
+const packagesFor = (version, arch, { backend = true } = {}) => [
   ...LINUX_UPDATER_PACKAGES.map((entry) => ({ ...entry, format: entry.platform.split("-").at(-1) })),
-  ...LINUX_BACKEND_PAYLOADS.map((entry) => ({ ...entry, format: "backend" })),
+  ...(backend ? LINUX_BACKEND_PAYLOADS : []).map((entry) => ({ ...entry, format: "backend" })),
 ].filter((entry) => !arch || entry.arch === arch).map((entry) => ({ ...entry, name: entry.file(version) }));
 
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
@@ -69,7 +74,7 @@ const ELF_MACHINE = { x86_64: 62, aarch64: 183 };
 
 // stage-dure-cli.mjs writes the payload here; the package carries it at the
 // same path below the app's resource directory.
-const DURE_CLI = "resources/dure-cli";
+const DURE_CLI = `resources/${LINUX_BACKEND_PAYLOAD_ROOT}`;
 const DURE_CLI_EXECUTABLES = ["node", "dure-control-plane", "dure-claude-process-relay", "hmux", "hmux-runtime"];
 
 const digest = (algorithm, file) => createHash(algorithm).update(fs.readFileSync(file)).digest("hex");
@@ -350,9 +355,10 @@ function extractGzipTar(archive, directory) {
 
 /**
  * Write this version's backend payload for `arch` to <bundle-root>/backend:
- * the staged Dure CLI payload alone, as `dure-cli` in a gzip tar with the
- * packaged modes, and check that it unpacks to that payload and nothing else.
- * Returns whether it wrote one; a finished payload is left as it is.
+ * the staged Dure CLI payload alone, as LINUX_BACKEND_PAYLOAD_ROOT in a gzip
+ * tar with the packaged modes. It is written beside the previous one, which
+ * an earlier build of the same version may have left, and replaces it only
+ * once it unpacks to exactly the staged payload. Returns its path.
  */
 export async function finishBackendPayload({ root = process.cwd(), bundleRoot, arch, cli, extract = extractGzipTar }) {
   assertArchitecture(arch);
@@ -360,24 +366,25 @@ export async function finishBackendPayload({ root = process.cwd(), bundleRoot, a
   const { version } = readConfig(root);
   const entry = packagesFor(version, arch).find((candidate) => candidate.format === "backend");
   const archive = path.join(bundleRoot, FORMATS.backend.directory, entry.name);
-  const top = path.basename(DURE_CLI);
-  const added = !fs.lstatSync(archive, { throwIfNoEntry: false });
-  if (added) {
-    fs.mkdirSync(path.dirname(archive), { recursive: true });
-    await writeGzipTar({ directory: path.dirname(cli.payload), name: top, output: archive, mode: packagedMode });
-  }
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  // Hidden and without the format's ending, so `collect` never takes it.
+  const written = path.join(path.dirname(archive), `.${entry.name}.${process.pid}.partial`);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "dure-backend-payload-check-"));
   try {
-    extract(archive, scratch);
+    fs.rmSync(written, { force: true });
+    await writeGzipTar({ directory: path.dirname(cli.payload), name: LINUX_BACKEND_PAYLOAD_ROOT, output: written, mode: packagedMode });
+    extract(written, scratch);
     const unpacked = fs.readdirSync(scratch);
-    if (unpacked.length !== 1 || unpacked[0] !== top || !sameListing(treeListing(path.join(scratch, top)), cli.listing)) {
-      if (added) fs.rmSync(archive);
-      throw new Error(`${archive} does not hold exactly the staged Dure CLI payload`);
+    const top = path.join(scratch, LINUX_BACKEND_PAYLOAD_ROOT);
+    if (unpacked.length !== 1 || unpacked[0] !== LINUX_BACKEND_PAYLOAD_ROOT || !sameListing(treeListing(top), cli.listing)) {
+      throw new Error(`the backend payload ${entry.name} does not unpack to exactly the staged Dure CLI payload`);
     }
+    fs.renameSync(written, archive);
   } finally {
+    fs.rmSync(written, { force: true });
     fs.rmSync(scratch, { recursive: true, force: true });
   }
-  return added;
+  return archive;
 }
 
 /** Complete this architecture's AppImage, Debian package and backend payload
@@ -387,8 +394,8 @@ export async function finishLinuxPackages({ root = process.cwd(), bundleRoot, ar
   const cli = stagedDureCli(root, arch);
   const appImage = finishAppImage({ root, bundleRoot, arch, cli });
   const deb = finishDeb({ root, bundleRoot, arch, cli });
-  const backend = await finishBackendPayload({ root, bundleRoot, arch, cli });
-  return { ...appImage, buildId: cli.buildId, addedDureCliToDeb: deb, addedBackendPayload: backend };
+  const backendPayload = await finishBackendPayload({ root, bundleRoot, arch, cli });
+  return { ...appImage, buildId: cli.buildId, addedDureCliToDeb: deb, backendPayload };
 }
 
 export function collectLinuxPackages({ root = process.cwd(), bundleRoot, arch, output }) {
@@ -421,8 +428,10 @@ function tauriSign(root, file) {
 export function signLinuxPackages({ root = process.cwd(), input, output, sign = tauriSign }) {
   const config = readConfig(root);
   const tag = `v${config.version}`;
-  const packages = packagesFor(config.version);
   const present = fs.readdirSync(input).sort();
+  // A release of a source from before the backend payloads builds none.
+  const backend = withBackendPayloads(present, tag);
+  const packages = packagesFor(config.version, undefined, { backend });
   const expected = packages.map((entry) => entry.name).sort();
   if (JSON.stringify(present) !== JSON.stringify(expected)) {
     throw new Error(`Linux packages and backend payloads to sign must be exactly ${expected.join(", ")}`);
@@ -438,7 +447,7 @@ export function signLinuxPackages({ root = process.cwd(), input, output, sign = 
     verifyUpdaterSignature(file, config.plugins.updater.pubkey, signature);
   }
   const written = fs.readdirSync(output).sort();
-  if (JSON.stringify(written) !== JSON.stringify(linuxReleaseAssetNames(tag))) {
+  if (JSON.stringify(written) !== JSON.stringify(linuxReleaseAssetNames(tag, { backend }))) {
     throw new Error("signed Linux packages differ from the release asset set");
   }
   return output;
@@ -453,7 +462,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(result.restored.length
         ? `Restored ${result.restored.length} executables in the AppImage: ${result.restored.join(", ")}`
         : "The AppImage already held every bundled executable unchanged");
-      console.log(`Dure CLI ${result.buildId}: ${result.addedDureCli ? "added to" : "already in"} the AppImage, ${result.addedDureCliToDeb ? "added to" : "already in"} the Debian package, ${result.addedBackendPayload ? "written as" : "already in"} the backend payload`);
+      console.log(`Dure CLI ${result.buildId}: ${result.addedDureCli ? "added to" : "already in"} the AppImage, ${result.addedDureCliToDeb ? "added to" : "already in"} the Debian package, written alone to ${result.backendPayload}`);
     } else if (command === "collect" && rest.length === 3) {
       const [bundleRoot, arch, output] = rest;
       console.log(collectLinuxPackages({ bundleRoot: path.resolve(bundleRoot), arch, output: path.resolve(output) }));
