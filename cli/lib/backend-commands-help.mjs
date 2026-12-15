@@ -1,9 +1,7 @@
 // The `dure backend` commands, which run, check, install and update a backend,
-// and the `dure --help` sections that list them: those that set up a server
-// through the Dure app's SSH hosts, then the rest.
+// in the command-help.mjs shape.
 
-import { APP_SSH_HOST_ID_SOURCE, CLIENT_HOST_COMMANDS, providerSignInNext } from "./app-ssh-hosts.mjs";
-import { formatCommandRows } from "./command-help.mjs";
+import { APP_SSH_HOST_ID_SOURCE, providerSignInNext } from "./app-ssh-hosts.mjs";
 
 /** The `dure backend` subcommands; `dure server` is the same group. */
 export const BACKEND_COMMANDS = Object.freeze({
@@ -64,32 +62,3 @@ export const BACKEND_COMMANDS = Object.freeze({
     { about: ["install"], text: providerSignInNext() },
   ],
 });
-
-const backendRow = (name) => BACKEND_COMMANDS.rows.find((row) => row.name === name);
-
-const SERVER_SETUP_ROWS = [
-  ...CLIENT_HOST_COMMANDS.rows,
-  backendRow("install"),
-  {
-    usage: ["dure profiles add <ID> --host <APP_SSH_HOST_ID> [--json]"],
-    summary: ["Pin a Dure backend already running on that host as profile ID"],
-  },
-  {
-    usage: ["dure profiles remove <ID> [--json]"],
-    summary: ["Remove profile ID and the host keys it pinned (needs no app)"],
-  },
-  {
-    usage: ["dure client project add [PATH] [--space ID_OR_NAME | --space-id ID] [--host ID]"],
-    summary: ["Add an app project, on that host with --host; creates no pane or worktree"],
-  },
-];
-
-/** The `dure --help` section that groups the commands that set up a server. */
-export const SERVER_SETUP_HELP = `Set up a server over SSH (needs the Dure app on this computer; it keeps the SSH host list):
-${formatCommandRows(SERVER_SETUP_ROWS)}`;
-
-/** The `dure --help` lines for the other listed backend commands. */
-export const BACKEND_COMMANDS_HELP = formatCommandRows([
-  ...BACKEND_COMMANDS.rows.filter((row) => !row.unlisted && !SERVER_SETUP_ROWS.includes(row)),
-  { usage: ["dure server <command> ..."], summary: ["Compatibility alias for dure backend"] },
-]);
