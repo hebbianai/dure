@@ -66,6 +66,7 @@ mod agent_recovery_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;
+mod client_link_delivery_tests;
 mod client_link_tests;
 mod client_outbox_tests;
 mod convergence;
@@ -1459,6 +1460,7 @@ async fn fixture_with_source_launch_authority(
         consent_keys: crate::client_link::ConsentKeys::in_folder(root.path()),
         client_links: Arc::new(crate::client_link::Links::new(
             crate::client_link::LinkTiming::STANDARD,
+            crate::client_link::Rates::STANDARD,
         )),
         remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(

@@ -148,6 +148,11 @@ afterEach(() => {
 	checkWhenBehindMock.mockClear();
 });
 
+/** The account providers this page lists without accounts: those detected
+ * or core, and offered in the current interface mode. */
+const listedAccountProviders = () =>
+	accountProviders().filter((provider) => availableProviders().includes(provider));
+
 describe("AccountsPage", () => {
 	it("checks every provider's account readings again when the page opens behind schedule", () => {
 		render(<AccountsPage onClose={vi.fn()} />);
@@ -170,7 +175,7 @@ describe("AccountsPage", () => {
 
 	it("제공업체마다 헤더 줄에 계정 추가 버튼을 둔다", () => {
 		render(<AccountsPage onClose={() => {}} />);
-		const providers = accountProviders();
+		const providers = listedAccountProviders();
 		expect(providers.length).toBeGreaterThan(0);
 		expect(screen.getAllByRole("button", { name: /계정 추가/ })).toHaveLength(
 			providers.length,
@@ -185,7 +190,7 @@ describe("AccountsPage", () => {
 	it("제공업체 심볼 뒤에 틴트 면을 깔지 않는다", () => {
 		setInstalled(accountProviders());
 		render(<AccountsPage onClose={() => {}} />);
-		for (const provider of accountProviders()) {
+		for (const provider of listedAccountProviders()) {
 			const label = screen.getByText(PROVIDERS[provider].label);
 			// Inline marks render as SVG while image-backed providers render as img.
 			const glyph = label.parentElement?.querySelector("svg, img");
@@ -203,7 +208,7 @@ describe("AccountsPage", () => {
 
 	it("관리 계정이 없으면 시스템 기본값 카드를 활성으로 보여준다", () => {
 		render(<AccountsPage onClose={() => {}} />);
-		const providers = accountProviders();
+		const providers = listedAccountProviders();
 		expect(screen.getAllByText("시스템 기본값")).toHaveLength(providers.length);
 		expect(screen.getAllByText("활성")).toHaveLength(providers.length);
 	});
@@ -645,7 +650,7 @@ describe("AccountsPage 제공업체 열거", () => {
 	it("설치가 감지된 제공업체를 계정 지원 여부와 무관하게 싣는다", () => {
 		setInstalled(["gemini", "opencode"]);
 		render(<AccountsPage onClose={() => {}} />);
-		for (const provider of [...accountProviders(), "gemini", "opencode"] as Provider[]) {
+		for (const provider of [...listedAccountProviders(), "gemini", "opencode"] as Provider[]) {
 			expect(screen.getByText(PROVIDERS[provider].label)).toBeTruthy();
 		}
 		// 설치가 감지되지 않은 비-core 제공업체는 싣지 않는다.
@@ -670,9 +675,26 @@ describe("AccountsPage 제공업체 열거", () => {
 	it("계정을 가질 수 있는 제공업체는 감지 결과가 비어도 열거된다", () => {
 		setInstalled([]);
 		const enumerated = availableProviders();
-		for (const provider of accountProviders()) {
+		for (const provider of accountProviders().filter((id) => PROVIDERS[id].core)) {
 			expect(enumerated).toContain(provider);
 		}
+	});
+
+	// A provider outside the core set (Antigravity) is listed by detection and
+	// interface mode; once it has accounts the page keeps it, since only here
+	// can they be renamed, switched or removed.
+	it("keeps a provider that has accounts listed when it is not detected or offered", () => {
+		if (!accountProviders().includes("antigravity")) return;
+		setInstalled([]);
+		expect(availableProviders()).not.toContain("antigravity");
+		useStore.setState({
+			accounts: [
+				{ id: "acc-agy", provider: "antigravity", name: "work", dir: "/tmp/antigravity-work" },
+			],
+		});
+		render(<AccountsPage onClose={() => {}} />);
+		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section") as HTMLElement;
+		expect(within(section).getByText("work")).toBeTruthy();
 	});
 
 	it("계정을 지원하는 제공업체는 같은 화면에서 버튼을 그대로 갖는다", () => {

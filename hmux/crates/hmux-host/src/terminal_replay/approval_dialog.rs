@@ -29,8 +29,12 @@
 //! dialog: its answer is refused, and the person gives it in the terminal.
 //! So is a dialog that counts more requests waiting (`1 of 3`) than the Host
 //! knows of: the answer might go to one it does not know.
+//!
+//! An option that saves a rule (`AgentApprovalDialogDrawing::always`) shows
+//! the rule the program chose, which nothing else says, so the Host reads it
+//! from that option's row. Only an option on one row says all of its rule.
 use super::line_reading::RowCell;
-use crate::local_protocol::AgentApprovalDialogDrawing;
+use crate::local_protocol::{AgentApprovalDialogAlways, AgentApprovalDialogDrawing};
 
 const TOP_RULE: &str = "─";
 const REQUEST_RULE: &str = "╌";
@@ -46,26 +50,36 @@ const GUTTER_COLUMNS: usize = 2;
 /// the pointer's, and the number's.
 const OPTION_INDENT: usize = 6;
 
-/// Whether `rows`, the live screen with its cursor at `cursor` (row, column),
-/// shows `dialog` whole, untouched and taking the keys, with no more requests
-/// waiting than `known` (any number when `None`).
-pub(super) fn takes_keys(
+/// What the screen shows of a dialog that takes the keys.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ShownDialog {
+    /// The rule its option that saves one shows, when that stands whole on
+    /// one row.
+    pub(super) always: Option<String>,
+}
+
+/// What `rows`, the live screen with its cursor at `cursor` (row, column),
+/// shows of `dialog`, when it shows it whole, untouched and taking the keys,
+/// with no more requests waiting than `known` (any number when `None`).
+pub(super) fn shown(
     dialog: &AgentApprovalDialogDrawing,
     rows: &[Vec<RowCell>],
     cursor: (u16, u16),
     known: Option<usize>,
-) -> bool {
+) -> Option<ShownDialog> {
     let rows: Vec<Row> = rows.iter().map(|cells| Row::new(cells)).collect();
     let cursor = (usize::from(cursor.0), usize::from(cursor.1));
-    find(dialog, &rows, cursor).is_some_and(|waiting| known.is_none_or(|known| waiting <= known))
+    let (waiting, shown) = find(dialog, &rows, cursor)?;
+    known.is_none_or(|known| waiting <= known).then_some(shown)
 }
 
-/// How many requests wait, by the dialog's count, when the screen shows it.
+/// How many requests wait, by the dialog's count, and what it shows, when
+/// the screen shows it.
 fn find(
     dialog: &AgentApprovalDialogDrawing,
     rows: &[Row],
     cursor: (usize, usize),
-) -> Option<usize> {
+) -> Option<(usize, ShownDialog)> {
     let top = rows.iter().rposition(|row| row.is_rule(TOP_RULE))?;
     let mut parts = rows[top + 1..].splitn(3, |row| row.is_rule(REQUEST_RULE));
     let (head, request, asks) = (parts.next()?, parts.next()?, parts.next()?);
@@ -104,7 +118,35 @@ fn find(
     let is_hinted = unspaced(without_blank_end(hints))?
         .split('·')
         .any(|shown| shown == hint);
-    (is_asked && is_untouched && is_hinted && pointer == cursor).then_some(waiting)
+    let others = &options[1..options.len() - hints.len() - 1];
+    let shown = ShownDialog {
+        always: dialog
+            .always
+            .as_ref()
+            .and_then(|always| rule_of(always, others)),
+    };
+    (is_asked && is_untouched && is_hinted && pointer == cursor).then_some((waiting, shown))
+}
+
+/// The rule `always` shows among `options`, the rows of the options after the
+/// first: the rest of its row, which no row of its own follows. A row that
+/// reaches the end of the screen may be cut, as a pane that shrank cuts what
+/// the program drew before it draws again, and the program cuts a row too
+/// long for the pane with `…`: neither says all of its rule.
+fn rule_of(always: &AgentApprovalDialogAlways, options: &[Row]) -> Option<String> {
+    let number = format!("{}. ", always.key);
+    let at = OPTION_INDENT.saturating_sub(number.len());
+    let row = options.iter().position(|row| {
+        row.text_after(at)
+            .is_some_and(|text| text.starts_with(&number))
+    })?;
+    let continues = options
+        .get(row + 1)
+        .is_some_and(|next| next.text_after(OPTION_INDENT).is_some());
+    let fits = options[row].end + MARGIN < options[row].columns();
+    let text = options[row].text_after(at)?;
+    let rule = text.strip_prefix(&number)?.strip_prefix(&always.before)?;
+    (fits && !continues && !rule.trim().is_empty() && !rule.ends_with('…')).then(|| rule.to_owned())
 }
 
 /// `title` without the count of the dialogs that wait (`1 of 2`), which stands

@@ -682,7 +682,7 @@ pub(crate) fn is_sha256_fingerprint(text: &str) -> bool {
 
 /// A Host ID as the app makes them. One registered from an SSH config alias
 /// carries the alias in hex, and aliases run to 512 bytes.
-fn valid_host_id(id: &str) -> bool {
+pub(crate) fn valid_host_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 2048
         && id

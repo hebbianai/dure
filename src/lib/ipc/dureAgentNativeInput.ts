@@ -138,19 +138,23 @@ const APPROVAL_CHOICES: ReadonlySet<string> = new Set([
  * while the approval `attentionId` names is pending and no one has typed
  * into the terminal since it was raised, so a stale card types nothing. The
  * exact selection revision is read fresh first, as for a prompt. There is no
- * retry: an uncertain PTY write must never be sent twice. */
+ * retry: an uncertain PTY write must never be sent twice. "Always allow"
+ * names the rule the card showed it saves (`alwaysRule`), and is written only
+ * while the request still saves that one. */
 export async function answerNativeAgentApproval(
 	target: NativeAgentPromptTargetV1,
 	attentionId: string,
 	choice: AgentApprovalChoice,
-	options?: { invokeCommand?: DureBackendInvoke },
+	options?: { alwaysRule?: string; invokeCommand?: DureBackendInvoke },
 ): Promise<NativeAgentApprovalReceiptV1> {
+	const alwaysRule = options?.alwaysRule;
 	if (
 		!isDureDomainIdV1(target.agentId) ||
 		!isDureBackendProfileIdV1(target.backendProfileId) ||
 		!target.expectedTerminalEpoch ||
 		!attentionId ||
-		!APPROVAL_CHOICES.has(choice)
+		!APPROVAL_CHOICES.has(choice) ||
+		(choice === "approve_always") !== Boolean(alwaysRule)
 	) {
 		throw refused(
 			"agent_runtime_native_request_invalid",
@@ -190,6 +194,7 @@ export async function answerNativeAgentApproval(
 			expectedTerminalEpoch: target.expectedTerminalEpoch,
 			attentionId,
 			choice,
+			...(alwaysRule ? { alwaysRule } : {}),
 		},
 		{ kind: "exact", authority: projection.routeAuthority },
 	);

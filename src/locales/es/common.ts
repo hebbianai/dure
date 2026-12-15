@@ -69,6 +69,7 @@ export const common: Record<string, string> = {
 	"common.location": "Ubicación",
 	"common.login": "Iniciar sesión",
 	"common.loginWithName": "Inicio de sesión · {name}",
+	"common.removeWithName": "Quitar · {name}",
 	"common.name": "Nombre",
 	"common.newConversation": "Nueva conversación",
 	"common.newDesktop": "Nuevo escritorio",

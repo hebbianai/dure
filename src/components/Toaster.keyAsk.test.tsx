@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { Toaster } from "@/components/Toaster";
 import { t } from "@/lib/i18n";
 import type { SshKeyAsk } from "@/lib/ipc";
+import { forgetSshKeyCardState } from "@/lib/ssh/sshKeyCardState";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
@@ -50,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	forgetSshKeyCardState();
 	useStore.setState({ sshHosts: [], uiPrefs: { ...DEFAULT_UI_PREFS } });
 });
 
@@ -70,5 +73,30 @@ describe("Toaster key ask card", () => {
 		render(<Toaster brief={false} />);
 		expect(await screen.findByText(t("settings.privacy.notice.title"))).toBeTruthy();
 		expect(screen.queryByRole("region", { name: t("ssh.keyAsk.title") })).toBeNull();
+	});
+
+	it("brings a Host's card to the front from its waiting key mark", async () => {
+		const other: SshHostConfig = { ...host, id: "host-2", name: "Deploy box", host: "deploy.example" };
+		useStore.setState({ sshHosts: [host, other] });
+		const later = { ...waiting(other.id), name: "deploy.example", since: "2026-12-14T11:00:00Z" };
+		mocks.asks.mockResolvedValue([waiting(host.id), later]);
+		const row = vi.fn();
+		render(
+			<>
+				<Toaster brief={false} />
+				{/* The mark sits in the Host's row, which opens a terminal on click. */}
+				<div onClick={row} onKeyDown={row}>
+					<SshHostKeyMark state={{ kind: "waiting", ask: later }} />
+				</div>
+			</>,
+		);
+		const card = await screen.findByRole("region", { name: t("ssh.keyAsk.title") });
+		expect(card.textContent).toContain("dev@build.example");
+		const mark = screen.getByRole("button", { name: t("ssh.keyAsk.waitingMark") });
+		await act(async () => fireEvent.click(mark));
+		expect(row).not.toHaveBeenCalled();
+		const front = screen.getByRole("region", { name: t("ssh.keyAsk.title") });
+		expect(front.textContent).toContain("dev@deploy.example");
+		expect(front.textContent).toContain(t("ssh.keyAsk.more", { count: 1 }));
 	});
 });

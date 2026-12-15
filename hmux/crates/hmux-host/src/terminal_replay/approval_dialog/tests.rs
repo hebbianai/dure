@@ -37,33 +37,43 @@ fn asks_for(lines: &[&str]) -> AgentApprovalDialogDrawing {
         first_option: "1. Yes".into(),
         hint: "esc to cancel".into(),
         keys: vec!["1".into(), "Escape".into()],
+        always: None,
     }
 }
 
 /// The dialog as Claude Code 2.1.346 draws it below `head`, around `request`.
 fn drawn(head: &[&str], request: &[&str]) -> Vec<String> {
+    drawn_with(
+        head,
+        request,
+        &[
+            "   2. Yes, and don’t ask again for:",
+            "      cargo *",
+            "   3. No",
+        ],
+    )
+}
+
+/// That dialog with `options` after the first.
+fn drawn_with(head: &[&str], request: &[&str], options: &[&str]) -> Vec<String> {
     let (top, rule) = ("─".repeat(COLUMNS), "╌".repeat(COLUMNS));
-    let tail = [
+    let asks = [
         &*rule,
         "",
         " Rule Bash from user settings says to ask.",
         "",
         " Do you want to proceed?",
         " ❯ 1. Yes",
-        "   2. Yes, and don’t ask again for:",
-        "      cargo *",
-        "   3. No",
-        "",
-        " tab to amend · esc to",
-        " cancel",
-        "",
     ];
+    let hints = ["", " tab to amend · esc to", " cancel", ""];
     ["❯ START", "", &*top]
         .iter()
         .chain(head)
         .chain(&["", &*rule])
         .chain(request)
-        .chain(&tail)
+        .chain(&asks)
+        .chain(options)
+        .chain(&hints)
         .map(|row| row.chars().take(COLUMNS).collect())
         .collect()
 }
@@ -71,6 +81,15 @@ fn drawn(head: &[&str], request: &[&str]) -> Vec<String> {
 fn pointer(rows: &[String]) -> (u16, u16) {
     let row = rows.iter().rposition(|row| row.starts_with(" ❯"));
     (u16::try_from(row.unwrap_or(0)).unwrap(), 1)
+}
+
+fn takes_keys(
+    dialog: &AgentApprovalDialogDrawing,
+    rows: &[Vec<RowCell>],
+    cursor: (u16, u16),
+    known: Option<usize>,
+) -> bool {
+    shown(dialog, rows, cursor, known).is_some()
 }
 
 fn takes(dialog: &AgentApprovalDialogDrawing, rows: &[String]) -> bool {
@@ -274,4 +293,81 @@ fn a_screen_too_small_for_it_shows_no_dialog() {
             );
         }
     }
+}
+
+fn saves_a_rule(lines: &[&str]) -> AgentApprovalDialogDrawing {
+    AgentApprovalDialogDrawing {
+        always: Some(AgentApprovalDialogAlways {
+            key: "2".into(),
+            before: "Yes, and don’t ask again for: ".into(),
+            saved_before: "Bash(".into(),
+            saved_after: ")".into(),
+        }),
+        ..asks_for(lines)
+    }
+}
+
+fn rule_shown(dialog: &AgentApprovalDialogDrawing, rows: &[String]) -> Option<Option<String>> {
+    shown(dialog, &screen(rows), pointer(rows), None).map(|shown| shown.always)
+}
+
+#[test]
+fn an_option_that_saves_a_rule_shows_it_on_its_row() {
+    let dialog = saves_a_rule(&["npm run build"]);
+    let with = |options: &[&str]| {
+        rule_shown(
+            &dialog,
+            &drawn_with(&[" Bash command"], &[" npm run build"], options),
+        )
+    };
+    let auto = "   3. Yes, and switch to auto mode";
+    assert_eq!(
+        with(&["   2. Yes, and don’t ask again for: ls", auto, "   4. No"]),
+        Some(Some("ls".into()))
+    );
+    // A rule wrapped onto the next row, or cut, is not all of it.
+    assert_eq!(
+        with(&[
+            "   2. Yes, and don’t ask again for:",
+            "      npm *",
+            "   3. No"
+        ]),
+        Some(None)
+    );
+    assert_eq!(
+        with(&[
+            "   2. Yes, and don’t ask again for: npm",
+            "      run *",
+            "   3. No"
+        ]),
+        Some(None)
+    );
+    assert_eq!(
+        with(&["   2. Yes, and don’t ask again for: l…", "   3. No"]),
+        Some(None)
+    );
+    // A row up to the end of the screen may be cut where a pane shrank.
+    assert_eq!(
+        with(&["   2. Yes, and don’t ask again for: ls *", "   3. No"]),
+        Some(None)
+    );
+    // An `ask` rule leaves the dialog with Yes and No; other options save
+    // something else.
+    assert_eq!(with(&["   2. No"]), Some(None));
+    assert_eq!(
+        with(&["   2. Yes, and don't ask again for npm", "   3. No"]),
+        Some(None)
+    );
+    assert_eq!(
+        with(&["   2. Yes, and don’t ask again for: ", "   3. No"]),
+        Some(None)
+    );
+    // A dialog that does not describe the option reads no rule.
+    let plain = asks_for(&["npm run build"]);
+    let rows = drawn_with(
+        &[" Bash command"],
+        &[" npm run build"],
+        &["   2. Yes, and don’t ask again for: ls", "   3. No"],
+    );
+    assert_eq!(rule_shown(&plain, &rows), Some(None));
 }

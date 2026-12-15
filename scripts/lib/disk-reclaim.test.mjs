@@ -181,7 +181,7 @@ describe("observeDureSessionWorktrees", () => {
 });
 
 describe("discoverBuildOutputs", () => {
-  it("워크스페이스마다 있는 target을 모두 찾는다", () => {
+  it("finds the target of every workspace", () => {
     make("hmux", "target");
     make("src-tauri", "target");
     make("crates", "hebbian-app", "target");
@@ -198,7 +198,7 @@ describe("discoverBuildOutputs", () => {
     );
   });
 
-  it("target 아래로는 내려가지 않는다 — 중첩 target을 따로 세지 않는다", () => {
+  it("does not descend into a target, so a nested target is not counted twice", () => {
     make("hmux", "target", "debug", "target");
     expect(discoverBuildOutputs(root)).toEqual([join(root, "hmux", "target")]);
   });
@@ -222,7 +222,7 @@ describe("discoverBuildOutputs", () => {
     });
   });
 
-  it("다른 워크트리를 넘겨보지 않는다 (.worktrees 는 건너뛴다)", () => {
+  it("does not look into other worktrees (skips .worktrees)", () => {
     // 워크트리는 git worktree list가 각각 따로 준다. 여기서 또 내려가면
     // 같은 디렉터리를 두 번 계획에 넣게 된다.
     make(".worktrees", "other", "hmux", "target");
@@ -230,18 +230,18 @@ describe("discoverBuildOutputs", () => {
     expect(discoverBuildOutputs(root)).toEqual([join(root, "hmux", "target")]);
   });
 
-  it("node_modules 와 .git 은 훑지 않는다", () => {
+  it("does not walk node_modules or .git", () => {
     make("node_modules", "pkg", "target");
     make(".git", "target");
     expect(discoverBuildOutputs(root)).toEqual([]);
   });
 
-  it("깊이 제한을 넘는 곳은 찾지 않는다", () => {
+  it("does not search past the depth limit", () => {
     make("a", "b", "c", "d", "e", "f", "target");
     expect(discoverBuildOutputs(root, 2)).toEqual([]);
   });
 
-  it("없는 경로에서도 던지지 않는다", () => {
+  it("does not throw for a missing path", () => {
     expect(discoverBuildOutputs(join(root, "nope"))).toEqual([]);
   });
 });
@@ -288,7 +288,7 @@ process.stdout.write(paths.map((path) => \`1\\t\${path}\`).join("\\n") + "\\n");
     }
   });
 
-  it("실제 크기를 잰다", () => {
+  it("measures the real size", () => {
     const target = make("hmux", "target");
     writeFileSync(join(target, "blob"), "x".repeat(200_000));
     const [entry] = measureBytes([target]);
@@ -296,11 +296,11 @@ process.stdout.write(paths.map((path) => \`1\\t\${path}\`).join("\\n") + "\\n");
     expect(entry.bytes).toBeGreaterThan(100_000);
   });
 
-  it("빈 목록은 du를 부르지 않는다", () => {
+  it("does not call du for an empty list", () => {
     expect(measureBytes([])).toEqual([]);
   });
 
-  it("한 경로가 사라져도 stable 경로의 측정값을 보존한다", () => {
+  it("keeps the stable paths' sizes when one path disappears", () => {
     const target = make("stable", "target");
     writeFileSync(join(target, "blob"), "x".repeat(200_000));
     const [missing, stable] = measureBytes([join(root, "missing"), target]);
@@ -310,7 +310,7 @@ process.stdout.write(paths.map((path) => \`1\\t\${path}\`).join("\\n") + "\\n");
 });
 
 describe("isBuildCommand", () => {
-  it("cargo/rustc 와 셸 래퍼를 빌드로 본다", () => {
+  it("counts cargo, rustc and their shell wrappers as builds", () => {
     for (const command of [
       "cargo build --locked",
       "/Users/x/.cargo/bin/cargo test",
@@ -322,7 +322,7 @@ describe("isBuildCommand", () => {
     }
   });
 
-  it("이름에 cargo가 들어간 무관한 프로세스를 빌드로 보지 않는다", () => {
+  it("does not count an unrelated process with cargo in its name as a build", () => {
     for (const command of [
       "node scripts/cargo-report.mjs",
       "vim cargo.md",

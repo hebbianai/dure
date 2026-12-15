@@ -396,6 +396,16 @@ fn claude_command(
     ))
 }
 
+/// Whether this launch runs on a Dure account of a provider that the launcher
+/// alone moves onto it (`dure_app::provider_account_invocation_v1`).
+fn selects_account(provider_id: &str, context: &ManagedExecContext<'_>) -> bool {
+    dure_app::provider_account_invocation_v1(provider_id).is_some_and(|invocation| {
+        invocation
+            .selected_account(context.provider_state_environment.values())
+            .is_some()
+    })
+}
+
 pub(crate) fn inject_provider_settings(
     provider_id: &str,
     command: &str,
@@ -410,7 +420,11 @@ pub(crate) fn inject_provider_settings(
             .and_then(|channel| {
                 integrations::inject_command_wrapper(provider_id, command, &channel)
             });
-        if dure_app::managed_hook_integration_required_v1(provider_id) {
+        // An account of such a provider reaches it only through the
+        // launcher; the person's own login starts as before.
+        if dure_app::managed_hook_integration_required_v1(provider_id)
+            || selects_account(provider_id, context)
+        {
             return wrapped;
         }
         // The others' integrations only report activity, so an unpublished
@@ -419,6 +433,13 @@ pub(crate) fn inject_provider_settings(
             eprintln!("starting {executable} without activity reporting: {error}");
             command.to_string()
         }));
+    }
+    // Only the launcher moves a launch onto a Dure account of this
+    // provider; any other command would run on the person's own login.
+    if selects_account(provider_id, context) {
+        return Err(format!(
+            "provider_account_launcher_required: a {provider_id} account starts only as the provider's own command through Dure's launcher"
+        ));
     }
     if provider_id != "claude" && provider_id != "codex" {
         return Ok(command.to_string());
@@ -626,6 +647,40 @@ mod tests {
             );
         }
         assert_eq!(managed_hook_executable("kimi"), None);
+    }
+
+    #[test]
+    fn an_antigravity_account_never_starts_without_the_launcher() {
+        let account = ProviderStateEnvironment::from_mutations(
+            BTreeMap::from([(
+                "DURE_ANTIGRAVITY_CONFIG_DIR".to_string(),
+                "/home/a/.dure/accounts/antigravity-work".to_string(),
+            )]),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap();
+        let person = ProviderStateEnvironment::default();
+        let no_features = crate::launch_features::LaunchFeatures::new();
+        let context = |environment| ManagedExecContext {
+            provider_state_environment: environment,
+            cwd: Path::new("/"),
+            path_supplement: None,
+            account_moved: false,
+            launch_features: &no_features,
+        };
+        // A command that is not the provider's own never reaches the launcher.
+        let refused =
+            inject_provider_settings("antigravity", "/opt/agy/bin/agy --model x", &context(&account))
+                .unwrap_err();
+        assert!(
+            refused.starts_with("provider_account_launcher_required: "),
+            "{refused}"
+        );
+        assert_eq!(
+            inject_provider_settings("antigravity", "/opt/agy/bin/agy --model x", &context(&person))
+                .unwrap(),
+            "/opt/agy/bin/agy --model x"
+        );
     }
 
     #[test]

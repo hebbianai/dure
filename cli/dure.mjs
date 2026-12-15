@@ -1988,9 +1988,9 @@ function invalidRunParentOptions(opts) {
  * it can't be resolved. `registry`, the app's Agent list, resolves
  * --parent AGENT. */
 async function resolveCliRunParent(opts, backend, registry, errorKind) {
-  const { resolveRunParent } = await import("./lib/run-parent.mjs");
+  const { resolveRunParentAcrossBackends } = await import("./lib/run-parent.mjs");
   try {
-    return resolveRunParent({
+    return await resolveRunParentAcrossBackends({
       selector: opts.parent,
       workspaceId: opts.parentWorkspace,
       noParent: opts.noParent === true,
@@ -2211,7 +2211,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   const backend = await backendProfileQueryContext(opts);
   const runParent = await resolveCliRunParent(opts, backend, clientRegistry, "dure.run.error");
   if (!runParent) return;
-  if (opts.notify !== undefined && runParent.parent === undefined) {
+  if (opts.notify !== undefined && (runParent.parent === undefined || runParent.source === "caller_client")) {
     writeCliActionError(
       Object.assign(new Error("--notify needs a parent, and this Run records none (--no-parent, " +
         "or no calling agent on this backend). Name one with --parent, or drop --notify."), {
@@ -4456,14 +4456,13 @@ async function main() {
       sendExactSession,
       targetBackend: sendTargetBackend,
       findSuccessor: findAgentSessionSuccessor,
-      sendTracked: async (agent, text, opts) => {
+      sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
-        const backend = await sendTargetBackend(agent);
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender });
       },
-      sendDelivery: async (agent) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend: await sendTargetBackend(agent) }),
+      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
+        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }

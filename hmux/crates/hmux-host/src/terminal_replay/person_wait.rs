@@ -18,10 +18,14 @@
 //! outside the fold reads that one.
 use super::TerminalReplay;
 use crate::local_protocol::{
-    AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle,
-    AgentRuntimeStateProjection,
+    AgentApprovalAlways, AgentInputReason, AgentRuntimeActivity, AgentRuntimeAttention,
+    AgentRuntimeLifecycle, AgentRuntimeStateProjection,
 };
 use std::time::Instant;
+
+/// What surfaces are offered over an approval: the dialog its choices answer,
+/// and what "Always allow" saves there.
+type Offered = (Option<String>, Option<AgentApprovalAlways>);
 
 /// The facts on the terminal side that may raise a wait, read at one moment.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -115,9 +119,12 @@ impl TerminalReplay {
         {
             self.attention_input_since_raised = false;
         }
+        self.follow_answerable_dialog(now, true);
+        let observed = self.agent_runtime_state.as_ref()?;
         let mut published = published;
         if let Some(request) = published.approval_request.as_mut() {
             request.dialog_name = self.offered_dialog_name(observed);
+            request.always = self.offered_always(observed, now);
         }
         self.published_agent_runtime_state = Some(published.clone());
         Some(published)
@@ -144,35 +151,71 @@ impl TerminalReplay {
             .map(|dialog| dialog.name.clone())
     }
 
-    /// Whether the approval's dialog, published without a name, now takes an
-    /// answer: the program drew it whole after it reported it open. Output
-    /// can only bring the name, as a frame drawn in several reads never shows
-    /// a whole dialog it does not have; it goes on the poll or with what the
-    /// program or the provider reports.
-    pub(super) fn offered_dialog_appears(&self) -> bool {
-        let published = self
-            .published_agent_runtime_state
-            .as_ref()
-            .and_then(|published| published.approval_request.as_ref());
-        published.is_some_and(|request| request.dialog_name.is_none())
-            && self
-                .agent_runtime_state
+    /// What "Always allow" saves beside the offered dialog at `now`
+    /// (`answerable_always`). While the program is in the middle of an
+    /// update, it stays as it was published beside that dialog.
+    fn offered_always(
+        &self,
+        observed: &AgentRuntimeStateProjection,
+        now: Instant,
+    ) -> Option<AgentApprovalAlways> {
+        let named = self.offered_dialog_name(observed)?;
+        if self.synchronized_update.is_open() {
+            return self
+                .published_agent_runtime_state
+                .as_ref()?
+                .approval_request
                 .as_ref()
-                .is_some_and(|observed| self.offered_dialog_name(observed).is_some())
+                .filter(|published| published.dialog_name.as_ref() == Some(&named))?
+                .always
+                .clone();
+        }
+        self.answerable_always(now)
     }
 
-    /// Whether publishing now would name another dialog, or none, for the
-    /// approval than was published.
-    pub(super) fn offered_dialog_changes(&self) -> bool {
-        let Some(observed) = self.agent_runtime_state.as_ref() else {
-            return false;
-        };
+    /// The dialog, and what "Always allow" saves there, that publishing at
+    /// `now` would offer for the approval, and what was published.
+    fn offered_and_published(&self, now: Instant) -> Option<(Offered, Offered)> {
+        let observed = self.agent_runtime_state.as_ref()?;
+        observed.approval_request.as_ref()?;
         let published = self
             .published_agent_runtime_state
             .as_ref()
             .and_then(|published| published.approval_request.as_ref())
-            .and_then(|request| request.dialog_name.clone());
-        observed.approval_request.is_some() && self.offered_dialog_name(observed) != published
+            .map(|request| (request.dialog_name.clone(), request.always.clone()))
+            .unwrap_or_default();
+        let offered = (
+            self.offered_dialog_name(observed),
+            self.offered_always(observed, now),
+        );
+        Some((offered, published))
+    }
+
+    /// Whether the approval's dialog, published without a name, now takes an
+    /// answer: the program drew it whole after it reported it open. Output
+    /// can only bring the name, as a frame drawn in several reads never shows
+    /// a whole dialog it does not have; it goes on the poll or with what the
+    /// program or the provider reports. The rule "Always allow" saves there
+    /// follows what the whole dialog shows at `now` at once: it comes, and
+    /// it goes when the dialog shows another one.
+    pub(super) fn offered_dialog_appears(&self, now: Instant) -> bool {
+        let Some(((name, always), (published_name, published_always))) =
+            self.offered_and_published(now)
+        else {
+            return false;
+        };
+        self.published_agent_runtime_state
+            .as_ref()
+            .is_some_and(|published| published.approval_request.is_some())
+            && name.is_some()
+            && (published_name.is_none() || (published_name == name && published_always != always))
+    }
+
+    /// Whether publishing at `now` would name another dialog, or none, for
+    /// the approval than was published, or another rule for "Always allow".
+    pub(super) fn offered_dialog_changes(&self, now: Instant) -> bool {
+        self.offered_and_published(now)
+            .is_some_and(|(offered, published)| offered != published)
     }
 
     /// Whether publishing at `now` would raise a wait, end it, or raise it

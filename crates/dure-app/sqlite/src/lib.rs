@@ -53,6 +53,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_policies;
 mod client_link_consents;
+mod client_link_delivery;
 mod client_outbox;
 mod client_views;
 mod conversation_account;
@@ -828,6 +829,18 @@ impl ProviderCredentialProfileStore for SqliteDomainStore {
             &self.pool,
             provider_id,
             launch_reference,
+        ))
+    }
+
+    fn unregister_provider_credential_profile_directory<'a>(
+        &'a self,
+        provider_id: &'a dure_app::ProviderIdV1,
+        profile_directory_name: &'a dure_app::ProviderCredentialProfileDirectoryNameV1,
+    ) -> DomainStoreFuture<'a, u64> {
+        Box::pin(provider_credential_profiles::unregister_directory(
+            &self.pool,
+            provider_id,
+            profile_directory_name,
         ))
     }
 }

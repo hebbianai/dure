@@ -72,6 +72,7 @@ export const commonEnglishTranslations = {
 	"common.location": "Location",
 	"common.login": "Sign in",
 	"common.loginWithName": "Login · {name}",
+	"common.removeWithName": "Remove · {name}",
 	"common.name": "Name",
 	"common.newConversation": "New conversation",
 	"common.newDesktop": "New desktop",
