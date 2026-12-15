@@ -45,7 +45,10 @@ fn wait_for_attention(
 ) {
     let deadline = Instant::now() + Duration::from_secs(4);
     while attention(fixture) != expected {
-        assert!(Instant::now() < deadline, "attention never became {expected:?}");
+        assert!(
+            Instant::now() < deadline,
+            "attention never became {expected:?}"
+        );
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -75,7 +78,10 @@ fn the_providers_first_program_status_ends_a_predicted_first_run_prompt() {
         fixture.report(first_run_prompt(&fixture)),
         AgentStateReportOutcome::NoOp
     );
-    assert_eq!(attention(&fixture), hmux_client::AgentRuntimeAttention::None);
+    assert_eq!(
+        attention(&fixture),
+        hmux_client::AgentRuntimeAttention::None
+    );
     fixture.stop("first-run-status");
 }
 
@@ -94,6 +100,9 @@ fn a_late_session_start_ends_a_predicted_first_run_prompt() {
     );
     thread::sleep(Duration::from_millis(500));
     fixture.report_waiting_with_identity(None);
-    assert_eq!(attention(&fixture), hmux_client::AgentRuntimeAttention::None);
+    assert_eq!(
+        attention(&fixture),
+        hmux_client::AgentRuntimeAttention::None
+    );
     fixture.stop("first-run-session-start");
 }

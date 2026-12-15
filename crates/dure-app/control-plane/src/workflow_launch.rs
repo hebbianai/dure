@@ -531,6 +531,43 @@ mod launch_prompt_tests {
         }
     }
 
+    /// A provider-start watch settles on the provider's own report, never on
+    /// the Hub's prediction, which the Host keeps under the baseline source.
+    #[test]
+    fn a_provider_start_watch_waits_out_the_hubs_own_prediction() {
+        let watch = |state: &AgentRuntimeStateDescriptor| {
+            launch_prompt_step(state, "terminal-1", LaunchPromptWatch::ProviderStart)
+        };
+        let predicted = AgentRuntimeStateDescriptor {
+            source: hmux_client::AgentRuntimeStateSource::ProcessLifecycle,
+            ..state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::InputRequired,
+                "0",
+            )
+        };
+        assert_eq!(watch(&predicted), LaunchPromptStep::Pending);
+        assert_eq!(
+            watch(&state(
+                Lifecycle::Running,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(Some(LaunchPromptObservation::ProviderStarted))
+        );
+        assert_eq!(
+            watch(&state(
+                Lifecycle::Exited,
+                Activity::Waiting,
+                Attention::None,
+                "0"
+            )),
+            LaunchPromptStep::Settled(None)
+        );
+    }
+
     fn read(state: &AgentRuntimeStateDescriptor) -> Option<Option<LaunchPromptObservation>> {
         match launch_prompt_step(state, "terminal-1", LaunchPromptWatch::TurnStart) {
             LaunchPromptStep::Pending => None,

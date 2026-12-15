@@ -1855,6 +1855,15 @@ impl TerminalReplay {
         } else {
             (activity, background_work)
         };
+        // A launcher's prediction is not the provider's word: the state keeps
+        // the source it had, so nothing reads the provider as having reported,
+        // and the prediction reads no input.
+        let predicted = report.startup_gate == Some(AgentStartupGate::FirstRunPrompt);
+        let source = match self.agent_runtime_state.as_ref() {
+            _ if !predicted => AgentRuntimeStateSource::ProviderEvent,
+            Some(current) => current.source,
+            None => AgentRuntimeStateSource::ProcessLifecycle,
+        };
         let observation = AgentRuntimeObservation {
             background_work,
             // Published once it settled, never as delivered; see
@@ -1862,18 +1871,14 @@ impl TerminalReplay {
             scheduled_only: background_work && report.scheduled_only && !delivered,
             turn_failure: report.turn_failure,
             startup_gate,
-            ..AgentRuntimeObservation::new(
-                lifecycle,
-                activity,
-                attention,
-                AgentRuntimeStateSource::ProviderEvent,
-            )
+            ..AgentRuntimeObservation::new(lifecycle, activity, attention, source)
         };
         let completion_id = report.turn_completion_id.clone();
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
         let ends_turn = self.ends_turn(&report);
         // Background work is no evidence that the provider read submitted input.
         let acknowledges_input = delivered
+            && !predicted
             && report.expected_observation.is_none()
             && (!report.background_work || report.activity != AgentRuntimeActivity::Working);
         let reports_turn =

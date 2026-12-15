@@ -991,6 +991,11 @@ fn a_late_session_start_ends_a_predicted_first_run_prompt() {
         replay.agent_startup_gate(),
         Some(AgentStartupGate::FirstRunPrompt)
     );
+    assert_eq!(
+        gated.source,
+        AgentRuntimeStateSource::ProcessLifecycle,
+        "a prediction is not the provider's word"
+    );
 
     let started = applied(
         replay
@@ -1089,4 +1094,58 @@ fn a_providers_own_gate_replaces_a_predicted_first_run_prompt() {
     );
     assert_eq!(signed_out.startup_gate, Some(AgentStartupGate::Login));
     assert_eq!(replay.agent_startup_gate(), Some(AgentStartupGate::Login));
+}
+
+/// The person's Enter answers the prompt the launcher predicted, as it
+/// answers any question of a provider that has not reported yet: the wait
+/// ends at once, and the provider's own ordered reports that follow still
+/// land, its session start and the turn its carried brief starts.
+#[test]
+fn the_persons_answer_ends_a_predicted_first_run_prompt_and_the_providers_reports_follow() {
+    let mut replay = silent_provider();
+    let now = Instant::now();
+    replay
+        .apply_agent_state_report_at(first_run_prompt_report(), now)
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(replay.agent_startup_gate(), None);
+    assert_eq!(
+        replay.agent_runtime_state().unwrap().attention,
+        AgentRuntimeAttention::None
+    );
+
+    replay
+        .apply_agent_state_report_at(
+            sequenced(
+                state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                1,
+                None,
+            ),
+            now,
+        )
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(
+            sequenced(
+                state_report(
+                    AgentRuntimeActivity::Working,
+                    AgentRuntimeAttention::None,
+                    false,
+                ),
+                2,
+                Some("prompt-0001"),
+            ),
+            now,
+        )
+        .unwrap();
+    let state = replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Working);
+    assert_eq!(state.attention, AgentRuntimeAttention::None);
+    assert_eq!(state.source, AgentRuntimeStateSource::ProviderEvent);
 }
