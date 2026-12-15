@@ -18,7 +18,10 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             panic!(
-                "external-proof requires HMUX_GHOSTTY_VT_PROOF_PREFIX; the build never downloads or builds Ghostty"
+                "external-proof requires HMUX_GHOSTTY_VT_PROOF_PREFIX; the build never downloads or builds Ghostty. \
+                 On a Mac with Apple silicon, run cargo through the repository's \
+                 `sh scripts/with-hmux-build-environment.sh {target} -- cargo ...`, which prepares a proof for \
+                 {target}; on other hosts, see \"Without a Mac with Apple silicon\" in CONTRIBUTING.md"
             )
         });
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo must provide OUT_DIR"));
