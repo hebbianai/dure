@@ -7,6 +7,10 @@ import { useStore } from "@/store";
 import type { Project, Space, SshHostConfig } from "@/types";
 
 const mocks = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
+// Basic offers Antigravity on macOS and Linux; jsdom's own platform varies.
+vi.mock("@/lib/workspace/desktop/desktopPlatform", () => ({
+	detectDesktopPlatform: () => "linux",
+}));
 vi.mock("@/lib/workspace/window/windows", () => ({
 	isMainWindow: mocks.isMainWindow,
 }));
