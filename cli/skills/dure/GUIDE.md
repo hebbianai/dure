@@ -679,7 +679,10 @@ dure schedule create --project operations --backend local --no-worktree \
 An agent started by a schedule hibernates after 30 minutes of confirmed idle,
 keeping its conversation for `dure runtime wake`. A `dure send` that reaches a
 hibernated chat-runtime agent through its backend, as where no app runs, wakes it
-that way first. `dure runtime idle disable` does
+that way first. Input queued in a hibernated chat-runtime agent's conversation,
+such as a `dure send` through the app, wakes it where it stopped on a current
+backend, and the input starts there. `dure runs resume --confirm-restart` wakes a
+hibernated agent of either runtime. `dure runtime idle disable` does
 not cover scheduled agents. Once a scheduled agent has stopped, its `automation-*`
 worktree is removed only when it has no uncommitted or untracked changes and every
 commit on it is on the default branch; ignored files go with it. Otherwise it is
@@ -1287,7 +1290,9 @@ found in its backend's records: `dure send <name>`, `dure send <project>/<name>`
 (the project's name in `dure projects list`) or `dure send <agent-id>`.
 Of agents that share a name, only those that exist now count, and the one in
 your own project is selected; otherwise nothing is sent and each candidate is
-listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it. A terminal agent gets the text in the Session it runs
+listed with the `dure send <project>/<name>` (or `<agent-id>`) that selects it.
+When more than 8 Runs share a name, only the 8 started last are read; unless that
+leaves one candidate, nothing is sent and the agents that run now are listed first. A terminal agent gets the text in the Session it runs
 in now. A Chat agent has no terminal to write to: it takes the text (also when
 you name the Session its chat runtime runs in) through its conversation, and
 the receipt says sent, steered or queued only once its backend confirms it.

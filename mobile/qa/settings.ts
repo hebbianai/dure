@@ -1,17 +1,21 @@
 /**
  * The phone's Settings screen with a fixture model, for design captures
  * (`settings.html`, #1749 slice 5): `&lang=en|ko` as the other pages, and
- * `&biometry=unavailable` for a device with no Face ID or Touch ID, and
- * `&at=<row id>` to scroll that row's section to the top.
+ * `&biometry=unavailable` for a device with no Face ID or Touch ID,
+ * `&store=<version>|none` for what the App Store last listed (`store.ts`),
+ * so "Update available" shows for a later version, and `&at=<row id>` to
+ * scroll that row's section to the top.
  */
 import "../src/styles.css";
 import { DEFAULT_SETTINGS_PREFERENCES } from "../src/settingsPreferences";
 import { renderSettingsScreen } from "../src/settingsView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { applyQaStore } from "./store";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+await applyQaStore(query);
 watchTextSize();
 
 const nothing = () => {};
@@ -37,8 +41,7 @@ document.querySelector("#root")?.replaceChildren(
 			openScroll: nothing,
 			clearCommands: nothing,
 			openKeyStrip: nothing,
-			openHelp: nothing,
-			sendFeedback: nothing,
+			openLink: nothing,
 			toggleHaptics: nothing,
 			toggleApprovalBiometric: nothing,
 			toggleAlertDetails: nothing,

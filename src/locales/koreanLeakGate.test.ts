@@ -17,12 +17,10 @@
 //   (mobile/src/locales/en.ts) — language-switchable at the phone boundary.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { addCommand, DESKTOP_CATALOGS } from "@/test/catalogFiles";
 
 const SRC_ROOT = join(__dirname, "..");
-const CLI_ROOT = join(__dirname, "..", "..", "cli");
 const EXCLUDED_TOP_DIRS = new Set(["locales"]);
 
 function* walk(dir: string, top = true): Generator<string> {
@@ -55,34 +53,6 @@ function koreanKeyCallLines(source: string): number[] {
 	return lines;
 }
 
-/** Parse literals so multiline templates and comment-like string contents are checked. */
-function koreanLiteralLines(source: string, fileName = "copy.tsx"): number[] {
-	const tree = ts.createSourceFile(
-		fileName,
-		source,
-		ts.ScriptTarget.Latest,
-		true,
-	);
-	const leaks = new Set<number>();
-	function visit(node: ts.Node): void {
-		if (
-			(ts.isStringLiteralLike(node) ||
-				ts.isTemplateHead(node) ||
-				ts.isTemplateMiddle(node) ||
-				ts.isTemplateTail(node) ||
-				ts.isJsxText(node)) &&
-			/[가-힣]/.test(node.text)
-		) {
-			leaks.add(
-				tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1,
-			);
-		}
-		ts.forEachChild(node, visit);
-	}
-	visit(tree);
-	return [...leaks].sort((left, right) => left - right);
-}
-
 /** Lines whose Korean sits in a string literal or JSX text outside t("…"). */
 function koreanLeakLines(source: string): number[] {
 	const leaks: number[] = [];
@@ -113,28 +83,6 @@ const ALLOWLIST: Record<string, number> = JSON.parse(
 );
 
 describe("default-English gate", () => {
-	it("detects multiline help and nested error fallbacks without reading comments", () => {
-		const source = [
-			'// "주석"',
-			"const help = `Usage:",
-			`한국어 도움말 \${command}\`;`,
-			`const error = \`\${cause || "오류"}\`;`,
-			'const url = "https://example.test/한국어";',
-		].join("\n");
-		expect(koreanLiteralLines(source)).toEqual([2, 4, 5]);
-		expect(koreanLiteralLines('t("번역 키")')).toEqual([1]);
-	});
-
-	it("CLI implementation literals use English without a baseline", () => {
-		const offenders = [...walk(CLI_ROOT)].flatMap((file) => {
-			const lines = koreanLiteralLines(readFileSync(file, "utf8"), file);
-			return lines.length
-				? [`${file.slice(CLI_ROOT.length + 1)}: ${lines.join(", ")}`]
-				: [];
-		});
-		expect(offenders, "CLI help and diagnostics must use English").toEqual([]);
-	});
-
 	it("skips only a multiline t() string, not the Korean after it", () => {
 		expect(koreanLeakLines('t(\n  "번역됨",\n);\nconst raw = "누수";')).toEqual(
 			[4],

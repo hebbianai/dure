@@ -30,19 +30,19 @@ const LINUX_DF_WRAPPED = `Filesystem                                    1K-block
                                               982940000 400000000 532940000  43% /`;
 
 describe("parseDfAvailableBytes", () => {
-  it("macOS 형식에서 available 컬럼을 읽는다", () => {
+  it("reads the available column of the macOS format", () => {
     expect(parseDfAvailableBytes(MACOS_DF)).toBe(394800 * 1024);
   });
 
-  it("Linux 형식에서 available 컬럼을 읽는다", () => {
+  it("reads the available column of the Linux format", () => {
     expect(parseDfAvailableBytes(LINUX_DF)).toBe(532940000 * 1024);
   });
 
-  it("줄바꿈된 장치 이름을 이어 붙여 읽는다", () => {
+  it("joins a device name that wraps onto the next line", () => {
     expect(parseDfAvailableBytes(LINUX_DF_WRAPPED)).toBe(532940000 * 1024);
   });
 
-  it("읽을 수 없으면 null — 측정 실패가 빌드를 막지 않는다", () => {
+  it("returns null when unreadable, so a failed measurement does not block a build", () => {
     expect(parseDfAvailableBytes("")).toBeNull();
     expect(parseDfAvailableBytes("df: /nope: No such file or directory")).toBeNull();
     expect(parseDfAvailableBytes(undefined)).toBeNull();
@@ -50,7 +50,7 @@ describe("parseDfAvailableBytes", () => {
 });
 
 describe("reclaimNeed", () => {
-  it("floor 아래면 목표까지의 부족분을 낸다", () => {
+  it("below the floor, needs the shortfall up to the goal", () => {
     const need = reclaimNeed({
       availBytes: 10 * GIB,
       floorBytes: 50 * GIB,
@@ -60,7 +60,7 @@ describe("reclaimNeed", () => {
     expect(need.needBytes).toBe(190 * GIB);
   });
 
-  it("floor 위면 회수하지 않는다", () => {
+  it("above the floor, reclaims nothing", () => {
     const need = reclaimNeed({
       availBytes: 400 * GIB,
       floorBytes: 50 * GIB,
@@ -70,7 +70,7 @@ describe("reclaimNeed", () => {
     expect(need.needBytes).toBe(0);
   });
 
-  it("goal이 floor보다 작게 들어와도 floor를 목표로 삼는다", () => {
+  it("aims for the floor when the goal given is below it", () => {
     const need = reclaimNeed({
       availBytes: 10 * GIB,
       floorBytes: 50 * GIB,
@@ -79,7 +79,7 @@ describe("reclaimNeed", () => {
     expect(need.needBytes).toBe(40 * GIB);
   });
 
-  it("공간을 못 읽으면 fail-open — belowFloor는 false, unknown은 true", () => {
+  it("fails open when space cannot be read: belowFloor false, unknown true", () => {
     const need = reclaimNeed({ availBytes: null });
     expect(need).toEqual({ belowFloor: false, needBytes: 0, unknown: true });
   });
@@ -240,13 +240,13 @@ describe("storageReclaimNeed", () => {
 });
 
 describe("buildOutputEligibility", () => {
-  it("랜딩 완료 + clean + 유휴는 safe 단계로 지운다", () => {
+  it("removes a landed, clean and idle worktree's output in the safe tier", () => {
     expect(
       buildOutputEligibility({ landed: true, dirty: false, hasLiveProcess: false }),
     ).toEqual({ eligible: true, reason: "landed-clean-idle", tier: "safe" });
   });
 
-  it("빌드 중이면 어떤 단계에서도 지우지 않는다", () => {
+  it("removes nothing while it builds, in any tier", () => {
     expect(
       buildOutputEligibility({
         hasLiveBuild: true,
@@ -256,7 +256,7 @@ describe("buildOutputEligibility", () => {
     ).toEqual({ eligible: false, reason: "building" });
   });
 
-  it("호출자 자기 워크트리는 지우지 않는다", () => {
+  it("does not remove the caller's own worktree", () => {
     expect(
       buildOutputEligibility({
         isCurrentWorktree: true,
@@ -266,13 +266,13 @@ describe("buildOutputEligibility", () => {
     ).toEqual({ eligible: false, reason: "current-worktree" });
   });
 
-  it("보호 목록(daily driver 등)은 지우지 않는다", () => {
+  it("does not remove a protected worktree (the daily driver and others)", () => {
     expect(
       buildOutputEligibility({ isProtected: true, landed: true, aggressive: true }),
     ).toEqual({ eligible: false, reason: "protected" });
   });
 
-  it("자동 GC는 미랜딩·dirty·사용 중을 각각의 이유로 건너뛴다", () => {
+  it("automatic GC skips unlanded, dirty and in-use worktrees, each with its reason", () => {
     expect(buildOutputEligibility({ landed: false }).reason).toBe("unlanded");
     expect(buildOutputEligibility({ landed: true, dirty: true }).reason).toBe("dirty");
     expect(
@@ -280,7 +280,7 @@ describe("buildOutputEligibility", () => {
     ).toBe("live-process");
   });
 
-  it("aggressive는 idle 워크트리의 미랜딩·dirty만 덮어쓴다", () => {
+  it("aggressive overrides only unlanded and dirty for an idle worktree", () => {
     for (const input of [{ landed: false }, { landed: true, dirty: true }]) {
       const verdict = buildOutputEligibility({ ...input, aggressive: true });
       expect(verdict.eligible).toBe(true);
@@ -288,7 +288,7 @@ describe("buildOutputEligibility", () => {
     }
   });
 
-  it("aggressive도 살아 있는 세션 프로세스의 target을 지우지 않는다", () => {
+  it("aggressive still keeps the target of a live session process", () => {
     expect(
       buildOutputEligibility({
         landed: true,
@@ -298,7 +298,7 @@ describe("buildOutputEligibility", () => {
     ).toEqual({ eligible: false, reason: "live-process" });
   });
 
-  it("aggressive도 Dure session이 참조하는 target을 지우지 않는다", () => {
+  it("aggressive still keeps a target a Dure session refers to", () => {
     expect(
       buildOutputEligibility({
         landed: true,
@@ -308,7 +308,7 @@ describe("buildOutputEligibility", () => {
     ).toEqual({ eligible: false, reason: "session-referenced" });
   });
 
-  it("exact isolated transaction은 Git 휴리스틱 없이 수렴한다", () => {
+  it("an exact isolated transaction settles without Git heuristics", () => {
     expect(isolatedBuildOutputEligibility({})).toEqual({
       eligible: true,
       reason: "isolated-transaction",
@@ -340,28 +340,28 @@ describe("planReclaim", () => {
     { path: "/r/.worktrees/c/hmux/target", bytes: 25 * GIB },
   ];
 
-  it("큰 것부터 골라 필요량만 채운다", () => {
+  it("picks the largest first and stops at the amount needed", () => {
     const plan = planReclaim(candidates, 50 * GIB);
     expect(plan.selected.map((entry) => entry.bytes)).toEqual([40 * GIB, 25 * GIB]);
     expect(plan.satisfied).toBe(true);
   });
 
-  it("전량 회수 모드", () => {
+  it("reclaim-everything mode", () => {
     expect(planReclaim(candidates, null).selected).toHaveLength(3);
     expect(planReclaim(candidates, Infinity).freedBytes).toBe(75 * GIB);
   });
 
-  it("다 지워도 부족하면 satisfied=false로 알린다", () => {
+  it("reports satisfied=false when removing everything is not enough", () => {
     const plan = planReclaim(candidates, 500 * GIB);
     expect(plan.selected).toHaveLength(3);
     expect(plan.satisfied).toBe(false);
   });
 
-  it("필요량이 0이면 아무것도 고르지 않는다", () => {
+  it("picks nothing when nothing is needed", () => {
     expect(planReclaim(candidates, 0).selected).toEqual([]);
   });
 
-  it("같은 크기는 경로 순 — 같은 입력이 같은 계획을 낸다", () => {
+  it("orders equal sizes by path, so the same input gives the same plan", () => {
     const tie = [
       { path: "/r/z/target", bytes: 5 * GIB },
       { path: "/r/a/target", bytes: 5 * GIB },
@@ -376,7 +376,7 @@ describe("planReclaim", () => {
 describe("isBuildOutputPath", () => {
   const root = "/repo";
 
-  it("빌드 산출물 경로를 통과시킨다", () => {
+  it("accepts a build output path", () => {
     for (const path of [
       "/repo/hmux/target",
       "/repo/src-tauri/target",
@@ -387,7 +387,7 @@ describe("isBuildOutputPath", () => {
     }
   });
 
-  it("루트·소스 디렉터리·저장소 밖·상대경로 탈출을 거부한다", () => {
+  it("refuses the root, a source directory, a path outside the repository and a relative escape", () => {
     for (const path of [
       "/repo",
       "/repo/src",
@@ -402,11 +402,11 @@ describe("isBuildOutputPath", () => {
     }
   });
 
-  it("중첩 target은 거부한다 — 탐색이 잘못됐다는 신호다", () => {
+  it("refuses a nested target, which means the search went wrong", () => {
     expect(isBuildOutputPath(root, "/repo/hmux/target/debug/target")).toBe(false);
   });
 
-  it("발견된 워크트리를 기준으로 봉쇄한다 — 저장소 루트 밖 워크트리도 자기 안에서는 허용", () => {
+  it("confines to the worktree it found, so a worktree outside the repository root is allowed within itself", () => {
     // 회수는 "이 target 이 우리가 적격 판정한 워크트리 것"임을 보장해야 한다.
     // 메인 체크아웃 기준으로 보면 임시 디렉터리 워크트리는 전부 거부되어,
     // 계획에는 올라가고 실행은 안 되는 상태가 된다(2026-08-20 회귀).
@@ -428,18 +428,18 @@ describe("isBuildOutputPath", () => {
     ).toBe(false);
   });
 
-  it("루트 끝의 슬래시를 흡수한다", () => {
+  it("accepts a trailing slash on the root", () => {
     expect(isBuildOutputPath("/repo/", "/repo/hmux/target")).toBe(true);
   });
 
-  it("문자열이 아니면 거부한다", () => {
+  it("refuses a value that is not a string", () => {
     expect(isBuildOutputPath(root, undefined)).toBe(false);
     expect(isBuildOutputPath(undefined, "/repo/hmux/target")).toBe(false);
   });
 });
 
 describe("formatBytes", () => {
-  it("GiB와 MiB를 구분해 쓴다", () => {
+  it("writes GiB and MiB apart", () => {
     expect(formatBytes(2.5 * GIB)).toBe("2.5 GiB");
     expect(formatBytes(300 * 1024 * 1024)).toBe("300 MiB");
     expect(formatBytes(NaN)).toBe("?");
