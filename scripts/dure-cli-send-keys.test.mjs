@@ -246,12 +246,13 @@ describe("dure send-keys", () => {
       }
     });
 
-    it("keeps an older hmux's guard on Enter and warns that a digit after it went as typed", () => {
-      const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21", "22"]) });
-      const result = f.run(["worker", "y", "Enter", "1"]);
+    it("keeps an older hmux's guard on Enter and names the digit after it that went as typed", () => {
+      const f = fixture({ capabilities: KEY_CAPABILITIES.slice(0, 2), response: keyReceipt(["21", "21", "22", "23"]) });
+      const result = f.run(["worker", "y", "Enter", "Down", "1", "--json"]);
       expect(result.status, result.stderr).toBe(0);
       expect(guardFlag(f)).toBe("30000");
-      expect(result.stderr).toContain("the selected hmux predates draft-guarded digits, so the digits after the last Enter were written as typed. Update Hmux");
+      expect(JSON.parse(result.stdout).receipt).toMatchObject({ draftGuarded: true, unguardedKeyIndex: 3 });
+      expect(result.stderr).toContain("the selected hmux predates draft-guarded digits, so the digit at keyIndex 3 was written as typed. Update Hmux");
     });
 
     it("writes a lone digit as typed with a warning when the selected hmux cannot guard it", () => {

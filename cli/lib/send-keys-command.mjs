@@ -105,26 +105,26 @@ function choosesOption(name) {
   return submitsInput(name) || /^[0-9]$/.test(baseKey(name).base);
 }
 
-/** Whether a digit follows the batch's last submitting key: only an Hmux
- * that guards digits guards it. */
+/** The index of the first digit after the batch's last submitting key,
+ * which only an hmux that guards digits guards, or undefined. */
 function digitAfterLastSubmit(keys) {
-  const last = keys.findLast(choosesOption);
-  return last !== undefined && !submitsInput(last);
+  const after = keys.findLastIndex(submitsInput) + 1;
+  const index = keys.slice(after).findIndex(choosesOption);
+  return index < 0 ? undefined : after + index;
 }
 
 /** Why keys that choose an option reached the terminal as typed, when the
- * guard was asked for, or null when every one was guarded. */
-function unguardedCause(keys, { draftGuard, guardRequested, digitsGuarded }, receipt) {
+ * guard was asked for, or null when every one was guarded. `typedDigit` is
+ * the digit the selected hmux could not guard. */
+function unguardedCause({ draftGuard, guardRequested, typedDigit }, receipt) {
   if (draftGuard && receipt.draftGuarded !== true) {
     return guardRequested ? "its Hmux runtime predates draft-guarded keys. Restart that session"
       : "the selected hmux predates draft-guarded keys. Update Hmux";
   }
-  if (Number.isInteger(receipt.unguardedKeyIndex)) {
-    return `its Hmux runtime predates draft-guarded digits, so the digit at keyIndex ${receipt.unguardedKeyIndex} ` +
-      "was written as typed. Restart that session";
-  }
-  return !digitsGuarded && digitAfterLastSubmit(keys)
-    ? "the selected hmux predates draft-guarded digits, so the digits after the last Enter were written as typed. Update Hmux"
+  const typed = (who) => `${who} predates draft-guarded digits, so the digit at keyIndex`;
+  if (typedDigit !== undefined) return `${typed("the selected hmux")} ${typedDigit} was written as typed. Update Hmux`;
+  return Number.isInteger(receipt.unguardedKeyIndex)
+    ? `${typed("its Hmux runtime")} ${receipt.unguardedKeyIndex} was written as typed. Restart that session`
     : null;
 }
 
@@ -224,6 +224,7 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   // Only a batch with a key the selected hmux guards waits for the person;
   // other keys go as typed. An hmux that predates guarded digits guards submits.
   const digitsGuarded = supportsHmuxCapability(manifest, DRAFT_GUARDED_OPTION_KEY_CAPABILITY);
+  const typedDigit = digitsGuarded ? undefined : digitAfterLastSubmit(keys);
   const draftGuard = keys.some(digitsGuarded ? choosesOption : submitsInput) ? guard.draftGuard : null;
   const guardRequested = Boolean(draftGuard) && supportsHmuxCapability(manifest, DRAFT_GUARDED_KEY_CAPABILITY);
   const result = await runBoundedCommand([executable, "--json", "command-input",
@@ -233,10 +234,12 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   { timeoutMs: KEY_BATCH_TIMEOUT_MS + (guardRequested ? draftGuard.waitMs : 0) });
   const payload = decode(result.stdout);
   if (result.kind === "success" && validReceipt(payload, binding, keys.length, guardRequested)) {
-    const cause = guard.draftGuard
-      ? unguardedCause(keys, { draftGuard, guardRequested, digitsGuarded }, payload.receipt) : null;
+    // A guarded receipt names the digit its batch left typed, whichever side could not guard it.
+    const receipt = typedDigit !== undefined && payload.receipt.draftGuarded === true
+      ? { ...payload.receipt, unguardedKeyIndex: typedDigit } : payload.receipt;
+    const cause = guard.draftGuard ? unguardedCause({ draftGuard, guardRequested, typedDigit }, receipt) : null;
     if (cause) warnUnguardedDelivery("dure send-keys", name, cause);
-    return { ok: true, target, receipt: payload.receipt };
+    return { ok: true, target, receipt };
   }
   if (payload?.schemaVersion === 1 && payload.ok === false && typeof payload.error?.code === "string") {
     if (payload.error.code === "hmux_key_input_escape_before_submit" && Number.isInteger(payload.error.keyIndex) &&
