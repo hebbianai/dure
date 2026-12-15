@@ -319,6 +319,32 @@ impl FakeHosts {
         self.state.host_absences.archived()
     }
 
+    /// Binds `name` to the session of `other`, as a legacy duplicate is,
+    /// keeping its own Host generation.
+    pub(crate) async fn share_session(&self, name: &str, other: &str) {
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
+        )
+        .await
+        .unwrap();
+        for statement in [
+            "UPDATE session_bindings SET session_id = \
+             (SELECT session_id FROM session_bindings WHERE agent_id = ?2) WHERE agent_id = ?1",
+            "UPDATE agent_checkpoint_binding_authorities SET (session_id, \
+             runtime_workspace_id) = (SELECT session_id, runtime_workspace_id \
+             FROM agent_checkpoint_binding_authorities WHERE agent_id = ?2) \
+             WHERE agent_id = ?1",
+        ] {
+            sqlx::query(statement)
+                .bind(name)
+                .bind(other)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        pool.close().await;
+    }
+
     async fn set_runner_principal(&self, name: &str, principal: &str) {
         let pool = sqlx::SqlitePool::connect_with(
             sqlx::sqlite::SqliteConnectOptions::new().filename(self.state.store.database_path()),
@@ -612,6 +638,35 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     );
     assert_eq!(recorder.last(), (false, Vec::new()));
     assert_eq!(hosts.probes(), Vec::<Vec<String>>::new());
+}
+
+/// Hmux refuses a batch that names a session twice, so Agents bound to one
+/// session, such as legacy duplicates, share one target.
+#[tokio::test]
+async fn agents_bound_to_one_session_are_probed_as_one_target() {
+    let mut hosts = FakeHosts::new().await;
+    for name in ["a", "b"] {
+        hosts.add(name, OTHER).await;
+    }
+    hosts.share_session("b", "a").await;
+    let shared = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("b").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.binding.session_id, "a-session");
+    hosts.show("a", resting(1));
+    let mut recorder = Recorder::widening();
+    HostPass::default()
+        .read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    // Both are targets, under one name: unlike `[a, a]`, hmux takes it.
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    // The Host answers for its own generation only.
+    assert_eq!(recorder.last(), (true, names(&["a"])));
 }
 
 /// More Agents than one batch takes: the store lists them in pages, and the

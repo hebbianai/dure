@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +55,24 @@ beforeEach(() => {
 });
 
 describe("remote account launch preflight", () => {
+	/** Run the Host check in a real /bin/sh with a bare PATH. The login shell
+	 *  is a stand-in that reads no profile, so the test computer's own
+	 *  installs stay out. It resets PATH as a Debian /etc/profile does, so the
+	 *  check's own PATH additions must come after login. */
+	function checkOnHost(home: string) {
+		const shell = join(home, "login-shell");
+		writeFileSync(shell, '#!/bin/sh\n[ "$1" = -lc ] || exit 99\nPATH=/usr/bin:/bin exec /bin/sh -c "$2"\n', {
+			mode: 0o700,
+		});
+		mocks.sshExecOnce.mockImplementation(async (_host, command) => {
+			const run = spawnSync("/bin/sh", ["-c", command], {
+				encoding: "utf8",
+				env: { HOME: home, SHELL: shell, PATH: "/usr/bin:/bin" },
+			});
+			return { code: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
+		});
+	}
+
 	it.skipIf(process.platform === "win32")(
 		"finds a standalone provider outside the SSH login PATH",
 		async () => {
@@ -67,14 +85,7 @@ describe("remote account launch preflight", () => {
 					"#!/bin/sh\nprintf 'codex-cli 0.155.1\\n'\n",
 					{ mode: 0o700 },
 				);
-				mocks.sshExecOnce.mockImplementation(async (_host, command) => ({
-					code: 0,
-					stdout: execFileSync("/bin/sh", ["-c", command], {
-						encoding: "utf8",
-						env: { HOME: home, SHELL: "/bin/sh", PATH: "/usr/bin:/bin" },
-					}),
-					stderr: "",
-				}));
+				checkOnHost(home);
 				await expect(
 					preflightRemoteAccountLaunch(host, "codex", home),
 				).resolves.toEqual({ version: "" });
@@ -84,22 +95,6 @@ describe("remote account launch preflight", () => {
 			}
 		},
 	);
-
-	/** Run the Host check in a real /bin/sh with a bare PATH. The login shell
-	 *  is a stand-in that reads no profile, so this Mac's own installs stay out. */
-	function checkOnHost(home: string) {
-		const shell = join(home, "login-shell");
-		writeFileSync(shell, '#!/bin/sh\n[ "$1" = -lc ] || exit 99\nexec /bin/sh -c "$2"\n', {
-			mode: 0o700,
-		});
-		mocks.sshExecOnce.mockImplementation(async (_host, command) => {
-			const run = spawnSync("/bin/sh", ["-c", command], {
-				encoding: "utf8",
-				env: { HOME: home, SHELL: shell, PATH: "/usr/bin:/bin" },
-			});
-			return { code: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
-		});
-	}
 
 	it.skipIf(process.platform === "win32")(
 		"names a CLI the Host cannot find, in words, apart from login-shell output",
