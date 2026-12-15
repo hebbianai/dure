@@ -136,7 +136,7 @@ impl SessionDescriptor {
     /// listed parent implies (`hmux_session_protocol::lists_capability`).
     #[must_use]
     pub fn lists_capability(&self, capability: &str) -> bool {
-        hmux_session_protocol::lists_capability(&self.capabilities, capability)
+        hmux_session_protocol::lists_capability(self.session_class, &self.capabilities, capability)
     }
 
     /// The fence that reaches this exact Host generation and no other.

@@ -54,6 +54,7 @@ jobs:
       run_desktop_checks: ${{ steps.plan.outputs.run_desktop_checks }}
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
+      run_mobile_rust_checks: ${{ steps.plan.outputs.run_mobile_rust_checks }}
       run_macos_turn: ${{ steps.plan.outputs.run_macos_turn }}
       macos_in_queue: ${{ steps.plan.outputs.macos_in_queue }}
       run_linux_lints: ${{ steps.plan.outputs.run_linux_lints }}
@@ -381,16 +382,7 @@ jobs:
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the libraries the desktop app is built against
-        run: |
-          packages="libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev libxdo-dev"
-          for attempt in 1 2 3; do
-            if sudo apt-get -o Acquire::Retries=3 update &&
-              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends $packages; then
-              exit 0
-            fi
-            sleep $((attempt * 20))
-          done
-          exit 1
+        run: sh scripts/ci-install-tauri-libraries.sh
       - name: Format and lint Hmux and the desktop app
         # `pnpm verify:push:rust-linux` runs the same script in a checkout.
         run: sh scripts/ci-rust-linux-lints.sh
@@ -456,6 +448,63 @@ jobs:
         run: cargo test --locked --manifest-path crates/dure-team-qa/Cargo.toml --all-targets
       - name: Lint team QA
         run: cargo clippy --locked --manifest-path crates/dure-team-qa/Cargo.toml --all-targets -- -D warnings
+
+  # The phone's native crate, on the merged tree of every merge queue entry, so
+  # two pull requests that are each green can't combine into a main whose phone
+  # doesn't build (#2101). Linux runs the crate's local gate: formatting, tests
+  # and lints. macOS compiles it for the iPhone, which needs the iOS SDK: a
+  # dependency or a cfg(target_os = "ios") change can build for the computer and
+  # still fail there. Without a turn, a pull request leaves that part to its
+  # queue entry.
+  mobile-rust:
+    name: Phone Rust checks (${{ matrix.os }})
+    needs: [plan, macos-turn]
+    if: >-
+      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() &&
+      needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        exclude:
+          - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            mobile/src-tauri
+          shared-key: mobile-rust-${{ matrix.os }}
+          # Only main's runs save it, as the shared protocol's: a push refills
+          # it when main's copy no longer fits (main-caches.mjs).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install the libraries Tauri is built against
+        if: runner.os == 'Linux'
+        run: sh scripts/ci-install-tauri-libraries.sh
+      - name: Format, test and lint the phone crate
+        if: runner.os == 'Linux'
+        env:
+          # The pairing tests build the Hmux CLI they start into the same
+          # folder, so the one cache above holds both.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/mobile/src-tauri/target
+        # The gate `pnpm verify:push:mobile-rust` runs, without the local build
+        # storage admission a shared computer needs.
+        run: pnpm verify:push:mobile-rust:implementation
+      - name: Compile the phone crate for iOS
+        if: runner.os == 'macOS'
+        run: pnpm mobile-rust:ios
 
   hmux:
     name: Hmux checks
@@ -736,6 +785,7 @@ jobs:
       - macos-in-queue
       - linux-lints
       - shared-protocol
+      - mobile-rust
       - hmux
       - app
       - desktop
@@ -764,6 +814,7 @@ jobs:
           RUN_DESKTOP_CHECKS: ${{ needs.plan.outputs.run_desktop_checks }}
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}
+          RUN_MOBILE_RUST_CHECKS: ${{ needs.plan.outputs.run_mobile_rust_checks }}
           RUN_MACOS_TURN: ${{ needs.plan.outputs.run_macos_turn }}
           MACOS_IN_QUEUE: ${{ needs.plan.outputs.macos_in_queue }}
           RUN_LINUX_LINTS: ${{ needs.plan.outputs.run_linux_lints }}
@@ -776,6 +827,7 @@ jobs:
           MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
+          MOBILE_RUST_RESULT: ${{ needs.mobile-rust.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}

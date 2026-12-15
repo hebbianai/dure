@@ -554,6 +554,8 @@ mod tests {
             "phone_hub.devices",
             "phone_hub.revoke",
             "phone_hub.alert",
+            "phone_hub.notify",
+            "phone_hub.notice_receipt",
             "phone_hub.start_over",
             "phone_hub.team_create",
             "phone_hub.team_seal",

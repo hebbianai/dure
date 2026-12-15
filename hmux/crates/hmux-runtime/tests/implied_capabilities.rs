@@ -1,7 +1,8 @@
-//! A later Host may stop listing what `agent_state_report_v1` implies
-//! (`IMPLIED_CAPABILITIES_V1`, #2037). This runs a managed Host whose list
-//! names the parent alone and shows that each report field those names gate
-//! still reaches it.
+//! A later Host may stop listing what a parent implies
+//! (`IMPLIED_CAPABILITIES_V1`, #2037). These run managed Hosts whose lists
+//! leave the implied names out and show that what those names gate still
+//! works: each report field `agent_state_report_v1` implies, and the
+//! provider-state environment the managed class implies.
 #![cfg(unix)]
 
 use hmux_client::{
@@ -10,9 +11,13 @@ use hmux_client::{
     LocalSessionObserver, ManagedAgentStateReporter, ManagedAttachRequest, ManagedCreateRequest,
     ManagedSessionCreator, ManagedSessionStopper, ManagedStopRequest, ObserverAttachOptions,
     PermissionMode, ProviderConversationIdentity, ProviderConversationIdentitySeed,
-    SessionDescriptor, SessionSelector,
+    ProviderStateEnvironment, SessionDescriptor, SessionSelector,
 };
-use hmux_host::local_protocol::{AGENT_STATE_REPORT_CAPABILITY, IMPLIED_CAPABILITIES_V1};
+use hmux_host::local_discovery::SessionClass;
+use hmux_host::local_protocol::{
+    AGENT_STATE_REPORT_CAPABILITY, IMPLIED_CAPABILITIES_V1, ImpliedBy,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -21,21 +26,119 @@ const OMIT_CAPABILITIES_ENV: &str = "HMUX_RUNTIME_TEST_HOST_OMIT_CAPABILITIES";
 
 #[test]
 fn a_host_that_lists_only_agent_state_reports_takes_every_field_they_imply() {
-    let implied = implied_by_agent_state_reports().join(",");
+    run_isolated_fixture(
+        "host_listing_only_agent_state_reports_fixture",
+        implied_by(ImpliedBy::Capability(AGENT_STATE_REPORT_CAPABILITY)),
+    );
+}
+
+#[test]
+fn a_managed_host_that_lists_none_of_the_names_its_class_implies_still_offers_them() {
+    run_isolated_fixture(
+        "managed_host_listing_none_of_its_class_names_fixture",
+        implied_by(ImpliedBy::SessionClass(SessionClass::Managed)),
+    );
+}
+
+/// Runs `fixture` in its own process, with `omitted` left off every Host list
+/// it starts and a selector set that the fixture's provider must not inherit.
+fn run_isolated_fixture(fixture: &str, omitted: &[&str]) {
     let state = tempfile::tempdir().unwrap();
     let status = Command::new(std::env::current_exe().unwrap())
         .arg("--ignored")
         .arg("--exact")
-        .arg("host_listing_only_agent_state_reports_fixture")
+        .arg(fixture)
         .arg("--nocapture")
-        .env(OMIT_CAPABILITIES_ENV, implied)
+        .env(OMIT_CAPABILITIES_ENV, omitted.join(","))
         .env("HOME", state.path().join("home"))
         .env("DURE_HOME", state.path().join("dure"))
+        .env("OPENAI_API_KEY", "inherited-selector")
         .env_remove("HEBBIAN_HOME")
         .env_remove("BEADS_ACTOR")
         .status()
         .unwrap();
-    assert!(status.success(), "the isolated fixture failed: {status}");
+    assert!(
+        status.success(),
+        "the isolated fixture {fixture} failed: {status}"
+    );
+}
+
+#[test]
+#[ignore = "run in its own process by the test above, with the class's names left off the Host's list"]
+fn managed_host_listing_none_of_its_class_names_fixture() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let selected_home = state.path().join("selected-home");
+    std::fs::create_dir(&selected_home).unwrap();
+    let marker = state.path().join("provider-environment");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let runtime = Path::new(env!("CARGO_BIN_EXE_hmux-runtime"));
+    // provider_state_environment_v1 and provider_state_environment_removal_v1:
+    // the create sets one selector and removes an inherited one.
+    let environment = ProviderStateEnvironment::from_mutations(
+        BTreeMap::from([(
+            "CODEX_HOME".to_string(),
+            selected_home.to_string_lossy().into_owned(),
+        )]),
+        BTreeSet::from(["OPENAI_API_KEY".to_string()]),
+    )
+    .unwrap();
+    let descriptor = ManagedSessionCreator::new(runtime)
+        .with_discovery_root(&discovery_root)
+        .create(
+            ManagedCreateRequest::new(
+                "class-create",
+                "class-session",
+                "class-workspace",
+                "codex",
+                PermissionMode::Default,
+                &cwd,
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "printf '%s|%s' \"$CODEX_HOME\" \"${OPENAI_API_KEY-removed}\" > \"$1\"; sleep 60"
+                        .into(),
+                    "--".into(),
+                    marker.to_string_lossy().into_owned(),
+                ],
+                24,
+                80,
+            )
+            .unwrap()
+            .with_provider_state_environment(environment)
+            .unwrap(),
+        )
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    let _stop = StopOnDrop {
+        runtime,
+        cwd: &cwd,
+        discovery_root: &discovery_root,
+        descriptor: &descriptor,
+    };
+    for name in implied_by(ImpliedBy::SessionClass(SessionClass::Managed)) {
+        assert!(
+            !descriptor.capabilities.iter().any(|listed| listed == name),
+            "the fixture Host still lists {name}",
+        );
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let seen = loop {
+        match std::fs::read_to_string(&marker) {
+            Ok(seen) if !seen.is_empty() => break seen,
+            _ => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the provider never recorded its environment"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    assert_eq!(seen, format!("{}|removed", selected_home.display()));
 }
 
 #[test]
@@ -75,7 +178,7 @@ fn host_listing_only_agent_state_reports_fixture() {
         discovery_root: &discovery_root,
         descriptor: &descriptor,
     };
-    let implied = implied_by_agent_state_reports();
+    let implied = implied_by(ImpliedBy::Capability(AGENT_STATE_REPORT_CAPABILITY));
     assert!(
         descriptor
             .capabilities
@@ -190,10 +293,10 @@ fn host_listing_only_agent_state_reports_fixture() {
     assert_eq!(report(fenced), AgentStateReportOutcome::Applied);
 }
 
-fn implied_by_agent_state_reports() -> &'static [&'static str] {
+fn implied_by(parent: ImpliedBy) -> &'static [&'static str] {
     IMPLIED_CAPABILITIES_V1
         .iter()
-        .find(|(parent, _)| *parent == AGENT_STATE_REPORT_CAPABILITY)
+        .find(|(candidate, _)| *candidate == parent)
         .map(|(_, implied)| *implied)
         .unwrap()
 }
