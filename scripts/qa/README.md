@@ -1,0 +1,111 @@
+# QA runners
+
+These scripts check what unit tests cannot: they start Hmux, the desktop app,
+a provider CLI or an SSH server in a throwaway environment and drive it. Most
+are package scripts, run from the repository root.
+To list them all, search [package.json](../../package.json) for `scripts/qa/`.
+[Checks and review](../../CONTRIBUTING.md#checks-and-review) says when a change
+needs native evidence. This page says which smoke to run, where it runs and
+what it needs.
+
+## How a runner keeps your own Dure out of it
+
+Never point a smoke at the Dure you use: an app channel alone does not keep
+the data apart. The shared runners give every run its own roots:
+
+- **The app runner**, [lib/tauri-app-runner.sh](lib/tauri-app-runner.sh), needs
+  a Mac with Apple silicon. It builds Hmux and a debug app, then starts the app in a new
+  temporary root with `HOME`, `DURE_HOME`, `HMUX_DISCOVERY_ROOT` and
+  `HMUX_INSTALL_ROOT` inside it, and a WebView data store of its own. The app
+  channel is `stable` unless `DURE_QA_APP_CHANNEL` names one; without it,
+  `DURE_QA_UNIQUE_APP_CHANNEL=1` gives the run a channel nobody else uses.
+  With `DURE_QA_LAYER=background` the run fails if the QA app takes the
+  foreground; without a layer the run is a focus smoke (below). A failed run
+  leaves redacted evidence under `artifacts/qa`.
+- **The Hmux test guardian**, [run-hmux-tests.mjs](../run-hmux-tests.mjs), runs
+  on macOS and Linux. It runs its command in a new state root with
+  `HMUX_DISCOVERY_ROOT`, `TMPDIR` and `ZDOTDIR` inside it. It keeps `HOME` so
+  Cargo and rustup still work; a smoke that starts Dure under it gives Dure its
+  own `HOME` and `DURE_HOME`, in that root or a temporary root of its own.
+  `pnpm test:hmux-remote-github` keeps your `HOME` to use your `gh` sign-in. On
+  Linux the guardian needs python3 to watch its processes. On a Mac with Apple
+  silicon it also prepares the Ghostty VT proof that Hmux links.
+- **Build storage**, [run-with-build-storage.mjs](../run-with-build-storage.mjs),
+  reserves a smoke's disk budget against the space other running builds have
+  reserved, and refuses with the shortfall when too little is free; see the
+  build budget in
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#build-and-install-a-local-app).
+- **Focus smokes**, through
+  [lib/hmux-exclusive-focus-runner.sh](lib/hmux-exclusive-focus-runner.sh), take
+  the real keyboard focus. They skip, and exit 0, unless
+  `HEBBIAN_QA_ALLOW_FOCUS_STEAL=1` is set, the keyboard and mouse have been
+  idle for 15 seconds (`HEBBIAN_QA_EXCLUSIVE_MIN_IDLE_MS`) and no other focus
+  smoke holds the focus lock. `HEBBIAN_QA_REQUIRE_EXECUTION=1` turns a skip into a
+  failure. Run them only on a Mac nobody is using.
+- **Fake providers**, in [fake-provider/](fake-provider/), are `claude` and
+  `codex` stand-ins that draw a provider's screen from scripted scenarios, so a
+  smoke that uses them needs no provider account. Those smokes set them up
+  themselves, except the Linux package smoke's agent step, which needs the
+  fake `claude` first on `PATH`.
+
+Stop only the processes you started, by the process or process-group ID you
+recorded. The runners do the same for theirs.
+
+## Which smoke for which change
+
+"Apple silicon" below means the command builds Hmux with the Ghostty terminal
+core, so it needs a Mac with Apple silicon: elsewhere the step that prepares the
+core's proof stops and says so (see
+[without a Mac with Apple silicon](../../CONTRIBUTING.md#without-a-mac-with-apple-silicon)).
+Every smoke through the app runner builds it.
+
+| Change | Package scripts | Runs on | Needs |
+| --- | --- | --- | --- |
+| Terminal and Hmux runtime | `pnpm hmux:test`, `pnpm test:hmux-managed-input` | Apple silicon | |
+| | `pnpm test:hmux-client-environment` | macOS or Linux | Rust |
+| | `pnpm test:hmux-legacy-kill`, `pnpm test:hmux-upgrade`, `pnpm test:hmux-legacy-restore` | macOS; Linux untested | Rust; python3 for the first |
+| Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery` | Apple silicon | nothing more: a scripted stand-in plays the provider |
+| | `pnpm test:hmux-create-runtime-compatibility`, `pnpm test:hmux-managed-create-timing` | Apple silicon | |
+| | `pnpm test:hmux-retired-routing` | macOS; Linux untested | Rust |
+| | `pnpm test:hmux-recovery-admission`, `pnpm test:hmux-managed-successor-adoption`, `pnpm test:hmux-agent-removal`, `pnpm test:hmux-managed-rehost-sync`, `pnpm test:app-e2e` | Apple silicon, app runner | nothing more: a fake or stub provider is included |
+| Providers | `pnpm test:gemini-hooks`, `pnpm test:qwen-hooks`, `pnpm test:openclaude-hooks`, `pnpm test:antigravity-hooks`, `pnpm test:opencode-plugin`, `pnpm test:hmux-claude-hook-identity` | macOS or Linux | Node; python3 for the last |
+| | `pnpm test:hmux-claude-approval-dialogs` | macOS or Linux | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
+| | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
+| | `pnpm test:hmux-pi`, `pnpm test:hmux-gemini`, `pnpm test:hmux-qwen`, `pnpm test:hmux-openclaude`, `pnpm test:hmux-opencode-activity`, `pnpm test:hmux-kilo-activity` | macOS; Linux untested | the provider CLI at a version the script accepts, in `DURE_QA_<PROVIDER>_BIN`, and Hmux programs you built, in `DURE_QA_HMUX_RUNTIME` and, where the script reads it, `DURE_QA_HMUX_BIN` |
+| | `pnpm test:hmux-session-conversion` | Apple silicon, app runner | signed-in `codex` and `claude`, and a Codex home with test-account credentials in `HEBBIAN_QA_REAL_CODEX_HOME` |
+| SSH and remote | `pnpm test:hmux-ssh-registration` | Apple silicon, app runner | the system `sshd`, which it starts on 127.0.0.1 |
+| | `pnpm test:ssh-pool-sftp` | Apple silicon | OpenSSH `sshd` and `sftp-server` |
+| | `pnpm test:hmux-checkout-registration-ssh`, `pnpm test:hmux-checkout-lifecycle-ssh` | Apple silicon | Lima 1.2.1 |
+| | `pnpm test:hmux-remote-github` | Apple silicon | a local `sshd`, and `gh` signed in on the desktop |
+| App windows, focus and WebView | `pnpm test:hmux-window-background`, `pnpm test:hmux-webview-realm`, `pnpm test:webview-storage` | Apple silicon, app runner in the background | |
+| | `pnpm test:hmux-window-focus`, `pnpm test:hmux-window-focus-handoff`, `pnpm test:hmux-focus-release-input`, `pnpm test:pane-focus-history`, `pnpm test:hmux-webview-recovery` | Apple silicon, focus smoke | an idle Mac and `HEBBIAN_QA_ALLOW_FOCUS_STEAL=1` |
+| Spaces, panes and layout | `pnpm test:hmux-spaces-pane-move`, `pnpm test:program-status-spaces`, `pnpm test:desktop-tab-reorder`, `pnpm test:hmux-pane-app-restart` | Apple silicon, app runner | |
+| | `pnpm test:pane-toolbar`, `pnpm ui:capture` | any OS | Playwright's Chromium |
+| CLI | `pnpm test:dure-tui` | macOS; Linux untested | Rust, python3 |
+| | `pnpm test:cli-hmux-space-owner` | Apple silicon, app runner | |
+| Mobile | `pnpm test:mobile-simulator` | Apple silicon, app runner | Xcode and its iOS Simulator |
+| | `pnpm test:mobile-android` | Apple silicon, app runner | a JDK and the Android SDK in `ANDROID_HOME` (default `~/Library/Android/sdk`) with build-tools 35.0.0, platform android-35, the emulator and the android-35 arm64-v8a Google Play system image; it creates its own emulator and adb server |
+| Windows desktop | `pnpm app:windows:doctor`, `pnpm app:windows:verify` | Windows x86_64 | see [Windows and Linux desktop](../../CONTRIBUTING.md#windows-and-linux-desktop) |
+| Linux desktop | `pnpm app:linux:doctor`, then `sh scripts/qa/linux-package-smoke.sh <AppImage or installed dure>` | Linux | a display (`xvfb-run -a`), `xdotool`, `setsid` and `jq`; with `DURE_LINUX_SMOKE_AGENT=1`, the fake `claude` first on `PATH` |
+| Frontend performance | `pnpm perf:frontend`, `pnpm perf:desktop-stress` | any OS | Playwright's Chromium |
+
+A smoke that cannot run says what it is missing, and most check their platform
+first. A smoke's opening lines name the variables it reads.
+
+## Without a Mac with Apple silicon
+
+On Linux, run the smokes marked "macOS or Linux", "Linux" or "any OS". Try those
+marked "Linux untested", and say in the pull request how they went. Run the
+Linux package smoke on a package from the
+[Linux package workflow](../../.github/workflows/linux-desktop.yml) or your own
+build. On Windows, run
+the doctor and `pnpm app:windows:verify` with a prepared supply; the Hmux test
+guardian does not run there. The
+[Windows desktop workflow](../../.github/workflows/windows-desktop.yml) and the
+Linux package workflow build the app on hosted runners and start it, and you
+can start them on your fork.
+
+In the pull request, list each smoke you ran with its host, commit and final
+lines of output, and the workflow runs you started. Name the smokes the change
+needs that you could not run, and why. A reviewer with a Mac runs those before
+the merge. Say which evidence came from fixtures, a native app or a device.

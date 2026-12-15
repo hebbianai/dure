@@ -875,7 +875,8 @@ these commands proves a native app or live
 provider workflow works. For Rust, terminal or process-lifecycle changes, also
 include the relevant crate checks and native smoke evidence. Runtime QA must use
 disposable HOME, DURE_HOME and a unique HMUX_DISCOVERY_ROOT through the existing
-QA runners. A separate app channel alone does not isolate runtime data.
+[QA runners](scripts/qa/README.md), which also say which smoke fits a change and
+what it needs. A separate app channel alone does not isolate runtime data.
 
 Behavior changes need tests that exercise the actual behavior. For a visible UI
 change, include before/after images or a short video and describe the interaction
