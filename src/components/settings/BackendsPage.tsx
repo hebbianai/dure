@@ -1,6 +1,7 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	useClientLinkConsents,
@@ -53,7 +54,8 @@ import type { SshHostConfig } from "@/types";
  * app's, and pins one another generation replaced again (#1932). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
- * computer (#1799). */
+ * computer (#1799). Each also has its own launch features, such as Code
+ * Mode (#2263). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
@@ -111,6 +113,10 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 										/>
 									</>
 								)}
+								<BackendLaunchFeatures
+									backend={row.backend}
+									name={row.host?.name ?? row.backend.profileId}
+								/>
 							</BackendRow>
 						) : (
 							<HostRow
