@@ -67,6 +67,9 @@ pub enum IdentityStoreError {
     /// The stored text is not an OpenSSH private key at all. Checked on the
     /// way *in* so the failure names the paste, not the handshake.
     NotAPrivateKey,
+    /// This phone's credential store did not keep the key, so nothing holds
+    /// it: the store's error, and what to do about it.
+    NotKept(credential_store::NotKept),
     Io {
         operation: &'static str,
         source: io::Error,
@@ -82,6 +85,7 @@ impl std::fmt::Display for IdentityStoreError {
             Self::NotAPrivateKey => formatter.write_str(
                 "that is not an OpenSSH private key (it must begin with -----BEGIN and contain PRIVATE KEY)",
             ),
+            Self::NotKept(error) => write!(formatter, "keep the SSH key failed: {error}"),
             Self::Io { operation, source } => write!(formatter, "{operation} failed: {source}"),
         }
     }
@@ -389,7 +393,7 @@ fn write_slot(path: &Path, contents: &[u8]) -> Result<(), IdentityStoreError> {
     match credential_store::store_credential(key_store(), CredentialKind::SshKey, name, contents) {
         Ok(Holder::Store) => remove_files(path),
         Ok(Holder::Caller) => write_private_file(path, contents),
-        Err(error) => Err(store_error("keep the SSH key", error)),
+        Err(error) => Err(IdentityStoreError::NotKept(error)),
     }
 }
 

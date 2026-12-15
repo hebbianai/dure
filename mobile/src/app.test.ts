@@ -1786,7 +1786,7 @@ describe("페어링", () => {
 
   it("says to reset the device when this phone could not save the pairing key", async () => {
     pairFromScanError = {
-      code: "identity_io",
+      code: "identity_not_kept",
       message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
     };
     const root = await openPairing();
@@ -1798,7 +1798,7 @@ describe("페어링", () => {
     await settle();
 
     expect(root.querySelector(".toast__title")?.textContent).toBe(t("pairing.error.keyNotSaved"));
-    expect(root.querySelector(".toast__detail")?.textContent).toBe("identity_io");
+    expect(root.querySelector(".toast__detail")?.textContent).toBe("identity_not_kept");
   });
 
   it.each(["not-a-pairing-code", ""])("keeps live pairing edits when dismissing an error (initial=%s)", async (initial) => {
@@ -4939,7 +4939,7 @@ describe("v2 페어링 — QR과 코드가 둘 다 있어야", () => {
    */
   it("says to reset the device when this phone could not save the pairing key", async () => {
     pairOfflineError = {
-      code: "identity_io",
+      code: "identity_not_kept",
       message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
     };
     const root = await openPairing();
@@ -4956,7 +4956,7 @@ describe("v2 페어링 — QR과 코드가 둘 다 있어야", () => {
 
     expect(root.querySelector(".form__input--code")).not.toBeNull();
     expect(pick(root, ".paste__form .banner--warn").textContent).toBe(
-      `${t("pairing.error.keyNotSaved")} (identity_io)`,
+      `${t("pairing.error.keyNotSaved")} (identity_not_kept)`,
     );
   });
 

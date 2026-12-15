@@ -34,21 +34,21 @@ describe("describePairingError", () => {
    */
   it("words a pairing key this phone could not save, with the advice to reset", () => {
     const notSaved = {
-      code: "identity_io",
+      code: "identity_not_kept",
       message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
     };
 
     speak("en");
     expect(describePairingError(notSaved)).toEqual({
       title: "This phone couldn't save the pairing key. Reset device in Settings, then pair again.",
-      detail: "identity_io",
+      detail: "identity_not_kept",
     });
     expect(describePairingErrorLine(notSaved)).toBe(
-      "This phone couldn't save the pairing key. Reset device in Settings, then pair again. (identity_io)",
+      "This phone couldn't save the pairing key. Reset device in Settings, then pair again. (identity_not_kept)",
     );
     speak("ko");
     expect(describePairingErrorLine(notSaved)).toBe(
-      "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요. (identity_io)",
+      "이 휴대폰에 페어링 키를 저장하지 못했습니다. 설정에서 기기를 초기화한 뒤 다시 페어링하세요. (identity_not_kept)",
     );
   });
 
@@ -56,6 +56,13 @@ describe("describePairingError", () => {
     expect(describePairingError({ code: "hub_unreachable", message: "No route" })).toEqual({
       title: "No route",
       detail: "hub_unreachable",
+    });
+    // A key store error other than a key it did not keep, such as a delete
+    // after a pairing that worked, gives no advice to reset.
+    const deleteFailed = { code: "identity_io", message: "delete the SSH key failed: refused" };
+    expect(describePairingError(deleteFailed)).toEqual({
+      title: "delete the SSH key failed: refused",
+      detail: "identity_io",
     });
     expect(describePairingError(new Error("broke"))).toEqual({ title: "Error: broke" });
     expect(describePairingErrorLine({ code: "pair_code_rejected", message: "Check the code" })).toBe(

@@ -6,7 +6,7 @@
  * longer takes the code, or it pairs and then cannot be reached for its session list, or it
  * pairs and lists its sessions in a newer format than this version reads. `?code=online|offline`
  * pastes an online pairing QR, or an offline one and pairs with its code, and the phone's secure
- * store does not keep the key (the `identity_io` error Rust gives for both).
+ * store does not keep the key (the `identity_not_kept` error Rust gives for both).
  */
 import "../src/styles.css";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -34,7 +34,7 @@ const unlisted =
     ? { code: "hub_phone_outdated", message: "Newer list format in QA" }
     : { code: "hub_unreachable", message: "Unreachable in QA" };
 const keyNotKept = {
-  code: "identity_io",
+  code: "identity_not_kept",
   message: "keep the SSH key failed: the keychain refused (-26276); Reset device in Settings, then pair again",
 };
 let paired = false;

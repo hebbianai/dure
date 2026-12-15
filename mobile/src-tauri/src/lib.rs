@@ -107,6 +107,7 @@ impl From<IdentityStoreError> for CommandError {
         let code = match error {
             IdentityStoreError::Missing { .. } => "identity_missing",
             IdentityStoreError::NotAPrivateKey => "identity_not_a_private_key",
+            IdentityStoreError::NotKept(_) => "identity_not_kept",
             IdentityStoreError::Io { .. } => "identity_io",
         };
         Self {
@@ -3447,6 +3448,7 @@ mod tests {
 
         let online = CommandError::from(refused());
         let offline = CommandError::from(CompleteError::Key(refused()));
+        assert_eq!(offline.code, "identity_not_kept");
         assert_eq!(
             (offline.code.as_str(), offline.message.as_str()),
             (online.code.as_str(), online.message.as_str())

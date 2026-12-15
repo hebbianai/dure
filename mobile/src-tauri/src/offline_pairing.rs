@@ -455,7 +455,10 @@ mod tests {
             .expect_err("the store keeps no key");
 
         let message = error.to_string();
-        assert!(matches!(error, CompleteError::Key(_)), "{error:?}");
+        assert!(
+            matches!(error, CompleteError::Key(IdentityStoreError::NotKept(_))),
+            "{error:?}"
+        );
         assert!(message.ends_with(RESET_ADVICE), "{message}");
         assert!(!identity_store::has_key(
             keys.path(),
