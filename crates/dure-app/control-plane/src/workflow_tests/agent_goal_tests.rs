@@ -705,26 +705,48 @@ async fn the_agents_goal_tool_keeps_a_persons_decline_and_the_apps_resume_lifts_
     let (_root, state, _) = goal_fixture(None, false).await;
     put(&state, "goal-b", 0, "active").await;
     person_declines(&state, "goal-b").await;
-    let agent = request_over_test_connection(
-        Arc::clone(&state),
+    let kept = agent_puts(&state, "goal-b", 1, "active").await;
+    assert_eq!(kept["status"], "paused", "{kept}");
+    assert_eq!(kept["detail"], "permission_declined");
+    let resumed = put(&state, "goal-b", 2, "active").await;
+    assert_eq!(resumed["status"], "active");
+    assert_eq!(resumed["detail"], Value::Null);
+}
+
+/// The agent `id` sets its goal `status` at `revision` through its goal tool.
+async fn agent_puts(state: &Arc<ServiceState>, id: &str, revision: u64, status: &str) -> Value {
+    let response = request_over_test_connection(
+        Arc::clone(state),
         "orchestration.invoke",
         "orchestration.invoke",
         json!({
             "apiVersion": "dure.orchestration/v1", "method": "agent_goal.put",
             "body": {
-                "schemaVersion": 1, "agentId": "goal-b", "expectedRevision": 1,
-                "idempotencyKey": "agent-keeps-going", "objective": "Finish both segments and check the result",
-                "status": "active", "detail": null,
+                "schemaVersion": 1, "agentId": id, "expectedRevision": revision,
+                "idempotencyKey": format!("agent-{id}-{revision}-{status}"),
+                "objective": "Finish both segments and check the result",
+                "status": status, "detail": null,
             },
         }),
     )
     .await;
-    let kept = &agent["result"]["receipt"]["goal"];
-    assert_eq!(kept["status"], "paused", "{agent}");
-    assert_eq!(kept["detail"], "permission_declined");
-    let resumed = put(&state, "goal-b", 2, "active").await;
+    response["result"]["receipt"]["goal"].clone()
+}
+
+#[tokio::test]
+async fn the_agents_goal_tool_cannot_resume_the_apps_pause_but_its_own() {
+    let (_root, state, _) = goal_fixture(None, false).await;
+    put(&state, "goal-b", 0, "active").await;
+    put(&state, "goal-b", 1, "paused").await;
+    let kept = agent_puts(&state, "goal-b", 2, "active").await;
+    assert_eq!(kept["status"], "paused", "{kept}");
+    assert_eq!(kept["revision"], 3);
+    let resumed = put(&state, "goal-b", 3, "active").await;
     assert_eq!(resumed["status"], "active");
-    assert_eq!(resumed["detail"], Value::Null);
+    let own = agent_puts(&state, "goal-b", 4, "paused").await;
+    assert_eq!(own["status"], "paused");
+    let own_resume = agent_puts(&state, "goal-b", 5, "active").await;
+    assert_eq!(own_resume["status"], "active", "{own_resume}");
 }
 
 #[tokio::test]
