@@ -11,6 +11,7 @@ import type {
 	DureAgentNoticeV1,
 } from "@/lib/ipc/dureAgentNotices";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import type { RelayedAgentNotice } from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -76,7 +77,9 @@ function dependencies(serverName: string | null = null) {
 	return {
 		notify: vi.fn(shown),
 		answer: vi.fn(async () => {}),
-		relay: vi.fn(async (): Promise<number | null> => null),
+		relay: vi.fn(
+			async (_notice: RelayedAgentNotice): Promise<number | null> => null,
+		),
 		serverName: vi.fn(async () => serverName),
 		wait: vi.fn(async (_ms: number) => {}),
 	};
@@ -467,9 +470,11 @@ describe("showBackendNotice", () => {
 
 		const refused = {
 			...dependencies("build box"),
-			relay: vi.fn(async (): Promise<number | null> => {
-				throw "phone_hub_notice_origin_refused";
-			}),
+			relay: vi.fn(
+				async (_notice: RelayedAgentNotice): Promise<number | null> => {
+					throw "phone_hub_notice_origin_refused";
+				},
+			),
 		};
 		await showBackendNotice(SERVER, notice(from), refused);
 		const unmapped = {
