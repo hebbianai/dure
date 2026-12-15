@@ -1220,6 +1220,11 @@ pub enum OperationReceiptReason {
     /// no longer counted in full, or behind a dialog, question or approval;
     /// nothing was written. Classic JSON input never produces this reason.
     DraftChanged,
+    /// A fresh agent prompt that asked to be held was still waiting for its
+    /// start when its wait ended: nothing is written yet, and the Host writes
+    /// it once the start converges. Classic JSON input never produces this
+    /// reason.
+    FreshPromptHeld,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

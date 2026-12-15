@@ -2952,10 +2952,19 @@ async fn deliver_delegate_once_prompt(
         Err(failure) if !failure.may_have_written => WorkflowPromptDeliveryOutcomeV1::Failed {
             error_code: failure.code,
         },
+        // Never sent again: the Host may have written it, or holds it and
+        // types it once the agent can take it.
         Err(failure) => {
+            let message = if failure.code == crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START
+            {
+                "the agent was not ready to take its prompt; the Host holds it and types it once \
+                 the agent can take it, so it must not be sent again"
+            } else {
+                "workflow prompt delivery crossed an uncertain Hmux input boundary"
+            };
             return Err(BackendDispatchError {
                 code: failure.code,
-                message: "workflow prompt delivery crossed an uncertain Hmux input boundary".into(),
+                message: message.into(),
                 details: Some(json!({ "receipt": claimed })),
                 disposition: BackendFailureDispositionV1::RetrySame,
             });

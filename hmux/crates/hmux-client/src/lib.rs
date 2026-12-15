@@ -150,10 +150,10 @@ pub use session_liveness::{
 };
 #[cfg(feature = "terminal-state-stream")]
 pub use terminal_surface::{
-    FrameHold, TerminalAgentPromptError, TerminalAgentPromptReceipt, TerminalCommandInputError,
-    TerminalCommandInputReceipt, TerminalIntentReceipt, TerminalSurfaceAccess,
-    TerminalSurfaceAttachment, TerminalSurfaceEvent, TerminalSurfaceFrame,
-    agent_prompt_receipt_margin,
+    FrameHold, FreshAgentPromptDelivery, TerminalAgentPromptError, TerminalAgentPromptHeld,
+    TerminalAgentPromptReceipt, TerminalCommandInputError, TerminalCommandInputReceipt,
+    TerminalIntentReceipt, TerminalSurfaceAccess, TerminalSurfaceAttachment, TerminalSurfaceEvent,
+    TerminalSurfaceFrame, agent_prompt_receipt_margin,
 };
 pub mod transport;
 

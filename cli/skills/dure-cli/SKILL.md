@@ -112,16 +112,22 @@ names the backend and its `capabilityCount`; pass `--verbose` when you need the
 full `capabilities` list (also on `dure projects … --json`).
 
 A Claude Run into a folder the selected account has not trusted stops at Claude
-Code's folder-trust prompt before it reads anything, including the prompt the
-launch command carried. The receipt ends `prompt_delivery_uncertain` with
+Code's folder-trust prompt before it reads anything. Dure holds the brief in
+the session's Host instead of typing it into that prompt. The receipt ends
+`prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
 `dure ls` shows `input_required`. Someone has to answer the prompt in the
 session: the person, or you with `dure send-keys … Enter --ignore-draft` once
 the user asks you to (`dure read` shows the choice; a guarded Enter waits while
-the prompt is open). Once the folder is trusted Claude submits the carried
-prompt itself, so never send it again. Dure does not answer trust prompts for
-you.
+the prompt is open). Once the folder is trusted Dure types the held brief, so
+never send it again. Dure does not answer trust prompts for you. A Host that
+cannot hold the brief (a Windows Host, or a remote Host older than the hold)
+writes nothing instead: the receipt ends `retry_required` with the same error,
+so retry the Run once the folder is trusted. A Claude Run
+that is not ready within the delivery's wait for another reason, such as a
+dialog open in its terminal, ends the same way with `agent_spawn_prompt_held`:
+Dure types the brief once Claude is ready.
 
 A Codex Run whose selected account has no usable login, missing or expired,
 stops the same way at Codex's sign-in screen. The receipt ends
