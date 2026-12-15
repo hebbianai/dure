@@ -208,6 +208,7 @@ async fn a_repeat_whose_own_wake_step_never_runs_still_wakes_the_worker_once() {
                 agent: Some(SenderAgentRef::new("lead-agent").unwrap()),
                 label: Some("nightly".into()),
                 replace_key: None,
+                remote: None,
             }),
         })
         .await

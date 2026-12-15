@@ -8,7 +8,7 @@ pub(crate) async fn invoke_orchestration(
         return Err("orchestration_request_invalid".into());
     }
     let method = envelope.method;
-    let receipt = match method.as_str() {
+    let mut receipt = match method.as_str() {
         "agent_goal.get" | "agent_goal.put" => {
             crate::agent_goal::invoke(
                 state,
@@ -253,10 +253,73 @@ pub(crate) async fn invoke_orchestration(
         }
         _ => return Err("orchestration_method_unsupported".into()),
     };
+    // Only the app's own read of a wake names a remote agent.
+    if method != "interaction.wake.inspect" {
+        for_agents(&mut receipt);
+    }
     Ok(json!({
         "schemaVersion": 1,
         "apiVersion": ORCHESTRATION_API_VERSION,
         "method": method,
         "receipt": receipt,
     }))
+}
+
+/// What an agent reads of a Message from an agent on another backend: that
+/// backend, by this computer's profile of it, and the framed body; never the
+/// ID or name that machine chose, which outside the untrusted frame would
+/// read as more than it is (#1799). Every sender in `value` loses them.
+fn for_agents(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(Value::Object(remote)) = object
+                .get_mut("sender")
+                .and_then(|sender| sender.get_mut("remote"))
+            {
+                remote.remove("agentId");
+                remote.remove("name");
+            }
+            object.values_mut().for_each(for_agents);
+        }
+        Value::Array(items) => items.iter_mut().for_each(for_agents),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However deep a receipt holds a remote sender, an agent reads its
+    /// backend and label, never its ID or name; other senders are left as
+    /// they are.
+    #[test]
+    fn an_agent_reads_a_remote_sender_by_its_backend_alone() {
+        let remote = json!({
+            "label": "an agent on build-box",
+            "remote": { "profileId": "build-box", "agentId": "agent-1", "name": "run/rm" }
+        });
+        let local = json!({ "agent": "agent-lead", "label": "nightly" });
+        let mut receipt = json!({
+            "interaction": { "common": { "sender": remote } },
+            "events": [
+                { "interaction": { "common": { "sender": remote } } },
+                { "interaction": { "common": { "sender": local } } }
+            ]
+        });
+        for_agents(&mut receipt);
+        let read = json!({
+            "label": "an agent on build-box",
+            "remote": { "profileId": "build-box" }
+        });
+        assert_eq!(receipt["interaction"]["common"]["sender"], read);
+        assert_eq!(
+            receipt["events"][0]["interaction"]["common"]["sender"],
+            read
+        );
+        assert_eq!(
+            receipt["events"][1]["interaction"]["common"]["sender"],
+            local
+        );
+    }
 }

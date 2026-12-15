@@ -82,12 +82,28 @@ fn message(woken: &WokenInteractionV1) -> Value {
         "text": text_of(woken),
         "recordedAtMs": woken.recorded_at_ms,
     });
-    if let Some(InteractionSender { agent, label, .. }) = sender {
+    // A link framed it around another machine's text, which the quote that
+    // ends it holds (#1799).
+    if crate::client_link::framed_by_a_link(common.id.as_str()) {
+        message["framed"] = json!(true);
+    }
+    if let Some(InteractionSender {
+        agent,
+        label,
+        remote,
+        ..
+    }) = sender
+    {
         if let Some(agent) = agent {
             message["agentId"] = json!(agent);
         }
         if let Some(label) = label {
             message["label"] = json!(label);
+        }
+        // An agent on another backend, as a link read it (#1799), beside the
+        // label an app that doesn't read this shows.
+        if let Some(remote) = remote {
+            message["remote"] = json!(remote);
         }
     }
     message

@@ -31,12 +31,13 @@ use tokio::time::Instant;
 
 use super::budget::Budgets;
 use super::link::Gate;
-use super::message::{EntryKey, Kind, frame, frame_child_result, sender_label, waiting_patterns};
+use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
 use crate::ServiceState;
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
+use agent_orchestration::domain::InteractionSender;
 
 /// How long an entry held for a reason no budget names waits before it is
 /// tried again: its recipient can't receive now, or has enough waiting.
@@ -352,7 +353,10 @@ pub(crate) async fn decide(
                 ids: key.ids_for(&recipient, kind),
                 title,
                 markdown,
-                from: Some(sender_label(&consent.profile_id)),
+                from: Some(InteractionSender::remote(remote_sender(
+                    &consent.profile_id,
+                    &entry.sender,
+                ))),
                 hearing: Hearing::OwnTurn,
             },
         )

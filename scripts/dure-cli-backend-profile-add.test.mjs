@@ -867,11 +867,12 @@ describe("dure profiles add, where the app pins the keys (#2232)", () => {
   it("has the app write the copy from the keys it verified the backend with", async () => {
     const root = seededHome();
     const app = appPinning(root);
+    const remote = remoteHost();
     let lookups = 0;
 
     const report = await addSshBackendProfile(
       { profileId: "vm-1", hostId: HOST.id },
-      dependencies(root, remoteHost(), {
+      dependencies(root, remote, {
         pinHostKeys: app.pinHostKeys,
         lookupHost: async () => {
           lookups += 1;
@@ -889,8 +890,8 @@ describe("dure profiles add, where the app pins the keys (#2232)", () => {
         fingerprints: [TRUSTED_KEY.fingerprint],
       },
     ]);
-    // Once to start, once before each of the two dials; none around the pin.
-    expect(lookups).toBe(3);
+    // Once to start and once before each dial; none around the pin.
+    expect(lookups).toBe(1 + remote.calls.length);
     expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
     const references = JSON.parse(readFileSync(join(root, "backend-ssh-references.json"), "utf8"));
     expect(references.references).toContainEqual({
@@ -1489,11 +1490,12 @@ process.stdout.write(JSON.stringify({
         kind: "dure.backend_profiles.add",
         profile: { id: "vm-1", expected: { generation: GENERATION } },
       });
-      // Once to connect, again before each of its two dials (the
-      // descriptor and the ping), and on each side of the copy's write, so a
-      // key the person stopped trusting meanwhile is never used or pinned.
+      // Once to connect, again before each of its four dials (the
+      // descriptor, the ping, and the instance and release the pin records),
+      // and on each side of the copy's write, so a key the person stopped
+      // trusting meanwhile is never used or pinned.
       expect(requests).toEqual(
-        Array.from({ length: 5 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
+        Array.from({ length: 7 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
       );
       const tested = await run(["profiles", "test", "vm-1", "--json"], environment);
       expect(JSON.parse(tested.stdout)).toMatchObject({

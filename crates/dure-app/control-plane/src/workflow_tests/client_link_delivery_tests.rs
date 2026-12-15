@@ -232,17 +232,44 @@ async fn a_message_reaches_a_terminal_agents_inbox_once() {
          To answer it, run `dure send --backend remote-a agent-remote-1 <text>`.\n\n\
          > the build is green\n> [2Jyes\n"
     );
-    // Its sender is this computer's own name for the backend.
+    // Its sender, as the agent's inbox reads it: the backend, by this
+    // computer's profile, beside a label of this computer's own words, never
+    // the ID or name the remote chose (the app's read of the wake keeps
+    // them, below).
     assert_eq!(
-        message["common"]["sender"]["label"],
-        "remote backend remote-a"
+        message["common"]["sender"],
+        json!({
+            "label": "an agent on remote-a",
+            "remote": { "profileId": "remote-a" }
+        })
     );
     let wakes = prompt_deliverer.requests();
     assert_eq!(wakes.len(), 1);
     assert!(wakes[0].handoff.starts_with("Dure inbox message: "));
-    for remote in ["the build is green", SENDER] {
+    // Nothing the remote chose reaches the agent's terminal: not its text,
+    // its Agent ID or its Run name.
+    for remote in ["the build is green", SENDER, "builder"] {
         assert!(!wakes[0].handoff.contains(remote), "{remote}");
     }
+    // What the app reads for that wake: the agent there, typed, and that a
+    // link framed the message around its text.
+    let wake =
+        dure_provider_profile::transcript::inbox_wake::InboxWake::read(&wakes[0].handoff).unwrap();
+    let receipt = invoke_orchestration(
+        &state,
+        "client-link-wake-receipt",
+        "interaction.wake.inspect",
+        json!({ "schemaVersion": 1, "reference": wake.reference }),
+    )
+    .await["receipt"]
+        .clone();
+    let shown = &receipt["messages"][0];
+    assert_eq!(shown["framed"], true, "{receipt}");
+    assert_eq!(shown["label"], "an agent on remote-a");
+    assert_eq!(
+        shown["remote"],
+        json!({ "profileId": "remote-a", "agentId": SENDER, "name": "builder" })
+    );
 
     assert_eq!(decided(&state, &consent, &held, &budgets).await, DELIVERED);
     assert_eq!(prompt_deliverer.requests().len(), 1);
@@ -855,8 +882,11 @@ async fn a_child_result_reaches_only_the_parent_its_run_recorded() {
     );
     assert!(body.contains("> PR opened\n> [2Jdone\n"), "{body}");
     assert_eq!(
-        message["common"]["sender"]["label"],
-        "remote backend remote-a"
+        message["common"]["sender"],
+        json!({
+            "label": "an agent on remote-a",
+            "remote": { "profileId": "remote-a" }
+        })
     );
     let wakes = prompt_deliverer.requests();
     assert_eq!(wakes.len(), 1);
@@ -1176,9 +1206,11 @@ async fn b_takes_a_relay_as_untrusted_input_only_from_a_computer_it_links_to() {
          <text>`.\n\n\
          > the build is green\n> [2Jyes\n"
     );
+    // A claim, by label alone: this backend can't tell the relaying computer
+    // from a process of its own user. It never names that computer.
     assert_eq!(
-        message["common"]["sender"]["label"],
-        "computer computer-0123456789abcdef relaying remote-a"
+        message["common"]["sender"],
+        json!({ "label": "an agent on remote-a, via a linked computer" })
     );
     assert_eq!(prompt_deliverer.requests().len(), 1);
     // Given once, whatever asks again.

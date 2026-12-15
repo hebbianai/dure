@@ -11,7 +11,7 @@ use super::host::RemoteGateway;
 use super::listener::TlsConnection;
 use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
-use hebbian_bounded_process::launch_umask;
+use hebbian_bounded_process::person_launch;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
 use std::io::{Read, Write};
 use std::process::Stdio;
@@ -141,7 +141,7 @@ fn serve_gateway(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
     // The phone starts terminals and changes files through the gateway.
-    launch_umask::restore(&mut command);
+    person_launch::restore(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

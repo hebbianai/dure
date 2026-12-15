@@ -2446,6 +2446,26 @@ describe("script test CI coverage", () => {
   });
 
   it("keeps the apt mirror out of the grouped script jobs", () => {
-    expect(workflow.jobs["scripts-grouped"].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(/apt-get/);
+    expect(workflow.jobs["scripts-grouped"].steps.map((step) => step.run ?? "").join("\n")).not.toMatch(
+      /apt-get|ci-apt-update/,
+    );
+  });
+
+  it("updates apt only from the Ubuntu archive, which a third-party repository's 403 can't fail", () => {
+    // packages.microsoft.com answered 403 on some runners and failed whole jobs
+    // (#1598). scripts/ci-apt-update.sh leaves such repositories out.
+    const workflows = readdirSync(resolve(repositoryRoot, ".github/workflows")).filter((name) => /\.ya?ml$/.test(name));
+    for (const name of workflows) {
+      const text = readFileSync(resolve(repositoryRoot, ".github/workflows", name), "utf8");
+      const direct = text.split("\n").filter((line) => /apt-get\b[^\n]*\bupdate\b/.test(line));
+      // A build of a commit from before the script falls back to a full update.
+      expect(
+        direct.filter((line) => !line.includes("if [ -f scripts/ci-apt-update.sh ]; then sh scripts/ci-apt-update.sh; else")),
+        name,
+      ).toEqual([]);
+    }
+    const install = readFileSync(resolve(repositoryRoot, "scripts/ci-install-tauri-libraries.sh"), "utf8");
+    expect(install).toContain('sh "$(dirname "$0")/ci-apt-update.sh"');
+    expect(install).not.toMatch(/apt-get[^\n]*\bupdate\b/);
   });
 });
