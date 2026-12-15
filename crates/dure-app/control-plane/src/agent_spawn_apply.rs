@@ -1525,9 +1525,9 @@ fn startup_gate_prompt_failure(
         GatedPrompt::Held => format!(
             "Dure holds the prompt and types it once {passed}, so it must not be sent again"
         ),
-        GatedPrompt::Taken => format!(
-            "the prompt may already have reached {program}, so it must not be sent again"
-        ),
+        GatedPrompt::Taken => {
+            format!("the prompt may already have reached {program}, so it must not be sent again")
+        }
         GatedPrompt::NotWritten => not_written.to_string(),
     };
     (code.into(), format!("{situation}; {next}"))
