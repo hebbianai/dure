@@ -40,6 +40,8 @@ dure wait --children any --json                 # the first child settles
 
 A child settles when it has finished a turn and is idle, needs input or approval, exited, or its launch failed. The JSON lists each child with its state; exit 1 means a settled child needs action. `dure runs show <agent>` shows a Run's parent. Pass `--no-parent` to start an unlinked Run, or `--parent <agent>` to link a Run to another agent on the same backend. Children on the chat runtime are followed through their conversation. To wait for one agent's next finished turn, on either runtime, run `dure wait <agent-id>`.
 
+A Chat agent that started Runs hears what each child did at its next step, in the turn it is running. When no turn can take it, what its children did waits in its queue as one message that starts its next turn. Each child is in it once, with its newest outcome, and a child that is working again leaves it.
+
 An agent that already exists, such as one started from the app or before Dure recorded parents, can be shown under another agent of its project the same way **Move under** in the Work view does it:
 
 ```sh

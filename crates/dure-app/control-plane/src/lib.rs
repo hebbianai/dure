@@ -48,6 +48,7 @@ mod backend_scope;
 pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
+mod child_result_notices;
 mod child_result_policy;
 pub mod claude_conversation_host;
 pub mod claude_process_relay;
