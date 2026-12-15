@@ -124,6 +124,19 @@ describe("client project backend guidance", () => {
       expect(requestBackend.mock.calls.every(([profile]) => profile === buildbox)).toBe(true);
     });
 
+    it("matches by address when the link file can't be read", async () => {
+      const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, project: { id: "operations" }, root: "/srv/operations" } }));
+      const result = await guidance(sshRegistration, {
+        loadProfiles: () => ({ profiles: [local, buildbox] }),
+        loadLinks: () => {
+          throw Object.assign(new Error("a later link format"), { code: "backend_host_links_unsupported" });
+        },
+        lookupHost,
+        requestBackend,
+      });
+      expect(result).toMatchObject({ state: "registered", backendProfileId: "buildbox" });
+    });
+
     it("uses none of several profiles that reach the host, and names them instead of offering another", async () => {
       const requestBackend = vi.fn();
       const stale = { id: "old", transport: buildbox.transport };

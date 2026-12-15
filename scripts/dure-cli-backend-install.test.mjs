@@ -962,7 +962,7 @@ function computer({ profile = {}, link } = {}) {
   };
 }
 
-describe("dure backend install --check", () => {
+describe("dure backend check", () => {
   const bulky = randomBytes(200 * 1024);
 
   function checker(host, { bytes = debPackage(bulky), ranges = true } = {}) {

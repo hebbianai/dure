@@ -642,10 +642,11 @@ describe("dure profiles add", () => {
     expect(remote.calls).toHaveLength(0);
   });
 
-  it("takes --check only on dure backend install, which reads without changing anything", () => {
+  it("takes --check on no host command: dure backend check checks", () => {
     const root = seededHome();
     const before = snapshot(root);
     for (const args of [
+      ["backend", "install", "vm-1", "--host", HOST.id, "--check"],
       ["profiles", "add", "vm-1", "--host", HOST.id, "--check"],
       ["backend", "update", "vm-1", "--check"],
       ["backend", "repin", "vm-1", "--check"],
@@ -655,6 +656,12 @@ describe("dure profiles add", () => {
       expect(result.status, args.join(" ")).not.toBe(0);
       expect(result.stderr, args.join(" ")).toContain("Usage:");
     }
+    expect(snapshot(root)).toEqual(before);
+    // The check is a command of its own: here it asks the app for the Host,
+    // which isn't running.
+    const check = runCli(["backend", "check", "vm-1", "--host", HOST.id, "--json"], { DURE_HOME: root });
+    expect(check.status).toBe(2);
+    expect(JSON.parse(check.stdout).kind).toBe("dure.backend.install.error");
     expect(snapshot(root)).toEqual(before);
   });
 

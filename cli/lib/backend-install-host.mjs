@@ -218,7 +218,7 @@ export function assessHost(
 /** Room to stage the payload and install it, with the Claude chat runtime:
  * twice the package's installed size. Answers `neededKiB`, and a `refusal`
  * when the host's home has less free, or did not say how much. The install
- * refuses with it; `--check` reports both. */
+ * refuses with it; `dure backend check` reports both. */
 export function installSpace(freeKiB, installedSizeKiB) {
   const neededKiB = 2 * installedSizeKiB;
   if (freeKiB !== null && freeKiB >= neededKiB) return { neededKiB, refusal: null };

@@ -1,0 +1,243 @@
+// Settings → Backends with SSH Hosts, its Set up confirmation, and Add Host's
+// offer (#1949, #2245), over the canned backend of `pnpm ui:capture`.
+// `?scene=` picks what shows: `page` (the default) lists every kind of row,
+// `empty` only Hosts without a backend, `confirm-checking`, `confirm-ready`,
+// `confirm-refused` and `confirm-key` open the confirmation in each state,
+// `add-host` opens Add Host, `remove-host` shows the SSH sidebar, where
+// removing build-box asks first, and `shared` has a second Host at
+// build-box's address. `?lang=ko` reads it in Korean.
+import { createRoot } from "react-dom/client";
+import { BackendsPage } from "@/components/settings/BackendsPage";
+import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
+import { SshPane } from "@/components/ssh/SshPane";
+import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
+import {
+	askBackendSetup,
+	hostRunKey,
+	useBackendActionStore,
+} from "@/lib/platform/backendActions";
+import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { useStore } from "@/store";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import type { SshHostConfig } from "@/types";
+import "@/index.css";
+
+const query = new URLSearchParams(location.search);
+const scene = query.get("scene") ?? "page";
+const lang = (query.get("lang") ?? "en") as Lang;
+const VERSION = "0.2.131";
+
+const host = (
+	id: string,
+	name: string,
+	address: string,
+	overrides: Partial<SshHostConfig> = {},
+): SshHostConfig => ({
+	id,
+	name,
+	host: address,
+	port: 22,
+	user: "dure",
+	auth: "auto",
+	...overrides,
+});
+const HOSTS = [
+	host("ssh-build", "build-box", "build.example.test"),
+	host("ssh-gpu", "gpu-rig", "gpu.example.test"),
+	host("ssh-lab", "lab-server", "lab.example.test"),
+	host("ssh-staging", "staging", "staging.example.test"),
+	host("ssh-laptop", "old-laptop", "laptop.example.test", { auth: "password" }),
+	host("ssh-ci", "ci-runner", "ci.example.test"),
+	// Its backend was set up while it answered at another address.
+	host("ssh-mini", "mac-mini", "10.0.0.9"),
+];
+// Registered again by hand at build-box's address.
+const TWIN = host("ssh-build-2", "build-box-2", "build.example.test");
+
+/** A backend status for the profile pinned for `hostOf`. */
+function backend(
+	profileId: string,
+	hostOf: SshHostConfig,
+	state:
+		| { kind: "current" | "behind"; version: string }
+		| { kind: "replaced" | "unreachable" },
+): BackendStatus {
+	return {
+		profileId,
+		remote: { host: hostOf.host, port: hostOf.port, user: hostOf.user },
+		...state,
+	};
+}
+
+/** The catalog entry of the profile pinned for `hostOf`, at `address`. */
+function catalogEntry(profileId: string, hostOf: SshHostConfig, address = hostOf.host) {
+	return {
+		id: profileId,
+		default: false,
+		kind: "ssh",
+		target: {
+			source: "ssh",
+			hostId: profileId,
+			remote: { host: address, port: hostOf.port, user: hostOf.user },
+		},
+		hostId: hostOf.id,
+		missingCapabilities: [],
+		protocolSupported: true,
+	};
+}
+
+/** The confirmation's check, as each scene has it answer. */
+const CHECKS: Record<string, unknown> = {
+	// About 584 MiB: twice v0.2.131's backend payload and 64 MiB, #2268's rule.
+	"confirm-ready": { neededBytes: 612_368_384, freeBytes: 137_763_823_616, refusal: null },
+	"confirm-refused": {
+		neededBytes: 612_368_384,
+		freeBytes: 412_090_368,
+		refusal: {
+			code: "backend_install_disk_insufficient",
+			message: "that host does not have room for this release: the host's home has 393 MB free; installing needs 584 MB",
+		},
+	},
+};
+
+const bridge = (window as unknown as {
+	__TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+}).__TAURI_INTERNALS__;
+const canned = bridge.invoke.bind(bridge);
+bridge.invoke = (cmd, args) => {
+	if (cmd === "dure_backend_setup_check") {
+		if (scene === "confirm-key")
+			return Promise.reject({
+				code: "backend_profiles_add_host_key_unknown",
+				message: "no key is trusted for that SSH host",
+			});
+		const answer = CHECKS[scene];
+		return answer ? Promise.resolve(answer) : new Promise(() => {});
+	}
+	if (cmd === "dure_backend_setup") return new Promise(() => {});
+	if (cmd === "dure_backend_profiles") {
+		const [build, , , , , ci, moved] = HOSTS;
+		return Promise.resolve({
+			schemaVersion: 1,
+			profiles:
+				scene === "empty"
+					? []
+					: scene === "shared"
+						? [catalogEntry("build-box", build)]
+						: [
+							catalogEntry("build-box", build),
+							catalogEntry("ci-runner", ci),
+							catalogEntry("mini", moved, "10.0.0.7"),
+						],
+		});
+	}
+	// This computer's backend keeps no consent yet: every row says messages
+	// from its agents are off.
+	if (
+		cmd === "dure_backend_request" &&
+		(args as { operation?: string } | undefined)?.operation === "client_link.consents"
+	) {
+		const routeAuthority = testDureBackendRouteAuthority("dure-local", "local-qa", "local");
+		return Promise.resolve({
+			schemaVersion: 1,
+			backendId: "dure-local",
+			backendGeneration: "local-qa",
+			routeAuthority,
+			result: { schemaVersion: 1, asks: "presence", keyUsable: true, consents: [] },
+		});
+	}
+	return canned(cmd, args);
+};
+
+function seed() {
+	const [build, gpu, lab, staging, laptop, ci] = HOSTS;
+	const hosts =
+		scene === "add-host" || scene === "remove-host" ? HOSTS.slice(0, 2) : HOSTS;
+	useStore.setState({
+		sshHosts:
+			scene === "empty"
+				? [gpu, lab, laptop]
+				: scene === "shared"
+					? [build, TWIN, gpu]
+					: hosts,
+	});
+	useBackendCompatibilityStore.setState({
+		compatibility: {
+			mode: "current",
+			comparisonBasis: "runtime-fingerprint",
+			frontendBuildId: `${VERSION}+qa`,
+			frontendSourceRevision: null,
+			frontendWorktreeOverlay: "unknown",
+			frontendRuntimeFingerprint: null,
+			backend: {
+				name: "dure-backend",
+				packageVersion: VERSION,
+				protocolVersion: 1,
+				buildId: `${VERSION}+qa`,
+				runtimeFingerprint: null,
+				features: [],
+			},
+			missingFeatures: [],
+		},
+		backends:
+			scene === "empty"
+				? []
+				: scene === "shared"
+					? [backend("build-box", build, { kind: "current", version: VERSION })]
+					: [
+						backend("build-box", build, { kind: "current", version: VERSION }),
+						backend("ci-runner", ci, { kind: "behind", version: "0.2.118" }),
+					],
+	});
+	if (scene === "page")
+		useBackendActionStore.setState({
+			runs: {
+				[hostRunKey("ssh-gpu")]: {
+					action: "setup",
+					basis: "absent",
+					phase: "running",
+					progress: { stage: "download", name: `Dure_${VERSION}_amd64.deb` },
+				},
+				[hostRunKey("ssh-staging")]: {
+					action: "setup",
+					basis: "absent",
+					phase: "failed",
+					failure: "system",
+					detail: "this release's Linux backend needs glibc: that host uses musl libc",
+				},
+			},
+		});
+	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
+	void staging;
+}
+
+async function render() {
+	await ensureLangLoaded(lang);
+	setLang(lang);
+	// As useAppLanguage does in the app: Korean wraps between words (#1521).
+	document.documentElement.lang = lang;
+	seed();
+	createRoot(document.getElementById("root") as HTMLElement).render(
+		scene === "add-host" ? (
+			<AddSshHostDialog onClose={() => {}} />
+		) : scene === "remove-host" ? (
+			<aside
+				className="bg-sidebar text-sidebar-foreground"
+				style={{ width: 300, height: 640, display: "flex" }}
+			>
+				<SshPane />
+			</aside>
+		) : (
+			<main
+				className="text-foreground"
+				style={{ width: 720, margin: "24px auto", padding: "0 24px" }}
+				data-fixture-scene={scene}
+			>
+				<BackendsPage onClose={() => {}} />
+			</main>
+		),
+	);
+}
+
+void render();
