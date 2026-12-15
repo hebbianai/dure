@@ -64,6 +64,26 @@ pub struct SessionConversionRequest {
     terminal_environment: TerminalEnvironment,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     terminal_default_colors: Option<hmux_client::TerminalDefaultColors>,
+    /// The provider features a managed target turns on. The app asks its
+    /// backend ([`Self::asking_launch_features`]); the screen does not send
+    /// them, and the prepared launch the journal keeps carries them.
+    #[serde(skip)]
+    launch_features: crate::launch_features::LaunchFeatures,
+}
+
+impl SessionConversionRequest {
+    /// This request with the features its managed target turns on.
+    pub(crate) async fn asking_launch_features<R: tauri::Runtime>(
+        mut self,
+        app: &tauri::AppHandle<R>,
+    ) -> Self {
+        if self.target == SessionConversionTarget::Managed {
+            self.launch_features =
+                crate::launch_features::turned_on(app, &self.conversion_id, &self.provider_id)
+                    .await;
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -935,6 +955,7 @@ mod tests {
             columns: 80,
             terminal_environment: TerminalEnvironment::default(),
             terminal_default_colors: None,
+            launch_features: Default::default(),
         }
     }
 
@@ -973,6 +994,33 @@ mod tests {
             )
             .unwrap_err(),
             "session_conversion_conversation_changed: provider conversation does not match the durable Agent binding"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_managed_target_asks_which_features_its_launch_turns_on() {
+        let app = tauri::test::mock_app();
+        let code_mode = crate::launch_features::LaunchFeatures::from([
+            dure_app::ProviderLaunchFeatureIdV1::new("experimental_code_mode").unwrap(),
+        ]);
+        crate::launch_features::remember("conversion-code-mode", code_mode.clone());
+        let mut request = managed_request(None);
+        request.conversion_id = "conversion-code-mode".into();
+        request.provider_id = "claude".into();
+        let asked =
+            tauri::async_runtime::block_on(request.clone().asking_launch_features(app.handle()));
+        assert_eq!(asked.launch_features, code_mode);
+        assert_eq!(
+            serde_json::to_value(&asked).unwrap(),
+            serde_json::to_value(&request).unwrap(),
+            "the request the journal fingerprints is the screen's"
+        );
+        request.target = SessionConversionTarget::Standalone;
+        let asked = tauri::async_runtime::block_on(request.asking_launch_features(app.handle()));
+        assert!(
+            asked.launch_features.is_empty(),
+            "a standalone target starts the provider's own command"
         );
     }
 

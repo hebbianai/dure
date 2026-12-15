@@ -43,7 +43,8 @@ use crate::agent_conversation::{
     AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
 use crate::agent_conversation_outcome::{
-    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, latest_turn_completed, read_tail,
+    ConversationAttention, ConversationOutcome, OUTCOME_TAIL_ROWS, completed_turn_behind,
+    latest_turn_completed, read_tail,
 };
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
@@ -470,10 +471,18 @@ async fn read_chat(
     else {
         return Ok(None);
     };
-    let outcome = chat_outcome(
-        &binding.interaction_session_id,
-        &ConversationOutcome::from_page(&page),
-    );
+    let mut reading = ConversationOutcome::from_page(&page);
+    // An idle child settles on its newest finished turn, and an ended one
+    // carries its answer, however far behind the tail that turn is.
+    let settles_on_turn = reading.provider_exit.is_some()
+        || (reading.activity.quiescent
+            && reading.activity.attention == ConversationAttention::None);
+    if reading.turn_completed.is_none() && settles_on_turn {
+        reading.turn_completed = completed_turn_behind(&state.store, binding)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_conversation_unavailable"))?;
+    }
+    let outcome = chat_outcome(&binding.interaction_session_id, &reading);
     Ok(Some((page, outcome)))
 }
 

@@ -351,7 +351,9 @@ export function reconcileDevControlPlaneActivation({
         DURE_HMUX_RUNTIME_BIN: metadata.bundle.hmux.runtimeExecutablePath,
       },
       maxBuffer: 1024 * 1024,
-      timeout: 15_000,
+      // As long as the app gives it: activate waits up to 15 s for a backend
+      // it started that still runs (#1976), and a killed one leaves no receipt.
+      timeout: 30_000,
       windowsHide: true,
     },
   );

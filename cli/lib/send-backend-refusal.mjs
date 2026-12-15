@@ -1,4 +1,6 @@
 import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { refusalLabel } from "./runtime-source-busy.mjs";
+import { SendFailure } from "./send-failure.mjs";
 
 const SEND_BACKEND_UNAVAILABLE = "dure_send_backend_unavailable";
 
@@ -18,15 +20,15 @@ export function hasNoSendBackend(backend) {
  * it. Terminal input reads the target's send delivery there and a tracked
  * message is stored there, so neither route is a way around the other; the
  * selection's own failure, such as a CLI older than the running backend
- * (local-backend-error.mjs), says what to do instead.
+ * (local-backend-error.mjs), says what to do instead. A backend that answered
+ * the selection with a refusal of its own is named by that refusal's code.
  */
 export function requireSendBackend(backend) {
   if (backend?.profile && !backend.error) return backend;
-  const { code, message } = backendRequestFailure(backend?.error);
-  throw Object.assign(
-    new Error(`The backend cannot be used (${code}): ${message}. Nothing was sent.`),
-    { code: SEND_BACKEND_UNAVAILABLE, cause: backend?.error },
-  );
+  const failure = backendRequestFailure(backend?.error);
+  throw new SendFailure(SEND_BACKEND_UNAVAILABLE,
+    `The backend cannot be used (${refusalLabel(failure)}): ${failure.message}. Nothing was sent.`,
+    { cause: backend?.error });
 }
 
 export function isSendBackendUnavailable(error) {
