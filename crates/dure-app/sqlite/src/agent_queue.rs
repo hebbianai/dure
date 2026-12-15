@@ -61,6 +61,10 @@ async fn receipt_on(
     .map(|source| decode(&source)).transpose()
 }
 
+/// How many characters of queued input a page shows (`substr` counts
+/// characters).
+const PREVIEW_CHARS: usize = 512;
+
 pub(crate) async fn pending_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
@@ -90,15 +94,25 @@ pub(crate) async fn pending_on(
                 .map_err(|error| map_sqlx("read_queued_turns", error))?;
             let client_message_id = AgentClientMessageIdV1::new(id)
                 .map_err(|error| corrupt_identifier("queued input", error))?;
+            // Dure's notice says what waits in it now, from its outcomes.
+            let (notice, preview) = match notices.get(&client_message_id) {
+                Some((notice, text)) => (
+                    Some(notice.clone()),
+                    text.chars().take(PREVIEW_CHARS).collect(),
+                ),
+                None => (
+                    None,
+                    row.try_get("preview")
+                        .map_err(|error| map_sqlx("read_queued_turns", error))?,
+                ),
+            };
             Ok(AgentQueuedInputV1 {
-                notice: notices.get(&client_message_id).cloned(),
+                notice,
                 client_message_id,
                 sequence: row
                     .try_get("queued_sequence")
                     .map_err(|error| map_sqlx("read_queued_turns", error))?,
-                preview: row
-                    .try_get("preview")
-                    .map_err(|error| map_sqlx("read_queued_turns", error))?,
+                preview,
             })
         })
         .collect::<Result<Vec<_>, DomainStoreErrorV1>>()?;
@@ -283,7 +297,16 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("inspect_agent_input", error))?;
             required_binding(&mut tx, session).await?;
-            let receipt = if let Some(receipt) = receipt_on(&mut tx, session, message).await? {
+            let receipt = if let Some(mut receipt) = receipt_on(&mut tx, session, message).await? {
+                // Dure's notice that waits says what waits in it now.
+                if receipt.state == AgentQueuedTurnStateV1::Queued
+                    && let Some(text) = crate::child_result_notices::queued_notice_text_on(
+                        &mut tx, session, message,
+                    )
+                    .await?
+                {
+                    receipt.intent.input = text;
+                }
                 Some(AgentInputReceiptV1::Queued { receipt })
             } else {
                 turn_effect_on(&mut tx, session, message)
@@ -413,46 +436,6 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("cancel_queued_turn", error))?;
             Ok(result)
-        })
-    }
-
-    fn revise_queued_agent_turn<'a>(
-        &'a self,
-        session: &'a AgentInteractionSessionIdV1,
-        message: &'a AgentClientMessageIdV1,
-        input: &'a str,
-    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
-        Box::pin(async move {
-            let mut tx = self
-                .pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await
-                .map_err(|error| map_sqlx("revise_queued_turn", error))?;
-            let mut receipt = receipt_on(&mut tx, session, message)
-                .await?
-                .ok_or_else(|| DomainStoreErrorV1::NotFound {
-                    entity: "agent_queued_turn",
-                    id: message.to_string(),
-                })?;
-            if receipt.state != AgentQueuedTurnStateV1::Queued || receipt.intent.input == input {
-                return Ok(receipt);
-            }
-            receipt.intent.input = input.into();
-            receipt.intent.validate()?;
-            sqlx::query(
-                "UPDATE agent_queued_turns SET record_json = ?3 \
-                 WHERE interaction_session_id = ?1 AND client_message_id = ?2",
-            )
-            .bind(session.as_str())
-            .bind(message.as_str())
-            .bind(encode(&receipt)?)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| map_sqlx("revise_queued_turn", error))?;
-            tx.commit()
-                .await
-                .map_err(|error| map_sqlx("revise_queued_turn", error))?;
-            Ok(receipt)
         })
     }
 

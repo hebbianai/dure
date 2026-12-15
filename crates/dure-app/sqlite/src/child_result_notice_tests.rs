@@ -1,5 +1,5 @@
 use dure_app::{
-    AgentCancelQueuedTurnV1, AgentQueuedTurnStore, AgentTimelineMessageRoleV1,
+    AgentCancelQueuedTurnV1, AgentInputReceiptV1, AgentQueuedTurnStore, AgentTimelineMessageRoleV1,
     CURRENT_STORE_SCHEMA_VERSION, ChildOutcomeV1, ChildResultNoticeV1, ChildResultPendingNoticeV1,
     OperationIdV1,
 };
@@ -216,6 +216,75 @@ async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it
             role: AgentTimelineMessageRoleV1::User,
             markdown: started.intent.input.clone(),
         }));
+}
+
+/// What a queued notice says is read from its children's records, so its
+/// readers see each change without the queue being rewritten. Once it left
+/// the queue, no part is recorded as waiting in it.
+#[tokio::test]
+async fn a_queued_notice_reads_as_its_records_say_and_takes_no_part_once_it_left_the_queue() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("notice-preview.sqlite")).await;
+    let conversation = interaction_binding().interaction_session_id;
+    let queued = queued_notice(
+        "child-results-1",
+        "Your child Run **work-5** finished a turn.",
+    );
+    store.enqueue_agent_turn(&queued).await.unwrap();
+    let first = notice("work-5", Some("child-results-1"));
+    store
+        .replace_child_result_notices(&[(None, first.clone())])
+        .await
+        .unwrap();
+    // work-6 joins; the queued text is not touched.
+    let joined = notice("work-6", Some("child-results-1"));
+    store
+        .replace_child_result_notices(&[(None, joined.clone())])
+        .await
+        .unwrap();
+    let preview = tail(&store).await.queued_inputs.inputs[0].preview.clone();
+    assert!(
+        preview.starts_with("2 runs need a look: work-5, work-6 finished a turn\n"),
+        "{preview}"
+    );
+    let Some(AgentInputReceiptV1::Queued { receipt }) = store
+        .inspect_agent_input(&conversation, &queued.client_message_id)
+        .await
+        .unwrap()
+    else {
+        panic!("queued")
+    };
+    assert!(receipt.intent.input.starts_with(&preview));
+    // A person's own queued input reads as they wrote it.
+    let own = queued_notice("person-1", "Also mention the new keyboard shortcut.");
+    store.enqueue_agent_turn(&own).await.unwrap();
+    assert_eq!(
+        tail(&store).await.queued_inputs.inputs[1].preview,
+        "Also mention the new keyboard shortcut."
+    );
+
+    // A turn takes it; a part recorded for it after that is refused.
+    store
+        .prepare_queued_agent_turn(&conversation, &runtime(1), 200)
+        .await
+        .unwrap()
+        .unwrap();
+    let late = notice("work-7", Some("child-results-1"));
+    assert!(matches!(
+        store
+            .replace_child_result_notices(&[(None, late.clone())])
+            .await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    assert_eq!(
+        store.child_result_notice(&late.operation_id).await.unwrap(),
+        None
+    );
+    // A part in a steer, which was never queued, is recorded.
+    store
+        .replace_child_result_notices(&[(None, notice("work-7", Some("child-results-2")))])
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

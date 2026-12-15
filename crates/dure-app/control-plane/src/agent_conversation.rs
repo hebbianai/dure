@@ -527,34 +527,22 @@ where
         Ok(receipt)
     }
 
-    /// Gives Dure's own input that waits in the queue new text, keeping its
-    /// place, and announces the change to the conversation's readers, whose
-    /// queue shows it.
-    pub(crate) async fn revise_queued_turn(
+    /// Tells the conversation's readers that what its queue shows changed
+    /// without a row: Dure's notice that waits says something new. A reader
+    /// that misses it reads the queue when anything else changes.
+    pub(crate) async fn announce_queue_change(
         &self,
         interaction_session_id: &AgentInteractionSessionIdV1,
-        client_message_id: &dure_app::AgentClientMessageIdV1,
-        input: &str,
-    ) -> Result<dure_app::AgentQueuedTurnRecordV1, AgentConversationErrorV1>
-    where
-        S: dure_app::AgentQueuedTurnStore,
-    {
-        let receipt = self
-            .store
-            .revise_queued_agent_turn(interaction_session_id, client_message_id, input)
-            .await?;
-        // The revision is committed; a reader that misses the announcement
-        // reads the queue when anything else changes.
-        if receipt.state == dure_app::AgentQueuedTurnStateV1::Queued
-            && let Ok(AgentTimelineReadV1::Page { page }) = self
-                .read(&AgentTimelineReadRequestV1 {
-                    schema_version: 1,
-                    interaction_session_id: interaction_session_id.clone(),
-                    direction: AgentTimelineReadDirectionV1::Tail,
-                    cursor: None,
-                    limit: 1,
-                })
-                .await
+    ) {
+        if let Ok(AgentTimelineReadV1::Page { page }) = self
+            .read(&AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 1,
+            })
+            .await
         {
             self.publish_after_commit(
                 interaction_session_id.clone(),
@@ -562,7 +550,6 @@ where
                 vec![AgentConversationNotificationKindV1::Timeline],
             );
         }
-        Ok(receipt)
     }
 
     pub(crate) async fn start_queued_turn<P>(

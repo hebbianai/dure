@@ -1852,6 +1852,21 @@ impl BusyLead {
     }
 }
 
+/// Whether the conversation's readers were told its timeline or queue
+/// changed since this was last asked.
+fn announced(
+    notifications: &mut tokio::sync::broadcast::Receiver<
+        crate::agent_conversation::AgentConversationNotificationV1,
+    >,
+    conversation: &AgentInteractionBindingV1,
+) -> bool {
+    let mut told = false;
+    while let Ok(notification) = notifications.try_recv() {
+        told |= notification.interaction_session_id == conversation.interaction_session_id;
+    }
+    told
+}
+
 #[tokio::test]
 async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queued_input_each() {
     let (_root, state, _launcher, prompt_deliverer) =
@@ -1861,6 +1876,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
     lead.provider.lack_steering();
     let lead_id = lead.lead.binding.agent_id.clone();
     let mut deliveries = ChildResultDeliveries::new(&state);
+    let mut notifications = state.agent_conversations.notifications();
 
     // Each child that finishes joins the one notice that waits.
     for child in 0..3 {
@@ -1889,9 +1905,12 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
         "1",
     );
     lead.report(&state, 1, "working", ("none", None), "1");
+    announced(&mut notifications, &lead.lead.binding);
     child_result_delivery::tick(&state, &mut deliveries)
         .await
         .unwrap();
+    // Its readers are told the queue says something new.
+    assert!(announced(&mut notifications, &lead.lead.binding));
     let queue = lead.queue(&state).await;
     assert_eq!(queue.len(), 1, "{queue:#?}");
     let (notice, text) = &queue[0];
@@ -1910,6 +1929,7 @@ async fn a_busy_chat_lead_keeps_one_notice_of_its_childrens_results_not_one_queu
         .await
         .unwrap();
     assert_eq!(lead.queue(&state).await, [(notice.clone(), text.clone())]);
+    assert!(!announced(&mut notifications, &lead.lead.binding));
     assert!(lead.provider.inputs().is_empty());
     assert!(lead.provider.steered().is_empty());
 

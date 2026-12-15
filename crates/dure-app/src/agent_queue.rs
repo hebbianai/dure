@@ -20,8 +20,8 @@ pub enum AgentQueuedTurnStateV1 {
 pub struct AgentQueuedTurnRecordV1 {
     /// Admission input. Dispatch binds the same conversation's current
     /// runtime in the existing turn-effect transaction, retaining this
-    /// receipt. Only its text changes while it waits, and only for input
-    /// Dure writes itself (`revise_queued_agent_turn`).
+    /// receipt. Dure's notice says what its children's records hold when it
+    /// is read or taken, not the text it was queued with.
     pub intent: AgentStartTurnIntentV1,
     pub state: AgentQueuedTurnStateV1,
     pub timeline_cursor: AgentTimelineCursorV1,
@@ -110,16 +110,6 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         &'a self,
         request: &'a AgentCancelQueuedTurnV1,
         canceled_at_ms: i64,
-    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
-
-    /// Gives input that still waits in the queue new text, keeping its
-    /// place and IDs. Returns its record: revised while it waits, or as it
-    /// stands once a turn took it or it was withdrawn.
-    fn revise_queued_agent_turn<'a>(
-        &'a self,
-        session: &'a AgentInteractionSessionIdV1,
-        message: &'a AgentClientMessageIdV1,
-        input: &'a str,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn read_queued_agent_turns<'a>(
