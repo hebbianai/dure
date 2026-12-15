@@ -463,8 +463,9 @@ function scopesForKnownPath(path) {
     }
     return scopes;
   }
+  // The sampler lists processes itself since #2235 and links it no more.
   if (path.startsWith("crates/hebbian-bounded-process/")) {
-    return ["app-core", "desktop", "hmux-core", "process", "sampler"];
+    return ["app-core", "desktop", "hmux-core", "process"];
   }
   // The sampler's executable table and the frontend provider catalog are
   // both held to this vector, so it gates the two tests that read it.

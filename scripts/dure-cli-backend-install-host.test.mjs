@@ -29,7 +29,7 @@ import {
   hostText,
   installedBuild,
   parseHostFacts,
-  spaceRefusal,
+  installSpace,
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
@@ -172,9 +172,12 @@ describe("what the host says about itself", () => {
   });
 
   it("asks for twice the package's installed size", () => {
-    expect(spaceRefusal(2048, 1024)).toBeNull();
-    expect(spaceRefusal(2047, 1024)).toMatchObject({ code: "backend_install_disk_insufficient" });
-    expect(spaceRefusal(null, 1024).detail).toBe("the host did not report the free space in its home");
+    expect(installSpace(2048, 1024)).toEqual({ neededKiB: 2048, refusal: null });
+    expect(installSpace(2047, 1024)).toMatchObject({
+      neededKiB: 2048,
+      refusal: { code: "backend_install_disk_insufficient" },
+    });
+    expect(installSpace(null, 1024).refusal.detail).toBe("the host did not report the free space in its home");
   });
 
   it("keeps lines but drops every other control character", () => {
