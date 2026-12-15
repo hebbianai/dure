@@ -57,13 +57,17 @@ export interface RememberedListing {
  * apologise with.
  *
  * A server that has never answered contributes nothing: there is no listing to
- * remember, and inventing rows for it would be worse than saying nothing.
+ * remember, and inventing rows for it would be worse than saying nothing. Nor
+ * does a server this census did not ask, because a paired computer lists it or
+ * it was removed: its rows come from elsewhere, and a listing kept from before
+ * could come back later as sessions that ended long ago.
  */
 export function rememberListings(
   previous: Readonly<Record<string, RememberedListing>>,
   reports: readonly ServerReport[],
 ): Record<string, RememberedListing> {
-  const next = { ...previous };
+  const asked = new Set(reports.map((report) => report.server_id));
+  const next = Object.fromEntries(Object.entries(previous).filter(([id]) => asked.has(id)));
   for (const report of reports) {
     if (report.outcome.state !== "listed") continue;
     next[report.server_id] = {

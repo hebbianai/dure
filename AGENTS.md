@@ -45,6 +45,10 @@ in the repository and commands defined in [package.json](package.json).
 - Code and behavioral tests define implementation contracts. Keep plans,
   decisions and handoffs on the related issue rather than adding duplicate
   architecture or task-status catalogs.
+- Use English for new code comments, test names and everything scripts, gates
+  and the CLI print, error and assertion messages included. Existing Korean
+  comments can stay until you edit them; Korean text that a test sends or
+  compares is test data.
 
 ## Platforms and compatibility
 

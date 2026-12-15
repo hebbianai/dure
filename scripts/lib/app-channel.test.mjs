@@ -319,14 +319,14 @@ describe("app channel planning", () => {
 });
 
 describe("platform Tauri config", () => {
-  it("Tauri가 얹는 플랫폼 파일 이름을 그대로 쓴다", () => {
+  it("uses the platform file names Tauri layers on", () => {
     expect(platformTauriConfigFile("darwin")).toBe("tauri.macos.conf.json");
     expect(platformTauriConfigFile("linux")).toBe("tauri.linux.conf.json");
     expect(platformTauriConfigFile("win32")).toBe("tauri.windows.conf.json");
     expect(platformTauriConfigFile("aix")).toBeNull();
   });
 
-  it("객체는 재귀 병합, 배열은 교체 — Tauri와 같은 규칙", () => {
+  it("merges objects recursively and replaces arrays, as Tauri does", () => {
     expect(
       mergeTauriConfigs(
         { app: { security: { csp: null }, windows: [{ a: 1 }, { b: 2 }] } },
@@ -335,12 +335,12 @@ describe("platform Tauri config", () => {
     ).toEqual({ app: { security: { csp: null }, windows: [{ a: 9 }] } });
   });
 
-  it("overlay가 없으면 base 그대로", () => {
+  it("returns the base unchanged without an overlay", () => {
     const base = { app: { windows: [{ a: 1 }] } };
     expect(mergeTauriConfigs(base, undefined)).toBe(base);
   });
 
-  it("null은 값으로 덮어쓴다 (Tauri의 csp: null을 지우지 않는다)", () => {
+  it("writes null as a value (keeps Tauri's csp: null)", () => {
     expect(mergeTauriConfigs({ csp: "x" }, { csp: null })).toEqual({ csp: null });
   });
 });
@@ -352,7 +352,7 @@ describe("platform Tauri config", () => {
 // 옮겨졌을 때, 위쪽 buildDevTauriConfig 테스트의 baseConfig 픽스처에는
 // hiddenTitle이 그대로 남아 있어 green이었고, 실제 dev 앱만 네이티브 타이틀바가
 // 달린 불투명 창이 됐다. 키가 어느 파일에 있든 dev 앱에 닿는지를 본다.
-describe("dev 앱 macOS 창 계약", () => {
+describe("dev app macOS window contract", () => {
   const repositoryRoot = fileURLToPath(new URL("../..", import.meta.url));
   const configDirectory = `${repositoryRoot}src-tauri`;
   const merged = mergeTauriConfigs(
@@ -360,7 +360,7 @@ describe("dev 앱 macOS 창 계약", () => {
     JSON.parse(readFileSync(`${configDirectory}/tauri.macos.conf.json`, "utf8")),
   );
 
-  it("dev 설정이 투명 창·오버레이 타이틀바를 그대로 들고 간다", () => {
+  it("the dev config keeps the transparent window and the overlay title bar", () => {
     const plan = buildDevTauriConfig({
       worktreeRoot: "/repo/.worktrees/feature-a",
       vitePort: 14_321,

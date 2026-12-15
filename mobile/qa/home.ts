@@ -30,6 +30,7 @@ import {
 	type RecoveryScenario,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
+import { applyQaStore } from "./store";
 import { watchTextSize } from "../src/textSize";
 
 // `?ended=none|few|many` picks how many agents ended, `&idle=none|few|many`
@@ -44,7 +45,8 @@ import { watchTextSize } from "../src/textSize";
 // screen attached, which keeps no row's state, and `&agents=<n>` keeps the
 // first n rows. `&update=one|two|many` has one, two or three paired computers
 // serve newer phone features than this version shows (a close puts the line
-// away in this browser until `&feature=<n>` names a newer one).
+// away in this browser until `&feature=<n>` names a newer one). The line
+// waits for `&store=<version>` to list a later phone than this one (`store.ts`).
 // `&finished=founder` is the founder's Has a result case (#1958);
 // `&swipe=<px>` holds the first result card that far into a swipe,
 // `&dismiss=all` closes every card with its close button, and `&demo` plays
@@ -54,6 +56,7 @@ import { watchTextSize } from "../src/textSize";
 // computers, one with no label or asker, or one whose answer was refused.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
+await applyQaStore(query);
 watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");

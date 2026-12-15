@@ -68,7 +68,7 @@ function failureMessage(result) {
   }
   return (
     `node_dependency_preflight_failed: ${detail}\n` +
-    "해결: corepack pnpm install --frozen-lockfile"
+    "Fix: corepack pnpm install --frozen-lockfile"
   );
 }
 

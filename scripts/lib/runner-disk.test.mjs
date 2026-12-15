@@ -20,12 +20,12 @@ const generation = (path, ageSeconds, bytes = 1024) => ({
 });
 
 describe("isRunnerOwnedPath", () => {
-  it("러너 work 루트 아래만 통과시킨다", () => {
+  it("accepts only paths under the runner work root", () => {
     expect(isRunnerOwnedPath("/r/_work", "/r/_work/_temp/x")).toBe(true);
     expect(isRunnerOwnedPath("/r/_work/", "/r/_work/repo")).toBe(true);
   });
 
-  it("루트 자신·바깥·상대경로 탈출을 거부한다", () => {
+  it("refuses the root itself, a path outside it and a relative escape", () => {
     for (const path of [
       "/r/_work",
       "/r",
@@ -37,14 +37,14 @@ describe("isRunnerOwnedPath", () => {
     }
   });
 
-  it("문자열이 아니면 거부한다", () => {
+  it("refuses a value that is not a string", () => {
     expect(isRunnerOwnedPath("/r/_work", null)).toBe(false);
     expect(isRunnerOwnedPath(undefined, "/r/_work/x")).toBe(false);
   });
 });
 
 describe("profileEviction", () => {
-  it("lease가 살아 있으면 아무것도 지우지 않는다", () => {
+  it("removes nothing while a lease is alive", () => {
     const verdict = profileEviction({
       name: "verify",
       leased: true,
@@ -54,7 +54,7 @@ describe("profileEviction", () => {
     expect(verdict.evict).toEqual([]);
   });
 
-  it("scheduled GC는 오래된 lease도 죽었다고 추정하지 않는다", () => {
+  it("scheduled GC does not assume an old lease is dead", () => {
     const verdict = profileEviction({
       name: "verify",
       leased: true,
@@ -63,7 +63,7 @@ describe("profileEviction", () => {
     expect(verdict).toEqual({ skipped: "leased", evict: [] });
   });
 
-  it("최신 세대 하나는 남긴다 — 정리가 곧 전체 재빌드가 되면 안 된다", () => {
+  it("keeps the newest generation, so a cleanup never forces a full rebuild", () => {
     const verdict = profileEviction({
       name: "verify",
       leased: false,
@@ -79,7 +79,7 @@ describe("profileEviction", () => {
     ]);
   });
 
-  it("보존 기간을 넘긴 세대는 expired로 표시한다", () => {
+  it("marks a generation past its retention as expired", () => {
     const verdict = profileEviction({
       name: "verify",
       leased: false,
@@ -91,7 +91,7 @@ describe("profileEviction", () => {
     expect(verdict.evict[0].reason).toBe("expired");
   });
 
-  it("워크플로가 사라진 프로파일은 최신 세대까지 전량 회수한다", () => {
+  it("reclaims every generation of a profile whose workflow is gone, the newest too", () => {
     const verdict = profileEviction({
       name: "some-removed-workflow",
       leased: false,
@@ -100,7 +100,7 @@ describe("profileEviction", () => {
     expect(verdict.evict).toHaveLength(2);
   });
 
-  it("고아 판정도 lease보다 뒤에 온다 — 쓰이는 중이면 이름과 무관하다", () => {
+  it("a lease wins over the orphan check: a profile in use stays whatever its name", () => {
     const verdict = profileEviction({
       name: "some-removed-workflow",
       leased: true,
@@ -109,7 +109,7 @@ describe("profileEviction", () => {
     expect(verdict.skipped).toBe("leased");
   });
 
-  it("허용 목록은 manage-ci-cargo-target.sh와 같아야 한다", () => {
+  it("keeps the allowed profiles equal to manage-ci-cargo-target.sh", () => {
     // 두 곳이 어긋나면 살아 있는 캐시를 고아로 오인해 매번 전량 회수한다.
     expect([...KNOWN_CI_TARGET_PROFILES].sort()).toEqual(
       [
@@ -193,7 +193,7 @@ describe("runner root storage policy", () => {
 });
 
 describe("staleEntries", () => {
-  it("오래 조용한 것만 고른다", () => {
+  it("picks only what has been quiet for long", () => {
     const entries = [
       { path: "/w/busy", ageSeconds: 60 },
       { path: "/w/idle", ageSeconds: RUNNER_DISK_POLICY.idleSeconds + 1 },
@@ -201,7 +201,7 @@ describe("staleEntries", () => {
     expect(staleEntries(entries).map((entry) => entry.path)).toEqual(["/w/idle"]);
   });
 
-  it("경계값은 지운다 (>=)", () => {
+  it("removes at the boundary (>=)", () => {
     expect(
       staleEntries([{ path: "/w/x", ageSeconds: RUNNER_DISK_POLICY.idleSeconds }]),
     ).toHaveLength(1);
@@ -209,7 +209,7 @@ describe("staleEntries", () => {
 });
 
 describe("summarize", () => {
-  it("비어 있는 분류는 생략한다", () => {
+  it("leaves out empty groups", () => {
     expect(summarize({ generations: [1, 2], orphans: [], temp: [3] })).toBe(
       "generations 2, temp 1",
     );

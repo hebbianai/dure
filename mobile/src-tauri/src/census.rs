@@ -13,9 +13,11 @@
 //! a correct one. The user sees that the agent they left running last night is
 //! not there and concludes it died. So:
 //!
-//! - every server in the list produces exactly one [`ServerReport`], always,
-//!   including the ones that never answered and the ones that were never
-//!   reached at all;
+//! - every server the census asks produces exactly one [`ServerReport`],
+//!   always, including the ones that never answered and the ones that were
+//!   never reached at all. The only servers it does not ask are those a paired
+//!   computer is already listing for this phone ([`HubCoverage`]), whose rows
+//!   come from that computer;
 //! - a server that runs out of budget is [`ProbeOutcome::TimedOut`], not
 //!   absent;
 //! - a server the scheduler never got to before the overall deadline is
@@ -79,6 +81,9 @@ pub const RECALL_FIRST: Duration = Duration::from_secs(30);
 /// The longest a server is answered from memory, and how long after a wait
 /// ends a new miss still counts as the same run of them.
 pub const RECALL_CAP: Duration = Duration::from_secs(300);
+
+/// How long a paired computer's answer counts for which boxes it lists.
+pub const COVERAGE_FRESH: Duration = Duration::from_secs(30);
 
 /// What happened when this device asked one server.
 #[derive(Clone, Debug, Serialize)]
@@ -396,6 +401,74 @@ impl CensusMemory {
         // A poisoned lock only means a census thread panicked mid-update; the
         // memory is advisory, so carry on with what it holds.
         self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The boxes each paired computer listed sessions for in its last answer, so
+/// the census does not dial a server whose rows that computer already brings.
+///
+/// A box the computer lists as out of its own reach is not covered: the phone
+/// shows no row for it from the computer, and may well reach it itself. A
+/// server counts as
+/// covered only by a computer that granted it (`ServerEntry::granted_by`): the
+/// box ids a computer lists are its own sidebar's server ids, which are the ids
+/// it gave this phone. A computer that failed, or has not answered for
+/// [`COVERAGE_FRESH`], covers nothing, so the phone dials its servers itself.
+#[derive(Default)]
+pub struct HubCoverage {
+    by_computer: Mutex<HashMap<String, Covered>>,
+}
+
+/// What a computer's latest ask said, dated by when that ask began: asks can
+/// finish out of order, and an older one landing late must not undo a newer.
+struct Covered {
+    asked: Instant,
+    boxes: Vec<String>,
+}
+
+impl HubCoverage {
+    /// `computer`, asked at `asked`, answered listing `boxes`.
+    pub fn answered(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
+        self.record(computer, asked, boxes);
+    }
+
+    /// `computer`, asked at `asked`, did not answer, or was forgotten: it
+    /// covers nothing until a later ask answers.
+    pub fn failed(&self, computer: &str, asked: Instant) {
+        self.record(computer, asked, Vec::new());
+    }
+
+    fn record(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
+        let mut by_computer = self.lock();
+        if by_computer
+            .get(computer)
+            .is_some_and(|newer| newer.asked > asked)
+        {
+            return;
+        }
+        by_computer.insert(computer.to_string(), Covered { asked, boxes });
+    }
+
+    /// Whether a computer that granted the server `server_id` lists its box.
+    pub fn covers(&self, server_id: &str, granted_by: &[String]) -> bool {
+        self.covers_at(server_id, granted_by, Instant::now())
+    }
+
+    fn covers_at(&self, server_id: &str, granted_by: &[String], now: Instant) -> bool {
+        let by_computer = self.lock();
+        granted_by
+            .iter()
+            .filter_map(|computer| by_computer.get(computer))
+            .any(|covered| {
+                now.saturating_duration_since(covered.asked) < COVERAGE_FRESH
+                    && covered.boxes.iter().any(|id| id == server_id)
+            })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Covered>> {
+        self.by_computer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -797,5 +870,72 @@ mod tests {
 
         assert!(outcome.sessions().is_empty());
         assert!(!outcome.answered());
+    }
+
+    fn granted(computers: &[&str]) -> Vec<String> {
+        computers
+            .iter()
+            .map(|computer| computer.to_string())
+            .collect()
+    }
+
+    /// A server is left to its computer only while that computer granted it,
+    /// lists its box, and answered recently.
+    #[test]
+    fn a_server_is_covered_only_by_a_computer_that_granted_it_and_lists_it() {
+        let coverage = HubCoverage::default();
+        let now = Instant::now();
+        coverage.answered(
+            "laptop",
+            now,
+            vec!["box-a".to_string(), "box-b".to_string()],
+        );
+
+        assert!(coverage.covers_at("box-a", &granted(&["laptop"]), now));
+        assert!(!coverage.covers_at("box-c", &granted(&["laptop"]), now));
+        assert!(!coverage.covers_at("box-a", &granted(&["desk"]), now));
+        assert!(!coverage.covers_at("box-a", &granted(&[]), now));
+        assert!(coverage.covers_at("box-a", &granted(&["desk", "laptop"]), now));
+        assert!(!coverage.covers_at(
+            "box-a",
+            &granted(&["laptop"]),
+            now + COVERAGE_FRESH + Duration::from_secs(1)
+        ));
+    }
+
+    /// A computer that did not answer covers nothing, and the phone dials its
+    /// servers itself.
+    #[test]
+    fn a_computer_that_failed_covers_nothing() {
+        let coverage = HubCoverage::default();
+        let now = Instant::now();
+        coverage.answered("laptop", now, vec!["box-a".to_string()]);
+        coverage.failed("laptop", now + Duration::from_millis(1));
+
+        assert!(!coverage.covers("box-a", &granted(&["laptop"])));
+    }
+
+    /// Asks finish out of order. Only a later ask's outcome replaces an
+    /// earlier one's, so an old answer landing late cannot cover a box a newer
+    /// ask found gone, nor bring back a computer that failed or was forgotten.
+    #[test]
+    fn an_older_ask_landing_late_does_not_replace_a_newer_outcome() {
+        let coverage = HubCoverage::default();
+        let older = Instant::now();
+        let newer = older + Duration::from_millis(5);
+        let laptop = granted(&["laptop"]);
+
+        coverage.failed("laptop", newer);
+        coverage.answered("laptop", older, vec!["box-a".to_string()]);
+        assert!(!coverage.covers_at("box-a", &laptop, newer));
+
+        coverage.answered(
+            "laptop",
+            newer + Duration::from_millis(5),
+            vec!["box-a".to_string()],
+        );
+        assert!(coverage.covers_at("box-a", &laptop, newer));
+        coverage.answered("laptop", older, Vec::new());
+        assert!(coverage.covers_at("box-a", &laptop, newer));
     }
 }
