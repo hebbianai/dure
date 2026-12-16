@@ -156,6 +156,22 @@ describe("BackendMessages", () => {
 			screen.getByText(t("settings.backends.messages.lapsed.terminal")),
 		).toBeTruthy();
 		cleanup();
+		// Its record of removed backends can't be read: the repair is named
+		// (#2202).
+		show(
+			consents("presence", [
+				{ ...given, holds: false, lapsed: "removals_unreadable" },
+			]),
+		);
+		expect(
+			screen.getByText(
+				t("settings.backends.messages.lapsed.removals_unreadable"),
+			),
+		).toBeTruthy();
+		expect(
+			t("settings.backends.messages.lapsed.removals_unreadable"),
+		).toContain("dure profiles messages --reset");
+		cleanup();
 		// A backend that doesn't say which.
 		show(consents("presence", [{ ...given, holds: false }]));
 		expect(

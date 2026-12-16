@@ -81,12 +81,18 @@ describe("readClientLinkConsents", () => {
 						holds: false,
 						lapsed: "unplugged",
 					},
+					{
+						consent: { ...consent, profileId: "tpu-box" },
+						holds: false,
+						lapsed: "removals_unreadable",
+					},
 				],
 			}),
 		);
 		expect(read.consents.map((entry) => entry.lapsed)).toEqual([
 			"moved",
 			undefined,
+			"removals_unreadable",
 		]);
 	});
 

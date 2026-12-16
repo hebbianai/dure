@@ -99,6 +99,14 @@ const MESSAGES = Object.freeze({
   backend_profiles_remove_not_ssh:
     "dure profiles remove removes a backend profile that reaches its host over SSH; " +
     "this computer's own backend keeps its profile",
+  backend_profiles_removals_unreadable:
+    "Dure can't read its record of removed backend profiles (backend-profile-removals.d), " +
+    "so no consent to messages holds and nothing was removed",
+  backend_profiles_removals_full:
+    "Dure's record of removed backend profiles is full until this computer's backend " +
+    "handles it; nothing was removed",
+  backend_profiles_removals_unwritable:
+    "Dure couldn't record the removal in backend-profile-removals.d; nothing was removed",
   backend_profiles_repin_other_backend:
     "that host now runs another backend than the one this profile pins",
   backend_profiles_repin_other_install:
@@ -144,6 +152,13 @@ const NEXT_STEPS = Object.freeze({
     `${REPIN_BY_PERSON}. A profile that is no Host's backend yet gets a record only from ` +
     "`dure profiles add` with the same ID and --host",
   backend_profiles_repin_unchecked: `Nothing was written. Try again, or ${PIN_IF_TRUSTED}`,
+  backend_profiles_removals_unreadable:
+    "Run `dure profiles messages --reset`, which drops every consent to messages and relay and " +
+    "starts the record again, then remove the profile",
+  backend_profiles_removals_full:
+    "Run `dure profiles messages <ID>` for any profile so this computer's backend handles it, " +
+    "then retry; if it is still full, `dure profiles messages --reset` drops every consent to " +
+    "messages and relay and starts it again",
 });
 
 export class BackendProfileError extends Error {
