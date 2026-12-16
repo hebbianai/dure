@@ -53,6 +53,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// the hub's other records keep.
 const MAX_HELD: usize = 512;
 
+/// How many chat agents' rows are held, the newest told: as many as the
+/// feed's list holds (`MAX_SNAPSHOT_AGENTS` in the control plane).
+const MAX_CHATS: usize = 4_096;
+
 /// How long a reading is served: two passes of the Host pass, so one pass a
 /// Host did not answer in costs its row nothing.
 pub const FRESH_MS: u64 = 32_000;
@@ -134,8 +138,8 @@ impl Writer {
     }
 }
 
-/// What the backend's account recovery does for this box's terminal agents,
-/// by its own records and by Agent id: what a row says beside its state
+/// What the backend's account recovery does for this box's agents, by its
+/// own records and by Agent id: what a row says beside its state
 /// (`row_state`). Empty where they were not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
@@ -403,26 +407,45 @@ impl WatchedRows {
         self.held().chat_writers & writer.bit() != 0
     }
 
+    /// Whether `writer` writes the rows now ([`Self::joins`]).
+    #[must_use]
+    pub fn written_by(&self, writer: Writer) -> bool {
+        self.held().writers & writer.bit() != 0
+    }
+
     /// What a feed told of the chat agent `agent_id`: its activity, and
-    /// when its row was last active.
+    /// when its row was last active, if that could be read. Within one
+    /// timeline the time never goes back, as on the desktop: a read that
+    /// failed keeps the time read before. An agent whose provider exited is
+    /// let go: no row lists it.
     pub fn chat_read(
         &self,
         agent_id: &str,
         activity: &row_state::ChatActivity,
         activity_at_ms: Option<u64>,
     ) {
+        let reading = row_state::chat_reading(activity);
         let mut held = self.held();
+        if reading.lifecycle == AgentRuntimeLifecycle::Exited {
+            held.chats.remove(agent_id);
+            return;
+        }
         held.reads += 1;
         let order = held.reads;
+        let before = held
+            .chats
+            .get(agent_id)
+            .filter(|before| before.reading.terminal_epoch == reading.terminal_epoch)
+            .and_then(|before| before.activity_at_ms);
         held.chats.insert(
             agent_id.to_owned(),
             ChatRow {
-                reading: row_state::chat_reading(activity),
-                activity_at_ms,
+                reading,
+                activity_at_ms: activity_at_ms.max(before),
                 order,
             },
         );
-        if held.chats.len() > MAX_HELD {
+        if held.chats.len() > MAX_CHATS {
             let oldest = held
                 .chats
                 .iter()

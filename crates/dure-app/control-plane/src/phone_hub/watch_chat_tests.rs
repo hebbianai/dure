@@ -890,3 +890,58 @@ async fn a_phone_that_takes_no_alerts_reads_its_chat_agents_rows() {
     .await;
     assert_eq!(watched.chat_row("c").await, None, "no feed tells it");
 }
+
+/// While the alert watch writes the rows, its feed writes the chat agents'
+/// rows too, and the rows' reader opens no feed of its own: one feed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_reader_leaves_the_chats_to_the_alert_watch() {
+    let mut watched = Watched::with_chats().await;
+    let mut live = crate::phone_hub::LiveStates::new();
+    assert_eq!(watched.chat_row("c").await, None);
+    let rows = Arc::clone(&watched.alerting().rows);
+    once("the watch's feed", || async {
+        rows.chats_written_by(Writer::Alerts).then_some(())
+    })
+    .await;
+    watched
+        .pass
+        .read(
+            &watched.hosts.state,
+            &mut [&mut watched.watch as &mut dyn HostReader, &mut live],
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!rows.chats_written_by(Writer::Rows), "a second feed");
+}
+
+/// A chat row is dated from its timeline's newest rows, the page a
+/// desktop's conversation holds, whatever older rows say.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_row_is_dated_from_its_timelines_newest_rows() {
+    let watched = Watched::with_chats().await;
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.did_at(&watched, &[Did::Started("s-0")], 9_000_000)
+        .await;
+    for turn in 1..=130 {
+        let id: &'static str = Box::leak(format!("s-{turn}").into_boxed_str());
+        chat.did_at(&watched, &[Did::Started(id)], 1_000_000).await;
+    }
+    let marks = watched
+        .hosts
+        .state
+        .store
+        .agent_timeline_tail_marks(
+            &chat.binding.interaction_session_id,
+            &chat.binding.timeline_epoch,
+            128,
+        )
+        .await
+        .unwrap();
+    assert_eq!(marks.len(), 128);
+    assert!(
+        marks.iter().all(|mark| mark.created_at_ms == 1_000_000),
+        "an older row was read: {:?}",
+        marks.iter().map(|mark| mark.created_at_ms).max()
+    );
+}

@@ -1191,7 +1191,6 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
         .unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
     assert_eq!(served.activity_at, Some(T0));
-    assert_eq!(served.approval, None);
 
     rows.rows.chat_read(
         "chat-a",
@@ -1206,7 +1205,48 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
     assert_eq!(served.display_state.as_deref(), Some("blocked"));
     assert_eq!(served.activity_at, Some(T0 + 5_000));
     assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
-    assert_eq!(served.approval, None);
+
+    // Only a Host raises these: a chat row says none of them, whatever its
+    // presentation held.
+    let mut kept = vec![chat_session("chat-a")];
+    kept[0].presentation = Some(SessionPresentation {
+        signed_out: Some(true),
+        switching_account: Some(true),
+        terminal_dialog: Some(true),
+        held_prompts: Some(2),
+        ..SessionPresentation::default()
+    });
+    rows.rows.serve_chats(
+        &mut kept,
+        &rows.layout.get_with_screen().1,
+        true,
+        &Recovery::default(),
+    );
+    let served = kept.remove(0).presentation.unwrap();
+    assert_eq!(
+        (
+            served.signed_out,
+            served.switching_account,
+            served.terminal_dialog,
+            served.held_prompts
+        ),
+        (None, None, None, None)
+    );
+
+    // Within one timeline the time never goes back, as a read that failed
+    // would have it; an agent whose provider exited is let go.
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), None);
+    assert_eq!(
+        rows.chat_served("chat-a", true, &Recovery::default())
+            .unwrap()
+            .activity_at,
+        Some(T0 + 5_000)
+    );
+    let mut exited = chat_activity("waiting", "none");
+    exited.lifecycle = hmux_session_protocol::AgentRuntimeLifecycle::Exited;
+    rows.rows.chat_read("chat-a", &exited, Some(T0 + 6_000));
+    assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
 }
 
 /// A chat row is served only while a feed writes it, in a build with

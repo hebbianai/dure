@@ -193,8 +193,11 @@ pub struct TimelineMark {
 /// rows (`observedConversationActivity` on the desktop): the newest row
 /// that marks activity, which is every row but a provider's evidence, a
 /// history boundary, and a lifecycle row other than a turn's. The desktop
-/// also counts text still streaming and requests still open; the hub reads
-/// only what was committed, so while a turn runs its time can trail.
+/// also counts text still streaming and requests still open, and reads its
+/// page whenever it changes; the hub reads only what was committed, when an
+/// agent's activity changes. So its time can trail the desktop's while a
+/// turn runs, or after a row that changes no state, but it is never later
+/// than the desktop's.
 #[must_use]
 pub fn chat_activity_at(rows: &[TimelineMark]) -> Option<u64> {
     rows.iter()

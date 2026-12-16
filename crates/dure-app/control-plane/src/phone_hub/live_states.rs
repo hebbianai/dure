@@ -22,9 +22,9 @@
 //! and the readers' first sight of a sign-out.
 //!
 //! The chat agents' rows come from the feed of their conversations
-//! (`chat_watch.rs`), with no probe: the alert watch's while it runs, which
-//! writes them before its news waits, otherwise one this reader opens while
-//! it writes the rows.
+//! (`chat_watch.rs`), with no probe: the alert watch's while the watch
+//! writes the rows, which writes them before its news waits, otherwise one
+//! this reader opens while it writes the rows.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -158,9 +158,9 @@ impl RowsWriter {
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
     rows: RowsWriter,
-    /// The chat agents' feed it opened, while no alert watch's feed writes
-    /// their rows.
-    chats: Option<ChatFeed>,
+    /// The chat agents' feed it opened, and the rows it writes, while the
+    /// alert watch does not write the rows.
+    chats: Option<(Arc<WatchedRows>, ChatFeed)>,
 }
 
 impl LiveStates {
@@ -173,18 +173,27 @@ impl LiveStates {
     }
 
     /// While it writes the rows, the chat agents' rows are written too: by
-    /// the alert watch's feed while that runs, otherwise by a feed of its
-    /// own. One that failed starts over at the next pass.
+    /// the alert watch's feed while the watch writes the rows (its reader
+    /// joins them earlier in the same pass), otherwise by a feed of its own,
+    /// for the rows it writes now. One that failed starts over at the next
+    /// pass.
     fn read_chats(&mut self, state: &ServiceState, rows: Option<&Arc<WatchedRows>>) {
-        let Some(rows) = rows.filter(|rows| !rows.chats_written_by(Writer::Alerts)) else {
+        let Some(rows) = rows.filter(|rows| !rows.written_by(Writer::Alerts)) else {
             self.chats = None;
             return;
         };
-        if self.chats.as_ref().is_none_or(ChatFeed::ended) {
-            self.chats = Some(ChatFeed::open(
-                Arc::clone(&state.store),
-                state.agent_conversations.notifications(),
-                Some((Arc::clone(rows), Writer::Rows)),
+        let current = self
+            .chats
+            .as_ref()
+            .is_some_and(|(writes, feed)| Arc::ptr_eq(writes, rows) && !feed.ended());
+        if !current {
+            self.chats = Some((
+                Arc::clone(rows),
+                ChatFeed::open(
+                    Arc::clone(&state.store),
+                    state.agent_conversations.notifications(),
+                    Some((Arc::clone(rows), Writer::Rows)),
+                ),
             ));
         }
     }
