@@ -29,6 +29,11 @@ export type DureBackendReleaseObservation =
 const BACKEND_RELEASE_CAPABILITY = "backend.release.v1";
 const RELEASE_VERSION =
 	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+
+/** A Dure release as backends report it: `MAJOR.MINOR.PATCH`. */
+export const isBackendReleaseVersion = (value: unknown): value is string =>
+	typeof value === "string" && RELEASE_VERSION.test(value);
+
 const UNKNOWN: DureBackendReleaseObservation = Object.freeze({
 	state: "unknown",
 });
@@ -44,8 +49,7 @@ const NOT_PINNED: DureBackendReleaseObservation = Object.freeze({
 
 function releaseVersion(result: Record<string, unknown>): string | undefined {
 	return Object.keys(result).length === 2 &&
-		typeof result.version === "string" &&
-		RELEASE_VERSION.test(result.version)
+		isBackendReleaseVersion(result.version)
 		? result.version
 		: undefined;
 }

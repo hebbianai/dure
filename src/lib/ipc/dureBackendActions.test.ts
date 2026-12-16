@@ -23,6 +23,7 @@ import {
 	pinDureBackendAgain,
 	removeDureBackendProfile,
 	repinDureBackend,
+	repinDureBackendIfUpdated,
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
@@ -95,6 +96,36 @@ describe("re-pinning a backend", () => {
 		});
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_repin", {
 			profileId: "vm-1",
+		});
+	});
+
+	it("follows an update with its own command, and keeps the releases an older one names", async () => {
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_older_release",
+			message: "it runs Dure 0.2.120, and this profile pinned 0.2.131",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
+		});
+		await expect(repinDureBackendIfUpdated("vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_older_release",
+			message: "it runs Dure 0.2.120, and this profile pinned 0.2.131",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith(
+			"dure_backend_repin_if_updated",
+			{ profileId: "vm-1" },
+		);
+
+		// Releases it can't read are left out; the refusal stands.
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_older_release",
+			message: "older",
+			releases: { running: "0.2", pinned: "0.2.131" },
+		});
+		await expect(repinDureBackendIfUpdated("vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_older_release",
+			message: "older",
 		});
 	});
 

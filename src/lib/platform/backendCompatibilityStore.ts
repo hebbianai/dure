@@ -55,10 +55,16 @@ export function recheckBackends(): void {
  *  decides when a backend is asked again. */
 export function startBackendCompatibilityWatch(
   intervalMs = BACKEND_WATCH_INTERVAL_MS,
-  observeBackends: BackendReleaseCheck = createBackendReleaseTracker(),
+  observeBackends?: BackendReleaseCheck,
 ): () => void {
   let disposed = false;
   let lastMode: string | undefined;
+  // A backend pinned again by itself, or refused, is read as it stands then.
+  const observe =
+    observeBackends ??
+    createBackendReleaseTracker(undefined, () => {
+      if (!disposed) void probe();
+    });
 
   const probe = async (anew = false) => {
     try {
@@ -83,7 +89,7 @@ export function startBackendCompatibilityWatch(
       }
       const appVersion = compatibility.backend?.packageVersion;
       if (!appVersion) return;
-      const observed = await observeBackends(anew);
+      const observed = await observe(anew);
       const statusOf = (kind: "local" | "ssh") =>
         observed
           .filter(({ profile }) => profile.kind === kind)

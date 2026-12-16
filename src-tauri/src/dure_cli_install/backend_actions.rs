@@ -6,8 +6,10 @@
 //! installs this release and pins a profile linked to that Host), updates one
 //! (`dure backend update <ID> --json`, through that profile's pinned files
 //! alone) and pins one again: to the backend that replaced the one it pinned
-//! (`dure backend repin <ID> --json`, #1932), or, for a profile left pinning
-//! no host key, to the keys the app trusts for its Host now
+//! (`dure backend repin <ID> --json`, #1932), by itself after another
+//! computer updated it (`--if-updated`, which pins only the same install on
+//! the same or a newer release, #1995), or, for a profile left pinning no
+//! host key, to the keys the app trusts for its Host now
 //! (`dure profiles add <ID> --host <HOST> --json`, #2232).
 //! Removing a Host takes its profile out (`dure profiles remove <ID> --json`).
 //! Each stage line an install prints on stderr reaches the window that asked;
@@ -19,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::ExitStatus;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 
 /// Above the sum of the CLI's own step deadlines (download, install,
@@ -45,8 +47,10 @@ const PROFILES_API: Reports = Reports {
 };
 
 /// Profiles with an action running in this app, so a second one for the same
-/// backend from another window waits for the first.
+/// backend, from another window or the backends watch, waits for the first.
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Told each time an action ends, for a removal waiting on it.
+static ENDED: Condvar = Condvar::new();
 
 /// What the app runs for a backend profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +59,7 @@ enum BackendAction {
     Setup,
     Update,
     Repin,
+    RepinIfUpdated,
     PinAgain,
     Remove,
 }
@@ -74,9 +79,17 @@ impl BackendAction {
             Self::Check => ["backend", "check"],
             Self::Setup => ["backend", "install"],
             Self::Update => ["backend", "update"],
-            Self::Repin => ["backend", "repin"],
+            Self::Repin | Self::RepinIfUpdated => ["backend", "repin"],
             Self::PinAgain => ["profiles", "add"],
             Self::Remove => ["profiles", "remove"],
+        }
+    }
+
+    /// The CLI's options after the profile ID, besides `--json`.
+    fn options(self) -> &'static [&'static str] {
+        match self {
+            Self::RepinIfUpdated => &["--if-updated"],
+            _ => &[],
         }
     }
 
@@ -91,11 +104,21 @@ impl BackendAction {
         self != Self::Check
     }
 
+    /// How long it waits for another action on the profile to end, rather
+    /// than being refused: a removal waits out a re-pin the backends watch
+    /// runs by itself, which it can't see coming.
+    fn waits_for(self) -> Duration {
+        match self {
+            Self::Remove => REPIN_TIMEOUT,
+            _ => Duration::ZERO,
+        }
+    }
+
     fn timeout(self) -> Duration {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
             Self::Check => CHECK_TIMEOUT,
-            Self::Repin | Self::PinAgain => REPIN_TIMEOUT,
+            Self::Repin | Self::RepinIfUpdated | Self::PinAgain => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
     }
@@ -106,7 +129,7 @@ impl BackendAction {
             Self::Check => (INSTALL_API, "dure.backend.install.check"),
             Self::Setup => (INSTALL_API, "dure.backend.install"),
             Self::Update => (INSTALL_API, "dure.backend.update"),
-            Self::Repin => (PROFILES_API, "dure.backend_profiles.repin"),
+            Self::Repin | Self::RepinIfUpdated => (PROFILES_API, "dure.backend_profiles.repin"),
             Self::PinAgain => (PROFILES_API, "dure.backend_profiles.add"),
             Self::Remove => (PROFILES_API, "dure.backend_profiles.remove"),
         }
@@ -148,12 +171,23 @@ pub(crate) struct BackendSetupCheck {
 pub(crate) struct BackendUpdateError {
     code: String,
     message: String,
+    /// The releases an older-release refusal compared, for the row to name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    releases: Option<RefusedReleases>,
+}
+
+/// What runs on the host now, and what this computer pinned there.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct RefusedReleases {
+    running: String,
+    pinned: String,
 }
 
 fn refusal(code: &str, message: impl Into<String>) -> BackendUpdateError {
     BackendUpdateError {
         code: code.to_string(),
         message: message.into(),
+        releases: None,
     }
 }
 
@@ -190,10 +224,28 @@ pub(crate) async fn dure_backend_update(
     installed(BackendAction::Update, profile_id, None, on_stage).await
 }
 
+/// Pins profile `profile_id` to the backend now running on its host: a
+/// person's Pin again.
 #[tauri::command(async)]
 pub(crate) async fn dure_backend_repin(profile_id: String) -> Result<(), BackendUpdateError> {
-    run_action(BackendAction::Repin, profile_id, None, |command| {
-        run_command(BackendAction::Repin, command, |_| {}).map(drop)
+    repin(BackendAction::Repin, profile_id).await
+}
+
+/// What the backends watch runs by itself for a replaced backend: pins
+/// profile `profile_id` again only when the CLI finds the install it pinned
+/// there, on the same or a newer release, and refuses with the check that
+/// failed otherwise. Its own command, so an app whose native side predates it
+/// refuses it instead of pinning whatever runs there.
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_repin_if_updated(
+    profile_id: String,
+) -> Result<(), BackendUpdateError> {
+    repin(BackendAction::RepinIfUpdated, profile_id).await
+}
+
+async fn repin(action: BackendAction, profile_id: String) -> Result<(), BackendUpdateError> {
+    run_action(action, profile_id, None, move |command| {
+        run_command(action, command, |_| {}).map(drop)
     })
     .await
 }
@@ -269,7 +321,10 @@ async fn run_action<T: Send + 'static>(
     run: impl FnOnce(&CommandSpec) -> Result<T, BackendUpdateError> + Send + 'static,
 ) -> Result<T, BackendUpdateError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _running = action.claims().then(|| claim(&profile_id)).transpose()?;
+        let _running = action
+            .claims()
+            .then(|| claim(&profile_id, action.waits_for()))
+            .transpose()?;
         let channel = crate::app_channel::current_name().map_err(|error| {
             refusal(
                 "backend_update_cli_unavailable",
@@ -313,19 +368,31 @@ impl Drop for Running {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&self.0);
+        ENDED.notify_all();
     }
 }
 
-fn claim(profile_id: &str) -> Result<Running, BackendUpdateError> {
+/// Claims `profile_id` for one action, waiting up to `wait` for one under way
+/// to end.
+fn claim(profile_id: &str, wait: Duration) -> Result<Running, BackendUpdateError> {
+    let deadline = Instant::now() + wait;
     let mut running = RUNNING
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !running.insert(profile_id.to_string()) {
-        return Err(refusal(
-            "backend_update_running",
-            "this backend is already being set up, updated, pinned again or removed",
-        ));
+    while running.contains(profile_id) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(refusal(
+                "backend_update_running",
+                "this backend is already being set up, updated, pinned again or removed",
+            ));
+        }
+        running = ENDED
+            .wait_timeout(running, left)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0;
     }
+    running.insert(profile_id.to_string());
     Ok(Running(profile_id.to_string()))
 }
 
@@ -346,7 +413,10 @@ fn backend_command(
         ));
     }
     let mut command = CommandSpec::new(cli);
-    command.args(action.command()).arg(profile_id);
+    command
+        .args(action.command())
+        .arg(profile_id)
+        .args(action.options());
     match (action.takes_host(), host_id) {
         // An ID the app makes, which never reads as an option.
         (true, Some(host_id))
@@ -470,6 +540,7 @@ struct Space {
 struct ReportError {
     code: String,
     message: String,
+    releases: Option<RefusedReleases>,
 }
 
 fn exited(action: BackendAction, status: Option<ExitStatus>) -> BackendUpdateError {
@@ -528,16 +599,22 @@ fn checked(report: Report) -> BackendSetupCheck {
     }
 }
 
-/// The CLI's own refusal, with its sentence bounded for the details.
+/// The CLI's own refusal, with its sentence bounded for the details, and the
+/// releases it compared when it names two this app can show.
 fn cli_refusal(error: ReportError) -> BackendUpdateError {
-    refusal(
-        &error.code,
-        error
-            .message
-            .chars()
-            .take(MAX_MESSAGE_CHARS)
-            .collect::<String>(),
-    )
+    BackendUpdateError {
+        releases: error
+            .releases
+            .filter(|releases| valid_token(&releases.running) && valid_token(&releases.pinned)),
+        ..refusal(
+            &error.code,
+            error
+                .message
+                .chars()
+                .take(MAX_MESSAGE_CHARS)
+                .collect::<String>(),
+        )
+    }
 }
 
 #[cfg(test)]

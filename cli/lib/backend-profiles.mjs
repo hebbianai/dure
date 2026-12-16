@@ -147,6 +147,8 @@ const NEXT_STEPS = Object.freeze({
 });
 
 export class BackendProfileError extends Error {
+  /** `releases`: the two releases an older-release refusal compared, for a
+   * client to name. */
   constructor(code, options = {}) {
     const message = MESSAGES[code] ?? "backend profiles operation failed";
     const stated = options.detail === undefined ? message : `${message}: ${options.detail}`;
@@ -155,6 +157,7 @@ export class BackendProfileError extends Error {
     this.code = code;
     this.detail = options.detail;
     this.name = "BackendProfileError";
+    if (options.releases !== undefined) this.releases = options.releases;
   }
 }
 
@@ -759,7 +762,11 @@ export function backendProfilesErrorReport(error) {
     schemaVersion: BACKEND_PROFILES_SCHEMA_VERSION,
     apiVersion: "dure.backend-profiles/v1",
     kind: "dure.backend_profiles.error",
-    error: { code: typed.code, message: typed.message },
+    error: {
+      code: typed.code,
+      message: typed.message,
+      ...(typed.releases === undefined ? {} : { releases: typed.releases }),
+    },
   };
 }
 

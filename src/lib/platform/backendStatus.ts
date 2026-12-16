@@ -10,14 +10,23 @@
 // and the app updates itself. One the app got no answer from can't be
 // reached, whatever its profile lacks. One that another generation replaced
 // on its host must be pinned again before anything else can be said of it
-// (#1932).
+// (#1932). The backends watch pins it again by itself when the CLI finds the
+// install this computer pinned, updated; when it finds another install or an
+// older release, the status names that check (#1995). A backend whose update
+// was followed that way says so until a person pins it. One whose profile
+// pins no host key must be pinned again by a person, from a key they accept
+// (#2232).
 
+import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import {
 	isDureBackendProfileIdV1,
 	isDureSshHostIdV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
-import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
+import type {
+	BackendFailedCheck,
+	ObservedBackend,
+} from "@/lib/platform/backendReleaseWatch";
 import { isNewerVersion } from "@/lib/updates/version";
 
 /** The oldest release a backend may run without the title bar warning. It is
@@ -28,8 +37,22 @@ export const MINIMUM_BACKEND_RELEASE = "0.2.95";
 
 export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
+	/** Another computer updated the backend, and this computer pinned it
+	 * again by itself: the release it was updated to, and when. A backend
+	 * replaced since then, or whose profile pins no host key now, says
+	 * nothing of it. */
+	readonly updatedElsewhere?: {
+		readonly release: string;
+		readonly atMs: number;
+	};
 } & (
-		| { readonly kind: "checking" | "unreachable" | "replaced" }
+		| { readonly kind: "checking" | "unreachable" }
+		| {
+				readonly kind: "replaced";
+				/** Why it was not pinned again by itself; absent while that is
+				 * still to be tried, or when it could not be. */
+				readonly failedCheck?: BackendFailedCheck;
+		  }
 		| {
 				/** Its profile pins no host key (#2232). */
 				readonly kind: "notPinned";
@@ -49,14 +72,35 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	);
 
 export function backendStatus(
-	{ profile, remote, observation }: ObservedBackend,
+	{ profile, remote, observation, failedCheck }: ObservedBackend,
 	appVersion: string,
 ): BackendStatus {
-	const base = { profileId: profile.id, remote };
-	if (observation.state === "unreachable" || observation.state === "replaced")
-		return { ...base, kind: observation.state };
+	if (observation.state === "replaced")
+		return {
+			profileId: profile.id,
+			remote,
+			kind: "replaced",
+			...(failedCheck && { failedCheck }),
+		};
+	// It must be pinned again too, by a person: what it was updated to says
+	// nothing now.
 	if (observation.state === "notPinned")
-		return { ...base, kind: "notPinned", hostId: profile.hostId ?? null };
+		return {
+			profileId: profile.id,
+			remote,
+			kind: "notPinned",
+			hostId: profile.hostId ?? null,
+		};
+	const followed = profile.lastAutomaticRepin;
+	const base = {
+		profileId: profile.id,
+		remote,
+		...(followed && {
+			updatedElsewhere: { release: followed.toRelease, atMs: followed.atMs },
+		}),
+	};
+	if (observation.state === "unreachable")
+		return { ...base, kind: "unreachable" };
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -97,11 +141,47 @@ export function backendsByAttention(
 }
 
 const MAX_BACKENDS = 32;
-const RELEASE_VERSION =
-	/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 
-const release = (value: unknown): value is string =>
-	typeof value === "string" && RELEASE_VERSION.test(value);
+/** The note another window published, or null when it published none, or
+ * undefined when it does not read whole. */
+function parseUpdatedElsewhere(
+	value: unknown,
+): BackendStatus["updatedElsewhere"] | null | undefined {
+	if (value === undefined) return null;
+	const note = asRecord(value);
+	return note &&
+		Object.keys(note).length === 2 &&
+		isBackendReleaseVersion(note.release) &&
+		Number.isSafeInteger(note.atMs) &&
+		Number(note.atMs) > 0
+		? { release: note.release, atMs: Number(note.atMs) }
+		: undefined;
+}
+
+/** The check another window published, or null when it published none, or
+ * undefined when it does not read whole. */
+function parseFailedCheck(
+	value: unknown,
+): BackendFailedCheck | null | undefined {
+	if (value === undefined) return null;
+	const failed = asRecord(value);
+	const keys = failed ? Object.keys(failed).length : 0;
+	if (failed?.check === "otherInstall" && keys === 1)
+		return { check: "otherInstall" };
+	if (failed?.check !== "olderRelease") return undefined;
+	if (keys === 1) return { check: "olderRelease" };
+	const releases = asRecord(failed.releases);
+	return keys === 2 &&
+		releases &&
+		Object.keys(releases).length === 2 &&
+		isBackendReleaseVersion(releases.running) &&
+		isBackendReleaseVersion(releases.pinned)
+		? {
+				check: "olderRelease",
+				releases: { running: releases.running, pinned: releases.pinned },
+			}
+		: undefined;
+}
 
 function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
 	if (value === null) return null;
@@ -125,25 +205,36 @@ function parseRemote(value: unknown): BackendStatus["remote"] | undefined {
 function parseStatus(value: unknown): BackendStatus | undefined {
 	const entry = asRecord(value);
 	const remote = parseRemote(entry?.remote);
+	const updatedElsewhere = parseUpdatedElsewhere(entry?.updatedElsewhere);
 	if (
 		!entry ||
 		!isDureBackendProfileIdV1(entry.profileId) ||
-		remote === undefined
+		remote === undefined ||
+		updatedElsewhere === undefined
 	)
 		return undefined;
-	const base = { profileId: entry.profileId, remote };
+	const base = {
+		profileId: entry.profileId,
+		remote,
+		...(updatedElsewhere && { updatedElsewhere }),
+	};
 	switch (entry.kind) {
 		case "checking":
 		case "unreachable":
-		case "replaced":
 			return { ...base, kind: entry.kind };
+		case "replaced": {
+			const failedCheck = parseFailedCheck(entry.failedCheck);
+			if (failedCheck === undefined || updatedElsewhere) return undefined;
+			return { ...base, kind: "replaced", ...(failedCheck && { failedCheck }) };
+		}
 		case "notPinned":
-			return entry.hostId === null || isDureSshHostIdV1(entry.hostId)
+			return !updatedElsewhere &&
+				(entry.hostId === null || isDureSshHostIdV1(entry.hostId))
 				? { ...base, kind: "notPinned", hostId: entry.hostId }
 				: undefined;
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&
-				(entry.version === null || release(entry.version))
+				(entry.version === null || isBackendReleaseVersion(entry.version))
 				? {
 						...base,
 						kind: "outdated",
@@ -153,7 +244,7 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 				: undefined;
 		case "behind":
 		case "current":
-			return release(entry.version)
+			return isBackendReleaseVersion(entry.version)
 				? { ...base, kind: entry.kind, version: entry.version }
 				: undefined;
 		default:
