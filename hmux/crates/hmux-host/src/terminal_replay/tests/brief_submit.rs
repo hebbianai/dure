@@ -138,6 +138,46 @@ fn a_brief_the_program_takes_up_after_its_prompt_came_is_left_alone() {
     }
 }
 
+/// An Enter the program took but reports late, from its prompt or from
+/// typeahead it read once its prompt came, never gets a second one: work
+/// reported within the wait ends it, and a prompt already at rest when the
+/// brief arrived never starts it, however late the work comes.
+#[test]
+fn a_slow_but_taken_enter_never_gets_a_second_one() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(!claims_after(
+        &mut replay,
+        start,
+        BRIEF_SUBMIT_SETTLE * 5 / 6
+    ));
+    draws(&mut replay, WORKING);
+    assert!(!claims_after(&mut replay, start, LONG));
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    draws(&mut replay, DONE);
+    assert!(!claims_after(&mut replay, start + LONG, LONG));
+
+    let mut replay = resting_at_its_prompt();
+    types_the_brief(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[BRIEF]));
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, LONG));
+    draws(&mut replay, WORKING);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!claims_after(&mut replay, start + LONG, LONG));
+    assert!(!replay.brief_resubmit_admitted());
+}
+
 /// The person's key, a dialog the program reports, or a key that comes
 /// after the claim leaves the brief on the line for the person.
 #[test]
