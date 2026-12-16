@@ -603,7 +603,11 @@ export function SshPane() {
                       <ContextMenuTrigger asChild>
                         <div
                           draggable
-                          className="group/ssh flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none"
+                          className={cn(
+                            "group/ssh flex w-full cursor-pointer flex-col justify-center gap-1.5 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
+                            // A second line under the alias says where it goes.
+                            note.detail ? "py-2" : "h-8",
+                          )}
                           data-ssh-host={sshHostAddressText(draft)}
                           role="button"
                           tabIndex={0}
@@ -624,43 +628,48 @@ export function SshPane() {
                           }}
                           onDragEnd={() => setDropActive(false)}
                         >
-                          <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                          <OverflowRevealText text={h.alias}
-                            // Something stands after the name.
-                            inline={registered !== undefined || note.detail !== undefined || note.refusal !== undefined}
-                            className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                          {registered && (
-                            // This config destination also has a registered projection.
-                            <span className="shrink-0 text-2xs text-muted-foreground">
-                              {t("ssh.hosts.registered")}
-                            </span>
-                          )}
-                          {note.detail && (
-                            // Takes only the room the name leaves, and fades where it is cut.
-                            <OverflowRevealText text={note.detail} inline
-                              className="min-w-0 flex-1 basis-0 text-2xs text-muted-foreground" />
-                          )}
-                          {note.refusal ? (
-                            // A state, so it never truncates; the tooltip says why.
-                            <Titled title={note.refusal}>
-                              <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
-                                {t("ssh.aliasRoute.unsupported")}
+                          <span className="flex w-full min-w-0 items-center gap-2">
+                            <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
+                            <OverflowRevealText text={h.alias}
+                              // Something stands after the name.
+                              inline={registered !== undefined || note.refusal !== undefined}
+                              className="min-w-0 text-xs leading-none text-sidebar-foreground" />
+                            {registered && (
+                              // This config destination also has a registered projection.
+                              <span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+                                {t("ssh.hosts.registered")}
                               </span>
-                            </Titled>
-                          ) : (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
-                            title={t("ssh.hosts.openTerminal")}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void openDetected(h);
-                            }}
-                          >
-                            {t("ssh.hosts.connect")}
-                          </Button>
+                            )}
+                            {note.refusal ? (
+                              // A state, so it never truncates; the tooltip says why.
+                              <Titled title={note.refusal}>
+                                <span className="ml-auto shrink-0 text-[10px] leading-4 text-muted-foreground">
+                                  {t("ssh.aliasRoute.unsupported")}
+                                </span>
+                              </Titled>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
+                                title={t("ssh.hosts.openTerminal")}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void openDetected(h);
+                                }}
+                              >
+                                {t("ssh.hosts.connect")}
+                              </Button>
+                            )}
+                          </span>
+                          {note.detail && (
+                            // Under the name, as the file tab's recent files
+                            // put a file's folder: 22px is the glyph and its gap.
+                            <span className="flex w-full min-w-0 items-center pl-[22px]">
+                              <OverflowRevealText text={note.detail}
+                                className="min-w-0 flex-1 text-meta leading-none text-sidebar-foreground/70" />
+                            </span>
                           )}
                         </div>
                       </ContextMenuTrigger>
