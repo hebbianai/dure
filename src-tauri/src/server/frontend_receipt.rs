@@ -19,6 +19,7 @@ pub(super) fn waits_on_remote_host(action: &str) -> bool {
             | "ssh.host.add"
             | "ssh.host.get"
             | "ssh.host.key"
+            | "ssh.host.pin"
             | "ssh.host.ports"
     )
 }
@@ -203,6 +204,7 @@ mod tests {
             "ssh.host.add",
             "ssh.host.get",
             "ssh.host.key",
+            "ssh.host.pin",
             "ssh.host.ports",
         ] {
             assert!(waits_on_remote_host(action), "{action}");

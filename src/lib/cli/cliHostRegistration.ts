@@ -2,6 +2,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { claimCliRequest } from "@/lib/cli/cliRequestBroker";
 import { presenterAgentIdForSession } from "@/lib/files/filePresentation";
 import { sshConfigHosts } from "@/lib/ipc";
+import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	listRemotePorts,
 	remotePortForwards,
@@ -36,6 +37,7 @@ import {
 import {
 	sshHostKeyCheckOf,
 	sshHostTrustedKeysOf,
+	sshProfilePinOf,
 } from "@/lib/ssh/sshHostTrust";
 import { noteSshKeyAsker } from "@/lib/ssh/sshKeyCardState";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
@@ -80,6 +82,15 @@ const lookupDependencies = {
 
 export type CliHostLookupDependencies = typeof lookupDependencies;
 
+const pinDependencies = {
+	isMainWindow: dependencies.isMainWindow,
+	claim: dependencies.claim,
+	hosts: lookupDependencies.hosts,
+	pin: sshProfilePinOf,
+};
+
+export type CliHostPinDependencies = typeof pinDependencies;
+
 const keyDependencies = {
 	isMainWindow: dependencies.isMainWindow,
 	claim: dependencies.claim,
@@ -114,12 +125,22 @@ function invalid(message: string): never {
 /** A fingerprint given on the command line: SHA256, as `ssh-keygen -l`
  *  prints it, or none. */
 function givenFingerprint(value: unknown): string | undefined {
-	if (value === undefined) return undefined;
+	return value === undefined ? undefined : sha256Fingerprint(value);
+}
+
+function sha256Fingerprint(value: unknown): string {
 	if (typeof value !== "string" || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(value))
 		invalid(
 			"fingerprint must be a SHA256 fingerprint as ssh-keygen -l prints it",
 		);
 	return value;
+}
+
+/** The keys a pin names, in order: 1 to 64 SHA256 fingerprints. */
+function pinnedFingerprints(value: unknown): string[] {
+	if (!Array.isArray(value) || value.length < 1 || value.length > 64)
+		invalid("fingerprints must list 1 to 64 SHA256 fingerprints");
+	return value.map(sha256Fingerprint);
 }
 
 /** The Session the CLI ran in, which names the Agent that asked about a
@@ -228,6 +249,37 @@ export async function handleCliHostKey(
 		return { ok: true, host: publicHost(host), ...(trust && { trust }) };
 	} catch (error) {
 		return { ok: false, error: failureDetail(error, "ssh_host_key_failed") };
+	}
+}
+
+/** Has the app pin a backend profile's host keys for `dure profiles add` and
+ *  `dure backend install` (#2232): the keys it trusts for the registered
+ *  Host now, where they are the ones the CLI verified the backend with. A
+ *  refusal leaves the profile's copy as it was. */
+export async function handleCliHostPin(
+	params: Record<string, unknown>,
+	reqId: string,
+	deps: CliHostPinDependencies = pinDependencies,
+) {
+	if (!deps.isMainWindow() || !(await deps.claim(reqId))) return null;
+	try {
+		const fields = new Set(["hostId", "profileId", "name", "fingerprints"]);
+		if (Object.keys(params).some((key) => !fields.has(key)))
+			invalid("Unsupported SSH host field");
+		if (!isDureBackendProfileIdV1(params.profileId))
+			invalid("profileId must be a backend profile ID");
+		const request = {
+			profileId: params.profileId,
+			name: text(params.name, "name", 255),
+			fingerprints: pinnedFingerprints(params.fingerprints),
+		};
+		const host = registeredHost(params, deps.hosts());
+		const answer = await deps.pin(host, request);
+		return answer.state === "pinned"
+			? { ok: true, pin: { changed: answer.changed, keys: answer.keys } }
+			: { ok: false, error: { code: answer.code, message: answer.message } };
+	} catch (error) {
+		return { ok: false, error: failureDetail(error, "ssh_profile_pin_failed") };
 	}
 }
 

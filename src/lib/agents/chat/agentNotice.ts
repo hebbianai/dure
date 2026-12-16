@@ -1,6 +1,6 @@
 import type {
+	AgentChildResultsNoticeV1,
 	AgentNoticePartV1,
-	AgentNoticeV1,
 	ChildOutcomeV1,
 } from "./agentConversationTypes";
 
@@ -9,7 +9,9 @@ import type {
  * muted. */
 export type AgentNoticeTone = "attention" | "quiet";
 
-export function agentNoticeTone(notice: AgentNoticeV1): AgentNoticeTone {
+export function agentNoticeTone(
+	notice: AgentChildResultsNoticeV1,
+): AgentNoticeTone {
 	return notice.parts.some((part) => part.outcome !== "turn_completed")
 		? "attention"
 		: "quiet";
@@ -25,7 +27,7 @@ export interface AgentNoticeGroup {
  * its first child is. `nameOf` gives a child's name from the app's own
  * records; the name the backend recorded stands in where the app has none. */
 export function agentNoticeGroups(
-	notice: AgentNoticeV1,
+	notice: AgentChildResultsNoticeV1,
 	nameOf: (part: AgentNoticePartV1) => string | undefined,
 ): AgentNoticeGroup[] {
 	const groups: { outcome: ChildOutcomeV1; names: string[] }[] = [];

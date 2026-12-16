@@ -5,34 +5,26 @@ import {
 	ChatSystemSeparator,
 	ChatSystemText,
 } from "@/components/agents/chat/ChatSystemRow";
+import { ChatSenderLine } from "@/components/agents/chat/ChatSenderLine";
 import { useInboxWake } from "@/components/agents/chat/useInboxWake";
-import { messageLang, t } from "@/lib/i18n";
+import { t } from "@/lib/i18n";
 import {
 	type InboxMessagePresentation,
 	inboxWakeLabel,
 } from "@/lib/interactions/inboxWakePresentation";
 import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
 
-/** Who sent a message and its title, on one line. The sender is never cut:
- * the title gives way first, with the separator before it, and a sender
- * wider than the room the line has left wraps. */
+/** Who sent a message and its title, on one line. */
 function MessageLine({ message }: { message: InboxMessagePresentation }) {
-	const title = (
-		<span lang={messageLang(message.title)} className="min-w-0 truncate">
-			{message.title}
-		</span>
-	);
-	if (!message.sender) return title;
 	return (
-		<span className="grid min-w-0 grid-cols-[fit-content(100%)_minmax(0,1fr)] items-center gap-1">
-			<span className="break-words" data-inbox-sender>
-				{t("agents.chat.inbox.from", { sender: message.sender })}
-			</span>
-			<span className="flex min-w-0 items-center gap-1 overflow-hidden">
-				<ChatSystemSeparator />
-				{title}
-			</span>
-		</span>
+		<ChatSenderLine
+			sender={
+				message.sender
+					? t("agents.chat.inbox.from", { sender: message.sender })
+					: undefined
+			}
+			title={message.title}
+		/>
 	);
 }
 

@@ -14,6 +14,7 @@ import {
 	checkDureBackendSetup,
 	repinDureBackend,
 	setupDureBackend,
+	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
 import {
 	askBackendSetup,
@@ -115,9 +116,12 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.clearAllMocks();
 	useBackendCompatibilityStore.setState({ compatibility: null, backends: [] });
-	useBackendActionStore.setState({ runs: {} });
+	useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} });
 	useStore.setState({ sshHosts: [] });
 });
+
+/** The copy button of the command that lets the account linger. */
+const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
@@ -224,6 +228,26 @@ describe("BackendsPage", () => {
 		);
 	});
 
+	it("says how to let a backend's agents keep running when the host refused an update for it", async () => {
+		vi.mocked(updateDureBackend).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "that host ends this user's processes at logout",
+		});
+		show([{ profileId: "gpu-box", remote, kind: "behind", version: "0.2.110" }]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Update" }));
+		await act(async () => {});
+		expect(row("gpu-box")?.textContent).toContain(
+			"This host ends dure's processes at logout, and only an administrator can let them keep running. Run this there once as dure, then try again:",
+		);
+		expect(
+			within(row("gpu-box")!).getByRole("button", { name: COPY_LINGERING }),
+		).toBeTruthy();
+		expect(row("gpu-box")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Update" })).toBeTruthy();
+	});
+
 	it("pins a replaced backend again from its row", async () => {
 		let finish: () => void = () => {};
 		vi.mocked(repinDureBackend).mockImplementation(
@@ -258,6 +282,87 @@ describe("BackendsPage", () => {
 			"Checking…",
 		);
 		expect(row("lab")?.querySelector("button")).toBeNull();
+	});
+
+	it("says which check kept a replaced backend from being pinned again by itself, and still offers Pin again", () => {
+		show([
+			{
+				profileId: "other-install",
+				remote,
+				kind: "replaced",
+				failedCheck: { check: "otherInstall" },
+			},
+			{
+				profileId: "older-release",
+				remote,
+				kind: "replaced",
+				failedCheck: {
+					check: "olderRelease",
+					releases: { running: "0.2.120", pinned: "0.2.131" },
+				},
+			},
+			{
+				profileId: "older-unnamed",
+				remote,
+				kind: "replaced",
+				failedCheck: { check: "olderRelease" },
+			},
+			{ profileId: "unchecked", remote, kind: "replaced" },
+		]);
+
+		const lines = (profileId: string) => row(profileId)?.textContent ?? "";
+		expect(lines("other-install")).toContain(
+			"A different install of Dure runs on its host now, so it wasn't pinned again by itself.",
+		);
+		expect(lines("older-release")).toContain(
+			"Its host now runs Dure 0.2.120, older than 0.2.131 pinned here, so it wasn't pinned again by itself. If you trust it, pin it again.",
+		);
+		expect(lines("older-unnamed")).toContain(
+			"Its host now runs an older Dure release than the one pinned here, so it wasn't pinned again by itself.",
+		);
+		expect(lines("unchecked")).toContain(
+			"A new backend runs on its host now, for example after an update from another computer.",
+		);
+		for (const profileId of [
+			"other-install",
+			"older-release",
+			"older-unnamed",
+			"unchecked",
+		]) {
+			expect(
+				within(row(profileId) as HTMLElement).getByRole("button", {
+					name: "Pin again",
+				}),
+			).toBeTruthy();
+		}
+	});
+
+	it("says when another computer updated a backend and this computer pinned it again by itself", () => {
+		const atMs = new Date(2026, 11, 16, 14, 5).getTime();
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date(2026, 11, 16, 18, 0));
+		try {
+			show([
+				{
+					profileId: "build-vm",
+					remote,
+					kind: "current",
+					version: "0.2.141",
+					updatedElsewhere: { release: "0.2.141", atMs },
+				},
+				{ profileId: "own-pin", remote, kind: "current", version: "0.2.141" },
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		const note = row("build-vm")?.querySelector("[data-updated-elsewhere]");
+		expect(note?.textContent).toBe(
+			`Updated elsewhere to 0.2.141 · ${new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" }).format(atMs)}`,
+		);
+		expect(
+			row("own-pin")?.querySelector("[data-updated-elsewhere]"),
+		).toBeNull();
 	});
 
 	it("points a different backend to adding it again, and keeps Pin again to retry a failed connection", async () => {
@@ -460,6 +565,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		let stage: (progress: { stage: "download"; name: string }) => void = () => {};
@@ -499,6 +605,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: null,
 			freeBytes: null,
+			stopsAtLogout: false,
 			refusal: {
 				code: "backend_install_host_is_mac",
 				message: "dure backend install sets up Linux hosts",
@@ -529,6 +636,7 @@ describe("BackendsPage with SSH Hosts", () => {
 			kind: "checked",
 			neededBytes: 612_368_384,
 			freeBytes: 412_090_368,
+			stopsAtLogout: false,
 			refusal: {
 				code: "backend_install_disk_insufficient",
 				message: "that host does not have room for this release",
@@ -540,6 +648,76 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).not.toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says agents on a Host stop at logout, in the confirmation and then on its row", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			stopsAtLogout: true,
+			refusal: null,
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"GPU ends dure's processes at logout. Set up first asks it to keep the backend and its agents running; where only an administrator can allow that, run this there as dure:",
+		);
+		// The command to run next is on its own line, to copy.
+		expect(
+			within(screen.getByRole("dialog")).getByRole("button", { name: COPY_LINGERING }),
+		).toBeTruthy();
+		// The install asks the host first, so Set up goes ahead.
+		expect(
+			screen.getByRole("button", { name: "Set up" }).hasAttribute("disabled"),
+		).toBe(false);
+
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(hostRow("ssh-gpu")?.textContent).toContain(
+			"Agents on this Host stop at logout. Set up asks it to keep them running; where only an administrator can allow that, run sudo loginctl enable-linger $USER there as dure.",
+		);
+		// The quiet line names the command inline, and never breaks inside it.
+		const inline = [...hostRow("ssh-gpu")!.querySelectorAll(".whitespace-nowrap")];
+		expect(inline.map((node) => node.textContent)).toContain(
+			"sudo loginctl enable-linger $USER",
+		);
+		expect(
+			within(hostRow("ssh-gpu")!).queryByRole("button", { name: COPY_LINGERING }),
+		).toBeNull();
+		expect(hostRow("ssh-gpu")?.querySelector(".text-destructive")).toBeNull();
+		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("says how to let agents keep running when the host refused to, and keeps Set up again", async () => {
+		vi.mocked(checkDureBackendSetup).mockResolvedValue({
+			kind: "checked",
+			neededBytes: 1060481024,
+			freeBytes: 137763823616,
+			stopsAtLogout: true,
+			refusal: null,
+		});
+		vi.mocked(setupDureBackend).mockResolvedValue({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "that host ends this user's processes at logout",
+		});
+		await showRead([], [], [gpu]);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+		await act(async () => {});
+		const refused = hostRow("ssh-gpu");
+		expect(refused?.textContent).toContain(
+			"This host ends dure's processes at logout, and only an administrator can let them keep running. Run this there once as dure, then try again:",
+		);
+		expect(within(refused!).getByRole("button", { name: COPY_LINGERING })).toBeTruthy();
+		// The refusal says it all: the row's own line about logout gives way.
+		expect(refused?.textContent).not.toContain("Agents on this Host stop at logout");
+		expect(refused?.querySelector(".text-destructive")).not.toBeNull();
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
@@ -583,6 +761,7 @@ describe("BackendsPage with SSH Hosts", () => {
 				kind: "checked",
 				neededBytes: 612_368_384,
 				freeBytes: 137_763_823_616,
+				stopsAtLogout: false,
 				refusal: null,
 			});
 		const onClose = vi.fn();

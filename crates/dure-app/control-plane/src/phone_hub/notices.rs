@@ -1018,7 +1018,7 @@ impl PhoneHubService {
         }
         // A command has no seat to mute: the switch above holds it.
         if let Some(key) = key
-            && super::watch::muted(&alerting.layout.get(), key, agent_id.unwrap_or(key))
+            && alerting.muted(key, agent_id.unwrap_or(key))
         {
             return Err(PhonePart::NotSent("muted"));
         }

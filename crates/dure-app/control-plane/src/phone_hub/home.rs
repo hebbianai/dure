@@ -33,6 +33,12 @@
 //! record ([`HostRecord`]) names the directory it was written in, so a copied
 //! or restored `DURE_HOME` does not take the relay route on its own
 //! ([`HomeIdentity::is`]).
+//!
+//! # Whose home it is
+//!
+//! A home is an app channel's, whose app is its screen, or a full Host's own
+//! hub's, which no app is the screen of (#2247). The record keeps which
+//! ([`HomeOwner`]), and a home never changes from one to the other.
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_file, private_record};
 use dure_phone_hub::app_host::app_data::MOVED_SUFFIX;
@@ -92,10 +98,66 @@ pub(crate) struct HostRecord {
     /// The relay to register with, while the person keeps it on.
     pub(crate) relay_endpoint: Option<String>,
     /// The app channel whose identity this is, the one that may later attach
-    /// to the hub as its screen.
-    pub(crate) owner_channel: String,
+    /// to the hub as its screen; [`HOST_OWNER`] for a full Host's own hub.
+    /// Read through [`HostRecord::owner`].
+    owner_channel: String,
     /// The directory this record was written in.
     pub(crate) home: HomeIdentity,
+}
+
+/// What a full Host's own hub's record keeps where an app's keeps its
+/// channel. No app channel is named so (`[a-z0-9-]`), so no app attaches as
+/// its screen, and a backend that predates it hosts it as nobody's app's.
+const HOST_OWNER: &str = "@host";
+
+/// Whose home it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HomeOwner {
+    /// An app channel's: its app attaches as the hub's screen.
+    App(String),
+    /// A full Host's own hub's (#2247): no app is its screen, and phones
+    /// pair with it by the codes a computer draws there over SSH.
+    Host,
+}
+
+impl HomeOwner {
+    fn of_record(owner_channel: &str) -> Self {
+        if owner_channel == HOST_OWNER {
+            Self::Host
+        } else {
+            Self::App(owner_channel.to_string())
+        }
+    }
+
+    fn recorded(&self) -> &str {
+        match self {
+            Self::App(channel) => channel,
+            Self::Host => HOST_OWNER,
+        }
+    }
+
+    /// The app channel whose app may attach as the hub's screen.
+    pub(crate) fn screen_channel(&self) -> Option<&str> {
+        match self {
+            Self::App(channel) => Some(channel),
+            Self::Host => None,
+        }
+    }
+
+    pub(crate) fn is_host(&self) -> bool {
+        matches!(self, Self::Host)
+    }
+
+    /// The home of the app channel `channel`, when it is a channel's name.
+    pub(crate) fn app(channel: String) -> Option<Self> {
+        dure_app::is_app_channel_name_v1(&channel).then_some(Self::App(channel))
+    }
+}
+
+impl HostRecord {
+    pub(crate) fn owner(&self) -> HomeOwner {
+        HomeOwner::of_record(&self.owner_channel)
+    }
 }
 
 /// A directory, as a record names the one it was written in.
@@ -144,6 +206,9 @@ pub(crate) struct HostedIdentity {
     pub(crate) record: Option<HostRecord>,
     /// The record was written elsewhere: this home is a copy.
     pub(crate) copied: bool,
+    /// Whose home its record names, also for a copy: a copy is turned on
+    /// only as the kind of home it was.
+    pub(crate) owner: Option<HomeOwner>,
 }
 
 /// What the home holds.
@@ -179,6 +244,13 @@ impl HubHome {
 
     pub(crate) fn directory(&self) -> PathBuf {
         self.dure_home.join(DIRECTORY)
+    }
+
+    /// Whether the desktop app has used this Dure home, on any channel.
+    pub(crate) fn app_has_used(&self) -> Result<bool, ControlPlaneError> {
+        Ok(dure_session_runtime::app_instance_marker::app_has_used(
+            &self.dure_home,
+        )?)
     }
 
     /// Hold this identity, unless another process hosts it: then None.
@@ -288,7 +360,7 @@ impl HubHome {
             &server_id,
             devices,
             relay_endpoint,
-            owner_channel,
+            &HomeOwner::App(owner_channel.to_string()),
         )?;
         rename_app_copies(app_data)?;
         Ok(Adoption::Moved)
@@ -300,7 +372,7 @@ impl HubHome {
     pub(crate) fn create(
         &self,
         _lock: &HostLock,
-        owner_channel: &str,
+        owner: &HomeOwner,
     ) -> Result<(), ControlPlaneError> {
         if self.directory().exists() {
             return Err(ControlPlaneError::Invalid(
@@ -314,7 +386,7 @@ impl HubHome {
         fs::remove_dir_all(&scratch)?;
         let (certificate, server_id) =
             minted.map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-        self.install(&certificate, &server_id, None, None, owner_channel)
+        self.install(&certificate, &server_id, None, None, owner)
     }
 
     /// Set a broken home aside and begin a new one. What is left of the old one
@@ -327,7 +399,7 @@ impl HubHome {
     pub(crate) fn start_over(
         &self,
         lock: &HostLock,
-        owner_channel: &str,
+        owner: &HomeOwner,
     ) -> Result<(), ControlPlaneError> {
         let aside = (1..)
             .map(|number| self.dure_home.join(format!("{DIRECTORY}.broken-{number}")))
@@ -345,7 +417,7 @@ impl HubHome {
         {
             eprintln!("[phone-hub] Could not remember the identity set aside: {error}");
         }
-        self.create(lock, owner_channel)
+        self.create(lock, owner)
     }
 
     /// The fingerprints of the identities Start over set aside here, oldest
@@ -399,7 +471,7 @@ impl HubHome {
         server_id: &str,
         devices: Option<Vec<u8>>,
         relay_endpoint: Option<String>,
-        owner_channel: &str,
+        owner: &HomeOwner,
     ) -> Result<(), ControlPlaneError> {
         let staging = self.fresh_subdirectory(STAGING_DIRECTORY)?;
         private_record::write_bytes(&staging.join(CERTIFICATE_FILE), &certificate.der)?;
@@ -415,7 +487,7 @@ impl HubHome {
             &HostRecord {
                 hub_autostart_version: HOST_RECORD_VERSION,
                 relay_endpoint,
-                owner_channel: owner_channel.to_string(),
+                owner_channel: owner.recorded().to_string(),
                 home: home_identity(&staging)?,
             },
         )?;
@@ -437,23 +509,22 @@ impl HubHome {
 
     /// Remember the relay this host registers with, or that it is off. The
     /// record makes this directory the hub's home. It keeps the owner it
-    /// names; a home without a record, such as a copy, is `owner_channel`'s.
+    /// names; a home without a record, such as a copy, is `owner`'s.
     pub(crate) fn remember_relay(
         &self,
         _lock: &HostLock,
         hosted: &HostedIdentity,
         relay_endpoint: Option<String>,
-        owner_channel: &str,
+        owner: &HomeOwner,
     ) -> Result<HostRecord, ControlPlaneError> {
-        let owner_channel = hosted
+        let owner = hosted
             .record
             .as_ref()
-            .map_or(owner_channel, |record| &record.owner_channel)
-            .to_string();
+            .map_or_else(|| owner.clone(), HostRecord::owner);
         let record = HostRecord {
             hub_autostart_version: HOST_RECORD_VERSION,
             relay_endpoint,
-            owner_channel,
+            owner_channel: owner.recorded().to_string(),
             home: home_identity(&hosted.directory)?,
         };
         private_record::write(&hosted.directory.join(RECORD), &record)?;
@@ -487,6 +558,7 @@ fn open(directory: &Path) -> Result<HostedIdentity, String> {
         certificate: Arc::new(certificate),
         server_id,
         registry,
+        owner: record.as_ref().map(HostRecord::owner),
         record: record.filter(|_| !copied),
         copied,
     })

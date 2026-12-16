@@ -2060,15 +2060,18 @@ async fn a_notice_the_person_withdrew_or_an_earlier_backend_delivered_is_not_sen
     );
     state
         .agent_conversations
-        .queue_input(&AgentStartTurnIntentV1 {
-            schema_version: 1,
-            interaction_session_id: conversation.interaction_session_id.clone(),
-            runtime: conversation.runtime.clone(),
-            turn_id: AgentTurnIdV1::new(earlier.clone()).unwrap(),
-            client_message_id: AgentClientMessageIdV1::new(earlier.clone()).unwrap(),
-            input: "Your child Run **work-6** finished a turn.".into(),
-            requested_at_ms: 1,
-        })
+        .queue_input(
+            &AgentStartTurnIntentV1 {
+                schema_version: 1,
+                interaction_session_id: conversation.interaction_session_id.clone(),
+                runtime: conversation.runtime.clone(),
+                turn_id: AgentTurnIdV1::new(earlier.clone()).unwrap(),
+                client_message_id: AgentClientMessageIdV1::new(earlier.clone()).unwrap(),
+                input: "Your child Run **work-6** finished a turn.".into(),
+                requested_at_ms: 1,
+            },
+            None,
+        )
         .await
         .unwrap();
     lead.report(&state, 1, "waiting", ("none", None), "1");

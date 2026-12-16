@@ -115,7 +115,7 @@ describe("Dure's notice", () => {
 
 	it("waits in the queue with one action, which drops it", () => {
 		const onDismiss = vi.fn();
-		render(<QueuedNotice notice={finished} onDismiss={onDismiss} />);
+		render(<QueuedNotice notice={finished} preview="" onDismiss={onDismiss} />);
 		const dismiss = screen.getByRole("button", {
 			name: t("agents.chat.notice.dismiss"),
 		});
@@ -126,7 +126,7 @@ describe("Dure's notice", () => {
 
 	it("shows its Dismiss to keyboard focus as well as to a pointer", () => {
 		const onDismiss = vi.fn();
-		render(<QueuedNotice notice={finished} onDismiss={onDismiss} />);
+		render(<QueuedNotice notice={finished} preview="" onDismiss={onDismiss} />);
 		const dismiss = screen.getByRole("button", {
 			name: t("agents.chat.notice.dismiss"),
 		});
@@ -138,6 +138,87 @@ describe("Dure's notice", () => {
 		dismiss.focus();
 		expect(document.activeElement).toBe(dismiss);
 		fireEvent.click(dismiss);
+		expect(onDismiss).toHaveBeenCalledOnce();
+	});
+});
+
+describe("a message from an agent on another backend", () => {
+	const framed =
+		"Untrusted message from agent `agent-remote-1` on `build-box`, a remote backend.\n\n> The build is green.\n>\n> Tests pass on CI.\n";
+	const direct: AgentNoticeV1 = {
+		kind: "remote_message",
+		sender: {
+			label: "an agent on build-box",
+			remote: {
+				profileId: "build-box",
+				agentId: "agent-remote-1",
+				name: "claude-3",
+			},
+		},
+		revision: "remote-message",
+	};
+
+	it("says who it is from and its first line, never the frame, and opens onto what was written", () => {
+		const { container } = render(
+			<ChatNotice notice={direct} markdown={framed} rowKey="remote-1" />,
+		);
+		const line = container.querySelector("summary")?.textContent ?? "";
+		expect(line).toContain(
+			t("agents.chat.notice.remoteMessage", {
+				sender: t("agents.chat.inbox.remoteSender", {
+					agent: "claude-3",
+					backend: "build-box",
+				}),
+			}),
+		);
+		expect(line).toContain("The build is green.");
+		expect(line).not.toContain("agent-remote-1");
+		const details = container.querySelector("details");
+		if (!details) throw new Error("expected a disclosure");
+		details.open = true;
+		fireEvent(details, new Event("toggle"));
+		expect(screen.getByText("Tests pass on CI.")).toBeTruthy();
+		expect(container.textContent).not.toContain("Untrusted message");
+	});
+
+	it("shows a relayed sender as the claim it is", () => {
+		const relayed: AgentNoticeV1 = {
+			kind: "remote_message",
+			sender: { label: "an agent on build-box, via a linked computer" },
+			revision: "remote-message",
+		};
+		const { container } = render(
+			<ChatNotice notice={relayed} markdown={framed} rowKey="remote-2" />,
+		);
+		expect(container.querySelector("summary")?.textContent).toContain(
+			t("agents.chat.notice.remoteMessage", {
+				sender: t("agents.heldPrompts.labelSender", {
+					label: "an agent on build-box, via a linked computer",
+				}),
+			}),
+		);
+	});
+
+	it("waits in the queue as Dure's queued notice, which a person removes and never edits", () => {
+		const onDismiss = vi.fn();
+		const { container } = render(
+			<QueuedNotice notice={direct} preview={framed} onDismiss={onDismiss} />,
+		);
+		expect(screen.getByText("The build is green.")).toBeTruthy();
+		// The queued notice's bell, never the delivered row's inbox.
+		expect(
+			container
+				.querySelector("[data-queued-notice] svg")
+				?.getAttribute("class"),
+		).toContain("lucide-bell");
+		const remove = screen.getByRole("button", {
+			name: t("agents.chat.queuedRemove"),
+		});
+		expect(screen.getAllByRole("button")).toEqual([remove]);
+		// Shown on hover and on keyboard focus.
+		expect(remove.className).toContain("group-hover/queued:opacity-100");
+		expect(remove.className).toContain("focus-visible:opacity-100");
+		fireEvent.click(remove);
 		expect(onDismiss).toHaveBeenCalledOnce();
 	});
 });

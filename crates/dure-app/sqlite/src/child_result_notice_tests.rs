@@ -203,7 +203,7 @@ async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it
     let AgentTimelineReadV1::Page { page } = AgentTimelineReadV1::Page {
         page: Box::new(tail(&store).await),
     }
-    .into_v7() else {
+    .for_read(7) else {
         panic!("page")
     };
     assert!(

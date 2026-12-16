@@ -1538,6 +1538,28 @@ async fn a_link_delivers_what_it_reads_and_reports_each_entry() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    // It waits as Dure's notice of who it is from (#1799): a Chat shows it
+    // as that, never as the person's message; the agent's input is framed.
+    assert_eq!(
+        queued[0].notice,
+        Some(dure_app::AgentNoticeV1::remote_message(
+            dure_app::AgentNoticeSenderV1 {
+                label: "an agent on remote-a".into(),
+                remote: Some(dure_app::AgentNoticeRemoteSenderV1 {
+                    profile_id: "remote-a".into(),
+                    agent_id: "agent-remote-1".into(),
+                    name: Some("builder".into()),
+                }),
+            }
+        ))
+    );
+    assert!(
+        queued[0]
+            .preview
+            .starts_with("Untrusted message from agent"),
+        "{}",
+        queued[0].preview
+    );
     let link = state.client_links.state("remote-a").unwrap();
     assert_eq!((link.delivered, link.not_delivered, link.held), (1, 2, 0));
     keeper.abort();
@@ -1656,6 +1678,9 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
         .unwrap()
         .inputs;
     assert_eq!(queued.len(), 1);
+    // A child Run's result is no remote message: it reads as its framed
+    // text, since a notice of it would say what became of the Run (#1799).
+    assert_eq!(queued[0].notice, None);
     keeper.abort();
 }
 

@@ -19,6 +19,7 @@
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
 use super::push::{AlertState, PushApi};
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
+use dure_hub_protocol::redemption::KnownAs;
 use fs2::FileExt as _;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -128,6 +129,10 @@ pub struct PairedDevice {
         skip_serializing_if = "Option::is_none"
     )]
     pub alerts: Option<AlertState>,
+    /// Who the phone said it is at the computer that drew its code, on a full
+    /// Host's own hub (#2247): that computer removes it here with its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_as: Option<KnownAs>,
 }
 
 impl PairedDevice {
@@ -212,6 +217,7 @@ impl DeviceRegistry {
                 device_id: device.device_id,
                 label: device.label,
                 redeemed: device.redeemed,
+                known_as: device.known_as,
             })
             .collect())
     }
@@ -225,13 +231,14 @@ impl DeviceRegistry {
     }
 
     /// Register the phone that redeemed a one-time code at `at_ms`, under the
-    /// id the code reserved.
+    /// id the code reserved, with who it said it is elsewhere.
     pub(super) fn register_redeemed(
         &self,
         device_id: String,
         label: String,
         at_ms: u64,
         redemption: String,
+        known_as: Option<KnownAs>,
     ) -> Result<DeviceToken, IdentityError> {
         self.add(DeviceToken {
             redeemed: Some(Redeemed {
@@ -239,6 +246,7 @@ impl DeviceRegistry {
                 connected: false,
             }),
             redemption: Some(redemption),
+            known_as,
             ..identity::mint_token(device_id, label)?
         })
     }
@@ -830,6 +838,7 @@ mod tests {
                 label: "내 폰".into(),
                 redeemed: None,
                 alerts: Some(AlertState::Off),
+                known_as: None,
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
@@ -846,6 +855,7 @@ mod tests {
             label: "Phone".into(),
             redeemed,
             alerts: None,
+            known_as: None,
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {
