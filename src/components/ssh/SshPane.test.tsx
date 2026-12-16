@@ -676,6 +676,9 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
       route: "ProxyJump bastion-2 → db-gate",
     });
     await screen.findByText(says, { exact: false });
+    // The sentence names the route, so the line that names it is left out.
+    const named = t("ssh.hostDialog.aliasRoute", { route: "ProxyJump bastion-2 → db-gate" });
+    expect(screen.queryByText(named, { exact: false })).toBeNull();
     expect(useStore.getState().sshHosts).toEqual([host]);
 
     fireEvent.click(screen.getByRole("button", { name: "저장" }));
