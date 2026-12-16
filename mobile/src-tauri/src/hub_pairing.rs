@@ -22,26 +22,13 @@ use crate::hub_conversation::client_error;
 use crate::hub_store::{self, HubEntry};
 use crate::{connect_to, CommandError, HubProbe};
 use base64::Engine as _;
-use dure_hub_protocol::offer::{HubOffer, OfferError, OfferGrant};
+use dure_hub_protocol::offer::{HubOffer, OfferGrant};
+use dure_hub_protocol::redemption::KnownAs;
 use dure_hub_protocol::redemption::RedemptionId;
 use ring::hmac;
 use ring::rand::SystemRandom;
 use std::path::Path;
 use std::sync::OnceLock;
-
-/// The code `scanned`, as this phone pairs with it.
-///
-/// A full Host's own hub's code (`offer::PAIRING_SCHEME_V5`, #2247) reads as
-/// a code for a newer app, as on every phone before it, until this phone
-/// tells that Host's rows from the computer's by the account the code names.
-/// Paired as a computer, it would list the Host's agents twice.
-pub(crate) fn read_code(scanned: &str) -> Result<HubOffer, OfferError> {
-    let offer = dure_hub_protocol::offer::decode(scanned)?;
-    if offer.host.machine.is_some() {
-        return Err(OfferError::NewerVersion);
-    }
-    Ok(offer)
-}
 
 /// Pairs with the computer that drew `offer` and returns its session list.
 /// The computer is saved in this phone's list at `store`, under `guard`, which
@@ -65,6 +52,7 @@ pub(crate) fn pair<G>(
         let probe = connect_to(&entry)?;
         keep(HubEntry {
             push_registration: probe.push_registration,
+            device_id: Some(probe.device_id.clone()).filter(|device_id| !device_id.is_empty()),
             ..entry
         })?;
         Ok(probe)
@@ -74,12 +62,20 @@ pub(crate) fn pair<G>(
         OfferGrant::Secret(secret) => {
             // Asked first: a token that cannot be saved would leave a device on
             // the computer that no phone holds, again on every try.
-            {
+            let known_as = {
                 let _guard = guard()?;
-                hub_store::can_keep(&hub_store::load(store)?, &offer.fingerprint)?;
-            }
-            let token =
-                redeem(offer, secret, device_label).map_err(|error| client_error(&error))?;
+                let document = hub_store::load(store)?;
+                hub_store::can_keep(&document, &offer.fingerprint)?;
+                // On a Host's own hub, who this phone is at the computer that
+                // drew the code, so that computer can remove it there too.
+                offer
+                    .host
+                    .drawn_by
+                    .as_deref()
+                    .and_then(|computer| hub_store::known_at(&document, computer))
+            };
+            let token = redeem(offer, secret, device_label, known_as)
+                .map_err(|error| client_error(&error))?;
             let entry = entry_for(offer, token);
             keep(entry.clone())?;
             list(entry).or_else(|error| {
@@ -107,6 +103,8 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         list_error: Some(error),
         unreachable: Vec::new(),
         push_registration: None,
+        device_id: String::new(),
+        account: offer.host.machine.clone(),
         covered: Vec::new(),
         newer_phone_feature: None,
         ssh_key_asks: Vec::new(),
@@ -114,7 +112,12 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
     }
 }
 
-fn redeem(offer: &HubOffer, secret: &str, device_label: &str) -> Result<String, HubClientError> {
+fn redeem(
+    offer: &HubOffer,
+    secret: &str,
+    device_label: &str,
+    known_as: Option<KnownAs>,
+) -> Result<String, HubClientError> {
     hub_client::redeem_offer(
         &offer.endpoint,
         offer
@@ -125,6 +128,7 @@ fn redeem(offer: &HubOffer, secret: &str, device_label: &str) -> Result<String, 
         secret,
         redemption_id(&offer.fingerprint, secret)?,
         device_label.to_string(),
+        known_as,
     )
 }
 
@@ -141,6 +145,9 @@ fn entry_for(offer: &HubOffer, token: String) -> HubEntry {
         server_id: offer.server_id.clone(),
         // Learned from the first catalog.
         push_registration: None,
+        // What tells a full Host's own hub's rows apart, from its code.
+        account: offer.host.machine.clone(),
+        device_id: None,
     }
 }
 

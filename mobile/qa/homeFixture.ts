@@ -1,6 +1,7 @@
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
 import { queueKey } from "../src/chatQueue";
+import { hostGroupId } from "../src/hostAccounts";
 import { loadHomeViewOptions } from "../src/homeViewPreferences";
 
 const names = [
@@ -468,5 +469,69 @@ export function asServed(model: CensusModel, screen: boolean, agents?: number): 
 					: { ...row, presentation: keptPresentation(row.presentation) },
 			),
 		})),
+	};
+}
+
+/** Which side of a full Host's own hub's scene home shows (#2247): `on` with
+ * the computer and the Host answering, `off` with the computer off, `down`
+ * with the Host's hub out of reach and this phone's own SSH server bringing
+ * that account's rows. */
+export type HostScenario = "on" | "off" | "down";
+
+const HOST_HUB = { hubId: "build", label: "Build box" };
+
+/** The tab of the Host's own group (`&desktop=host`). */
+export const HOST_TAB = hostGroupId(HOST_HUB);
+
+/** `model`, with a full Host's own hub paired beside its computer: two of the
+ * Host's agents the computer's sidebar placed, and two it never saw, which
+ * sit in the Host's own group. */
+export function withHost(model: CensusModel, scenario: HostScenario | null): CensusModel {
+	if (!scenario) return model;
+	const titles = ["Run the nightly build", "Profile the renderer", "Bisect the flaky test", "Update dependencies"];
+	const hostSessions: HubProbeSession[] = titles.map((title, index) => ({
+		...sessions[index + 20],
+		session_id: `host-${index}`,
+		session_name: title,
+		box_id: "this-laptop",
+		box_label: "",
+		presentation: {
+			...sessions[index + 20].presentation,
+			agentId: `host-agent-${index}`,
+			displayState: index === 1 ? "waiting" : "working",
+			activityAt: Date.now() - (index + 2) * 240_000,
+		},
+	}));
+	const host = {
+		hubId: HOST_HUB.hubId,
+		hubLabel: HOST_HUB.label,
+		reachable: scenario !== "down",
+		sessions: hostSessions,
+		account: { user: "dev", host_key_fingerprints: ["SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM"] },
+	};
+	return {
+		...model,
+		hubs: [
+			...model.hubs.map((hub) => ({ ...hub, reachable: scenario !== "off" && hub.reachable })),
+			host,
+		],
+		census:
+			scenario === "down"
+				? hostSessions.map((session) => ({
+						serverId: "srv-build",
+						serverLabel: "dev@build",
+						reachable: true,
+						session: { ...session, presentation: undefined },
+					}))
+				: model.census,
+		held: new Map([["srv-build", HOST_HUB]]),
+		layout: {
+			...model.layout,
+			placements: {
+				...model.layout.placements,
+				"host-0": { desktop: "Dure", project: "Dure", order: -2, branch: "main" },
+				"host-1": { desktop: "Dure", project: "Dure", order: -1, branch: "main" },
+			},
+		},
 	};
 }

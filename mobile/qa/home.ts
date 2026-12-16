@@ -26,8 +26,11 @@ import {
 	type EndedScenario,
 	type FinishedScenario,
 	type HeldScenario,
+	HOST_TAB,
+	type HostScenario,
 	type IdleScenario,
 	type RecoveryScenario,
+	withHost,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
@@ -57,6 +60,10 @@ import { watchTextSize } from "../src/textSize";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
+// `&host=on|off|down` pairs a full Host's own hub beside the computer (#2247):
+// both answering, the computer off, or the Host's hub out of reach and the
+// phone's own SSH server bringing that account's rows; `&desktop=host` opens
+// the tab of the Host's own group.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
@@ -78,7 +85,7 @@ const served = asServed(
 );
 const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
-const listing: CensusModel = ahead
+const listing: CensusModel = withHost(ahead
 	? {
 			...served,
 			hubs: [
@@ -89,7 +96,7 @@ const listing: CensusModel = ahead
 				.slice(0, ahead)
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
-	: served;
+	: served, query.get("host") as HostScenario | null);
 const keyScene = query.get("keys");
 const keyAsk = (patch: Partial<HubKeyAsk> = {}): HubKeyAsk => ({
 	host_id: "host-db",
@@ -150,6 +157,7 @@ const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
 	...listing,
+	...(query.get("desktop") === "host" && { desktop: HOST_TAB }),
 	hubs: keyHubs,
 	keyAnswers:
 		keyScene === "problem"

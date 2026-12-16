@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  forgetQuestion,
+  hubListLabel,
   hubListing,
   hubReach,
   hubTitle,
@@ -10,6 +12,7 @@ import {
   unreadHubs,
 } from "./hubs";
 import type { HubProbe, HubRow } from "./ipc";
+import { t } from "./i18n";
 
 function hub(overrides: Partial<HubRow> = {}): HubRow {
   return {
@@ -175,5 +178,31 @@ describe("hubListing", () => {
 
   it("keeps the newest phone feature the computer serves when this phone shows less", () => {
     expect(hubListing(hub(), probe({ newer_phone_feature: 2 })).newerPhoneFeature).toBe(2);
+  });
+});
+
+/** A full Host's own hub is listed, and forgotten, by the account the phone
+ *  reaches there (#2247); a computer as before. */
+describe("a full Host's own hub in the list of computers", () => {
+  const computer: HubRow = { id: "SHA256:laptop", box_label: "Laptop", endpoint: "a:0", relay_offered: true };
+  const host: HubRow = {
+    ...computer,
+    id: "SHA256:host",
+    box_label: "Build box",
+    account: { user: "dev", host_key_fingerprints: ["SHA256:key"] },
+  };
+
+  it("is named by its account on the Host", () => {
+    expect(hubListLabel(computer)).toBe("Laptop");
+    expect(hubListLabel(host)).toBe(t("pairing.confirm.account", { user: "dev", host: "Build box" }));
+  });
+
+  it("is forgotten as a server, which keeps this phone on its own list", () => {
+    expect(forgetQuestion(host)).toEqual({
+      title: "computers.forgetHost.title",
+      description: "computers.forgetHost.description",
+      values: { server: hubListLabel(host) },
+    });
+    expect(forgetQuestion(computer).values).toEqual({ computer: "Laptop" });
   });
 });
