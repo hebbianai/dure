@@ -18,12 +18,16 @@
 //! - **The transcript answer** ([`transcript_answer`]): `unchanged` while the
 //!   turns are the same, what was appended or the newest messages otherwise,
 //!   fitted to the largest document the side's carrier frames.
+//! - **A phone's follow** ([`follow_observed`], [`FollowedStream`]): the
+//!   observed conversation's transcript, followed through the one registry,
+//!   and what a server's stream of answers writes for each watch signal.
 //!
 //! Each side keeps its own routing and fence checks, the reader it passes in
 //! (where its providers keep their transcripts), and what it writes: the
 //! desktop's prompts, approval answers and background work stay there.
 
 mod attached_picture;
+mod follow;
 mod observed;
 mod transcript;
 
@@ -31,6 +35,7 @@ pub use attached_picture::{
     ATTACHED_PICTURES_BUDGET, Picture, attached_pictures_answer, each_attached_picture,
     read_attached_picture,
 };
+pub use follow::{FOLLOW_PACE, FollowRefusal, FollowStep, FollowedStream, follow_observed};
 pub use observed::{
     ObservedAgent, ObservedConversation, ObservedRuntime, health_refusal, serves_conversation,
 };

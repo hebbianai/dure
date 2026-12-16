@@ -26,6 +26,13 @@
 //! (`src-tauri/src/hub/conversation.rs`), applied to what this attach
 //! observed, so a prompt reads the same refused by either.
 //!
+//! - **Following the transcript** while the chat is shown and the agent
+//!   works is one `conversation_follow` stream (gateway request 15,
+//!   [`follow`]): one exec channel for the turn, each document the answer a
+//!   transcript request would get, read on from the one before. The screen
+//!   asks for it only after an answer named where its read ended, which only
+//!   a server that serves the stream does (#2006).
+//!
 //! # A server whose Hmux predates the request
 //!
 //! It refuses request 12 as an unsupported version. That is answered as
@@ -43,9 +50,10 @@
 use crate::catalog::RemoteSession;
 use crate::CommandError;
 use dure_hub_protocol::conversation::{
-    normalize_agent_prompt, AttachedPictureAnswer, ConversationCursor, ConversationRefusal,
-    HubAgentPromptResult, HubConversationImageResult, HubConversationTranscriptResult,
-    ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES, MAX_IMAGE_RESULT_BYTES,
+    normalize_agent_prompt, AttachedPictureAnswer, ConversationCursor, ConversationFollowEvent,
+    ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult, ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES,
+    MAX_IMAGE_RESULT_BYTES,
 };
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
@@ -53,9 +61,11 @@ use hmux_client::{
     ProviderConversationIdentitySource, SessionFence,
 };
 use hmux_ssh_transport::conversation::{
-    self, ConversationImagesRequest, ConversationTranscriptRequest, ImagesAnswerLimits,
+    self, ConversationImagesRequest, ConversationTranscriptRequest, FollowLimits,
+    ImagesAnswerLimits,
 };
-use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig};
+use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig, SshInterrupt};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The server's Hmux predates the conversation request: its Dure CLI needs an
@@ -79,6 +89,15 @@ pub const IMAGES_LIMITS: ImagesAnswerLimits = ImagesAnswerLimits {
     documents: MAX_ENTRY_IMAGES,
     first_bytes_within: Duration::from_secs(30),
     idle: Duration::from_secs(20),
+};
+
+/// A followed transcript: its first document within a transcript's budget;
+/// after it, the server writes at least once per quiet interval
+/// (`WatchPace::QUIET`), so a stream silent for the hub's own read timeout
+/// was lost, and the chat goes back to asking on its interval.
+pub const FOLLOW_LIMITS: FollowLimits = FollowLimits {
+    first_bytes_within: TRANSCRIPT_BUDGET,
+    idle: dure_hub_protocol::hello::CLIENT_READ_TIMEOUT,
 };
 
 /// How long the Host has to admit and confirm one prompt, as on the hub.
@@ -188,23 +207,42 @@ impl ConversationAnswer for Vec<AttachedPictureAnswer> {
     }
 }
 
+/// A followed transcript's document is read only in this phone's version.
+impl ConversationAnswer for ConversationFollowEvent {
+    fn version(&self) -> u16 {
+        self.hub_conversation_version
+    }
+}
+
 /// Name what came back. A refusal about the session is an answer; only a
 /// server that could not answer, or answered in another shape, is an error.
 fn answer<T: ConversationAnswer>(answer: Result<T, CatalogError>) -> Result<T, CommandError> {
     match answer {
         Ok(answer) if answer.version() == HUB_CONVERSATION_VERSION => Ok(answer),
-        Ok(answer) => Err(command_error(
-            crate::hub_conversation::VERSION_UNSUPPORTED,
-            format!(
-                "The server answered conversation version {}; this phone reads {HUB_CONVERSATION_VERSION}",
-                answer.version()
-            ),
-        )),
-        Err(error) if error.is_unsupported_protocol_version() => Err(command_error(
+        Ok(answer) => Err(version_unsupported(answer.version())),
+        Err(error) => Err(catalog_failure(error)),
+    }
+}
+
+fn version_unsupported(version: u16) -> CommandError {
+    command_error(
+        crate::hub_conversation::VERSION_UNSUPPORTED,
+        format!(
+            "The server answered conversation version {version}; this phone reads {HUB_CONVERSATION_VERSION}"
+        ),
+    )
+}
+
+/// A server that did not answer: one whose Dure CLI predates the request, or
+/// one that could not be asked.
+fn catalog_failure(error: CatalogError) -> CommandError {
+    if error.is_unsupported_protocol_version() {
+        command_error(
             SERVER_UPDATE_REQUIRED,
             format!("The server's Dure CLI cannot serve Chat yet: {error}"),
-        )),
-        Err(error) => Err(CommandError::from(error)),
+        )
+    } else {
+        CommandError::from(error)
     }
 }
 
@@ -221,6 +259,38 @@ pub fn transcript(
         &request,
         TRANSCRIPT_BUDGET,
     ))
+}
+
+/// Follow one server session's transcript from `after` while its chat is
+/// shown and the agent works: `opened` is handed what stops the stream once
+/// it is open, then `each` each answer as it arrives (a quiet document has
+/// none), until the stream ends or `each` returns false. An error before
+/// `opened` means the stream never opened; after it, the stream ended.
+pub fn follow(
+    config: SshExecConfig,
+    session: &RemoteSession,
+    limit: Option<u32>,
+    after: Option<ConversationCursor>,
+    opened: impl FnOnce(Arc<SshInterrupt>),
+    mut each: impl FnMut(HubConversationTranscriptResult) -> bool,
+) -> Result<(), CommandError> {
+    let request = transcript_request(session, limit, after)?;
+    let mut other_version = None;
+    conversation::follow_over_ssh(
+        config,
+        &request,
+        FOLLOW_LIMITS,
+        opened,
+        |event: ConversationFollowEvent| {
+            if event.version() != HUB_CONVERSATION_VERSION {
+                other_version = Some(event.version());
+                return false;
+            }
+            event.answer.is_none_or(&mut each)
+        },
+    )
+    .map_err(catalog_failure)?;
+    other_version.map_or(Ok(()), |version| Err(version_unsupported(version)))
 }
 
 /// Read the images of one message a transcript answer named: the record at

@@ -42,7 +42,6 @@ use super::attached_pictures::AttachedPictures;
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{NotRouted, ROUTES_FILES, route_files};
-use super::watch::Changes;
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::{
@@ -59,6 +58,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
+use dure_hub_protocol::watch::Changes;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
 use dure_provider_profile::background_work::{
     BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkList,

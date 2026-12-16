@@ -18,7 +18,9 @@
 //! have dropped reports (a rescan, a watcher error), every follow is told
 //! `replaced`. At capacity a new follow is refused, never a live one ended.
 //!
-//! The phone hub follows through the same registry ([`follow_for_hub`]): its
+//! A phone follows through the same registry ([`follow_for_phone`]), from
+//! whichever process answers it: the phone hub, wherever it is hosted, and a
+//! server's `hmux mobile-gateway` for a phone that reaches it over SSH. Its
 //! follows belong to a page no window has, and each ends when the phone's
 //! watch drops it. A window's page ends through [`end_page`], which the
 //! desktop calls from its window lifecycle.
@@ -33,20 +35,18 @@ use std::{
     time::Duration,
 };
 
-use crate::TranscriptLocations;
-use dure_provider_profile::transcript::file_identity;
+use crate::{file_identity, reads_appended};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
-/// The most follows a process holds at once, across its windows and the
-/// phone hub.
+/// The most follows a process holds at once, across its windows and its
+/// phones.
 const MAX_FOLLOWS: usize = 64;
 
-/// The page the phone hub's follows belong to. No window has this label
-/// (window labels are made of alphanumerics, `-`, `/`, `:` and `_`), so it
-/// never reloads or closes: each of its follows ends with the watch that
-/// holds it.
-const HUB_PAGE: &str = "#hub";
+/// The page a phone's follows belong to. No window has this label (window
+/// labels are made of alphanumerics, `-`, `/`, `:` and `_`), so it never
+/// reloads or closes: each of its follows ends with the watch that holds it.
+const PHONE_PAGE: &str = "#phone";
 
 /// What a follow tells its view.
 #[derive(Serialize, Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,21 +165,21 @@ fn unavailable() -> FollowError {
 }
 
 /// The file a follow of `conversation` watches: its transcript, canonical,
-/// wherever the agent's account keeps it among `locations`. A transcript only
-/// read whole (Pi's) is not followed, and one its provider has not written
-/// yet is `transcript_follow_not_found`.
+/// wherever `find` finds the conversation's file now (each caller passes the
+/// lookup over its own roots). A transcript only read whole (Pi's) is not
+/// followed, and one its provider has not written yet is
+/// `transcript_follow_not_found`.
 pub fn transcript_path(
-    locations: &TranscriptLocations,
     conversation: &FollowedConversation,
+    find: impl FnOnce(&str, &str) -> Result<PathBuf, String>,
 ) -> Result<PathBuf, FollowError> {
-    if !dure_provider_profile::transcript::reads_appended(&conversation.provider) {
+    if !reads_appended(&conversation.provider) {
         return Err(FollowError::new(
             "transcript_follow_unsupported",
             "this provider's transcript is only read whole",
         ));
     }
-    locations
-        .file(&conversation.provider, &conversation.conversation_id)
+    find(&conversation.provider, &conversation.conversation_id)
         .and_then(|path| std::fs::canonicalize(path).map_err(|error| error.to_string()))
         .map_err(|message| FollowError::new("transcript_follow_not_found", message))
 }
@@ -205,39 +205,62 @@ pub fn follow(
     answer.recv().map_err(|_| unavailable())?
 }
 
-/// One follow the phone hub holds while a phone watches the transcript.
+/// One follow a phone's watch holds while the phone watches the transcript.
 /// Dropping it ends the follow.
-pub struct HubFollow {
+pub struct PhoneFollow {
     id: u64,
+    path: PathBuf,
     messages: Receiver<FollowMessage>,
 }
 
-impl HubFollow {
+impl PhoneFollow {
+    /// The file followed: what was appended to the transcript is read from
+    /// here rather than looked for again.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The next message within `wait`.
     pub fn recv_timeout(&self, wait: Duration) -> Result<FollowMessage, RecvTimeoutError> {
         self.messages.recv_timeout(wait)
     }
 }
 
-impl Drop for HubFollow {
+impl Drop for PhoneFollow {
     fn drop(&mut self) {
-        unfollow(HUB_PAGE, self.id);
+        unfollow(PHONE_PAGE, self.id);
+    }
+}
+
+/// A phone's follow is what its watch waits on: a write, or another file at
+/// the name, is a change (the phone's next answer reads a file its cursor
+/// does not name whole), and the follow ending ends the watch.
+#[cfg(feature = "hub")]
+impl dure_hub_protocol::watch::Changes for PhoneFollow {
+    fn next(&self, wait: Duration) -> dure_hub_protocol::watch::Change {
+        use dure_hub_protocol::watch::Change;
+        match self.recv_timeout(wait) {
+            Ok(FollowMessage::Changed | FollowMessage::Replaced) => Change::Changed,
+            Ok(FollowMessage::Ended) | Err(RecvTimeoutError::Disconnected) => Change::Ended,
+            Err(RecvTimeoutError::Timeout) => Change::Silent,
+        }
     }
 }
 
 /// Starts following the file at `path` (canonical, see [`transcript_path`])
-/// for the phone hub, until the returned follow is dropped.
-pub fn follow_for_hub(
+/// for a phone, until the returned follow is dropped.
+pub fn follow_for_phone(
     path: PathBuf,
     conversation: FollowedConversation,
-) -> Result<HubFollow, FollowError> {
+) -> Result<PhoneFollow, FollowError> {
     let (sender, messages) = mpsc::channel();
     let page = FollowPage {
-        window: HUB_PAGE.into(),
+        window: PHONE_PAGE.into(),
         generation: 0,
     };
-    let id = follow(path, conversation, page, sender)?;
-    Ok(HubFollow { id, messages })
+    let id = follow(path.clone(), conversation, page, sender)?;
+    Ok(PhoneFollow { id, path, messages })
 }
 
 /// Ends `window`'s follow `id`; one it does not hold, or that already
@@ -365,7 +388,7 @@ impl Registry {
         if self.paths.len() >= MAX_FOLLOWS {
             return Err(FollowError::new(
                 "transcript_follow_capacity",
-                "the desktop already follows as many transcripts as it can",
+                "this process already follows as many transcripts as it can",
             ));
         }
         if !self.followed.contains_key(&path) {

@@ -194,7 +194,6 @@ mod tests {
         ApprovalAnswerRequest, ImageRequest, Refusal, SessionRequest, TranscriptRequest,
     };
     use crate::test_hub::{BOX_ID, TestHub};
-    use crate::watch::Changes;
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
     use dure_hub_protocol::conversation::{
         HubConversationImageResult, HubConversationTranscriptResult, read_prompt,
@@ -202,6 +201,7 @@ mod tests {
     use dure_hub_protocol::hello::HubRequest;
     use dure_hub_protocol::prompt_image::test_pictures::{jpeg, png};
     use dure_hub_protocol::prompt_image::{MAX_MEDIA_TYPE_BYTES, MAX_PROMPT_IMAGES, write_image};
+    use dure_hub_protocol::watch::Changes;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::{Arc, LazyLock, Mutex};

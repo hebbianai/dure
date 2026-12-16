@@ -562,7 +562,7 @@ const LENGTH_PREFIX_BYTES: usize = 4;
 /// the three would make one of them un-evolvable.
 const GATEWAY_REQUEST_VERSION_MINIMUM: u16 = 1;
 const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 =
-    hmux_ssh_transport::conversation::ATTACHMENTS_REQUEST_VERSION;
+    hmux_ssh_transport::conversation::FOLLOW_REQUEST_VERSION;
 const GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_REQUEST_VERSION_ABANDON_UNPRESENTED_CREATION: u16 = 3;
 /// A listing that also carries what each session was launched to run and
@@ -694,6 +694,10 @@ enum GatewayRequest {
     /// Read the pictures one message attached as files, which a transcript
     /// answer named. A read: see [`conversation`].
     ConversationAttachments(conversation::ConversationImagesRequest),
+    /// Follow one agent session's transcript while it works: a stream of the
+    /// transcript's answers, each read on from the one before. A read: see
+    /// [`conversation::conversation_follow`].
+    ConversationFollow(conversation::ConversationTranscriptRequest),
 }
 
 #[derive(Debug, Eq, PartialEq, Deserialize)]
@@ -894,7 +898,8 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             GatewayRequest::ResolveSession(_)
             | GatewayRequest::ConversationTranscript(_)
             | GatewayRequest::ConversationImages(_)
-            | GatewayRequest::ConversationAttachments(_) => false,
+            | GatewayRequest::ConversationAttachments(_)
+            | GatewayRequest::ConversationFollow(_) => false,
         },
         GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY => match &document.request {
             GatewayRequest::ListSessions => true,
@@ -948,6 +953,9 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
         }
         hmux_ssh_transport::conversation::ATTACHMENTS_REQUEST_VERSION => {
             matches!(document.request, GatewayRequest::ConversationAttachments(_))
+        }
+        hmux_ssh_transport::conversation::FOLLOW_REQUEST_VERSION => {
+            matches!(document.request, GatewayRequest::ConversationFollow(_))
         }
         _ => false,
     }
@@ -2647,6 +2655,22 @@ where
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
             conversation::write_attachments(guard.output_mut(), &answer)?;
+            return Ok(());
+        }
+        FirstDocument::Request {
+            request: GatewayRequest::ConversationFollow(request),
+            ..
+        } => {
+            // No forced-command gate: a read, like the transcript. The stream
+            // holds the output until it ends; nothing else writes to it.
+            let followed = conversation::conversation_follow(
+                catalog,
+                &request,
+                session_identifier,
+                workspace_id,
+                lock_sink(&sink)?.output_mut(),
+            );
+            followed.map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             return Ok(());
         }
         FirstDocument::Refused(refusal) => return Err(refuse(&sink, refusal)),
@@ -6316,16 +6340,94 @@ mod tests {
         ));
     }
 
+    /// Following the transcript is admitted only at its own version, the
+    /// current ceiling, with the transcript question's body; and that
+    /// version admits no other request's body, so a gateway that gives the
+    /// number to another request can never read one as the other.
+    #[test]
+    fn conversation_follow_is_admitted_only_at_its_own_version() {
+        use hmux_ssh_transport::conversation::FOLLOW_REQUEST_VERSION;
+        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, FOLLOW_REQUEST_VERSION);
+        let question = serde_json::json!({
+            "expected_fence": fence(),
+            "limit": 100,
+            "after": {
+                "terminal_epoch": "epoch",
+                "conversation_id": "conversation",
+                "turn_completed_count": 3,
+                "turn_open": true,
+                "runtime_revision": 9,
+                "transcript": { "offset": 4_096, "file": "file-1" },
+            },
+        });
+        let asking = |kind: &str, version: u16, body: serde_json::Value| {
+            let mut request = serde_json::Map::new();
+            request.insert(kind.to_string(), body);
+            classify_first_document(
+                &serde_json::to_vec(&serde_json::json!({
+                    "gateway_request_version": version,
+                    "request": request,
+                }))
+                .unwrap(),
+            )
+        };
+        for version in GATEWAY_REQUEST_VERSION_MINIMUM..=GATEWAY_REQUEST_VERSION_MAXIMUM + 1 {
+            match asking("conversation_follow", version, question.clone()) {
+                FirstDocument::Request {
+                    request: GatewayRequest::ConversationFollow(request),
+                    ..
+                } if version == FOLLOW_REQUEST_VERSION => {
+                    assert_eq!(request.limit, Some(100));
+                    assert_eq!(
+                        request.after.unwrap().transcript.map(|at| at.offset),
+                        Some(4_096)
+                    );
+                }
+                FirstDocument::Refused(refusal) if version != FOLLOW_REQUEST_VERSION => {
+                    assert_eq!(refusal.code, ErrorCode::UnsupportedProtocolVersion);
+                }
+                _ => panic!("conversation_follow at version {version}"),
+            }
+        }
+        let record = serde_json::json!({
+            "expected_fence": fence(),
+            "expected_conversation_id": "conversation",
+            "record": 4_096,
+        });
+        for (kind, body) in [
+            ("conversation_transcript", question.clone()),
+            ("conversation_images", record.clone()),
+            ("conversation_attachments", record),
+            (
+                "resolve_session",
+                serde_json::json!({ "expected_fence": fence() }),
+            ),
+        ] {
+            assert!(
+                matches!(
+                    asking(kind, FOLLOW_REQUEST_VERSION, body),
+                    FirstDocument::Refused(_)
+                ),
+                "{kind} at the follow's version"
+            );
+        }
+        let mut with_path = question;
+        with_path["path"] = "/home/someone/.claude".into();
+        assert!(matches!(
+            asking("conversation_follow", FOLLOW_REQUEST_VERSION, with_path),
+            FirstDocument::Refused(_)
+        ));
+    }
+
     /// A message's images and its pictures attached as files are each
-    /// admitted only at their own version, the attached pictures at the
-    /// current ceiling: a gateway that predates one refuses it as an
-    /// unsupported version, and neither request names a path.
+    /// admitted only at their own version: a gateway that predates one
+    /// refuses it as an unsupported version, and neither request names a
+    /// path.
     #[test]
     fn conversation_images_and_attachments_are_admitted_only_at_their_own_versions() {
         use hmux_ssh_transport::conversation::{
             ATTACHMENTS_REQUEST_VERSION, IMAGE_REQUEST_VERSION,
         };
-        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, ATTACHMENTS_REQUEST_VERSION);
         let record = serde_json::json!({
             "expected_fence": fence(),
             "expected_conversation_id": "conversation",

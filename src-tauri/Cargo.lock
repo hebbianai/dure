@@ -1497,8 +1497,7 @@ name = "dure-agent-transcripts"
 version = "0.1.0"
 dependencies = [
  "dure-provider-profile",
- "notify",
- "serde",
+ "dure-provider-transcript",
 ]
 
 [[package]]
@@ -1688,6 +1687,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dure-hub-protocol",
+ "notify",
  "ruzstd",
  "same-file",
  "serde",

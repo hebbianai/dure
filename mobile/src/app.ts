@@ -125,9 +125,9 @@ import {
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, type SessionView } from "./chat";
+import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
-import { askByRecord } from "./chatImages";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
 import { AGENT_CHAT_PAGE } from "./agentChat";
 import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
@@ -4265,7 +4265,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -4297,18 +4297,10 @@ export function startApp(root: HTMLElement): () => void {
         ...hubChatOffers(session as Partial<HubProbeSession>),
       };
     }
-    // The server is asked by the exact fence, so it is read from the screen
-    // each time: a reconnect after the agent's Host moved brings a new one.
-    const sessionNow = () =>
-      state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session;
-    return {
-      fetch: after => ipc.sshConversationTranscript(source.id, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
-      readImage: askByRecord((conversationId, record, attached) =>
-        ipc.sshConversationImages(source.id, sessionNow(), conversationId, record, attached),
-      ),
-      send: (text, prompt) =>
-        ipc.sshAgentPrompt(source.id, sessionNow(), text, prompt.terminalEpoch, prompt.conversationId),
-    };
+    // The server is asked by the exact fence, read from the screen each time.
+    return serverChatChannel(source.id, () =>
+      state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session,
+    );
   }
 
   /** The chat of this session screen, created on first use and kept across renders. */

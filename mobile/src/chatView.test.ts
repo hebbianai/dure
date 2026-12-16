@@ -15,6 +15,7 @@ import type {
   ConversationTranscriptAnswer,
   WatchNotice,
 } from "./ipc";
+import type { FollowNotice } from "./watchCommands";
 
 /**
  * A session per test: deliveries in flight are held per session for as long
@@ -1465,6 +1466,153 @@ describe("following a working agent's transcript", () => {
     controller?.observe(runtime({ activity: "working", revision: "9" }));
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("following a server's transcript as a stream (#2006)", () => {
+  const working = () => runtime({ activity: "working", revision: "2" });
+  const at = (offset: number) => ({ ...CURSOR, transcript: { offset, file: "file-1" } });
+  const POSITIONED: ConversationTranscriptAnswer = { ...TRANSCRIPT, cursor: at(100) };
+  const appended = (text: string, offset: number): ConversationTranscriptAnswer => ({
+    outcome: "appended",
+    provider: "claude",
+    conversation_id: "conversation-1",
+    entries: [{ role: "agent", text }],
+    history_complete: false,
+    cursor: at(offset),
+  });
+
+  /** A server that opens every stream; `hand` speaks on the newest one. */
+  function streaming() {
+    const notices: ((notice: FollowNotice) => void)[] = [];
+    const stops: ReturnType<typeof vi.fn>[] = [];
+    const follow = vi.fn(async (_after: unknown, onNotice: (notice: FollowNotice) => void) => {
+      notices.push(onNotice);
+      const stop = vi.fn();
+      stops.push(stop);
+      return stop;
+    });
+    const hand = (notice: FollowNotice) => notices[notices.length - 1](notice);
+    return { follow, stops, hand };
+  }
+
+  const rows = (container: HTMLElement) =>
+    [...container.querySelectorAll(".chat__row")].map((row) => row.textContent ?? "");
+
+  it("streams from where the shown read ended and shows each answer as it arrives", async () => {
+    const { follow, hand } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    const { container } = open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).toHaveBeenCalledTimes(1);
+    expect(follow.mock.calls[0][0]).toEqual(at(100));
+
+    hand({ answer: { ...POSITIONED, outcome: "unchanged", entries: [] } });
+    hand({ answer: appended("Reading the build log", 180) });
+    hand({ answer: appended("The linker flag was missing", 260) });
+    await flush();
+    expect(rows(container)).toHaveLength(4);
+    expect(rows(container)[3]).toContain("The linker flag was missing");
+    // The stream carried them: the chat asked nothing more of the server.
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for no stream from a server whose answers name no position", async () => {
+    const { follow } = streaming();
+    open({ fetch: vi.fn(async () => TRANSCRIPT), follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).not.toHaveBeenCalled();
+  });
+
+  it("reads again, rather than joining, an answer to a read the chat has since moved past", async () => {
+    const { follow, hand } = streaming();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(POSITIONED)
+      // The turn moved: a whole read, which ends further on.
+      .mockResolvedValueOnce({ ...TRANSCRIPT, cursor: { ...at(300), turn_completed_count: 2 } })
+      .mockResolvedValueOnce(appended("After the turn", 340));
+    const { container } = open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", turnCompletedCount: "2" }));
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    // The stream read on from offset 100, which no longer ends what is shown.
+    hand({ answer: appended("Read on from before", 180) });
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith({ ...at(300), turn_completed_count: 2 });
+    expect(rows(container).join("\n")).not.toContain("Read on from before");
+    expect(rows(container)[rows(container).length - 1]).toContain("After the turn");
+  });
+
+  it("asks nothing on its interval while the stream answers, and keeps asking while it waits to reopen", async () => {
+    vi.useFakeTimers();
+    const { follow, hand } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow, pollIntervalMs: 15_000 });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    hand({ answer: { ...POSITIONED, outcome: "unchanged", entries: [] } });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // The phone lost its network mid-turn: the stream ended, and until one
+    // is open again the interval keeps the chat moving.
+    hand("ended");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(follow.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("lets go once the agent is idle, with one read for the turn's last answer", async () => {
+    const { follow, stops } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
+    await flush();
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+
+  it("reopens at once and reads to catch up when shown again", async () => {
+    const { follow, stops } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.setVisible(false);
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a server that cannot serve the stream for it no more", async () => {
+    vi.useFakeTimers();
+    const follow = vi.fn(async () => {
+      throw { code: "conversation_server_update_required", message: "older" };
+    });
+    open({ fetch: vi.fn(async () => POSITIONED), follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(follow).toHaveBeenCalledTimes(1);
   });
 });
 
