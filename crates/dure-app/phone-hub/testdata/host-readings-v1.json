@@ -1,6 +1,6 @@
 {
   "hostReadingsVersion": 1,
-  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case.",
+  "about": "Each case is one agent's readings in order, each in the Host's shape (AgentRuntimeStateProjection). due is the episode the alert rule is due to tell (#1246 S3); shows is what the agent's row shows (#1246 S4): the catalog's display state, the flags beside it, and dated, whether a turn moved since the reading before. A case with signOutMove is recovery's record of an expired sign-in it moves, and a step's signOutAgeMs how long that sign-out was seen; such a case pins only shows, since the alert watch reads recovery itself. Read by crates/dure-app/phone-hub/src/attention_tests.rs, row_state_tests.rs, crates/dure-app/control-plane/src/phone_hub/watch_tests.rs and src/lib/agents/hostReadings.test.ts. desktopDiffers says why the desktop's notifier tells something else in that case. chatCases are chat agents, which have no Host (#1246 S4 PR 5): each step is the backend feed's activity record (AgentActivityV1) and the committed rows of the agent's timeline, newest last, and shows the catalog's display state and activityAt, the time of the newest row that marks activity. Rows still streaming and requests still open, which only the desktop counts, are left out. Read by row_state_tests.rs and src/lib/agents/hostReadings.test.ts.",
   "cases": [
     {
       "name": "an approval is told once",
@@ -1213,6 +1213,260 @@
           "shows": {
             "displayState": "blocked",
             "dated": false
+          }
+        }
+      ]
+    }
+  ],
+  "chatCases": [
+    {
+      "name": "a finished chat turn is dated by its last committed row",
+      "steps": [
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "running",
+            "activity": "working",
+            "attention": "none",
+            "turnCompletedSequence": "0"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            }
+          ],
+          "shows": {
+            "displayState": "working",
+            "activityAt": 1765000001100
+          }
+        },
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "none",
+            "turnCompletedSequence": "5"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            },
+            {
+              "type": "provider_evidence",
+              "createdAtMs": 1765000001500
+            },
+            {
+              "type": "message",
+              "role": "assistant",
+              "createdAtMs": 1765000060000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_completed",
+              "createdAtMs": 1765000060100
+            },
+            {
+              "type": "lifecycle",
+              "state": "session_ready",
+              "createdAtMs": 1765000090000
+            },
+            {
+              "type": "history_boundary",
+              "createdAtMs": 1765000095000
+            },
+            {
+              "type": "provider_evidence",
+              "createdAtMs": 1765000099000
+            }
+          ],
+          "shows": {
+            "displayState": "waiting",
+            "activityAt": 1765000060100
+          }
+        }
+      ]
+    },
+    {
+      "name": "a chat agent that waits on an approval or a question",
+      "steps": [
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "approval_required",
+            "turnCompletedSequence": "0",
+            "attentionId": "request-1"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            },
+            {
+              "type": "tool",
+              "createdAtMs": 1765000005000
+            }
+          ],
+          "shows": {
+            "displayState": "blocked",
+            "activityAt": 1765000005000
+          }
+        },
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "input_required",
+            "turnCompletedSequence": "0",
+            "attentionId": "request-2"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            },
+            {
+              "type": "tool",
+              "createdAtMs": 1765000005000
+            },
+            {
+              "type": "reasoning",
+              "createdAtMs": 1765000007000
+            }
+          ],
+          "shows": {
+            "displayState": "input",
+            "activityAt": 1765000007000
+          }
+        }
+      ]
+    },
+    {
+      "name": "a failed chat turn is an error",
+      "steps": [
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "running",
+            "activity": "waiting",
+            "attention": "error",
+            "turnCompletedSequence": "3",
+            "attentionId": "item-9"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_failed",
+              "createdAtMs": 1765000009000
+            }
+          ],
+          "shows": {
+            "displayState": "error",
+            "activityAt": 1765000009000
+          }
+        }
+      ]
+    },
+    {
+      "name": "a chat agent starting, and one whose provider exited",
+      "steps": [
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "starting",
+            "activity": "waiting",
+            "attention": "none",
+            "turnCompletedSequence": "0"
+          },
+          "rows": [],
+          "shows": {
+            "displayState": "connecting",
+            "activityAt": null
+          }
+        },
+        {
+          "activity": {
+            "interactionSessionId": "conversation-1",
+            "timelineEpoch": "epoch-1",
+            "lifecycle": "exited",
+            "activity": "waiting",
+            "attention": "none",
+            "turnCompletedSequence": "5"
+          },
+          "rows": [
+            {
+              "type": "message",
+              "role": "user",
+              "createdAtMs": 1765000001000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_started",
+              "createdAtMs": 1765000001100
+            },
+            {
+              "type": "provider_evidence",
+              "createdAtMs": 1765000001500
+            },
+            {
+              "type": "message",
+              "role": "assistant",
+              "createdAtMs": 1765000060000
+            },
+            {
+              "type": "lifecycle",
+              "state": "turn_completed",
+              "createdAtMs": 1765000060100
+            }
+          ],
+          "shows": {
+            "displayState": "exited",
+            "activityAt": 1765000060100
           }
         }
       ]

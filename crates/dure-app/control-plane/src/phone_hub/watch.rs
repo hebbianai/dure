@@ -440,10 +440,17 @@ impl Watch {
             self.chats = None;
             self.untold.clear();
         }
-        // One that failed starts over, with a list of every agent.
-        if alerting.is_some() && self.chats.as_ref().is_none_or(ChatFeed::ended) {
+        // One that failed starts over, with a list of every agent. It writes
+        // the hub's chat rows too, so they need no feed of their own.
+        if let Some(now) = alerting.as_ref()
+            && self.chats.as_ref().is_none_or(ChatFeed::ended)
+        {
             let changes = self.conversations.notifications();
-            self.chats = Some(ChatFeed::open(Arc::clone(&self.store), changes));
+            self.chats = Some(ChatFeed::open(
+                Arc::clone(&self.store),
+                changes,
+                Some((Arc::clone(&now.rows), Writer::Alerts)),
+            ));
         }
         self.alerting = alerting;
         self.pass = WatchPass::default();

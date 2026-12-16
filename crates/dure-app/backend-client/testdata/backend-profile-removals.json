@@ -1,0 +1,123 @@
+{
+  "accepted": [
+    {
+      "fileName": "build-box-1765900000000.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1765900000000
+      },
+      "removal": {
+        "profileId": "build-box",
+        "removedAtMs": 1765900000000
+      }
+    },
+    {
+      "fileName": "gpu-box-0.json",
+      "entry": {
+        "profileId": "gpu-box",
+        "removedAtMs": 0
+      },
+      "removal": {
+        "profileId": "gpu-box",
+        "removedAtMs": 0
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "fileName": "build-box-1.json",
+      "source": "{not json"
+    },
+    {
+      "name": "a name that isn't its fields",
+      "fileName": "gpu-box-1.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "a name with another time",
+      "fileName": "build-box-2.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "a name without .json",
+      "fileName": "build-box-1",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "a time with a leading zero in its name",
+      "fileName": "build-box-01.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "an unknown field",
+      "fileName": "build-box-1.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1,
+        "host": "build-box"
+      }
+    },
+    {
+      "name": "no time",
+      "fileName": "build-box-.json",
+      "entry": {
+        "profileId": "build-box"
+      }
+    },
+    {
+      "name": "an invalid profile ID",
+      "fileName": "Build-Box-1.json",
+      "entry": {
+        "profileId": "Build-Box",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "a profile ID that leaves the directory",
+      "fileName": "..-1.json",
+      "entry": {
+        "profileId": "..",
+        "removedAtMs": 1
+      }
+    },
+    {
+      "name": "a negative time",
+      "fileName": "build-box--1.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": -1
+      }
+    },
+    {
+      "name": "a time that isn't a whole number",
+      "fileName": "build-box-1.5.json",
+      "entry": {
+        "profileId": "build-box",
+        "removedAtMs": 1.5
+      }
+    },
+    {
+      "name": "a list of removals",
+      "fileName": "build-box-1.json",
+      "entry": [
+        {
+          "profileId": "build-box",
+          "removedAtMs": 1
+        }
+      ]
+    }
+  ]
+}

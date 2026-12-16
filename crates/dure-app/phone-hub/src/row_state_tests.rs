@@ -149,3 +149,57 @@ fn unreadable_held_messages_cost_nothing_else() {
     assert_eq!(shown.display_state, RowState::Input);
     assert_eq!(shown.held_prompts, None);
 }
+
+/// The table's chat agents, which have no Host (`chatCases`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatVectors {
+    chat_cases: Vec<ChatCase>,
+}
+
+#[derive(Deserialize)]
+struct ChatCase {
+    name: String,
+    steps: Vec<ChatStep>,
+}
+
+#[derive(Deserialize)]
+struct ChatStep {
+    activity: ChatActivity,
+    rows: Vec<TimelineMark>,
+    shows: ChatShows,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatShows {
+    display_state: String,
+    activity_at: Option<u64>,
+}
+
+/// Every chat step of the shared table shows what it says: the state of
+/// the feed's activity, by the same rule as a Host's reading, and the time
+/// of the newest committed row that marks activity. A finished turn has the
+/// time of its last row, as the desktop dates it, so a card dismissed with
+/// the app open stays dismissed when the hub serves the row.
+#[test]
+fn a_chat_row_shows_what_the_shared_table_says() {
+    let vectors: ChatVectors =
+        serde_json::from_str(include_str!("../testdata/host-readings-v1.json")).unwrap();
+    assert!(vectors.chat_cases.len() >= 4);
+    for case in vectors.chat_cases {
+        for (number, step) in case.steps.iter().enumerate() {
+            let shown = shows(&chat_reading(&step.activity), None);
+            assert!(
+                !shown.signed_out && !shown.switching_account && !shown.terminal_dialog,
+                "{}, step {number}: a chat agent has no Host wait",
+                case.name
+            );
+            let told = ChatShows {
+                display_state: shown.display_state.as_str().to_owned(),
+                activity_at: chat_activity_at(&step.rows),
+            };
+            assert_eq!(told, step.shows, "{}, step {number}", case.name);
+        }
+    }
+}

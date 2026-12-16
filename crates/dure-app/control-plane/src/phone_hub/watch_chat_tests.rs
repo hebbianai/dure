@@ -754,3 +754,182 @@ async fn an_episode_with_too_long_a_name_is_let_go() {
     watched.heard_wait(&chat, request).await;
     assert_eq!(watched.pass().await, []);
 }
+
+/// This box's chat agents, as the backend would list them.
+struct ChatList(Vec<String>);
+
+impl dure_phone_hub::host::ChatAgents for ChatList {
+    fn list(
+        &self,
+        _: &dure_phone_hub::layout::SidebarLayout,
+        _: Duration,
+    ) -> dure_phone_hub::host::ListedChats {
+        dure_phone_hub::host::ListedChats {
+            agents: self
+                .0
+                .iter()
+                .map(|agent_id| dure_phone_hub::layout::ChatAgent {
+                    agent_id: agent_id.clone(),
+                    backend_profile_id: "local".into(),
+                    provider_id: OTHER.into(),
+                    name: None,
+                })
+                .collect(),
+            unread: None,
+        }
+    }
+
+    fn find(
+        &self,
+        _: &str,
+        _: Duration,
+    ) -> Result<Option<dure_phone_hub::layout::ChatAgent>, String> {
+        Ok(None)
+    }
+}
+
+impl Watched {
+    /// The chat agent `name`'s row as a phone lists it.
+    async fn chat_row(&self, name: &str) -> Option<SessionPresentation> {
+        let sessions = {
+            let hosting = self.hosts.state.phone_hub.hosting.lock().await;
+            let hosting = hosting.as_ref().expect("the hub hosts");
+            hosting.local_sessions(
+                Arc::new(Census(Vec::new())),
+                Arc::new(ChatList(vec![name.to_owned()])),
+                Arc::new(NoUnplacedAgents),
+                Arc::new(NoAgentRecovery),
+            )
+        };
+        let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
+            .await
+            .unwrap();
+        catalog
+            .chat_sessions
+            .into_iter()
+            .find(|row| row.agent_id == name)
+            .and_then(|row| row.presentation)
+    }
+
+    /// The chat agent `name`'s row once it shows `state`: its state and
+    /// activity time.
+    async fn chat_row_reads(&self, name: &str, state: &str) -> (String, Option<u64>) {
+        once("the chat row", || async {
+            self.chat_row(name)
+                .await
+                .filter(|row| row.display_state.as_deref() == Some(state))
+                .map(|row| (state.to_owned(), row.activity_at))
+        })
+        .await
+    }
+}
+
+/// A chat agent's row shows its state with the app closed, from the feed the
+/// alert watch reads, dated by its timeline's newest committed row: a turn
+/// that finished has the time of its last row, as the desktop dates it, not
+/// the time the hub read it (S4 PR 5). While the watch writes the rows, the
+/// rows' reader opens no feed of its own: one feed. And the store dates a
+/// row from the newest rows only, newest first, as many as asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_agents_row_shows_what_the_watchs_feed_tells() {
+    let mut watched = Watched::with_chats().await;
+    let rows = Arc::clone(&watched.alerting().rows);
+    once("the watch's feed", || async {
+        rows.chats_written_by(Writer::Alerts).then_some(())
+    })
+    .await;
+    let mut live = crate::phone_hub::LiveStates::new();
+    assert_eq!(watched.chat_row("c").await, None);
+    watched
+        .pass
+        .read(
+            &watched.hosts.state,
+            &mut [&mut watched.watch as &mut dyn HostReader, &mut live],
+        )
+        .await
+        .unwrap();
+
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.did_at(&watched, &[Did::Started("s-1")], 1_000_100)
+        .await;
+    assert_eq!(
+        watched.chat_row_reads("c", "working").await,
+        ("working".to_owned(), Some(1_000_100))
+    );
+    chat.did_at(&watched, &[Did::Finished("f-1")], 1_000_200)
+        .await;
+    let turn = chat.turn(&watched).await;
+    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+    watched.later(MINUTE);
+    assert_eq!(
+        watched.chat_row_reads("c", "waiting").await,
+        ("waiting".to_owned(), Some(1_000_200)),
+        "the finished turn's last row, however late it is read"
+    );
+    assert!(!rows.chats_written_by(Writer::Rows), "a second feed");
+
+    // Rows newer by their sequence but older by their time: the newest five
+    // are read, never the one older than them.
+    for id in ["s-2", "s-3", "s-4", "s-5", "s-6"] {
+        chat.did_at(&watched, &[Did::Started(id)], 900_000).await;
+    }
+    let marks = watched
+        .hosts
+        .state
+        .store
+        .agent_timeline_tail_marks(
+            &chat.binding.interaction_session_id,
+            &chat.binding.timeline_epoch,
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        marks
+            .iter()
+            .map(|mark| mark.created_at_ms)
+            .collect::<Vec<_>>(),
+        [900_000; 5]
+    );
+}
+
+/// With no phone taking alerts, the rows' reader reads the chat agents
+/// itself, for a phone that asked for the catalog, and lets the alert
+/// watch's feed take over once that runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_takes_no_alerts_reads_its_chat_agents_rows() {
+    let mut watched = Watched::hosting().await;
+    watched
+        .alerting()
+        .registry
+        .register("phone".into())
+        .unwrap();
+    let mut chat = Chat::join(&watched, "c").await;
+    let mut live = crate::phone_hub::LiveStates::new();
+    assert_eq!(watched.chat_row("c").await, None, "nobody asked yet");
+    watched
+        .pass
+        .read(
+            &watched.hosts.state,
+            &mut [&mut live as &mut dyn HostReader],
+        )
+        .await
+        .unwrap();
+    let rows = Arc::clone(&watched.alerting().rows);
+    once("the rows' own feed", || async {
+        rows.chats_written_by(Writer::Rows).then_some(())
+    })
+    .await;
+    chat.did_at(&watched, &[Did::Started("s-1")], 1_000_100)
+        .await;
+    assert_eq!(
+        watched.chat_row_reads("c", "working").await,
+        ("working".to_owned(), Some(1_000_100))
+    );
+    drop(live);
+    once("the feed's end", || async {
+        (!rows.chats_written_by(Writer::Rows)).then_some(())
+    })
+    .await;
+    assert_eq!(watched.chat_row("c").await, None, "no feed tells it");
+}
