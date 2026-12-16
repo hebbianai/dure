@@ -8,9 +8,9 @@ import {
   normalizeSshConfigAlias,
   sameSshHostAddress,
   type SshConfigHostDraft,
-  type SshHostAddress,
   sshConfigHostDraft,
   sshConfigRoute,
+  sshHostAddressText,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
@@ -20,7 +20,11 @@ import {
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
+import {
+  resolveSshConfigAlias,
+  type SshAliasDestination,
+  sshAliasProxyName,
+} from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
@@ -59,8 +63,6 @@ import {
 
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
-
-const shownAddress = ({ user, host, port }: SshHostAddress) => `${user}@${host}:${port}`;
 
 export function AddSshHostDialog({
   existing,
@@ -202,7 +204,7 @@ export function AddSshHostDialog({
     if (!alias || !following || !aliasNow || aliasNow.accepted) {
       return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
     }
-    const previous = shownAddress(following);
+    const previous = sshHostAddressText(following);
     if (!sameSshHostAddress(aliasNow.address, following)) {
       return t("ssh.hostDialog.aliasMoved", { alias, previous });
     }
@@ -345,12 +347,19 @@ export function AddSshHostDialog({
               alias && (
                 <>
                   {aliasSays()}{" "}
+                  {aliasNow?.proxy && (
+                    <>
+                      {t("ssh.hostDialog.aliasRoute", {
+                        route: sshAliasProxyName(aliasNow.proxy),
+                      })}{" "}
+                    </>
+                  )}
                   {following &&
                     aliasNow?.accepted &&
                     !sameSshHostAddress(aliasNow.address, following) && (
                       <>
                         {t("ssh.hostDialog.aliasReaches", {
-                          address: shownAddress(aliasNow.address),
+                          address: sshHostAddressText(aliasNow.address),
                         })}{" "}
                       </>
                     )}

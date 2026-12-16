@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshConfigScan, SshHostConfig } from "@/types";
 
@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   sshSecretSet: vi.fn(),
   openTerminalPanel: vi.fn(),
   routeCheck: vi.fn(),
+  routeRead: vi.fn(),
   remotePortsSupported: vi.fn(),
 }));
 
@@ -58,6 +59,7 @@ vi.mock("@/lib/agents/sshHostRemovalPlan", async (original) => ({
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
   ...(await original<typeof import("@/lib/ssh/sshConfigAliasRoute")>()),
   resolveSshConfigAlias: mocks.routeCheck,
+  readSshConfigAliasRoute: mocks.routeRead,
 }));
 
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
@@ -165,6 +167,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     mocks.sshCredentialClaimStage.mockResolvedValue(undefined);
     mocks.sshSecretSet.mockResolvedValue(undefined);
     mocks.routeCheck.mockResolvedValue(undefined);
+    mocks.routeRead.mockResolvedValue(undefined);
     mocks.remotePortsSupported.mockResolvedValue(false);
     await durableAppStorage.flush();
     localStorage.clear();
@@ -876,6 +879,86 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     expect(mocks.routeCheck).toHaveBeenCalledWith("gate1");
     expect(useStore.getState().sshHosts).toEqual([]);
     expect(mocks.openTerminalPanel).not.toHaveBeenCalled();
+  });
+
+  it("names where each alias goes before it is clicked, and says which this computer can't follow", async () => {
+    const bastion = { kind: "jump", hops: ["bastion", "second"] } as const;
+    const gate1 = { host: "10.0.0.1", port: 22, user: "ubuntu", knownHostsName: "gate1" };
+    mocks.routeRead.mockImplementation(async (alias: string) =>
+      alias === "gate1"
+        ? { kind: "follows", destination: { address: gate1, accepted: true, proxy: bastion } }
+        : {
+            kind: "refused",
+            address: { host: "clink.internal", port: 22, user: "me" },
+            proxy: { kind: "command" },
+            detail: "it connects through ProxyCommand",
+          },
+    );
+    render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+    const via = (route: string) => t("ssh.aliasRoute.via", { route });
+
+    const gate = configRow("ubuntu@10.0.0.1:22");
+    await within(gate).findByText(via("ProxyJump bastion → second"));
+    expect(within(gate).getByRole("button", { name: t("ssh.hosts.connect") })).toBeTruthy();
+    expect(within(gate).queryByText(t("ssh.aliasRoute.unsupported"))).toBeNull();
+
+    // `ssh -G` resolves another address than the config file's block gives.
+    const clink = configRow("me@clink.example.com:22");
+    await within(clink).findByText(`me@clink.internal:22 ${via("ProxyCommand")}`);
+    expect(within(clink).getByText(t("ssh.aliasRoute.unsupported"))).toBeTruthy();
+    expect(within(clink).queryByRole("button", { name: t("ssh.hosts.connect") })).toBeNull();
+    expect(mocks.routeRead.mock.calls.map(([alias]) => alias).sort()).toEqual(["clink", "gate1"]);
+  });
+
+  it("compares where an alias goes with its registered Host, not the config file's block", async () => {
+    // Registered where the alias led then: a Match block the scan can't read.
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      host: "10.0.0.9",
+    };
+    useStore.setState({ sshHosts: [host] });
+    const reached = (address: string) => ({
+      kind: "follows",
+      destination: {
+        address: { host: address, port: 22, user: "ubuntu" },
+        accepted: true,
+        proxy: null,
+      },
+    });
+    mocks.routeRead.mockImplementation(async (alias: string) =>
+      alias === "gate1" ? reached("10.0.0.9") : undefined,
+    );
+    const { unmount } = render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+    const row = () => configRow("ubuntu@10.0.0.1:22");
+    await waitFor(() => expect(mocks.routeRead).toHaveBeenCalledWith("gate1"));
+    // Let the answer land before looking for what it would add.
+    await act(async () => {});
+    expect(within(row()).getByText(t("ssh.hosts.registered"))).toBeTruthy();
+    expect(row().textContent).not.toContain("10.0.0.9");
+    unmount();
+
+    // The alias has moved since.
+    mocks.routeRead.mockImplementation(async (alias: string) =>
+      alias === "gate1" ? reached("10.0.0.7") : undefined,
+    );
+    render(<SshPane />);
+    await screen.findByText("~/.ssh/config");
+    await within(row()).findByText("ubuntu@10.0.0.7:22");
+  });
+
+  it("names the route an alias goes through in the Host dialog", async () => {
+    const draft = sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser);
+    mocks.routeCheck.mockResolvedValue({
+      address: { host: "10.0.0.1", port: 22, user: "ubuntu" },
+      accepted: true,
+      proxy: { kind: "jump", hops: ["bastion", "second"] },
+    });
+    render(<AddSshHostDialog prefill={draft} onClose={vi.fn()} />);
+    const sentence = t("ssh.hostDialog.aliasRoute", { route: "ProxyJump bastion → second" });
+    await screen.findByText((_, element) => element?.tagName === "P" && (element.textContent ?? "").includes(sentence));
   });
 
   it("설정 파일 호스트를 등록 목록에 떨어뜨리면 등록된다", async () => {

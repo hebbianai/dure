@@ -1279,6 +1279,32 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     assert_eq!((&private["accepted"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
 }
 
+/// The route the app names for an alias: its jump hosts in order, a command
+/// without its text, or none.
+#[test]
+fn an_alias_report_names_the_route_it_goes_through() {
+    let lab = Lab::start();
+    lab.configure(
+        "Host chain.lab\n ProxyJump jump,ops@second:2200\n\
+         Host commanded.example\n HostName 127.0.0.1\n ProxyCommand nc %h %p\n\
+         Host direct.example\n HostName 127.0.0.1",
+    );
+    let report = |alias: &str| {
+        serde_json::to_value(lab.local().alias_route(alias, None).unwrap()).unwrap()
+    };
+    let chain = report("chain.lab");
+    assert_eq!(
+        chain["proxy"],
+        json!({ "kind": "jump", "hops": ["jump", "ops@second:2200"] })
+    );
+    assert_eq!(chain["refusal"], serde_json::Value::Null);
+    assert_eq!(report("db.lab")["proxy"], json!({ "kind": "jump", "hops": ["jump"] }));
+    assert_eq!(report("commanded.example")["proxy"], json!({ "kind": "command" }));
+    let direct = report("direct.example");
+    assert_eq!(direct["proxy"], serde_json::Value::Null);
+    assert_eq!((&direct["host"], &direct["port"]), (&json!("127.0.0.1"), &json!(22)));
+}
+
 /// A key question about `opts`' Host, as the app asks it: where the Host is
 /// and how it is reached, without its login.
 fn question(opts: &SshOptions) -> KeyQuestion {

@@ -25,13 +25,16 @@ import {
   readSshConfigHostDragData,
   serializeSshHostDraft,
   sshConfigHostDraft,
+  sshHostAddressText,
 } from "@/lib/ssh/sshConfigRegistration";
+import { sshAliasRowNote } from "@/lib/ssh/sshConfigAliasRoute";
 import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
+import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
@@ -196,6 +199,7 @@ export function SshPane() {
     });
   };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
+  const aliasRoutes = useSshConfigAliasRoutes(scan);
   const [dropActive, setDropActive] = useState(false);
 
   /** ~/.ssh/config 스캔 — 읽기 전용이라 실패하면 폴더만 안 보이면 된다. */
@@ -472,7 +476,7 @@ export function SshPane() {
                       "group/ssh group/label flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
                       "hover:bg-glass-tint-hover",
                     )}
-                    data-ssh-host={`${h.user}@${h.host}:${h.port}`}
+                    data-ssh-host={sshHostAddressText(h)}
                     // 행이 포커스를 못 받으면 키보드 사용자는 터미널을 열 수도,
                     // 우클릭 메뉴(편집·제거·원격 프로젝트 추가)를 부를 수도 없다.
                     // 사이드바의 다른 클릭 가능한 행들과 같은 계약이다.
@@ -592,13 +596,15 @@ export function SshPane() {
                 file.hosts.map((h) => {
                   const draft = draftFor(h);
                   const registered = findRegisteredHost(sshHosts, draft);
+                  // Where the alias goes, beside the address the row stands for.
+                  const note = sshAliasRowNote(h.alias, aliasRoutes.get(h.alias), registered ?? draft);
                   return (
                     <ContextMenu key={`${file.path}:${h.alias}`}>
                       <ContextMenuTrigger asChild>
                         <div
                           draggable
                           className="group/ssh flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none"
-                          data-ssh-host={`${draft.user}@${draft.host}:${draft.port}`}
+                          data-ssh-host={sshHostAddressText(draft)}
                           role="button"
                           tabIndex={0}
                           onKeyDown={(event) => {
@@ -613,23 +619,35 @@ export function SshPane() {
                               SSH_CONFIG_HOST_DRAG_TYPE,
                               serializeSshHostDraft(draft),
                             );
-                            e.dataTransfer.setData(
-                              "text/plain",
-                              `${draft.user}@${draft.host}:${draft.port}`,
-                            );
+                            e.dataTransfer.setData("text/plain", sshHostAddressText(draft));
                             e.dataTransfer.effectAllowed = "copy";
                           }}
                           onDragEnd={() => setDropActive(false)}
                         >
                           <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
                           <OverflowRevealText text={h.alias}
+                            // Something stands after the name.
+                            inline={registered !== undefined || note.detail !== undefined || note.refusal !== undefined}
                             className="min-w-0 text-xs leading-none text-sidebar-foreground" />
                           {registered && (
                             // This config destination also has a registered projection.
-                            <span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+                            <span className="shrink-0 text-2xs text-muted-foreground">
                               {t("ssh.hosts.registered")}
                             </span>
                           )}
+                          {note.detail && (
+                            // Takes only the room the name leaves, and fades where it is cut.
+                            <OverflowRevealText text={note.detail} inline
+                              className="min-w-0 flex-1 basis-0 text-2xs text-muted-foreground" />
+                          )}
+                          {note.refusal ? (
+                            // A state, so it never truncates; the tooltip says why.
+                            <Titled title={note.refusal}>
+                              <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
+                                {t("ssh.aliasRoute.unsupported")}
+                              </span>
+                            </Titled>
+                          ) : (
                           <Button
                             type="button"
                             variant="ghost"
@@ -643,6 +661,7 @@ export function SshPane() {
                           >
                             {t("ssh.hosts.connect")}
                           </Button>
+                          )}
                         </div>
                       </ContextMenuTrigger>
                       <ContextMenuContent className="w-56">
