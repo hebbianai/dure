@@ -149,6 +149,12 @@ export interface NeedsYouCard {
 	 * card opens the agent, where the person answers.
 	 */
 	readonly approval?: PendingApproval;
+	/**
+	 * The server the agent runs on, as the shared row facets name its machine:
+	 * where the person acts on it. Absent for an agent on the computer and for
+	 * a server no name is known for.
+	 */
+	readonly server?: string;
 }
 
 /** One agent's result for the person, in home's Has a result section. */
@@ -244,7 +250,9 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 		if (need.reason !== "unexpected_exit" && !view.row.source.session.ready)
 			continue;
 		const approval = need.reason === "approval" ? answerableApproval(view) : undefined;
-		cards.push({ view, status, ...(approval ? { approval } : {}) });
+		const { environment, machine } = spacesRowFacets(view);
+		const server = environment === "ssh" ? machine.label : undefined;
+		cards.push({ view, status, ...(approval ? { approval } : {}), ...(server ? { server } : {}) });
 	}
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }

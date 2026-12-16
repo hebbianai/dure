@@ -668,6 +668,7 @@ export const en: Record<string, string> = {
   "home.needsYou.error": "Reported an error",
   "home.needsYou.unexpectedExit": "Exited unexpectedly",
   "home.needsYou.signInExit": "Exited at sign-in. Sign in again on the computer",
+  "home.needsYou.signInExitServer": "Exited at sign-in. Sign in again on {server}",
   "home.finished.title": "Has a result",
   "home.finished.dismiss": "Dismiss result from {agent}",
   "home.row.manages": "Manages {n}",
