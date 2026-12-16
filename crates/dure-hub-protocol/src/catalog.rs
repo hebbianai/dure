@@ -108,11 +108,12 @@ pub struct HubCatalogEntry {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paste_images: bool,
     /// What the Host recorded when this session's provider exited on its
-    /// own, copied from the session descriptor in `entry_from`. It is an
-    /// Hmux fact, so it reaches the phone whether or not the desktop's
-    /// screen is running. A stop someone asked for leaves none. Absent from
-    /// older desktops and from remote sessions; an older phone ignores it,
-    /// so the catalog version stays.
+    /// own, copied from the session descriptor in `entry_from`, or for a
+    /// session on a server from that server's listing. It is an Hmux fact,
+    /// so it reaches the phone whether or not the desktop's screen is
+    /// running. A stop someone asked for leaves none. Absent from older
+    /// desktops and from servers whose `hmux` predates the failure listing;
+    /// an older phone ignores it, so the catalog version stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<SessionFailureSummary>,
     /// 이 세션이 어느 상자에 있는지. 허브가 여러 상자를 합쳐 보여주므로, 폰은

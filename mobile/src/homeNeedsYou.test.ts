@@ -215,6 +215,35 @@ describe("needsYou", () => {
 		expect(cardsOf([session("crashed", "exited", { ready: false, failure: exitOf("crashed") })], false)).toEqual([]);
 	});
 
+	/** #2014: a session on one of the computer's servers carries that
+	 * server's exit record the same way, and a server whose `hmux` predates
+	 * it sends none, which leaves the row as it was. */
+	it("lists an agent on a server that exited on its own, and nothing for a server that sent no record", () => {
+		const onServer = (id: string, patch: Partial<HubProbeSession> = {}): HubProbeSession => ({
+			...session(id, "exited", {
+				ready: false,
+				lifecycle: "exited",
+				box_id: "build-box",
+				box_label: "Build box",
+				conversation: false,
+				approval_answer: false,
+				...patch,
+			}),
+			// The computer's screen draws no state for a server's session.
+			presentation: undefined,
+		});
+		const cards = cardsOf([
+			onServer("crashed", { failure: exitOf("crashed") }),
+			onServer("signed-out", { failure: exitOf("signed-out", "provider_exited_at_sign_in") }),
+			onServer("older-server"),
+		]);
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind])).toEqual([
+			["crashed", "unexpected_exit"],
+			["signed-out", "sign_in_exit"],
+		]);
+		expect(cards[0].view).toMatchObject({ kind: "ssh", hostId: "build-box", hostLabel: "Build box" });
+	});
+
 	it("leaves out agents that cannot be opened now", () => {
 		expect(cardsOf([session("gone", "blocked", { ready: false })])).toEqual([]);
 		expect(cardsOf([session("offline", "blocked")], false)).toEqual([]);

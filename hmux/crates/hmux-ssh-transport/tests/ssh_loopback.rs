@@ -24,12 +24,12 @@ use hmux_session_protocol::{
 use hmux_ssh_transport::conversation::{self, ConversationImagesRequest, ImagesAnswerLimits};
 use hmux_ssh_transport::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, RemoteHostLiveness, RemoteSessionClass,
-    RemoteSessionInputRequest, RemoteUnpresentedCreationAbandonRequest, SessionRetirementPolicy,
-    SessionRetirementReceiptReason, SessionRetirementReceiptState, SshAuthentication, SshEndpoint,
-    SshExecConfig, SshExecDialer, SshTransportError, abandon_unpresented_creation_over_ssh,
-    execute_bounded_over_ssh, list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
-    observe_server_host_key, reconcile_managed_stop_over_ssh, stop_managed_over_ssh,
-    write_session_input_over_ssh,
+    RemoteSessionFailure, RemoteSessionInputRequest, RemoteUnpresentedCreationAbandonRequest,
+    SessionRetirementPolicy, SessionRetirementReceiptReason, SessionRetirementReceiptState,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshTransportError,
+    abandon_unpresented_creation_over_ssh, execute_bounded_over_ssh, list_sessions_over_ssh,
+    list_sessions_with_facts_over_ssh, observe_server_host_key, reconcile_managed_stop_over_ssh,
+    stop_managed_over_ssh, write_session_input_over_ssh,
 };
 use russh::keys::{Algorithm, HashAlg, PrivateKey, ssh_key};
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Server, Session, VerifiedPublicKey};
@@ -60,10 +60,15 @@ enum Behaviour {
     NotInstalled,
     /// Answer the gateway's versioned catalog request, then exit cleanly.
     Catalog,
-    /// Answer the session-facts catalog used for remote Host rehost decisions.
+    /// Answer every listing a current gateway serves: catalog v5 with each
+    /// session's failure record, v4 and the shipped v3.
     CatalogWithSessionFacts,
+    /// A gateway that predates the failure listing: it refuses request 17 by
+    /// version and answers request 6 with catalog v4.
+    CatalogWithGatewayBuild,
     /// Answer the already-shipped v3 session-facts shape, before the gateway
-    /// build id was added to that same catalog version.
+    /// build id was added to that same catalog version, and refuse every
+    /// newer listing by version.
     CatalogWithShippedSessionFacts,
     /// Answer the proof-gated unpresented creation abandon request.
     AbandonUnpresentedCreation,
@@ -123,7 +128,6 @@ struct Observed {
     request_bytes: Arc<Mutex<Vec<u8>>>,
     request_documents: Arc<Mutex<Vec<Vec<u8>>>>,
     catalog_answered: Arc<AtomicBool>,
-    catalog_answers: Arc<AtomicUsize>,
     /// TCP connections the server has accepted.
     connections: Arc<AtomicUsize>,
     /// Exec channels the client has closed.
@@ -265,6 +269,7 @@ impl Handler for FakeGateway {
             | Behaviour::BoundedCommandStall => {}
             Behaviour::Catalog
             | Behaviour::CatalogWithSessionFacts
+            | Behaviour::CatalogWithGatewayBuild
             | Behaviour::CatalogWithShippedSessionFacts
             | Behaviour::AbandonUnpresentedCreation
             | Behaviour::SessionInput
@@ -285,8 +290,10 @@ impl Handler for FakeGateway {
                         request.len() == length + 4
                     })
                     .unwrap_or(false);
-                let multiple_answers =
-                    matches!(self.behaviour, Behaviour::CatalogWithShippedSessionFacts);
+                let multiple_answers = matches!(
+                    self.behaviour,
+                    Behaviour::CatalogWithGatewayBuild | Behaviour::CatalogWithShippedSessionFacts
+                );
                 if complete
                     && (multiple_answers
                         || !self.observed.catalog_answered.swap(true, Ordering::AcqRel))
@@ -296,7 +303,6 @@ impl Handler for FakeGateway {
                         request.clear();
                     }
                     drop(request);
-                    let answer_index = self.observed.catalog_answers.fetch_add(1, Ordering::AcqRel);
                     self.observed
                         .request_documents
                         .lock()
@@ -305,6 +311,7 @@ impl Handler for FakeGateway {
                     let request_version = matches!(
                         self.behaviour,
                         Behaviour::CatalogWithSessionFacts
+                            | Behaviour::CatalogWithGatewayBuild
                             | Behaviour::CatalogWithShippedSessionFacts
                     )
                     .then(|| {
@@ -317,18 +324,24 @@ impl Handler for FakeGateway {
                             .as_u64()
                             .expect("gateway request version")
                     });
-                    if matches!(self.behaviour, Behaviour::CatalogWithShippedSessionFacts)
-                        && answer_index == 0
+                    let newest_listing = match self.behaviour {
+                        Behaviour::CatalogWithGatewayBuild => 16,
+                        Behaviour::CatalogWithShippedSessionFacts => 5,
+                        _ => u64::MAX,
+                    };
+                    if let Some(refused) =
+                        request_version.filter(|&version| version > newest_listing)
                     {
-                        assert_eq!(request_version, Some(6));
                         let response = serde_json::to_value(WireFrame {
                             protocol_version: PROTOCOL_V1,
                             frame_id: 1,
                             body: FrameBody::Error(ErrorFrame {
                                 origin_code: None,
                                 code: ErrorCode::UnsupportedProtocolVersion,
-                                message: "this gateway serves gateway_request_version 1..=5, not 6"
-                                    .into(),
+                                message: format!(
+                                    "this gateway serves gateway_request_version \
+                                     1..={newest_listing}, not {refused}"
+                                ),
                                 retry: RetryPosture::Never,
                                 required_capability: None,
                                 supported_versions: None,
@@ -374,14 +387,15 @@ impl Handler for FakeGateway {
                             }
                         }),
                         Behaviour::CatalogWithSessionFacts
+                        | Behaviour::CatalogWithGatewayBuild
                         | Behaviour::CatalogWithShippedSessionFacts => {
-                            let request_version = request_version.expect("catalog request version");
-                            let catalog_version = if request_version == 6 {
-                                4
-                            } else {
-                                assert_eq!(request_version, 4);
-                                3
-                            };
+                            let catalog_version =
+                                match request_version.expect("catalog request version") {
+                                    17 => 5,
+                                    6 => 4,
+                                    4 => 3,
+                                    other => panic!("no listing at request version {other}"),
+                                };
                             let mut document = serde_json::json!({
                                 "gateway_catalog_version": catalog_version,
                                 "session": {
@@ -405,8 +419,15 @@ impl Handler for FakeGateway {
                                     "host_liveness": "live"
                                 }
                             });
-                            if catalog_version == 4 {
+                            if catalog_version >= 4 {
                                 document["gateway_build_id"] = "build-current".into();
+                            }
+                            if catalog_version == 5 {
+                                document["session"]["failure"] = serde_json::json!({
+                                    "code": "provider_exited_at_sign_in",
+                                    "terminal_epoch": "terminal-epoch",
+                                    "occurred_unix_ms": "1700000000000",
+                                });
                             }
                             document
                         }
@@ -647,10 +668,11 @@ fn start(behaviour: Behaviour) -> Fixture {
 }
 
 fn start_with_delays(behaviour: Behaviour, delays: GatewayDelays) -> Fixture {
-    let connections = if matches!(behaviour, Behaviour::CatalogWithShippedSessionFacts) {
-        2
-    } else {
-        1
+    // One connection for each listing a gateway refuses before it answers.
+    let connections = match behaviour {
+        Behaviour::CatalogWithShippedSessionFacts => 3,
+        Behaviour::CatalogWithGatewayBuild => 2,
+        _ => 1,
     };
     serve(behaviour, delays, connections)
 }
@@ -681,7 +703,6 @@ fn serve(behaviour: Behaviour, delays: GatewayDelays, connections: usize) -> Fix
         request_bytes: Arc::new(Mutex::new(Vec::new())),
         request_documents: Arc::new(Mutex::new(Vec::new())),
         catalog_answered: Arc::new(AtomicBool::new(false)),
-        catalog_answers: Arc::new(AtomicUsize::new(0)),
         connections: Arc::new(AtomicUsize::new(0)),
         channels_closed: Arc::new(AtomicUsize::new(0)),
     };
@@ -999,6 +1020,14 @@ fn session_facts_catalog_crosses_a_real_no_pty_ssh_channel() {
         Some("build-current")
     );
     assert_eq!(sessions[0].launch_program.as_deref(), Some("codex"));
+    assert_eq!(
+        sessions[0].failure,
+        Some(RemoteSessionFailure {
+            code: "provider_exited_at_sign_in".into(),
+            terminal_epoch: "terminal-epoch".into(),
+            occurred_unix_ms: "1700000000000".into(),
+        })
+    );
     assert!(
         !fixture.observed.requested_pty.load(Ordering::Acquire),
         "session-facts discovery must not request an SSH PTY"
@@ -1007,10 +1036,48 @@ fn session_facts_catalog_crosses_a_real_no_pty_ssh_channel() {
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&request[4..]).unwrap(),
         serde_json::json!({
-            "gateway_request_version": 6,
+            "gateway_request_version": 17,
             "request": "list_sessions"
         })
     );
+}
+
+/// Listing request versions the fixture's gateway was sent, in order.
+fn listing_versions(fixture: &Fixture) -> Vec<u64> {
+    fixture
+        .observed
+        .request_documents
+        .lock()
+        .expect("request documents lock")
+        .iter()
+        .map(|document| {
+            serde_json::from_slice::<serde_json::Value>(&document[4..]).unwrap()
+                ["gateway_request_version"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect()
+}
+
+/// A box whose `hmux` predates the failure listing refuses it by version and
+/// lists exactly as before, with no failure record.
+#[test]
+fn a_gateway_without_the_failure_listing_answers_the_v4_catalog_over_real_ssh() {
+    let fixture = start(Behaviour::CatalogWithGatewayBuild);
+    let sessions = list_sessions_with_facts_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        Duration::from_secs(5),
+    )
+    .expect("an older gateway still lists");
+
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].failure, None);
+    assert_eq!(
+        sessions[0].gateway_build_id.as_deref(),
+        Some("build-current")
+    );
+    assert_eq!(sessions[0].host_liveness, Some(RemoteHostLiveness::Live));
+    assert_eq!(listing_versions(&fixture), vec![17, 6]);
 }
 
 #[test]
@@ -1027,25 +1094,12 @@ fn current_client_typed_falls_back_to_the_shipped_v3_catalog_over_real_ssh() {
     assert_eq!(sessions[0].gateway_build_id, None);
     assert_eq!(sessions[0].launch_program.as_deref(), Some("codex"));
     assert_eq!(sessions[0].host_liveness, Some(RemoteHostLiveness::Live));
+    assert_eq!(sessions[0].failure, None);
     assert!(
         !fixture.observed.requested_pty.load(Ordering::Acquire),
         "session-facts discovery must not request an SSH PTY"
     );
-    let documents = fixture
-        .observed
-        .request_documents
-        .lock()
-        .expect("request documents lock");
-    let versions = documents
-        .iter()
-        .map(|document| {
-            serde_json::from_slice::<serde_json::Value>(&document[4..]).unwrap()
-                ["gateway_request_version"]
-                .as_u64()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(versions, vec![6, 4]);
+    assert_eq!(listing_versions(&fixture), vec![17, 6, 4]);
 }
 
 #[test]

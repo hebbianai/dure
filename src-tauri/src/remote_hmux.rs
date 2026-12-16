@@ -790,6 +790,9 @@ impl From<RemoteHmuxCatalogSession> for RemoteCatalogSession {
             launch_program: value.launch_program,
             host_liveness: value.host_liveness,
             gateway_build_id: value.gateway_build_id,
+            // The app's own catalog carries no failure record: a session it
+            // hands back here is attached to or departed from by its fence.
+            failure: None,
         }
     }
 }
@@ -2738,6 +2741,7 @@ mod tests {
                 launch_program: Some("zsh".into()),
                 host_liveness: Some(RemoteHostLiveness::Live),
                 gateway_build_id: Some("build-current".into()),
+                failure: None,
             }
             .into()],
         };

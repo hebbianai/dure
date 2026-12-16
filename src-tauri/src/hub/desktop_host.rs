@@ -7,6 +7,7 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
+use dure_hub_protocol::catalog::SessionFailureSummary;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
@@ -115,8 +116,17 @@ fn remote_entry_from(
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
-        // The remote catalog carries no failure capsule yet.
-        failure: None,
+        // The box's record of an unexpected exit, as `entry_from` copies this
+        // computer's. A box whose `hmux` predates the failure listing sends
+        // none, and the row is then what it was.
+        failure: descriptor
+            .failure
+            .as_ref()
+            .map(|failure| SessionFailureSummary {
+                code: failure.code.clone(),
+                terminal_epoch: failure.terminal_epoch.clone(),
+                occurred_unix_ms: failure.occurred_unix_ms.clone(),
+            }),
         box_id: box_id.to_string(),
         box_label: box_label.to_string(),
     }
@@ -234,5 +244,72 @@ fn transport_failure(
     BackendFailure {
         code: error.code().to_string(),
         message: error.message().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(failure: Option<serde_json::Value>) -> RemoteCatalogSession {
+        let mut session = serde_json::json!({
+            "session_id": "remote-session",
+            "session_name": "agent",
+            "workspace_id": "remote-workspace",
+            "session_class": "managed",
+            "lifecycle": "exited",
+            "provider_id": "claude",
+            "runner_principal": "principal",
+            "runner_instance": "instance",
+            "channel_epoch": "7",
+            "host_instance_id": "host-instance",
+            "terminal_epoch": "terminal-epoch",
+            "supported_protocol": {
+                "minimum": { "major": 1, "minor": 0 },
+                "maximum": { "major": 1, "minor": 0 }
+            },
+            "capabilities": [],
+            "host_liveness": "absent",
+        });
+        if let Some(failure) = failure {
+            session["failure"] = failure;
+        }
+        serde_json::from_value(session).unwrap()
+    }
+
+    /// A session on a server carries the server's record of why it exited,
+    /// as a session on this computer does, so the phone can say why.
+    #[test]
+    fn a_remote_row_carries_the_boxs_failure_summary() {
+        let row = remote_entry_from(
+            &listed(Some(serde_json::json!({
+                "code": "provider_exited_at_sign_in",
+                "terminal_epoch": "terminal-epoch",
+                "occurred_unix_ms": "1700000000000",
+            }))),
+            "build-box",
+            "Build box",
+        );
+        assert_eq!(
+            row.failure,
+            Some(SessionFailureSummary {
+                code: "provider_exited_at_sign_in".into(),
+                terminal_epoch: "terminal-epoch".into(),
+                occurred_unix_ms: "1700000000000".into(),
+            })
+        );
+        assert_eq!(
+            (row.box_id.as_str(), row.lifecycle.as_str()),
+            ("build-box", "exited")
+        );
+    }
+
+    /// A box whose `hmux` predates the failure listing, or a stop someone
+    /// asked for, sends no record, and the row says nothing of one.
+    #[test]
+    fn a_remote_row_without_a_record_carries_none() {
+        let row = remote_entry_from(&listed(None), "build-box", "Build box");
+        assert_eq!(row.failure, None);
+        assert!(serde_json::to_value(&row).unwrap().get("failure").is_none());
     }
 }

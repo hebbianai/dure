@@ -531,6 +531,7 @@ mod tests {
             launch_program: Some("zsh".into()),
             host_liveness: Some(hmux_ssh_transport::RemoteHostLiveness::Live),
             gateway_build_id: Some("scripted-host".into()),
+            failure: None,
         }
     }
 

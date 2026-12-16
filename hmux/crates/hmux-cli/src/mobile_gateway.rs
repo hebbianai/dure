@@ -132,6 +132,7 @@ use hmux_runtime_contract::{
     TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
     TERMINAL_VIEWPORT_PROJECTION_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_CAPABILITY,
 };
+use hmux_ssh_transport::RemoteSessionFailure;
 use hmux_ssh_transport::session_resolution::{
     self, SessionResolution, SessionResolutionDocument, SessionResolutionRequest,
 };
@@ -564,8 +565,7 @@ const LENGTH_PREFIX_BYTES: usize = 4;
 /// not the attach protocol and not the catalog record, and coupling any two of
 /// the three would make one of them un-evolvable.
 const GATEWAY_REQUEST_VERSION_MINIMUM: u16 = 1;
-const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 =
-    hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION;
+const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 = hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION;
 const GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_REQUEST_VERSION_ABANDON_UNPRESENTED_CREATION: u16 = 3;
 /// A listing that also carries what each session was launched to run and
@@ -959,6 +959,10 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
         }
         hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION => {
             matches!(document.request, GatewayRequest::StageSessionFile(_))
+        }
+        // Only the listing, like every listing version before it.
+        hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION => {
+            matches!(document.request, GatewayRequest::ListSessions)
         }
         _ => false,
     }
@@ -1866,6 +1870,8 @@ const GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_CATALOG_VERSION_SESSION_FACTS: u16 = 3;
 /// Adds the selected gateway build at the envelope level. Catalog v3 shipped
 /// without this field and its deny-unknown clients require that exact shape.
+/// Catalog v5 ([`hmux_ssh_transport::FAILURE_CATALOG_VERSION`]), asked for at
+/// request version 17, adds each session's failure record the same way.
 const GATEWAY_CATALOG_VERSION_GATEWAY_BUILD: u16 = 4;
 
 #[derive(Debug, Serialize)]
@@ -1917,6 +1923,12 @@ struct CatalogEntry<'a> {
     /// process died says `ready` forever.
     #[serde(skip_serializing_if = "Option::is_none")]
     host_liveness: Option<&'static str>,
+    /// The Host's record of this session's unexpected exit, cut to what a
+    /// client reads to say why ([`RemoteSessionFailure`]). The summary prose
+    /// can quote a provider's own words, so it stays on the box with the exit
+    /// details and the correlation id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<RemoteSessionFailure>,
 }
 
 impl<'a> From<&'a SessionDescriptor> for CatalogEntry<'a> {
@@ -1955,6 +1967,11 @@ impl<'a> CatalogEntry<'a> {
             },
             host_liveness: (catalog_version >= GATEWAY_CATALOG_VERSION_SESSION_FACTS)
                 .then(|| host_liveness(descriptor)),
+            failure: descriptor
+                .failure
+                .as_ref()
+                .filter(|_| catalog_version >= hmux_ssh_transport::FAILURE_CATALOG_VERSION)
+                .map(RemoteSessionFailure::from),
         }
     }
 }
@@ -2463,6 +2480,9 @@ where
                         }
                         GATEWAY_REQUEST_VERSION_GATEWAY_BUILD => {
                             GATEWAY_CATALOG_VERSION_GATEWAY_BUILD
+                        }
+                        hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION => {
+                            hmux_ssh_transport::FAILURE_CATALOG_VERSION
                         }
                         _ => {
                             unreachable!("unsupported request versions are refused during parsing")
@@ -5840,6 +5860,103 @@ mod tests {
         );
     }
 
+    /// Catalog v5 adds each session's failure record, and of it only what a
+    /// client reads to say why. Every older version keeps its exact shape,
+    /// because its readers deny unknown fields.
+    #[test]
+    fn catalog_v5_adds_the_failure_record_and_older_versions_keep_their_shape() {
+        let mut descriptor = catalog_descriptor(None);
+        descriptor.lifecycle = hmux_client::SessionLifecycle::Exited;
+        descriptor.failure = Some(hmux_client::SessionFailureDescriptor {
+            correlation_id: "correlation-secret".into(),
+            session_id: "session".into(),
+            workspace_id: "workspace".into(),
+            terminal_epoch: "epoch".into(),
+            code: "provider_exited_at_sign_in".into(),
+            phase: "conversation_identity".into(),
+            summary: "Managed provider exited at its sign-in screen".into(),
+            exit_kind: "error".into(),
+            exit_code: Some(1),
+            occurred_unix_ms: "1700000000000".into(),
+            retry_posture: "never".into(),
+            provider_diagnostic: None,
+        });
+        for version in [
+            GATEWAY_CATALOG_VERSION_V1,
+            GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
+            GATEWAY_CATALOG_VERSION_SESSION_FACTS,
+            GATEWAY_CATALOG_VERSION_GATEWAY_BUILD,
+        ] {
+            let older = serde_json::to_value(CatalogDocument::new(&descriptor, version)).unwrap();
+            assert!(
+                older["session"].get("failure").is_none(),
+                "catalog v{version} carried a failure record"
+            );
+        }
+
+        let current = serde_json::to_value(CatalogDocument::new(
+            &descriptor,
+            hmux_ssh_transport::FAILURE_CATALOG_VERSION,
+        ))
+        .unwrap();
+        assert_eq!(current["gateway_catalog_version"], 5);
+        assert_eq!(current["gateway_build_id"], crate::CLI_BUILD_ID);
+        assert_eq!(
+            current["session"]["failure"],
+            serde_json::json!({
+                "code": "provider_exited_at_sign_in",
+                "terminal_epoch": "epoch",
+                "occurred_unix_ms": "1700000000000",
+            })
+        );
+        let rendered = current.to_string();
+        for kept in ["correlation-secret", "sign-in screen", "retry_posture"] {
+            assert!(!rendered.contains(kept), "{kept} left the box: {rendered}");
+        }
+        // The client's reader takes what this writes.
+        let session = serde_json::from_value::<hmux_ssh_transport::RemoteCatalogSession>(
+            current["session"].clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            session.failure.map(|failure| failure.code).as_deref(),
+            Some("provider_exited_at_sign_in")
+        );
+
+        // A stop someone asked for records none, and v5 then sends none.
+        descriptor.failure = None;
+        let stopped = serde_json::to_value(CatalogDocument::new(
+            &descriptor,
+            hmux_ssh_transport::FAILURE_CATALOG_VERSION,
+        ))
+        .unwrap();
+        assert!(stopped["session"].get("failure").is_none());
+    }
+
+    /// The failure listing is admitted at its own version, the current
+    /// ceiling, and that version reads no other request's body.
+    #[test]
+    fn the_failure_listing_is_admitted_only_at_its_own_version() {
+        use hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION as OWN;
+        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, OWN);
+        let listing = format!(r#"{{"gateway_request_version":{OWN},"request":"list_sessions"}}"#);
+        assert!(matches!(
+            classify_first_document(listing.as_bytes()),
+            FirstDocument::Request {
+                gateway_request_version: OWN,
+                request: GatewayRequest::ListSessions,
+            }
+        ));
+        let resolve = serde_json::json!({
+            "gateway_request_version": OWN,
+            "request": { "resolve_session": { "expected_fence": fence() } },
+        });
+        assert!(matches!(
+            classify_first_document(&serde_json::to_vec(&resolve).unwrap()),
+            FirstDocument::Refused(_)
+        ));
+    }
+
     #[test]
     fn a_standalone_create_request_is_strictly_recognized() {
         let payload = serde_json::to_vec(&serde_json::json!({
@@ -6451,13 +6568,12 @@ mod tests {
         ));
     }
 
-    /// A pasted picture is admitted only at its own version, the current
-    /// ceiling: a gateway that predates it refuses it as an unsupported
-    /// version, and no other request's body is read at that version.
+    /// A pasted picture is admitted only at its own version: a gateway that
+    /// predates it refuses it as an unsupported version, and no other
+    /// request's body is read at that version.
     #[test]
     fn a_pasted_picture_is_admitted_only_at_its_own_version() {
         use hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION as OWN;
-        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, OWN);
         let pasted = serde_json::json!({
             "expected_fence": fence(),
             "image": { "media_type": "image/png", "bytes": 4_096 },
