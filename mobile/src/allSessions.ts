@@ -241,17 +241,24 @@ interface ListingInput {
  * server that brings the same rows is the way in only while it does not.
  */
 function preferredSources(input: ListingInput): UnifiedSource[] {
+  const serving = new Set(
+    input.hubs.filter((hub) => hub.account && hub.reachable && hub.sessions.length > 0).map((hub) => hub.hubId),
+  );
   const sources: UnifiedSource[] = [
-    ...input.census.map((row): UnifiedSource => {
+    ...input.census.flatMap((row): UnifiedSource[] => {
       const holder = input.held?.get(row.serverId);
-      return {
+      // While the Host's hub answers with its sessions, the account's rows are
+      // its own, also a session it no longer lists that an older read of the
+      // server still has (`HubCoverage::covers`).
+      if (holder && serving.has(holder.hubId)) return [];
+      return [{
         kind: "ssh",
         serverId: row.serverId,
         serverLabel: row.serverLabel,
         reachable: row.reachable,
         session: row.session,
         ...(holder ? { holder } : {}),
-      };
+      }];
     }),
     ...input.hubs.flatMap((hub) => {
       const holder = hostOf(hub);
@@ -274,11 +281,11 @@ function preferredSources(input: ListingInput): UnifiedSource[] {
   );
 }
 
-/** Between sources that open alike: a full Host's own hub, then direct SSH,
- *  then a computer's hub. */
+/** Between sources that open alike: a full Host's own hub that answers,
+ *  then direct SSH, then a hub that doesn't, or a computer's. */
 function sourceRank(source: UnifiedSource): number {
   if (source.kind === "ssh") return 1;
-  return source.holder ? 0 : 2;
+  return source.holder && source.reachable ? 0 : 2;
 }
 
 /**
@@ -420,7 +427,10 @@ export function allSessionRows(
   input: ListingInput & { readonly layout: HubLayout },
 ): UnifiedRow[] {
   const listing = buildUnifiedListing(input);
-  if (listing.groups.length > 0) return listing.groups.flatMap((group) => group.rows);
+  // A Host's own group alone is no computer's sidebar: then every row.
+  if (listing.groups.some((group) => group.rows.some((row) => !row.hostGroup))) {
+    return listing.groups.flatMap((group) => group.rows);
+  }
   return flattenRows(input);
 }
 

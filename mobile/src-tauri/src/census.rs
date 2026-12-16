@@ -483,7 +483,9 @@ impl HubCoverage {
 
     /// Whether `server`'s rows come from a paired computer that answered
     /// lately: one that granted it and lists its box, or a full Host's own hub
-    /// that runs as the account this phone logs in as there.
+    /// that runs as the account this phone logs in as there and listed its
+    /// sessions. A Host's hub whose own list failed answers with none, and
+    /// leaves the server to this phone.
     pub fn covers(&self, server: &ServerEntry) -> bool {
         let now = Instant::now();
         self.covers_at(&server.id, &server.granted_by, now)
@@ -493,6 +495,7 @@ impl HubCoverage {
     fn holds_at(&self, user: &str, host_key_fingerprint: &str, now: Instant) -> bool {
         self.lock().values().any(|covered| {
             now.saturating_duration_since(covered.asked) < COVERAGE_FRESH
+                && !covered.boxes.is_empty()
                 && covered
                     .account
                     .as_ref()
@@ -1005,5 +1008,11 @@ mod tests {
         assert!(!coverage.holds_at("dev", &key, now + COVERAGE_FRESH + Duration::from_secs(1)));
         coverage.failed("build-box", now + Duration::from_millis(1));
         assert!(!coverage.holds_at("dev", &key, now + Duration::from_millis(1)));
+
+        // A hub that answers with none of its sessions (its own list failed)
+        // leaves the server to this phone's census.
+        let later = now + Duration::from_millis(2);
+        coverage.answered("build-box", later, Vec::new(), Some(&account));
+        assert!(!coverage.holds_at("dev", &key, later));
     }
 }

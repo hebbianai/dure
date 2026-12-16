@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { buildUnifiedListing, hubKnowing, type HubSessions } from "./allSessions";
+import { allSessionRows, buildUnifiedListing, hubKnowing, type HubSessions } from "./allSessions";
 import type { CensusRow } from "./census";
 import type { Holder } from "./hostAccounts";
 import { homeRows, recentlyFinished } from "./homeProjection";
@@ -211,5 +211,50 @@ describe("a full Host's own hub's rows", () => {
     // The hub answers again: the same card, still dismissed.
     expect(cards(true).map((back) => back.key)).toEqual([card.key]);
     expect(cards(true, seen)).toEqual([]);
+  });
+
+  /** Away, a Host's hub knows only what it said last: a fresh SSH read of the
+   *  same session wins even when neither opens. */
+  it("give way to a fresh SSH row while the hub is away, even when neither opens", () => {
+    const exited: CensusRow = {
+      ...server("s-1"),
+      session: { ...remote("s-1"), lifecycle: "exited", ready: false },
+    };
+    const rows = buildUnifiedListing({
+      census: [exited],
+      hubs: [host(false, [session("s-1")])],
+      held,
+      layout: noLayout,
+    }).groups.flatMap((group) => group.rows);
+    expect(rows.map((row) => [row.source.kind, row.state])).toEqual([["ssh", "done"]]);
+  });
+
+  /** While the hub answers with its sessions, the account's SSH rows are
+   *  hidden, also one it no longer lists that an older read still has. A hub
+   *  that answers with none leaves them showing. */
+  it("hide the account's SSH rows while the hub answers with its sessions", () => {
+    const listed = (hostSessions: HubProbeSession[]) =>
+      buildUnifiedListing({
+        census: [server("s-old")],
+        hubs: [host(true, hostSessions)],
+        held,
+        layout: noLayout,
+      })
+        .groups.flatMap((group) => group.rows)
+        .map((row) => [row.source.kind, row.sessionId]);
+    expect(listed([session("s-1")])).toEqual([["hub", "s-1"]]);
+    expect(listed([])).toEqual([["ssh", "s-old"]]);
+  });
+
+  /** With no computer's sidebar, a Host's own group doesn't stand for one:
+   *  every row is listed, as on home. */
+  it("leave every row listed when no computer placed any", () => {
+    const rows = allSessionRows({
+      census: [{ ...server("s-plain"), serverId: "server-other", serverLabel: "other" }],
+      hubs: [host(true, [session("h-1")]), laptop([session("l-1")])],
+      held,
+      layout: noLayout,
+    });
+    expect(rows.map((row) => row.sessionId).sort()).toEqual(["h-1", "l-1", "s-plain"]);
   });
 });
