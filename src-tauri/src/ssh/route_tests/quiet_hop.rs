@@ -110,7 +110,8 @@ fn a_jump_host_that_goes_quiet_ends_a_command_long_before_its_deadline() {
         });
         // It outlasts the window, and ends on its own after the test.
         let command = format!("touch '{}' && sleep 120", started.display());
-        let ran = exec_on_with_stdin_timeout(&session, &command, None, QUIET_COMMAND_DEADLINE);
+        let ran = exec_on_with_stdin_timeout(&session, &command, None, QUIET_COMMAND_DEADLINE)
+            .map(|output| output.code);
         (ran, quiet.join().unwrap().elapsed())
     });
     eprintln!("the quiet jump host ended the command after {waited:?}: {ran:?}");
