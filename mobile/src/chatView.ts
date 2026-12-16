@@ -44,6 +44,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import { type Clock, computerClock } from "./computerClock";
 import {
   type ApprovalAnswer,
   agentReadiness,
@@ -573,7 +574,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     frame.showHint(waits ? t("chat.composer.waits") : undefined);
   };
 
-  let backgroundAnswer: BackgroundWorkAnswer | undefined;
+  /** The last answer, with the computer's clock its times are on. */
+  let backgroundAnswer: { answer: BackgroundWorkAnswer; clock: Clock } | undefined;
   let backgroundFetching = false;
   let backgroundDrawn = "";
   let lastWorking: boolean | undefined;
@@ -588,7 +590,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintBackground = () => {
     const view =
-      backgroundAnswer && agentWorking() ? backgroundWorkView(backgroundAnswer, now()) : null;
+      backgroundAnswer && agentWorking()
+        ? backgroundWorkView(backgroundAnswer.answer, backgroundAnswer.clock())
+        : null;
     const drawn = JSON.stringify(view);
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
@@ -626,7 +630,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     backgroundFetching = true;
     try {
       const next = await options.backgroundWork();
-      if (!disposed) backgroundAnswer = next;
+      if (!disposed) backgroundAnswer = { answer: next, clock: computerClock(now, next.now_unix_ms) };
     } catch {
       // A failed ask hides the line; the next tick asks again.
       if (!disposed) backgroundAnswer = undefined;
