@@ -22,6 +22,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+mod quiet_hop;
+
 fn sshd_executable() -> PathBuf {
     const CANDIDATES: &[&str] = &[
         "/usr/sbin/sshd",

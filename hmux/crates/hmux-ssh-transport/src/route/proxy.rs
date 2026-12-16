@@ -43,8 +43,16 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// come ahead of the user's configuration and hold on every hop: a key must
 /// already be known, nothing prompts, no hop learns new keys into known_hosts
 /// (`UpdateHostKeys`), and no hop starts a shared master that outlives it.
-/// Everything else is the user's own. `-F` skips the system file, so it is included
-/// last, where OpenSSH would otherwise read it.
+/// Everything else is the user's own. `-F` skips the system file, so it is
+/// included next, where OpenSSH would otherwise read it.
+///
+/// Last come keepalives. They stand in only for OpenSSH's default of none, so
+/// a `ServerAlive*` the user's or the system's configuration sets for a hop
+/// still wins. A hop whose server stops answering then ends about a minute
+/// after it last did, once three keepalives 15 s apart went unanswered, and
+/// the SSH client over the socket pair fails there rather than at its
+/// deadline: libssh2 cannot tell that its own keepalives went unanswered, and
+/// the OS bounds no socket pair. A `ProxyCommand` reads no profile.
 #[derive(Debug)]
 pub(super) struct Profile(NamedTempFile);
 
@@ -80,7 +88,11 @@ fn profile_text(user_config: &Path) -> Result<String, String> {
          UpdateHostKeys no\n\
          ControlMaster no\n\
          Include \"{user_config}\"\n\
-         Include /etc/ssh/ssh_config\n"
+         Include /etc/ssh/ssh_config\n\
+         # Unless a configuration above says otherwise, a hop whose server\n\
+         # stops answering ends about a minute after it last did.\n\
+         ServerAliveInterval 15\n\
+         ServerAliveCountMax 3\n"
     ))
 }
 
@@ -424,9 +436,61 @@ mod tests {
                 "ControlMaster no",
                 "Include \"/home/dev one/.ssh/config\"",
                 "Include /etc/ssh/ssh_config",
+                "ServerAliveInterval 15",
+                "ServerAliveCountMax 3",
             ]
         );
         assert!(profile_text(Path::new("/home/\"quoted\"/.ssh/config")).is_err());
+    }
+
+    /// The `ServerAliveInterval` and `ServerAliveCountMax` real OpenSSH gives
+    /// a hop to `host` under the `-F` file `config`.
+    fn keepalives(config: &Path, host: &str) -> [String; 2] {
+        let output = Command::new("ssh")
+            .arg("-F")
+            .arg(config)
+            .args(["-G", "--", host])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let resolved = String::from_utf8(output.stdout).unwrap();
+        ["serveraliveinterval ", "serveralivecountmax "].map(|option| {
+            resolved
+                .lines()
+                .find_map(|line| line.strip_prefix(option))
+                .unwrap_or_else(|| panic!("no {option}in {resolved}"))
+                .to_string()
+        })
+    }
+
+    #[test]
+    fn a_hop_gets_the_keepalive_defaults_unless_a_configuration_sets_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let user_config = directory.path().join("config");
+        // It ends inside another host's block, as a configuration may.
+        std::fs::write(
+            &user_config,
+            "Host own\n ServerAliveInterval 7\n ServerAliveCountMax 1\n\
+             Host count-only\n ServerAliveCountMax 9\n\
+             Host elsewhere\n User nobody\n",
+        )
+        .unwrap();
+        let profile = Profile::write(&OpenSsh::new("ssh", &user_config)).unwrap();
+        // A machine whose system configuration sets keepalives keeps them.
+        let system_only = directory.path().join("system-only");
+        std::fs::write(&system_only, "Include /etc/ssh/ssh_config\n").unwrap();
+        let [system_interval, system_count] = keepalives(&system_only, "plain");
+        let interval = match system_interval.as_str() {
+            "0" => "15".to_string(),
+            _ => system_interval,
+        };
+        let profile = profile.0.path();
+        assert_eq!(
+            keepalives(profile, "plain"),
+            [interval.clone(), system_count]
+        );
+        assert_eq!(keepalives(profile, "own"), ["7", "1"]);
+        assert_eq!(keepalives(profile, "count-only"), [interval, "9".into()]);
     }
 
     #[test]

@@ -24,10 +24,13 @@
 //!
 //! The jump hosts Dure starts for `ProxyJump` read a `-F` profile that puts
 //! `StrictHostKeyChecking yes` and `BatchMode yes` ahead of the user's own
-//! configuration. OpenSSH hands `-F` on to every hop it starts, so each jump
-//! host's key must already be known and nothing may prompt. A `ProxyCommand`
-//! is the user's own program and runs as written. Dure cannot reach inside
-//! it, so for that route the endpoint pin is the guarantee.
+//! configuration, and keepalives after it. OpenSSH hands `-F` on to every hop
+//! it starts, so each jump host's key must already be known, nothing may
+//! prompt, and a hop whose server stops answering ends in about a minute
+//! unless the configuration sets its own `ServerAlive*`. A `ProxyCommand` is
+//! the user's own program and runs as written. Dure cannot reach inside it,
+//! so for that route the endpoint pin is the guarantee, and a libssh2 session
+//! over it notices a link that went quiet only when the command ends.
 //!
 //! Starting a proxy needs a Unix socket pair. On other platforms an alias is
 //! still resolved, and a direct one is dialled at the address OpenSSH names.
