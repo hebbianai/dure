@@ -126,6 +126,90 @@ pub fn turn_moved(before: Option<&Reading>, now: &Reading) -> bool {
         || now.turn_completed_count > before.turn_completed_count
 }
 
+/// What the backend's feed says one chat agent is doing, as it sends it
+/// (`AgentActivityV1` in the control plane, `DureAgentActivityV1` on the
+/// desktop). A chat agent has no Host: this is its reading.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatActivity {
+    pub interaction_session_id: String,
+    pub timeline_epoch: String,
+    pub lifecycle: AgentRuntimeLifecycle,
+    /// `working`, or anything else for waiting.
+    pub activity: String,
+    /// `approval_required`, `input_required`, `error`, or anything else for
+    /// none.
+    pub attention: String,
+    #[serde(default)]
+    pub attention_id: Option<String>,
+    /// The row of the newest finished turn, as a decimal.
+    pub turn_completed_sequence: String,
+}
+
+/// The Host reading a chat agent's activity stands for, as the desktop maps
+/// it (`structuredAgentHmuxState`): its generation is its conversation's
+/// timeline, and its finished turns count by the row of the newest one. A
+/// chat agent has no sign-in gate, Host reason or held messages.
+#[must_use]
+pub fn chat_reading(activity: &ChatActivity) -> Reading {
+    Reading {
+        terminal_epoch: format!(
+            "{}:{}",
+            activity.interaction_session_id, activity.timeline_epoch
+        ),
+        lifecycle: activity.lifecycle,
+        attention: match activity.attention.as_str() {
+            "approval_required" => AgentRuntimeAttention::ApprovalRequired,
+            "input_required" => AgentRuntimeAttention::InputRequired,
+            "error" => AgentRuntimeAttention::Error,
+            _ => AgentRuntimeAttention::None,
+        },
+        attention_id: activity.attention_id.clone(),
+        startup_gate: None,
+        turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
+        activity: match activity.activity.as_str() {
+            "working" => AgentRuntimeActivity::Working,
+            _ => AgentRuntimeActivity::Waiting,
+        },
+        input_reason: None,
+        held_prompts: None,
+    }
+}
+
+/// One committed row of a chat agent's timeline, as far as its activity
+/// time reads it: what kind of row it is, a lifecycle row's state, and when
+/// it was written.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineMark {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub state: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// When a chat agent's row was last active, from its timeline's committed
+/// rows (`observedConversationActivity` on the desktop): the newest row
+/// that marks activity, which is every row but a provider's evidence, a
+/// history boundary, and a lifecycle row other than a turn's. The desktop
+/// also counts text still streaming and requests still open; the hub reads
+/// only what was committed, so while a turn runs its time can trail.
+#[must_use]
+pub fn chat_activity_at(rows: &[TimelineMark]) -> Option<u64> {
+    rows.iter()
+        .filter(|row| match row.kind.as_str() {
+            "provider_evidence" | "history_boundary" => false,
+            "lifecycle" => row
+                .state
+                .as_deref()
+                .is_some_and(|state| state.starts_with("turn_")),
+            _ => true,
+        })
+        .map(|row| u64::try_from(row.created_at_ms).unwrap_or(0))
+        .max()
+}
+
 /// The desktop's display state, before the catalog spells it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
