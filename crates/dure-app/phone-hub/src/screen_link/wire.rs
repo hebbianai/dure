@@ -193,13 +193,14 @@ pub struct RemoteAttachRequest {
 }
 
 /// A [`REMOTE_PASTE`] question: the box by its id in the screen's layout,
-/// the session by the exact fence of the row the phone pasted from, and the
-/// picture's header. The picture follows as one raw frame
-/// (`prompt_image::write_image`). The answer is one `SessionFileResult`.
+/// the session as the phone named it, and the picture's header. The screen
+/// names the session's exact fence from the box's rows it keeps. The picture
+/// follows as one raw frame (`prompt_image::write_image`). The answer is one
+/// `SessionFileResult`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemotePasteRequest {
     pub host_id: String,
-    pub expected_fence: hmux_client::SessionFence,
+    pub target: crate::session_file::PasteTarget,
     pub image: dure_hub_protocol::prompt_image::PromptImageHeader,
     pub within_ms: u64,
 }

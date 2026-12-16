@@ -1078,6 +1078,8 @@ impl CatalogSource for LocalSessions {
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
         let remote_hosts = layout.remote_hosts.clone();
+        // Offered on a remote box's rows only by a hub whose host pastes there.
+        let takes_pastes = self.remotes.takes_pastes();
         let within =
             REMOTE_LIST_BUDGET.min(until.saturating_duration_since(std::time::Instant::now()));
         std::thread::scope(|scope| {
@@ -1153,7 +1155,10 @@ impl CatalogSource for LocalSessions {
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(mut rows)) => {
-                        rows.iter_mut().for_each(|row| shown.present(row));
+                        rows.iter_mut().for_each(|row| {
+                            shown.present(row);
+                            row.paste_images = takes_pastes;
+                        });
                         catalog.sessions.extend(rows);
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1184,9 +1189,6 @@ impl CatalogSource for LocalSessions {
         self.remotes.gateway(host, writable)
     }
 
-    /// The session's exact fence comes from the box's rows as this hub last
-    /// listed them, the ones the phone pasted from, at the terminal it is
-    /// attached to.
     fn remote_paste(
         &self,
         host: &super::layout::RemoteHost,
@@ -1194,17 +1196,7 @@ impl CatalogSource for LocalSessions {
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let listed = self
-            .remotes
-            .catalog(host, std::time::Duration::ZERO)
-            .ok()
-            .and_then(|rows| super::session_file::listed_fence(&rows, target));
-        match listed {
-            Some(fence) => self.remotes.paste(host, &fence, image, picture),
-            None => dure_hub_protocol::session_file::SessionFileResult::refused(
-                "This computer does not list that session on the server now. Open it again",
-            ),
-        }
+        self.remotes.paste(host, target, image, picture)
     }
 }
 

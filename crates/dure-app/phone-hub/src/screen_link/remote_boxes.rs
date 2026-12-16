@@ -14,11 +14,11 @@ use crate::attach::copy_gateway;
 use crate::host::{RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::session_file::PasteTarget;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
 use dure_hub_protocol::session_file::{self, SessionFileResult};
-use hmux_client::SessionFence;
 use hmux_client::transport::{FrameWriter, TransportError, TransportInterrupt};
 use std::io::{self, Write as _};
 use std::net::Shutdown;
@@ -60,12 +60,19 @@ impl RemoteBoxes for ScreenBoxes {
         }
     }
 
-    /// Asked of the screen, which reaches the box with the credentials it
-    /// was added with and re-checks that it is one of its own Hosts.
+    /// A screen whose Dure predates pastes on a server takes none, and its
+    /// rows then offer none.
+    fn takes_pastes(&self) -> bool {
+        self.link.serves(wire::REMOTE_PASTE)
+    }
+
+    /// Asked of the screen, which re-checks that the box is one of its own
+    /// Hosts and the session one of its rows, and reaches the box with the
+    /// credentials it was added with.
     fn paste(
         &self,
         host: &RemoteHost,
-        fence: &SessionFence,
+        target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
     ) -> SessionFileResult {
@@ -76,7 +83,7 @@ impl RemoteBoxes for ScreenBoxes {
                 let mut framed = frame::encode(
                     &RemotePasteRequest {
                         host_id: host.id.clone(),
-                        expected_fence: fence.clone(),
+                        target: target.clone(),
                         image: image.clone(),
                         within_ms,
                     },
@@ -126,11 +133,11 @@ impl RemoteBoxes for ScreenBoxes {
 
 /// Answer one remote paste: read the question and the picture after it, check
 /// the picture again, and `paste` it on the box within the time the hub
-/// gives. `paste` is given the host's id as the hub sent it, to re-check
-/// against the screen's own Hosts.
+/// gives. `paste` is given the host's id and the session as the hub sent
+/// them, to re-check against the screen's own Hosts and rows.
 pub fn answer_paste(
     stream: UnixStream,
-    paste: impl FnOnce(&str, &SessionFence, &PromptImageHeader, &[u8], Duration) -> SessionFileResult,
+    paste: impl FnOnce(&str, &PasteTarget, &PromptImageHeader, &[u8], Duration) -> SessionFileResult,
 ) {
     let Some((request, mut stream)) = read_question::<RemotePasteRequest>(stream) else {
         return;
@@ -141,7 +148,7 @@ pub fn answer_paste(
     let answer = match read {
         Ok(picture) => paste(
             &request.host_id,
-            &request.expected_fence,
+            &request.target,
             &request.image,
             &picture,
             Duration::from_millis(request.within_ms),

@@ -300,7 +300,7 @@ describe("pasteRoutes", () => {
     ...(screen ? { screen } : {}),
   });
 
-  it("goes only to the computer that saves the paste itself, at the attached terminal", () => {
+  it("goes to the computer that saves the paste itself, at the attached terminal", () => {
     const hubs = listing(hubSession("s-1", { paste_images: true, workspace_id: "ws-9" }));
 
     const saved = [
@@ -310,8 +310,12 @@ describe("pasteRoutes", () => {
         at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" },
       },
     ];
-    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual(saved);
     expect(pasteRoutes(pasted(hubs, { kind: "hub", id: "SHA256:b" }))).toEqual(saved);
+    // A screen that came over this phone's SSH still asks its own server first.
+    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+      ...saved,
+    ]);
   });
 
   /** A server the phone reached itself comes first; a computer that lists it stages it if that server is too old. */
@@ -321,6 +325,17 @@ describe("pasteRoutes", () => {
       { via: "hub", hubId: "SHA256:a" },
     ]);
     expect(pasteRoutes(pasted([], { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+    ]);
+  });
+
+  /** A computer this phone cannot reach now keeps its rows on screen, but takes no paste. */
+  it("skips a computer this phone cannot reach now", () => {
+    const hubs = [
+      { hubId: "SHA256:a", hubLabel: "MacBook", reachable: false, sessions: [hubSession("s-1", { paste_images: true })] },
+    ];
+
+    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
       { via: "server", serverId: "server-1" },
     ]);
   });

@@ -5,7 +5,7 @@
 //! a backend by its profile. This app signs in to both, as it does for its own
 //! views (`desktop_host`).
 
-use super::desktop_host::{gateway_within, paste_within, remembered_boxes};
+use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_phone_hub::agent_chat::ChatBackend;
@@ -60,13 +60,14 @@ impl Answers for ScreenAnswers {
                     gateway_within(&self.remote_host(host_id)?, writable, within)
                 });
             }
-            // Only for one of this app's own Hosts, whatever the hub checked:
-            // `remote_host` reads the layout this app published, and
-            // `paste_within` refuses a Host whose key is not pinned.
+            // Only for one of this app's own Hosts and a session it lists,
+            // whatever the hub checked: `remote_host` reads the layout this app
+            // published, `paste_listed` its rows, and building the connection
+            // refuses a Host whose key is not pinned.
             wire::REMOTE_PASTE => {
-                remote_boxes::answer_paste(stream, |host_id, fence, image, picture, within| {
+                remote_boxes::answer_paste(stream, |host_id, target, image, picture, within| {
                     match self.remote_host(host_id) {
-                        Ok(host) => paste_within(&host, fence, image, picture, within),
+                        Ok(host) => paste_listed(&host, target, image, picture, within),
                         Err(detail) => SessionFileResult::refused(detail),
                     }
                 });
@@ -133,8 +134,9 @@ mod tests {
     }
 
     /// A paste is answered only for a Host this app shows, whatever the hub
-    /// checked; one this app's key does not pin is refused when its connection
-    /// is built (`remote_hmux`'s `an_unpinned_catalog_target_fails_before_authentication`).
+    /// checked. A session it does not list is refused by `paste_listed`, and
+    /// a Host whose key is not pinned when its connection is built
+    /// (`remote_hmux`'s `an_unpinned_catalog_target_fails_before_authentication`).
     #[test]
     fn a_paste_for_a_host_this_app_does_not_show_is_refused() {
         use dure_hub_protocol::{frame, session_file::MAX_RESULT_BYTES};
@@ -152,14 +154,10 @@ mod tests {
         picture.extend_from_slice(&[8, 6, 0, 0, 0]);
         let question = wire::RemotePasteRequest {
             host_id: "elsewhere".into(),
-            expected_fence: hmux_client::SessionFence {
+            target: dure_phone_hub::session_file::PasteTarget {
                 workspace_id: "workspace".into(),
                 session_id: "session".into(),
-                runner_principal: "user".into(),
-                runner_instance: "runner".into(),
-                channel_epoch: 1,
-                host_instance_id: "host".into(),
-                terminal_epoch: "terminal".into(),
+                expected_terminal_epoch: "terminal".into(),
             },
             image: dure_hub_protocol::prompt_image::PromptImageHeader {
                 media_type: "image/png".into(),

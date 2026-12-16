@@ -17,6 +17,7 @@ use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::LocalSessions;
+use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
@@ -68,31 +69,54 @@ impl RemoteBoxes for ThisDesktop {
         opened(SshExecDialer::open_halves(config))
     }
 
+    fn takes_pastes(&self) -> bool {
+        true
+    }
+
     fn paste(
         &self,
         host: &RemoteHost,
-        fence: &SessionFence,
+        target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
     ) -> SessionFileResult {
-        paste_within(host, fence, image, picture, ROUND_TRIP_DEADLINE)
+        paste_listed(host, target, image, picture, ROUND_TRIP_DEADLINE)
     }
 }
 
-/// Paste a picture into a session on `host` within `within` (#1779): the
-/// box's gateway saves it and gives it to the session (`stage_session_file`).
-/// A gateway that predates that gets it as this app's own terminal paste for
-/// that session does: uploaded, then routed where the box's `hmux` can.
+/// Paste a picture into the session `target` names on `host`, one of this
+/// app's own Hosts, within `within` (#1779). The session's exact fence is the
+/// row the phone pasted from, as this app last listed the box
+/// ([`remembered_boxes`]); a session it does not list is refused.
+pub(super) fn paste_listed(
+    host: &RemoteHost,
+    target: &PasteTarget,
+    image: &PromptImageHeader,
+    picture: &[u8],
+    within: Duration,
+) -> SessionFileResult {
+    match remembered_boxes().listed_fence(&host.id, target) {
+        Some(fence) => paste_within(host, &fence, image, picture, within),
+        None => SessionFileResult::refused(
+            "This computer does not list that session on the server now. Open it again",
+        ),
+    }
+}
+
+/// The box's gateway saves the picture and gives it to the session
+/// (`stage_session_file`). A gateway that predates that gets it as this app's
+/// own terminal paste for that session does: uploaded, then routed where the
+/// box's `hmux` can.
 ///
-/// `host` must be one of this app's own Hosts with a pinned route: building
-/// its connection refuses one whose host key is not pinned.
-pub(super) fn paste_within(
+/// Building the connection refuses a Host whose key is not pinned.
+fn paste_within(
     host: &RemoteHost,
     fence: &SessionFence,
     image: &PromptImageHeader,
     picture: &[u8],
     within: Duration,
 ) -> SessionFileResult {
+    let until = Instant::now() + within;
     let config = match crate::remote_hmux::hub_remote_gateway_config(host, true) {
         Ok(config) => config,
         Err(detail) => return SessionFileResult::refused(detail),
@@ -108,7 +132,7 @@ pub(super) fn paste_within(
     match stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within) {
         Ok(answer) => answer,
         Err(error) if error.is_unsupported_protocol_version() => {
-            paste_by_upload(host, fence, image, picture)
+            paste_by_upload(host, fence, image, picture, until)
         }
         Err(error) => {
             SessionFileResult::refused(format!("The server did not take the picture ({error})"))
@@ -116,31 +140,43 @@ pub(super) fn paste_within(
     }
 }
 
-/// The paste for a box whose gateway predates pastes.
+/// The paste for a box whose gateway predates pastes, answered by `until`.
+/// One that takes longer goes on by itself: the box may still keep the
+/// picture, unrouted, in its private temporary folder.
 fn paste_by_upload(
     host: &RemoteHost,
     fence: &SessionFence,
     image: &PromptImageHeader,
     picture: &[u8],
+    until: Instant,
 ) -> SessionFileResult {
     let Some(kind) = PromptImageType::from_media_type(&image.media_type) else {
         return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
     };
-    let pasted = crate::remote_hmux::hub_remote_target(host)
+    let opts = match crate::remote_hmux::hub_remote_target(host)
         .and_then(|target| target.checkout_options())
-        .and_then(|opts| {
-            crate::dropped_files::paste_on_remote_box(
-                opts,
-                &format!("pasted-image.{}", kind.extension()),
-                picture.to_vec(),
-                &fence.session_id,
-                &fence.workspace_id,
-                &fence.terminal_epoch,
-            )
-        });
-    match pasted {
-        Ok(path) => SessionFileResult::Saved { path },
-        Err(detail) => SessionFileResult::refused(detail),
+    {
+        Ok(opts) => opts,
+        Err(detail) => return route_refusal(&detail),
+    };
+    let file_name = format!("pasted-image.{}", kind.extension());
+    let (picture, fence) = (picture.to_vec(), fence.clone());
+    let (answered, answer) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let pasted = crate::dropped_files::paste_on_remote_box(
+            opts,
+            &file_name,
+            picture,
+            &fence.session_id,
+            &fence.workspace_id,
+            &fence.terminal_epoch,
+        );
+        let _ = answered.send(pasted);
+    });
+    match answer.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok(Ok(path)) => SessionFileResult::Saved { path },
+        Ok(Err(detail)) => route_refusal(&detail),
+        Err(_) => SessionFileResult::refused("The server did not take the picture in time"),
     }
 }
 
@@ -194,8 +230,8 @@ fn remote_entry_from(
         conversation_watch: false,
         prompt_while_working: false,
         prompt_images: false,
-        // The box saves a picture pasted into its terminal (`paste_within`).
-        paste_images: true,
+        // The hub offers pastes on these rows by its own host (`takes_pastes`).
+        paste_images: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),

@@ -15,7 +15,7 @@
 //!   Host (`session_route`), so an SSH hop in its terminal gets its own copy.
 //!   For a session on a remote box this hub reaches, the box itself saves
 //!   and routes it (`RemoteBoxes::paste`), named by the exact fence of the
-//!   row the phone pasted from ([`listed_fence`]).
+//!   row the phone pasted from ([`listed_fence`], kept by `RemoteRows`).
 //! - **`StageSessionFileV1`**: one file for a session named by its id alone.
 //!   An older phone sends it, and so does a newer one wherever the entry does
 //!   not carry `paste_images`: an older computer, or one that routes no
@@ -42,6 +42,8 @@ use super::roundtrip::{Deliver, deliver_or};
 use super::server::ServedHub;
 use super::session_route::{ROUTES_FILES, route};
 use dure_hub_conversation::paste;
+/// For the hosts that route a paste on a remote box themselves.
+pub use dure_hub_conversation::paste::route_refusal;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::{self, SessionFile, SessionFileRefusal, SessionFileResult};
 use hmux_client::{SessionFence, SessionLifecycle};
@@ -108,8 +110,8 @@ pub fn offers_paste_images(lifecycle: &SessionLifecycle) -> bool {
 }
 
 /// The session a `StageSessionFileV2` names, at the terminal the phone is
-/// attached to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// attached to. It crosses to the screen as it came (`RemotePasteRequest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct PasteTarget {
     pub workspace_id: String,
     pub session_id: String,

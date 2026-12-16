@@ -322,7 +322,7 @@ fn a_paste_the_session_does_not_take_leaves_no_folder() {
 /// A remote box that records each paste it is handed, as it would save it.
 #[derive(Default)]
 struct PastedBox {
-    pasted: Mutex<Vec<(String, SessionFence, Vec<u8>)>>,
+    pasted: Mutex<Vec<(String, PasteTarget, Vec<u8>)>>,
 }
 
 impl crate::host::RemoteBoxes for PastedBox {
@@ -338,10 +338,14 @@ impl crate::host::RemoteBoxes for PastedBox {
         Err("not opened here".into())
     }
 
+    fn takes_pastes(&self) -> bool {
+        true
+    }
+
     fn paste(
         &self,
         host: &RemoteHost,
-        fence: &SessionFence,
+        target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
     ) -> SessionFileResult {
@@ -349,19 +353,18 @@ impl crate::host::RemoteBoxes for PastedBox {
         self.pasted
             .lock()
             .unwrap()
-            .push((host.id.clone(), fence.clone(), picture.to_vec()));
+            .push((host.id.clone(), target.clone(), picture.to_vec()));
         SessionFileResult::Saved {
             path: "/tmp/hmux-paste.1/0-pasted-image.png".into(),
         }
     }
 }
 
-/// A paste into a session on a remote box goes to that box, named by the
-/// exact fence of the row the phone pasted from, at the terminal it is
-/// attached to; one for a session the box does not list, or a box this hub
-/// does not reach, goes nowhere.
+/// A paste into a session on a remote box goes to that box, at the terminal
+/// the phone is attached to, within the phone's budget; one for a box this
+/// hub does not reach goes nowhere.
 #[test]
-fn a_remote_boxs_paste_goes_to_that_box_by_its_rows_fence() {
+fn a_remote_boxs_paste_goes_to_that_box() {
     use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
     let remote = Arc::new(PastedBox::default());
     let sessions = sessions_reaching(Arc::clone(&remote) as Arc<dyn crate::host::RemoteBoxes>);
@@ -373,11 +376,11 @@ fn a_remote_boxs_paste_goes_to_that_box_by_its_rows_fence() {
         .saving_pastes_with(Arc::new(Recorded::default()), Arc::default())
     });
     let picture = png(320, 200);
-    let paste = |box_id: &str, session_id: &str| {
+    let paste = |box_id: &str| {
         let mut phone = hub.ask(HubRequest::StageSessionFileV2 {
             box_id: box_id.into(),
             workspace_id: "workspace".into(),
-            session_id: session_id.into(),
+            session_id: "seated".into(),
             expected_terminal_epoch: "attached-terminal".into(),
             image: header("image/png", &picture),
         });
@@ -388,26 +391,81 @@ fn a_remote_boxs_paste_goes_to_that_box_by_its_rows_fence() {
     };
 
     assert_eq!(
-        paste(REMOTE_BOX, "seated"),
+        paste(REMOTE_BOX),
         SessionFileResult::Saved {
             path: "/tmp/hmux-paste.1/0-pasted-image.png".into()
         }
     );
-    let fence = SessionFence {
+    let target = PasteTarget {
         workspace_id: "workspace".into(),
         session_id: "seated".into(),
-        runner_principal: "user".into(),
-        runner_instance: "runner".into(),
-        channel_epoch: 1,
-        host_instance_id: "host".into(),
-        terminal_epoch: "attached-terminal".into(),
+        expected_terminal_epoch: "attached-terminal".into(),
     };
     assert_eq!(
         *remote.pasted.lock().unwrap(),
-        [(REMOTE_BOX.to_string(), fence, picture.clone())]
+        [(REMOTE_BOX.to_string(), target, picture.clone())]
     );
 
-    assert!(refused(&paste(REMOTE_BOX, "gone")).contains("does not list"));
-    assert!(refused(&paste("nowhere", "seated")).contains("no such session"));
-    assert_eq!(remote.pasted.lock().unwrap().len(), 1);
+    assert!(refused(&paste("nowhere")).contains("no such session"));
+    // The same budget as this box's own sessions.
+    for _ in 1..PASTE_PACE.burst {
+        assert!(matches!(paste(REMOTE_BOX), SessionFileResult::Saved { .. }));
+    }
+    assert!(matches!(
+        paste(REMOTE_BOX),
+        SessionFileResult::Refused {
+            code: Some(SessionFileRefusal::RateLimited),
+            ..
+        }
+    ));
+    assert_eq!(
+        remote.pasted.lock().unwrap().len(),
+        PASTE_PACE.burst as usize
+    );
+}
+
+/// A remote box's rows offer a paste only on a hub whose host pastes there.
+#[test]
+fn a_remote_boxs_rows_offer_a_paste_only_where_its_host_pastes() {
+    use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
+    use crate::server::CatalogSource as _;
+    let offered = |remotes: Arc<dyn crate::host::RemoteBoxes>| {
+        sessions_reaching(remotes)
+            .catalog()
+            .sessions
+            .iter()
+            .filter(|row| row.box_id == REMOTE_BOX)
+            .map(|row| row.paste_images)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(Arc::new(PastedBox::default())), [true, true]);
+    assert_eq!(
+        offered(Arc::new(crate::host::remote_box_tests::RowsOnly)),
+        [false, false]
+    );
+}
+
+/// A paste names its session by the row it was pasted from: the same
+/// workspace and session, and a generation that reads.
+#[test]
+fn a_listed_fence_is_the_rows_own_at_the_attached_terminal() {
+    let rows =
+        crate::host::remote_box_tests::rows_of(crate::host::remote_box_tests::REMOTE_BOX).unwrap();
+    let target = |workspace_id: &str, session_id: &str| PasteTarget {
+        workspace_id: workspace_id.into(),
+        session_id: session_id.into(),
+        expected_terminal_epoch: "attached-terminal".into(),
+    };
+    let fence = listed_fence(&rows, &target("workspace", "seated")).unwrap();
+    assert_eq!(fence.runner_principal, "user");
+    assert_eq!(fence.channel_epoch, 1);
+    assert_eq!(fence.terminal_epoch, "attached-terminal");
+    assert_eq!(listed_fence(&rows, &target("other", "seated")), None);
+    assert_eq!(listed_fence(&rows, &target("workspace", "gone")), None);
+    let mut unreadable = rows.clone();
+    unreadable[0].channel_epoch = "not a number".into();
+    assert_eq!(
+        listed_fence(&unreadable, &target("workspace", "seated")),
+        None
+    );
 }
