@@ -6,7 +6,7 @@ use dure_control_plane::{
     control_plane_identity, decode_gateway_socket_hex, gateway, managed_rehost_preflight,
     preflight, provider_runtime_integration_status, serve,
 };
-use hmux_local_platform::user_scope::{self, UserScope};
+use hmux_local_platform::user_scope;
 
 enum Command {
     ManagedClaudeHook,
@@ -216,14 +216,17 @@ fn parse_args() -> Command {
     if command == "preflight" {
         Command::Preflight(options)
     } else {
-        // A backend started from a login or by a service, such as its boot
-        // service, moves into its own scope of the user's systemd before
-        // anything else, so it outlives that login (#1429) and a shutdown ends
-        // it with SIGTERM, which its run record keeps (#1430). The move runs
-        // this process again in place, with the same arguments and
-        // environment; when the user's systemd gives no scope, the backend
-        // stays where it is.
-        if let Err(error) = user_scope::rerun_in_own_scope(UserScope::OutsideLoginOrService) {
+        // A backend moves into its own scope of the user's systemd before
+        // anything else: from a login of a user who lingers, so it outlives
+        // that login (#1429), and from any unit of the user's systemd, such as
+        // its boot service or an agent's scope whose `dure` call started it,
+        // so a shutdown ends it with SIGTERM, which its run record keeps, and
+        // systemd-oomd never ends it with an agent (#1430). The move runs this
+        // process again in place, with the same arguments and environment;
+        // when the user's systemd gives no scope, the backend stays where it
+        // is.
+        // SAFETY: arguments are parsed before the runtime starts any thread.
+        if let Err(error) = unsafe { user_scope::rerun_in_own_scope() } {
             eprintln!("dure-control-plane: could not move into its own scope: {error}");
         }
         let launch = HubLaunch::observed(std::env::var(LAUNCH_REASON_ENVIRONMENT).ok().as_deref());

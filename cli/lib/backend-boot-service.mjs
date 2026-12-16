@@ -7,8 +7,9 @@
 // so setting the service up moves no backend and no agent. The backend it
 // starts at boot, and each agent, move into scopes of their own as they start
 // (hmux-local-platform's user_scope), which a shutdown stops with SIGTERM
-// first. What stays in the service, such as a backend of an older release or
-// one systemd gives no scope, decides these lines of the unit:
+// first, so limits set with `systemctl --user edit` bind only what stays in the
+// service: a backend of an older release, or one systemd gives no scope. That
+// decides these lines of the unit:
 // - KillMode=process: stopping or restarting the service must not end agents.
 // - OOMPolicy=continue: one build that runs out of memory must not count as a
 //   failure of the service, which would activate again.
