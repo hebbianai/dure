@@ -808,6 +808,7 @@ dependencies = [
  "dure-private-files",
  "dure-provider-transcript",
  "hmux-client",
+ "serde_json",
  "tempfile",
 ]
 

@@ -48,28 +48,9 @@ export interface ProviderConversationMetadata {
 
 export type ProviderConversationTranscript = ProviderConversationTranscriptV1;
 
-export type ProviderToolCallState =
-	| "running"
-	| "completed"
-	| "failed"
-	| "canceled";
-
-/** One tool call the agent made between the transcript's messages, as this
- * desktop read it from the provider's own records. The input is bounded and
- * the output stays in the terminal. */
-export interface ProviderToolCall {
-	/** How many of the transcript's `entries` come before this call. */
-	afterEntries: number;
-	callId: string;
-	/** The provider's tool name (`Bash`, `Read`…), or a Codex item kind
-	 * (`commandExecution`, `fileChange`…). */
-	name: string;
-	state: ProviderToolCallState;
-	input: unknown;
-}
-
-/** A transcript read with `includeTools`. Older desktops answer without
- * `tools`, and so does a conversation without tool calls. */
+/** A transcript read with `includeTools`: its calls are checked and joined
+ * by `transcriptToolCalls.ts`. Older desktops answer without `tools`, and so
+ * does a conversation without tool calls. */
 export interface ProviderConversationActivity
 	extends ProviderConversationTranscriptV1 {
 	tools?: unknown;

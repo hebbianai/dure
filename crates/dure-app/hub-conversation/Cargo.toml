@@ -30,4 +30,6 @@ dure-private-files = { path = "../private-files" }
 [dev-dependencies]
 # Picture headers the reader's tests write (`prompt_image::test_pictures`).
 dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false, features = ["test-pictures"] }
+# A tool call's input in the answer's tests, which must not cross.
+serde_json = "1"
 tempfile = "3"

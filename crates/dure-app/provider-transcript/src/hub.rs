@@ -5,19 +5,22 @@
 //! the computer's own sessions, and `hmux mobile-gateway`, for a server it
 //! reaches over SSH. Both read the provider transcript with this crate, so
 //! both answer from here, alike: an entry and the images its message names,
-//! a message's images read within the phone's bound, and the answer for one
-//! of them. Which conversation is read is the Host's to say; each side
-//! observes its own Host and passes what it observed.
+//! a tool call by its name and state, a message's images read within the
+//! phone's bound, and the answer for one of them. Which conversation is read
+//! is the Host's to say; each side observes its own Host and passes what it
+//! observed.
 
 use crate::{
-    CompactionTrigger, ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptFileReference, TranscriptImage,
+    CompactionTrigger, ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderToolCall,
+    ProviderToolResult, ProviderToolState, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+    TranscriptEntryOrigin, TranscriptFileReference, TranscriptImage,
     transcript_record_images_within,
 };
+use dure_hub_protocol::agent_chat::AgentChatToolState;
 use dure_hub_protocol::conversation::{
     ConversationAttachment, ConversationEntry, ConversationImage, ConversationRefusal,
-    ConversationRole, ConversationSummary, HubConversationImageResult,
-    MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
+    ConversationRole, ConversationSummary, ConversationTool, ConversationToolResult,
+    HubConversationImageResult, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
 };
 use std::path::{Component, Path, PathBuf};
 
@@ -82,6 +85,37 @@ pub fn conversation_entry(
             })
             .collect(),
         summary,
+    }
+}
+
+/// One tool call as the phone reads it: where it was made among the
+/// messages, the provider's id and name for it, and its state. Its input
+/// stays here (the privacy ruling of #359).
+#[must_use]
+pub fn conversation_tool(call: ProviderToolCall) -> ConversationTool {
+    ConversationTool {
+        after_entries: u32::try_from(call.after_entries).unwrap_or(u32::MAX),
+        id: call.call_id,
+        name: call.name,
+        state: tool_state(call.state),
+    }
+}
+
+/// How a call an earlier read holds ended, as the phone reads it.
+#[must_use]
+pub fn conversation_tool_result(result: ProviderToolResult) -> ConversationToolResult {
+    ConversationToolResult {
+        id: result.call_id,
+        state: tool_state(result.state),
+    }
+}
+
+fn tool_state(state: ProviderToolState) -> AgentChatToolState {
+    match state {
+        ProviderToolState::Running => AgentChatToolState::Running,
+        ProviderToolState::Completed => AgentChatToolState::Completed,
+        ProviderToolState::Failed => AgentChatToolState::Failed,
+        ProviderToolState::Canceled => AgentChatToolState::Canceled,
     }
 }
 

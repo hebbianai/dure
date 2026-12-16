@@ -17,12 +17,14 @@ import type { ChatSummary } from "./chatSummaryRow";
 import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
+import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcriptCalls } from "./chatTools";
 import { isCommandError } from "./commandError";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
 import { t } from "./i18n";
@@ -224,6 +226,8 @@ export function refreshMark(runtime: AgentRuntimeState | undefined): string | un
 /** What the chat currently shows. */
 export interface ChatTranscript {
   readonly entries: readonly ConversationEntry[];
+  /** The tool calls between the entries, placed among them; absent when there are none. */
+  readonly tools?: readonly ProviderToolCall[];
   readonly cursor?: ConversationCursor;
   /** The entries start at the beginning of the conversation. */
   readonly historyComplete: boolean;
@@ -272,6 +276,15 @@ function sameEntries(
   );
 }
 
+function sameCalls(left: readonly ProviderToolCall[] = [], right: readonly ProviderToolCall[] = []): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** `calls` as a transcript holds them: none when there are none. */
+function shownCalls(calls: readonly ProviderToolCall[]): readonly ProviderToolCall[] | undefined {
+  return calls.length > 0 ? calls : undefined;
+}
+
 const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
   "conversation_unknown",
   "transcript_unavailable",
@@ -282,11 +295,12 @@ const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
 
 /**
  * Fold one transcript answer into what the chat shows. What was appended
- * joins the messages shown, keeping the newest `CHAT_TRANSCRIPT_LIMIT`.
+ * joins the messages and tool calls shown, keeping the newest
+ * `CHAT_TRANSCRIPT_LIMIT` messages and the calls made after them.
  *
- * `changed` is false when the messages are the ones already drawn — an
- * `unchanged` answer always, and a re-read that found nothing new — so the
- * view repaints nothing.
+ * `changed` is false when the messages and calls are the ones already drawn
+ * — an `unchanged` answer always, and a re-read that found nothing new — so
+ * the view repaints nothing.
  */
 export function applyTranscriptAnswer(
   previous: ChatTranscript | undefined,
@@ -296,6 +310,7 @@ export function applyTranscriptAnswer(
     case "transcript": {
       const transcript: ChatTranscript = {
         entries: answer.entries,
+        tools: shownCalls(transcriptCalls(answer)),
         historyComplete: answer.history_complete,
         ...(answer.cursor ? { cursor: answer.cursor } : {}),
         ...(answer.provider ? { provider: answer.provider } : {}),
@@ -305,7 +320,8 @@ export function applyTranscriptAnswer(
         !previous ||
         previous.conversationId !== transcript.conversationId ||
         previous.historyComplete !== transcript.historyComplete ||
-        !sameEntries(previous.entries, transcript.entries);
+        !sameEntries(previous.entries, transcript.entries) ||
+        !sameCalls(previous.tools, transcript.tools);
       return { kind: "show", transcript, changed };
     }
     case "appended": {
@@ -314,15 +330,20 @@ export function applyTranscriptAnswer(
       if (!previous) return { kind: "wait", wait: "unknown" };
       const joined = [...previous.entries, ...answer.entries];
       const entries = joined.slice(-CHAT_TRANSCRIPT_LIMIT);
+      const calls = callsAfterDropping(
+        appendedCalls(previous.entries, previous.tools ?? [], answer),
+        joined.length - entries.length,
+      );
       return {
         kind: "show",
         transcript: {
           ...previous,
           entries,
+          tools: shownCalls(calls),
           historyComplete: previous.historyComplete && entries.length === joined.length,
           ...(answer.cursor ? { cursor: answer.cursor } : {}),
         },
-        changed: answer.entries.length > 0,
+        changed: answer.entries.length > 0 || !sameCalls(previous.tools, calls),
       };
     }
     case "unchanged":
@@ -543,29 +564,39 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
   return newest.map(({ path }) => path);
 }
 
+/** One line of the chat's log: a message, or a run of the tool calls made between two. */
+export type ChatLine = ChatRow | ToolRun;
+
 /**
- * Entries become rows one for one; empty messages are left out. A compaction
- * is a row whatever its text, which is then the command the person typed for
- * it (`ConversationEntry::summary`). A person's message shows the images it
- * names in place of their `[Image #N]` tokens (`presentImages`), and lists
- * the files a composer attached by path, whose reference lines leave its
- * text (`splitPromptAttachments`, the computer's own rule). A file the
- * computer names as a picture it shows carries it; any other shows by name.
+ * The chat's lines, from the newest answer folded in. Entries become rows one
+ * for one; empty messages are left out. A compaction is a row whatever its text, which is then the command the
+ * person typed for it (`ConversationEntry::summary`). A person's message
+ * shows the images it names in place of their `[Image #N]` tokens
+ * (`presentImages`), and lists the files a composer attached by path, whose
+ * reference lines leave its text (`splitPromptAttachments`, the computer's
+ * own rule). A file the computer names as a picture it shows carries it; any
+ * other shows by name. Between the rows, each run of the tool calls made
+ * there is one line (`placeCalls`).
  */
-export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
-  return entries
-    .map((entry): ChatRow => {
-      const truncated = entry.truncated === true;
-      if (entry.summary) {
-        const command = entry.text.trim() === "" ? null : entry.text;
-        return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
-      }
-      if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
-      const { body, attachments } = splitPromptAttachments(entry.text);
-      const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
-    })
-    .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
+export function chatLines({ entries, tools = [], cursor }: Pick<ChatTranscript, "entries" | "tools" | "cursor">): ChatLine[] {
+  return placeCalls(entries, tools, cursor?.turn_open !== false, chatRow);
+}
+
+function chatRow(entry: ConversationEntry): ChatRow | undefined {
+  const truncated = entry.truncated === true;
+  if (entry.summary) {
+    const command = entry.text.trim() === "" ? null : entry.text;
+    return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
+  }
+  if (entry.role !== "user") {
+    return entry.text.trim() === "" ? undefined : { role: "agent", text: entry.text, truncated, images: [], files: [] };
+  }
+  const { body, attachments } = splitPromptAttachments(entry.text);
+  const { text, images } = presentImages(body, entry.images);
+  const files = attachedFiles(attachments, entry.attachments);
+  return text.trim() !== "" || images.length > 0 || files.length > 0
+    ? { role: "user", text, truncated, images, files }
+    : undefined;
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

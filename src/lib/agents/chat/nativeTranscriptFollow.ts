@@ -1,4 +1,4 @@
-import { joinedTranscriptToolCalls } from "@/lib/agents/chat/nativeAgentChat";
+import { joinedTranscriptToolCalls } from "@/lib/agents/chat/transcriptToolCalls";
 import type {
 	NewerTranscriptCursor,
 	ProviderConversationActivity,

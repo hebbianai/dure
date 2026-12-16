@@ -28,6 +28,7 @@ import {
 } from "@/lib/agents/chat/turnFailureReason";
 import { summarizedPrompt } from "../../cli/lib/contracts/conversation-summary.mjs";
 import { SILENT_CLOSES_BEFORE_UPDATE } from "./chat";
+import type { ToolRunCall } from "./chatTools";
 import { isCommandError } from "./commandError";
 import type { AgentChatQuestion } from "./agentChatPendingWire";
 import type { AgentChatItem } from "./agentChatItemWire";
@@ -391,20 +392,9 @@ export function actionError(kind: "send" | "interrupt" | "answer"): AgentChatNot
   return { key: "agentChat.notReached", giveBack: kind === "send" };
 }
 
-/** The label of a tool row's state. */
-export function toolStateKey(state: string): string {
-  switch (state) {
-    case "running":
-      return "agentChat.tool.running";
-    case "completed":
-      return "agentChat.tool.completed";
-    case "failed":
-      return "agentChat.tool.failed";
-    case "canceled":
-      return "agentChat.tool.canceled";
-    default:
-      return "agentChat.tool.unknown";
-  }
+/** A tool row as one call of the run it is drawn in (`chatTools.ts`): by name and state only. */
+export function toolRunCall(item: AgentChatItem): ToolRunCall | undefined {
+  return item.kind === "tool" ? { key: String(item.sequence), name: item.name, state: item.state } : undefined;
 }
 
 /** The sentence of a status row. */

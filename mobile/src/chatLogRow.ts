@@ -1,5 +1,5 @@
 /**
- * One row of a session's chat log (`chat.chatRows`): a message bubble with
+ * One message of a session's chat log (`chat.chatLines`): a bubble with
  * the pictures it names, or a compaction's folded row (`chatSummaryRow.ts`).
  */
 

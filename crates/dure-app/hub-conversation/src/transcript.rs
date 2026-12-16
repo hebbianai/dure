@@ -94,10 +94,11 @@ pub fn transcript_answer(
 }
 
 /// What a read after the cursor's position answers: `unchanged` when nothing
-/// appended is an entry (a message, or a compaction's summary), the appended
-/// entries when they all fit one answer, and `None` when only a whole read
-/// answers — the read could not reach back to the position or names none to
-/// continue from, or holds more than one answer.
+/// appended is an entry (a message, or a compaction's summary), a tool call
+/// or how an earlier call ended; the appended entries and calls when they all
+/// fit one answer; and `None` when only a whole read answers — the read could
+/// not reach back to the position or names none to continue from, or holds
+/// more than one answer.
 fn appended_answer(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -110,7 +111,7 @@ fn appended_answer(
         return None;
     }
     let parts = transcript_parts(conversation, cursor, page, attachments_under);
-    if parts.entries.is_empty() {
+    if parts.entries.is_empty() && parts.tools.is_empty() && parts.tool_results.is_empty() {
         return Some(HubConversationTranscriptResult::unchanged(
             parts.provider,
             parts.conversation_id,
@@ -121,8 +122,9 @@ fn appended_answer(
 }
 
 /// One read of the transcript as the phone's messages
-/// ([`hub::conversation_entry`]), with the cursor naming where the read
-/// ended. Tool calls stay with the reader.
+/// ([`hub::conversation_entry`]) and the tool calls between them by name and
+/// state ([`hub::conversation_tool`]), with the cursor naming where the read
+/// ended. A reader that reads the text only gives no calls.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -141,6 +143,12 @@ fn transcript_parts(
             .entries
             .into_iter()
             .map(|entry| hub::conversation_entry(entry, attachments_under))
+            .collect(),
+        tools: page.tools.into_iter().map(hub::conversation_tool).collect(),
+        tool_results: page
+            .results
+            .into_iter()
+            .map(hub::conversation_tool_result)
             .collect(),
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,

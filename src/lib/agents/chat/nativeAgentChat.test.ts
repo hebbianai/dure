@@ -22,7 +22,6 @@ import {
 	nativeAgentChatSeenUnconfirmed,
 	nativeAgentPromptBackendProfileId,
 	nativeTranscriptReadFailure,
-	nativeTranscriptToolCalls,
 } from "@/lib/agents/chat/nativeAgentChat";
 import {
 	managedAgentFixture,
@@ -693,40 +692,6 @@ describe("native conversation tool activity", () => {
 			],
 			["user:Second question", "assistant:Second answer", ["Bash:running"]],
 		]);
-	});
-
-	it("leaves out a malformed, repeated or out-of-range call on its own", () => {
-		const long = "x".repeat(257);
-		expect(
-			nativeTranscriptToolCalls(
-				[
-					call(2, "late", "Bash", "completed"),
-					call(0, "early", "Read", "completed", { path: "a" }),
-					call(-1, "negative", "Bash", "completed"),
-					call(6, "past-the-end", "Bash", "completed"),
-					call(1.5, "fraction", "Bash", "completed"),
-					call(1, "", "Bash", "completed"),
-					call(1, "long-name", long, "completed"),
-					call(1, "unknown-state", "Bash", "paused"),
-					call(3, "late", "Read", "failed"),
-					null,
-					"call",
-					{
-						afterEntries: 1,
-						callId: "no-input",
-						name: "Glob",
-						state: "running",
-					},
-				],
-				5,
-			),
-		).toEqual([
-			call(0, "early", "Read", "completed", { path: "a" }),
-			call(1, "no-input", "Glob", "running"),
-			call(2, "late", "Bash", "completed"),
-		]);
-		expect(nativeTranscriptToolCalls(undefined, 5)).toEqual([]);
-		expect(nativeTranscriptToolCalls({ length: 1 }, 5)).toEqual([]);
 	});
 
 	it("reads a transcript without tool calls exactly as before", () => {
