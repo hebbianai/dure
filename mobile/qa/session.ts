@@ -75,9 +75,16 @@ let prompt = "";
 // files above, which the computer names as pictures it shows with `=shown`
 // (`=missing`: one of them it cannot show); `&lost=<text>` is a message with two pictures queued before
 // the app closed, whose pictures were not kept.
+// `&server=<label>` draws an agent on a server this phone reaches over SSH:
+// the agent and that server in the header and no picture button, as a
+// server's chat takes none; with `&takes=never` its Host takes no message
+// during a turn.
+const server = query.get("server");
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
+// A server's agent that takes a message during a turn is a Claude Code one.
+if (server !== null) session = { ...session, provider_id: "claude", launch_program: "claude" };
 const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
 	history: Number(query.get("history") ?? 0),
@@ -100,7 +107,7 @@ const chat = createChatView({
 	queueKey: "session-qa",
 	terminalEpoch: "terminal-qa",
 	...chatFixture.options,
-	pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered",
+	...(server === null ? { pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered" } : {}),
 	// Only the scene that seeds a stored message reads storage, so no scene leaves one for the next.
 	...(lost !== null ? { storage: localStorage } : {}),
 	copyText: async () => true,
@@ -149,8 +156,10 @@ function draw() {
 	root.replaceChildren(
 		renderSessionScreen(
 			{
-				machineLabel: "QA Mac",
-				trail: ["Dure", "QA"],
+				machineLabel: server ?? "QA Mac",
+				// No computer places a server's sessions, so its header names
+				// the agent and the server instead.
+				trail: server === null ? ["Dure", "QA"] : [],
 				session,
 				attached: { role: "controller" } as AttachedSession,
 				panel,

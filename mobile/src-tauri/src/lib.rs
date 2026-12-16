@@ -744,9 +744,11 @@ async fn ssh_conversation_images(
     })?
 }
 
-/// Type one prompt into an agent on a server through its Host's idle-only
-/// admission, over this phone's SSH connection (#384). A refusal is an
-/// answer; an error means nothing was written.
+/// Type one prompt into an agent on a server through its Host's admission,
+/// over this phone's SSH connection (#384): at an idle prompt, and during a
+/// turn too where the provider's prompt takes typed input
+/// (`accepts_input_while_working`, #2007). A refusal is an answer; an error
+/// means nothing was written.
 #[tauri::command]
 async fn ssh_agent_prompt(
     app: AppHandle,
@@ -755,6 +757,7 @@ async fn ssh_agent_prompt(
     text: String,
     expected_terminal_epoch: String,
     expected_conversation_id: Option<String>,
+    accepts_input_while_working: bool,
 ) -> Result<dure_hub_protocol::conversation::HubAgentPromptResult, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -766,6 +769,7 @@ async fn ssh_agent_prompt(
             &text,
             &expected_terminal_epoch,
             expected_conversation_id.as_deref(),
+            accepts_input_while_working,
         )
     })
     .await
