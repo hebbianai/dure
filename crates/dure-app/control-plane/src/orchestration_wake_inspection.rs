@@ -66,25 +66,16 @@ pub(super) async fn inspect(
 }
 
 fn message(woken: &WokenInteractionV1) -> Value {
+    let told = WokenMessage::of(woken);
     let common = woken.interaction.common();
-    let sender = if woken.answered {
-        woken
-            .interaction
-            .answer()
-            .and_then(|answer| answer.sender.as_ref())
-    } else {
-        common.sender.as_ref()
-    };
     let mut message = json!({
         "interactionId": common.id,
         "kind": if woken.answered { "answer" } else { "message" },
         "title": common.title,
-        "text": text_of(woken),
+        "text": told.text,
         "recordedAtMs": woken.recorded_at_ms,
     });
-    // A link framed it around another machine's text, which the quote that
-    // ends it holds (#1799).
-    if crate::client_link::framed_by_a_link(common.id.as_str()) {
+    if told.framed {
         message["framed"] = json!(true);
     }
     if let Some(InteractionSender {
@@ -92,7 +83,7 @@ fn message(woken: &WokenInteractionV1) -> Value {
         label,
         remote,
         ..
-    }) = sender
+    }) = told.sender
     {
         if let Some(agent) = agent {
             message["agentId"] = json!(agent);
@@ -107,6 +98,38 @@ fn message(woken: &WokenInteractionV1) -> Value {
         }
     }
     message
+}
+
+/// What a wake told its agent about one interaction: who sent it and what it
+/// said. The app's read and a phone's chat (`phone_hub::inbox_wakes`) show
+/// the same.
+pub(crate) struct WokenMessage<'a> {
+    /// The message's sender, or the answer's when the wake brought one.
+    pub(crate) sender: Option<&'a InteractionSender>,
+    /// A link framed it around another machine's text, which the quote that
+    /// ends it holds (#1799).
+    pub(crate) framed: bool,
+    /// The message, or the answer given.
+    pub(crate) text: String,
+}
+
+impl<'a> WokenMessage<'a> {
+    pub(crate) fn of(woken: &'a WokenInteractionV1) -> Self {
+        let common = woken.interaction.common();
+        let sender = if woken.answered {
+            woken
+                .interaction
+                .answer()
+                .and_then(|answer| answer.sender.as_ref())
+        } else {
+            common.sender.as_ref()
+        };
+        Self {
+            sender,
+            framed: crate::client_link::framed_by_a_link(common.id.as_str()),
+            text: text_of(woken),
+        }
+    }
 }
 
 /// What the agent was told: the message's text, or the answer given.
