@@ -27,7 +27,10 @@
 //! the interrupted turn's end could say what it left running.
 //!
 //! A command queued beside messages runs as one more unannounced turn after
-//! theirs; the agent reads waiting between the two, as before.
+//! theirs; the agent reads waiting between the two, as before. A message sent
+//! once the end has settled, while the program still runs its Stop hooks,
+//! holds nothing: Claude Code reports it the moment it queues it, which shows
+//! the agent working again, and each of the two turns counts.
 use std::time::Instant;
 
 use super::{
