@@ -8,9 +8,10 @@ import {
 } from "@/lib/ssh/sshConfigAliasRoute";
 import type { SshConfigScan } from "@/types";
 
-/** Each read runs `ssh -G`, so a long config is read a few aliases at a time. */
-const READS_AT_ONCE = 4;
+/** Each read runs `ssh -G`, so a long config is read a few aliases at a time,
+ *  however many scans and lists in this window ask at once. */
 const READS = "ssh -G";
+const readLimit = createKeyedConcurrencyLimit(4);
 
 /** Where each alias of `scan` goes, by alias. A row read for an earlier scan
  *  keeps its route until the new read answers, so nothing flickers on
@@ -27,12 +28,11 @@ export function useSshConfigAliasRoutes(
 		);
 		setRoutes((known) => new Map([...known].filter(([alias]) => aliases.has(alias))));
 		let current = true;
-		const limit = createKeyedConcurrencyLimit(READS_AT_ONCE);
 		// A read still waiting when the scan changes is not started.
 		const read = async (alias: string) =>
 			current ? readSshConfigAliasRoute(alias) : undefined;
 		for (const alias of aliases) {
-			void limit(READS, () => read(alias)).then((route) => {
+			void readLimit(READS, () => read(alias)).then((route) => {
 				if (current && route) setRoutes((known) => new Map(known).set(alias, route));
 			});
 		}

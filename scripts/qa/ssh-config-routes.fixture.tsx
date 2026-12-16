@@ -5,7 +5,8 @@
 // their own block says; `many` has two config files of them; `refused`
 // answers as a computer that cannot follow a proxy; `narrow` is `few` at the
 // sidebar's least width; `empty` has no config and no Hosts; `dialog` opens
-// Add Host on the ProxyJump alias. `?lang=ko` reads it in Korean.
+// Add Host on the ProxyJump alias, and `dialog-refused` does where this
+// computer can't follow it. `?lang=ko` reads it in Korean.
 import { createRoot } from "react-dom/client";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshPane } from "@/components/ssh/SshPane";
@@ -88,7 +89,7 @@ function aliasRoute(alias: string) {
 	if (!found) return Promise.reject(`ssh -G ${alias}: no such alias`);
 	const proxy = found.proxy ?? null;
 	const host = found.reaches?.host ?? found.block;
-	const refused = scene === "refused" && proxy !== null;
+	const refused = (scene === "refused" || scene === "dialog-refused") && proxy !== null;
 	return Promise.resolve({
 		host,
 		port: found.reaches?.port ?? 22,
@@ -137,7 +138,7 @@ async function render() {
 	useStore.setState({ sshHosts: registered() });
 	const dialogFor = aliases.get("db") as Alias;
 	createRoot(document.getElementById("root") as HTMLElement).render(
-		scene === "dialog" ? (
+		scene.startsWith("dialog") ? (
 			// The dialog portals to the body; this marks the page rendered.
 			<div data-fixture-scene={scene}>
 				<AddSshHostDialog

@@ -1,3 +1,4 @@
+import { ClampedText } from "@/components/ui/clamped-text";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -641,11 +642,16 @@ export function SshPane() {
                               </span>
                             )}
                             {note.refusal ? (
-                              // A state, so it never truncates; the tooltip says why.
+                              // A state, so it never truncates. Its tooltip says
+                              // why, on hover and on keyboard focus; a press
+                              // reaches the row, which explains it too.
                               <Titled title={note.refusal}>
-                                <span className="ml-auto shrink-0 text-[10px] leading-4 text-muted-foreground">
+                                <button
+                                  type="button"
+                                  className="ml-auto shrink-0 rounded-sm text-[10px] leading-4 text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                >
                                   {t("ssh.aliasRoute.unsupported")}
-                                </span>
+                                </button>
                               </Titled>
                             ) : (
                               <Button
@@ -666,9 +672,11 @@ export function SshPane() {
                           {note.detail && (
                             // Under the name, as the file tab's recent files
                             // put a file's folder: 22px is the glyph and its gap.
-                            <span className="flex w-full min-w-0 items-center pl-[22px]">
-                              <OverflowRevealText text={note.detail}
-                                className="min-w-0 flex-1 text-meta leading-none text-sidebar-foreground/70" />
+                            // It wraps rather than cut the hop names, which are
+                            // what a person checks before trusting a route.
+                            <span className="flex w-full min-w-0 pl-[22px]">
+                              <ClampedText words={note.detail} lines={2}
+                                className="min-w-0 flex-1 text-meta text-sidebar-foreground/70" />
                             </span>
                           )}
                         </div>

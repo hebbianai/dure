@@ -124,6 +124,23 @@ function leadsTo(
   });
 }
 
+/** The line under a config row's alias that says where it goes. */
+function routeLine(row: HTMLElement): string | undefined {
+  return row.querySelector('[data-slot="clamped-text"]')?.textContent ?? undefined;
+}
+
+/** What the dialog and the rows read, as a test has `routeCheck` answer for
+ *  registration: a destination it follows, or one OpenSSH can't resolve. The
+ *  calls go through `routeCheck` in the order the dialog makes them. */
+async function readThroughCheck(alias: string, saved?: SshHostConfig) {
+  try {
+    const destination = await mocks.routeCheck(alias, saved);
+    return destination && { kind: "follows", destination: { proxy: null, ...destination } };
+  } catch (detail) {
+    return { kind: "unresolved", detail };
+  }
+}
+
 /** jsdom에는 DataTransfer가 없다 — 드래그가 실제로 쓰는 부분만 흉내낸다. */
 function makeDataTransfer() {
   const store = new Map<string, string>();
@@ -167,7 +184,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     mocks.sshCredentialClaimStage.mockResolvedValue(undefined);
     mocks.sshSecretSet.mockResolvedValue(undefined);
     mocks.routeCheck.mockResolvedValue(undefined);
-    mocks.routeRead.mockResolvedValue(undefined);
+    mocks.routeRead.mockImplementation(readThroughCheck);
     mocks.remotePortsSupported.mockResolvedValue(false);
     await durableAppStorage.flush();
     localStorage.clear();
@@ -728,13 +745,16 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     });
 
     it("says why an alias cannot be followed and still lets the Host leave it", async () => {
-      mocks.routeCheck.mockRejectedValue(new Error("the SSH config gives it no address any more"));
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      mocks.routeRead.mockResolvedValue({ kind: "lost", detail: "`ssh -G gate1` names the host gate1" });
+      const lost = t("ssh.hostDialog.aliasLost", { alias: "gate1" });
       const onClose = await open();
-      await screen.findByText(/no address any more/);
+      await screen.findByText(lost);
       expect(shown()).toEqual(["10.0.0.1", "22", "ubuntu"]);
 
       fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
-      expect(screen.queryByText(/no address any more/)).toBeNull();
+      expect(screen.queryByText(lost)).toBeNull();
+      warn.mockRestore();
       fireEvent.click(screen.getByRole("button", { name: "저장" }));
       await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       expect(useStore.getState().sshHosts[0].followsSshConfig).toBeUndefined();
@@ -862,6 +882,8 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
 
   it("refuses a detected host whose route the app cannot follow, before saving it", async () => {
     const { message } = await import("@tauri-apps/plugin-dialog");
+    // The rows read nothing, so the one refusal below is the click's.
+    mocks.routeRead.mockResolvedValue(undefined);
     mocks.routeCheck.mockRejectedValueOnce(
       new Error("it connects through ProxyJump bastion, which Dure cannot follow on this platform yet"),
     );
@@ -899,14 +921,15 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     const via = (route: string) => t("ssh.aliasRoute.via", { route });
 
     const gate = configRow("ubuntu@10.0.0.1:22");
-    await within(gate).findByText(via("ProxyJump bastion → second"));
+    await waitFor(() => expect(routeLine(gate)).toBe(via("ProxyJump bastion → second")));
     expect(within(gate).getByRole("button", { name: t("ssh.hosts.connect") })).toBeTruthy();
     expect(within(gate).queryByText(t("ssh.aliasRoute.unsupported"))).toBeNull();
 
     // `ssh -G` resolves another address than the config file's block gives.
     const clink = configRow("me@clink.example.com:22");
-    await within(clink).findByText(`me@clink.internal:22 ${via("ProxyCommand")}`);
-    expect(within(clink).getByText(t("ssh.aliasRoute.unsupported"))).toBeTruthy();
+    await waitFor(() => expect(routeLine(clink)).toBe(`me@clink.internal:22 ${via("ProxyCommand")}`));
+    // The reason is in its tooltip, which keyboard focus opens too.
+    expect(within(clink).getByRole("button", { name: t("ssh.aliasRoute.unsupported") })).toBeTruthy();
     expect(within(clink).queryByRole("button", { name: t("ssh.hosts.connect") })).toBeNull();
     expect(mocks.routeRead.mock.calls.map(([alias]) => alias).sort()).toEqual(["clink", "gate1"]);
   });
@@ -946,7 +969,7 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     );
     render(<SshPane />);
     await screen.findByText("~/.ssh/config");
-    await within(row()).findByText("ubuntu@10.0.0.7:22");
+    await waitFor(() => expect(routeLine(row())).toBe("ubuntu@10.0.0.7:22"));
   });
 
   it("names the route an alias goes through in the Host dialog", async () => {
@@ -959,6 +982,32 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     render(<AddSshHostDialog prefill={draft} onClose={vi.fn()} />);
     const sentence = t("ssh.hostDialog.aliasRoute", { route: "ProxyJump bastion → second" });
     await screen.findByText((_, element) => element?.tagName === "P" && (element.textContent ?? "").includes(sentence));
+  });
+
+  it("says under the route why Add Host can't take an alias this computer can't follow", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const draft = sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser);
+    mocks.routeRead.mockResolvedValue({
+      kind: "refused",
+      address: { host: "10.0.0.1", port: 22, user: "ubuntu" },
+      proxy: { kind: "command" },
+      detail: "it connects through ProxyCommand",
+    });
+    render(<AddSshHostDialog prefill={draft} onClose={vi.fn()} />);
+    const reason = t("ssh.hostDialog.aliasUnsupported", { alias: "gate1", route: "ProxyCommand" });
+    const shown = await screen.findByText(reason);
+    // Secondary text in the alias's own lines, after the route, and no error.
+    expect(shown.closest("p")?.textContent).toContain(
+      t("ssh.hostDialog.aliasRoute", { route: "ProxyCommand" }),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    const add = screen.getByRole("button", { name: "추가" });
+    expect(add).toHaveProperty("disabled", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "직접 입력" }));
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(add).toHaveProperty("disabled", false);
+    warn.mockRestore();
   });
 
   it("설정 파일 호스트를 등록 목록에 떨어뜨리면 등록된다", async () => {

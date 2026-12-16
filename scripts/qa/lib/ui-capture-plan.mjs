@@ -53,7 +53,7 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "ssh-config-routes": {
     page: "scripts/qa/ssh-config-routes.fixture.html",
     viewport: { width: 480, height: 1200 },
-    scenes: ["few", "many", "refused", "narrow", "empty", "dialog"],
+    scenes: ["few", "many", "refused", "narrow", "empty", "dialog", "dialog-refused"],
     about: "The SSH sidebar's config aliases and the routes they go through; Add Host on one",
   },
   "space-pane-controls": {

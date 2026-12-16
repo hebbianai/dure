@@ -155,6 +155,9 @@ describe("what an SSH config row says beside its alias", () => {
 		destination: { address: { ...address, ...over }, accepted: true, proxy },
 	});
 	const via = (route: string) => t("ssh.aliasRoute.via", { route });
+	/** The row's line as it reads, its words joined. */
+	const line = (route: SshAliasRoute | undefined, at = listed) =>
+		sshAliasRowNote("db.corp", route, at).detail?.join(" ");
 
 	it("says nothing of a direct route to the address the row stands for", () => {
 		expect(sshAliasRowNote("db.corp", follows(), listed)).toEqual({});
@@ -166,28 +169,38 @@ describe("what an SSH config row says beside its alias", () => {
 	});
 
 	it("names the proxy on the way", () => {
-		expect(sshAliasRowNote("db.corp", follows({}, bastion), listed)).toEqual({
-			detail: via("ProxyJump bastion → ops@second:2200"),
-		});
-		expect(
-			sshAliasRowNote("db.corp", follows({}, { kind: "command" }), listed),
-		).toEqual({ detail: via("ProxyCommand") });
+		expect(line(follows({}, bastion))).toBe(via("ProxyJump bastion → ops@second:2200"));
+		expect(line(follows({}, { kind: "command" }))).toBe(via("ProxyCommand"));
+	});
+
+	it("keeps each host whole where the line wraps, and each arrow with the hop it leads to", () => {
+		const chain = { kind: "jump" as const, hops: ["jump-1.corp", "ssh://eu-gate", "db"] };
+		const words = sshAliasRowNote("db.corp", follows({ host: "db-2.corp" }, chain), listed).detail;
+		expect(words).toEqual(
+			expect.arrayContaining([
+				"ops@db-2.corp:2200",
+				"ProxyJump",
+				"jump-1.corp",
+				"→ ssh://eu-gate",
+				"→ db",
+			]),
+		);
+		// The message's own words stand around them, in this window's language.
+		expect(words?.join(" ")).toBe(
+			`ops@db-2.corp:2200 ${via("ProxyJump jump-1.corp → ssh://eu-gate → db")}`,
+		);
 	});
 
 	it("names the address, port or account OpenSSH resolves where it is another", () => {
 		for (const over of [{ host: "10.0.0.9" }, { port: 22 }, { user: "root" }]) {
 			const reached = { ...listed, ...over };
-			expect(sshAliasRowNote("db.corp", follows(over), listed)).toEqual({
-				detail: `${reached.user}@${reached.host}:${reached.port}`,
-			});
+			expect(line(follows(over))).toBe(`${reached.user}@${reached.host}:${reached.port}`);
 		}
-		expect(sshAliasRowNote("db.corp", follows({ host: "10.0.0.9" }, bastion), listed)).toEqual({
-			detail: `ops@10.0.0.9:2200 ${via("ProxyJump bastion → ops@second:2200")}`,
-		});
+		expect(line(follows({ host: "10.0.0.9" }, bastion))).toBe(
+			`ops@10.0.0.9:2200 ${via("ProxyJump bastion → ops@second:2200")}`,
+		);
 		// The same address, written another way, is not another one.
-		expect(
-			sshAliasRowNote("db.corp", follows({ host: "DB.Example" }), { ...listed, host: "db.example" }),
-		).toEqual({});
+		expect(line(follows({ host: "DB.Example" }), { ...listed, host: "db.example" })).toBeUndefined();
 	});
 
 	it("says why this computer cannot follow a route it refuses", () => {
@@ -197,13 +210,13 @@ describe("what an SSH config row says beside its alias", () => {
 			proxy: bastion,
 			detail: "it connects through ProxyJump bastion,ops@second:2200",
 		};
-		expect(sshAliasRowNote("db.corp", refused, listed)).toEqual({
-			detail: via("ProxyJump bastion → ops@second:2200"),
-			refusal: t("ssh.hostDialog.aliasUnsupported", {
+		expect(line(refused)).toBe(via("ProxyJump bastion → ops@second:2200"));
+		expect(sshAliasRowNote("db.corp", refused, listed).refusal).toBe(
+			t("ssh.hostDialog.aliasUnsupported", {
 				alias: "db.corp",
 				route: "ProxyJump bastion → ops@second:2200",
 			}),
-		});
+		);
 	});
 });
 

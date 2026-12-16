@@ -69,12 +69,41 @@ export async function readSshConfigAliasRoute(
 	return { kind: "follows", destination: { address, accepted, proxy } };
 }
 
+/** The proxy's words as the config names it: `ProxyJump`, then each hop, the
+ *  arrow before each later one; or `ProxyCommand`. The words are OpenSSH's,
+ *  so they are not translated. A line that wraps them keeps each one whole. */
+function proxyWords(proxy: SshAliasProxy): string[] {
+	if (proxy.kind === "command") return ["ProxyCommand"];
+	return ["ProxyJump", ...proxy.hops.map((hop, at) => (at === 0 ? hop : `→ ${hop}`))];
+}
+
 /** The proxy as the config names it: `ProxyJump bastion → second`, or
- *  `ProxyCommand`. The words are OpenSSH's, so they are not translated. */
+ *  `ProxyCommand`. */
 export function sshAliasProxyName(proxy: SshAliasProxy): string {
-	return proxy.kind === "jump"
-		? `ProxyJump ${proxy.hops.join(" → ")}`
-		: "ProxyCommand";
+	return proxyWords(proxy).join(" ");
+}
+
+/** Where `{route}` stands in a message: what `t()` puts there to be found. */
+const ROUTE_SLOT = "\u0000";
+
+/** "via {route}" in this window's language, as words: the message's own
+ *  words around the proxy's. */
+function viaWords(proxy: SshAliasProxy): string[] {
+	const [before = "", after = ""] = t("ssh.aliasRoute.via", { route: ROUTE_SLOT }).split(
+		ROUTE_SLOT,
+	);
+	const words = (text: string) => text.split(/\s+/).filter(Boolean);
+	return [...words(before), ...proxyWords(proxy), ...words(after)];
+}
+
+/** Where `route` leads and through what, for a route connections follow and
+ *  for one this platform refuses; null where OpenSSH said nothing usable. */
+export function sshAliasReach(
+	route: SshAliasRoute | undefined,
+): { readonly address: SshHostAddress; readonly proxy: SshAliasProxy | null } | null {
+	if (route?.kind === "follows") return route.destination;
+	if (route?.kind === "refused") return route;
+	return null;
 }
 
 type UnfollowableRoute = Exclude<SshAliasRoute, { kind: "follows" }>;
@@ -106,30 +135,40 @@ function refusalOf(
 	}
 }
 
+/** The error for `alias`, which connections cannot follow: why, in words for
+ *  the person, with its code. What OpenSSH or the backend said goes to the
+ *  log. */
+export function unfollowableAlias(
+	alias: string,
+	route: UnfollowableRoute,
+): Error & { readonly code: string } {
+	const { code, message } = refusalOf(alias, route);
+	console.warn("[ssh config alias]", code, route.detail);
+	return Object.assign(new Error(message), { code });
+}
+
 /** Where `ssh <alias>` goes now, as `ssh -G` says, and whether connections to
  *  the Host `saved` follow it there.
  *
  *  Throws for an alias that connections could not follow: one OpenSSH cannot
  *  resolve, one routed through a proxy this platform cannot run, or one the
- *  config lost since the Host was saved. What OpenSSH or the backend said goes
- *  to the log; the error says it in words for the person. */
+ *  config lost since the Host was saved ({@link unfollowableAlias}). */
 export async function resolveSshConfigAlias(
 	alias: string,
 	saved?: SshHostPlace & Pick<SshHostConfig, "auth">,
 ): Promise<SshAliasDestination | undefined> {
 	const route = await readSshConfigAliasRoute(alias, saved);
 	if (route === undefined || route.kind === "follows") return route?.destination;
-	const { code, message } = refusalOf(alias, route);
-	console.warn("[ssh config alias]", code, route.detail);
-	throw Object.assign(new Error(message), { code });
+	throw unfollowableAlias(alias, route);
 }
 
 /** What a row of the SSH config list says beside its alias. */
 export interface SshAliasRowNote {
 	/** Where connections go, where that is not the address the row stands
-	 *  for, and the proxy on the way: `ops@10.0.0.9:2200 via ProxyJump
-	 *  bastion → second`. */
-	readonly detail?: string;
+	 *  for, and the proxy on the way, as the words of `ops@10.0.0.9:2200 via
+	 *  ProxyJump bastion → second`. A line that wraps them breaks only between
+	 *  words: never inside a host name, and before an arrow, not after it. */
+	readonly detail?: readonly string[];
 	/** Why this computer cannot follow the route, so the row says so before
 	 *  it is clicked. */
 	readonly refusal?: string;
@@ -142,19 +181,16 @@ export function sshAliasRowNote(
 	route: SshAliasRoute | undefined,
 	listed: SshHostAddress,
 ): SshAliasRowNote {
-	const reached =
-		route?.kind === "follows" ? route.destination : route?.kind === "refused" ? route : null;
+	const reached = sshAliasReach(route);
 	if (!reached) return {};
-	const parts = [
+	const words = [
 		...(sameSshHostAddress(reached.address, listed)
 			? []
 			: [sshHostAddressText(reached.address)]),
-		...(reached.proxy
-			? [t("ssh.aliasRoute.via", { route: sshAliasProxyName(reached.proxy) })]
-			: []),
+		...(reached.proxy ? viaWords(reached.proxy) : []),
 	];
 	return {
-		...(parts.length > 0 && { detail: parts.join(" ") }),
+		...(words.length > 0 && { detail: words }),
 		...(route?.kind === "refused" && { refusal: refusalOf(alias, route).message }),
 	};
 }
