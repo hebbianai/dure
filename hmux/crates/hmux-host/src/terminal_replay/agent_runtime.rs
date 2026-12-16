@@ -150,6 +150,12 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report ends the foreground's turn, whether or not background work
+    /// it started runs on (`work_left_by_turn`).
+    pub(super) fn ends_foreground_turn(&self) -> bool {
+        self.work_left_by_turn().is_some()
+    }
+
     /// The report describes background work alone: a subagent's tool call,
     /// or a stop that leaves tasks running. It says nothing of the
     /// foreground, so it never moves the provider past what the foreground
@@ -498,8 +504,16 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
-        let projection =
-            self.fold_agent_runtime_observation(observation, false, acknowledges_input, now)?;
+        let counts_held_turn = self.exit_counts_held_turn(&observation);
+        let projection = self.fold_agent_runtime_observation(
+            observation,
+            counts_held_turn,
+            acknowledges_input,
+            now,
+        )?;
+        if counts_held_turn {
+            self.pending_turn_completion = None;
+        }
         // A typed runtime observation supersedes an Escape the Host saw: the
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
@@ -796,6 +810,7 @@ impl TerminalReplay {
                 && !state.background_work
         }) {
             self.interrupt_requested = true;
+            self.queued_turn_interrupted();
         }
         let now = Instant::now();
         self.person_answered_dialog(now);
@@ -1093,6 +1108,9 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
+            if submitted == SubmittedInput::Prompt {
+                self.note_prompt_queued();
+            }
             self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
