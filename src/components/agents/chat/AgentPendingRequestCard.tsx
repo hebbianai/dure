@@ -39,6 +39,7 @@ function PendingQuestionForm({
 	requestId,
 	busy,
 	held,
+	declinable,
 	onAnswer,
 	onOptionClick,
 }: {
@@ -47,6 +48,8 @@ function PendingQuestionForm({
 	busy: boolean;
 	/** Nothing is answered yet; the person can already choose and type. */
 	held: boolean;
+	/** The question can be declined from here. */
+	declinable: boolean;
 	onAnswer(value: unknown, click?: { readonly detail: number }): void;
 	/** Stops a click that must not choose an option. */
 	onOptionClick(click: MouseEvent): void;
@@ -54,21 +57,22 @@ function PendingQuestionForm({
 	const formId = useId();
 	const [selections, setSelections] = useState<Record<number, Set<number>>>({});
 	const [otherAnswers, setOtherAnswers] = useState<Record<number, string>>({});
+	const decline = declinable && (
+		<Button
+			type="button"
+			size="sm"
+			variant="outline"
+			disabled={busy}
+			{...heldButton(held)}
+			onClick={(click) => onAnswer({ decision: "deny" }, click)}
+		>
+			{t("agents.chat.declineQuestion")}
+		</Button>
+	);
 	if (!questions) {
-		return (
-			<div className="mt-3 flex justify-end">
-				<Button
-					type="button"
-					size="sm"
-					variant="outline"
-					disabled={busy}
-					{...heldButton(held)}
-					onClick={(click) => onAnswer({ decision: "deny" }, click)}
-				>
-					{t("agents.chat.declineQuestion")}
-				</Button>
-			</div>
-		);
+		return decline ? (
+			<div className="mt-3 flex justify-end">{decline}</div>
+		) : null;
 	}
 	if (questions.some((question) => question.isSecret)) {
 		return (
@@ -76,18 +80,7 @@ function PendingQuestionForm({
 				<p className="text-[11px] leading-4 text-muted-foreground">
 					{t("agents.chat.sensitiveAnswerUnsupported")}
 				</p>
-				<div className="flex justify-end">
-					<Button
-						type="button"
-						size="sm"
-						variant="outline"
-						disabled={busy}
-						{...heldButton(held)}
-						onClick={(click) => onAnswer({ decision: "deny" }, click)}
-					>
-						{t("agents.chat.declineQuestion")}
-					</Button>
-				</div>
+				{decline && <div className="flex justify-end">{decline}</div>}
 			</div>
 		);
 	}
@@ -228,16 +221,7 @@ function PendingQuestionForm({
 				);
 			})}
 			<div className="flex flex-wrap justify-end gap-2">
-				<Button
-					type="button"
-					size="sm"
-					variant="outline"
-					disabled={busy}
-					{...heldButton(held)}
-					onClick={(click) => onAnswer({ decision: "deny" }, click)}
-				>
-					{t("agents.chat.declineQuestion")}
-				</Button>
+				{decline}
 				<Button
 					type="submit"
 					size="sm"
@@ -327,6 +311,9 @@ interface AgentPendingRequestCardProps {
 	/** The request is answered elsewhere, such as in the agent's terminal: the
 	 * card shows what it asks without its answers, and `notice` says where. */
 	answersElsewhere?: boolean;
+	/** A question can be declined from the card, as it can by default;
+	 * without, it is answered with what it asks alone. */
+	questionDeclinable?: boolean;
 	/** Shown above the answers, such as why the last answer did not land. */
 	notice?: ReactNode;
 	/** One quiet line beside a permission request's answers, such as what the
@@ -362,6 +349,7 @@ function RequestCard({
 	onAnswer: give,
 	permissionDecisions = DEFAULT_PERMISSION_DECISIONS,
 	answersElsewhere = false,
+	questionDeclinable = true,
 	notice,
 	aside,
 	alwaysRule,
@@ -498,6 +486,7 @@ function RequestCard({
 					requestId={pending.request.requestId}
 					busy={busy}
 					held={held}
+					declinable={questionDeclinable}
 					onAnswer={onAnswer}
 					onOptionClick={(click) => {
 						if (click.detail === 0 || !pressBeganHeld()) return;

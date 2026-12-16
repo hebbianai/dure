@@ -42,7 +42,7 @@ function asking(approvalRequest: AgentApprovalRequest) {
 		setSendError: vi.fn(),
 		sending: false,
 		setSending: vi.fn(),
-		setApprovalAnswer: vi.fn(),
+		setRequestAnswer: vi.fn(),
 	} as Partial<NativeAgentChatState> as NativeAgentChatState;
 	return render(
 		<NativeAgentChatComposer

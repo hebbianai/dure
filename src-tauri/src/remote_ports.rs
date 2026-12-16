@@ -9,6 +9,7 @@
 
 use crate::remote_hmux::build_config;
 use crate::ssh::known_hosts;
+use crate::ssh::route::saved_alias;
 use crate::ssh::target::SshTargetRequest;
 use hmux_ssh_transport::{
     list_listening_ports_over_ssh, ForwardFailure, ForwardTarget, ListeningPort, LocalForward,
@@ -260,7 +261,7 @@ fn dial_config(target: &SshTargetRequest) -> Result<SshExecConfig, String> {
         &target.user,
         &target.auth,
         target.ssh_config_alias.as_deref(),
-        target.known_hosts_name.as_deref(),
+        saved_alias(&target.known_hosts_name, &target.route_digest),
     )?;
     build_config(&target)
 }

@@ -134,6 +134,12 @@ impl AgentRecovery for NoAgentRecovery {
     }
 }
 
+/// The inbox the host keeps its agents' messages in, if it keeps one: a
+/// terminal agent's chat names the messages behind Dure's inbox wake
+/// (`LocalConversations::naming_wakes_from`). A host without one names none,
+/// and the phone says only that a message arrived.
+pub use dure_hub_conversation::InboxWakes;
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {

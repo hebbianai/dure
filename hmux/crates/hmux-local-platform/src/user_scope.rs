@@ -1,5 +1,6 @@
 //! A process's own scope of the user's systemd, which it keeps after the
-//! user's login ends (#1948, #1429).
+//! user's login ends (#1948, #1429) and which a shutdown and systemd-oomd stop
+//! apart from everything else (#1430).
 //!
 //! logind gives each login its own control group. On a host set to end a
 //! user's processes at logout (`KillUserProcesses=yes`), closing the login
@@ -8,7 +9,10 @@
 //! the user lingers. A process in its own transient scope of that manager
 //! therefore outlives the login only when the user lingers, or when its caller
 //! already runs under that manager, which then keeps both alike. Its own scope
-//! also lets systemd-oomd and a shutdown act on it alone.
+//! also lets systemd-oomd and a shutdown act on it alone: a shutdown stops a
+//! scope with SIGTERM first, where the backend's boot service leaves what it
+//! started (`KillMode=process`) to the final SIGKILL, and oomd ends one scope
+//! at a time, not whatever shares the caller's unit.
 //!
 //! `systemd-run --user --scope` makes the scope around itself and then runs the
 //! command in its place, so the process keeps its ID, start time, session,
@@ -22,23 +26,13 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
-/// When a process gets its own scope of the user's systemd.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UserScope {
-    /// Wherever that scope lasts at least as long as the caller: the caller
-    /// runs under the user's systemd, or in a login of a user who lingers.
-    /// Each agent's Host gets one, so an agent outlives the login and is ended
-    /// on its own.
-    Own,
-    /// Only to leave a login of a user who lingers. For a process that the
-    /// user's systemd may already run in a unit of its own: the backend.
-    OutsideLogin,
-}
-
-/// `program` with `args`, started in its own scope of the user's systemd when
-/// `scope` asks for one here, and otherwise where the caller runs.
-pub fn command(program: &Path, args: &[&OsStr], scope: UserScope) -> Command {
-    platform::scoped(program, args, scope).unwrap_or_else(|| {
+/// `program` with `args`, started in its own scope of the user's systemd
+/// wherever that scope lasts at least as long as the caller: the caller runs
+/// under the user's systemd, or in a login of a user who lingers. Otherwise it
+/// starts where the caller runs. Each agent's Host starts so: an agent
+/// outlives the login and is ended on its own.
+pub fn command(program: &Path, args: &[&OsStr]) -> Command {
+    platform::scoped(program, args).unwrap_or_else(|| {
         let mut command = Command::new(program);
         command.args(args);
         command
@@ -46,16 +40,23 @@ pub fn command(program: &Path, args: &[&OsStr], scope: UserScope) -> Command {
 }
 
 /// Runs this process again, in place and with the same arguments, in its own
-/// scope of the user's systemd when `scope` asks for one here. Returns only
-/// when the process stays where it is, with the error when a move could not
-/// start.
-pub fn rerun_in_own_scope(scope: UserScope) -> io::Result<()> {
-    platform::rerun(scope)
+/// scope of the user's systemd where [`command`] would start it in one. The
+/// run it starts there stays: it moves once, out of whatever unit started it,
+/// a service, an app's scope or an agent's included. Returns only when the
+/// process stays where it is, with the error when a move could not start.
+///
+/// # Safety
+///
+/// No other thread may run in this process yet: the run that moved reads its
+/// mark from the environment and removes it, so that the processes it starts
+/// do not inherit it.
+pub unsafe fn rerun_in_own_scope() -> io::Result<()> {
+    // SAFETY: the caller keeps this function's contract.
+    unsafe { platform::rerun() }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::UserScope;
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io;
@@ -83,6 +84,10 @@ mod platform {
     /// How long a question to systemd may take before the process starts
     /// where its caller runs.
     const SYSTEMD_ANSWER_LIMIT: Duration = Duration::from_secs(5);
+    /// The variable a rerun sets for the run it starts in its scope: the
+    /// process's ID, which systemd-run keeps. A process that run starts has
+    /// another ID, so an inherited mark never keeps a process where it is.
+    const RERUN_MARK: &str = "HMUX_USER_SCOPE_RERUN";
 
     /// Where systemd placed a process, by its control group.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,12 +100,18 @@ mod platform {
         Elsewhere,
     }
 
-    pub(super) fn wants_own_scope(scope: UserScope, placement: Placement, lingers: bool) -> bool {
+    pub(super) fn wants_own_scope(placement: Placement, lingers: bool) -> bool {
         match placement {
             Placement::Login => lingers,
-            Placement::UserManager => scope == UserScope::Own,
+            Placement::UserManager => true,
             Placement::Elsewhere => false,
         }
+    }
+
+    /// Whether `mark`, a rerun's mark in this process's environment, says that
+    /// the process `process_id` already runs in the scope its rerun made.
+    pub(super) fn already_moved(mark: Option<&OsStr>, process_id: u32) -> bool {
+        mark.is_some_and(|mark| mark.to_str() == Some(&process_id.to_string()))
     }
 
     /// The placement `/proc/<pid>/cgroup` states for the user `uid`: the
@@ -167,7 +178,7 @@ mod platform {
             .find(|properties| accepts(properties))
     }
 
-    pub(super) fn scoped(program: &Path, args: &[&OsStr], scope: UserScope) -> Option<Command> {
+    pub(super) fn scoped(program: &Path, args: &[&OsStr]) -> Option<Command> {
         if expandable(program, args) {
             return None;
         }
@@ -175,7 +186,7 @@ mod platform {
         let uid = unsafe { libc::getuid() };
         let placement = placement(&fs::read_to_string("/proc/self/cgroup").ok()?, uid);
         let lingers = placement == Placement::Login && user_lingers(uid);
-        if !wants_own_scope(scope, placement, lingers) {
+        if !wants_own_scope(placement, lingers) {
             return None;
         }
         let systemd_run = reachable_systemd_run(uid)?;
@@ -194,12 +205,24 @@ mod platform {
         Some(systemd_run_command(&systemd_run, properties, program, args))
     }
 
-    pub(super) fn rerun(scope: UserScope) -> io::Result<()> {
+    /// # Safety
+    ///
+    /// No other thread may run in this process yet.
+    pub(super) unsafe fn rerun() -> io::Result<()> {
+        let process_id = std::process::id();
+        let mark = std::env::var_os(RERUN_MARK);
+        if mark.is_some() {
+            // SAFETY: no other thread runs yet, by this function's contract.
+            unsafe { std::env::remove_var(RERUN_MARK) };
+        }
+        if already_moved(mark.as_deref(), process_id) {
+            return Ok(());
+        }
         let program = std::env::current_exe()?;
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        match scoped(&program, &args, scope) {
-            Some(mut command) => Err(command.exec()),
+        match scoped(&program, &args) {
+            Some(mut command) => Err(command.env(RERUN_MARK, process_id.to_string()).exec()),
             None => Ok(()),
         }
     }
@@ -268,26 +291,27 @@ mod platform {
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::UserScope;
     use std::ffi::OsStr;
     use std::io;
     use std::path::Path;
     use std::process::Command;
 
-    pub(super) fn scoped(_program: &Path, _args: &[&OsStr], _scope: UserScope) -> Option<Command> {
+    pub(super) fn scoped(_program: &Path, _args: &[&OsStr]) -> Option<Command> {
         None
     }
 
-    pub(super) fn rerun(_scope: UserScope) -> io::Result<()> {
+    /// # Safety
+    ///
+    /// Nothing to keep here; the signature matches Linux's.
+    pub(super) unsafe fn rerun() -> io::Result<()> {
         Ok(())
     }
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::UserScope;
     use super::platform::{
-        Placement, SCOPE_PROPERTIES, accepted_properties, expandable, placement,
+        Placement, SCOPE_PROPERTIES, accepted_properties, already_moved, expandable, placement,
         systemd_run_command, wants_own_scope,
     };
     use std::ffi::OsStr;
@@ -306,6 +330,11 @@ mod tests {
             ),
             (
                 "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1.scope\n",
+                Placement::UserManager,
+            ),
+            // A desktop app's scope is under the user's systemd too.
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-dure-41.scope\n",
                 Placement::UserManager,
             ),
             // cgroup v1 names the systemd hierarchy; the others say nothing.
@@ -334,25 +363,25 @@ mod tests {
 
     #[test]
     fn only_a_scope_that_lasts_as_long_as_the_caller_is_asked_for() {
-        for scope in [UserScope::Own, UserScope::OutsideLogin] {
-            // Without lingering the user's systemd ends with the last logout,
-            // where a login a host does not end keeps running.
-            assert!(!wants_own_scope(scope, Placement::Login, false));
-            assert!(wants_own_scope(scope, Placement::Login, true));
-            assert!(!wants_own_scope(scope, Placement::Elsewhere, true));
-        }
-        assert!(wants_own_scope(
-            UserScope::Own,
-            Placement::UserManager,
-            false
-        ));
-        // The backend is already in its own unit there; moving again would
-        // never settle.
-        assert!(!wants_own_scope(
-            UserScope::OutsideLogin,
-            Placement::UserManager,
-            true
-        ));
+        // Without lingering the user's systemd ends with the last logout,
+        // where a login a host does not end keeps running.
+        assert!(!wants_own_scope(Placement::Login, false));
+        assert!(wants_own_scope(Placement::Login, true));
+        // Under the user's systemd any unit is left, a service such as the
+        // backend's boot service and an agent's or an app's scope alike.
+        assert!(wants_own_scope(Placement::UserManager, false));
+        assert!(!wants_own_scope(Placement::Elsewhere, true));
+    }
+
+    #[test]
+    fn only_the_run_a_rerun_started_in_its_scope_stays_there() {
+        // systemd-run keeps the process ID, so the run it starts finds its own.
+        assert!(already_moved(Some(OsStr::new("4242")), 4242));
+        // A process the moved one starts inherits the mark with another ID, and
+        // moves out of that scope as any other.
+        assert!(!already_moved(Some(OsStr::new("4242")), 5151));
+        assert!(!already_moved(Some(OsStr::new("")), 4242));
+        assert!(!already_moved(None, 4242));
     }
 
     #[test]

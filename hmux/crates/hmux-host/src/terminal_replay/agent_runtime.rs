@@ -150,6 +150,12 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report ends the foreground's turn, whether or not background work
+    /// it started runs on (`work_left_by_turn`).
+    pub(super) fn ends_foreground_turn(&self) -> bool {
+        self.work_left_by_turn().is_some()
+    }
+
     /// The report describes background work alone: a subagent's tool call,
     /// or a stop that leaves tasks running. It says nothing of the
     /// foreground, so it never moves the provider past what the foreground
@@ -502,8 +508,16 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
-        let projection =
-            self.fold_agent_runtime_observation(observation, false, acknowledges_input, now)?;
+        let counts_held_turn = self.exit_counts_held_turn(&observation);
+        let projection = self.fold_agent_runtime_observation(
+            observation,
+            counts_held_turn,
+            acknowledges_input,
+            now,
+        )?;
+        if counts_held_turn {
+            self.pending_turn_completion = None;
+        }
         // A typed runtime observation supersedes an Escape the Host saw: the
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
@@ -703,12 +717,13 @@ impl TerminalReplay {
     /// Republishes the agent projection after a fact from the terminal side
     /// changed: the program's own status, the prompts unsent input holds, a
     /// person-wait the Host raises (see `person_wait`) coming due or ending,
-    /// or whether a raised approval's dialog takes an answer from outside the
-    /// terminal (`answerable_dialog`). Only those and the ordering fields move. Nothing the provider
-    /// reported about the turn has changed, so every revision-fenced decision
-    /// (a settling turn completion, a working lease) moves to the new
-    /// revision instead of being superseded by it. Semantic idle age stays
-    /// put, unless such a person-wait was raised or ended.
+    /// or whether a raised approval's or question's dialog takes an answer
+    /// from outside the terminal (`answerable`). Only those and the ordering
+    /// fields move. Nothing the provider reported about the turn has changed,
+    /// so every revision-fenced decision (a settling turn completion, a
+    /// working lease) moves to the new revision instead of being superseded
+    /// by it. Semantic idle age stays put, unless such a person-wait was
+    /// raised or ended.
     pub(super) fn republish_presentation(
         &mut self,
         now: Instant,
@@ -799,6 +814,7 @@ impl TerminalReplay {
                 && !state.background_work
         }) {
             self.interrupt_requested = true;
+            self.queued_turn_interrupted();
         }
         let now = Instant::now();
         self.person_answered_dialog(now);
@@ -821,14 +837,15 @@ impl TerminalReplay {
     }
 
     /// Whether `response` may be written now: the attention it names is still
-    /// the current one, no key input reached the PTY since it was raised, and
-    /// an approval's key goes to the dialog of the request the person read
+    /// the current one, no key input reached the PTY since it was raised, the
+    /// program's output is applied (a settled read, or, where the Host can not
+    /// settle, a program that wrote nothing for `ANSWER_QUIET`), and its key
+    /// goes to the dialog of the approval or question the person read
     /// (`takes_answer`). The caller checks under the serialized PTY writer, so
-    /// nothing can interleave before the first byte. An approval also needs
-    /// the program's output applied: a settled read, or, where the Host can
-    /// not settle, a program that wrote nothing for `ANSWER_QUIET`.
-    /// Only a provider's own attention takes a response: a terminal dialog
-    /// nothing reported has no answer the Host could write.
+    /// nothing can interleave before the first byte. Only a provider's own
+    /// request whose dialog its adapter describes takes a response: any
+    /// other wait, such as a terminal dialog nothing reported, has no answer
+    /// the Host could write.
     #[must_use]
     pub fn attention_response_admitted(
         &self,
@@ -847,12 +864,11 @@ impl TerminalReplay {
                 .last_output_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
         is_current
-            && (self.observed_attention() != AgentRuntimeAttention::ApprovalRequired
-                || (output_applied
-                    && response
-                        .key
-                        .as_deref()
-                        .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))))
+            && output_applied
+            && response
+                .key
+                .as_deref()
+                .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))
     }
 
     /// Whether `response` waits at `now` before its key is written: the
@@ -871,12 +887,6 @@ impl TerminalReplay {
     pub fn attention_response_ready_at(&self, response: &AttentionResponse) -> Option<Instant> {
         response.key.as_ref()?;
         self.answer_ready_at(&response.expected_attention_id)
-    }
-
-    fn observed_attention(&self) -> AgentRuntimeAttention {
-        self.agent_runtime_state
-            .as_ref()
-            .map_or(AgentRuntimeAttention::None, |state| state.attention)
     }
 
     /// Whether a bare Escape reached a provider-reported working turn that no
@@ -1111,6 +1121,9 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
+            if submitted == SubmittedInput::Prompt {
+                self.note_prompt_queued();
+            }
             self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.

@@ -87,6 +87,9 @@ pub struct SshAccess {
     pub ssh_config_alias: Option<String>,
     /// The known_hosts name of the machine it led to when the Host was saved.
     pub known_hosts_name: Option<String>,
+    /// How the alias reached that machine then, as an opaque digest.
+    #[serde(default)]
+    pub route_digest: Option<String>,
 }
 
 /// A chat-owned agent the sidebar shows (#562).
@@ -265,6 +268,9 @@ struct Current {
     published: bool,
     /// How many layouts a screen published here, ever.
     publishes: u64,
+    /// The time the screen last published for each row its last layout
+    /// dated, kept after it leaves: what the person last saw of the row.
+    dated: std::collections::HashMap<String, u64>,
 }
 
 /// The rows the attached screen holds at one moment: those its published
@@ -272,9 +278,26 @@ struct Current {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScreenRows {
     seated: std::collections::HashSet<String>,
+    /// The time the screen last published for each row, kept after it left.
+    dated: std::collections::HashMap<String, u64>,
+    /// How many layouts a screen had published by then.
+    publishes: u64,
 }
 
 impl ScreenRows {
+    /// The time the screen last published for the row of `session_id`,
+    /// whether it holds the row now or held it before.
+    #[must_use]
+    pub fn dated(&self, session_id: &str) -> Option<u64> {
+        self.dated.get(session_id).copied()
+    }
+
+    /// How many layouts a screen had published here by then.
+    #[must_use]
+    pub fn publishes(&self) -> u64 {
+        self.publishes
+    }
+
     #[must_use]
     pub fn holds(&self, session_id: &str) -> bool {
         self.seated.contains(session_id)
@@ -288,6 +311,9 @@ impl ScreenRows {
 pub struct ScreenHold {
     pub holds: bool,
     pub publishes: u64,
+    /// The time the screen last published for the row, while it holds it
+    /// or after it left.
+    pub activity_at: Option<u64>,
 }
 
 impl LayoutState {
@@ -302,6 +328,14 @@ impl LayoutState {
     /// layout is [`set`](Self::set) again, the rows it seats are its own.
     pub fn publish(&self, layout: SidebarLayout) {
         if let Ok(mut current) = self.layout.lock() {
+            current.dated = layout
+                .placements
+                .iter()
+                .filter_map(|(key, seat)| {
+                    let at = seat.presentation.as_ref()?.activity_at?;
+                    Some((key.clone(), at))
+                })
+                .collect();
             current.layout = layout;
             current.published = true;
             current.publishes += 1;
@@ -313,13 +347,22 @@ impl LayoutState {
     pub fn screen_hold(&self, session_id: &str) -> ScreenHold {
         self.layout
             .lock()
-            .map(|current| ScreenHold {
-                holds: current.published && current.layout.placements.contains_key(session_id),
-                publishes: current.publishes,
+            .map(|current| {
+                let seat = current
+                    .layout
+                    .placements
+                    .get(session_id)
+                    .filter(|_| current.published);
+                ScreenHold {
+                    holds: seat.is_some(),
+                    publishes: current.publishes,
+                    activity_at: current.dated.get(session_id).copied(),
+                }
             })
             .unwrap_or(ScreenHold {
                 holds: false,
                 publishes: 0,
+                activity_at: None,
             })
     }
 
@@ -335,7 +378,14 @@ impl LayoutState {
                 } else {
                     std::collections::HashSet::new()
                 };
-                (current.layout.clone(), ScreenRows { seated })
+                (
+                    current.layout.clone(),
+                    ScreenRows {
+                        seated,
+                        dated: current.dated.clone(),
+                        publishes: current.publishes,
+                    },
+                )
             })
             .unwrap_or_default()
     }
@@ -467,6 +517,7 @@ mod tests {
             "id": "box-1", "name": "Box", "host": "box.example", "port": 2222,
             "user": "me", "auth": "key", "secret_id": null, "key_path": "/keys/box",
             "ssh_config_alias": "box", "known_hosts_name": "box-trust",
+            "route_digest": "route.files",
         });
         let host: RemoteHost = serde_json::from_value(sent.clone()).unwrap();
         assert_eq!(
@@ -480,6 +531,7 @@ mod tests {
                 key_path: Some("/keys/box".into()),
                 ssh_config_alias: Some("box".into()),
                 known_hosts_name: Some("box-trust".into()),
+                route_digest: Some("route.files".into()),
             })
         );
         assert_eq!(serde_json::to_value(&host).unwrap(), sent);
@@ -531,6 +583,7 @@ mod tests {
                     key_path: Some("/keys/box".into()),
                     ssh_config_alias: Some("box".into()),
                     known_hosts_name: Some("box-trust".into()),
+                    route_digest: None,
                 }),
             }],
             chat_agents: vec![ChatAgent {

@@ -307,11 +307,18 @@ impl HostKeyPolicy {
 
     /// Whether a machine that presented the pinned key `fingerprint` is the one
     /// a Host was saved with. `saved` is the key that was presented there.
-    /// Without one, the pins tell it only while they hold one key of each type.
-    fn tells_saved_machine(&self, saved: Option<&str>, fingerprint: &str) -> bool {
+    /// Without one, the pins tell it only while they hold one key of each type,
+    /// read from the known_hosts files the Host was saved with
+    /// (`saved_known_hosts`).
+    fn tells_saved_machine(
+        &self,
+        saved: Option<&str>,
+        fingerprint: &str,
+        saved_known_hosts: bool,
+    ) -> bool {
         match saved {
             Some(saved) => saved == fingerprint,
-            None => self.pinned.len() == self.known_types.len(),
+            None => saved_known_hosts && self.pinned.len() == self.known_types.len(),
         }
     }
 }
@@ -593,13 +600,16 @@ fn require_saved_machine(
     let saved = saved.host();
     let policy = &config.host_key;
     let where_saved = destination.is_where_saved(saved);
-    // A stranger that answers where the Host was saved is not its machine.
-    if !where_saved || policy.accepts(fingerprint) {
-        destination.place(alias).record_presented(fingerprint);
-    }
+    destination
+        .presentation(alias, saved)
+        .note(fingerprint, policy.accepts(fingerprint));
     let is_saved_machine = || {
         policy.accepts(fingerprint)
-            && policy.tells_saved_machine(saved.place(alias).presented().as_deref(), fingerprint)
+            && policy.tells_saved_machine(
+                saved.place(alias).presented().as_deref(),
+                fingerprint,
+                destination.reads_saved_known_hosts(saved),
+            )
     };
     if where_saved || is_saved_machine() {
         return Ok(());
@@ -611,7 +621,7 @@ fn require_saved_machine(
 struct Saved {
     endpoint: SshEndpoint,
     user: String,
-    known_as: Option<String>,
+    route: SshRoute,
     sends_password: bool,
 }
 
@@ -620,7 +630,7 @@ impl Saved {
         Self {
             endpoint: config.endpoint.clone(),
             user: config.user.clone(),
-            known_as: config.route.known_as().map(str::to_string),
+            route: config.route.clone(),
             sends_password: matches!(config.authentication, SshAuthentication::Password(_)),
         }
     }
@@ -629,7 +639,7 @@ impl Saved {
         SavedHost {
             endpoint: &self.endpoint,
             user: &self.user,
-            known_as: self.known_as.as_deref(),
+            reached: self.route.saved(),
             sends_password: self.sends_password,
         }
     }

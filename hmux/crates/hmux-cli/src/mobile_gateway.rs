@@ -114,7 +114,8 @@ use hmux_client::{
 };
 use hmux_host::local_discovery::DiscoveryRoot;
 use hmux_host::local_protocol::{
-    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY,
+    AGENT_IDENTITY_PROJECTION_CAPABILITY, AGENT_PROMPT_CAPABILITY,
+    AGENT_PROMPT_WHILE_WORKING_CAPABILITY, AGENT_RUNTIME_STATE_CAPABILITY,
     AGENT_STATE_REPORT_CAPABILITY, AGENT_STATE_REPORT_COMPLETION_ID_CAPABILITY,
     AgentPromptCapabilitySelection, AttachMode, DecodedFrame, Detach, ErrorCode, ErrorFrame,
     FENCED_PROVIDER_CONVERSATION_IDENTITY_REPORT_CAPABILITY, FrameBody, FrameCodec,
@@ -3248,6 +3249,11 @@ fn admit_relayed_hello(
 struct RelayedAgentPromptOffer {
     preferred: Option<AgentPromptCapabilitySelection>,
     process_observed: bool,
+    /// The targeted lane's declaration that a provider's prompt takes typed
+    /// input during a turn (`agent_prompt_while_working_v1`). The Host honours
+    /// it only on an attach that negotiated it, and the attach that reaches
+    /// the Host is this gateway's own.
+    while_working: bool,
     legacy_fallback: bool,
 }
 
@@ -3262,8 +3268,18 @@ impl RelayedAgentPromptOffer {
                 None
             },
             process_observed,
+            while_working: false,
             legacy_fallback: targeted && legacy,
         }
+    }
+
+    /// Asks for the while-working extension where the peer did. The Host
+    /// selects it only beside the targeted lane, so it is asked for only
+    /// there, and an offer without that lane stays as it was.
+    fn with_while_working(mut self, requested: bool) -> Self {
+        self.while_working =
+            requested && self.preferred == Some(AgentPromptCapabilitySelection::Targeted);
+        self
     }
 
     fn is_some(self) -> bool {
@@ -3327,7 +3343,8 @@ fn admit_relayed_terminal_capabilities(
         targeted_agent_prompt,
         process_observed_agent_prompt,
         requested(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY),
-    );
+    )
+    .with_while_working(requested(AGENT_PROMPT_WHILE_WORKING_CAPABILITY));
     let default_colors = requested(TERMINAL_DEFAULT_COLORS_CAPABILITY);
     let preferred_width = requested(hmux_runtime_contract::TERMINAL_PREFERRED_WIDTH_CAPABILITY);
     let draft_guarded_input =
@@ -3537,6 +3554,9 @@ fn gateway_local_optional_capabilities(
     }
     if relay_agent_prompt.process_observed {
         capabilities.push(PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY);
+    }
+    if relay_agent_prompt.while_working {
+        capabilities.push(AGENT_PROMPT_WHILE_WORKING_CAPABILITY);
     }
     if relay_agent_prompt.legacy_fallback {
         capabilities.push(LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY);
@@ -4412,11 +4432,12 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::Ordering as AtomicOrdering;
     use terminal_state_protocol::{
-        BellEvent, BufferId, CellStyle, Grapheme, InputIntent, InputModes, MouseEncoding,
-        MouseTrackingMode, ResizeInputIntent, RowTermination, ScrollRows, TerminalCell,
-        TerminalColorOverrides, TerminalEvent, TerminalRow, TerminalStateRecord, TerminalTables,
-        TextInputIntent, UnderlineKind, UnicodeWidthProfile, ViewportAnchorStatus, ViewportFrame,
-        ViewportFrameBatch, ViewportIntent, encode_record, encode_viewport_frame_parts,
+        AgentPromptInputIntent, BellEvent, BufferId, CellStyle, ExistingConversationPromptTarget,
+        Grapheme, InputIntent, InputModes, MouseEncoding, MouseTrackingMode, ResizeInputIntent,
+        RowTermination, ScrollRows, TerminalCell, TerminalColorOverrides, TerminalEvent,
+        TerminalRow, TerminalStateRecord, TerminalTables, TextInputIntent, UnderlineKind,
+        UnicodeWidthProfile, ViewportAnchorStatus, ViewportFrame, ViewportFrameBatch,
+        ViewportIntent, agent_prompt_input_intent, encode_record, encode_viewport_frame_parts,
         input_intent, terminal_event, terminal_state_record, viewport_intent,
     };
 
@@ -4734,6 +4755,31 @@ mod tests {
         }
     }
 
+    fn existing_conversation_prompt_record(
+        accepts_input_while_working: bool,
+    ) -> TerminalStateRecord {
+        TerminalStateRecord {
+            schema_minor: u32::from(TERMINAL_PROTOCOL_MINOR),
+            terminal_epoch: fence().terminal_epoch,
+            through_output_seq: 1,
+            state_revision: 1,
+            body: Some(terminal_state_record::Body::InputIntent(InputIntent {
+                intent: Some(input_intent::Intent::AgentPrompt(AgentPromptInputIntent {
+                    utf8: b"keep going".to_vec(),
+                    target: Some(agent_prompt_input_intent::Target::ExistingConversation(
+                        ExistingConversationPromptTarget {
+                            expected_provider_id: "claude".into(),
+                            expected_conversation_id: "conversation".into(),
+                            accepts_input_while_working,
+                            ..ExistingConversationPromptTarget::default()
+                        },
+                    )),
+                    ..AgentPromptInputIntent::default()
+                })),
+            })),
+        }
+    }
+
     fn resize_intent_record() -> TerminalStateRecord {
         TerminalStateRecord {
             schema_minor: u32::from(TERMINAL_PROTOCOL_MINOR),
@@ -5024,11 +5070,12 @@ mod tests {
                 .expect("ScrollRows sends");
         }
         if let Some(input) = upstream_input.as_deref() {
+            // The way `pump_upstream` forwards the peer's record: as its
+            // bytes, through this attach's own upstream handles.
             connection
-                .terminal_input_writer_capability()
-                .expect("input writer is selected")
-                .send_input_envelope(input)
-                .expect("ordinary input remains available");
+                .terminal_upstream_handles()
+                .send_envelope(input)
+                .expect("the relayed input reaches the local Host");
         }
         let observation = host.join().expect("fake Host joins");
         (connection, observation)
@@ -6976,6 +7023,121 @@ mod tests {
                 AGENT_PROMPT_CAPABILITY,
                 PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
             ]
+        );
+    }
+
+    /// A phone's prompt to a server's agent during a turn (#2007). The Host
+    /// honours the declaration only on an attach that negotiated
+    /// `agent_prompt_while_working_v1`, and here that attach is the
+    /// gateway's own, so the gateway asks for it whenever the phone does.
+    #[cfg(unix)]
+    #[test]
+    fn gateway_relays_the_while_working_extension_and_the_declaration_beside_it() {
+        let prompt = encode_record(3, &existing_conversation_prompt_record(true))
+            .expect("prompt intent encodes");
+        let (connection, observation) = attach_relayed_profile(
+            &[
+                TERMINAL_STATE_BINARY_CAPABILITY,
+                TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+                AGENT_PROMPT_CAPABILITY,
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+            ],
+            GatewayRole::Controller,
+            &[
+                AGENT_PROMPT_CAPABILITY,
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+            ],
+            false,
+            Some(prompt),
+        );
+
+        assert!(
+            observation
+                .local_hello
+                .requested_capabilities
+                .iter()
+                .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY),
+            "the gateway's attach must ask the Host for the extension the phone asked for"
+        );
+        let peer_ack = peer_visible_hello_ack(connection.hello_ack().clone(), false, false)
+            .expect("the ack crosses the relay");
+        assert!(
+            peer_ack
+                .selected_capabilities
+                .iter()
+                .any(|capability| capability == AGENT_PROMPT_WHILE_WORKING_CAPABILITY),
+            "the phone learns the Host would honour the declaration"
+        );
+        let input = observation
+            .input
+            .expect("the prompt reaches the local Host");
+        let Some(terminal_state_record::Body::InputIntent(InputIntent {
+            intent: Some(input_intent::Intent::AgentPrompt(prompt)),
+        })) = input.record.body
+        else {
+            panic!("the relayed record must stay an agent prompt");
+        };
+        let Some(agent_prompt_input_intent::Target::ExistingConversation(target)) = prompt.target
+        else {
+            panic!("the relayed prompt must keep its existing-conversation target");
+        };
+        assert!(target.accepts_input_while_working);
+    }
+
+    /// The Host selects the extension only beside the targeted lane, so a
+    /// phone that predates it, or asks for the legacy lane alone, gets the
+    /// gateway's attach exactly as before.
+    #[test]
+    fn the_while_working_extension_is_relayed_only_beside_the_targeted_lane() {
+        let local = |capabilities: &[&str]| {
+            let selection = admit_relayed_terminal_capabilities(
+                &hello(AttachMode::Observer, capabilities),
+                GatewayRole::Controller,
+            )
+            .unwrap();
+            gateway_local_optional_capabilities(false, false, false, false, selection.agent_prompt)
+        };
+        let binary = [
+            TERMINAL_STATE_BINARY_CAPABILITY,
+            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        ];
+
+        assert_eq!(
+            local(&[&binary[..], &[AGENT_PROMPT_CAPABILITY]].concat()),
+            &[AGENT_PROMPT_CAPABILITY]
+        );
+        assert_eq!(
+            local(
+                &[
+                    &binary[..],
+                    &[
+                        AGENT_PROMPT_CAPABILITY,
+                        PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+                        AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+                        LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+                    ],
+                ]
+                .concat()
+            ),
+            &[
+                AGENT_PROMPT_CAPABILITY,
+                PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
+                AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+                LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+            ]
+        );
+        assert_eq!(
+            local(
+                &[
+                    &binary[..],
+                    &[
+                        LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
+                        AGENT_PROMPT_WHILE_WORKING_CAPABILITY,
+                    ],
+                ]
+                .concat()
+            ),
+            &[LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY]
         );
     }
 

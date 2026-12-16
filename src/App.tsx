@@ -50,6 +50,7 @@ import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxCo
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
 import { toggleDesignMode } from "@/lib/design/designModeRuntime";
+import { startLearnedSshRouteRecording } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { initializeSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   startRemotePortForwardLifecycle,
@@ -266,6 +267,7 @@ export default function App() {
   useEffect(() => startWindowSync(), []);
   useEffect(() => startRemotePortForwardLifecycle(), []);
   useEffect(() => (isMainWindow() ? startSavedPortForwardReopening() : undefined), []);
+  useEffect(() => (isMainWindow() ? startLearnedSshRouteRecording() : undefined), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
     let disposed = false;

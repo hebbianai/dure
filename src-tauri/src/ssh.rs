@@ -120,6 +120,9 @@ pub struct SshOptions {
     /// The known_hosts name of the machine that alias led to when the Host was
     /// saved.
     pub known_hosts_name: Option<String>,
+    /// How the alias reached it then ([`hmux_ssh_transport::RouteDigest`]).
+    #[serde(default)]
+    pub route_digest: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -281,6 +284,7 @@ struct PoolKey {
     /// Two private networks can each have a box at the same address.
     ssh_config_alias: Option<String>,
     known_hosts_name: Option<String>,
+    route_digest: Option<String>,
 }
 
 impl PoolKey {
@@ -297,6 +301,7 @@ impl PoolKey {
             host_key_fingerprints,
             ssh_config_alias: opts.ssh_config_alias.clone(),
             known_hosts_name: opts.known_hosts_name.clone(),
+            route_digest: opts.route_digest.clone(),
         }
     }
 }

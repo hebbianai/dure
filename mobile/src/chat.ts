@@ -2,26 +2,30 @@
  * The chat view of one agent session, as pure logic (#361).
  *
  * The phone reads the agent's provider conversation through the paired
- * computer (`ConversationTranscriptV1`) and types into it through the Host's
- * prompt admission (`AgentPromptV1`): at an idle prompt, and during a turn
- * where the computer offers it ([`promptAdmission`]). It observes the running
- * agent; it never takes it over, and the terminal stays one tap away.
+ * computer (`ConversationTranscriptV1`), or from a server it reaches over
+ * SSH, and types into it through the Host's prompt admission
+ * (`AgentPromptV1`): at an idle prompt, and during a turn where the computer
+ * or the server's Host offers it ([`promptAdmission`]). It observes the
+ * running agent; it never takes it over, and the terminal stays one tap
+ * away.
  *
  * Everything here is a function of its input so it can be tested without a
  * DOM or a computer; `chatView.ts` draws it.
  */
 
 import type { ChatSummary } from "./chatSummaryRow";
-import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
@@ -61,6 +65,24 @@ const SERVER_CHAT_CAPABILITIES = [
   "provider_conversation_identity_v1",
   "agent_prompt_v1",
 ] as const;
+
+/**
+ * What a session on a server this phone reaches over SSH offers the chat
+ * besides a prompt at an idle agent: one during a turn (#2007), where the
+ * provider adapter declares its prompt takes typed input while it works and
+ * the session's Host negotiates `agent_prompt_while_working_v1`. The phone
+ * is that Host's client, so it reads the adapter table's projection itself,
+ * as the desktop composer does for its own Hosts; a computer's catalog says
+ * the same through `prompt_while_working` ([`hubChatOffers`]). The Host
+ * still admits or refuses each prompt.
+ */
+export function serverChatOffers(session: Pick<RemoteSession, "provider_id" | "capabilities">): {
+  readonly promptWhileWorking: boolean;
+} {
+  return {
+    promptWhileWorking: agentInputWhileWorking(session.provider_id, session.capabilities) === "accepted",
+  };
+}
 
 /**
  * What a computer's catalog row offers the chat besides a prompt at an idle
@@ -110,7 +132,7 @@ export function approvalButtons(request: AgentApprovalRequest): AgentApprovalCho
 }
 
 /** One answer from this phone, for the approval it names. */
-export interface ApprovalAnswer extends ApprovalAnswerState {
+export interface ApprovalAnswer extends PendingAnswerState {
   /** Why it did not land, as a locale key. */
   readonly problem?: string;
 }
@@ -166,8 +188,9 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
  * When a prompt from the phone goes to the agent (#863), mirroring the Host's
  * admission: at an idle prompt or once the agent's turn ended with only
  * background work left running, as a new prompt; or during a turn when the
- * computer asks the Host to take it then (`whileWorking`, the catalog's
- * `prompt_while_working`) and the program itself reports it works — the Host
+ * computer or the phone itself asks the Host to take it then (`whileWorking`:
+ * the catalog's `prompt_while_working`, or [`serverChatOffers`] for a
+ * server) and the program itself reports it works — the Host
  * admits nothing else during a turn, so a dialog the program has open never
  * takes the text.
  *
@@ -246,7 +269,8 @@ function sameEntries(
       entry.text === right[index].text &&
       Boolean(entry.truncated) === Boolean(right[index].truncated) &&
       JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []) &&
-      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null),
+      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null) &&
+      JSON.stringify(entry.origin ?? null) === JSON.stringify(right[index].origin ?? null),
   );
 }
 
@@ -449,6 +473,8 @@ export function sentPromptSettled(sent: SentPrompt, transcript: ChatTranscript):
 export interface ChatRow {
   /** A compaction, drawn as its folded row (`chatSummaryRow.ts`) instead of the rest. */
   readonly summary?: ChatSummary;
+  /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
+  readonly inboxWake?: InboxWake;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -524,7 +550,10 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
 /**
  * Entries become rows one for one; empty messages are left out. A compaction
  * is a row whatever its text, which is then the command the person typed for
- * it (`ConversationEntry::summary`). A person's message shows the images it
+ * it (`ConversationEntry::summary`). Dure's inbox wake is its row, never the
+ * person's message (`ConversationEntry::origin`); a computer that sends no
+ * origin, or one of a kind this phone doesn't know, leaves the message as it
+ * was. A person's message shows the images it
  * names in place of their `[Image #N]` tokens (`presentImages`), and lists
  * the files a composer attached by path, whose reference lines leave its
  * text (`splitPromptAttachments`, the computer's own rule). A file the
@@ -538,12 +567,17 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
         const command = entry.text.trim() === "" ? null : entry.text;
         return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
       }
+      if (entry.origin?.kind === "inbox_wake") {
+        return { inboxWake: entry.origin, role: "user", text: entry.text, truncated, images: [], files: [] };
+      }
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
       return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
     })
-    .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
+    .filter(
+      (row) => row.summary || row.inboxWake || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0,
+    );
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

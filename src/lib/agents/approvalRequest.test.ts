@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import alwaysVector from "../../../src-tauri/testdata/approval-request-always-v1.json";
 import {
 	type AgentApprovalRequest,
-	approvalShown,
 	approvalUnshown,
 	parseAgentApprovalRequest,
 	pendingApproval,
@@ -214,21 +213,5 @@ describe("pending approvals", () => {
 		]) {
 			expect(pendingApproval(runtime)).toBeUndefined();
 		}
-	});
-
-	it("stays until this chat's answer reached the terminal", () => {
-		const approval = { attentionId: "attention-3", request };
-		expect(approvalShown(approval, undefined)).toBe(true);
-		expect(
-			approvalShown(approval, { attentionId: "attention-3", state: "sending" }),
-		).toBe(true);
-		expect(
-			approvalShown(approval, { attentionId: "attention-3", state: "sent" }),
-		).toBe(false);
-		// A later approval is shown even right after an answer to an earlier one.
-		expect(
-			approvalShown(approval, { attentionId: "attention-2", state: "sent" }),
-		).toBe(true);
-		expect(approvalShown(undefined, undefined)).toBe(false);
 	});
 });
