@@ -1,0 +1,76 @@
+/**
+ * Dure's notice a chat message is (#2012, #1799), as the paired computer
+ * sends it beside the message (Rust `AgentChatItemNotice`,
+ * `dure_hub_protocol::agent_chat`): what became of a Chat lead's child Runs,
+ * or who a message from an agent on another backend is from. The phone takes
+ * it with the app's own bounds, and a kind or shape it doesn't know as none:
+ * the message then shows as it did before notices crossed.
+ */
+
+import type {
+  AgentNoticeSenderV1,
+  ChildOutcomeV1,
+} from "@/lib/agents/chat/agentConversationTypes";
+import {
+  CHILD_OUTCOMES,
+  MAX_NOTICE_PARTS,
+  noticePartName,
+  parseNoticeSender,
+} from "@/lib/agents/chat/agentNoticeContract";
+import { asRecord as record, hasOnlyKeys } from "@/lib/payloadGuards";
+
+/** One child Run's part: the name it was started under, and what became of it. */
+interface AgentChatNoticePart {
+  readonly name: string;
+  readonly outcome: ChildOutcomeV1;
+}
+
+export type AgentChatItemNotice =
+  | { readonly kind: "child_results"; readonly parts: readonly AgentChatNoticePart[] }
+  | { readonly kind: "remote_message"; readonly sender: AgentNoticeSenderV1 };
+
+/** The notice the computer sent beside a message, or `undefined`. */
+export function chatItemNotice(value: unknown): AgentChatItemNotice | undefined {
+  const notice = record(value);
+  if (notice?.kind === "child_results") return childResults(notice);
+  if (notice?.kind === "remote_message") {
+    if (!hasOnlyKeys(notice, ["kind", "sender"])) return undefined;
+    const sender = remoteSender(notice.sender);
+    return sender && { kind: "remote_message", sender };
+  }
+  return undefined;
+}
+
+function childResults(notice: Record<string, unknown>): AgentChatItemNotice | undefined {
+  if (
+    !hasOnlyKeys(notice, ["kind", "parts"]) ||
+    !Array.isArray(notice.parts) ||
+    notice.parts.length === 0 ||
+    notice.parts.length > MAX_NOTICE_PARTS
+  )
+    return undefined;
+  const parts: AgentChatNoticePart[] = [];
+  for (const value of notice.parts) {
+    const part = record(value);
+    if (
+      !part ||
+      !hasOnlyKeys(part, ["name", "outcome"]) ||
+      !noticePartName(part.name) ||
+      !CHILD_OUTCOMES.includes(part.outcome as ChildOutcomeV1)
+    )
+      return undefined;
+    parts.push({ name: part.name, outcome: part.outcome as ChildOutcomeV1 });
+  }
+  return { kind: "child_results", parts };
+}
+
+/** The sender in the app's terms, read by the app's own reader. */
+function remoteSender(value: unknown): AgentNoticeSenderV1 | undefined {
+  const sender = record(value);
+  if (!sender) return undefined;
+  if (sender.remote === undefined) return parseNoticeSender(sender);
+  const remote = record(sender.remote);
+  if (!remote || !hasOnlyKeys(remote, ["profile_id", "agent_id", "name"])) return undefined;
+  const { profile_id: profileId, agent_id: agentId, ...rest } = remote;
+  return parseNoticeSender({ ...sender, remote: { ...rest, profileId, agentId } });
+}

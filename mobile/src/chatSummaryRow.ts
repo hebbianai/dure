@@ -31,8 +31,6 @@ export interface ChatSummary extends Readonly<ConversationSummary> {
  * in; `key` names this one.
  */
 export function summaryRow(summary: ChatSummary, copyText: CopyText, opened: Set<string>, key: string): HTMLElement {
-  // Its parts wrap whole, under the first line's words rather than the icon;
-  // a separator stays at the end of its line, the chevron with the last part.
   const parts: HTMLElement[] = [
     element("span", "chat__summary-part", t(summary.automatic ? "chat.summary.automatic" : "chat.summary.label")),
   ];
@@ -42,6 +40,35 @@ export function summaryRow(summary: ChatSummary, copyText: CopyText, opened: Set
     time.dateTime = new Date(summary.at_ms).toISOString();
     parts.push(time);
   }
+  const body: HTMLElement[] = [];
+  const text = summary.text ?? "";
+  const told = commandWithInstructions(summary.command ?? undefined);
+  if (text.trim() !== "" || told) {
+    if (told) body.push(withMessageLang(element("p", "chat__summary-command", told), told));
+    body.push(...markdownBlocks(text, copyText));
+    if (summary.truncated) body.push(element("p", "chat__truncated", t("chat.summary.truncated")));
+  }
+  return foldedRow({ icon: glyph(iconFoldVertical, 14, "chat__summary-icon"), parts, body }, opened, key);
+}
+
+/** A quiet row in a chat's log, as a compaction and Dure's notices draw:
+ * an icon, then its parts, `under` them a line more, and what it opens
+ * onto; with nothing to open onto, it is just the line. */
+export interface FoldedRow {
+  readonly icon: HTMLElement;
+  readonly parts: readonly HTMLElement[];
+  readonly under?: HTMLElement;
+  readonly body: readonly HTMLElement[];
+}
+
+/**
+ * `row` drawn: its parts wrap whole, under the first line's words rather than
+ * the icon, each wrapping in itself only when a line can't hold it; a
+ * separator stays at the end of its line, the chevron with the last part.
+ * `opened` and `key` as for `summaryRow`.
+ */
+export function foldedRow(row: FoldedRow, opened: Set<string>, key: string): HTMLElement {
+  const { icon, parts, under, body } = row;
   const words = element("span", "chat__summary-words");
   parts.forEach((part, index) => {
     if (index > 0) words.append(" ");
@@ -52,25 +79,22 @@ export function summaryRow(summary: ChatSummary, copyText: CopyText, opened: Set
       part.append(" ", separator);
     }
   });
+  if (under) words.append(under);
   const line = (tag: "p" | "summary", className: string) => {
     const node = element(tag, className);
-    node.append(glyph(iconFoldVertical, 14, "chat__summary-icon"), words);
+    node.append(icon, words);
     return node;
   };
-  const text = summary.text ?? "";
-  const told = commandWithInstructions(summary.command ?? undefined);
-  if (text.trim() === "" && !told) return line("p", "chat__summary chat__summary-line");
+  if (body.length === 0) return line("p", "chat__summary chat__summary-line");
   parts[parts.length - 1]?.append(" ", glyph(iconChevronRight, 12, "chat__summary-chevron"));
-  const body = element("div", "chat__summary-text");
-  if (told) body.append(withMessageLang(element("p", "chat__summary-command", told), told));
-  body.append(...markdownBlocks(text, copyText));
-  if (summary.truncated) body.append(element("p", "chat__truncated", t("chat.summary.truncated")));
-  const row = element("details", "chat__summary");
-  row.append(line("summary", "chat__summary-line"), body);
-  row.open = opened.has(key);
-  row.addEventListener("toggle", () => {
-    if (row.open) opened.add(key);
+  const text = element("div", "chat__summary-text");
+  text.append(...body);
+  const details = element("details", "chat__summary");
+  details.append(line("summary", "chat__summary-line"), text);
+  details.open = opened.has(key);
+  details.addEventListener("toggle", () => {
+    if (details.open) opened.add(key);
     else opened.delete(key);
   });
-  return row;
+  return details;
 }

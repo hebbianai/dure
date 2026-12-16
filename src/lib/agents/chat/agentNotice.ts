@@ -1,8 +1,16 @@
-import type {
-	AgentChildResultsNoticeV1,
-	AgentNoticePartV1,
-	ChildOutcomeV1,
-} from "./agentConversationTypes";
+import type { ChildOutcomeV1 } from "./agentConversationTypes";
+
+/** What became of a child Run, by the name it was started under: a part of
+ * the app's notice, or of the phone's. */
+interface NoticePart {
+	readonly name: string;
+	readonly outcome: ChildOutcomeV1;
+}
+
+/** A child results notice, as the app and the phone read it. */
+interface ChildResults<Part extends NoticePart> {
+	readonly parts: readonly Part[];
+}
 
 /** How a notice reads at a glance: one that asks the lead to act is drawn
  * with the attention colour, and one that only reports finished turns stays
@@ -10,7 +18,7 @@ import type {
 export type AgentNoticeTone = "attention" | "quiet";
 
 export function agentNoticeTone(
-	notice: AgentChildResultsNoticeV1,
+	notice: ChildResults<NoticePart>,
 ): AgentNoticeTone {
 	return notice.parts.some((part) => part.outcome !== "turn_completed")
 		? "attention"
@@ -26,9 +34,9 @@ export interface AgentNoticeGroup {
 /** The notice's parts grouped by what became of each child, each group where
  * its first child is. `nameOf` gives a child's name from the app's own
  * records; the name the backend recorded stands in where the app has none. */
-export function agentNoticeGroups(
-	notice: AgentChildResultsNoticeV1,
-	nameOf: (part: AgentNoticePartV1) => string | undefined,
+export function agentNoticeGroups<Part extends NoticePart>(
+	notice: ChildResults<Part>,
+	nameOf: (part: Part) => string | undefined,
 ): AgentNoticeGroup[] {
 	const groups: { outcome: ChildOutcomeV1; names: string[] }[] = [];
 	for (const part of notice.parts) {
