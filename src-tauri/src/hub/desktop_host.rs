@@ -7,20 +7,20 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
+use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
+use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
-use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
-use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
-use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
     RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
 };

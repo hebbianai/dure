@@ -6,8 +6,8 @@
 //! views (`desktop_host`).
 
 use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
-use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::catalog::HubCatalogEntry;
+use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::host::RemoteBoxes;
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
