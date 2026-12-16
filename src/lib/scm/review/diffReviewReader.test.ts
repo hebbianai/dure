@@ -1,12 +1,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import { setLang } from "@/lib/i18n";
 import type { ReviewTargetRecordV1 } from "@/lib/ipc";
-import { diffReviewFailureView, readDiffReview } from "./diffReviewReader";
+import {
+	diffReviewFailureView,
+	probeDiffReviewSource,
+	readDiffReview,
+} from "./diffReviewReader";
 
 const mocks = vi.hoisted(() => ({
 	sshExecOnce: vi.fn(),
@@ -14,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 	diffReviewTarget: vi.fn(),
 	recordDiffReviewTarget: vi.fn(),
 	diffReviewSnapshot: vi.fn(),
+	probeGitWorktreeRoot: vi.fn(),
 	sync: vi.fn(),
 }));
 vi.mock("@/lib/ipc", async (importOriginal) => ({
@@ -24,6 +29,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	diffReviewTarget: mocks.diffReviewTarget,
 	recordDiffReviewTarget: mocks.recordDiffReviewTarget,
 	diffReviewSnapshot: mocks.diffReviewSnapshot,
+	probeGitWorktreeRoot: mocks.probeGitWorktreeRoot,
 }));
 vi.mock("@/store", () => ({
 	useStore: {
@@ -340,5 +346,47 @@ describe("readDiffReview on this computer", () => {
 		expect(mocks.createDiffReviewTarget).not.toHaveBeenCalled();
 		expect(mocks.sshExecOnce).not.toHaveBeenCalled();
 		expect(mocks.diffReviewSnapshot).toHaveBeenCalledWith("review-local");
+	});
+});
+
+describe("probeDiffReviewSource", () => {
+	it("asks the SSH Host which worktree holds the folder within the route's own budget, never this computer", async () => {
+		const dir = worktree();
+		mkdirSync(join(dir, "src"));
+
+		await expect(
+			probeDiffReviewSource({ cwd: join(dir, "src"), hostId: "host-a" }),
+		).resolves.toEqual({
+			status: "available",
+			worktreePath: git(dir, "rev-parse", "--show-toplevel").trim(),
+		});
+		expect(mocks.sshExecOnce).toHaveBeenCalledExactlyOnceWith(
+			{ id: "host-a", name: "Build box" },
+			expect.stringContaining(" dure-diff-review-root "),
+		);
+		expect(mocks.probeGitWorktreeRoot).not.toHaveBeenCalled();
+	});
+
+	it("refuses a folder outside Git on the Host", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "dure-diff-review-reader-plain-"));
+		roots.push(dir);
+
+		await expect(
+			probeDiffReviewSource({ cwd: dir, hostId: "host-a" }),
+		).rejects.toThrow("git_read:not_versioned");
+	});
+
+	it("asks this computer's git for a local folder", async () => {
+		mocks.probeGitWorktreeRoot.mockResolvedValue({
+			code: 0,
+			stdout: "/repo\n",
+			stderr: "",
+		});
+
+		await expect(probeDiffReviewSource({ cwd: "/repo/src" })).resolves.toEqual(
+			{ status: "available", worktreePath: "/repo" },
+		);
+		expect(mocks.probeGitWorktreeRoot).toHaveBeenCalledWith("/repo/src");
+		expect(mocks.sshExecOnce).not.toHaveBeenCalled();
 	});
 });

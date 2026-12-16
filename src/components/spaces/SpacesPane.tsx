@@ -72,7 +72,7 @@ import type { Provider } from "@/types";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useSidebarScrollMemory } from "@/components/sidebar/useSidebarScrollMemory";
 import { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
-import { localStandaloneDiffCwd } from "@/lib/scm/review/diffReviewCapability";
+import { standaloneDiffSource } from "@/lib/scm/review/diffReviewCapability";
 import {
   detectedWorktreeSessionCount,
   selectDetectedWorktreeSessions,
@@ -141,18 +141,18 @@ export function SpacesPane() {
     () => spacesFilterChoices(spaces, spacesViewOptions.filters),
     [spaces, spacesViewOptions.filters],
   );
-  const standaloneDiffCwds = useMemo(
+  const standaloneDiffSources = useMemo(
     () =>
       spaces.flatMap((space) => {
-        const cwd = localStandaloneDiffCwd(space);
-        return cwd ? [cwd] : [];
+        const source = standaloneDiffSource(space);
+        return source ? [source] : [];
       }),
     [spaces],
   );
   const {
     capabilities: diffCapabilities,
     probe: probeDiffCapability,
-  } = useDiffReviewCapabilities(standaloneDiffCwds);
+  } = useDiffReviewCapabilities(standaloneDiffSources);
   // 검색어는 탭 왕복에 살아남는 모듈 스토어 소유(spacesPaneUiStore).
   const query = useSpacesPaneUi((state) => state.query);
   const setQuery = useSpacesPaneUi((state) => state.setQuery);

@@ -8,6 +8,10 @@ export interface DiffReviewPanelParams {
 	readonly agentId?: string;
 	/** standalone 세션에서 Diff를 연 순간 캡처한 cwd. 백엔드가 worktree root로 정규화한다. */
 	readonly cwd?: string;
+	/** The SSH Host whose folder a standalone review reads; absent for this
+	 * computer. Named as every pane that names a Host names it
+	 * (paneHostIdentity), so the pane closes with its Host. */
+	readonly hostId?: string;
 	/** standalone review의 출처 provenance. 피드백 라우팅 권한은 부여하지 않는다. */
 	readonly sessionId?: string;
 }

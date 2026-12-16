@@ -6,15 +6,19 @@
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { useStore } from "@/store";
 
-/** Review-source wiring — the legacy agent and where its git runs, plus the
- *  diff view ui prefs that seed the pane's local view state. */
-export function useDiffPanelState(legacyAgentId: string | undefined) {
+/** Review-source wiring — the legacy agent and where the review's git runs,
+ *  plus the diff view ui prefs that seed the pane's local view state. */
+export function useDiffPanelState(
+  legacyAgentId: string | undefined,
+  standaloneHostId: string | undefined,
+) {
   const legacyAgent = useStore((s) => s.agents.find((a) => a.id === legacyAgentId));
   // Where a review with no stored target yet captures one: the agent
-  // project's SSH Host, or null for this computer. A stored target is read
-  // where it was captured. A primitive, so a project update that keeps the
-  // Host does not read the review again.
+  // project's SSH Host, a standalone pane's own Host, or null for this
+  // computer. A stored target is read where it was captured. A primitive, so
+  // a project update that keeps the Host does not read the review again.
   const sshHostId = useStore((s) => {
+    if (!legacyAgentId) return standaloneHostId ?? null;
     const project = s.projects.find((p) => p.id === legacyAgent?.projectId);
     return project?.kind === "ssh" ? (project.sshHostId ?? "") : null;
   });
