@@ -7,8 +7,9 @@
 //! provider's lifecycle, begin a turn or count one the provider did not
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
-//! as the last two items below say; nothing else lets them. The Host reads
-//! them in seven places:
+//! as the last two items below say; nothing else lets them. The one key they
+//! ever lead the Host to write is a brief's Enter the program never read
+//! (`brief_submit`, below). The Host reads them in eight places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -25,6 +26,9 @@
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
 //!   started no turn (`turnless_submit`);
+//! - a fresh brief's Enter that reached the program before it reported
+//!   itself at rest, after which it rested and was never busy, was never
+//!   read, and the Host writes it again once (`brief_submit`);
 //! - the one exception that keeps an agent working (#1620): where the
 //!   provider reports ordered events and a prompt was submitted while the
 //!   program said `working`, the end the provider reports for that turn waits
@@ -389,6 +393,7 @@ impl TerminalReplay {
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
         }
+        self.follow_brief_submit(now);
         Ok(projection)
     }
 
