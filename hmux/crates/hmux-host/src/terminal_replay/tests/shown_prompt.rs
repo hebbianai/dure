@@ -66,6 +66,11 @@ fn dialog_of(sequence: u64) -> Vec<u8> {
     .concat()
 }
 
+/// The Host's periodic poll.
+fn tick(replay: &mut TerminalReplay) {
+    replay.expire_agent_runtime_state(Instant::now()).unwrap();
+}
+
 /// `report` as event `sequence` of the turn.
 fn event(sequence: u64, report: AgentStateReportObservation) -> AgentStateReportObservation {
     AgentStateReportObservation {

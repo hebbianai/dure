@@ -38,7 +38,8 @@
  */
 
 import "./chatView.css";
-import { type AgentApprovalChoice, type PendingApproval, approvalShown, pendingApproval } from "@/lib/agents/approvalRequest";
+import { type AgentApprovalChoice, type PendingApproval, pendingApproval } from "@/lib/agents/approvalRequest";
+import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import { PROVIDER_TASK_STATUS } from "@/lib/agents/providerTaskStatus";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
@@ -473,7 +474,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     approvalAnswer?.key === approvalKey(attentionId) ? approvalAnswer : undefined;
   const shownApproval = () => {
     const pending = options.answerApproval ? pendingApproval(runtime) : undefined;
-    return approvalShown(pending, pending && answerTo(pending.attentionId)) ? pending : undefined;
+    return pendingRequestShown(pending, pending && answerTo(pending.attentionId)) ? pending : undefined;
   };
 
   const answerApproval = async ({ attentionId, request }: PendingApproval, choice: AgentApprovalChoice) => {

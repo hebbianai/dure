@@ -21,11 +21,6 @@ fn still_asks(replay: &TerminalReplay) -> bool {
         .is_some_and(|state| state.attention == AgentRuntimeAttention::ApprovalRequired)
 }
 
-/// The Host's periodic poll.
-fn tick(replay: &mut TerminalReplay) {
-    replay.expire_agent_runtime_state(Instant::now()).unwrap();
-}
-
 /// A turn in a terminal of `rows`, whose program asks for command 2.
 fn asked_in(rows: u16) -> TerminalReplay {
     let (mut replay, _) = provider_ready(

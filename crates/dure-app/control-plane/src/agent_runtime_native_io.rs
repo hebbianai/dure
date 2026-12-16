@@ -18,30 +18,98 @@ struct Request {
     after: Option<Value>,
     #[serde(default)]
     text: Option<String>,
-    /// `agent_runtime.native.answer`: the Host attention identity of the
-    /// approval being answered, and the offered choice that answers it.
+    /// An answer: the Host attention identity of the approval or question
+    /// being answered.
     #[serde(default)]
     attention_id: Option<String>,
+    /// `agent_runtime.native.answer`: the offered choice that answers the
+    /// approval.
     #[serde(default)]
     choice: Option<String>,
     /// With `approve_always`, the rule the card showed it saves: the Host's
     /// `AgentApprovalRequest::always`, which the answer must still have.
     #[serde(default)]
     always_rule: Option<String>,
+    /// `agent_runtime.native.answer_question`: the question the card showed,
+    /// and the label of the option the person picked there.
+    #[serde(default)]
+    question: Option<String>,
+    #[serde(default)]
+    option: Option<String>,
 }
 
-/// Whether an answer names an attention and a choice, and "Always allow"
-/// the rule it saves, as no other choice does.
-fn names_an_answer(body: &Request) -> bool {
+/// What a request to the native agent's terminal does.
+#[derive(Clone, Copy)]
+enum Operation {
+    Read,
+    Input,
+    AnswerApproval,
+    AnswerQuestion,
+}
+
+impl Operation {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "agent_runtime.native.read" => Some(Self::Read),
+            "agent_runtime.native.input" => Some(Self::Input),
+            "agent_runtime.native.answer" => Some(Self::AnswerApproval),
+            "agent_runtime.native.answer_question" => Some(Self::AnswerQuestion),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `body` is well formed for `operation`: fenced to one selection
+/// and terminal generation, with the fields that operation takes and none of
+/// another's.
+fn is_valid_request(operation: Operation, body: &Request) -> bool {
+    let fenced = body.schema_version == 1
+        && body.expected_selection_revision >= 1
+        && valid_token(&body.expected_terminal_epoch);
+    let picks_a_choice = body.choice.is_some() || body.always_rule.is_some();
+    let picks_an_option = body.question.is_some() || body.option.is_some();
+    let answers = |picks: bool| {
+        body.after.is_none()
+            && body.text.is_none()
+            && body.attention_id.as_deref().is_some_and(is_attention_id)
+            && picks
+    };
+    fenced
+        && match operation {
+            Operation::Read => {
+                body.text.is_none()
+                    && body.attention_id.is_none()
+                    && !picks_a_choice
+                    && !picks_an_option
+            }
+            Operation::Input => {
+                body.after.is_none()
+                    && body.text.as_ref().is_some_and(|text| {
+                        !text.is_empty() && text.len() <= 64 * 1024 && !text.contains('\0')
+                    })
+                    && body.attention_id.is_none()
+                    && !picks_a_choice
+                    && !picks_an_option
+            }
+            Operation::AnswerApproval => answers(names_a_choice(body)) && !picks_an_option,
+            Operation::AnswerQuestion => answers(names_an_option(body)) && !picks_a_choice,
+        }
+}
+
+fn is_attention_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ATTENTION_ID_BYTES
+        && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// Whether an approval's answer names a choice, and "Always allow" the rule
+/// it saves, as no other choice does.
+fn names_a_choice(body: &Request) -> bool {
     let rule = body.always_rule.as_ref().map(|rule| {
         !rule.is_empty()
             && rule.len() <= hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
     });
-    body.attention_id.as_deref().is_some_and(|id| {
-        !id.is_empty()
-            && id.len() <= MAX_ATTENTION_ID_BYTES
-            && id.bytes().all(|byte| byte.is_ascii_graphic())
-    }) && match body
+    match body
         .choice
         .as_deref()
         .and_then(hmux_client::AgentApprovalChoice::parse)
@@ -50,6 +118,17 @@ fn names_an_answer(body: &Request) -> bool {
         Some(_) => rule.is_none(),
         None => false,
     }
+}
+
+/// Whether a question's answer names the question and the option, each a
+/// text a question can have.
+fn names_an_option(body: &Request) -> bool {
+    [&body.question, &body.option].into_iter().all(|text| {
+        text.as_deref().is_some_and(|text| {
+            !text.trim().is_empty()
+                && text.len() <= hmux_session_protocol::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES
+        })
+    })
 }
 
 /// The longest Host attention identity an answer may name.
@@ -63,23 +142,9 @@ pub(super) async fn dispatch(
 ) -> Result<Value, BackendDispatchError> {
     let body: Request = serde_json::from_value(request.body.clone())
         .map_err(|_| "agent_runtime_native_request_invalid")?;
-    let input = request.operation == "agent_runtime.native.input";
-    let answer = request.operation == "agent_runtime.native.answer";
-    if body.schema_version != 1
-        || body.expected_selection_revision < 1
-        || !valid_token(&body.expected_terminal_epoch)
-        || (input
-            && (body.after.is_some()
-                || body.text.as_ref().is_none_or(|text| {
-                    text.is_empty() || text.len() > 64 * 1024 || text.contains('\0')
-                })))
-        || (!input && body.text.is_some())
-        || (answer && (body.after.is_some() || !names_an_answer(&body)))
-        || (!answer
-            && (body.attention_id.is_some() || body.choice.is_some() || body.always_rule.is_some()))
-    {
-        return Err("agent_runtime_native_request_invalid".into());
-    }
+    let operation = Operation::of(&request.operation)
+        .filter(|operation| is_valid_request(*operation, &body))
+        .ok_or("agent_runtime_native_request_invalid")?;
     let _guard = state.agent_operations.acquire(&body.agent_id).await;
     let AgentRuntimeObservedV1::Stable {
         selection,
@@ -97,24 +162,35 @@ pub(super) async fn dispatch(
     {
         return Err("agent_runtime_native_changed".into());
     }
-    if input {
-        return send(state, &selection, &authority, body.text.as_deref().unwrap()).await;
+    match operation {
+        Operation::Read => read(state, &selection, &authority, body.after.as_ref()).await,
+        Operation::Input => send(state, &selection, &authority, &body.text.unwrap()).await,
+        Operation::AnswerApproval => {
+            answer_approval(
+                state,
+                &selection,
+                &authority,
+                body.attention_id.unwrap(),
+                body.choice
+                    .as_deref()
+                    .and_then(hmux_client::AgentApprovalChoice::parse)
+                    .unwrap(),
+                body.always_rule,
+            )
+            .await
+        }
+        Operation::AnswerQuestion => {
+            answer_question(
+                state,
+                &selection,
+                &authority,
+                body.attention_id.unwrap(),
+                body.question.unwrap(),
+                body.option.unwrap(),
+            )
+            .await
+        }
     }
-    if answer {
-        return answer_approval(
-            state,
-            &selection,
-            &authority,
-            body.attention_id.unwrap(),
-            body.choice
-                .as_deref()
-                .and_then(hmux_client::AgentApprovalChoice::parse)
-                .unwrap(),
-            body.always_rule,
-        )
-        .await;
-    }
-    read(state, &selection, &authority, body.after.as_ref()).await
 }
 
 fn authority_fence(
@@ -153,34 +229,103 @@ async fn answer_approval(
         choice.as_str(),
     )
     .ok_or("agent_runtime_native_answer_unsupported")?;
+    write_answer(
+        state,
+        authority,
+        attention_id,
+        move |catalog, fence, attention_id| {
+            TerminalSurfaceAttachment::answer_local_approval(
+                catalog,
+                fence,
+                attention_id,
+                choice,
+                always_rule.as_deref(),
+                keys,
+                ANSWER_TIMEOUT,
+                // The desktop's own card, of this build, which shows the rule.
+                |_| true,
+            )
+            .map(drop)
+        },
+    )
+    .await
+}
+
+/// Answers the native agent's pending question by picking its option
+/// `option`, as the card showed it under `question`. The Host writes that
+/// option's key only while that exact question is pending, its dialog stands
+/// whole and untouched on the terminal, and no one has typed into the
+/// terminal since it was raised. There is no retry.
+async fn answer_question(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    attention_id: String,
+    question: String,
+    option: String,
+) -> Result<Value, BackendDispatchError> {
+    let keys = dure_provider_hooks::native_question::native_question_option_keys(
+        selection.provider_id.as_str(),
+    )
+    .ok_or("agent_runtime_native_answer_unsupported")?;
+    write_answer(
+        state,
+        authority,
+        attention_id,
+        move |catalog, fence, attention_id| {
+            TerminalSurfaceAttachment::answer_local_question(
+                catalog,
+                fence,
+                attention_id,
+                &question,
+                &option,
+                keys,
+                ANSWER_TIMEOUT,
+            )
+            .map(drop)
+        },
+    )
+    .await
+}
+
+/// Writes one answer to the attention `attention_id` names on the exact
+/// terminal generation `authority` holds, with `write`, and says it reached
+/// the terminal. Whatever the Host refuses is not written.
+async fn write_answer(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    attention_id: String,
+    write: impl FnOnce(
+        &LocalSessionCatalog,
+        &SessionFence,
+        &str,
+    ) -> Result<(), hmux_client::ClientError>
+    + Send
+    + 'static,
+) -> Result<Value, BackendDispatchError> {
     let fence = authority_fence(authority)?;
     let root = state.hmux_identity.discovery_root.clone();
     tokio::task::spawn_blocking(move || {
-        TerminalSurfaceAttachment::answer_local_approval(
-            &LocalSessionCatalog::new(root),
-            &fence,
-            &attention_id,
-            choice,
-            always_rule.as_deref(),
-            keys,
-            ANSWER_TIMEOUT,
-            // The desktop's own card, of this build, which shows the rule.
-            |_| true,
-        )
-        .map_err(|error| {
-            BackendDispatchError::from(match error.code() {
-                "hmux_attention_response_changed" => "agent_runtime_native_answer_changed",
-                "hmux_attention_response_unavailable" => "agent_runtime_native_answer_unavailable",
-                code => code,
+        write(&LocalSessionCatalog::new(root), &fence, &attention_id)
+            .map_err(|error| {
+                BackendDispatchError::from(match error.code() {
+                    "hmux_attention_response_changed" => "agent_runtime_native_answer_changed",
+                    "hmux_attention_response_unavailable" => {
+                        "agent_runtime_native_answer_unavailable"
+                    }
+                    "hmux_attention_response_not_admitted" => {
+                        "agent_runtime_native_answer_unsupported"
+                    }
+                    code => code,
+                })
             })
-        })
-        .map(|_| {
-            json!({ "schemaVersion": 1, "receipt": {
-                "terminalEpoch": fence.terminal_epoch,
-                "attentionId": attention_id,
-                "state": "written_to_pty",
-            } })
-        })
+            .map(|_| {
+                json!({ "schemaVersion": 1, "receipt": {
+                    "terminalEpoch": fence.terminal_epoch,
+                    "attentionId": attention_id,
+                    "state": "written_to_pty",
+                } })
+            })
     })
     .await
     .map_err(|_| "agent_runtime_native_answer_unconfirmed")?
@@ -333,35 +478,87 @@ pub(super) async fn native_final_response(
 mod tests {
     use super::*;
 
-    fn answer(choice: &str, always_rule: Option<&str>) -> Request {
-        serde_json::from_value(serde_json::json!({
+    /// Whether a request with `fields` beside its fence is valid for
+    /// `operation`.
+    fn valid(operation: Operation, fields: Value) -> bool {
+        let mut body = serde_json::json!({
             "schemaVersion": 1,
             "agentId": "agent-1",
             "expectedSelectionRevision": 1,
             "expectedTerminalEpoch": "epoch-1",
-            "attentionId": "attention-1",
-            "choice": choice,
-            "alwaysRule": always_rule,
-        }))
-        .unwrap()
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        is_valid_request(operation, &serde_json::from_value(body).unwrap())
+    }
+
+    fn answer(choice: &str, always_rule: Option<&str>) -> bool {
+        valid(
+            Operation::AnswerApproval,
+            serde_json::json!({
+                "attentionId": "attention-1",
+                "choice": choice,
+                "alwaysRule": always_rule,
+            }),
+        )
     }
 
     #[test]
     fn always_allow_names_the_rule_it_saves_and_no_other_answer_does() {
-        assert!(names_an_answer(&answer("approve", None)));
-        assert!(names_an_answer(&answer("deny", None)));
-        assert!(names_an_answer(&answer(
-            "approve_always",
-            Some("Bash(npm run *)")
-        )));
-        assert!(!names_an_answer(&answer("approve_always", None)));
-        assert!(!names_an_answer(&answer("approve_always", Some(""))));
-        assert!(!names_an_answer(&answer(
-            "approve",
-            Some("Bash(npm run *)")
-        )));
-        assert!(!names_an_answer(&answer("maybe", None)));
+        assert!(answer("approve", None));
+        assert!(answer("deny", None));
+        assert!(answer("approve_always", Some("Bash(npm run *)")));
+        assert!(!answer("approve_always", None));
+        assert!(!answer("approve_always", Some("")));
+        assert!(!answer("approve", Some("Bash(npm run *)")));
+        assert!(!answer("maybe", None));
         let long = "x".repeat(hmux_session_protocol::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES + 1);
-        assert!(!names_an_answer(&answer("approve_always", Some(&long))));
+        assert!(!answer("approve_always", Some(&long)));
+    }
+
+    #[test]
+    fn a_question_is_answered_with_its_text_and_one_option_and_nothing_else() {
+        let pick = |fields: Value| valid(Operation::AnswerQuestion, fields);
+        let picked = serde_json::json!({
+            "attentionId": "attention-1",
+            "question": "Which database?",
+            "option": "SQLite",
+        });
+        assert!(pick(picked.clone()));
+        let with = |field: &str, value: Value| {
+            let mut fields = picked.clone();
+            fields[field] = value;
+            fields
+        };
+        let long = "x".repeat(hmux_session_protocol::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1);
+        for fields in [
+            with("option", Value::Null),
+            with("option", " ".into()),
+            with("question", "".into()),
+            with("question", long.into()),
+            with("attentionId", Value::Null),
+            with("attentionId", "attention 1".into()),
+            with("choice", "approve".into()),
+            with("text", "SQLite".into()),
+        ] {
+            assert!(!pick(fields.clone()), "{fields}");
+        }
+        // Each operation takes its own fields alone.
+        let approval = serde_json::json!({ "attentionId": "attention-1", "choice": "approve" });
+        assert!(valid(Operation::AnswerApproval, approval.clone()));
+        let mut both = approval;
+        both["option"] = "SQLite".into();
+        assert!(!valid(Operation::AnswerApproval, both));
+        assert!(valid(Operation::Read, serde_json::json!({})));
+        assert!(!valid(
+            Operation::Read,
+            serde_json::json!({ "question": "Which?" })
+        ));
+        assert!(valid(Operation::Input, serde_json::json!({ "text": "hi" })));
+        assert!(!valid(
+            Operation::Input,
+            serde_json::json!({ "text": "hi", "option": "SQLite" })
+        ));
     }
 }

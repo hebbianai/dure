@@ -14,7 +14,8 @@
  */
 
 import type { ChatSummary } from "./chatSummaryRow";
-import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
@@ -131,7 +132,7 @@ export function approvalButtons(request: AgentApprovalRequest): AgentApprovalCho
 }
 
 /** One answer from this phone, for the approval it names. */
-export interface ApprovalAnswer extends ApprovalAnswerState {
+export interface ApprovalAnswer extends PendingAnswerState {
   /** Why it did not land, as a locale key. */
   readonly problem?: string;
 }

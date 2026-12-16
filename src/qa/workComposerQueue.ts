@@ -111,7 +111,7 @@ function column(agentId: string) {
 	const conversation = document
 		.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(agentId)}"]`)
 		?.querySelector<HTMLElement>('[data-slot="work-conversation"]');
-	const composer = conversation?.querySelector<HTMLFormElement>("form");
+	const composer = conversation?.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
 	const transcript = conversation?.textContent?.replace(
 		composer?.textContent ?? "",
 		"",
@@ -147,7 +147,7 @@ function paneConversation() {
 /** The composer's rehost offer while it waits on a Host from before the
  * update: the strip's text and its one button. */
 function composerParts(root: HTMLElement) {
-	const composer = root.querySelector<HTMLFormElement>("form");
+	const composer = root.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
 	const actions = new Set([
 		t("workspace.rehost.action"),
 		t("workspace.rehost.progress"),
@@ -841,7 +841,7 @@ async function run(report: Report) {
 	await new Promise((done) => setTimeout(done, 500));
 	check(
 		column(id).send?.disabled === true &&
-			column(id).status === t("agents.nativeChat.reason.approval"),
+			column(id).status === t("agents.nativeChat.reason.request"),
 		`The composer stayed open during the approval: ${JSON.stringify(describe(id))}`,
 	);
 	await captureBoth(step, "approval", () => ({
