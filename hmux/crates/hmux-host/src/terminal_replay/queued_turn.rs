@@ -9,11 +9,11 @@
 //!
 //! So where the provider reports ordered events and a prompt was submitted
 //! into a turn while the program said `working`, the end the provider reports
-//! for that turn is held (`TurnEndHold`). It waits for the
-//! next turn's end, which runs the queue and replaces it, or for the program
-//! to rest (`idle` or `done`) or stop reporting, whichever comes first; then
-//! it settles as any end does and counts its turn. That is the only place the
-//! program's status keeps an agent working (`program_status`).
+//! for that turn is held (`TurnEndHold`). It waits for the next turn's end,
+//! which runs the queue and replaces it, or for the program to rest (`idle`
+//! or `done`) or stop reporting, whichever comes first; then it settles and
+//! counts its turn, superseded only by a later report. That is the only
+//! place the program's status keeps an agent working (`program_status`).
 //!
 //! Meanwhile reports of the work that follows leave the held end standing. A
 //! failure or a stop at the sign-in is never put off: it replaces the held
