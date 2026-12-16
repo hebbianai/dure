@@ -45,7 +45,7 @@
 
 use super::fenced::{Miss, RequestRefusal, exact_session};
 use dure_hub_conversation::{
-    ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
+    ATTACHED_PICTURES_BUDGET, EntryReads, ObservedAgent, each_attached_picture, health_refusal,
     serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::conversation::{
@@ -170,7 +170,12 @@ pub(super) fn conversation_transcript(
                 request.limit,
                 request.after.as_ref(),
                 FrameLimits::default().max_frame_bytes,
-                this_servers_attachments().as_deref(),
+                // A server keeps no inbox here: a wake's row says only that
+                // a message arrived.
+                EntryReads {
+                    attachments_under: this_servers_attachments().as_deref(),
+                    inbox: None,
+                },
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -694,7 +699,7 @@ mod tests {
             None,
             None,
             FrameLimits::default().max_frame_bytes,
-            None,
+            EntryReads::default(),
             |_, _, _| Ok(transcript(&texts).into()),
         );
         let mut written = Vec::new();

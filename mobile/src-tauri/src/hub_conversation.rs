@@ -1039,6 +1039,7 @@ mod tests {
                     images: Vec::new(),
                     attachments: Vec::new(),
                     summary: None,
+                    origin: None,
                 }],
                 final_response: None,
                 history_complete: true,

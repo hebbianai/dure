@@ -1,12 +1,9 @@
 import type {
 	AgentApprovalChoice,
 	AgentApprovalRequest,
-	ApprovalAnswerState,
 	PendingApproval,
 } from "@/lib/agents/approvalRequest";
-import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
-import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import {
 	type NativeAgentRequestPlace,
 	nativeAgentPendingRequest,
@@ -80,40 +77,4 @@ export function nativeAgentApprovalCardRequest(
 			...(summary ? { description: summary } : {}),
 		},
 	});
-}
-
-/** One answer from this chat, kept by the pane for the approval it names. */
-export interface NativeAgentApprovalAnswer extends ApprovalAnswerState {
-	readonly failure?: NativeAgentInputFailure;
-}
-
-const ANSWER_ERROR_COPY: Record<string, string> = {
-	agent_runtime_native_answer_changed:
-		"agents.nativeChat.approval.error.changed",
-	agent_runtime_native_changed: "agents.nativeChat.approval.error.changed",
-	agent_runtime_native_answer_unavailable:
-		"agents.nativeChat.approval.error.unavailable",
-	agent_runtime_native_answer_unsupported:
-		"agents.nativeChat.approval.error.unavailable",
-	backend_transport_capability_missing:
-		"agents.nativeChat.approval.error.unavailable",
-	agent_runtime_native_answer_unconfirmed:
-		"agents.nativeChat.approval.error.unconfirmed",
-	backend_request_deadline_exceeded:
-		"agents.nativeChat.approval.error.unconfirmed",
-};
-
-/** Why an answer did not land, as one sentence; the card then offers the
- * terminal. The token and when it failed stay as the diagnostic detail. */
-export function presentNativeAgentApprovalError({
-	code,
-	atMs,
-}: NativeAgentInputFailure): ActionErrorPresentation {
-	return {
-		message: t(
-			ANSWER_ERROR_COPY[code] ?? "agents.nativeChat.approval.error.failed",
-		),
-		detail: code,
-		atMs,
-	};
 }

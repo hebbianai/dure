@@ -1,8 +1,9 @@
 /** A native agent's pending question as the Host projects it, shared by the
  * desktop and phone chats. The Host names the question (`attentionId`) and
  * carries what its provider asked while the terminal shows that question's
- * own dialog; the chats show it and lead to the terminal, where it is
- * answered.
+ * own dialog. The chats show it, and answer it by picking one of its options
+ * while the Host says that dialog takes one (`answerableQuestion`); else they
+ * lead to the terminal, where it is answered.
  * This module imports nothing, so the phone's build can share it. */
 
 interface AgentQuestionOption {
@@ -10,7 +11,7 @@ interface AgentQuestionOption {
 	readonly description?: string;
 }
 
-interface AgentQuestion {
+export interface AgentQuestion {
 	/** A short label for the question, such as `Database`. */
 	readonly header?: string;
 	readonly question: string;
@@ -24,6 +25,9 @@ interface AgentQuestion {
 /** The questions a provider asks at once, in its order. */
 export interface AgentQuestionRequest {
 	readonly questions: readonly AgentQuestion[];
+	/** The dialog that asks them, while the Host would type an option's key
+	 * into it: an option is picked from here only then. */
+	readonly dialogName?: string;
 }
 
 // The Host's bounds (hmux-session-protocol `agent_question.rs`).
@@ -31,6 +35,7 @@ const MAX_QUESTIONS = 4;
 const MAX_OPTIONS = 8;
 const MAX_TEXT_BYTES = 1024;
 const MAX_TOTAL_BYTES = 8192;
+const MAX_DIALOG_NAME_BYTES = 2048;
 // Rendering removes formatting characters again so no Host version can
 // reorder what the person reads.
 const FORMATTING = /\p{Cf}/gu;
@@ -39,19 +44,23 @@ const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 
+/** A control character, other than the line breaks `lines` allows. */
+function hasControl(value: string, lines: boolean): boolean {
+	return [...value].some((character) => {
+		if (lines && character === "\n") return false;
+		const code = character.codePointAt(0) ?? 0;
+		return code < 0x20 || (code >= 0x7f && code < 0xa0);
+	});
+}
+
 /** A bounded text with something to read once its formatting characters are
  * gone, on one line or, where `lines` allows, on several; else undefined. */
 function text(value: unknown, lines: boolean): string | undefined {
 	if (typeof value !== "string" || bytes(value) > MAX_TEXT_BYTES) {
 		return undefined;
 	}
-	const control = [...value].some((character) => {
-		if (lines && character === "\n") return false;
-		const code = character.codePointAt(0) ?? 0;
-		return code < 0x20 || (code >= 0x7f && code < 0xa0);
-	});
 	const shown = value.replace(FORMATTING, "");
-	return !control && shown.trim() ? shown : undefined;
+	return !hasControl(value, lines) && shown.trim() ? shown : undefined;
 }
 
 /** An optional text: absent when empty, undefined when malformed. */
@@ -126,8 +135,41 @@ export function parseAgentQuestionRequest(
 		])
 		.reduce((sum, shown) => sum + bytes(shown), 0);
 	const distinct = new Set(asked.map((question) => question.question));
-	return total <= MAX_TOTAL_BYTES && distinct.size === asked.length
-		? { questions: asked }
+	if (total > MAX_TOTAL_BYTES || distinct.size !== asked.length) {
+		return undefined;
+	}
+	return isDialogName(value.dialogName)
+		? { questions: asked, dialogName: value.dialogName }
+		: { questions: asked };
+}
+
+/** A name a program can give its dialog, as the Host bounds it: one line with
+ * something to read and nothing hidden, longer than any one text it asks. */
+function isDialogName(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		bytes(value) <= MAX_DIALOG_NAME_BYTES &&
+		value.trim() !== "" &&
+		!hasControl(value, false) &&
+		value.replace(FORMATTING, "") === value
+	);
+}
+
+/** The question a chat may answer now by picking one of its options: while
+ * the Host says the request's dialog takes an answer (`dialogName`), its one
+ * question, when each of that question's options answers it alone. A
+ * question that takes several options, beside another question or in the
+ * person's own words is answered in the terminal. */
+export function answerableQuestion(
+	request: AgentQuestionRequest,
+): AgentQuestion | undefined {
+	const [question, ...more] = request.questions;
+	return request.dialogName &&
+		question &&
+		more.length === 0 &&
+		!question.multiSelect &&
+		question.options.length > 0
+		? question
 		: undefined;
 }
 

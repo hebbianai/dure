@@ -9,7 +9,7 @@ import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 import { relativeTime } from "./relativeTime";
-import type { ConversationImage } from "./conversationEntryWire";
+import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
   AgentPromptAnswer,
   ConversationImageAnswer,
@@ -393,6 +393,59 @@ describe("the chat view", () => {
     expect(typed?.querySelector("summary")?.textContent).toContain(t("chat.summary.typed"));
     expect(typed?.querySelector(".chat__summary-command")?.textContent).toBe("/compact keep the tests");
     expect(typed?.querySelector("strong")?.textContent).toBe("Request");
+  });
+
+  it("draws Dure's inbox wake as one quiet row with who sent it and its title, never the person's bubble", async () => {
+    const prompt = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+    const wake = (messages: number, told?: InboxMessage[]) => ({
+      role: "user" as const,
+      text: prompt,
+      origin: { kind: "inbox_wake" as const, messages, ...(told ? { told } : {}) },
+    });
+    const { container } = open({
+      fetch: vi.fn(async () => ({
+        ...TRANSCRIPT,
+        entries: [
+          { role: "user" as const, text: "Run the tests" },
+          wake(1, [
+            {
+              interaction_id: "m1",
+              agent_id: "agent-lead",
+              agent_name: "lead",
+              title: "[dure send · from lead]",
+              text: "## #1573 is merged\n\nThe **checks** are green.",
+            },
+          ]),
+          wake(5, [
+            { interaction_id: "m2", label: "nightly", title: "Build failed", text: "Step 3.", truncated: true },
+            { interaction_id: "m3", title: "Done", text: "" },
+          ]),
+          wake(1),
+        ],
+      })),
+    });
+    controller?.setVisible(true);
+    await flush();
+    expect(container.querySelectorAll(".chat__row")).toHaveLength(1);
+    expect(container.textContent).not.toContain("02cd4ff143f1");
+    const line = (row: Element | null | undefined) => row?.querySelector(".chat__summary-words")?.textContent?.trim();
+    // A separator keeps to the end of its line.
+    const joined = (...parts: string[]) => parts.join("\u00a0· ");
+    const [one, digest, failed] = container.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+    const from = (sender: string) => t("chat.inbox.from", { sender });
+    expect(line(one)).toBe(joined(t("chat.inbox.label"), from("lead"), "#1573 is merged"));
+    expect(one?.querySelector(".chat__summary-text")?.textContent).toBe("The checks are green.");
+    expect(line(digest)).toBe(joined(t("chat.inbox.label"), t("chat.inbox.messages", { n: 5 })));
+    expect(line(failed)).toBe(joined(from(t("agentChat.notice.labelSender", { label: "nightly" })), "Build failed"));
+    expect(failed?.querySelector(".chat__truncated")?.textContent).toBe(t("chat.inbox.truncated"));
+    const list = digest?.querySelector(".chat__inbox-list");
+    expect([...(list?.children ?? [])].map((row) => row.querySelector(".chat__summary-words")?.textContent?.trim() ?? row.textContent)).toEqual([
+      line(failed),
+      "Done",
+      t("chat.inbox.more.other", { n: 3 }),
+    ]);
+    const lines = container.querySelectorAll("p.chat__summary");
+    expect(line(lines[lines.length - 1])).toBe(t("chat.inbox.message"));
   });
 
   it("gives each code block in the agent's answer a copy button, and inline code none", async () => {
