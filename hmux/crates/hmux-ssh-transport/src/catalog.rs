@@ -19,6 +19,7 @@ use std::time::Duration;
 pub mod conversation;
 pub(crate) mod exchange;
 pub(crate) mod response;
+pub mod session_paste;
 pub mod session_resolution;
 use exchange::{Answered, Limit};
 use response::{FirstReading, decode_answer, decode_answer_or_refusal, read_document, response_io};

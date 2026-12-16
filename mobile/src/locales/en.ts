@@ -56,6 +56,7 @@ export const en: Record<string, string> = {
   "terminal.paste.imageTooLarge": "Images must be 10 MB or smaller.",
   "terminal.paste.uploading": "Sending image…",
   "terminal.paste.desktopRequired": "Image paste requires a paired Dure desktop connected to this session.",
+  "terminal.paste.updateServer": "Update the Dure CLI on this server to paste images here.",
   "spaces.empty.noMatches": "No matching spaces",
   "agents.status.approvalRequired": "Approval required",
   "agents.status.signedOut": "Signed out",

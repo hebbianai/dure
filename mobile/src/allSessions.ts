@@ -315,45 +315,57 @@ function computers(hubs: readonly HubSessions[]): HubSessions[] {
 export interface PastedTerminal {
   /** The computers this phone reads, with the sessions each lists. */
   readonly hubs: readonly HubSessions[];
-  readonly sessionId: string;
+  /** The session as this screen listed it: its id, and its fence for a server. */
+  readonly session: RemoteSession;
   /** The attachment's `terminal_epoch`: the process the person was looking at. */
   readonly terminalEpoch: string;
-  /** The computer the screen came from, when it came from one. */
-  readonly screenHubId?: string;
+  /** Where the screen came from: a paired computer, or a server over this phone's SSH. */
+  readonly screen?: { readonly kind: "hub" | "ssh"; readonly id: string };
 }
 
 /**
  * Rust `PasteAt`: the session a computer that saves a pasted picture itself
  * (`paste_images`, `StageSessionFileV2`) names it by.
  */
-export interface PasteAt {
+interface PasteAt {
   readonly boxId: string;
   readonly workspaceId: string;
   readonly terminalEpoch: string;
 }
 
+/** One way a pasted picture can go. */
+export type PasteRoute =
+  /** To a paired computer: with `at` it saves the paste itself, else it stages it by the session's id. */
+  | { readonly via: "hub"; readonly hubId: string; readonly at?: PasteAt }
+  /** To the server this phone reached over its own SSH, which saves it itself. */
+  | { readonly via: "server"; readonly serverId: string };
+
 /**
- * Where a picture pasted into a session's terminal goes: the computer that
- * lists the session ([`hubKnowing`]'s), else the one the screen came from, a
- * full Host's own hub with its own row of the session.
- * Where the listing computer saves the paste itself (`paste_images`), the
- * session at the terminal this phone is attached to; elsewhere that computer
- * stages it by the session's id alone. Undefined when no computer would.
+ * The ways a picture pasted into a session's terminal can go, the first
+ * first. A computer that lists the session and saves the paste itself
+ * (`paste_images`) is the only way. Otherwise a screen that came over this
+ * phone's SSH asks its server first, and the computer that lists the session
+ * ([`hubKnowing`]'s), else the one the screen came from, stages it by the
+ * session's id: a server whose Dure CLI predates pastes gives way to it.
+ * Empty when nothing would take it.
  */
-export function pasteDestination(
-  pasted: PastedTerminal,
-): { readonly hubId: string; readonly at?: PasteAt } | undefined {
+export function pasteRoutes(pasted: PastedTerminal): readonly PasteRoute[] {
+  // A computer that lists the session first; else a full Host's own hub the
+  // screen came from, with its own row of it.
+  const sessionId = pasted.session.session_id;
+  const screenHub = pasted.screen?.kind === "hub" ? pasted.screen.id : undefined;
   const listed =
-    listingKnowing(computers(pasted.hubs), pasted.sessionId) ??
-    listingKnowing(pasted.hubs.filter((hub) => hub.hubId === pasted.screenHubId), pasted.sessionId);
-  if (!listed) return pasted.screenHubId === undefined ? undefined : { hubId: pasted.screenHubId };
-  const { hubId, session } = listed;
-  return session.paste_images === true
-    ? {
-        hubId,
-        at: { boxId: session.box_id, workspaceId: session.workspace_id, terminalEpoch: pasted.terminalEpoch },
-      }
-    : { hubId };
+    listingKnowing(computers(pasted.hubs), sessionId) ??
+    listingKnowing(pasted.hubs.filter((hub) => hub.hubId === screenHub), sessionId);
+  if (listed?.session.paste_images === true) {
+    const at = { boxId: listed.session.box_id, workspaceId: listed.session.workspace_id, terminalEpoch: pasted.terminalEpoch };
+    return [{ via: "hub", hubId: listed.hubId, at }];
+  }
+  const routes: PasteRoute[] = [];
+  if (pasted.screen?.kind === "ssh") routes.push({ via: "server", serverId: pasted.screen.id });
+  const hubId = listed?.hubId ?? screenHub;
+  if (hubId !== undefined) routes.push({ via: "hub", hubId });
+  return routes;
 }
 
 /** The first computer that lists this session, with its row. */

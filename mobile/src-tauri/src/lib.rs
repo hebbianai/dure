@@ -31,7 +31,6 @@ pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
 mod hub_pairing;
-pub mod hub_session_file;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -52,6 +51,7 @@ mod push_sync;
 pub mod relay;
 pub mod server_conversation;
 pub mod server_store;
+pub mod session_paste;
 pub mod shared_config;
 pub mod source_control;
 pub mod standalone;
@@ -3424,7 +3424,8 @@ pub fn run() {
             ssh_create_session,
             clipboard::read_terminal_clipboard,
             hub_file_diff,
-            hub_session_file::hub_stage_session_file,
+            session_paste::hub_stage_session_file,
+            session_paste::ssh_stage_session_file,
             hub_conversation::hub_conversation_transcript,
             hub_conversation::hub_agent_prompt,
             hub_conversation::hub_agent_background_work,

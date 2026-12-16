@@ -19,12 +19,16 @@
 //!   turns are the same, what was appended or the newest messages otherwise,
 //!   fitted to the largest document the side's carrier frames.
 //!
+//! - **A picture pasted into a session's terminal** ([`paste`]): the order
+//!   it is checked in, and how it is saved and given to the session.
+//!
 //! Each side keeps its own routing and fence checks, the reader it passes in
 //! (where its providers keep their transcripts), and what it writes: the
 //! desktop's prompts, approval answers and background work stay there.
 
 mod attached_picture;
 mod observed;
+pub mod paste;
 mod transcript;
 
 pub use attached_picture::{
