@@ -246,6 +246,37 @@ impl SessionHost {
         Ok(())
     }
 
+    /// Claims the Host's own Enter for a fresh brief whose Enter the program
+    /// never read, once it is due; see `TerminalReplay::claim_brief_resubmit`.
+    pub fn claim_brief_resubmit(
+        &mut self,
+        expected_fence: &SessionFence,
+        now: Instant,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.claim_brief_resubmit(now))
+    }
+
+    /// Rechecks the claimed Enter for a brief under the caller's serialized
+    /// PTY writer; see `TerminalReplay::brief_resubmit_admitted`.
+    pub fn brief_resubmit_admitted(
+        &self,
+        expected_fence: &SessionFence,
+    ) -> Result<bool, SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        Ok(replay.brief_resubmit_admitted())
+    }
+
     /// Rechecks one attention response under the caller's serialized PTY
     /// writer, decided on `read`: the attention it names is current and
     /// unanswered, and its key goes to that attention's dialog; see

@@ -29,42 +29,65 @@
 //!
 //! Without the program's status, or with no prompt known on the screen, the
 //! Enter waits for a report as before.
+//!
+//! The same note of how the program stood at the Enter tells a fresh brief's
+//! Enter that reached the program before it could read keys
+//! (`brief_submit`).
 use std::time::Instant;
 
 use super::TerminalReplay;
 use super::agent_runtime::InputAcknowledgement;
+use super::brief_submit::UnreadBrief;
 use super::line_reading::PromptFrame;
 
 /// How the program stood when the earliest Enter nothing acknowledged yet
-/// arrived, if it rested then.
+/// arrived: what tells whether that Enter started a turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct RestingSubmit {
+pub(super) struct SubmitNote {
     /// How many times the program had reported itself busy by then.
-    busy_reports: u64,
-    /// The prompt it was pressed at, if a rule closes it there, or else the
-    /// first such prompt of the Enters that share its wait: one pressed in a
-    /// picker has none.
-    pressed_at: Option<PromptFrame>,
+    pub(super) busy_reports: u64,
+    pub(super) standing: Standing,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Standing {
+    /// It rested at its prompt. The prompt it was pressed at, if a rule
+    /// closes it there, or else the first such prompt of the Enters that
+    /// share its wait: one pressed in a picker has none.
+    Rested { pressed_at: Option<PromptFrame> },
+    /// It had reported no rest yet, and the Enter was a fresh brief's, which
+    /// it may never have read (`brief_submit`).
+    BeforeItsPrompt(UnreadBrief),
 }
 
 impl TerminalReplay {
     /// Notes how the program stood as an Enter arrived, and the prompt it was
-    /// `pressed_at`. An Enter after another that nothing acknowledged yet
-    /// shares that one's note, as it shares its wait.
-    pub(super) fn note_program_at_submit(&mut self, pressed_at: Option<PromptFrame>) {
+    /// `pressed_at`; `brief` when the Enter is a fresh brief's. An Enter after
+    /// another that nothing acknowledged yet shares that one's note, as it
+    /// shares its wait.
+    pub(super) fn note_program_at_submit(&mut self, pressed_at: Option<PromptFrame>, brief: bool) {
         if self
             .pending_controller_input
             .unacknowledged_submit()
             .is_some()
         {
-            if let Some(submit) = &mut self.resting_submit {
-                submit.pressed_at = submit.pressed_at.take().or(pressed_at);
+            if let Some(SubmitNote {
+                standing: Standing::Rested { pressed_at: shared },
+                ..
+            }) = &mut self.submit_note
+            {
+                *shared = shared.take().or(pressed_at);
             }
             return;
         }
-        self.resting_submit = self.program_rests().then(|| RestingSubmit {
+        let standing = if self.program_rests() {
+            Some(Standing::Rested { pressed_at })
+        } else {
+            brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::default()))
+        };
+        self.submit_note = standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),
-            pressed_at,
+            standing,
         });
     }
 
@@ -73,11 +96,15 @@ impl TerminalReplay {
     /// for its prompt. Only while the submit itself waits, with nothing
     /// typed since: typed text has its own look (`counted_text_gone`).
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
-        let Some(submit) = &self.resting_submit else {
+        let Some(SubmitNote {
+            busy_reports,
+            standing: Standing::Rested { pressed_at },
+        }) = &self.submit_note
+        else {
             return;
         };
         if !(self.pending_controller_input.is_submitted()
-            && submit.busy_reports == self.program_status.busy_reports()
+            && *busy_reports == self.program_status.busy_reports()
             && self.program_rests())
         {
             return;
@@ -85,7 +112,7 @@ impl TerminalReplay {
         let back_at_empty_prompt = match self.cursor_row() {
             Ok(row) => self
                 .line_view
-                .back_at_empty_prompt(&row, submit.pressed_at.as_ref(), now),
+                .back_at_empty_prompt(&row, pressed_at.as_ref(), now),
             Err(_) => false,
         };
         if back_at_empty_prompt {

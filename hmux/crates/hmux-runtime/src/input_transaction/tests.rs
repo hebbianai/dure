@@ -1,4 +1,6 @@
 mod attention_response;
+#[cfg(unix)]
+mod brief_resubmit;
 mod controller_input;
 mod draft_resolution;
 
