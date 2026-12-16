@@ -99,6 +99,14 @@ pub struct HubCatalogEntry {
     /// no way to attach one there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_images: bool,
+    /// This desktop answers `StageSessionFileV2` for this session: a picture
+    /// pasted into its terminal is saved by the desktop itself and handed to
+    /// the session's process (#1779), with or without its app window open.
+    /// Its own flag, so a phone never sends one to a desktop that predates
+    /// it, which would close without a word; there the phone stages its paste
+    /// with `StageSessionFileV1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paste_images: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -696,7 +704,7 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 5] = [
+        let flags: [(&str, Flag); 6] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
@@ -704,6 +712,7 @@ mod tests {
                 &mut entry.prompt_while_working
             }),
             ("prompt_images", |entry| &mut entry.prompt_images),
+            ("paste_images", |entry| &mut entry.paste_images),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
@@ -1016,6 +1025,7 @@ mod tests {
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,
+            paste_images: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

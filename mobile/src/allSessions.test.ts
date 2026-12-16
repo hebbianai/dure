@@ -7,6 +7,7 @@ import {
   hubKnowing,
   mergeLayouts,
   notificationsMutedFor,
+  pasteDestination,
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
@@ -285,6 +286,42 @@ describe("hubKnowing", () => {
   /** 아무도 모르면 없다. SSH 로만 닿는 상자가 그렇다. */
   it("아무 허브도 모르면 없다", () => {
     expect(hubKnowing([], "s-1")).toBeUndefined();
+  });
+});
+
+describe("pasteDestination", () => {
+  const listing = (session: HubProbeSession) => [
+    { hubId: "SHA256:a", hubLabel: "MacBook", reachable: true, sessions: [session] },
+  ];
+
+  it("names the session at the attached terminal where the computer saves the paste itself", () => {
+    const hubs = listing(hubSession("s-1", { paste_images: true, workspace_id: "ws-9" }));
+
+    expect(pasteDestination({ hubs, sessionId: "s-1", terminalEpoch: "terminal-3" })).toEqual({
+      hubId: "SHA256:a",
+      at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" },
+    });
+  });
+
+  /** An older computer, or a session on a server it reaches: staged by the session's id. */
+  it("names only the computer where it stages the paste by the session's id", () => {
+    const hubs = listing(hubSession("s-1"));
+
+    expect(pasteDestination({ hubs, sessionId: "s-1", terminalEpoch: "terminal-3" })).toEqual({
+      hubId: "SHA256:a",
+    });
+  });
+
+  /** The listing computer comes first; the screen's own is the fallback, by id alone. */
+  it("falls back to the computer the screen came from, and otherwise to none", () => {
+    const hubs = listing(hubSession("s-1", { paste_images: true }));
+    const pasted = { hubs, sessionId: "s-2", terminalEpoch: "terminal-3" };
+
+    expect(pasteDestination({ ...pasted, screenHubId: "SHA256:b" })).toEqual({ hubId: "SHA256:b" });
+    expect(pasteDestination(pasted)).toBeUndefined();
+    expect(pasteDestination({ ...pasted, sessionId: "s-1", screenHubId: "SHA256:b" })?.hubId).toBe(
+      "SHA256:a",
+    );
   });
 });
 

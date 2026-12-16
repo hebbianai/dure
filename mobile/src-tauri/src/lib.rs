@@ -2817,6 +2817,7 @@ fn describe(
                 approval_answer: entry.approval_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
+                paste_images: entry.paste_images,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2909,6 +2910,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         approval_answer: false,
         prompt_while_working: false,
         prompt_images: false,
+        paste_images: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -3050,6 +3052,11 @@ pub struct HubProbeSession {
     /// (`HubCatalogEntry::prompt_images`, `AgentPromptV2`). False from an
     /// older computer and for every row it does not offer them for.
     pub prompt_images: bool,
+    /// The computer saves a picture pasted into this session's terminal
+    /// itself (`HubCatalogEntry::paste_images`, `StageSessionFileV2`). False
+    /// from an older computer, for a remote box's session and for a
+    /// chat-owned agent, which has no terminal.
+    pub paste_images: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3629,6 +3636,7 @@ mod tests {
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,
+                paste_images: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3665,6 +3673,8 @@ mod tests {
         assert!(!chat.prompt_while_working);
         assert!(session.prompt_images);
         assert!(!chat.prompt_images);
+        assert!(session.paste_images);
+        assert!(!chat.paste_images);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

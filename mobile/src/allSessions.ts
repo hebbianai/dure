@@ -230,8 +230,61 @@ export function hubKnowing(
   hubs: readonly HubSessions[],
   sessionId: string,
 ): string | undefined {
-  return hubs.find((hub) => hub.sessions.some((session) => session.session_id === sessionId))
-    ?.hubId;
+  return listingKnowing(hubs, sessionId)?.hubId;
+}
+
+/** The terminal a picture was pasted into, and who could save it. */
+export interface PastedTerminal {
+  /** The computers this phone reads, with the sessions each lists. */
+  readonly hubs: readonly HubSessions[];
+  readonly sessionId: string;
+  /** The attachment's `terminal_epoch`: the process the person was looking at. */
+  readonly terminalEpoch: string;
+  /** The computer the screen came from, when it came from one. */
+  readonly screenHubId?: string;
+}
+
+/**
+ * Rust `PasteAt`: the session a computer that saves a pasted picture itself
+ * (`paste_images`, `StageSessionFileV2`) names it by.
+ */
+export interface PasteAt {
+  readonly boxId: string;
+  readonly workspaceId: string;
+  readonly terminalEpoch: string;
+}
+
+/**
+ * Where a picture pasted into a session's terminal goes: the computer that
+ * lists the session ([`hubKnowing`]'s), else the one the screen came from.
+ * Where the listing computer saves the paste itself (`paste_images`), the
+ * session at the terminal this phone is attached to; elsewhere that computer
+ * stages it by the session's id alone. Undefined when no computer would.
+ */
+export function pasteDestination(
+  pasted: PastedTerminal,
+): { readonly hubId: string; readonly at?: PasteAt } | undefined {
+  const listed = listingKnowing(pasted.hubs, pasted.sessionId);
+  if (!listed) return pasted.screenHubId === undefined ? undefined : { hubId: pasted.screenHubId };
+  const { hubId, session } = listed;
+  return session.paste_images === true
+    ? {
+        hubId,
+        at: { boxId: session.box_id, workspaceId: session.workspace_id, terminalEpoch: pasted.terminalEpoch },
+      }
+    : { hubId };
+}
+
+/** The first computer that lists this session, with its row. */
+function listingKnowing(
+  hubs: readonly HubSessions[],
+  sessionId: string,
+): { readonly hubId: string; readonly session: HubProbeSession } | undefined {
+  for (const hub of hubs) {
+    const session = hub.sessions.find((row) => row.session_id === sessionId);
+    if (session) return { hubId: hub.hubId, session };
+  }
+  return undefined;
 }
 
 /**
