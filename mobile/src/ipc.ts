@@ -591,8 +591,7 @@ export interface HubProbeSession extends RemoteSession {
   presentation?: SessionPresentation | null;
   /**
    * The Host's record of an unexpected exit. Missing from older computers,
-   * phones' older Rust halves, sessions on servers whose `hmux` predates the
-   * failure listing, and chat-owned agents.
+   * phones' older Rust halves, older servers' sessions and chat-owned agents.
    */
   failure?: HubSessionFailure | null;
   /**
