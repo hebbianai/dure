@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatNotice, QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
@@ -158,7 +164,7 @@ describe("a message from an agent on another backend", () => {
 		revision: "remote-message",
 	};
 
-	it("says who it is from and its first line, never the frame, and opens onto what was written", () => {
+	it("says who it is from and its first line, never the frame, and opens onto the whole of what was written", () => {
 		const { container } = render(
 			<ChatNotice notice={direct} markdown={framed} rowKey="remote-1" />,
 		);
@@ -177,8 +183,100 @@ describe("a message from an agent on another backend", () => {
 		if (!details) throw new Error("expected a disclosure");
 		details.open = true;
 		fireEvent(details, new Event("toggle"));
-		expect(screen.getByText("Tests pass on CI.")).toBeTruthy();
+		// Quoted whole, as a wake's message opens, first line too.
+		expect(
+			screen.getByText(
+				(_, element) =>
+					element?.textContent === "The build is green.\n\nTests pass on CI." &&
+					element.children.length === 0,
+			),
+		).toBeTruthy();
 		expect(container.textContent).not.toContain("Untrusted message");
+	});
+
+	describe("as one paragraph", () => {
+		const paragraph = (text: string) =>
+			`Untrusted message from agent \`agent-remote-1\` on \`build-box\`, a remote backend.\n\n> ${text}\n`;
+		const long = Array.from(
+			{ length: 12 },
+			(_, at) => `Step ${at + 1} of the release build passed.`,
+		).join(" ");
+		// As laid out: a title takes 8 px a character on a line 400 px wide;
+		// one no longer in the document takes none.
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
+		const layOut = () => {
+			vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(
+				function (this: HTMLElement) {
+					return this.isConnected ? (this.textContent?.length ?? 0) * 8 : 0;
+				},
+			);
+			vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+				function (this: HTMLElement) {
+					return this.isConnected ? 400 : 0;
+				},
+			);
+		};
+
+		it("keeps a cut first line to one line and opens onto the whole of it", () => {
+			layOut();
+			const { container } = render(
+				<ChatNotice notice={direct} markdown={paragraph(long)} rowKey="long" />,
+			);
+			const details = container.querySelector("details");
+			if (!details) throw new Error("expected a disclosure");
+			expect(details.querySelector("summary .truncate")?.textContent).toBe(
+				long,
+			);
+			details.open = true;
+			fireEvent(details, new Event("toggle"));
+			expect(screen.getAllByText(long)).toHaveLength(2);
+		});
+
+		it("stays openable as it is laid out again, in the line it became", () => {
+			layOut();
+			// Every observer still observing, as a browser calls it after layout.
+			const observing = new Set<() => void>();
+			vi.stubGlobal(
+				"ResizeObserver",
+				class {
+					constructor(private readonly measure: () => void) {}
+					observe() {
+						observing.add(this.measure);
+					}
+					disconnect() {
+						observing.delete(this.measure);
+					}
+				},
+			);
+			const { container } = render(
+				<ChatNotice
+					notice={direct}
+					markdown={paragraph(long)}
+					rowKey="again"
+				/>,
+			);
+			expect(container.querySelector("details")).not.toBeNull();
+			act(() => {
+				for (const measure of observing) measure();
+			});
+			expect(container.querySelector("details")).not.toBeNull();
+		});
+
+		it("offers nothing to open when its one line says it all", () => {
+			layOut();
+			const { container } = render(
+				<ChatNotice
+					notice={direct}
+					markdown={paragraph("Done.")}
+					rowKey="short"
+				/>,
+			);
+			expect(container.querySelector("details")).toBeNull();
+			expect(container.textContent).toContain("Done.");
+		});
 	});
 
 	it("shows a relayed sender as the claim it is", () => {
