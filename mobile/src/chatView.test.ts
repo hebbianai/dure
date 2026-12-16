@@ -944,6 +944,9 @@ describe("the chat view", () => {
       ".chat__row--queued .chat__meta-link",
     );
     expect(cancel).toBeDefined();
+    // One pair, so a line too narrow for both moves them together.
+    expect(edit.parentElement).toBe(cancel.parentElement);
+    expect(edit.parentElement?.classList.contains("chat__meta-links")).toBe(true);
     edit.click();
     expect(input.value).toBe("first\n\ndraft");
     expect(container.querySelector(".chat__row--queued")).toBeNull();
