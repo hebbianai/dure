@@ -33,8 +33,11 @@
 //! the toolchain this backend validated, and this backend's own chat agents
 //! (`chats.rs`), and it sends phone alerts (`alerts.rs`): the screen's, and
 //! those its own watch raises for this computer's terminal agents
-//! (`watch.rs`). On the rows no screen holds, its catalog shows the approval
-//! each of those agents waits on as the pass last read it (`live_states.rs`).
+//! (`watch.rs`). On the rows no screen holds, while a paired phone looks,
+//! its catalog shows what each of those agents' Hosts showed in the last two
+//! passes: its state and the approval it waits on, and when a turn the hub
+//! saw move ended or began. Beside them it says what recovery does for the
+//! agent, from recovery's records (`live_states.rs`).
 //!
 //! # The screen
 //!
@@ -136,12 +139,19 @@ pub(crate) const CAPABILITY: &str = "phone_hub.v1";
 ///   relay link runs only while a phone is paired or may pair
 ///   ([`Hosting::link_wanted`]), phones join it only by a code, and it takes
 ///   the person's alert choices by [`ALERT_RULES`].
-pub(crate) const FEATURES: [&str; 5] = [
+/// - `live_states.v1`: with the app open or closed, the catalog gives each
+///   terminal agent's row no screen holds its state, the time a turn the hub
+///   saw moved, and what recovery does for it, from the hub's recent
+///   readings of its Host and recovery's records (`live_states.rs`, #1246
+///   S4). It does while a paired phone takes alerts or asked for the
+///   catalog in the last day. No request needs it.
+pub(crate) const FEATURES: [&str; 6] = [
     "host.v1",
     "screen.v1",
     "alerts.v1",
     "one_time_codes.v1",
     "host_hub.v1",
+    live_states::FEATURE,
 ];
 
 /// Listed beside [`FEATURES`] where the person may turn team chat on or off
@@ -160,13 +170,10 @@ pub(crate) const TEAM_LINK: &str = "team_link.v1";
 pub(crate) const TEAM_HOST: &str = "team_host.v1";
 
 /// What `phone_hub.status` lists now.
-fn features(switch: TeamSwitch, notices_on: bool, live_states_on: bool) -> Vec<&'static str> {
+fn features(switch: TeamSwitch, notices_on: bool) -> Vec<&'static str> {
     let mut features = FEATURES.to_vec();
     if notices_on {
         features.push(notices::FEATURE);
-    }
-    if live_states_on {
-        features.push(live_states::FEATURE);
     }
     if switch.offered.is_some() {
         features.push(TEAM_LINK_CHOICE);
@@ -355,9 +362,6 @@ struct Hosting {
     registrations: Arc<Registrations>,
     /// Whether this backend takes notices (`notices.rs`).
     notices_on: bool,
-    /// Whether this backend reads its agents' rows for its phones
-    /// (`live_states.rs`).
-    live_states_on: bool,
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
@@ -460,7 +464,7 @@ impl Hosting {
             remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link))),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
-            live_states: self.live_states_on,
+            live_states: true,
             recovery,
         }
     }
@@ -1037,6 +1041,10 @@ impl PhoneHubService {
             kept.layout(),
             Arc::clone(&self.rows_clock),
         ));
+        // A phone that comes to look after a quiet stretch gets its rows
+        // read within the pass that starts now, not the next one.
+        let nudges = self.nudges.clone();
+        rows.wakes(Arc::new(move || nudges.pass_now()));
         let mut hosting = Hosting {
             team,
             switch: self.switch.read(&lock),
@@ -1055,7 +1063,6 @@ impl PhoneHubService {
             rows,
             registrations: Arc::default(),
             notices_on: self.notices.on(),
-            live_states_on: live_states::offered(),
             codes: Arc::default(),
             wanted_until: None,
             backend,
@@ -1326,7 +1333,7 @@ fn status(hosting: &Hosting, push: &PushService) -> Value {
     };
     json!({
         "schemaVersion": 1,
-        "features": features(hosting.switch, hosting.notices_on, hosting.live_states_on),
+        "features": features(hosting.switch, hosting.notices_on),
         "home": home,
         "detail": detail,
         "fingerprint": identity.map(|identity| identity.certificate.fingerprint()),

@@ -7,8 +7,8 @@
 //! rules. What it heard of each agent is kept in the owner's record, not
 //! here: a restart reads again and compares again. Each reading it is handed
 //! goes into the hub's rows at once, in memory alone, before its alert is
-//! raised: the catalog serves the approval it holds on the rows no screen
-//! holds (`dure_phone_hub::watched_rows`, `live_states.rs`).
+//! raised: the catalog serves what it shows, the approval among it, on the
+//! rows no screen holds (`dure_phone_hub::watched_rows`, `live_states.rs`).
 //!
 //! The pass reads without waiting and raising waits for the push service, so
 //! the reader hands what it is given, in order, to a task of its own. While

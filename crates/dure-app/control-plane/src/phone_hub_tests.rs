@@ -150,7 +150,8 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "screen.v1",
             "alerts.v1",
             "one_time_codes.v1",
-            "host_hub.v1"
+            "host_hub.v1",
+            "live_states.v1"
         ])
     );
     assert_eq!(status["home"], "absent");
