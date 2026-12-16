@@ -3,12 +3,13 @@
  * desktop draws it (`ChatNotice`): one quiet line in the agent's turn, never
  * the person's bubble. What became of a Chat lead's child Runs opens onto
  * what the lead was told; a message from an agent on another backend says
- * who it is from and its first line, and opens onto the rest. Never the frame
- * the agent read, which names the sender by ID.
+ * who it is from and its first line, in two lines at most, and opens onto the
+ * whole message when there is more. Never the frame the agent read, which
+ * names the sender by ID.
  */
 
 import { agentNoticeGroups, agentNoticeTone } from "@/lib/agents/chat/agentNotice";
-import { framedMessagePreview, remoteAgentName } from "@/lib/interactions/framedMessage";
+import { framedMessagePreview, remoteAgentName, remoteQuote } from "@/lib/interactions/framedMessage";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellRing from "./assets/icon-bell-ring.svg";
 import iconInbox from "./assets/icon-inbox.svg";
@@ -43,12 +44,35 @@ export function noticeRow(
 ): HTMLElement {
   const row = element("div", "chat__notice");
   row.dataset.notice = notice.kind;
-  row.append(
-    notice.kind === "remote_message"
-      ? remoteMessage(notice, told, copyText, opened, key)
-      : childResults(notice, told, copyText, opened, key),
-  );
+  if (notice.kind === "remote_message") drawRemoteMessage(row, notice, told, copyText, opened, key);
+  else row.append(childResults(notice, told, copyText, opened, key));
   return row;
+}
+
+/** A remote message's row in `row`, drawn again once its first line is cut,
+ * which is known only once the row is laid out, and again whenever its width
+ * changes. */
+function drawRemoteMessage(
+  row: HTMLElement,
+  notice: RemoteMessage,
+  told: Told,
+  copyText: CopyText,
+  opened: Set<string>,
+  key: string,
+): void {
+  let cut = false;
+  const draw = () => row.replaceChildren(remoteMessage(notice, told, cut, copyText, opened, key));
+  draw();
+  if (typeof ResizeObserver === "undefined") return;
+  new ResizeObserver(() => {
+    const line = row.querySelector<HTMLElement>(".chat__notice-quote");
+    // Opened, the line gives way to the whole message and measures nothing.
+    if (!line || line.clientHeight === 0) return;
+    const now = line.scrollHeight > line.clientHeight + 1;
+    if (now === cut) return;
+    cut = now;
+    draw();
+  }).observe(row);
 }
 
 /** What the row opens onto: `markdown`, and the cut mark when the computer cut it. */
@@ -93,11 +117,12 @@ function childResults(
 }
 
 /** Who a remote message is from, as the app names it (a relayed sender is a
- * claim, quoted), and the first line of what was written, whole: the row
- * opens onto the rest. */
+ * claim, quoted), and the first line of what was written. It opens onto the
+ * whole message when that line is `cut` or there is more after it. */
 function remoteMessage(
   notice: RemoteMessage,
   told: Told,
+  cut: boolean,
   copyText: CopyText,
   opened: Set<string>,
   key: string,
@@ -112,7 +137,7 @@ function remoteMessage(
       icon: glyph(iconInbox, 14, "chat__summary-icon"),
       parts: [element("span", "chat__summary-part", t("agentChat.notice.remoteMessage", { sender: from }))],
       under: title ? withMessageLang(element("span", "chat__notice-quote", title), title) : undefined,
-      body: opensOnto(text, told.truncated, copyText),
+      body: cut || text ? opensOnto(remoteQuote(told.markdown)?.text ?? "", told.truncated, copyText) : [],
     },
     opened,
     key,

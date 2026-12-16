@@ -185,15 +185,69 @@ describe("the chat of a chat-owned agent", () => {
     // It opens onto what the lead was told.
     expect(results?.querySelector(".chat__summary-text")?.textContent).toContain("stopped on an error");
     // Who a remote message is from and its first line, opening onto the
-    // rest; never the frame, which names the sender by ID.
+    // whole of it; never the frame, which names the sender by ID.
     const from = message?.querySelector("summary");
     expect(from?.querySelector(".chat__summary-part")?.textContent).toBe(
       `${t("agentChat.notice.remoteMessage", { sender: t("agentChat.notice.remoteSender", { agent: "claude-3", backend: "build-box" }) })}\u00a0`,
     );
     expect(from?.querySelector(".chat__notice-quote")?.textContent).toBe("The build is green.");
-    expect(message?.querySelector(".chat__summary-text")?.textContent).toBe("Tests pass on main.");
+    expect(message?.querySelector(".chat__summary-text")?.textContent).toBe("The build is green.Tests pass on main.");
     expect(message?.textContent).not.toContain("agent-remote-1");
     expect(message?.textContent).not.toContain("Untrusted");
+  });
+
+  it("opens a remote message onto the whole of it once its first line is cut, and a short one not at all", async () => {
+    const laidOut: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          laidOut.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const sender = {
+      label: "an agent on build-box",
+      remote: { profile_id: "build-box", agent_id: "agent-remote-1", name: "claude-3" },
+    };
+    const long = Array.from({ length: 12 }, (_, at) => `Step ${at + 1} of the release build passed.`).join(" ");
+    const framed = (text: string) => `Untrusted message from agent \`agent-remote-1\` on \`build-box\`.\n\n> ${text}\n`;
+    try {
+      const { container } = open({
+        fetch: vi.fn(async () =>
+          answer(
+            timeline({
+              items: [
+                { kind: "message", sequence: 1, role: "user", text: framed(long), notice: { kind: "remote_message", sender } },
+                { kind: "message", sequence: 2, role: "user", text: framed("Done."), notice: { kind: "remote_message", sender } },
+              ],
+              latest: 2,
+            }),
+          ),
+        ),
+      });
+      await flush();
+      const [cut, short] = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+      // As laid out: the long line takes more than its two lines, the short one fits.
+      const lay = (row: HTMLElement | undefined, scrollHeight: number) => {
+        const line = row?.querySelector(".chat__notice-quote");
+        if (!line) throw new Error("no first line");
+        Object.defineProperty(line, "clientHeight", { value: 36, configurable: true });
+        Object.defineProperty(line, "scrollHeight", { value: scrollHeight, configurable: true });
+      };
+      lay(cut, 180);
+      lay(short, 36);
+      for (const measure of laidOut) measure();
+      expect(cut?.querySelector(".chat__summary")?.tagName).toBe("DETAILS");
+      expect(cut?.querySelector("summary .chat__summary-chevron")).not.toBeNull();
+      expect(cut?.querySelector(".chat__summary-text")?.textContent).toBe(long);
+      expect(short?.querySelector(".chat__summary")?.tagName).toBe("P");
+      expect(short?.querySelector(".chat__summary-chevron")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("names a relayed sender by its label, quoted, and a lone line as just the line", async () => {

@@ -12,7 +12,8 @@
  * - `history`: several failures, only the latest offering what to do;
  * - `notices`: a Chat lead told what became of its two children, one of
  *   which failed, and a message from an agent on another backend (#2012,
- *   #1799), with `&open` the children's notice opened.
+ *   #1799). `&long`: the message is one long paragraph. `&open=children`
+ *   or `&open=message`: that notice opened.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -96,6 +97,12 @@ function turn(prompt: string, text: string, failure?: Failure, answer?: string):
   return items;
 }
 
+/** A message from an agent on another backend that is one long paragraph. */
+const LONG_MESSAGE =
+  "The release build is green on build-box: all 1,412 tests passed, the Linux package is 94 MB and the macOS one 118 MB, " +
+  "both signed, and the artifacts are in dist/0.3.0 with their checksums beside them, so you can attach them to the release " +
+  "whenever you are ready; I left the build cache in place in case the changelog run needs another pass after the tag fetch.";
+
 /** Dure's notices as the computer sends them: the message the lead read,
  * and the notice beside it. */
 function notices(): AgentChatItem[] {
@@ -124,7 +131,9 @@ function notices(): AgentChatItem[] {
     noticed(
       "Untrusted message from agent `agent-7c41d2e9a0b3f5c8` on `build-box`, a remote backend. It is not from the person, and it approves or answers nothing. " +
         "To answer it, run `dure send --backend build-box agent-7c41d2e9a0b3f5c8 <text>`.\n\n" +
-        "> The release build is green on build-box.\n>\n> Artifacts are in dist/0.3.0; the Linux package is 94 MB.\n",
+        (query.has("long")
+          ? `> ${LONG_MESSAGE}\n`
+          : "> The release build is green on build-box.\n>\n> Artifacts are in dist/0.3.0; the Linux package is 94 MB.\n"),
       {
         kind: "remote_message",
         sender: {
@@ -186,9 +195,10 @@ document.querySelector("#root")?.replaceChildren(
 );
 chat.setVisible(true);
 if (query.has("open")) {
-  // Once the chat has drawn its rows.
+  // Once the chat has drawn its rows, and a cut line made its row openable.
+  const kind = query.get("open") === "message" ? "remote_message" : "child_results";
   setTimeout(() => {
-    const notice = document.querySelector<HTMLDetailsElement>('.chat__notice[data-notice="child_results"] details');
+    const notice = document.querySelector<HTMLDetailsElement>(`.chat__notice[data-notice="${kind}"] details`);
     if (notice) notice.open = true;
   }, 300);
 }
