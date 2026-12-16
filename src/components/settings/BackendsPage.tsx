@@ -102,8 +102,9 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								onKeyCard={onClose}
 							>
 								{/* Its agents can't be shown while another Host has
-								    its address: nothing to let them message. */}
-								{row.sharedWith === undefined && (
+								    its address, and can't be reached while its profile
+								    must be pinned again: nothing to let them message. */}
+								{row.sharedWith === undefined && !mustPinAgain(row.backend) && (
 									<>
 										<BackendMessages
 											backend={row.backend}
@@ -151,6 +152,11 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 		</>
 	);
 }
+
+/** Whether a backend can be used here only once its profile is pinned again:
+ * another generation replaced it, or the profile pins no host key. */
+const mustPinAgain = ({ kind }: BackendStatus) =>
+	kind === "replaced" || kind === "notPinned";
 
 /** A link to the docs section that says what to do. */
 interface StepsLink {

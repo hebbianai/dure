@@ -498,6 +498,21 @@ describe("BackendsPage with SSH Hosts", () => {
 		);
 	});
 
+	it("offers no messages or relays on a backend that must be pinned again", async () => {
+		for (const status of [keyless, { profileId: "build", remote, kind: "replaced" } as const]) {
+			await showRead([pinned()], [status], [build]);
+			expect(row("build")?.querySelector("[data-backend-messages]")).toBeNull();
+			expect(row("build")?.querySelector("[data-backend-relays]")).toBeNull();
+			expect(
+				within(row("build") as HTMLElement).queryByRole("button", { name: "Turn on…" }),
+			).toBeNull();
+			cleanup();
+		}
+		// Once it can be used again, its agents' line comes back.
+		await showRead([pinned()], [linked], [build]);
+		expect(row("build")?.querySelector("[data-backend-messages]")).not.toBeNull();
+	});
+
 	it("leaves the row as it was when the person declines the key", async () => {
 		vi.mocked(askOnSshKeyCard).mockResolvedValue({ state: "waiting", fingerprint });
 		vi.mocked(sshKeyCardAnswered).mockResolvedValue("declined");
