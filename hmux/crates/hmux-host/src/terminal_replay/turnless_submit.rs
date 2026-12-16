@@ -61,10 +61,10 @@ pub(super) enum Standing {
 }
 
 impl TerminalReplay {
-    /// Notes how the program stood as an Enter arrived, and the prompt it was
-    /// `pressed_at`, `now`; `brief` when the Enter is a fresh brief's. An Enter after
-    /// another that nothing acknowledged yet shares that one's note, as it
-    /// shares its wait.
+    /// Notes how the program stood as an Enter arrived `now`, and the prompt
+    /// it was `pressed_at`; `brief` when the Enter is a fresh brief's. An
+    /// Enter after another that nothing acknowledged yet shares that one's
+    /// note, as it shares its wait.
     pub(super) fn note_program_at_submit(
         &mut self,
         pressed_at: Option<PromptFrame>,

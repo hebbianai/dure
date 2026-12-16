@@ -25,9 +25,10 @@ use crate::pty_input::{InputAdmission, PtyInput, apply_pty_input, host_exiting};
 
 use super::{ServerState, lock};
 
-/// How long one pass of the held brief's wait lasts before it reads the
-/// Host again. Every admission change wakes it sooner; this only bounds the
-/// deadline arithmetic of a wait that may last as long as the session.
+/// How long one pass of the held brief's wait lasts. Every admission change
+/// wakes it sooner, and it reads the Host again at least every
+/// `RECHECK_AFTER`; this only bounds the deadline arithmetic of a wait that
+/// may last as long as the session.
 const HELD_PROMPT_PASS: Duration = Duration::from_secs(10 * 60);
 
 /// Starts the writer of a brief the Host just started to hold. When the

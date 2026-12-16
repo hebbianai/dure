@@ -10,7 +10,7 @@
 //! ends at the Host's Enter, or at the Host's bound when the program never
 //! comes to rest.
 
-use super::held_fresh_prompt::{assert_the_brief_then_the_send, guarded_send};
+use super::held_fresh_prompt::guarded_send;
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
@@ -133,7 +133,17 @@ fn a_send_waits_behind_a_brief_whose_enter_came_before_the_prompt() {
         send_finished.recv_timeout(Duration::from_secs(1)).is_err(),
         "the send waits behind the brief's unread Enter"
     );
-    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    // The Host's Enter comes after the rest and `BRIEF_SUBMIT_SETTLE` (3 s),
+    // on a tick; the Host's bound would let the send go only at 10 s.
+    assert_eq!(
+        send_finished.recv_timeout(Duration::from_secs(7)),
+        Ok(Ok(true)),
+        "the Host's Enter for the brief lets the send go, well before the bound"
+    );
+    sender.join().unwrap();
+    wait_until("the program never took the brief and the send", || {
+        received(&fixture) == "the brief\nthe send\n"
+    });
     thread::sleep(PAST_THE_WAIT);
     assert_eq!(
         received(&fixture),

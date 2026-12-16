@@ -87,15 +87,14 @@ pub(super) fn answer(fixture: &UnixAgentPromptFixture, marker: &str, shown: &str
 }
 
 /// The send was written, guarded, after the brief, and each reached the
-/// provider once. A provider that reports no status, and no turn, keeps the
-/// send behind its brief's Enter for the Host's bound (`brief_submit`).
+/// provider once.
 pub(super) fn assert_the_brief_then_the_send(
     fixture: &UnixAgentPromptFixture,
     sender: thread::JoinHandle<()>,
     send_finished: &mpsc::Receiver<Result<bool, String>>,
 ) {
     assert_eq!(
-        send_finished.recv_timeout(Duration::from_secs(18)),
+        send_finished.recv_timeout(Duration::from_secs(15)),
         Ok(Ok(true)),
         "the send is written, guarded, once the start converged"
     );

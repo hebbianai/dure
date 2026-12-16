@@ -336,4 +336,22 @@ fn a_send_waits_behind_an_unread_enter_only_so_long() {
         !replay.input_reserved_for_person_at(rest + BRIEF_ENTER_HOLD),
         "no Enter of the Host's came"
     );
+
+    // A rest that breaks moves the start: the wait counts from that change,
+    // not from the brief.
+    const CLEARED: &[u8] = b"\x1b]7501;state=clear:app=claude-code\x07";
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    let rest = Instant::now() + BRIEF_ENTER_HOLD * 3 / 4;
+    replay
+        .ingest_output_at(&input_box(30, 100, &[BRIEF]), rest)
+        .unwrap();
+    replay.ingest_output_at(IDLE, rest).unwrap();
+    let broken = rest + BRIEF_SUBMIT_SETTLE / 2;
+    replay.ingest_output_at(CLEARED, broken).unwrap();
+    assert!(
+        replay.input_reserved_for_person_at(broken + BRIEF_ENTER_HOLD / 2),
+        "counted from the break"
+    );
+    assert!(!replay.input_reserved_for_person_at(broken + BRIEF_ENTER_HOLD));
 }
