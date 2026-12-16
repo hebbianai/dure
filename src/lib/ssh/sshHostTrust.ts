@@ -6,7 +6,9 @@ import {
 	type SshHostKeyQuestion,
 	type SshKeyAskAnswer,
 	type SshTrustedKeys,
+	sshDureAcceptedKeys,
 	sshHostKeyAnswer,
+	sshHostKeyAsks,
 	sshHostKeyCheck,
 	sshHostKeyGiven,
 	sshHostKeysForget,
@@ -17,6 +19,7 @@ import {
 	type SshProfilePinRequest,
 	sshProfilePin,
 } from "@/lib/ipc/sshProfilePin";
+import { onSshKeyTrustChanged } from "@/lib/ssh/dureAcceptedKeys";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import type { SshHostConfig } from "@/types";
@@ -141,20 +144,77 @@ export async function sshHostKeyCheckOf(
 }
 
 /** What checking a refused Host's key for a card came to: its card waits in
- *  front, the key is trusted already, the person declined it, or something
- *  on file now says otherwise, or the key couldn't be read. */
-export type SshKeyCardOffer = "waiting" | "trusted" | "declined" | "otherwise" | "unread";
+ *  front with the key's fingerprint, the key is trusted already, the person
+ *  declined it, or something on file now says otherwise, or the key couldn't
+ *  be read. */
+export type SshKeyCardOffer =
+	| { readonly state: "waiting"; readonly fingerprint: string }
+	| { readonly state: "trusted" | "declined" | "otherwise" | "unread" };
 
 /** Checks `host`'s key, which a connection refused as unknown, so that it
  *  waits for the person on the corner's card, and brings that card to the
  *  front. Nothing logs in to the Host. */
 export async function askOnSshKeyCard(host: SshHostConfig): Promise<SshKeyCardOffer> {
 	const check = await sshHostKeyCheckOf(host);
-	if (check?.state === "known") return "trusted";
-	if (check?.state !== "unknown") return check?.state === "changed" ? "otherwise" : "unread";
+	if (check?.state === "known") return { state: "trusted" };
+	if (check?.state !== "unknown")
+		return { state: check?.state === "changed" ? "otherwise" : "unread" };
 	if (check.ask?.state === "waiting" && check.fingerprint) {
 		bringSshKeyCardForward({ hostId: host.id, fingerprint: check.fingerprint });
-		return "waiting";
+		return { state: "waiting", fingerprint: check.fingerprint };
 	}
-	return check.ask?.state === "declined" ? "declined" : "otherwise";
+	return { state: check.ask?.state === "declined" ? "declined" : "otherwise" };
+}
+
+/** What the person did on the card that asks about `fingerprint`, the key
+ *  the Host `hostId`'s server showed: `accepted` once Dure trusts that key
+ *  for the Host, `declined` once no card asks about it any more and Dure
+ *  still doesn't. It settles when Dure's key trust next changes so, and a
+ *  read that fails waits for the next change. */
+export function sshKeyCardAnswered(
+	hostId: string,
+	fingerprint: string,
+): Promise<"accepted" | "declined"> {
+	return new Promise((resolve) => {
+		let stop: (() => void) | undefined;
+		let answer: "accepted" | "declined" | undefined;
+		let latest = 0;
+		const settle = (answered: "accepted" | "declined") => {
+			answer = answered;
+			stop?.();
+			resolve(answered);
+		};
+		const read = () => {
+			const reading = ++latest;
+			void Promise.all([sshDureAcceptedKeys(), sshHostKeyAsks()]).then(
+				([accepted, asks]) => {
+					if (answer || reading !== latest) return;
+					if (
+						accepted.some(
+							(key) => key.hostId === hostId && key.fingerprint === fingerprint,
+						)
+					)
+						settle("accepted");
+					else if (
+						!asks.some(
+							(ask) => ask.state === "waiting" && ask.fingerprint === fingerprint,
+						)
+					)
+						settle("declined");
+				},
+				(error) => console.warn("[ssh key card]", error),
+			);
+		};
+		// Read once listening, so an answer given meanwhile is seen too.
+		void onSshKeyTrustChanged(read).then(
+			(unlisten) => {
+				if (answer) unlisten();
+				else {
+					stop = unlisten;
+					read();
+				}
+			},
+			(error) => console.warn("[ssh key card]", error),
+		);
+	});
 }

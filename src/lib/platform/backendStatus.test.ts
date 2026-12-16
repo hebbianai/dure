@@ -103,6 +103,17 @@ describe("backendStatus", () => {
 		}
 	});
 
+	it("pins no host key when its profile pins none, naming the Host it is linked to", () => {
+		for (const profile of [{}, LACKS]) {
+			expect(
+				backendStatus(observed({ state: "notPinned" }, profile), APP),
+			).toEqual({ profileId: "vm", remote: REMOTE, kind: "notPinned", hostId: null });
+		}
+		expect(
+			backendStatus(observed({ state: "notPinned" }, { hostId: "ssh-vm" }), APP),
+		).toEqual({ profileId: "vm", remote: REMOTE, kind: "notPinned", hostId: "ssh-vm" });
+	});
+
 	it("is still being checked when an answer without a release leaves nothing to judge", () => {
 		expect(backendStatus(observed({ state: "unknown" }), APP)).toMatchObject({
 			kind: "checking",
@@ -121,6 +132,8 @@ describe("parseBackendStatuses", () => {
 		},
 		{ profileId: "b", remote: null, kind: "unreachable" },
 		{ profileId: "e", remote: REMOTE, kind: "replaced" },
+		{ profileId: "f", remote: REMOTE, kind: "notPinned", hostId: "ssh-vm" },
+		{ profileId: "g", remote: REMOTE, kind: "notPinned", hostId: null },
 		{ profileId: "c", remote: REMOTE, kind: "behind", version: "0.2.110" },
 		{
 			profileId: "d",
@@ -142,6 +155,9 @@ describe("parseBackendStatuses", () => {
 			{ profileId: "a", remote: { ...REMOTE, port: 0 }, kind: "checking" },
 			{ profileId: "", remote: REMOTE, kind: "checking" },
 			{ profileId: "a", remote: REMOTE, kind: "gone" },
+			{ profileId: "a", remote: REMOTE, kind: "notPinned" },
+			{ profileId: "a", remote: REMOTE, kind: "notPinned", hostId: "-x" },
+			{ profileId: "a", remote: REMOTE, kind: "notPinned", hostId: "ssh vm" },
 		]) {
 			expect(parseBackendStatuses([...statuses, broken])).toBeUndefined();
 		}
@@ -159,7 +175,9 @@ describe("backendsByAttention", () => {
 					? { kind, reason: "features", version: null }
 					: kind === "behind" || kind === "current"
 						? { kind, version: "0.2.110" }
-						: { kind }),
+						: kind === "notPinned"
+							? { kind, hostId: null }
+							: { kind }),
 			}) as BackendStatus;
 		const backends = [
 			status("zeta", "current"),
@@ -168,13 +186,14 @@ describe("backendsByAttention", () => {
 			status("beta", "outdated"),
 			status("away", "unreachable"),
 			status("lab", "replaced"),
+			status("keys", "notPinned"),
 			status("alpha", "outdated"),
 			status("ci", "current"),
 		];
 
 		expect(
 			backendsByAttention(backends).map(({ profileId }) => profileId),
-		).toEqual(["alpha", "beta", "lab", "away", "gpu", "ci", "zeta", "new"]);
+		).toEqual(["alpha", "beta", "lab", "keys", "away", "gpu", "ci", "zeta", "new"]);
 		// The store's own order stays the catalog's.
 		expect(backends[0]?.profileId).toBe("zeta");
 	});

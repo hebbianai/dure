@@ -89,13 +89,13 @@ async function installRelease(
 	}
 }
 
-/** Runs `command`, an action that installs nothing. */
+/** Runs `command`, an action that installs nothing, with `args`. */
 async function changeProfile(
 	command: string,
-	profileId: string,
+	args: Record<string, string>,
 ): Promise<BackendActionOutcome> {
 	try {
-		await invoke(command, { profileId });
+		await invoke(command, args);
 		return { kind: "done", version: null };
 	} catch (error) {
 		return refused(error);
@@ -173,7 +173,17 @@ export function updateDureBackend(
 export function repinDureBackend(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_repin", profileId);
+	return changeProfile("dure_backend_repin", { profileId });
+}
+
+/** Pins profile `profileId` again from the keys the app trusts for SSH Host
+ * `hostId` now, the Host it is linked to, once it pins no host key (#2232).
+ * Full app windows only. */
+export function pinDureBackendAgain(
+	hostId: string,
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_pin_again", { hostId, profileId });
 }
 
 /** Takes SSH profile `profileId` out of this computer's backend profiles,
@@ -182,5 +192,5 @@ export function repinDureBackend(
 export function removeDureBackendProfile(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_profile_remove", profileId);
+	return changeProfile("dure_backend_profile_remove", { profileId });
 }

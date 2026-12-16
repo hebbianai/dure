@@ -9,6 +9,21 @@ const backend = vi.hoisted(() => ({
 	given: vi.fn(async (_opts: unknown, _fingerprint: string): Promise<unknown> => ({ state: "known" })),
 	forget: vi.fn(async (_hostId: string, _removed: boolean) => 1),
 	answer: vi.fn(async (_question: unknown, _fingerprint: string, _accept: boolean): Promise<unknown> => ({ outcome: "declined" })),
+	accepted: vi.fn(async (): Promise<unknown[]> => []),
+	asks: vi.fn(async (): Promise<unknown[]> => []),
+}));
+const trust = vi.hoisted(() => ({
+	listeners: new Set<() => void>(),
+	change() {
+		for (const listener of trust.listeners) listener();
+	},
+}));
+vi.mock("./dureAcceptedKeys", async (original) => ({
+	...(await original<typeof import("./dureAcceptedKeys")>()),
+	onSshKeyTrustChanged: async (listener: () => void) => {
+		trust.listeners.add(listener);
+		return () => trust.listeners.delete(listener);
+	},
 }));
 vi.mock("@/lib/ipc", async (original) => ({
 	...(await original<typeof import("@/lib/ipc")>()),
@@ -18,10 +33,18 @@ vi.mock("@/lib/ipc", async (original) => ({
 	sshHostKeyGiven: backend.given,
 	sshHostKeysForget: backend.forget,
 	sshHostKeyAnswer: backend.answer,
+	sshDureAcceptedKeys: backend.accepted,
+	sshHostKeyAsks: backend.asks,
 }));
 
-const { answerSshHostKeyAsk, askOnSshKeyCard, sshHostKeyCheckOf, sshHostTrustedKeysOf, takeBackSshHostKeys } =
-	await import("./sshHostTrust");
+const {
+	answerSshHostKeyAsk,
+	askOnSshKeyCard,
+	sshHostKeyCheckOf,
+	sshHostTrustedKeysOf,
+	sshKeyCardAnswered,
+	takeBackSshHostKeys,
+} = await import("./sshHostTrust");
 const { forgetSshKeyCardState, useSshKeyCardInFront } = await import("./sshKeyCardState");
 
 const host: SshHostConfig = {
@@ -149,13 +172,16 @@ describe("asking about a refused Host's key on a card", () => {
 		const front = renderHook(() => useSshKeyCardInFront());
 		const shown = { state: "unknown", fingerprint: `SHA256:${"u".repeat(43)}`, keyType: "ssh-ed25519", advice: "a" };
 		backend.keyCheck.mockResolvedValueOnce({ ...shown, ask: { state: "declined", since: "2026-12-15T04:00:00Z" } });
-		await expect(askOnSshKeyCard(host)).resolves.toBe("declined");
+		await expect(askOnSshKeyCard(host)).resolves.toEqual({ state: "declined" });
 		backend.keyCheck.mockResolvedValueOnce(shown);
-		await expect(askOnSshKeyCard(host)).resolves.toBe("otherwise");
+		await expect(askOnSshKeyCard(host)).resolves.toEqual({ state: "otherwise" });
 		front.rerender();
 		expect(front.result.current).toBeUndefined();
 		backend.keyCheck.mockResolvedValueOnce({ ...shown, ask: { state: "waiting", since: "2026-12-15T04:00:00Z" } });
-		await expect(askOnSshKeyCard(host)).resolves.toBe("waiting");
+		await expect(askOnSshKeyCard(host)).resolves.toEqual({
+			state: "waiting",
+			fingerprint: shown.fingerprint,
+		});
 		front.rerender();
 		expect(front.result.current).toEqual({ hostId: "host-vm1", fingerprint: shown.fingerprint });
 		// Nothing logs in: the check carries no password or secret.
@@ -166,8 +192,75 @@ describe("asking about a refused Host's key on a card", () => {
 			[{ state: "unchecked", advice: "u", detail: null }, "unread"],
 		] as const) {
 			backend.keyCheck.mockResolvedValueOnce(check);
-			await expect(askOnSshKeyCard(host)).resolves.toBe(offer);
+			await expect(askOnSshKeyCard(host)).resolves.toEqual({ state: offer });
 		}
 		forgetSshKeyCardState();
+	});
+});
+
+describe("waiting for the person's answer on a key card", () => {
+	const fingerprint = `SHA256:${"w".repeat(43)}`;
+	const waiting = { hostId: "host-vm1", fingerprint, state: "waiting" };
+	const accepted = { hostId: "host-vm1", fingerprint };
+	/** Settles `answer` as far as the reads it started let it. */
+	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+	beforeEach(() => {
+		trust.listeners.clear();
+		backend.accepted.mockReset().mockResolvedValue([]);
+		backend.asks.mockReset().mockResolvedValue([waiting]);
+	});
+
+	it("waits while the card asks, and is accepted once Dure trusts that key for the Host", async () => {
+		let answer: string | undefined;
+		void sshKeyCardAnswered("host-vm1", fingerprint).then((value) => {
+			answer = value;
+		});
+		await settle();
+		expect(answer).toBeUndefined();
+		// Another Host's key, or another key, settles nothing.
+		backend.accepted.mockResolvedValue([
+			{ ...accepted, hostId: "host-other" },
+			{ ...accepted, fingerprint: `SHA256:${"x".repeat(43)}` },
+		]);
+		trust.change();
+		await settle();
+		expect(answer).toBeUndefined();
+		backend.accepted.mockResolvedValue([accepted]);
+		backend.asks.mockResolvedValue([]);
+		trust.change();
+		await settle();
+		expect(answer).toBe("accepted");
+		// It stops listening once it settled.
+		expect(trust.listeners.size).toBe(0);
+	});
+
+	it("is declined once no card asks about the key and Dure still doesn't trust it", async () => {
+		let answer: string | undefined;
+		void sshKeyCardAnswered("host-vm1", fingerprint).then((value) => {
+			answer = value;
+		});
+		await settle();
+		backend.asks.mockResolvedValue([{ ...waiting, state: "declined" }]);
+		trust.change();
+		await settle();
+		expect(answer).toBe("declined");
+		expect(trust.listeners.size).toBe(0);
+	});
+
+	it("sees an answer given before it listened, and waits on past a read that failed", async () => {
+		backend.accepted.mockRejectedValueOnce(new Error("backend gone"));
+		let answer: string | undefined;
+		void sshKeyCardAnswered("host-vm1", fingerprint).then((value) => {
+			answer = value;
+		});
+		await settle();
+		expect(answer).toBeUndefined();
+		backend.accepted.mockResolvedValue([accepted]);
+		trust.change();
+		await settle();
+		expect(answer).toBe("accepted");
+
+		await expect(sshKeyCardAnswered("host-vm1", fingerprint)).resolves.toBe("accepted");
 	});
 });

@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
 	checkDureBackendSetup,
+	pinDureBackendAgain,
 	removeDureBackendProfile,
 	repinDureBackend,
 	setupDureBackend,
@@ -108,6 +109,29 @@ describe("re-pinning a backend", () => {
 			code: "backend_profiles_repin_other_backend",
 			message:
 				"that host now runs another backend than the one this profile pins",
+		});
+	});
+});
+
+describe("pinning a backend that pins no host key again", () => {
+	it("names the Host it is linked to and the profile, and keeps the CLI's refusal", async () => {
+		mocks.invoke.mockResolvedValueOnce(null);
+		await expect(pinDureBackendAgain("ssh-vm", "vm-1")).resolves.toEqual({
+			kind: "done",
+			version: null,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_pin_again", {
+			hostId: "ssh-vm",
+			profileId: "vm-1",
+		});
+		mocks.invoke.mockRejectedValueOnce({
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		await expect(pinDureBackendAgain("ssh-vm", "vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
 		});
 	});
 });

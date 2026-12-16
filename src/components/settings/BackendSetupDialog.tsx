@@ -67,9 +67,9 @@ export function BackendSetupDialog({
 	const [asking, setAsking] = useState(false);
 	const askForKey = async () => {
 		setAsking(true);
-		const offer = await askOnSshKeyCard(host);
+		const card = await askOnSshKeyCard(host);
 		setAsking(false);
-		if (offer === "waiting") onKeyCard();
+		if (card.state === "waiting") onKeyCard();
 		else runCheck();
 	};
 

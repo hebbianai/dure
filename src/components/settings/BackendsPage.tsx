@@ -27,6 +27,7 @@ import {
 	shownBackendAction,
 	shownBackendStatusKind,
 	startBackendAction,
+	startBackendPinAgain,
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
@@ -46,9 +47,11 @@ import type { SshHostConfig } from "@/types";
 /** Settings → Backends: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
  * then every Host without one (#1949). The title bar warns about a replaced
- * or an outdated one; this page also says which have an update or can't be
- * reached. It sets one up on a Host, updates one on an older release to this
- * app's, and pins one another generation replaced again (#1932). Each says
+ * or an outdated one; this page also says which have an update, can't be
+ * reached, or pin no host key (#2232). It sets one up on a Host, updates one
+ * on an older release to this app's, pins one another generation replaced
+ * again (#1932), and pins one that pins no host key again, once the person
+ * accepts its Host's key on the card (#2232). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
@@ -90,8 +93,10 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								key={row.backend.profileId}
 								title={row.host?.name ?? row.backend.profileId}
 								backend={row.backend}
+								host={row.host}
 								appVersion={appVersion}
 								sharedWith={row.sharedWith}
+								onKeyCard={onClose}
 							>
 								{/* Its agents can't be shown while another Host has
 								    its address: nothing to let them message. */}
@@ -156,11 +161,15 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 }
 
-/** The steps an action's link opens: how to set a backend up, or how to
- * update one, which also say how to pin its profile again. */
+/** The steps an action's link opens: how to set a backend up or add its
+ * profile again for its Host, or how to update one, which also say how to
+ * pin its profile to a replacing backend. */
 const actionSteps = (action: BackendAction, label: string): StepsLink => ({
 	label: t(label),
-	section: action === "setup" ? "add-a-remote-backend" : "update-a-backend",
+	section:
+		action === "setup" || action === "pinAgain"
+			? "add-a-remote-backend"
+			: "update-a-backend",
 });
 
 /** Refusals whose next step is another section than the action's own. */
@@ -195,6 +204,14 @@ const ACTION_UI = {
 		busy: "settings.backends.repin.busy",
 		starting: "settings.backends.repin.starting",
 		done: "settings.backends.repin.done",
+		steps: "settings.backends.repinSteps",
+	},
+	pinAgain: {
+		icon: Pin,
+		label: "settings.backends.pinAgain.label",
+		busy: "settings.backends.pinAgain.busy",
+		starting: "settings.backends.pinAgain.starting",
+		done: "settings.backends.pinAgain.done",
 		steps: "settings.backends.repinSteps",
 	},
 } as const satisfies Record<BackendAction, unknown>;
@@ -256,6 +273,11 @@ function nextStep(
 			};
 		case "replaced":
 			return { text: t("settings.backends.next.replaced") };
+		case "notPinned":
+			return {
+				text: t("settings.backends.next.notPinned"),
+				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
+			};
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),
@@ -364,16 +386,23 @@ function RunDetails({ run }: { run: BackendActionRun | undefined }) {
 function BackendRow({
 	title,
 	backend,
+	host,
 	appVersion,
 	sharedWith,
+	onKeyCard,
 	children,
 }: {
 	/** The Host it is the backend of, or its profile when it serves none. */
 	title: string;
 	backend: BackendStatus;
+	/** The registered Host it is the backend of, if any. */
+	host: SshHostConfig | undefined;
 	appVersion: string | undefined;
 	/** The other Host at its address, when there is one. */
 	sharedWith?: string;
+	/** The Host's key waits on its card, with its fingerprint: Settings
+	 * gives way to it. */
+	onKeyCard: () => void;
 	/** What the row says below its status, such as its messages line. */
 	children?: ReactNode;
 }) {
@@ -393,7 +422,16 @@ function BackendRow({
 			: { text: t("settings.backends.host.shared", { twin: sharedWith }) });
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
-	const warns = kind === "outdated" || kind === "replaced";
+	const warns =
+		kind === "outdated" || kind === "replaced" || kind === "notPinned";
+	// Pin again… asks about the key of the Host the profile is linked to, so
+	// only that Host's row offers it.
+	const linkedHost =
+		backend.kind === "notPinned" && host?.id === backend.hostId
+			? host
+			: undefined;
+	const offered = offeredBackendAction(backend, run);
+	const action = offered === "pinAgain" && !linkedHost ? null : offered;
 	return (
 		<div
 			data-backend-row={backend.profileId}
@@ -430,10 +468,14 @@ function BackendRow({
 							: `settings.backends.status.${kind}`,
 					)}
 					warns={warns}
-					action={offeredBackendAction(backend, run)}
+					action={action}
 					running={run?.phase === "running"}
 					onAct={(action) => {
-						if (action !== "setup") void startBackendAction(backend, action);
+						if (action === "pinAgain") {
+							if (linkedHost)
+								void startBackendPinAgain(backend, linkedHost, onKeyCard);
+						} else if (action !== "setup")
+							void startBackendAction(backend, action);
 					}}
 				/>
 			</SettingRow>

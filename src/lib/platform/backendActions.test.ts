@@ -16,6 +16,7 @@ import {
 	shownBackendAction,
 	shownBackendStatusKind,
 	startBackendAction,
+	startBackendPinAgain,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -24,6 +25,11 @@ import type { BackendStatus } from "@/lib/platform/backendStatus";
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
+	pinDureBackendAgain: vi.fn(),
+}));
+vi.mock("@/lib/ssh/sshHostTrust", () => ({
+	askOnSshKeyCard: vi.fn(),
+	sshKeyCardAnswered: vi.fn(),
 }));
 vi.mock("@/lib/platform/backendCompatibilityStore", async () => {
 	const { create } = await import("zustand");
@@ -291,6 +297,18 @@ describe("what a refusal means", () => {
 		["repin", "backend_install_host_is_mac", "other"],
 		["repin", "backend_update_failed", "other"],
 		["repin", "constructor", "other"],
+		["pinAgain", "backend_update_running", "running"],
+		["pinAgain", "backend_update_cli_unavailable", "cli"],
+		["pinAgain", "backend_profiles_add_ssh_failed", "connection"],
+		["pinAgain", "backend_profiles_add_no_backend", "noBackend"],
+		["pinAgain", "backend_profiles_add_host_key_unknown", "hostKey"],
+		["pinAgain", "backend_profiles_add_host_key_changed", "keysChanged"],
+		["pinAgain", "backend_profiles_add_host_key_certified_only", "certified"],
+		["pinAgain", "backend_profiles_add_password_auth", "password"],
+		["pinAgain", "backend_profiles_add_key_unavailable", "keyFile"],
+		["pinAgain", "backend_profiles_add_profile_exists", "other"],
+		["pinAgain", "backend_profiles_repin_other_backend", "other"],
+		["pinAgain", "constructor", "other"],
 	] satisfies [BackendAction, string, BackendActionFailure][])(
 		"%s: %s is %s, and its row says so",
 		(action, code, failure) => {
@@ -328,6 +346,17 @@ describe("which action a backend offers", () => {
 		expect(offeredBackendAction(status("replaced"))).toBe("repin");
 		for (const kind of ["current", "unreachable", "checking"] as const)
 			expect(offeredBackendAction(status(kind))).toBeNull();
+	});
+
+	it("Pin again… for a profile that pins no host key only where it is linked to a Host", () => {
+		const notPinned = (hostId: string | null): BackendStatus => ({
+			profileId: "vm-1",
+			remote,
+			kind: "notPinned",
+			hostId,
+		});
+		expect(offeredBackendAction(notPinned("ssh-vm"))).toBe("pinAgain");
+		expect(offeredBackendAction(notPinned(null))).toBeNull();
 	});
 
 	it("the one under way; none once it succeeded or met a refusal it can't get past", () => {
@@ -537,5 +566,147 @@ describe("re-pinning a backend from Settings", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("pinning a backend that pins no host key again", () => {
+	const notPinned: BackendStatus = {
+		profileId: "vm-1",
+		remote,
+		kind: "notPinned",
+		hostId: "ssh-vm",
+	};
+	const host = {
+		id: "ssh-vm",
+		name: "VM",
+		host: "vm.example.test",
+		port: 22,
+		user: "dure",
+		auth: "auto" as const,
+	};
+	const fingerprint = `SHA256:${"k".repeat(43)}`;
+	const pinned = async () => ({ kind: "done", version: null }) as const;
+
+	it("pins at once from a key the app already trusts, and asks nothing", async () => {
+		const pin = vi.fn(pinned);
+		const onCard = vi.fn();
+		const answered = vi.fn();
+		const recheck = vi.fn();
+		await startBackendPinAgain(notPinned, host, onCard, {
+			ask: async () => ({ state: "trusted" }),
+			answered,
+			pin,
+			recheck,
+		});
+		expect(pin).toHaveBeenCalledWith(
+			{ profileId: "vm-1", hostId: "ssh-vm" },
+			expect.any(Function),
+		);
+		expect(onCard).not.toHaveBeenCalled();
+		expect(answered).not.toHaveBeenCalled();
+		expect(run("vm-1")).toEqual({
+			action: "pinAgain",
+			basis: "notPinned:",
+			phase: "done",
+			version: null,
+		});
+		expect(recheck).toHaveBeenCalledTimes(1);
+	});
+
+	it("waits on the Host's key card, and pins only once the person accepts the key", async () => {
+		let answer: (value: "accepted" | "declined") => void = () => {};
+		const answered = vi.fn(
+			() =>
+				new Promise<"accepted" | "declined">((resolve) => {
+					answer = resolve;
+				}),
+		);
+		const pin = vi.fn(pinned);
+		const onCard = vi.fn();
+		const started = startBackendPinAgain(notPinned, host, onCard, {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		await vi.waitFor(() => expect(onCard).toHaveBeenCalledTimes(1));
+		expect(answered).toHaveBeenCalledWith("ssh-vm", fingerprint);
+		expect(run("vm-1")).toEqual({
+			action: "pinAgain",
+			basis: "notPinned:",
+			phase: "running",
+			progress: { stage: "key", name: "VM" },
+		});
+		expect(pin).not.toHaveBeenCalled();
+		answer("accepted");
+		await started;
+		expect(pin).toHaveBeenCalledTimes(1);
+		expect(run("vm-1")).toMatchObject({ phase: "done" });
+	});
+
+	it("leaves everything as it was when the person declines the key", async () => {
+		const pin = vi.fn(pinned);
+		const recheck = vi.fn();
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered: async () => "declined",
+			pin,
+			recheck,
+		});
+		expect(pin).not.toHaveBeenCalled();
+		expect(recheck).not.toHaveBeenCalled();
+		expect(run("vm-1")).toBeUndefined();
+		expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
+	});
+
+	it("lets the CLI refuse where no card asks, so a key the app doesn't trust is never pinned", async () => {
+		for (const state of ["declined", "otherwise", "unread"] as const) {
+			useBackendActionStore.setState({ runs: {} });
+			await startBackendPinAgain(notPinned, host, vi.fn(), {
+				ask: async () => ({ state }),
+				answered: vi.fn(),
+				pin: async () => ({
+					kind: "refused",
+					code: "backend_profiles_add_host_key_unknown",
+					message: "no key is trusted for that SSH host",
+				}),
+				recheck: vi.fn(),
+			});
+			expect(run("vm-1")).toMatchObject({
+				action: "pinAgain",
+				phase: "failed",
+				failure: "hostKey",
+				detail: "no key is trusted for that SSH host",
+			});
+			// A refusal it can get past: Pin again… stays on the row.
+			expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
+		}
+	});
+
+	it("runs once at a time for a backend", async () => {
+		let answer: (value: "accepted" | "declined") => void = () => {};
+		const pin = vi.fn(pinned);
+		const ask = vi.fn(async () => ({ state: "waiting", fingerprint }) as const);
+		const answered = () =>
+			new Promise<"accepted" | "declined">((resolve) => {
+				answer = resolve;
+			});
+		const first = startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask,
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask,
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		expect(ask).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(run("vm-1")?.phase).toBe("running"));
+		answer("accepted");
+		await first;
+		expect(pin).toHaveBeenCalledTimes(1);
 	});
 });

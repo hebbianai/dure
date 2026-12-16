@@ -12,7 +12,10 @@
 // on its host must be pinned again before anything else can be said of it
 // (#1932).
 
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	isDureBackendProfileIdV1,
+	isDureSshHostIdV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { ObservedBackend } from "@/lib/platform/backendReleaseWatch";
 import { isNewerVersion } from "@/lib/updates/version";
@@ -27,6 +30,13 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
 } & (
 		| { readonly kind: "checking" | "unreachable" | "replaced" }
+		| {
+				/** Its profile pins no host key (#2232). */
+				readonly kind: "notPinned";
+				/** The SSH Host the profile is linked to, which pinning it again
+				 * asks about; null for a profile pinned before links. */
+				readonly hostId: string | null;
+		  }
 		| {
 				readonly kind: "outdated";
 				/** `features`: it lacks something this app asks for. `fix`: it runs
@@ -45,6 +55,8 @@ export function backendStatus(
 	const base = { profileId: profile.id, remote };
 	if (observation.state === "unreachable" || observation.state === "replaced")
 		return { ...base, kind: observation.state };
+	if (observation.state === "notPinned")
+		return { ...base, kind: "notPinned", hostId: profile.hostId ?? null };
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -61,10 +73,11 @@ export function backendStatus(
 const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	outdated: 0,
 	replaced: 1,
-	unreachable: 2,
-	behind: 3,
-	current: 4,
-	checking: 5,
+	notPinned: 2,
+	unreachable: 3,
+	behind: 4,
+	current: 5,
+	checking: 6,
 };
 
 /** Backends in the order a person deals with them: by status, then by name,
@@ -124,6 +137,10 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 		case "unreachable":
 		case "replaced":
 			return { ...base, kind: entry.kind };
+		case "notPinned":
+			return entry.hostId === null || isDureSshHostIdV1(entry.hostId)
+				? { ...base, kind: "notPinned", hostId: entry.hostId }
+				: undefined;
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&
 				(entry.version === null || release(entry.version))
