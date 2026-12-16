@@ -3050,7 +3050,8 @@ pub struct HubProbeSession {
     /// What the Host recorded when the provider exited on its own
     /// (`HubCatalogEntry::failure`). The screen's needs-person authority
     /// decides whether it describes the current process. None from an older
-    /// computer, for a remote session and for a chat-owned agent.
+    /// computer, for a session on a server whose `hmux` predates the failure
+    /// listing, and for a chat-owned agent.
     pub failure: Option<dure_hub_protocol::catalog::SessionFailureSummary>,
     #[serde(flatten)]
     pub session: RemoteSession,

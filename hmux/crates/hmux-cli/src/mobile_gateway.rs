@@ -5602,14 +5602,14 @@ mod tests {
                 command_intercepts: Vec::new(),
                 retirement_policy: None,
             },
-            &catalog_descriptor(None),
+            &exited_at_sign_in(),
         )
         .expect("the receipt is written");
 
         // Length-prefixed, like everything else on this channel.
         let text = String::from_utf8(written[LENGTH_PREFIX_BYTES..].to_vec())
             .expect("the receipt body is UTF-8");
-        for absent in ["launch_program", "host_liveness"] {
+        for absent in ["launch_program", "host_liveness", "failure"] {
             assert!(
                 !text.contains(absent),
                 "`{absent}` reaches a reader that refuses unknown fields: {text}"
@@ -5863,8 +5863,9 @@ mod tests {
     /// Catalog v5 adds each session's failure record, and of it only what a
     /// client reads to say why. Every older version keeps its exact shape,
     /// because its readers deny unknown fields.
-    #[test]
-    fn catalog_v5_adds_the_failure_record_and_older_versions_keep_their_shape() {
+    /// A session whose provider exited at its sign-in screen, with the
+    /// Host's whole record of it.
+    fn exited_at_sign_in() -> SessionDescriptor {
         let mut descriptor = catalog_descriptor(None);
         descriptor.lifecycle = hmux_client::SessionLifecycle::Exited;
         descriptor.failure = Some(hmux_client::SessionFailureDescriptor {
@@ -5881,6 +5882,12 @@ mod tests {
             retry_posture: "never".into(),
             provider_diagnostic: None,
         });
+        descriptor
+    }
+
+    #[test]
+    fn catalog_v5_adds_the_failure_record_and_older_versions_keep_their_shape() {
+        let mut descriptor = exited_at_sign_in();
         for version in [
             GATEWAY_CATALOG_VERSION_V1,
             GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
