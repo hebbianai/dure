@@ -1072,6 +1072,17 @@ impl CatalogSource for LocalSessions {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
             };
+            let recovery = recovery
+                .map(|task| task.join().unwrap_or_default())
+                .unwrap_or_default();
+            if let Some(rows) = &self.rows {
+                rows.serve_chats(
+                    &mut catalog.chat_sessions,
+                    &screen,
+                    self.live_states,
+                    &recovery,
+                );
+            }
             match census {
                 Ok(sessions) => {
                     catalog.sessions = sessions
@@ -1084,9 +1095,6 @@ impl CatalogSource for LocalSessions {
                         })
                         .collect::<Vec<HubCatalogEntry>>();
                     if let Some(rows) = &self.rows {
-                        let recovery = recovery
-                            .map(|task| task.join().unwrap_or_default())
-                            .unwrap_or_default();
                         rows.serve(
                             &mut catalog.sessions,
                             &screen,

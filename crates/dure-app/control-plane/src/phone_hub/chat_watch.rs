@@ -11,14 +11,15 @@
 //! until the watch takes it ([`ChatFeed::next`]). Nothing piles up behind a
 //! slow push service but one state an agent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dure_app::{AgentIdV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1};
 use dure_app_sqlite::{AgentTimelineRowKey, SqliteDomainStore};
 use dure_phone_hub::attention::{Episode, EpisodeKind, Heard, Reading};
-use dure_phone_hub::row_state::{self, ChatActivity};
+use dure_phone_hub::row_state::{self, ChatActivity, TimelineMark};
+use dure_phone_hub::watched_rows::{WatchedRows, Writer};
 use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
@@ -36,6 +37,13 @@ const COALESCE: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(1)
 };
+
+/// How many of a timeline's newest rows date a chat agent's row: the page
+/// the desktop's conversation holds (`agentChatSessionController.ts`).
+const DATED_FROM_ROWS: u32 = 128;
+
+/// The hub's rows a feed writes, and as which writer.
+pub(super) type RowsSink = (Arc<WatchedRows>, Writer);
 
 /// What the feed has for the watch.
 #[derive(Debug)]
@@ -70,12 +78,15 @@ struct Waiting {
 }
 
 impl ChatFeed {
+    /// A feed of the chat agents, which also writes each one it tells into
+    /// `rows`, before its news waits for the watch.
     pub(super) fn open(
         store: Arc<SqliteDomainStore>,
         notifications: broadcast::Receiver<AgentConversationNotificationV1>,
+        rows: Option<RowsSink>,
     ) -> Self {
         let latest = Arc::new(Latest::default());
-        let reader = tokio::spawn(read(store, notifications, Arc::clone(&latest)));
+        let reader = tokio::spawn(read(store, notifications, Arc::clone(&latest), rows));
         Self { latest, reader }
     }
 
@@ -158,15 +169,91 @@ async fn read(
     store: Arc<SqliteDomainStore>,
     notifications: broadcast::Receiver<AgentConversationNotificationV1>,
     latest: Arc<Latest>,
+    rows: Option<RowsSink>,
 ) {
     let opened = ActivityFeed::open_with(&store, notifications, COALESCE).await;
     let Ok((mut feed, snapshot)) = opened else {
         return;
     };
-    latest.add(ActivityEvent::Snapshot(snapshot), feed.snapshot_complete());
+    // It writes the rows while it reads, however it ends.
+    let writes = rows.map(|(rows, writer)| {
+        rows.chat_joins(writer);
+        Writes { rows, writer }
+    });
+    let event = ActivityEvent::Snapshot(snapshot);
+    if let Some(writes) = &writes {
+        writes.write(&store, &event, feed.snapshot_complete()).await;
+    }
+    latest.add(event, feed.snapshot_complete());
     while let Ok(event) = feed.next(&store).await {
+        if let Some(writes) = &writes {
+            writes.write(&store, &event, feed.snapshot_complete()).await;
+        }
         latest.add(event, feed.snapshot_complete());
     }
+}
+
+/// A feed writing the hub's chat rows: it stops writing them once it ends,
+/// or is dropped.
+struct Writes {
+    rows: Arc<WatchedRows>,
+    writer: Writer,
+}
+
+impl Writes {
+    /// What `event` tells of the chat agents, each with the time its row was
+    /// last active. A list read whole names every chat agent there is.
+    async fn write(&self, store: &SqliteDomainStore, event: &ActivityEvent, complete: bool) {
+        let (told, removed): (&[AgentActivityV1], &[AgentIdV1]) = match event {
+            ActivityEvent::Snapshot(agents) => (agents, &[]),
+            ActivityEvent::Changes { changes, removed } => (changes, removed),
+        };
+        for agent in told {
+            let at = activity_at(store, agent).await;
+            self.rows
+                .chat_read(agent.agent_id.as_str(), &chat_activity(agent), at);
+        }
+        for agent in removed {
+            self.rows.chat_left(agent.as_str());
+        }
+        if let ActivityEvent::Snapshot(agents) = event
+            && complete
+        {
+            let listed: BTreeSet<String> = agents
+                .iter()
+                .map(|agent| agent.agent_id.as_str().to_owned())
+                .collect();
+            self.rows.chat_listed(&listed);
+        }
+    }
+}
+
+impl Drop for Writes {
+    fn drop(&mut self) {
+        self.rows.chat_leaves(self.writer);
+    }
+}
+
+/// When `activity`'s row was last active, by its timeline's newest committed
+/// rows (`row_state::chat_activity_at`). None when they cannot be read.
+async fn activity_at(store: &SqliteDomainStore, activity: &AgentActivityV1) -> Option<u64> {
+    let marks = store
+        .agent_timeline_tail_marks(
+            &activity.interaction_session_id,
+            &activity.timeline_epoch,
+            DATED_FROM_ROWS,
+        )
+        .await
+        .ok()?;
+    let marks: Vec<TimelineMark> = marks
+        .into_iter()
+        .map(|mark| TimelineMark {
+            kind: mark.kind,
+            state: mark.state,
+            created_at_ms: mark.created_at_ms,
+        })
+        .collect();
+    row_state::chat_activity_at(&marks)
 }
 
 /// The conversation a chat agent's reading is of.

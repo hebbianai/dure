@@ -1131,3 +1131,136 @@ fn only_a_build_with_live_states_asks_what_recovery_does() {
     assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(signing(ours(on)), connecting_to_switch());
 }
+
+/// The chat agent `agent_id` as this box's catalog lists it.
+fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession {
+    dure_hub_protocol::agent_chat::HubChatSession {
+        agent_id: agent_id.into(),
+        provider_id: "claude".into(),
+        display_title: None,
+        presentation: None,
+        box_id: BOX_ID.into(),
+        box_label: "Laptop".into(),
+        watch: true,
+    }
+}
+
+/// A chat agent's activity as the backend's feed tells it.
+fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
+    row_state::ChatActivity {
+        interaction_session_id: "conversation-1".into(),
+        timeline_epoch: "epoch-1".into(),
+        lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
+        activity: activity.into(),
+        attention: attention.into(),
+        attention_id: (attention != "none").then(|| "request-1".into()),
+        turn_completed_sequence: "0".into(),
+    }
+}
+
+impl Rows {
+    /// The chat row of `agent_id` as this box's catalog serves it.
+    fn chat_served(
+        &self,
+        agent_id: &str,
+        states: bool,
+        recovery: &Recovery,
+    ) -> Option<SessionPresentation> {
+        let mut rows = vec![chat_session(agent_id)];
+        self.rows.serve_chats(
+            &mut rows,
+            &self.layout.get_with_screen().1,
+            states,
+            recovery,
+        );
+        rows.remove(0).presentation
+    }
+}
+
+/// A chat agent's row shows what its feed told: the state by the rule a
+/// Host's reading goes by, the time its timeline was last active, and when
+/// recovery continues it. It carries no approval, as on the desktop.
+#[test]
+fn a_chat_agents_row_shows_what_its_feed_told() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("working"));
+    assert_eq!(served.activity_at, Some(T0));
+    assert_eq!(served.approval, None);
+
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "approval_required"),
+        Some(T0 + 5_000),
+    );
+    let waits = Recovery {
+        continues_at_ms: [("chat-a".to_owned(), T0 + 3_600_000)].into(),
+        ..Recovery::default()
+    };
+    let served = rows.chat_served("chat-a", true, &waits).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("blocked"));
+    assert_eq!(served.activity_at, Some(T0 + 5_000));
+    assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
+    assert_eq!(served.approval, None);
+}
+
+/// A chat row is served only while a feed writes it, in a build with
+/// states, of an agent the feed told, and never on a row the screen holds.
+#[test]
+fn a_chat_row_is_served_only_while_a_feed_tells_it() {
+    let rows = Rows::new();
+    let none = Recovery::default();
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "no feed");
+
+    rows.rows.chat_joins(Writer::Alerts);
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    assert!(rows.chat_served("chat-a", true, &none).is_some());
+    assert_eq!(rows.chat_served("chat-a", false, &none), None, "no states");
+    assert_eq!(rows.chat_served("chat-b", true, &none), None, "never told");
+
+    rows.rows.chat_joins(Writer::Rows);
+    rows.rows.chat_leaves(Writer::Alerts);
+    assert!(
+        rows.chat_served("chat-a", true, &none).is_some(),
+        "another feed still writes it"
+    );
+    assert!(rows.rows.chats_written_by(Writer::Rows));
+    assert!(!rows.rows.chats_written_by(Writer::Alerts));
+
+    rows.rows.chat_left("chat-a");
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "it left");
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    rows.rows
+        .chat_read("chat-b", &chat_activity("waiting", "none"), None);
+    rows.rows
+        .chat_listed(&BTreeSet::from(["chat-b".to_owned()]));
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "not listed");
+    let served = rows.chat_served("chat-b", true, &none).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.activity_at, None, "no committed row marks activity");
+
+    rows.layout.publish(seating(&["chat-b"]));
+    assert_eq!(
+        rows.chat_served("chat-b", true, &none),
+        None,
+        "the screen's"
+    );
+
+    rows.rows.chat_leaves(Writer::Rows);
+    rows.layout.publish(seating(&[]));
+    rows.rows.chat_joins(Writer::Rows);
+    assert_eq!(
+        rows.chat_served("chat-b", true, &none),
+        None,
+        "what a feed told goes with the last one"
+    );
+}
