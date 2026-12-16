@@ -1,5 +1,5 @@
 import { Bell, BellRing, Inbox, X } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, type RefObject, useRef } from "react";
 import {
 	ChatSystemRow,
 	ChatSystemSeparator,
@@ -19,8 +19,12 @@ import {
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
 import { listOf, t } from "@/lib/i18n";
-import { framedMessagePreview } from "@/lib/interactions/framedMessage";
+import {
+	framedMessagePreview,
+	remoteQuote,
+} from "@/lib/interactions/framedMessage";
 import { remoteSenderName } from "@/lib/interactions/remoteSender";
+import { useClipped } from "@/lib/ui/clipped";
 
 /** What a notice says at a glance, in this app's words: the child and what
  * became of it, or how many need a look and what became of each. Nothing a
@@ -72,9 +76,11 @@ function NoticeTitle({ notice }: { notice: AgentChildResultsNoticeV1 }) {
 function RemoteMessageLine({
 	notice,
 	markdown,
+	titleRef,
 }: {
 	notice: AgentRemoteMessageNoticeV1;
 	markdown: string;
+	titleRef?: RefObject<HTMLSpanElement | null>;
 }) {
 	const { sender } = notice;
 	const from = sender.remote
@@ -84,6 +90,7 @@ function RemoteMessageLine({
 		<ChatSenderLine
 			sender={t("agents.chat.notice.remoteMessage", { sender: from })}
 			title={framedMessagePreview(markdown).title}
+			titleRef={titleRef}
 		/>
 	);
 }
@@ -101,20 +108,28 @@ function noticeLook(notice: AgentNoticeV1) {
 function NoticeLine({
 	notice,
 	markdown,
+	titleRef,
 }: {
 	notice: AgentNoticeV1;
 	markdown: string;
+	titleRef?: RefObject<HTMLSpanElement | null>;
 }) {
 	return notice.kind === "remote_message" ? (
-		<RemoteMessageLine notice={notice} markdown={markdown} />
+		<RemoteMessageLine
+			notice={notice}
+			markdown={markdown}
+			titleRef={titleRef}
+		/>
 	) : (
 		<NoticeTitle notice={notice} />
 	);
 }
 
 /** Dure's notice the agent read: one muted line in the agent's turn, never
- * the person's bubble, which opens onto what the agent was told; for a
- * message from an agent on another backend, onto what that agent wrote. */
+ * the person's bubble, which opens onto what the agent was told. A message
+ * from an agent on another backend keeps its line to one line, and opens
+ * onto the whole of what that agent wrote, quoted as a wake's message is,
+ * whenever its first line is cut or more follows it. */
 export function ChatNotice({
 	notice,
 	markdown,
@@ -124,21 +139,24 @@ export function ChatNotice({
 	markdown: string;
 	rowKey: string;
 }) {
-	// A remote message opens onto what was written, when there is more.
-	const behind =
-		notice.kind === "remote_message"
-			? framedMessagePreview(markdown).text
-			: markdown;
+	const message = notice.kind === "remote_message";
+	const titleRef = useRef<HTMLSpanElement>(null);
+	const cut = useClipped(titleRef, titleRef, message);
+	const behind = !message
+		? markdown
+		: cut || framedMessagePreview(markdown).text
+			? (remoteQuote(markdown)?.text ?? "")
+			: "";
 	const opened =
-		notice.kind === "remote_message" && !behind ? null : (
-			<ChatSystemText markdown={behind} />
-		);
+		message && !behind ? null : <ChatSystemText markdown={behind} />;
 	return (
 		<ChatSystemRow
 			data-dure-notice={notice.kind}
 			{...noticeLook(notice)}
 			disclosureKey={`notice:${rowKey}`}
-			line={<NoticeLine notice={notice} markdown={markdown} />}
+			line={
+				<NoticeLine notice={notice} markdown={markdown} titleRef={titleRef} />
+			}
 		>
 			{opened}
 		</ChatSystemRow>
