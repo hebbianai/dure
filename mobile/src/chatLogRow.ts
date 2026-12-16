@@ -38,7 +38,11 @@ export function chatLogRow(row: ChatRow, options: ChatLogRowOptions): LogRow {
   ]);
   const { summary, inboxWake } = row;
   if (summary) return { key, draw: () => summaryRow(summary, copyText, opened, key) };
-  if (inboxWake) return { key, draw: () => inboxWakeRow(inboxWake, copyText, opened, key) };
+  // Opened, a wake stays open while a later answer names more of its
+  // messages: its prompt, which names the wake, keys it.
+  if (inboxWake) {
+    return { key, draw: () => inboxWakeRow(inboxWake, copyText, opened, JSON.stringify(["inbox_wake", row.text])) };
+  }
   return {
     key,
     draw: () =>

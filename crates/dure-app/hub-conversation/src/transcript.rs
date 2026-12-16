@@ -118,7 +118,8 @@ fn appended_answer(
 /// ([`hub::conversation_entry`]), with the cursor naming where the read
 /// ended. Tool calls stay with the reader. Only the newest `limit` entries
 /// can be kept, so only theirs ask the side's inbox about a wake: a page
-/// holds up to thousands.
+/// holds up to thousands. They ask newest first, so an inbox that runs out
+/// of time leaves the oldest wakes unnamed, not the ones the chat shows.
 fn transcript_parts(
     conversation: &ObservedConversation,
     cursor: &ConversationCursor,
@@ -136,16 +137,19 @@ fn transcript_parts(
         inbox: None,
         ..reads
     };
+    let mut entries: Vec<_> = entries
+        .into_iter()
+        .enumerate()
+        .rev()
+        .map(|(index, entry)| {
+            hub::conversation_entry(entry, if index < kept_from { older } else { reads })
+        })
+        .collect();
+    entries.reverse();
     TranscriptParts {
         provider: conversation.provider_id.clone(),
         conversation_id: conversation.conversation_id.clone(),
-        entries: entries
-            .into_iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                hub::conversation_entry(entry, if index < kept_from { older } else { reads })
-            })
-            .collect(),
+        entries,
         final_response: page.transcript.final_response,
         history_complete: page.transcript.history_complete,
         cursor: ConversationCursor {

@@ -73,7 +73,7 @@ use hmux_client::{
 };
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the Host has to admit and confirm one prompt. The phone's
@@ -81,19 +81,22 @@ use std::time::{Duration, Instant};
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one transcript answer spends naming the messages behind its
-/// wakes. A wake left when it is spent says only that a message arrived, so
-/// a slow inbox delays an answer by this and one read at most.
+/// wakes, from its first ask. A wake left when it is spent says only that a
+/// message arrived, so a slow inbox delays an answer by this and one read at
+/// most.
 const WAKES_WITHIN: Duration = Duration::from_secs(2);
 
-/// The host's inbox, asked only until `until`: one answer's reads.
-struct InboxUntil<'a> {
+/// The host's inbox, asked by one answer until [`WAKES_WITHIN`] after its
+/// first ask.
+struct InboxWithin<'a> {
     inbox: &'a dyn InboxWakes,
-    until: Instant,
+    until: OnceLock<Instant>,
 }
 
-impl InboxWakes for InboxUntil<'_> {
+impl InboxWakes for InboxWithin<'_> {
     fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage> {
-        if Instant::now() < self.until {
+        let until = *self.until.get_or_init(|| Instant::now() + WAKES_WITHIN);
+        if Instant::now() < until {
             self.inbox.told(reference, messages)
         } else {
             Vec::new()
@@ -1017,9 +1020,9 @@ impl ConversationSink for LocalConversations {
         // answer: the provider file is not read.
         match self.observe(&request.workspace_id, &request.session_id) {
             Ok((observed, _)) => {
-                let inbox = self.inbox.as_deref().map(|inbox| InboxUntil {
+                let inbox = self.inbox.as_deref().map(|inbox| InboxWithin {
                     inbox,
-                    until: Instant::now() + WAKES_WITHIN,
+                    until: OnceLock::new(),
                 });
                 transcript_answer(
                     &observed,
@@ -1263,6 +1266,38 @@ mod tests {
         ProviderConversationIdentitySource,
     };
     use std::sync::Mutex;
+
+    /// An inbox that counts its asks and names one message each time.
+    #[derive(Default)]
+    struct CountedInbox(Mutex<usize>);
+
+    impl InboxWakes for CountedInbox {
+        fn told(&self, _: &str, _: u64) -> Vec<InboxMessage> {
+            *self.0.lock().unwrap() += 1;
+            vec![InboxMessage::default()]
+        }
+    }
+
+    /// One answer's time to name its wakes starts at its first ask, after
+    /// the transcript was read, and once spent the host's inbox is not asked
+    /// again.
+    #[test]
+    fn an_answer_asks_the_inbox_only_within_its_time() {
+        let inbox = CountedInbox::default();
+        let fresh = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::new(),
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(fresh.told("aaaaaaaaaaaa", 1).len(), 1);
+        assert!(*fresh.until.get().unwrap() > Instant::now() + WAKES_WITHIN / 2);
+        let spent = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::from(Instant::now()),
+        };
+        assert!(spent.told("aaaaaaaaaaaa", 1).is_empty());
+        assert_eq!(*inbox.0.lock().unwrap(), 1);
+    }
 
     #[derive(Default)]
     struct Recorder {

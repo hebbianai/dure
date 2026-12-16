@@ -337,7 +337,8 @@ fn an_inbox_wake_is_appended_with_what_the_sides_inbox_names() {
 }
 
 /// Only the entries an answer can keep ask the side's inbox about their
-/// wakes: a page may hold thousands, of which the phone asks for its newest.
+/// wakes, newest first: a page may hold thousands, of which the phone asks
+/// for its newest, and the entries keep their order.
 #[test]
 fn only_the_newest_entries_ask_about_their_wakes() {
     struct Counted(std::sync::Mutex<Vec<String>>);
@@ -368,10 +369,12 @@ fn only_the_newest_entries_ask_about_their_wakes() {
         |_, _, _| Ok(page(&entries, Some(300))),
     );
     assert_eq!(result.entries.len(), 2);
+    // Newest first, so a slow inbox leaves the oldest unnamed.
     assert_eq!(
         *inbox.0.lock().expect("asked"),
-        ["bbbbbbbbbbbb", "cccccccccccc"]
+        ["cccccccccccc", "bbbbbbbbbbbb"]
     );
+    assert_eq!(result.entries[0].text, prompts[1]);
 }
 
 /// A message typed during the turn names its images as a whole read does:

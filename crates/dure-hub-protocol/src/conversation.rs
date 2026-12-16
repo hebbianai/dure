@@ -215,10 +215,10 @@ pub struct InboxWake {
     /// count.
     pub messages: u64,
     /// The messages the computer names: the one the prompt names, then the
-    /// others written with it, oldest first, at most [`MAX_WAKE_MESSAGES`].
-    /// Their texts share one message's [`MAX_ENTRY_TEXT_BYTES`]. Empty from
-    /// a side that keeps no inbox, or for a message it no longer has: the
-    /// phone then says only that one arrived.
+    /// others written with it, oldest first, at most [`MAX_WAKE_MESSAGES`]
+    /// whose texts fit one message's [`MAX_ENTRY_TEXT_BYTES`] together; the
+    /// phone counts the rest. Empty from a side that keeps no inbox, or for a
+    /// message it no longer has: the phone then says only that one arrived.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<InboxMessage>,
 }
@@ -839,14 +839,30 @@ fn bounded(mut entry: ConversationEntry) -> ConversationEntry {
         summary.truncated |= truncate_on_char_boundary(&mut summary.text, MAX_ENTRY_TEXT_BYTES);
     }
     if let Some(ConversationOrigin::InboxWake(wake)) = entry.origin.as_mut() {
-        wake.told.truncate(MAX_WAKE_MESSAGES);
-        let mut left = MAX_ENTRY_TEXT_BYTES;
-        for message in &mut wake.told {
-            message.truncated |= truncate_on_char_boundary(&mut message.text, left);
-            left -= message.text.len();
-        }
+        fit_told(&mut wake.told);
     }
     entry
+}
+
+/// A wake's messages as one entry carries them: the first
+/// [`MAX_WAKE_MESSAGES`], oldest first, while their texts fit one message's
+/// [`MAX_ENTRY_TEXT_BYTES`] together. The first is cut to fit when it alone
+/// does not; the ones after the last that fits are left out whole, as the
+/// app's read leaves them out, and the phone counts them. A message the
+/// entry names keeps its whole opening, which titles one `dure send` wrote.
+fn fit_told(told: &mut Vec<InboxMessage>) {
+    told.truncate(MAX_WAKE_MESSAGES);
+    let mut left = MAX_ENTRY_TEXT_BYTES;
+    let mut kept = 0;
+    for message in told.iter_mut() {
+        if kept > 0 && message.text.len() > left {
+            break;
+        }
+        message.truncated |= truncate_on_char_boundary(&mut message.text, left);
+        left -= message.text.len();
+        kept += 1;
+    }
+    told.truncate(kept);
 }
 
 /// Cut `text` to at most `limit` bytes without splitting a character.
@@ -2065,8 +2081,10 @@ mod tests {
         assert_eq!(read(serde_json::json!(null)), None);
     }
 
-    /// A wake names at most `MAX_WAKE_MESSAGES`, whose texts share one
-    /// message's bound in order, and they count toward the frame.
+    /// A wake names at most `MAX_WAKE_MESSAGES` whose texts fit one
+    /// message's bound together: a first message too long alone is cut, and
+    /// the ones after the last that fits are left out whole, so every message
+    /// named keeps its opening. They count toward the frame.
     #[test]
     fn a_wakes_messages_are_bounded_and_count_toward_the_frame() {
         let mut digest = entry(ConversationRole::User, WAKE_PROMPT);
@@ -2086,13 +2104,52 @@ mod tests {
             panic!("a wake");
         };
         assert_eq!(wake.messages, 80);
+        // Five texts of 12 KiB fit 64 KiB; the sixth would not.
+        assert_eq!(wake.told.len(), 5);
+        assert!(
+            wake.told
+                .iter()
+                .all(|message| !message.truncated && message.text.len() == 3 * 4_096)
+        );
+        assert_eq!(wake.told[4].title, "Message 4");
+
+        let short = |index: usize| InboxMessage {
+            interaction_id: format!("message.{index}"),
+            title: format!("Message {index}"),
+            text: "Done.".to_string(),
+            ..InboxMessage::default()
+        };
+        let mut long_first = entry(ConversationRole::User, WAKE_PROMPT);
+        long_first.origin = Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 80,
+            told: std::iter::once(InboxMessage {
+                text: "가".repeat(MAX_ENTRY_TEXT_BYTES),
+                ..short(0)
+            })
+            .chain((1..80).map(short))
+            .collect(),
+        }));
+        let sent = HubConversationTranscriptResult::transcript(parts(vec![long_first]), None);
+        let Some(ConversationOrigin::InboxWake(wake)) = &sent.entries[0].origin else {
+            panic!("a wake");
+        };
+        assert_eq!(
+            wake.told.len(),
+            1,
+            "nothing is left beside a cut first message"
+        );
+        assert!(wake.told[0].truncated && wake.told[0].text.len() <= MAX_ENTRY_TEXT_BYTES);
+
+        let mut many_short = entry(ConversationRole::User, WAKE_PROMPT);
+        many_short.origin = Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 80,
+            told: (0..80).map(short).collect(),
+        }));
+        let sent = HubConversationTranscriptResult::transcript(parts(vec![many_short]), None);
+        let Some(ConversationOrigin::InboxWake(wake)) = &sent.entries[0].origin else {
+            panic!("a wake");
+        };
         assert_eq!(wake.told.len(), MAX_WAKE_MESSAGES);
-        let texts: usize = wake.told.iter().map(|message| message.text.len()).sum();
-        assert!(texts <= MAX_ENTRY_TEXT_BYTES);
-        assert!(!wake.told[0].truncated && wake.told[0].text.len() == 3 * 4_096);
-        let last = wake.told.last().expect("a last message");
-        assert!(last.truncated && last.text.is_empty());
-        assert_eq!(last.title, "Message 49");
 
         let budget = 256 * 1024;
         let fitted = HubConversationTranscriptResult::transcript_within(

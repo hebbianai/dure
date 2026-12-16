@@ -7,7 +7,6 @@
  * arrived. The prompt's own words are for the agent and never show.
  */
 
-import { remoteAgentName } from "@/lib/interactions/framedMessage";
 import {
   type InboxMessageShown,
   type InboxSender,
@@ -21,6 +20,7 @@ import { foldedRow } from "./chatSummaryRow";
 import type { InboxMessage, InboxWake } from "./conversationEntryWire";
 import { element, glyph, withMessageLang } from "./dom";
 import { t } from "./i18n";
+import { labelSenderName, remoteSenderName } from "./messageSender";
 
 /**
  * The row for `wake`. `opened` holds the keys of the rows the person opened,
@@ -98,18 +98,15 @@ function messageParts(message: InboxMessageShown): HTMLElement[] {
   return message.sender ? [part(t("chat.inbox.from", { sender: senderName(message.sender) })), ...parts] : parts;
 }
 
-/** The sender in the phone's words, as its notices name one (`chatNoticeRow.ts`). */
+/** The sender in the phone's words (`messageSender.ts`). */
 function senderName(sender: InboxSender): string {
   switch (sender.kind) {
     case "remote":
-      return t("agentChat.notice.remoteSender", {
-        agent: remoteAgentName(sender.remote),
-        backend: sender.remote.profileId,
-      });
+      return remoteSenderName(sender.remote);
     case "agent":
       return sender.name;
     case "label":
-      return t("agentChat.notice.labelSender", { label: sender.label });
+      return labelSenderName(sender.label);
     case "unnamed_agent":
       return t("chat.inbox.unnamedAgent");
   }
