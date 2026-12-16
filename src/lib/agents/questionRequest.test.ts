@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	type AgentQuestionRequest,
+	answerableQuestion,
 	parseAgentQuestionRequest,
 	pendingQuestion,
 } from "@/lib/agents/questionRequest";
@@ -101,6 +102,35 @@ describe("parseAgentQuestionRequest", () => {
 		expect(
 			parseAgentQuestionRequest(question({ options: [] }))?.questions[0].options,
 		).toEqual([]);
+	});
+});
+
+const NAME = "answer: Which database should the service use? (PostgreSQL · SQLite)";
+
+describe("answerableQuestion", () => {
+	it("is the one question that takes one option while the Host names its dialog", () => {
+		const named = parseAgentQuestionRequest({ questions: [database], dialogName: NAME });
+		expect(named).toEqual({ questions: [database], dialogName: NAME });
+		expect(named && answerableQuestion(named)).toEqual(database);
+	});
+
+	it("is none without that name, or for anything but one plain choice", () => {
+		const checks = { question: "Which checks?", options: [{ label: "Lint" }] };
+		for (const value of [
+			{ questions: [database] },
+			{ questions: [database], dialogName: "" },
+			{ questions: [database], dialogName: 7 },
+			{ questions: [database], dialogName: "answer:\nWhich?" },
+			{ questions: [database], dialogName: "answer\u202e: Which?" },
+			{ questions: [database], dialogName: "x".repeat(2049) },
+			{ questions: [{ ...database, multiSelect: true }], dialogName: NAME },
+			{ questions: [database, checks], dialogName: NAME },
+			{ questions: [{ ...database, options: [] }], dialogName: NAME },
+		]) {
+			const asked = parseAgentQuestionRequest(value);
+			expect(asked, JSON.stringify(value)).toBeDefined();
+			expect(asked && answerableQuestion(asked), JSON.stringify(value)).toBeUndefined();
+		}
 	});
 });
 

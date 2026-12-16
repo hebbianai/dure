@@ -17,18 +17,13 @@ import { Button } from "@/components/ui/button";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import {
-	approvalShown,
-	approvalUnshown,
-	pendingApproval,
-} from "@/lib/agents/approvalRequest";
+import { approvalUnshown, pendingApproval } from "@/lib/agents/approvalRequest";
 import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
 import { useBackendFailureContext } from "@/lib/agents/chat/backendFailure";
 import {
 	nativeAgentApprovalCardRequest,
 	nativeAgentApprovalChoice,
 	nativeAgentApprovalDecisions,
-	presentNativeAgentApprovalError,
 } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	nativeAgentChatDraftIdentity,
@@ -44,8 +39,16 @@ import {
 	nativeAgentDraftAfterSend,
 	nativeAgentPromptText,
 } from "@/lib/agents/chat/nativeAgentDraft";
-import { nativeAgentQuestionCardRequest } from "@/lib/agents/chat/nativeAgentPendingRequest";
-import { pendingQuestion } from "@/lib/agents/questionRequest";
+import {
+	nativeAgentQuestionCardRequest,
+	nativeAgentQuestionOption,
+	presentNativeAgentAnswerError,
+} from "@/lib/agents/chat/nativeAgentPendingRequest";
+import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
+import {
+	answerableQuestion,
+	pendingQuestion,
+} from "@/lib/agents/questionRequest";
 import {
 	nativeAgentInputFailure,
 	nativeAgentInputFailureOver,
@@ -60,6 +63,7 @@ import { saveTerminalSessionAttachments } from "@/lib/files/sessionFileTransfer"
 import { t } from "@/lib/i18n";
 import {
 	answerNativeAgentApproval,
+	answerNativeAgentQuestion,
 	sendNativeAgentPrompt,
 } from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -71,10 +75,10 @@ import type { Agent } from "@/types";
  * Host's prompt path: a prompt is written to the runtime's terminal
  * generation at an idle prompt, or during a turn when the provider's prompt
  * takes typed input then (the conversation shows it queued until the agent
- * takes it up), and an approval whose provider said what it asks shows as the
- * shared pending-request card, answered through the Host's attention
- * response. A question whose provider said what it asks shows on that card
- * too, and is answered in the terminal. Everything else waits with its reason
+ * takes it up), and an approval or question whose provider said what it asks
+ * shows as the shared pending-request card, answered through the Host's
+ * attention response while the Host would take it there, and else in the
+ * terminal. Everything else waits with its reason
  * and the way to the terminal, and a turn that only a Host on the current
  * build would take a message during offers that rehost through the agent's
  * pane. Images pasted
@@ -119,8 +123,8 @@ export function NativeAgentChatComposer({
 		setSendError,
 		sending,
 		setSending,
-		approvalAnswer,
-		setApprovalAnswer,
+		requestAnswer,
+		setRequestAnswer,
 	} = chat;
 	const chatDraft = useAgentChatDraft(nativeAgentChatDraftIdentity(agent));
 	const inputWhileWorking = useNativeAgentInputWhileWorking(agent);
@@ -160,23 +164,31 @@ export function NativeAgentChatComposer({
 		);
 	}, [seenUnconfirmed]);
 
-	const approval = pendingApproval(runtime);
-	const showsApproval = approvalShown(approval, approvalAnswer);
-	const answersHere = showsApproval && approval.request.choices.length > 0;
-	const question = pendingQuestion(runtime);
+	// The approval or question the agent waits on, shown until this chat's
+	// answer to it reached the terminal.
+	const shown = <T extends { readonly attentionId: string }>(
+		pending: T | undefined,
+	) => (pendingRequestShown(pending, requestAnswer) ? pending : undefined);
+	const approval = shown(pendingApproval(runtime));
+	const question = shown(pendingQuestion(runtime));
+	const asked = approval ?? question;
+	const answerable = question && answerableQuestion(question.request);
+	const answersHere =
+		(approval !== undefined && approval.request.choices.length > 0) ||
+		answerable !== undefined;
 	// The card then says so and leads there; the composer need not repeat it.
-	const answersInTerminal = (showsApproval && !answersHere) || !!question;
+	const answersInTerminal = asked !== undefined && !answersHere;
 	const cardPlace = { agentId: agent.id, terminalEpoch };
 	// What the card leaves to the terminal, said beside its answers in plain
 	// words: the way there is the control row's, right under the card.
-	const unshown = showsApproval ? approvalUnshown(approval.request) : undefined;
-	const approvalAnswerHere =
-		approval && approvalAnswer?.attentionId === approval.attentionId
-			? approvalAnswer
+	const unshown = approval ? approvalUnshown(approval.request) : undefined;
+	const answerHere =
+		asked && requestAnswer?.attentionId === asked.attentionId
+			? requestAnswer
 			: undefined;
-	const approvalError =
-		approvalAnswerHere?.state === "failed" && approvalAnswerHere.failure
-			? presentNativeAgentApprovalError(approvalAnswerHere.failure)
+	const answerError =
+		answerHere?.state === "failed" && answerHere.failure
+			? presentNativeAgentAnswerError(answerHere.failure)
 			: undefined;
 	const composer = nativeAgentChatComposerState({
 		runtime,
@@ -184,7 +196,7 @@ export function NativeAgentChatComposer({
 		sending,
 		pending: livePending,
 		inputWhileWorking,
-		approvalShown: answersHere,
+		requestAnswersHere: answersHere,
 	});
 	const reason = nativeAgentChatComposerReason(composer);
 	const rehostSource = managedAgentBuildRehostSource(agent);
@@ -299,45 +311,89 @@ export function NativeAgentChatComposer({
 		}
 	};
 
-	// One answer per approval: the Host refuses a second one anyway, and the
+	// One answer per request: the Host refuses a second one anyway, and the
 	// card stays answerable after a failure only to say why and offer the
 	// terminal.
-	const answer = async (value: unknown) => {
-		if (!approval || approvalAnswerHere?.state === "sending") return;
-		const choice = nativeAgentApprovalChoice(approval.request, value);
-		if (!choice) return;
-		const { attentionId } = approval;
-		setApprovalAnswer({ attentionId, state: "sending" });
+	const target = {
+		agentId: agent.id,
+		backendProfileId,
+		expectedTerminalEpoch: terminalEpoch,
+	};
+	const sendAnswer = async (
+		attentionId: string,
+		send: () => Promise<unknown>,
+	) => {
+		if (answerHere?.state === "sending") return;
+		setRequestAnswer({ attentionId, state: "sending" });
 		try {
-			await answerNativeAgentApproval(
-				{
-					agentId: agent.id,
-					backendProfileId,
-					expectedTerminalEpoch: terminalEpoch,
-				},
-				attentionId,
-				choice,
-				// "Always allow" names the rule its card showed.
-				...(choice === "approve_always"
-					? [{ alwaysRule: approval.request.alwaysRule }]
-					: []),
-			);
-			setApprovalAnswer({ attentionId, state: "sent" });
+			await send();
+			setRequestAnswer({ attentionId, state: "sent" });
 		} catch (cause) {
-			setApprovalAnswer({
+			setRequestAnswer({
 				attentionId,
 				state: "failed",
 				failure: nativeAgentInputFailure(cause),
 			});
 		}
 	};
+	const answerApproval = (value: unknown) => {
+		const choice = approval && nativeAgentApprovalChoice(approval.request, value);
+		if (!approval || !choice) return;
+		void sendAnswer(approval.attentionId, () =>
+			answerNativeAgentApproval(
+				target,
+				approval.attentionId,
+				choice,
+				// "Always allow" names the rule its card showed.
+				...(choice === "approve_always"
+					? [{ alwaysRule: approval.request.alwaysRule }]
+					: []),
+			),
+		);
+	};
+	const answerQuestion = (value: unknown) => {
+		const option = answerable && nativeAgentQuestionOption(answerable, value);
+		if (!question || !answerable || !option) return;
+		void sendAnswer(question.attentionId, () =>
+			answerNativeAgentQuestion(
+				target,
+				question.attentionId,
+				answerable.question,
+				option,
+			),
+		);
+	};
+	// Why the last answer did not land, or where the request is answered.
+	const notice = (inTerminal: string) =>
+		answersInTerminal ? (
+			<AnswerInTerminal
+				message={t(inTerminal)}
+				onContinueInTerminal={onContinueInTerminal}
+			/>
+		) : (
+			answerError && (
+				<ChatAlert className="items-center" role="alert">
+					<ActionErrorText presentation={answerError} />
+					{onContinueInTerminal && (
+						<Button
+							type="button"
+							variant="ghost"
+							size="xs"
+							onClick={onContinueInTerminal}
+						>
+							{t("agents.nativeChat.answer.openTerminal")}
+						</Button>
+					)}
+				</ChatAlert>
+			)
+		);
 
 	return (
 		<ChatComposerShell
 			onSubmit={() => void submit()}
 			notices={
 				<>
-					{showsApproval && (
+					{approval && (
 						<div className="mb-2">
 							<AgentPendingRequestCard
 								pending={nativeAgentApprovalCardRequest(approval, cardPlace)}
@@ -345,36 +401,13 @@ export function NativeAgentChatComposer({
 									approval.request,
 								)}
 								alwaysRule={approval.request.alwaysRule}
-								busy={approvalAnswerHere?.state === "sending"}
-								onAnswer={(value) => void answer(value)}
+								busy={answerHere?.state === "sending"}
+								onAnswer={answerApproval}
 								aside={
 									unshown &&
 									t(`agents.nativeChat.approval.unshown.${unshown}`)
 								}
-								notice={
-									answersInTerminal ? (
-										<AnswerInTerminal
-											message={t("agents.nativeChat.approval.inTerminal")}
-											onContinueInTerminal={onContinueInTerminal}
-										/>
-									) : (
-										approvalError && (
-											<ChatAlert className="items-center" role="alert">
-												<ActionErrorText presentation={approvalError} />
-												{onContinueInTerminal && (
-													<Button
-														type="button"
-														variant="ghost"
-														size="xs"
-														onClick={onContinueInTerminal}
-													>
-														{t("agents.nativeChat.approval.openTerminal")}
-													</Button>
-												)}
-											</ChatAlert>
-										)
-									)
-								}
+								notice={notice("agents.nativeChat.approval.inTerminal")}
 							/>
 						</div>
 					)}
@@ -382,15 +415,11 @@ export function NativeAgentChatComposer({
 						<div className="mb-2">
 							<AgentPendingRequestCard
 								pending={nativeAgentQuestionCardRequest(question, cardPlace)}
-								busy={false}
-								onAnswer={() => {}}
-								answersElsewhere
-								notice={
-									<AnswerInTerminal
-										message={t("agents.nativeChat.question.inTerminal")}
-										onContinueInTerminal={onContinueInTerminal}
-									/>
-								}
+								busy={answerHere?.state === "sending"}
+								onAnswer={answerQuestion}
+								answersElsewhere={!answerable}
+								questionDeclinable={false}
+								notice={notice("agents.nativeChat.question.inTerminal")}
 							/>
 						</div>
 					)}
@@ -492,7 +521,7 @@ function AnswerInTerminal({
 			<p className="min-w-0 flex-1 leading-4 text-foreground">{message}</p>
 			{onContinueInTerminal && (
 				<Button type="button" size="sm" onClick={onContinueInTerminal}>
-					{t("agents.nativeChat.approval.openTerminal")}
+					{t("agents.nativeChat.answer.openTerminal")}
 				</Button>
 			)}
 		</div>

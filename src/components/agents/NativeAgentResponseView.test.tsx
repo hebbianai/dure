@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
 	read: vi.fn(),
 	send: vi.fn(),
 	answer: vi.fn(),
+	answerQuestion: vi.fn(),
 	mounted: vi.fn(),
 	unmounted: vi.fn(),
 	rehost: vi.fn(),
@@ -67,6 +68,8 @@ vi.mock("@/lib/sessions/managed/managedBuildRehostWorkflow", () => ({
 vi.mock("@/lib/ipc/dureAgentNativeInput", () => ({
 	sendNativeAgentPrompt: (...args: unknown[]) => mocks.send(...args),
 	answerNativeAgentApproval: (...args: unknown[]) => mocks.answer(...args),
+	answerNativeAgentQuestion: (...args: unknown[]) =>
+		mocks.answerQuestion(...args),
 }));
 vi.mock("@/lib/interactions/inboxWakeReads", () => ({
 	inboxWakeReads: { known: () => undefined, read: async () => undefined },
@@ -1287,13 +1290,13 @@ describe("Pro conversation view", () => {
 		);
 		expect(screen.getByText("cargo test -p dure")).toBeTruthy();
 		expect(
-			screen.getByText(t("agents.nativeChat.reason.approval")),
+			screen.getByText(t("agents.nativeChat.reason.request")),
 		).toBeTruthy();
 
 		await answerOnceItStood("deny");
 		const alert = await screen.findByRole("alert");
 		expect(alert.textContent).toContain(
-			t("agents.nativeChat.approval.error.changed"),
+			t("agents.nativeChat.answer.error.changed"),
 		);
 		expect(mocks.answer).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -1328,7 +1331,7 @@ describe("Pro conversation view", () => {
 		}
 		fireEvent.click(
 			screen.getByRole("button", {
-				name: t("agents.nativeChat.approval.openTerminal"),
+				name: t("agents.nativeChat.answer.openTerminal"),
 			}),
 		);
 		await screen.findByRole("textbox", { name: "Native prompt" });
@@ -1422,7 +1425,7 @@ describe("Pro conversation view", () => {
 		).toBeNull();
 		fireEvent.click(
 			screen.getByRole("button", {
-				name: t("agents.nativeChat.approval.openTerminal"),
+				name: t("agents.nativeChat.answer.openTerminal"),
 			}),
 		);
 		await screen.findByRole("textbox", { name: "Native prompt" });
@@ -1435,6 +1438,106 @@ describe("Pro conversation view", () => {
 			expect(screen.queryByText("Which database should the service use?")).toBeNull(),
 		);
 		expect(screen.queryByText(t("agents.nativeChat.question.inTerminal"))).toBeNull();
+	});
+
+	it("answers a question with one of its options while its dialog takes one", async () => {
+		const asked = "Which database should the service use?";
+		const asking = (attentionId: string, dialogName?: string) =>
+			act(() => {
+				useAgentAttention.setState({ displayStates: { [agent.id]: "input" } });
+				useStore.setState({
+					sessionAgentRuntimeState: {
+						[agent.sessionId]: {
+							terminalEpoch: "epoch-one",
+							revision: "2",
+							observedThroughOutputSeq: "1",
+							source: "provider_event",
+							lifecycle: "running",
+							activity: "waiting",
+							attention: "input_required",
+							attentionId,
+							turnCompletedCount: "1",
+							questionRequest: {
+								questions: [
+									{
+										header: "Database",
+										question: asked,
+										options: [
+											{ label: "PostgreSQL", description: "Relational" },
+											{ label: "SQLite", description: "One file" },
+										],
+										otherAnswer: true,
+									},
+								],
+								...(dialogName ? { dialogName } : {}),
+							},
+						},
+					},
+				});
+			});
+		const submit = () =>
+			screen.getByRole("button", { name: t("agents.chat.submitAnswer") });
+		const pick = async (label: string) => {
+			fireEvent.click(await screen.findByRole("radio", { name: label }));
+			await waitFor(() => expect(submit().getAttribute("aria-disabled")).toBeNull());
+			fireEvent.click(submit());
+		};
+		const NAME = `answer: ${asked} (PostgreSQL · SQLite)`;
+		asking("attention-4", NAME);
+		mocks.answerQuestion.mockRejectedValueOnce({
+			code: "agent_runtime_native_answer_changed",
+		});
+		render(view());
+		showConversation();
+		await screen.findByText(asked);
+		expect(screen.getByText(t("agents.nativeChat.reason.request"))).toBeTruthy();
+		// A form inside the composer's would submit the page itself in a
+		// browser, never the answer.
+		expect(submit().closest("form")?.parentElement?.closest("form")).toBeNull();
+		// The answer in the person's own words, and declining, are the
+		// terminal's.
+		for (const absent of [
+			"agents.chat.questionOtherOption",
+			"agents.chat.otherAnswer",
+			"agents.chat.declineQuestion",
+			"agents.nativeChat.question.inTerminal",
+		]) {
+			expect(screen.queryByText(t(absent))).toBeNull();
+		}
+
+		await pick("SQLite");
+		const alert = await screen.findByRole("alert");
+		expect(alert.textContent).toContain(t("agents.nativeChat.answer.error.changed"));
+		expect(mocks.answerQuestion).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: agent.id,
+				expectedTerminalEpoch: "epoch-one",
+			}),
+			"attention-4",
+			asked,
+			"SQLite",
+		);
+
+		// Once its dialog takes no answer, the card only leads to the terminal.
+		asking("attention-5");
+		await screen.findByText(t("agents.nativeChat.question.inTerminal"));
+		expect(screen.queryByRole("radio", { name: "SQLite" })).toBeNull();
+		expect(screen.queryByRole("alert")).toBeNull();
+
+		// The next question is answered and leaves the chat once it landed.
+		mocks.answerQuestion.mockResolvedValueOnce({
+			terminalEpoch: "epoch-one",
+			attentionId: "attention-6",
+		});
+		asking("attention-6", NAME);
+		await pick("PostgreSQL");
+		await waitFor(() => expect(screen.queryByText(asked)).toBeNull());
+		expect(mocks.answerQuestion).toHaveBeenLastCalledWith(
+			expect.anything(),
+			"attention-6",
+			asked,
+			"PostgreSQL",
+		);
 	});
 
 	it("leaves a question its Host says nothing of to the terminal, as before", async () => {

@@ -68,8 +68,9 @@ describe("native conversation composer", () => {
 		).toEqual({ kind: "disabled", reason: "attention" });
 		// Waits that take typed text as their answer or hold the keys still
 		// close it, with the reasons they show.
-		for (const [attention, state, approvalShown, reason] of [
-			["approval_required", "blocked", true, "approval"],
+		for (const [attention, state, requestAnswersHere, reason] of [
+			["approval_required", "blocked", true, "request"],
+			["input_required", "input", true, "request"],
 			["approval_required", "blocked", false, "attention"],
 			["input_required", "input", false, "attention"],
 			["input_required", "signedOut", false, "attention"],
@@ -79,7 +80,7 @@ describe("native conversation composer", () => {
 					...failed,
 					runtime: { ...idle, attention },
 					state,
-					approvalShown,
+					requestAnswersHere,
 				}),
 			).toEqual({ kind: "disabled", reason });
 		}
@@ -177,9 +178,9 @@ describe("native conversation composer", () => {
 				runtime: { ...idle, attention: "approval_required" },
 				state: "blocked",
 				pending: [],
-				approvalShown: true,
+				requestAnswersHere: true,
 			}),
-		).toEqual({ kind: "disabled", reason: "approval" });
+		).toEqual({ kind: "disabled", reason: "request" });
 		// A dialog the program reports open would take the text as its answer.
 		expect(
 			nativeAgentChatComposerState({
@@ -358,9 +359,9 @@ describe("native conversation composer", () => {
 			{
 				runtime: { ...idle, attention: "approval_required" },
 				state: "blocked",
-				approvalShown: true,
+				requestAnswersHere: true,
 			},
-			"approval",
+			"request",
 		],
 		[
 			{
@@ -392,7 +393,8 @@ describe("native conversation composer", () => {
 			state: input.state,
 			sending: "sending" in input ? input.sending : false,
 			pending: "pending" in input ? input.pending : [],
-			approvalShown: "approvalShown" in input ? input.approvalShown : false,
+			requestAnswersHere:
+				"requestAnswersHere" in input ? input.requestAnswersHere : false,
 		});
 		expect(state).toEqual({ kind: "disabled", reason });
 		expect(nativeAgentChatComposerReason(state)).toEqual({
