@@ -661,8 +661,9 @@ export interface ProviderPreflight {
 	command: string;
 	ready: boolean;
 	status: ProviderPreflightStatus;
-	/** The native side's English, for logs and journals. A screen words
-	 *  `status` in the app's language instead (preflightDisplay). */
+	/** The native side's English diagnostic. A screen leads with `status` in
+	 *  the app's language and shows this beneath it, credentials redacted
+	 *  (preflightDisplay). */
 	message: string;
 	shell: string;
 	cwd: string;

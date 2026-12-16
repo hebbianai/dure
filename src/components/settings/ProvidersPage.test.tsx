@@ -150,8 +150,9 @@ describe("ProvidersPage install", () => {
 		expect(onClose).toHaveBeenCalledOnce();
 	});
 
-	// #2022: the row showed the native side's English sentence in every language.
-	it("explains a CLI that is not ready in the app's language, never the native English", async () => {
+	// #2022: the row showed only the native side's English sentence, in every
+	// language. The app's sentence leads; the native words stay beneath it.
+	it("explains a CLI that is not ready in the app's language, the native words beneath", async () => {
 		const native = "kimi was not found in the login or interactive shell PATH";
 		const notFound = new Set<Provider>(["kimi"]);
 		vi.mocked(providerPreflight).mockImplementation(async ({ provider, command }) => {
@@ -164,7 +165,10 @@ describe("ProvidersPage install", () => {
 			expect(within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }))).toBeTruthy(),
 		);
 		expect(within(kimi).getByText(t("common.notInstalled"))).toBeTruthy();
-		expect(within(kimi).queryByText(native)).toBeNull();
+		const words = within(kimi).getByText(native);
+		expect(words.hasAttribute("data-selectable")).toBe(true);
+		const sentence = within(kimi).getByText(t("settings.providers.cli.notFound", { command: "kimi" }));
+		expect(sentence.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
 	it("does not call an unchecked CLI missing", async () => {

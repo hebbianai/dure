@@ -323,6 +323,26 @@ function cliStatus(display: PreflightDisplay): { label: string; tone: string } {
   };
 }
 
+/** Why a CLI is not ready: the app's sentence leads, and the preflight's own
+ *  words sit beneath it, muted and selectable, as a Chat failure's cause does.
+ *  Both may carry a path, so they wrap rather than run out. */
+function CliNotReadyDetail({ display }: { display: PreflightDisplay }) {
+  if (!display.detail) return null;
+  return (
+    <>
+      <span className="[overflow-wrap:anywhere]">{display.detail}</span>
+      {display.message && (
+        <span
+          data-selectable
+          className="mt-0.5 block text-muted-foreground/80 [overflow-wrap:anywhere]"
+        >
+          {display.message}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** 설정 › 프로바이더 — provider별 CLI·계정·완료 알림 배선의 현재 상태.
  *  전부 읽기 전용 프로브다(상태 조회가 오버레이를 바꾸지 않는다).
  *  Exceptions: the per-provider ProviderCliUpdateRow runs the channel-correct
@@ -515,10 +535,7 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
                         {preflight.resolvedPath ?? preflight.commandPath ?? spec.cmd}
                       </span>
                     ) : (
-                      // A sentence may carry a path; it wraps, never runs out.
-                      display.detail && (
-                        <span className="[overflow-wrap:anywhere]">{display.detail}</span>
-                      )
+                      <CliNotReadyDetail display={display} />
                     )
                   }
                 >

@@ -47,11 +47,13 @@ describe("preflightDisplay", () => {
 			key: "unknown",
 			tone: "warn",
 			detail: t("settings.providers.cli.environmentTimeout", { command: "kimi" }),
+			message: NATIVE,
 		});
 		expect(preflightDisplay(make("environment_failed"))).toEqual({
 			key: "unknown",
 			tone: "warn",
 			detail: t("settings.providers.cli.environmentFailed", { command: "kimi" }),
+			message: NATIVE,
 		});
 	});
 
@@ -60,11 +62,13 @@ describe("preflightDisplay", () => {
 			key: "missing",
 			tone: "warn",
 			detail: t("settings.providers.cli.notFound", { command: "kimi" }),
+			message: NATIVE,
 		});
 		expect(preflightDisplay(make("path_missing"))).toEqual({
 			key: "missing",
 			tone: "warn",
 			detail: t("settings.providers.cli.outsidePath", { command: "kimi" }),
+			message: NATIVE,
 		});
 	});
 
@@ -75,11 +79,13 @@ describe("preflightDisplay", () => {
 			key: "unusable",
 			tone: "warn",
 			detail: t("settings.providers.cli.brokenLink", { path: link }),
+			message: NATIVE,
 		});
 		expect(preflightDisplay(make("not_executable", { commandPath: link }))).toEqual({
 			key: "unusable",
 			tone: "warn",
 			detail: t("settings.providers.cli.notExecutable", { path: link }),
+			message: NATIVE,
 		});
 		expect(preflightDisplay(make("not_executable")).detail).toBe(
 			t("settings.providers.cli.notExecutable", { path: "kimi" }),
@@ -91,11 +97,13 @@ describe("preflightDisplay", () => {
 			key: "unknown",
 			tone: "warn",
 			detail: t("settings.providers.cli.versionTimeout", { command: "kimi", seconds: 10 }),
+			message: NATIVE,
 		});
 		expect(preflightDisplay(make("version_failed"))).toEqual({
 			key: "unknown",
 			tone: "warn",
 			detail: t("settings.providers.cli.versionFailed", { command: "kimi" }),
+			message: NATIVE,
 		});
 	});
 
@@ -105,10 +113,11 @@ describe("preflightDisplay", () => {
 			key: "unknown",
 			tone: "warn",
 			detail: t("settings.providers.statusCheckFailed"),
+			message: NATIVE,
 		});
 	});
 
-	it("never shows the native side's English sentence", () => {
+	it("leads with the app's sentence, never the native side's English", () => {
 		const statuses: ProviderPreflightStatus[] = [
 			"environment_timeout",
 			"environment_failed",
@@ -124,5 +133,16 @@ describe("preflightDisplay", () => {
 			expect(detail, status).toBeTruthy();
 			expect(detail, status).not.toContain(NATIVE);
 		}
+	});
+
+	// The native words name what a person fixes (a shell's failing line, the
+	// CLI's own error); a credential in them never reaches the screen.
+	it("keeps the native words beneath, credentials redacted", () => {
+		const message =
+			"login shell environment exited with exit status: 1: /Users/dure/.zshrc:12: OPENAI_API_KEY=sk-live1234567890 not found";
+		expect(preflightDisplay(make("environment_failed", { message })).message).toBe(
+			'login shell environment exited with exit status: 1: /Users/dure/.zshrc:12: OPENAI_API_KEY="[redacted]" not found',
+		);
+		expect(preflightDisplay(make("not_found", { message: "  " }))).not.toHaveProperty("message");
 	});
 });

@@ -9,11 +9,13 @@
 // 원칙: 모르는 것을 아는 것처럼 쓰지 않는다. 확인 실패와 부재는 다른 낱말이다.
 //
 // The detail sentence comes from the same status, in the app's language
-// (#2022). The preflight's own `message` is the native side's English for logs
-// and journals; this page never shows it.
+// (#2022). The preflight's own `message`, the native side's English, sits
+// beneath it with credentials redacted: it names what a person fixes (the
+// shell's failing line, the CLI's own error, where a command was found).
 
 import { t } from "@/lib/i18n";
 import type { ProviderPreflight, ProviderPreflightStatus } from "@/lib/ipc";
+import { redactCredentials } from "@/lib/platform/credentialRedaction";
 
 type PreflightTone = "ok" | "warn";
 
@@ -26,6 +28,8 @@ export interface PreflightDisplay {
 	/** Why the CLI is not ready, in the app's language. Absent while checking
 	 *  and once ready: the row shows the executable's path then. */
 	detail?: string;
+	/** The preflight's own words beneath `detail`, credentials redacted. */
+	message?: string;
 }
 
 interface NotReady {
@@ -89,15 +93,20 @@ export function preflightDisplay(
 	preflight: ProviderPreflight | null | undefined,
 ): PreflightDisplay {
 	if (preflight === undefined) return { key: "checking", tone: "ok" };
-	if (preflight?.ready) return { key: "installed", tone: "ok" };
 	// IPC 자체가 실패한 경우도 "모름"이다 — 물어보지 못한 것과 물어봤는데
-	// 환경을 못 읽은 것은 사용자 입장에서 같은 상태다. So is a status this
-	// build does not know: it never falls to "not installed".
-	const notReady = preflight
-		? (NOT_READY[preflight.status as NotReadyStatus] as NotReady | undefined)
-		: undefined;
-	if (!preflight || !notReady) {
+	// 환경을 못 읽은 것은 사용자 입장에서 같은 상태다.
+	if (preflight === null) {
 		return { key: "unknown", tone: "warn", detail: t("settings.providers.statusCheckFailed") };
 	}
-	return { key: notReady.key, tone: "warn", detail: notReady.detail(preflight) };
+	if (preflight.ready) return { key: "installed", tone: "ok" };
+	// A status this build does not know is not absence either: it never falls
+	// to "not installed".
+	const notReady = NOT_READY[preflight.status as NotReadyStatus] as NotReady | undefined;
+	const message = redactCredentials(preflight.message).trim();
+	return {
+		key: notReady?.key ?? "unknown",
+		tone: "warn",
+		detail: notReady?.detail(preflight) ?? t("settings.providers.statusCheckFailed"),
+		...(message ? { message } : {}),
+	};
 }
