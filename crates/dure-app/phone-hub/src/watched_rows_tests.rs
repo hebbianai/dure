@@ -595,6 +595,114 @@ fn a_turn_the_screen_held_is_never_dated_again() {
     );
 }
 
+/// A layout the screen publishes, seating `key` dated at `activity_at`.
+fn seating_dated(key: &str, activity_at: u64) -> SidebarLayout {
+    let mut layout = seating(&[key]);
+    for seat in layout.placements.values_mut() {
+        seat.presentation = Some(SessionPresentation {
+            activity_at: Some(activity_at),
+            ..SessionPresentation::default()
+        });
+    }
+    layout
+}
+
+/// The time the screen last dated a row stays with it when the app quits:
+/// the hub serves it, never dates that turn again, and dates the next one. A
+/// result the person dismissed with the app open, keyed by that time, does
+/// not come back, and the row keeps its age.
+#[test]
+fn the_screens_last_time_stays_with_its_row_at_quit() {
+    let rows = Rows::new();
+    rows.read("a", 1, idle(0), T0);
+    rows.layout.publish(seating_dated("a", T0 - 60_000));
+    rows.read("a", 2, working(0), T0 + 1_000);
+    rows.read("a", 3, idle(1), T0 + 2_000);
+    rows.layout.publish(seating_dated("a", T0 + 2_500));
+    rows.read("a", 3, idle(1), T0 + 3_000);
+
+    rows.layout.set(seating_dated("a", T0 + 2_500).kept());
+    assert_eq!(
+        rows.served("a", T0 + 3_000).unwrap().activity_at,
+        Some(T0 + 2_500),
+        "the screen's last time"
+    );
+    rows.read("a", 4, idle(1), T0 + 15_000);
+    assert_eq!(
+        rows.served("a", T0 + 15_000).unwrap().activity_at,
+        Some(T0 + 2_500),
+        "the turn the screen dated is not dated again"
+    );
+    rows.read("a", 5, working(1), T0 + 30_000);
+    assert_eq!(
+        rows.served("a", T0 + 30_000).unwrap().activity_at,
+        Some(T0 + 30_000),
+        "the next turn dates the row"
+    );
+}
+
+/// What the screen published after the hub's last reading is what stays:
+/// the app may quit between two passes. A screen that held the row only
+/// between two readings leaves its time too.
+#[test]
+fn the_screens_time_published_after_the_last_reading_stays() {
+    let rows = Rows::new();
+    rows.layout.publish(seating_dated("a", T0));
+    rows.read("a", 1, idle(0), T0 + 1_000);
+    rows.layout.publish(seating_dated("a", T0 + 5_000));
+    rows.layout.set(seating_dated("a", T0 + 5_000).kept());
+    assert_eq!(
+        rows.served("a", T0 + 6_000).unwrap().activity_at,
+        Some(T0 + 5_000),
+        "served before any reading after the quit"
+    );
+    rows.read("a", 2, idle(0), T0 + 15_000);
+    assert_eq!(
+        rows.served("a", T0 + 15_000).unwrap().activity_at,
+        Some(T0 + 5_000)
+    );
+
+    rows.layout.publish(seating_dated("a", T0 + 20_000));
+    rows.layout.set(seating_dated("a", T0 + 20_000).kept());
+    rows.read("a", 3, idle(0), T0 + 30_000);
+    assert_eq!(
+        rows.served("a", T0 + 30_000).unwrap().activity_at,
+        Some(T0 + 20_000)
+    );
+}
+
+/// The screen's time holds for the Host generation the hub read then: a new
+/// generation starts with no time, as a first reading does.
+#[test]
+fn a_new_generation_forgets_the_screens_time() {
+    let rows = Rows::new();
+    rows.layout.publish(seating_dated("a", T0));
+    rows.read("a", 1, idle(0), T0 + 1_000);
+    rows.layout.set(seating_dated("a", T0).kept());
+    assert_eq!(rows.served("a", T0 + 1_000).unwrap().activity_at, Some(T0));
+
+    rows.asking(
+        "a",
+        1,
+        reading("terminal-2", "waiting", "none", 0),
+        None,
+        T0 + 2_000,
+    );
+    let mut row = row("a");
+    row.terminal_epoch = "terminal-2".into();
+    let mut served = vec![row];
+    rows.rows.serve(
+        &mut served,
+        &rows.layout.get_with_screen().1,
+        T0 + 2_000,
+        true,
+        &Recovery::default(),
+    );
+    let served = served.remove(0).presentation.unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.activity_at, None);
+}
+
 /// A screen that held the row only between two readings dated the turn it
 /// saw: the reading after it does not date it again.
 #[test]

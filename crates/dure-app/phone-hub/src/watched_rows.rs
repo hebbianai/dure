@@ -6,7 +6,9 @@
 //! design 5.5). In a build that lists `live_states.v1` it serves the row's
 //! state and its last activity time too, by the same rule the desktop runs
 //! (`row_state`). A row the attached screen's published layout seats is the
-//! screen's, whole: nothing here is merged into it. Only a reading read in
+//! screen's, whole: nothing here is merged into it. Once the screen leaves,
+//! the row keeps the time the screen last published for it, until a turn
+//! the readers see moves it. Only a reading read in
 //! the last two passes, of the Host generation the agent's binding names and
 //! the row's census lists, is served; a state, only when the reading says it
 //! is of that generation too. Without one the row has neither, and a silent
@@ -89,7 +91,8 @@ struct Row {
     revision: u64,
     read_at_ms: u64,
     /// When a turn started or ended between two of its readings, as the
-    /// readers saw it. Never one the screen dated.
+    /// readers saw it, or the time the screen last published for the row, for
+    /// the Host generation read then.
     activity_at_ms: Option<u64>,
     /// The request Allow once and Deny answer, as that reading holds it.
     approval: Option<SessionApproval>,
@@ -292,11 +295,14 @@ impl WatchedRows {
 
     /// A reading of one agent's Host. It dates the row when a turn started
     /// or ended since the reading before of the same Host generation, at
-    /// this reading's time. It dates nothing on a first reading, a new
-    /// generation, while the screen holds the row, or on the first reading
-    /// after a screen may have held it, even between two readings: the
-    /// screen dated that turn, and a later time would bring back a result the
-    /// person dismissed.
+    /// this reading's time. It dates nothing on a first reading or a new
+    /// generation. While the screen holds the row, and once it held it or
+    /// published since the reading before, the row has the time the screen
+    /// last published for it, which the layout keeps after the screen leaves
+    /// (`ScreenHold::activity_at`): the screen dated that turn, and a later
+    /// time would bring back a result the person dismissed, while no time at
+    /// all would take away the age and the results of earlier turns until the
+    /// next one. A row the screen published no time for keeps its own.
     pub fn read(&self, read: Read<'_>) {
         let screen = self.layout.screen_hold(read.key);
         let screen_held = screen.holds;
@@ -313,21 +319,23 @@ impl WatchedRows {
             // older one is not news.
             if read.revision == before.revision {
                 let row = held.by_key.get_mut(read.key).expect("just read");
+                if screen_held || row.screen_held || row.publishes != screen.publishes {
+                    row.activity_at_ms = screen.activity_at.or(row.activity_at_ms);
+                }
                 row.read_at_ms = read.now_ms;
                 row.approval = read.approval;
                 row.screen_held = screen_held;
                 row.publishes = screen.publishes;
                 row.order = order;
-                if screen_held {
-                    row.activity_at_ms = None;
-                }
                 held.saw(read.key, &read.reading, read.now_ms);
             }
             return;
         }
         let activity_at_ms = match before {
-            _ if screen_held => None,
-            Some(before) if before.screen_held || before.publishes != screen.publishes => None,
+            _ if screen_held => screen.activity_at,
+            Some(before) if before.screen_held || before.publishes != screen.publishes => {
+                screen.activity_at.or(before.activity_at_ms)
+            }
             Some(before) if row_state::turn_moved(Some(&before.reading), &read.reading) => {
                 Some(read.now_ms)
             }
@@ -607,7 +615,12 @@ impl WatchedRows {
             presentation.switching_account = shows.switching_account.then_some(true);
             presentation.terminal_dialog = shows.terminal_dialog.then_some(true);
             presentation.held_prompts = shows.held_prompts;
-            presentation.activity_at = watched.activity_at_ms;
+            presentation.activity_at =
+                if watched.screen_held || watched.publishes != screen.publishes() {
+                    screen.dated(&row.session_id).or(watched.activity_at_ms)
+                } else {
+                    watched.activity_at_ms
+                };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
         }
     }
