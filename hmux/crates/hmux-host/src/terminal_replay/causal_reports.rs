@@ -191,7 +191,7 @@ impl TerminalReplay {
     /// and orders its reports, so that turn was the last one, also where the
     /// turn before it never ended by report (Escape). A turn the Host did see
     /// begin, and another supersede, is over: its late end is obsolete.
-    fn completes_unannounced_turn(
+    pub(super) fn completes_unannounced_turn(
         &self,
         incoming: &crate::local_protocol::AgentStateReportCausality,
     ) -> bool {
@@ -228,54 +228,6 @@ impl TerminalReplay {
     /// is on screen.
     pub(super) fn provider_reports_ordered_events(&self) -> bool {
         self.report_causality.is_some()
-    }
-
-    /// Whether `report` ends a turn that ran after the one that failed, or
-    /// that stopped at its sign-in. The begin of a turn ends such an episode;
-    /// a turn that runs queued prompts has none.
-    pub(super) fn ends_past_a_stopped_turn(&self, report: &AgentStateReportObservation) -> bool {
-        let stopped = self.agent_startup_gate().is_some()
-            || self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|current| current.attention == AgentRuntimeAttention::Error);
-        stopped
-            && report.ends_foreground_turn()
-            && report
-                .causality
-                .as_ref()
-                .is_some_and(|incoming| self.completes_unannounced_turn(incoming))
-    }
-
-    /// Whether the reported end of a turn is not the agent's yet. A program
-    /// that may still hold a prompt goes on to run it, as a turn its provider
-    /// may not announce. A driver without source order reports every turn
-    /// itself, and its program may show another conversation.
-    pub(super) fn holds_turn_end(&self) -> bool {
-        self.provider_reports_ordered_events() && self.program_status.may_hold_prompt()
-    }
-
-    /// Whether the pending end of a turn stands past `report`. Any later
-    /// report supersedes one, but what follows a held end is the work of the
-    /// prompts the program held: only the end of that, or what stopped it,
-    /// replaces it.
-    pub(super) fn held_end_outlives(&self, report: &AgentStateReportObservation) -> bool {
-        self.holds_turn_end()
-            && !report.ends_foreground_turn()
-            && report.attention != AgentRuntimeAttention::Error
-            && report.startup_gate.is_none()
-    }
-
-    /// Whether `report` ends the work that followed a held end without being
-    /// a completion itself, since background work runs on. The turns are over
-    /// all the same, so it counts the one it replaces.
-    pub(super) fn finishes_held_turn(&self, report: &AgentStateReportObservation) -> bool {
-        report.reports_only_background_work()
-            && report.ends_foreground_turn()
-            && self
-                .pending_turn_completion
-                .as_ref()
-                .is_some_and(|pending| pending.held)
     }
 
     pub(super) fn remember_report_causality(&mut self, report: &AgentStateReportObservation) {

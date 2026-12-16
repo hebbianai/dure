@@ -4,10 +4,11 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle, never begin or end a turn, and are published only
-//! beside a running agent. They change the agent's activity and attention
-//! only as the last two items below say; nothing else lets them. The Host
-//! reads them in seven places:
+//! provider's lifecycle, begin a turn or count one the provider did not
+//! report ending, and are published only beside a running agent. They change
+//! the agent's activity and attention, and when a reported end settles, only
+//! as the last two items below say; nothing else lets them. The Host reads
+//! them in seven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -24,19 +25,13 @@
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
 //!   started no turn (`turnless_submit`);
-//! - the one place they keep an agent working (#1620): where the provider is
-//!   reported through ordered events and a prompt was submitted while the
-//!   program reported `working`, the program may still hold that prompt, and
-//!   runs it as a turn its provider does not announce. Until the program
-//!   rests (`idle`, `done` or `error`), the reported end of a turn does not
-//!   settle, so the agent works on and its turn count stays. The end of a
-//!   later turn replaces it, and counts at once when that turn leaves
-//!   background work. A failure or a stop at the sign-in is never put off,
-//!   and replaces it uncounted. The end that still stands counts once the
-//!   program rests or the agent exits, and the agent rests with it unless its
-//!   provider reported work since. A program that keeps saying `working`
-//!   after a turn with no such prompt changes nothing
-//!   (`TerminalReplay::holds_turn_end`);
+//! - the one exception that keeps an agent working (#1620): where the
+//!   provider reports ordered events and a prompt was submitted while the
+//!   program said `working`, the end the provider reports for that turn waits
+//!   for the next turn's end, which runs the queued prompt, or for the program
+//!   to rest (`idle` or `done`) or stop reporting, whichever comes first. A
+//!   program that keeps saying `working` after a turn with nothing submitted
+//!   into it changes nothing (`queued_turn`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
@@ -89,9 +84,6 @@ pub(super) struct ProgramStatus {
     /// `blocked`), so a reader can tell whether the program took anything
     /// up since it last looked.
     busy_reports: u64,
-    /// A prompt was submitted while the program worked, and the program has
-    /// not rested since, so it may still stand in the program's queue.
-    prompt_queued: bool,
 }
 
 /// One dialog the program reports open: of which kind, since when, and
@@ -123,7 +115,6 @@ impl Default for ProgramStatus {
             records: ProgramStatusRecords::default(),
             open_dialog: None,
             busy_reports: 0,
-            prompt_queued: false,
         }
     }
 }
@@ -146,7 +137,6 @@ impl ProgramStatus {
             records,
             open_dialog,
             busy_reports,
-            prompt_queued,
         } = self;
         let mut ingest = ProgramStatusIngest::default();
         // Each change is followed on its own, so a dialog that closes and
@@ -160,8 +150,6 @@ impl ProgramStatus {
                 if records.root_state().is_some_and(|state| !at_rest(state)) {
                     *busy_reports = busy_reports.saturating_add(1);
                 }
-                // A record that is gone says nothing of what the program holds.
-                *prompt_queued &= !records.root_state().is_some_and(at_rest);
             }
         };
         let mut probe_reply_owed = None;
@@ -251,7 +239,6 @@ impl ProgramStatus {
         // A dialog that closes here was an earlier command's, not one the
         // agent closed.
         let _ = follow_blocked(&self.records, &mut self.open_dialog, now);
-        self.prompt_queued = false;
         removed
     }
 
@@ -307,22 +294,9 @@ impl ProgramStatus {
             .is_some_and(|dialog| !dialog.answered)
     }
 
-    /// A prompt was submitted. A program that works queues it.
-    pub(super) fn prompt_submitted(&mut self) {
-        self.prompt_queued |= self.state() == Some(ProgramStatusState::Working);
-    }
-
-    /// Whether the program may still hold a prompt it has not run. It runs
-    /// one as a turn it may not announce, after the hooks of the turn before,
-    /// and rests only once it has run them all.
-    pub(super) fn may_hold_prompt(&self) -> bool {
-        self.prompt_queued
-    }
-
     /// The agent exited and took its status along. Returns whether any
     /// record was removed.
     pub(super) fn clear(&mut self) -> bool {
-        self.prompt_queued = false;
         self.open_dialog = None;
         self.records.clear_all()
     }
@@ -405,7 +379,7 @@ impl TerminalReplay {
             self.program_works_past_sign_in_confirmation();
         }
         self.program_reported_past_first_run_prompt();
-        self.settle_held_turn_end_from(now);
+        self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.
         let projection = match self.follow_provider_prompt(dialog_closed, now)? {

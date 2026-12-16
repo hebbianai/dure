@@ -497,15 +497,6 @@ impl TerminalReplay {
         {
             return Ok(None);
         }
-        // The turn a held end reports had ended before the provider did.
-        if observation.lifecycle == AgentRuntimeLifecycle::Exited
-            && self
-                .pending_turn_completion
-                .as_ref()
-                .is_some_and(|pending| pending.held)
-        {
-            self.fold_settled_turn_end(now)?;
-        }
         let working_observation = observation.activity == AgentRuntimeActivity::Working;
         let controller_submit =
             observation.source == AgentRuntimeStateSource::ControllerInput && working_observation;
@@ -513,8 +504,16 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
-        let projection =
-            self.fold_agent_runtime_observation(observation, false, acknowledges_input, now)?;
+        let counts_held_turn = self.exit_counts_held_turn(&observation);
+        let projection = self.fold_agent_runtime_observation(
+            observation,
+            counts_held_turn,
+            acknowledges_input,
+            now,
+        )?;
+        if counts_held_turn {
+            self.pending_turn_completion = None;
+        }
         // A typed runtime observation supersedes an Escape the Host saw: the
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
@@ -1114,7 +1113,7 @@ impl TerminalReplay {
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
             if submitted == SubmittedInput::Prompt {
-                self.program_status.prompt_submitted();
+                self.note_prompt_queued();
             }
             self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);

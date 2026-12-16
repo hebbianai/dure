@@ -509,26 +509,58 @@ fn the_end_of_a_turn_that_runs_queued_prompts_counts() {
     }
 }
 
-/// What real Claude Code did with two messages and a command sent during one
-/// turn, with slow Stop hooks: the messages ran together unannounced, then the
-/// command. It said `working` until all had run, so the agent works until
-/// then and finishes once.
+/// Messages sent during a turn run together after it, as a turn no report
+/// begins. The agent works until that turn ends and finishes once, while the
+/// program still says `working` through its Stop hooks.
 #[test]
-fn queued_prompts_keep_the_agent_working_until_the_program_rests() {
+fn queued_prompts_keep_the_agent_working_until_the_turn_that_runs_them_ends() {
+    let mut session = Session::new();
+    session.works("turn").program("working");
+    session.queues_into("turn").queues_into("turn");
+    session.stops("turn").assert_working_after(0);
+    session.stops("queued").assert_at_rest_after(1);
+
+    // The next turn holds nothing: its end counts while its hooks run.
+    session.works("next").stops("next").assert_at_rest_after(2);
+
+    // A message sent while the queued turn runs is queued behind that one.
+    let mut session = Session::new();
+    session.works("turn").program("working").queues_into("turn");
+    session.stops("turn").queues_into("queued");
+    session.stops("queued").assert_working_after(0);
+    session.stops("again").assert_at_rest_after(1);
+
+    // So is one sent while the turn's Stop hooks run, before its end settled.
+    let mut session = Session::new();
+    session.works("turn").program("working");
+    session.report(causal(0, "turn", true));
+    session
+        .queues_into("turn")
+        .settles()
+        .assert_working_after(0);
+    session.stops("queued").assert_at_rest_after(1);
+}
+
+/// What real Claude Code did with two messages and a command sent during one
+/// turn: the messages ran together, then the command, each as a turn no
+/// report begins. The end of the first of them ends the wait, so the agent
+/// reads waiting until the command's turn reports, as it did before.
+#[test]
+fn a_command_queued_beside_messages_runs_as_one_more_turn() {
     let mut session = Session::new();
     session.works("turn").program("working");
     session.queues_into("turn").queues_into("turn");
     // Claude Code runs no hook for a command it queues.
     session.enter(SubmitWrite::Admitted);
     session.stops("turn").assert_working_after(0);
-    session.stops("queued").assert_working_after(0);
-    session.works("command").assert_working_after(0);
-    session.stops("command").assert_working_after(0);
-    session.program("done").settles().assert_at_rest_after(1);
-
-    // The next turn holds nothing: its end counts while its hooks run.
-    session.program("working").works("next").stops("next");
-    session.assert_at_rest_after(2);
+    session.stops("queued");
+    let state = session.replay.agent_runtime_state().unwrap();
+    assert_eq!(state.activity, AgentRuntimeActivity::Waiting);
+    assert_eq!(state.turn_completed_count, 1);
+    // The command still waits for a turn of its own.
+    assert!(session.replay.has_pending_controller_input());
+    session.works("command").stops("command");
+    session.program("done").settles().assert_at_rest_after(2);
 }
 
 /// Only a prompt that may stand in the program's queue holds a turn's end.
@@ -578,8 +610,7 @@ fn a_queued_turn_asks_fails_and_leaves_background_work_as_any_turn_does() {
     session.program("blocked");
     shows(&session, AgentRuntimeAttention::ApprovalRequired, 0);
     session.works("queued").program("working").stops("queued");
-    session.assert_working_after(0);
-    session.program("done").settles().assert_at_rest_after(1);
+    session.assert_at_rest_after(1);
 
     // A dialog its provider reports nothing of is a wait over the turn.
     let mut session = queued();
@@ -630,6 +661,13 @@ fn a_queued_turn_asks_fails_and_leaves_background_work_as_any_turn_does() {
     let mut session = queued();
     session.program("idle").settles();
     session.assert_at_rest_after(1);
+}
+
+/// Stop of `turn`, which left only prompts scheduled to run later.
+fn scheduled_only(turn: &str) -> AgentStateReportObservation {
+    let mut report = left_work(turn);
+    report.scheduled_only = true;
+    report
 }
 
 /// Stop of `turn`, which left work running in the background.
@@ -846,23 +884,35 @@ fn a_driver_that_reports_every_turn_holds_none() {
 }
 
 /// A tool step that took the prompt up leaves nothing queued, which the
-/// program says as soon as the turn is over. A status that is gone says
-/// nothing of the kind.
+/// program says as soon as the turn is over. A program that stops reporting
+/// holds nothing the Host could wait for. A failed turn's queue runs on at
+/// once, and its own report says how that turn ended.
 #[test]
 fn an_end_held_for_a_prompt_settles_with_the_programs_rest() {
-    let mut session = Session::new();
-    session.works("turn").program("working").queues_into("turn");
-    session.stops("turn").program("clear").settles();
-    session.assert_working_after(0);
-    session.program("working").settles().assert_working_after(0);
-    session.program("done").settles().assert_at_rest_after(1);
-
-    for rest in ["done", "idle", "error"] {
+    for rest in ["done", "idle", "clear"] {
         let mut session = Session::new();
         session.works("turn").program("working").queues_into("turn");
         session.works("turn").stops("turn").assert_working_after(0);
         session.program(rest).settles().assert_at_rest_after(1);
     }
+
+    let mut session = Session::new();
+    session.works("turn").program("working").queues_into("turn");
+    session.stops("turn").program("error").settles();
+    session.assert_working_after(0);
+    session.stops("queued").assert_at_rest_after(1);
+}
+
+/// A held end that only proved scheduled work left counts no turn, also
+/// when the work after it was interrupted.
+#[test]
+fn an_interrupted_queue_counts_only_a_completed_turn() {
+    let mut session = Session::new();
+    session.works("a").program("working").queues_into("a");
+    session.works("b").report(scheduled_only("b"));
+    session.assert_working_after(0);
+    session.works("b").program("idle").settles();
+    session.assert_working_after(0);
 }
 
 /// Escape ends the turn without a report, and the queue runs at once. The
