@@ -112,6 +112,12 @@ describe("answerableQuestion", () => {
 		const named = parseAgentQuestionRequest({ questions: [database], dialogName: NAME });
 		expect(named).toEqual({ questions: [database], dialogName: NAME });
 		expect(named && answerableQuestion(named)).toEqual(database);
+		// A dialog's name may be longer than any one of its texts.
+		const long = `answer: ${"x".repeat(2040)}`;
+		expect(
+			parseAgentQuestionRequest({ questions: [database], dialogName: long })
+				?.dialogName,
+		).toBe(long);
 	});
 
 	it("is none without that name, or for anything but one plain choice", () => {

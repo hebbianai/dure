@@ -4,7 +4,8 @@
 //! Host keeps it with the question it arrived with, interprets only its
 //! `dialog` and `drawing`, and projects it beside `input_required` while the
 //! program shows that dialog.
-use crate::{AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES, AgentApprovalDialog};
+use crate::AgentApprovalDialog;
+use crate::terminal_frames::is_dialog_name;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
@@ -113,9 +114,7 @@ impl AgentQuestionRequest {
                         .one_choice()
                         .is_some_and(|question| drawing.draws(question))
             })
-            && self.dialog_name.as_deref().is_none_or(|name| {
-                name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES && is_text(name, false)
-            })
+            && self.dialog_name.as_deref().is_none_or(is_dialog_name)
     }
 
     /// The question a surface may answer now by picking one of its options:
@@ -409,8 +408,16 @@ mod tests {
         assert_eq!(named(request(vec![several])).answerable_question(), None);
         let two = named(request(vec![question("Which?"), question("And?")]));
         assert_eq!(two.answerable_question(), None);
+        // A dialog's name may be longer than any one of its texts.
         let mut long = named(request(vec![question("Which?")]));
-        long.dialog_name = Some("x".repeat(AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
+        let max = crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES;
+        long.dialog_name = Some("x".repeat(AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES + 1));
+        assert!(long.is_valid());
+        long.dialog_name = Some("x".repeat(max));
+        assert!(long.is_valid());
+        long.dialog_name = Some("x".repeat(max + 1));
+        assert!(!long.is_valid());
+        long.dialog_name = Some("answer:\nWhich?".into());
         assert!(!long.is_valid());
     }
 

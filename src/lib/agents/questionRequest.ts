@@ -44,19 +44,23 @@ const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
 const bytes = (value: string) => new TextEncoder().encode(value).length;
 
+/** A control character, other than the line breaks `lines` allows. */
+function hasControl(value: string, lines: boolean): boolean {
+	return [...value].some((character) => {
+		if (lines && character === "\n") return false;
+		const code = character.codePointAt(0) ?? 0;
+		return code < 0x20 || (code >= 0x7f && code < 0xa0);
+	});
+}
+
 /** A bounded text with something to read once its formatting characters are
  * gone, on one line or, where `lines` allows, on several; else undefined. */
 function text(value: unknown, lines: boolean): string | undefined {
 	if (typeof value !== "string" || bytes(value) > MAX_TEXT_BYTES) {
 		return undefined;
 	}
-	const control = [...value].some((character) => {
-		if (lines && character === "\n") return false;
-		const code = character.codePointAt(0) ?? 0;
-		return code < 0x20 || (code >= 0x7f && code < 0xa0);
-	});
 	const shown = value.replace(FORMATTING, "");
-	return !control && shown.trim() ? shown : undefined;
+	return !hasControl(value, lines) && shown.trim() ? shown : undefined;
 }
 
 /** An optional text: absent when empty, undefined when malformed. */
@@ -134,12 +138,21 @@ export function parseAgentQuestionRequest(
 	if (total > MAX_TOTAL_BYTES || distinct.size !== asked.length) {
 		return undefined;
 	}
-	const dialogName = text(value.dialogName, false);
-	return dialogName !== undefined &&
-		dialogName === value.dialogName &&
-		bytes(dialogName) <= MAX_DIALOG_NAME_BYTES
-		? { questions: asked, dialogName }
+	return isDialogName(value.dialogName)
+		? { questions: asked, dialogName: value.dialogName }
 		: { questions: asked };
+}
+
+/** A name a program can give its dialog, as the Host bounds it: one line with
+ * something to read and nothing hidden, longer than any one text it asks. */
+function isDialogName(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		bytes(value) <= MAX_DIALOG_NAME_BYTES &&
+		value.trim() !== "" &&
+		!hasControl(value, false) &&
+		value.replace(FORMATTING, "") === value
+	);
 }
 
 /** The question a chat may answer now by picking one of its options: while

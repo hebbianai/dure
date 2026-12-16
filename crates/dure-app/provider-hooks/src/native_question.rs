@@ -267,6 +267,26 @@ mod tests {
         assert_eq!(native_question_option_keys("codex"), None);
     }
 
+    /// A question's dialog name can be longer than any one text it carries;
+    /// the projection that names it stays valid.
+    #[test]
+    fn a_long_question_is_drawn_and_named_in_full() {
+        let long = "Which database should the service use? ".repeat(26);
+        let mut question = database();
+        question["question"] = long.trim_end().into();
+        let request = asked(serde_json::json!({ "questions": [question] })).unwrap();
+        let name = request.dialog.as_ref().unwrap().name.clone();
+        assert!(name.len() > hmux_session_protocol::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES);
+        assert!(request.drawing.is_some());
+        let projected = AgentQuestionRequest {
+            dialog: None,
+            drawing: None,
+            dialog_name: Some(name),
+            ..request
+        };
+        assert!(projected.is_valid());
+    }
+
     /// A key toggles an option of a question that takes several, and moves
     /// on to the next question in a dialog of several: such a dialog, or one
     /// that does not show its texts as written, is answered in the terminal.
