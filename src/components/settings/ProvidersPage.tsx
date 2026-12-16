@@ -296,18 +296,6 @@ function completionCopy(
   return { label: t("settings.providers.notifySource.screenInference"), tone: WARN_TONE };
 }
 
-/** CLI 한 칸. 판정은 순수 모듈이 하고 여기서는 낱말만 고른다 — `ready`
- *  불리언만 보던 시절에는 로그인 셸 환경 조회가 시간 안에 안 끝난 것까지
- *  "설치 안 됨"으로 단언해, 멀쩡히 깔린 CLI를 두고 재설치하러 가게 만들었다
- *  (2026-08-11 실측). */
-const PREFLIGHT_LABEL: Record<PreflightDisplay["key"], () => string> = {
-  checking: () => t("common.checking"),
-  installed: () => t("common.installed"),
-  unknown: () => t("common.unverified"),
-  missing: () => t("common.notInstalled"),
-  unusable: () => t("settings.providers.cli.unusable"),
-};
-
 /** The page's older text-tone statuses (a colour class) as a chip tone. */
 function chipTone(status: { label: string; tone: string }): {
   label: string;
@@ -318,7 +306,7 @@ function chipTone(status: { label: string; tone: string }): {
 
 function cliStatus(display: PreflightDisplay): { label: string; tone: string } {
   return {
-    label: PREFLIGHT_LABEL[display.key](),
+    label: display.label,
     tone: display.tone === "ok" ? OK_TONE : WARN_TONE,
   };
 }

@@ -28,16 +28,17 @@ const make = (
 
 describe("preflightDisplay", () => {
 	it("tells a probe still running apart from one that could not be asked", () => {
-		expect(preflightDisplay(undefined)).toEqual({ key: "checking", tone: "ok" });
+		expect(preflightDisplay(undefined)).toEqual({ key: "checking", label: t("common.checking"), tone: "ok" });
 		expect(preflightDisplay(null)).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.statusCheckFailed"),
 		});
 	});
 
 	it("calls a ready CLI installed, with no detail beside its path", () => {
-		expect(preflightDisplay(make("ready"))).toEqual({ key: "installed", tone: "ok" });
+		expect(preflightDisplay(make("ready"))).toEqual({ key: "installed", label: t("common.installed"), tone: "ok" });
 	});
 
 	// Regression (2026-08-11): an installed claude showed "Not installed" because
@@ -45,12 +46,14 @@ describe("preflightDisplay", () => {
 	it("does not call a CLI missing when the shell environment could not be read", () => {
 		expect(preflightDisplay(make("environment_timeout"))).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.cli.environmentTimeout", { command: "kimi" }),
 			message: NATIVE,
 		});
 		expect(preflightDisplay(make("environment_failed"))).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.cli.environmentFailed", { command: "kimi" }),
 			message: NATIVE,
@@ -60,12 +63,14 @@ describe("preflightDisplay", () => {
 	it("calls a CLI missing only when it was not found on the shell's PATH", () => {
 		expect(preflightDisplay(make("not_found"))).toEqual({
 			key: "missing",
+			label: t("common.notInstalled"),
 			tone: "warn",
 			detail: t("settings.providers.cli.notFound", { command: "kimi" }),
 			message: NATIVE,
 		});
 		expect(preflightDisplay(make("path_missing"))).toEqual({
 			key: "missing",
+			label: t("common.notInstalled"),
 			tone: "warn",
 			detail: t("settings.providers.cli.outsidePath", { command: "kimi" }),
 			message: NATIVE,
@@ -77,12 +82,14 @@ describe("preflightDisplay", () => {
 		const link = "/opt/homebrew/bin/kimi";
 		expect(preflightDisplay(make("broken_symlink", { commandPath: link }))).toEqual({
 			key: "unusable",
+			label: t("settings.providers.cli.unusable"),
 			tone: "warn",
 			detail: t("settings.providers.cli.brokenLink", { path: link }),
 			message: NATIVE,
 		});
 		expect(preflightDisplay(make("not_executable", { commandPath: link }))).toEqual({
 			key: "unusable",
+			label: t("settings.providers.cli.unusable"),
 			tone: "warn",
 			detail: t("settings.providers.cli.notExecutable", { path: link }),
 			message: NATIVE,
@@ -95,12 +102,14 @@ describe("preflightDisplay", () => {
 	it("does not call a CLI whose --version failed missing, and says how long it waited", () => {
 		expect(preflightDisplay(make("version_timeout"))).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.cli.versionTimeout", { command: "kimi", seconds: 10 }),
 			message: NATIVE,
 		});
 		expect(preflightDisplay(make("version_failed"))).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.cli.versionFailed", { command: "kimi" }),
 			message: NATIVE,
@@ -111,6 +120,7 @@ describe("preflightDisplay", () => {
 	it("reads a status it does not know as unchecked", () => {
 		expect(preflightDisplay(make("future_status" as ProviderPreflightStatus))).toEqual({
 			key: "unknown",
+			label: t("common.unverified"),
 			tone: "warn",
 			detail: t("settings.providers.statusCheckFailed"),
 			message: NATIVE,

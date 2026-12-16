@@ -21,9 +21,13 @@ type PreflightTone = "ok" | "warn";
 
 type NotReadyKey = "unknown" | "missing" | "unusable";
 
+type PreflightKey = "checking" | "installed" | NotReadyKey;
+
 export interface PreflightDisplay {
-	/** 상태 낱말 키 — 호출부가 t()로 옮긴다. */
-	key: "checking" | "installed" | NotReadyKey;
+	/** What the probe said, for decisions such as offering Install. */
+	key: PreflightKey;
+	/** The state word for `key`, in the app's language. */
+	label: string;
 	tone: PreflightTone;
 	/** Why the CLI is not ready, in the app's language. Absent while checking
 	 *  and once ready: the row shows the executable's path then. */
@@ -31,6 +35,17 @@ export interface PreflightDisplay {
 	/** The preflight's own words beneath `detail`, credentials redacted. */
 	message?: string;
 }
+
+/** 상태 낱말. `ready` 불리언만 보던 시절에는 로그인 셸 환경 조회가 시간 안에
+ *  안 끝난 것까지 "설치 안 됨"으로 단언해, 멀쩡히 깔린 CLI를 두고 재설치하러
+ *  가게 만들었다 (2026-08-11 실측). */
+const LABEL: Record<PreflightKey, () => string> = {
+	checking: () => t("common.checking"),
+	installed: () => t("common.installed"),
+	unknown: () => t("common.unverified"),
+	missing: () => t("common.notInstalled"),
+	unusable: () => t("settings.providers.cli.unusable"),
+};
 
 interface NotReady {
 	key: NotReadyKey;
@@ -89,24 +104,26 @@ const NOT_READY: Record<NotReadyStatus, NotReady> = {
 	},
 };
 
+/** What Settings shows for a key: its word, its tone and any sentences. */
+function shown(key: PreflightKey, sentences: Pick<PreflightDisplay, "detail" | "message"> = {}): PreflightDisplay {
+	const tone = key === "checking" || key === "installed" ? "ok" : "warn";
+	return { key, label: LABEL[key](), tone, ...sentences };
+}
+
 export function preflightDisplay(
 	preflight: ProviderPreflight | null | undefined,
 ): PreflightDisplay {
-	if (preflight === undefined) return { key: "checking", tone: "ok" };
+	if (preflight === undefined) return shown("checking");
 	// IPC 자체가 실패한 경우도 "모름"이다 — 물어보지 못한 것과 물어봤는데
 	// 환경을 못 읽은 것은 사용자 입장에서 같은 상태다.
-	if (preflight === null) {
-		return { key: "unknown", tone: "warn", detail: t("settings.providers.statusCheckFailed") };
-	}
-	if (preflight.ready) return { key: "installed", tone: "ok" };
+	if (preflight === null) return shown("unknown", { detail: t("settings.providers.statusCheckFailed") });
+	if (preflight.ready) return shown("installed");
 	// A status this build does not know is not absence either: it never falls
 	// to "not installed".
 	const notReady = NOT_READY[preflight.status as NotReadyStatus] as NotReady | undefined;
 	const message = redactCredentials(preflight.message).trim();
-	return {
-		key: notReady?.key ?? "unknown",
-		tone: "warn",
+	return shown(notReady?.key ?? "unknown", {
 		detail: notReady?.detail(preflight) ?? t("settings.providers.statusCheckFailed"),
 		...(message ? { message } : {}),
-	};
+	});
 }

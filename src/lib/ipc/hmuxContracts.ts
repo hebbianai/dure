@@ -661,9 +661,10 @@ export interface ProviderPreflight {
 	command: string;
 	ready: boolean;
 	status: ProviderPreflightStatus;
-	/** The native side's English diagnostic. A screen leads with `status` in
-	 *  the app's language and shows this beneath it, credentials redacted
-	 *  (preflightDisplay). */
+	/** The native side's English diagnostic. Settings › Agent CLI leads with
+	 *  `status` in the app's language and shows this beneath it, credentials
+	 *  redacted (preflightDisplay); a launch refusal (ProviderPreflightError)
+	 *  still carries it as its error text. */
 	message: string;
 	shell: string;
 	cwd: string;
