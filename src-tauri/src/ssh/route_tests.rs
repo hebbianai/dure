@@ -384,11 +384,13 @@ impl Lab {
     }
 
     /// Whether the listener still has a child, a connection it handles.
+    /// Without pgrep this would wait for nothing, so it fails instead.
     fn handles_a_connection(&self) -> bool {
-        Command::new("pgrep")
+        let listed = Command::new("pgrep")
             .args(["-P", &self.server.id().to_string()])
             .output()
-            .is_ok_and(|listed| !listed.stdout.is_empty())
+            .expect("pgrep lists the sshd listener's children");
+        !listed.stdout.is_empty()
     }
 }
 
