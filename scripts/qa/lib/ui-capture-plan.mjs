@@ -11,7 +11,8 @@ export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/
  * The pages a capture can show. `app` is the whole app over the canned
  * backend; the others are QA browser fixtures that render their components
  * without their driver's steps, at the size their driver uses. A new fixture
- * page becomes capturable with one entry here.
+ * page becomes capturable with one entry here. A page that shows more than one
+ * state by its `?scene=` names them in `scenes`; each is captured.
  */
 export const UI_CAPTURE_FIXTURES = Object.freeze({
   app: {
@@ -48,6 +49,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
     about: "A schedule's trigger, agent and result steps",
+  },
+  "ssh-config-routes": {
+    page: "scripts/qa/ssh-config-routes.fixture.html",
+    viewport: { width: 480, height: 1200 },
+    scenes: ["few", "many", "refused", "narrow", "empty", "dialog", "dialog-refused"],
+    about: "The SSH sidebar's config aliases and the routes they go through; Add Host on one",
   },
   "space-pane-controls": {
     page: "scripts/qa/space-pane-controls.fixture.html",
@@ -93,8 +100,17 @@ export function uiCaptureFixtureList() {
     .join("\n");
 }
 
+/** What a capture of `fixture` shows: each of its scenes (null for a page of
+ * one) in each theme. */
+export function uiCaptureViews(fixture) {
+  return (fixture.scenes ?? [null]).flatMap((scene) =>
+    UI_CAPTURE_THEMES.map((theme) => ({ scene, theme })),
+  );
+}
+
 /** `light.png` for a single capture; `before-light.png` and
- * `after-light.png` for a comparison. */
-export function uiCaptureFileName(stage, theme) {
-  return stage === null ? `${theme}.png` : `${stage}-${theme}.png`;
+ * `after-light.png` for a comparison; a scene's name first, as in
+ * `few-light.png` and `before-few-light.png`. */
+export function uiCaptureFileName(stage, theme, scene = null) {
+  return [stage, scene, theme].filter((part) => part !== null).join("-") + ".png";
 }

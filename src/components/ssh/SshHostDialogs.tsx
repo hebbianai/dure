@@ -8,9 +8,9 @@ import {
   normalizeSshConfigAlias,
   sameSshHostAddress,
   type SshConfigHostDraft,
-  type SshHostAddress,
   sshConfigHostDraft,
   sshConfigRoute,
+  sshHostAddressText,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
@@ -20,7 +20,13 @@ import {
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
+import {
+  readSshConfigAliasRoute,
+  type SshAliasRoute,
+  sshAliasProxyName,
+  sshAliasReach,
+  unfollowableAlias,
+} from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
@@ -59,8 +65,6 @@ import {
 
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
-
-const shownAddress = ({ user, host, port }: SshHostAddress) => `${user}@${host}:${port}`;
 
 export function AddSshHostDialog({
   existing,
@@ -101,7 +105,17 @@ export function AddSshHostDialog({
     alias !== undefined && existing && sshConfigRoute(existing).sshConfigAlias === alias
       ? existing
       : undefined;
-  const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
+  // Where the alias goes now, and why connections can't, where they can't.
+  const [aliasRoute, setAliasRoute] = useState<{
+    route: SshAliasRoute;
+    refusal?: string;
+  }>();
+  const aliasNow =
+    aliasRoute?.route.kind === "follows" ? aliasRoute.route.destination : undefined;
+  const aliasProxy = sshAliasReach(aliasRoute?.route)?.proxy;
+  // A route this computer can't take is said under the route, before Add.
+  const aliasRefused =
+    aliasRoute?.route.kind === "refused" ? aliasRoute.refusal : undefined;
   const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
   const [failedSaves, setFailedSaves] = useState(0);
   const acceptedKeys = useDureAcceptedKeys(existing !== undefined);
@@ -111,22 +125,27 @@ export function AddSshHostDialog({
   // Otherwise connections wait until the new one has been saved here. A save
   // that failed may have found it changed again.
   useEffect(() => {
-    setAliasNow(undefined);
+    setAliasRoute(undefined);
     if (alias === undefined) return;
     let disposed = false;
-    void resolveSshConfigAlias(alias, following && { ...following, auth })
-      .then((now) => {
-        if (disposed || !now) return;
+    void readSshConfigAliasRoute(alias, following && { ...following, auth }).then(
+      (route) => {
+        if (disposed || !route) return;
+        if (route.kind !== "follows") {
+          const refusal = unfollowableAlias(alias, route).message;
+          setAliasRoute({ route, refusal });
+          if (route.kind !== "refused") setError(refusal);
+          return;
+        }
+        const now = route.destination;
         const shown = following && now.accepted ? following : now.address;
-        setAliasNow(now);
+        setAliasRoute({ route });
         setKnownHostsName(shown.knownHostsName);
         setHost(shown.host);
         setPort(String(shown.port));
         setUser(shown.user);
-      })
-      .catch((routeError) => {
-        if (!disposed) setError(errorMessage(routeError));
-      });
+      },
+    );
     return () => {
       disposed = true;
     };
@@ -202,7 +221,7 @@ export function AddSshHostDialog({
     if (!alias || !following || !aliasNow || aliasNow.accepted) {
       return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
     }
-    const previous = shownAddress(following);
+    const previous = sshHostAddressText(following);
     if (!sameSshHostAddress(aliasNow.address, following)) {
       return t("ssh.hostDialog.aliasMoved", { alias, previous });
     }
@@ -345,12 +364,20 @@ export function AddSshHostDialog({
               alias && (
                 <>
                   {aliasSays()}{" "}
+                  {aliasProxy && (
+                    <>
+                      {t("ssh.hostDialog.aliasRoute", {
+                        route: sshAliasProxyName(aliasProxy),
+                      })}{" "}
+                    </>
+                  )}
+                  {aliasRefused && <span className="my-1 block">{aliasRefused}</span>}
                   {following &&
                     aliasNow?.accepted &&
                     !sameSshHostAddress(aliasNow.address, following) && (
                       <>
                         {t("ssh.hostDialog.aliasReaches", {
-                          address: shownAddress(aliasNow.address),
+                          address: sshHostAddressText(aliasNow.address),
                         })}{" "}
                       </>
                     )}
@@ -474,7 +501,9 @@ export function AddSshHostDialog({
           confirmLabel={existing ? t("common.save") : t("common.add")}
           busyLabel={t("common.saving")}
           busy={busy}
-          disabled={!host.trim() || !user.trim() || !parsedPort.ok}
+          disabled={
+            !host.trim() || !user.trim() || !parsedPort.ok || aliasRefused !== undefined
+          }
           onConfirm={() => void submit()}
         />
       </DialogContent>

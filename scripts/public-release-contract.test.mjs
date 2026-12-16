@@ -195,17 +195,22 @@ function signedFiles() {
   return { root, key, encoded, text, manifest, signFile };
 }
 
-const LINUX_FILES = [
+const LINUX_PACKAGES = [
   "Dure_0.2.29_aarch64.AppImage",
   "Dure_0.2.29_amd64.AppImage",
   "Dure_0.2.29_amd64.deb",
   "Dure_0.2.29_arm64.deb",
 ];
+const BACKEND_PAYLOADS = [
+  "Dure_backend_0.2.29_linux_aarch64.tar.gz",
+  "Dure_backend_0.2.29_linux_x86_64.tar.gz",
+];
+const LINUX_FILES = [...LINUX_PACKAGES, ...BACKEND_PAYLOADS];
 
-function signedLinuxPackages(fixture) {
+function signedLinuxPackages(fixture, names = LINUX_FILES) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-release-linux-"));
   roots.push(root);
-  for (const name of LINUX_FILES) {
+  for (const name of names) {
     const bytes = Buffer.from(`test ${name}, not a native package`);
     fs.writeFileSync(path.join(root, name), bytes);
     fs.writeFileSync(path.join(root, `${name}.sig`), fixture.signFile(bytes, name));
@@ -378,6 +383,24 @@ describe("a publish reuses a verify receipt only for the same, unchanged draft",
     expect(reuse(receipt, values)).toEqual({ mismatch: field });
   });
 
+  test("reuses a Linux draft's receipt with both backend payloads or neither, never one", () => {
+    const linuxDraft = (backend) => {
+      const named = releaseAssetNames(tag, { linux: true, backend }).map((name, index) => ({
+        name, size: index + 1, digest: `sha256:${String(index % 10).repeat(64)}`,
+      }));
+      const release = { ...draft, assets: named.map((asset, index) => ({ id: index + 1, ...asset, state: "uploaded" })) };
+      return { named, release };
+    };
+    for (const backend of [true, false]) {
+      const { named, release } = linuxDraft(backend);
+      const receipt = verified({ assets: named, release });
+      expect(reuse(receipt, { linux: true, release })).toEqual({ assets: named });
+    }
+    const { named, release } = linuxDraft(true);
+    const half = named.filter((asset) => !asset.name.startsWith("Dure_backend_0.2.29_linux_x86_64"));
+    expect(reuse(verified({ assets: half, release }), { linux: true, release })).toEqual({ mismatch: "assets" });
+  });
+
   test("names the asset of a draft that changed since the verify", () => {
     const changed = (remote) => ({ release: { ...draft, assets: remote } });
     const [first] = draft.assets;
@@ -433,7 +456,7 @@ describe("only a receipt.json that verify could have written is read", () => {
   });
 });
 
-test("assembles every signed Linux package and one deterministic manifest into the release", () => {
+test("assembles every signed Linux package and backend payload and one deterministic manifest into the release", () => {
   const fixture = signedFiles();
   const linux = signedLinuxPackages(fixture);
   const first = assembled(fixture, linux);
@@ -468,9 +491,31 @@ test("assembles every signed Linux package and one deterministic manifest into t
   expect(inspectReleaseFiles(fixture.root, "v0.2.29", fixture.key).linux).toBe(false);
 });
 
+test("still verifies a release from before the backend payloads, and refuses half of them", () => {
+  const fixture = signedFiles();
+  const before = assembled(fixture, signedLinuxPackages(fixture, LINUX_PACKAGES));
+  const inspected = inspectReleaseFiles(before, "v0.2.29", fixture.key);
+  expect(inspected.linux).toBe(true);
+  expect(inspected.assets.map((asset) => asset.name).filter((name) => name.includes("backend"))).toEqual([]);
+  expect(releaseAssetNames("v0.2.29", { linux: true, backend: false }))
+    .toEqual(inspected.assets.map((asset) => asset.name));
+
+  const half = signedLinuxPackages(fixture, [...LINUX_PACKAGES, BACKEND_PAYLOADS[0]]);
+  expect(() => assembled(fixture, half)).toThrow("release_linux_assets_required");
+  const complete = assembled(fixture);
+  fs.rmSync(path.join(complete, BACKEND_PAYLOADS[1]));
+  fs.rmSync(path.join(complete, `${BACKEND_PAYLOADS[1]}.sig`));
+  expect(() => inspectReleaseFiles(complete, "v0.2.29", fixture.key)).toThrow();
+});
+
 test.each([
   ["a changed Linux package", (root) => fs.appendFileSync(path.join(root, "Dure_0.2.29_arm64.deb"), "changed")],
   ["a missing Linux signature", (root) => fs.rmSync(path.join(root, "Dure_0.2.29_amd64.AppImage.sig"))],
+  ["a changed backend payload", (root) => fs.appendFileSync(path.join(root, "Dure_backend_0.2.29_linux_x86_64.tar.gz"), "changed")],
+  ["a backend payload signed for another file", (root) => fs.copyFileSync(
+    path.join(root, "Dure_backend_0.2.29_linux_aarch64.tar.gz.sig"),
+    path.join(root, "Dure_backend_0.2.29_linux_x86_64.tar.gz.sig"),
+  )],
   ["an extra Linux file", (root) => fs.writeFileSync(path.join(root, "Dure_0.2.29_x86_64.rpm"), "rpm")],
   ["a Linux signature bound to another package", (root) => {
     const file = path.join(root, "latest.json");

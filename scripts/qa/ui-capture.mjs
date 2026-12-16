@@ -20,10 +20,10 @@ import {
   parseUiCaptureArguments,
   UI_CAPTURE_BASE_BRANCHES,
   UI_CAPTURE_FIXTURES,
-  UI_CAPTURE_THEMES,
   UI_CAPTURE_USAGE,
   uiCaptureFileName,
   uiCaptureFixtureList,
+  uiCaptureViews,
 } from "./lib/ui-capture-plan.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
@@ -198,7 +198,7 @@ async function captureCheckout({ browser, root, fixture, stage, outputRoot, cach
   });
   try {
     const shots = [];
-    for (const theme of UI_CAPTURE_THEMES) {
+    for (const { scene, theme } of uiCaptureViews(fixture)) {
       const context = await browser.newContext({
         viewport: fixture.viewport,
         deviceScaleFactor: 2,
@@ -211,11 +211,12 @@ async function captureCheckout({ browser, root, fixture, stage, outputRoot, cach
         const page = await context.newPage();
         const pageErrors = [];
         page.on("pageerror", (error) => pageErrors.push(String(error.message).slice(0, 500)));
-        await openRendered(page, `${origin}/${fixture.page}`);
+        const query = scene === null ? "" : `?scene=${encodeURIComponent(scene)}`;
+        await openRendered(page, `${origin}/${fixture.page}${query}`);
         await showTheme(page, theme);
-        const file = resolve(outputRoot, uiCaptureFileName(stage, theme));
+        const file = resolve(outputRoot, uiCaptureFileName(stage, theme, scene));
         await page.screenshot({ path: file, animations: "disabled" });
-        shots.push({ stage, theme, file: relative(repoRoot, file), pageErrors });
+        shots.push({ stage, scene, theme, file: relative(repoRoot, file), pageErrors });
       } finally {
         await context.close();
       }
@@ -282,7 +283,10 @@ async function main() {
     process.stdout.write(`Captured ${request.fixture}${base ? ` before (${base.slice(0, 12)}) and after` : ""}:\n`);
     for (const shot of shots) process.stdout.write(`  ${shot.file}\n`);
     const errors = shots.flatMap((shot) =>
-      shot.pageErrors.map((message) => `${shot.stage ?? "current"} ${shot.theme}: ${message}`),
+      shot.pageErrors.map(
+        (message) =>
+          `${[shot.stage ?? "current", shot.scene, shot.theme].filter(Boolean).join(" ")}: ${message}`,
+      ),
     );
     if (errors.length > 0) {
       process.stdout.write(

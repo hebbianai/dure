@@ -80,7 +80,7 @@ pub use catalog::{
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh, source_control_status_over_ssh,
     write_session_input_over_ssh,
 };
-pub use catalog::{conversation, session_resolution};
+pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
 pub use error::{ForwardRefusal, SshTransportError};
@@ -95,9 +95,10 @@ pub use managed_broker::{
 };
 pub use route::{
     ConnectCommand, Destination, HostKey, JumpHost, KnownHost, OnFile, OpenSsh, OtherHostKey,
-    Place, PrintedConfig, ProxyStream, RejectedKey, RejectedKeyReport, RouteProcess, SavedHost,
-    ShownKey, SshRoute, Untrusted, filed_in, forget_known_host_lookups, keys_of_one_machine,
-    report_rejected_keys_to, superseded_in_dure, trusted_fingerprints, trusted_keys, types_of,
+    Place, PrintedConfig, ProxyRoute, ProxyStream, RejectedKey, RejectedKeyReport, RouteProcess,
+    SavedHost, ShownKey, SshRoute, Untrusted, filed_in, forget_known_host_lookups,
+    keys_of_one_machine, report_rejected_keys_to, superseded_in_dure, trusted_fingerprints,
+    trusted_keys, types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,

@@ -4657,8 +4657,8 @@ export function startApp(root: HTMLElement): () => void {
         grantedCapabilities: attached.granted_capabilities,
         pasteActive: () => state.screen.kind === "terminal" && liveAttachment(state.screen) === terminal.attachment_id,
         stageClipboardImage: file => stagePastedImage(file, {
-          hubs: Object.values(state.hubSessions), sessionId: session.session_id, terminalEpoch: terminal.terminal_epoch,
-          screenHubId: state.screen.kind === "terminal" && state.screen.source.kind === "hub" ? state.screen.source.id : undefined,
+          hubs: Object.values(state.hubSessions), session, terminalEpoch: terminal.terminal_epoch,
+          screen: state.screen.kind === "terminal" ? { kind: state.screen.source.kind, id: state.screen.source.id } : undefined,
         }),
         onPasteText: text => { commandDraft += text; },
         onUnavailable: (detail, connectionLost) => {

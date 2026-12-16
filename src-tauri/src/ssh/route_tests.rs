@@ -366,12 +366,31 @@ impl Lab {
         Ok(exec_on(&session, "printf routed")?.stdout)
     }
 
+    /// The logins sshd has logged. The listener hands each connection to a
+    /// child of its own, which writes that connection's lines to the log, so
+    /// once the listener has no child left every finished connection is in
+    /// it. A fixed wait instead read 0 where a loaded runner wrote the line
+    /// late. A connection still open keeps its child: then this reads after
+    /// the deadline, when its login, logged before it was let in, is there.
     fn logins(&self) -> usize {
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.handles_a_connection() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::read_to_string(self.path("sshd.log"))
             .unwrap_or_default()
             .matches("Accepted publickey")
             .count()
+    }
+
+    /// Whether the listener still has a child, a connection it handles.
+    /// Without pgrep this would wait for nothing, so it fails instead.
+    fn handles_a_connection(&self) -> bool {
+        let listed = Command::new("pgrep")
+            .args(["-P", &self.server.id().to_string()])
+            .output()
+            .expect("pgrep lists the sshd listener's children");
+        !listed.stdout.is_empty()
     }
 }
 
@@ -1277,6 +1296,32 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     let private = alias_report(&lab, &aliased(&lab, "private.example"));
     assert_eq!(private["host"], "private.example");
     assert_eq!((&private["accepted"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
+}
+
+/// The route the app names for an alias: its jump hosts in order, a command
+/// without its text, or none.
+#[test]
+fn an_alias_report_names_the_route_it_goes_through() {
+    let lab = Lab::start();
+    lab.configure(
+        "Host chain.lab\n ProxyJump jump,ops@second:2200\n\
+         Host commanded.example\n HostName 127.0.0.1\n ProxyCommand nc %h %p\n\
+         Host direct.example\n HostName 127.0.0.1",
+    );
+    let report = |alias: &str| {
+        serde_json::to_value(lab.local().alias_route(alias, None).unwrap()).unwrap()
+    };
+    let chain = report("chain.lab");
+    assert_eq!(
+        chain["proxy"],
+        json!({ "kind": "jump", "hops": ["jump", "ops@second:2200"] })
+    );
+    assert_eq!(chain["refusal"], serde_json::Value::Null);
+    assert_eq!(report("db.lab")["proxy"], json!({ "kind": "jump", "hops": ["jump"] }));
+    assert_eq!(report("commanded.example")["proxy"], json!({ "kind": "command" }));
+    let direct = report("direct.example");
+    assert_eq!(direct["proxy"], serde_json::Value::Null);
+    assert_eq!((&direct["host"], &direct["port"]), (&json!("127.0.0.1"), &json!(22)));
 }
 
 /// A key question about `opts`' Host, as the app asks it: where the Host is

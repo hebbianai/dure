@@ -763,6 +763,7 @@ const handlers: Record<string, Handler> = {
   push_activations: () => undefined,
   push_alert_actions: () => undefined,
   hub_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
+  ssh_stage_session_file: (args): string[] => [`/tmp/dure-demo/${str(record(args, "file"), "fileName")}`],
 };
 
 /** The account each demo session was switched to; absent is the first fixture account. */

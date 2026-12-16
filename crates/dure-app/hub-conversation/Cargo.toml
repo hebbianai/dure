@@ -6,7 +6,7 @@ edition = "2024"
 rust-version = "1.87"
 license = "Apache-2.0"
 publish = false
-description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat by"
+description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat and terminal pastes by"
 
 # Deliberately lean: the phone's wire documents, the provider transcript
 # reader's types and the Hmux Host's observation. The desktop links this, and
@@ -22,10 +22,9 @@ hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = fa
 # A picture a message attached as a file goes back to the phone in base64
 # (`attached_picture`).
 base64 = "0.23"
-
-[target.'cfg(unix)'.dependencies]
-# The descriptor walk a picture attached as a file is opened by, and the
-# Dure home's read-only rule (libc only).
+# The descriptor walk a picture attached as a file is opened by (Unix), the
+# Dure home's read-only rule (Unix), and the private folder and disk floor a
+# pasted picture is saved by (`paste`).
 dure-private-files = { path = "../private-files" }
 
 [dev-dependencies]

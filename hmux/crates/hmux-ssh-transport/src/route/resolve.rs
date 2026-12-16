@@ -7,7 +7,9 @@
 
 use super::known_host::entry_of;
 use super::process;
-use super::{Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, SavedHost};
+use super::{
+    Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, ProxyRoute, SavedHost,
+};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::path::PathBuf;
@@ -29,10 +31,11 @@ pub(super) enum Proxy {
 }
 
 impl Proxy {
-    pub(super) fn description(&self) -> String {
+    /// The route as the configuration names it.
+    pub(super) fn route(&self) -> ProxyRoute {
         match self {
-            Self::Jump(hops) => format!("ProxyJump {hops}"),
-            Self::Command(_) => "ProxyCommand".to_string(),
+            Self::Jump(hops) => ProxyRoute::Jump(hops.split(',').map(str::to_string).collect()),
+            Self::Command(_) => ProxyRoute::Command,
         }
     }
 }
@@ -629,6 +632,19 @@ mod tests {
         );
         let none = format!("{RESOLVED}proxyjump none\nproxycommand none\n");
         assert_eq!(parse(&none).unwrap().proxy, None);
+    }
+
+    #[test]
+    fn names_the_route_by_its_hops_and_never_by_its_command() {
+        let jump = Proxy::Jump("bob@bastion:2200,second".into()).route();
+        assert_eq!(
+            jump,
+            ProxyRoute::Jump(vec!["bob@bastion:2200".into(), "second".into()])
+        );
+        assert_eq!(jump.to_string(), "ProxyJump bob@bastion:2200,second");
+        let command = Proxy::Command("nc -X 5 -x proxy:1080 %h %p".into()).route();
+        assert_eq!(command, ProxyRoute::Command);
+        assert_eq!(command.to_string(), "ProxyCommand");
     }
 
     #[test]

@@ -11,7 +11,7 @@ import {
   buildUnifiedListing,
   hubKnowing,
   type HubSessions,
-  pasteDestination,
+  pasteRoutes,
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import type { Holder } from "./hostAccounts";
@@ -269,24 +269,23 @@ describe("a full Host's own hub's rows", () => {
    *  first, as for any screen. */
   it("take a picture pasted into their screen at the Host's own row", () => {
     const hostSession = session("s-1", { paste_images: true, box_id: "this-laptop", workspace_id: "w-host" });
+    const screen = { kind: "hub" as const, id: HOST.hubId };
     expect(
-      pasteDestination({
-        hubs: [host(true, [hostSession])],
-        sessionId: "s-1",
-        terminalEpoch: "t-1",
-        screenHubId: HOST.hubId,
-      }),
-    ).toEqual({
-      hubId: HOST.hubId,
-      at: { boxId: "this-laptop", workspaceId: "w-host", terminalEpoch: "t-1" },
-    });
+      pasteRoutes({ hubs: [host(true, [hostSession])], session: hostSession, terminalEpoch: "t-1", screen }),
+    ).toEqual([
+      {
+        via: "hub",
+        hubId: HOST.hubId,
+        at: { boxId: "this-laptop", workspaceId: "w-host", terminalEpoch: "t-1" },
+      },
+    ]);
     expect(
-      pasteDestination({
+      pasteRoutes({
         hubs: [host(true, [hostSession]), laptop([session("s-1")])],
-        sessionId: "s-1",
+        session: hostSession,
         terminalEpoch: "t-1",
-        screenHubId: HOST.hubId,
+        screen,
       }),
-    ).toEqual({ hubId: "SHA256:laptop" });
+    ).toEqual([{ via: "hub", hubId: "SHA256:laptop" }]);
   });
 });
