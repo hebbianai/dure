@@ -36,9 +36,19 @@ use std::time::Duration;
 /// update before a paste goes to it.
 pub const SERVER_UPDATE_REQUIRED: &str = "session_file_server_update_required";
 
-/// The longest a paste to a server may take, from dial to answer: up to
-/// 10 MiB over a phone's link.
-const SERVER_PASTE_TIMEOUT: Duration = Duration::from_secs(60);
+/// What a paste to a server may take besides its upload: the dial, the
+/// handshake, and the server saving it and giving it to the session.
+const SERVER_PASTE_BASE: Duration = Duration::from_secs(30);
+
+/// The slowest upload a paste waits for: 64 KiB a second, a weak mobile
+/// link. The largest picture then has almost three minutes.
+const SLOWEST_UPLOAD_BYTES_PER_SECOND: u64 = 64 * 1024;
+
+/// The longest a paste of `bytes` to a server may take, from dial to answer.
+fn server_paste_timeout(bytes: usize) -> Duration {
+    SERVER_PASTE_BASE
+        + Duration::from_secs((bytes as u64).div_ceil(SLOWEST_UPLOAD_BYTES_PER_SECOND))
+}
 
 /// The session a paste names, at the terminal this phone is attached to:
 /// given where the catalog entry carries `paste_images`.
@@ -209,20 +219,19 @@ pub async fn ssh_stage_session_file(
             relay::gateway_command(),
         )?
         .with_controller_gateway();
-        stage_session_file_over_ssh(config, &request, &framed, SERVER_PASTE_TIMEOUT).map_err(
-            |error| {
-                if error.is_unsupported_protocol_version() {
-                    crate::CommandError {
-                        code: SERVER_UPDATE_REQUIRED.into(),
-                        message: format!(
-                            "The Dure CLI on this server cannot take pasted pictures yet: {error}"
-                        ),
-                    }
-                } else {
-                    crate::CommandError::from(error)
+        let timeout = server_paste_timeout(framed.len());
+        stage_session_file_over_ssh(config, &request, &framed, timeout).map_err(|error| {
+            if error.is_unsupported_protocol_version() {
+                crate::CommandError {
+                    code: SERVER_UPDATE_REQUIRED.into(),
+                    message: format!(
+                        "The Dure CLI on this server cannot take pasted pictures yet: {error}"
+                    ),
                 }
-            },
-        )
+            } else {
+                crate::CommandError::from(error)
+            }
+        })
     })
     .await
     .map_err(|error| crate::CommandError {
@@ -342,6 +351,18 @@ mod tests {
 
         let refused = server_paste(&listed(), "t".into(), &file(b"%PDF-1.7")).unwrap_err();
         assert_eq!(refused.code, "session_file_refused");
+    }
+
+    /// A larger picture gets longer to go, at the slowest link a paste waits
+    /// for.
+    #[test]
+    fn a_server_paste_waits_as_long_as_its_upload_needs() {
+        assert_eq!(server_paste_timeout(0), SERVER_PASTE_BASE);
+        assert_eq!(
+            server_paste_timeout(10 * 1024 * 1024),
+            SERVER_PASTE_BASE + Duration::from_secs(160)
+        );
+        assert!(server_paste_timeout(1) > SERVER_PASTE_BASE);
     }
 
     /// What the computer would refuse never leaves the phone, and says why.

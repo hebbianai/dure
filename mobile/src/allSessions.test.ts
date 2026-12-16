@@ -303,13 +303,15 @@ describe("pasteRoutes", () => {
   it("goes only to the computer that saves the paste itself, at the attached terminal", () => {
     const hubs = listing(hubSession("s-1", { paste_images: true, workspace_id: "ws-9" }));
 
-    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
+    const saved = [
       {
         via: "hub",
         hubId: "SHA256:a",
         at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" },
       },
-    ]);
+    ];
+    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual(saved);
+    expect(pasteRoutes(pasted(hubs, { kind: "hub", id: "SHA256:b" }))).toEqual(saved);
   });
 
   /** A server the phone reached itself comes first; a computer that lists it stages it if that server is too old. */

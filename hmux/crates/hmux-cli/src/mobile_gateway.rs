@@ -99,6 +99,7 @@ use crate::CliError;
 use clap::Args;
 mod conversation;
 mod downstream;
+mod fenced;
 mod session_paste;
 #[cfg(test)]
 use downstream::relay_downstream_body;

@@ -6,7 +6,7 @@ edition = "2024"
 rust-version = "1.87"
 license = "Apache-2.0"
 publish = false
-description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat by"
+description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat and terminal pastes by"
 
 # Deliberately lean: the phone's wire documents, the provider transcript
 # reader's types and the Hmux Host's observation. The desktop links this, and

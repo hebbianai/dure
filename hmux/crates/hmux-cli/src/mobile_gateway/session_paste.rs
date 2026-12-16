@@ -27,19 +27,17 @@
 //! - **No path or name** comes from the phone. This box names the file by
 //!   the type its bytes show.
 
-use super::{GatewayRefusal, GatewayRole, local_fence, validate_gateway_identifier};
+use super::fenced::{Miss, RequestRefusal, exact_session};
+use super::{GatewayRefusal, GatewayRole};
 use dure_hub_conversation::paste;
 use dure_hub_protocol::prompt_image::PromptImageHeader;
 use dure_hub_protocol::session_file::SessionFileResult;
-use hmux_client::{LocalSessionCatalog, SessionSelector};
+use hmux_client::LocalSessionCatalog;
 use hmux_host::local_protocol::{ErrorCode, RetryPosture, SessionFence};
 use std::io::Read;
 
 pub(super) type StageSessionFileRequest =
     hmux_ssh_transport::session_paste::StageSessionFileRequest<PromptImageHeader>;
-
-/// The gateway's own typed refusal: an unusable or out-of-scope request.
-type RequestRefusal = (GatewayRefusal, RetryPosture);
 
 /// Why a paste was not taken: the gateway's own refusal, or an answer about
 /// the session.
@@ -77,6 +75,11 @@ pub(super) fn stage_session_file(
     }
 }
 
+/// Whether this box gives a saved file to a session's program: on Unix only.
+/// Elsewhere a path could name another machine's file once the terminal runs
+/// SSH, so a paste is refused before its picture is read or saved.
+const ROUTES_FILES: bool = cfg!(unix);
+
 /// Whether `role` may paste into the session `expected` names, which must
 /// still run the process the phone is attached to.
 fn admit(
@@ -86,60 +89,33 @@ fn admit(
     pinned_session: Option<&str>,
     pinned_workspace: Option<&str>,
 ) -> Result<(), NotTaken> {
-    let refused = |code, message: &str| {
-        NotTaken::Request((GatewayRefusal::new(code, message), RetryPosture::Never))
-    };
-    for (label, value) in [
-        ("session id", expected.session_id.as_str()),
-        ("workspace id", expected.workspace_id.as_str()),
-        ("runner principal", expected.runner_principal.as_str()),
-        ("runner instance", expected.runner_instance.as_str()),
-        ("host instance id", expected.host_instance_id.as_str()),
-        ("terminal epoch", expected.terminal_epoch.as_str()),
-    ] {
-        if validate_gateway_identifier(label, value, 256).is_err() {
-            return Err(refused(
-                ErrorCode::IdentityMismatch,
-                &format!("the paste's {label} is invalid"),
-            ));
-        }
-    }
-    if pinned_session.is_some_and(|pinned| pinned != expected.session_id)
-        || pinned_workspace.is_some_and(|pinned| pinned != expected.workspace_id)
-    {
-        return Err(refused(
-            ErrorCode::AuthorizationDenied,
-            "the paste is outside this gateway's pinned scope",
-        ));
-    }
     if role != GatewayRole::Controller {
-        return Err(refused(
-            ErrorCode::AuthorizationDenied,
-            "this pairing may watch this server's sessions but not paste into them",
-        ));
+        return Err(NotTaken::Request((
+            GatewayRefusal::new(
+                ErrorCode::AuthorizationDenied,
+                "this pairing may watch this server's sessions but not paste into them",
+            ),
+            RetryPosture::Never,
+        )));
     }
-    let descriptor = match catalog.find(&SessionSelector::new(
-        &expected.session_id,
-        Some(expected.workspace_id.clone()),
-    )) {
-        Ok(descriptor) => descriptor,
-        Err(error) if error.is_session_absent() => {
-            return Err(NotTaken::Answer(SessionFileResult::refused(
-                "This server serves no such session",
-            )));
-        }
-        Err(error) => {
-            return Err(NotTaken::Answer(SessionFileResult::refused(format!(
-                "Could not find the session ({})",
-                error.code()
-            ))));
-        }
-    };
-    match local_fence(&descriptor) {
-        Ok(local) if expected.ensure_matches(&local).is_ok() => Ok(()),
-        _ => Err(NotTaken::Answer(SessionFileResult::refused(
-            "The session's process changed since this terminal was opened. Open it again",
-        ))),
+    let refused = |detail: String| Err(NotTaken::Answer(SessionFileResult::refused(detail)));
+    match exact_session(
+        catalog,
+        "paste",
+        expected,
+        &[],
+        pinned_session,
+        pinned_workspace,
+    )
+    .map_err(NotTaken::Request)?
+    {
+        Ok(_) if ROUTES_FILES => Ok(()),
+        Ok(_) => refused("This server cannot give a pasted picture to a session".into()),
+        Err(Miss::Absent) => refused("This server serves no such session".into()),
+        Err(Miss::Unlisted(code)) => refused(format!("Could not find the session ({code})")),
+        Err(Miss::Unreadable | Miss::Changed) => refused(
+            "The session's process changed since this terminal was opened. Open it again".into(),
+        ),
     }
 }
 
@@ -153,7 +129,10 @@ fn route(
 ) -> Result<Vec<String>, String> {
     hmux_client::session_files::route_files(
         catalog,
-        &SessionSelector::new(&expected.session_id, Some(expected.workspace_id.clone())),
+        &hmux_client::SessionSelector::new(
+            &expected.session_id,
+            Some(expected.workspace_id.clone()),
+        ),
         &expected.terminal_epoch,
         paths,
     )

@@ -52,8 +52,8 @@ const SERVER_UPDATE_REQUIRED = "session_file_server_update_required";
 /**
  * Save a picture pasted into a session's terminal by the first of its
  * [`pasteRoutes`] that takes it, and answer the path to type. Only a server
- * that needs updating gives way to the next route; any other refusal is the
- * answer.
+ * that needs updating gives way to the next route, and says so when it is
+ * the last; any other refusal is the answer.
  */
 export async function stagePastedImage(
 	file: DroppedFilePayload,
@@ -65,7 +65,8 @@ export async function stagePastedImage(
 		try {
 			return await stageVia(route, file, pasted);
 		} catch (error) {
-			if (index === routes.length - 1 || errorCode(error) !== SERVER_UPDATE_REQUIRED) throw error;
+			if (errorCode(error) !== SERVER_UPDATE_REQUIRED) throw error;
+			if (index === routes.length - 1) throw new Error(t("terminal.paste.updateServer"));
 		}
 	}
 	throw new Error(t("terminal.paste.desktopRequired"));

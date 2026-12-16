@@ -53,6 +53,7 @@ export const ko: Record<string, string> = {
   "terminal.paste.imageTooLarge": "이미지는 10MB 이하여야 합니다.",
   "terminal.paste.uploading": "이미지 전송 중…",
   "terminal.paste.desktopRequired": "이미지를 붙여넣으려면 이 세션에 연결된 Dure 데스크톱과 페어링해야 합니다.",
+  "terminal.paste.updateServer": "이 서버의 Dure CLI를 업데이트하면 여기에 이미지를 붙여넣을 수 있습니다.",
   "spaces.empty.noMatches": "일치하는 스페이스가 없습니다",
   "agents.status.approvalRequired": "승인 필요",
   "agents.status.signedOut": "로그아웃됨",

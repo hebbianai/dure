@@ -185,6 +185,13 @@ describe("staging a pasted picture", () => {
 			["hub_stage_session_file", { id: "SHA256:a", sessionId: "s-1", file, at: null }],
 		]);
 
+		// A server that needs updating says so when nothing is left to try.
+		invoked.mockClear();
+		invoked.mockRejectedValueOnce({ code: "session_file_server_update_required", message: "old" });
+		await expect(stagePastedImage(file, { ...pasted, hubs: [] })).rejects.toThrow(
+			t("terminal.paste.updateServer"),
+		);
+
 		// Any other refusal is the answer.
 		invoked.mockClear();
 		const refused = { code: "session_file_refused", message: "No such session" };
