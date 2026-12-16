@@ -781,11 +781,15 @@ impl TerminalReplay {
     /// their brief, so draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
+        self.input_reserved_for_person_at(Instant::now())
+    }
+
+    pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.has_open_provider_prompt()
             || self.terminal_dialog_open()
             || self.first_run_prompt_may_show()
-            || self.fresh_prompt_on_its_way()
+            || self.fresh_prompt_on_its_way(now)
     }
 
     /// Records that a bare Escape reached the PTY. While the provider reports

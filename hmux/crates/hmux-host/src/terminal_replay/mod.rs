@@ -677,7 +677,7 @@ pub struct TerminalReplay {
     input_before_provider_report: bool,
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
-    held_fresh_prompt: Option<AgentPromptKey>,
+    held_fresh_prompt: Option<held_brief::HeldBrief>,
     /// Writes of a fresh brief that wait for the agent's start or are being
     /// written; see `held_brief`.
     awaited_fresh_prompts: usize,

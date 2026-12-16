@@ -159,7 +159,9 @@ fn a_send_during_the_question_waits_and_follows_the_held_brief() {
 
 /// The person answers while the brief's own sender still waits for the
 /// start: both writes wake on the provider's report, and the brief still
-/// goes first.
+/// goes first. The sender waits at most the client's cap
+/// (`MAX_AGENT_PROMPT_ADMISSION_WAIT_MS`); on a slow runner the brief may be
+/// held by then, which goes first as well.
 #[test]
 fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     let account = tempfile::tempdir().unwrap();
@@ -169,8 +171,8 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     let mut surface = fixture.surface();
     let brief = thread::spawn(move || {
         let delivery = surface
-            .send_or_hold_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(20))
-            .map(|delivery| matches!(delivery, FreshAgentPromptDelivery::Written(_)))
+            .send_or_hold_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(10))
+            .map(drop)
             .map_err(|error| error.code().to_string());
         let _ = surface.detach();
         delivery
@@ -184,8 +186,8 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
     fixture.report_waiting_with_identity(None);
     assert_eq!(
         brief.join().unwrap(),
-        Ok(true),
-        "the brief's sender writes it"
+        Ok(()),
+        "the brief is written or held"
     );
     assert_the_brief_then_the_send(&fixture, sender, &send_finished);
     fixture.stop("first-run-send-waiting");

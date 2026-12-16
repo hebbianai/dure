@@ -1,8 +1,9 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hmux_host::local_protocol::OperationReceiptReason;
-use hmux_host::terminal_replay::AgentPromptAdmission;
+use hmux_host::local_protocol::{OperationReceiptReason, SessionFence};
+use hmux_host::session_host::SessionHost;
+use hmux_host::terminal_replay::{AgentPromptAdmission, AgentPromptTarget};
 
 use crate::Result;
 
@@ -46,6 +47,24 @@ pub(crate) struct AgentPromptPublicationPermit<'a> {
     signal: &'a AgentPromptAdmissionSignal,
 }
 
+/// A sender's write of a fresh brief, which the Host counts while it lasts
+/// (`SessionHost::fresh_prompt_write_began`): a sender's guarded write waits
+/// for the brief to go first. Its end wakes the writes that wait.
+pub(crate) struct FreshPromptWrite<'a> {
+    signal: &'a AgentPromptAdmissionSignal,
+    host: &'a Mutex<SessionHost>,
+    fence: &'a SessionFence,
+}
+
+impl Drop for FreshPromptWrite<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut host) = self.host.lock() {
+            host.fresh_prompt_write_ended(self.fence);
+        }
+        self.signal.notify();
+    }
+}
+
 impl Drop for AgentPromptPublicationPermit<'_> {
     fn drop(&mut self) {
         let Ok(mut state) = self.signal.state.lock() else {
@@ -64,6 +83,26 @@ impl AgentPromptAdmissionSignal {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.revision = state.revision.wrapping_add(1);
         self.changed.notify_all();
+    }
+
+    /// Counts a write to `target` in the Host while the returned guard
+    /// lives, when it is a fresh brief; see `FreshPromptWrite`. A Host that
+    /// cannot count it refuses the write itself, under its own checks.
+    pub(crate) fn fresh_prompt_write<'a>(
+        &'a self,
+        host: &'a Mutex<SessionHost>,
+        fence: &'a SessionFence,
+        target: &AgentPromptTarget,
+    ) -> Option<FreshPromptWrite<'a>> {
+        if !target.is_fresh() {
+            return None;
+        }
+        host.lock().ok()?.fresh_prompt_write_began(fence).ok()?;
+        Some(FreshPromptWrite {
+            signal: self,
+            host,
+            fence,
+        })
     }
 
     pub(crate) fn begin_publication(&self) -> Result<AgentPromptPublicationPermit<'_>> {

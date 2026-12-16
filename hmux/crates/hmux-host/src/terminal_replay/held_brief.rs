@@ -14,9 +14,30 @@
 //! (`input_reserved_for_person`): while one of its writes waits for the start
 //! or the Host holds it, `dure send` waits too. Written first, that text
 //! would take the brief's one attempt, or reach a start still converging.
+//! Before the provider's first report a held brief does so only while the
+//! start still moves (`HELD_BRIEF_START_GRACE`), so a provider that never
+//! reports keeps its brief but not its terminal.
 
 use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
 use crate::local_protocol::AgentRuntimeLifecycle;
+use std::time::{Duration, Instant};
+
+/// Before the provider's first report, how long a held brief keeps senders'
+/// other writes back after the agent's start last moved: the hold began, or
+/// the program changed its status. Once the program is past its dialogs and
+/// first-run questions, its provider reports its start within about a second
+/// (Claude Code about half a second after its prompt shows), and the brief
+/// goes first. A provider that never reports, such as one whose hooks fail,
+/// leaves the terminal to senders again; its brief stays held.
+pub(super) const HELD_BRIEF_START_GRACE: Duration = Duration::from_secs(10);
+
+/// A brief the Host holds: its text, and when the agent's start last moved
+/// while it waited.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct HeldBrief {
+    key: AgentPromptKey,
+    start_moved_at: Instant,
+}
 
 /// What asking the Host to hold a fresh brief found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,13 +53,32 @@ pub enum FreshPromptHold {
 impl TerminalReplay {
     /// Holds the fresh brief whose text gives `key`; see the module.
     pub fn hold_fresh_prompt(&mut self, key: AgentPromptKey) -> FreshPromptHold {
+        self.hold_fresh_prompt_at(key, Instant::now())
+    }
+
+    pub(super) fn hold_fresh_prompt_at(
+        &mut self,
+        key: AgentPromptKey,
+        now: Instant,
+    ) -> FreshPromptHold {
         match self.held_fresh_prompt {
             None => {
-                self.held_fresh_prompt = Some(key);
+                self.held_fresh_prompt = Some(HeldBrief {
+                    key,
+                    start_moved_at: now,
+                });
                 FreshPromptHold::Started
             }
-            Some(held) if held == key => FreshPromptHold::AlreadyHeld,
+            Some(held) if held.key == key => FreshPromptHold::AlreadyHeld,
             Some(_) => FreshPromptHold::Taken,
+        }
+    }
+
+    /// The program changed its status: the start of an agent whose brief is
+    /// held moved, and the brief keeps the terminal for another grace.
+    pub(super) fn held_brief_start_moved(&mut self, now: Instant) {
+        if let Some(held) = &mut self.held_fresh_prompt {
+            held.start_moved_at = now;
         }
     }
 
@@ -58,10 +98,16 @@ impl TerminalReplay {
         self.awaited_fresh_prompts = self.awaited_fresh_prompts.saturating_sub(1);
     }
 
-    /// Whether a fresh brief is on its way: a write of it waits for the
-    /// start or is being written, or the Host holds it. See the module.
-    pub(super) fn fresh_prompt_on_its_way(&self) -> bool {
-        self.awaited_fresh_prompts != 0 || self.held_fresh_prompt.is_some()
+    /// Whether a fresh brief is on its way at `now`: a write of it waits for
+    /// the start or is being written, or the Host holds it while the provider
+    /// has reported its start or the start moved within its grace. See the
+    /// module.
+    pub(super) fn fresh_prompt_on_its_way(&self, now: Instant) -> bool {
+        self.awaited_fresh_prompts != 0
+            || self.held_fresh_prompt.is_some_and(|held| {
+                self.provider_reported
+                    || now.saturating_duration_since(held.start_moved_at) < HELD_BRIEF_START_GRACE
+            })
     }
 
     /// Whether a fresh brief for `target` can no longer be admitted in this
