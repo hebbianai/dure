@@ -2,10 +2,12 @@
  * The chat view of one agent session, as pure logic (#361).
  *
  * The phone reads the agent's provider conversation through the paired
- * computer (`ConversationTranscriptV1`) and types into it through the Host's
- * prompt admission (`AgentPromptV1`): at an idle prompt, and during a turn
- * where the computer offers it ([`promptAdmission`]). It observes the running
- * agent; it never takes it over, and the terminal stays one tap away.
+ * computer (`ConversationTranscriptV1`), or from a server it reaches over
+ * SSH, and types into it through the Host's prompt admission
+ * (`AgentPromptV1`): at an idle prompt, and during a turn where the computer
+ * or the server's Host offers it ([`promptAdmission`]). It observes the
+ * running agent; it never takes it over, and the terminal stays one tap
+ * away.
  *
  * Everything here is a function of its input so it can be tested without a
  * DOM or a computer; `chatView.ts` draws it.
@@ -17,6 +19,7 @@ import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
@@ -61,6 +64,24 @@ const SERVER_CHAT_CAPABILITIES = [
   "provider_conversation_identity_v1",
   "agent_prompt_v1",
 ] as const;
+
+/**
+ * What a session on a server this phone reaches over SSH offers the chat
+ * besides a prompt at an idle agent: one during a turn (#2007), where the
+ * provider adapter declares its prompt takes typed input while it works and
+ * the session's Host negotiates `agent_prompt_while_working_v1`. The phone
+ * is that Host's client, so it reads the adapter table's projection itself,
+ * as the desktop composer does for its own Hosts; a computer's catalog says
+ * the same through `prompt_while_working` ([`hubChatOffers`]). The Host
+ * still admits or refuses each prompt.
+ */
+export function serverChatOffers(session: Pick<RemoteSession, "provider_id" | "capabilities">): {
+  readonly promptWhileWorking: boolean;
+} {
+  return {
+    promptWhileWorking: agentInputWhileWorking(session.provider_id, session.capabilities) === "accepted",
+  };
+}
 
 /**
  * What a computer's catalog row offers the chat besides a prompt at an idle
@@ -166,8 +187,9 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
  * When a prompt from the phone goes to the agent (#863), mirroring the Host's
  * admission: at an idle prompt or once the agent's turn ended with only
  * background work left running, as a new prompt; or during a turn when the
- * computer asks the Host to take it then (`whileWorking`, the catalog's
- * `prompt_while_working`) and the program itself reports it works — the Host
+ * computer or the phone itself asks the Host to take it then (`whileWorking`:
+ * the catalog's `prompt_while_working`, or [`serverChatOffers`] for a
+ * server) and the program itself reports it works — the Host
  * admits nothing else during a turn, so a dialog the program has open never
  * takes the text.
  *

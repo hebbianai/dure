@@ -21,6 +21,7 @@ import {
   sentPrompt,
   sentPicturePaths,
   sentPromptSettled,
+  serverChatOffers,
   SILENT_CLOSES_BEFORE_UPDATE,
   transcriptFailure,
 } from "./chat";
@@ -81,28 +82,31 @@ describe("the default view", () => {
   });
 });
 
+/** An agent session as a server's listing names it. */
+const serverAgent = (overrides: Partial<RemoteSession> = {}): RemoteSession => ({
+  session_id: "session-1",
+  session_name: null,
+  workspace_id: "workspace-1",
+  session_class: "managed",
+  lifecycle: "ready",
+  provider_id: "claude",
+  runner_principal: "server-user",
+  runner_instance: "runner-1",
+  channel_epoch: "1",
+  host_instance_id: "host-1",
+  terminal_epoch: "terminal-1",
+  capabilities: [
+    "terminal_surface_v1",
+    "agent_runtime_state_v1",
+    "provider_conversation_identity_v1",
+    "agent_prompt_v1",
+  ],
+  ready: true,
+  ...overrides,
+});
+
 describe("offersServerChat", () => {
-  const agent = (overrides: Partial<RemoteSession> = {}): RemoteSession => ({
-    session_id: "session-1",
-    session_name: null,
-    workspace_id: "workspace-1",
-    session_class: "managed",
-    lifecycle: "ready",
-    provider_id: "claude",
-    runner_principal: "server-user",
-    runner_instance: "runner-1",
-    channel_epoch: "1",
-    host_instance_id: "host-1",
-    terminal_epoch: "terminal-1",
-    capabilities: [
-      "terminal_surface_v1",
-      "agent_runtime_state_v1",
-      "provider_conversation_identity_v1",
-      "agent_prompt_v1",
-    ],
-    ready: true,
-    ...overrides,
-  });
+  const agent = serverAgent;
 
   it("offers Chat for a managed Claude Code or Codex agent whose Host can serve it", () => {
     expect(offersServerChat(agent())).toBe(true);
@@ -121,6 +125,21 @@ describe("offersServerChat", () => {
       const capabilities = agent().capabilities.filter((capability) => capability !== missing);
       expect(offersServerChat(agent({ capabilities }))).toBe(false);
     }
+  });
+});
+
+describe("serverChatOffers", () => {
+  const whileWorking = [...serverAgent().capabilities, "agent_prompt_while_working_v1"];
+
+  it("takes a message during a turn where the adapter declares it and the server's Host negotiates it", () => {
+    expect(serverChatOffers(serverAgent({ capabilities: whileWorking })).promptWhileWorking).toBe(true);
+  });
+
+  it("keeps a Host that predates it, and providers the adapter keeps idle-only, at the ready prompt", () => {
+    expect(serverChatOffers(serverAgent()).promptWhileWorking).toBe(false);
+    expect(serverChatOffers(serverAgent({ provider_id: "codex", capabilities: whileWorking })).promptWhileWorking).toBe(
+      false,
+    );
   });
 });
 
