@@ -237,7 +237,7 @@ describe("readDiffReview on an SSH Host", () => {
 		expect(captures()).toBe(1);
 	});
 
-	it("lets overlapping first reads share the target the store kept", async () => {
+	it("shares one capture between overlapping first reads", async () => {
 		const request = { reviewId: "review-ssh-overlap", path: worktree() };
 
 		const [left, right] = await Promise.all([
@@ -247,6 +247,7 @@ describe("readDiffReview on an SSH Host", () => {
 
 		expect(left.target).toBe(right.target);
 		expect(stored.get("review-ssh-overlap")).toBe(left.target);
+		expect(captures()).toBe(1);
 	});
 
 	it("says a Host could not be reached, and captures again on the next read", async () => {

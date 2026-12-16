@@ -10,9 +10,10 @@ import { useStore } from "@/store";
  *  diff view ui prefs that seed the pane's local view state. */
 export function useDiffPanelState(legacyAgentId: string | undefined) {
   const legacyAgent = useStore((s) => s.agents.find((a) => a.id === legacyAgentId));
-  // Where the review's git runs: the agent project's SSH Host, or null for
-  // this computer. A primitive, so a project update that keeps the Host does
-  // not read the review again.
+  // Where a review with no stored target yet captures one: the agent
+  // project's SSH Host, or null for this computer. A stored target is read
+  // where it was captured. A primitive, so a project update that keeps the
+  // Host does not read the review again.
   const sshHostId = useStore((s) => {
     const project = s.projects.find((p) => p.id === legacyAgent?.projectId);
     return project?.kind === "ssh" ? (project.sshHostId ?? "") : null;

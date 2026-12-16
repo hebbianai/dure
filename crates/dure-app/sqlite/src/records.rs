@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use dure_app::{
     AgentIdV1, AgentRecordV1, DomainStoreErrorV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
     ReviewIdV1, ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    ReviewTargetSweepReceiptV1, RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1,
-    WorkspaceRecordV1,
+    ReviewTargetSweepReceiptV1, RuntimeKindIdV1, SessionBindingRecordV1, SshHostIdV1,
+    WorkspaceIdV1, WorkspaceRecordV1,
 };
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool};
@@ -336,7 +336,7 @@ pub(crate) async fn create_review_target(
                 .bind(&record.source_session_id)
                 .bind(record.feedback_agent_id.as_ref().map(AgentIdV1::as_str))
                 .bind(record.created_at_ms)
-                .bind(&record.ssh_host_id)
+                .bind(record.ssh_host_id.as_ref().map(SshHostIdV1::as_str))
                 .execute(&mut *connection)
                 .await
                 .map_err(|error| map_sqlx("create_review_target", error))?;
@@ -591,6 +591,11 @@ pub(crate) async fn session_binding_on(
 }
 
 fn review_target_from_row(row: SqliteRow) -> Result<ReviewTargetRecordV1, DomainStoreErrorV1> {
+    let ssh_host_id = row
+        .try_get::<Option<String>, _>("ssh_host_id")
+        .map_err(|error| corrupt_row("review_targets", error))?
+        .map(|value| durable_id("review_targets.ssh_host_id", value, SshHostIdV1::new))
+        .transpose()?;
     let feedback_agent_id = row
         .try_get::<Option<String>, _>("feedback_agent_id")
         .map_err(|error| corrupt_row("review_targets", error))?
@@ -603,9 +608,7 @@ fn review_target_from_row(row: SqliteRow) -> Result<ReviewTargetRecordV1, Domain
                 .map_err(|error| corrupt_row("review_targets", error))?,
             ReviewIdV1::new,
         )?,
-        ssh_host_id: row
-            .try_get("ssh_host_id")
-            .map_err(|error| corrupt_row("review_targets", error))?,
+        ssh_host_id,
         worktree_path: row
             .try_get("worktree_path")
             .map_err(|error| corrupt_row("review_targets", error))?,

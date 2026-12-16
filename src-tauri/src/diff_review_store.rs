@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dure_app::{
     AgentIdV1, DomainStore, DomainStoreErrorV1, ReviewIdV1, ReviewTargetRecordV1,
     ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
+    SshHostIdV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Serialize;
@@ -79,7 +80,7 @@ impl ReviewOrigin {
     /// computer.
     fn target(
         self,
-        ssh_host_id: Option<String>,
+        ssh_host_id: Option<SshHostIdV1>,
         captured: CapturedReviewTarget,
     ) -> Result<ReviewTargetRecordV1, String> {
         Ok(ReviewTargetRecordV1 {
@@ -162,7 +163,7 @@ pub async fn diff_review_target_record(
     app: AppHandle,
     state: State<'_, ReviewStoreState>,
     review_id: String,
-    ssh_host_id: String,
+    ssh_host_id: SshHostIdV1,
     captured: CapturedReviewTarget,
     source_session_id: Option<String>,
     feedback_agent_id: Option<String>,
@@ -255,34 +256,19 @@ mod tests {
         let store = SqliteDomainStore::open(root.path().join(DOMAIN_DATABASE_NAME))
             .await
             .unwrap();
-        let first = origin()
-            .target(Some("host-a".into()), captured('a'))
-            .unwrap();
+        let host = SshHostIdV1::new("host-a").unwrap();
+        let first = origin().target(Some(host.clone()), captured('a')).unwrap();
         assert_eq!(
             record_target(&store, first.clone()).await,
             Ok(first.clone())
         );
 
         // A read that captured later, after the base moved, gets the first.
-        let later = origin()
-            .target(Some("host-a".into()), captured('b'))
-            .unwrap();
+        let later = origin().target(Some(host), captured('b')).unwrap();
         assert_eq!(record_target(&store, later).await, Ok(first.clone()));
         assert_eq!(
             stored_target(&store, &first.review_id).await,
             Ok(Some(first))
         );
-    }
-
-    #[tokio::test]
-    async fn a_target_names_its_host_by_the_app_ssh_host_id() {
-        let root = tempfile::TempDir::new().unwrap();
-        let store = SqliteDomainStore::open(root.path().join(DOMAIN_DATABASE_NAME))
-            .await
-            .unwrap();
-        let unnamed = origin()
-            .target(Some("host a".into()), captured('a'))
-            .unwrap();
-        assert!(record_target(&store, unnamed).await.is_err());
     }
 }

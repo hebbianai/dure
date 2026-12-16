@@ -6,7 +6,7 @@ use dure_app::{
     DomainStore, DomainStoreErrorV1, OperationEventBodyV1, OperationEventIdV1, OperationEventV1,
     OperationIdV1, OperationReceiptStateV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ReviewIdV1,
     ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    RuntimeKindIdV1, SessionBindingRecordV1, SshHostIdV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -95,7 +95,7 @@ fn review_target_at(review_id: &str, created_at_ms: i64) -> ReviewTargetRecordV1
 /// A review of a worktree on the app SSH Host `host-a`.
 fn host_review_target_at(review_id: &str, created_at_ms: i64) -> ReviewTargetRecordV1 {
     let mut target = review_target_at(review_id, created_at_ms);
-    target.ssh_host_id = Some("host-a".into());
+    target.ssh_host_id = Some(SshHostIdV1::new("host-a").unwrap());
     target.worktree_path = "/home/dev/project".into();
     target.worktree_git_dir = "/home/dev/project/.git".into();
     target

@@ -34,6 +34,25 @@ interface DiffReviewRequest {
 const readOnHost = (sshHostId: string, command: string) =>
 	sshHostRead(sshHostId, command, "git_read");
 
+/** First captures still running, by review id, so overlapping first reads of
+ *  a review share one capture. An entry goes as soon as its capture settles:
+ *  the store keeps the target, and a failed capture is tried again by the
+ *  next read. */
+const capturing = new Map<string, Promise<ReviewTargetRecordV1>>();
+
+function captureOnce(
+	sshHostId: string | null,
+	request: DiffReviewRequest,
+): Promise<ReviewTargetRecordV1> {
+	const running = capturing.get(request.reviewId);
+	if (running) return running;
+	const capture = captureTarget(sshHostId, request).finally(() =>
+		capturing.delete(request.reviewId),
+	);
+	capturing.set(request.reviewId, capture);
+	return capture;
+}
+
 /** The review's first read captures its target where its git runs: on this
  *  computer through the backend, or on the SSH Host, which the backend then
  *  records. Either way the first target recorded stays the review's. */
@@ -93,7 +112,7 @@ export async function readDiffReview(
 ): Promise<ReviewSnapshotV1> {
 	const target =
 		(await diffReviewTarget(request.reviewId)) ??
-		(await captureTarget(sshHostId, request));
+		(await captureOnce(sshHostId, request));
 	// The pane parameter and target creation can complete in either order.
 	// A second complete-root reconciliation makes the resulting target
 	// active once both durable halves exist.
