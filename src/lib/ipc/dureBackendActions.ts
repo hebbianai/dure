@@ -111,6 +111,10 @@ export type BackendSetupCheck =
 			 * read, or did not say. */
 			readonly neededBytes: number | null;
 			readonly freeBytes: number | null;
+			/** Whether the host ends this user's processes at logout and the
+			 * user doesn't linger there: agents there stop at logout, and the
+			 * install first asks the host to let the user linger. */
+			readonly stopsAtLogout: boolean;
 			/** Why the host can't take this release; null when it can. */
 			readonly refusal: { readonly code: string; readonly message: string } | null;
 	  }
@@ -135,6 +139,7 @@ export async function checkDureBackendSetup(
 			kind: "checked",
 			neededBytes: byteCount(answer?.neededBytes),
 			freeBytes: byteCount(answer?.freeBytes),
+			stopsAtLogout: answer?.stopsAtLogout === true,
 			refusal:
 				refusal && typeof refusal.code === "string"
 					? {

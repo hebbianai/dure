@@ -2,13 +2,16 @@
 // offer (#1949, #2245), over the canned backend of `pnpm ui:capture`.
 // `?scene=` picks what shows: `page` (the default) lists every kind of row,
 // `empty` only Hosts without a backend, `confirm-checking`, `confirm-ready`,
-// `confirm-refused` and `confirm-key` open the confirmation in each state,
-// `add-host` opens Add Host, `remove-host` shows the SSH sidebar, where
-// removing build-box asks first, and `shared` has a second Host at
-// build-box's address. `pins-one` has build-box's profile pin no host key
-// (#2232), `pins-many` three such profiles (one Pin again… waiting on the
-// key card, one the CLI refused, one linked to no Host), and `pins-card` the
-// corner's key card Pin again… waits on. `?lang=ko` reads it in Korean.
+// `confirm-refused`, `confirm-key` and `confirm-lingering` (a Host whose
+// agents stop at logout, #1948) open the confirmation in each state,
+// `lingering` has that Host's row after it, a Set up and an Update the host
+// refused to let keep running, `add-host` opens Add Host, `remove-host` shows
+// the SSH sidebar, where removing build-box asks first, and `shared` has a
+// second Host at build-box's address. `pins-one` has build-box's profile pin
+// no host key (#2232), `pins-many` three such profiles (one Pin again…
+// waiting on the key card, one the CLI refused, one linked to no Host), and
+// `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
+// in Korean.
 import { createRoot } from "react-dom/client";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
@@ -114,10 +117,20 @@ const BUILD_KEY_ASK = {
 	changedBefore: [],
 };
 
+/** The CLI's sentence for a host that wouldn't let the user linger. */
+const LINGERING_REFUSED =
+	"that host ends this user's processes at logout, and only an administrator can let them keep running there: run sudo loginctl enable-linger $USER on that host once, then try again. Nothing was installed (Could not enable linger: Access denied)";
+
 /** The confirmation's check, as each scene has it answer. */
 const CHECKS: Record<string, unknown> = {
 	// About 584 MiB: twice v0.2.131's backend payload and 64 MiB, #2268's rule.
 	"confirm-ready": { neededBytes: 612_368_384, freeBytes: 137_763_823_616, refusal: null },
+	"confirm-lingering": {
+		neededBytes: 612_368_384,
+		freeBytes: 137_763_823_616,
+		stopsAtLogout: true,
+		refusal: null,
+	},
 	"confirm-refused": {
 		neededBytes: 612_368_384,
 		freeBytes: 412_090_368,
@@ -267,6 +280,26 @@ function seed() {
 					detail: "no key is trusted for that SSH host",
 				},
 			},
+		});
+	if (scene === "lingering")
+		useBackendActionStore.setState({
+			runs: {
+				[hostRunKey("ssh-gpu")]: {
+					action: "setup",
+					basis: "absent",
+					phase: "failed",
+					failure: "lingering",
+					detail: LINGERING_REFUSED,
+				},
+				"ci-runner": {
+					action: "update",
+					basis: "behind:0.2.118",
+					phase: "failed",
+					failure: "lingering",
+					detail: LINGERING_REFUSED,
+				},
+			},
+			stopsAtLogout: { [lab.id]: true },
 		});
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
 	void staging;

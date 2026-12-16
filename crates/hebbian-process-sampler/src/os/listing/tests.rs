@@ -6,6 +6,13 @@ use std::process::{Child, Command};
 struct Running(Child);
 
 impl Running {
+    /// `program` itself. std's spawn returns once the program has replaced
+    /// the forked child, so its name stays the same unless it execs again:
+    /// use it for a program that doesn't, such as `sleep`, not `/bin/sh`.
+    fn program(program: &str, arguments: &[&str]) -> Self {
+        Self(Command::new(program).args(arguments).spawn().unwrap())
+    }
+
     fn shell(script: &str, arguments: &[&str]) -> Self {
         Self(
             Command::new("/bin/sh")
@@ -55,16 +62,9 @@ fn ps(columns: &str, pid: u32) -> Vec<String> {
 
 #[test]
 fn a_process_is_listed_as_ps_shows_it() {
-    let child = Running::shell("sleep 300; :", &[]);
-    // Wait until the shell has started its `sleep`, so both reads see it.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while ps("command=", child.pid()).first().map(String::as_str) != Some("/bin/sh") {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the shell never started"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    // Not through /bin/sh: on macOS that starts as `sh` and then becomes
+    // `bash`, and a read on each side of that showed `sh` against `bash`.
+    let child = Running::program("sleep", &["300"]);
     let process = listed(child.pid()).expect("the child is listed");
     let shown = ps("ppid=,pgid=,tpgid=", child.pid());
     assert_eq!(
@@ -78,7 +78,7 @@ fn a_process_is_listed_as_ps_shows_it() {
     assert_eq!(process.parent_pid, std::process::id());
     assert_eq!(process.start_time, process_start_time(child.pid()));
     assert!(process.start_time.is_some());
-    // The short name `ps` keeps: `sh`, or `bash` where that is `/bin/sh`.
+    // The short name `ps` keeps.
     #[cfg(target_os = "macos")]
     let name = ps("ucomm=", child.pid());
     #[cfg(target_os = "linux")]

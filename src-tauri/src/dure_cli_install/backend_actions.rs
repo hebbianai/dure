@@ -132,13 +132,15 @@ pub(crate) struct BackendUpdated {
 }
 
 /// What a check says of an SSH Host: the room the install needs there and
-/// what is free, once it got that far, and why the host can't take this
-/// release, if it can't.
+/// what is free, once it got that far, whether the host ends the user's
+/// processes at logout while the user doesn't linger there (the install asks
+/// it to first), and why the host can't take this release, if it can't.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BackendSetupCheck {
     needed_bytes: Option<u64>,
     free_bytes: Option<u64>,
+    stops_at_logout: bool,
     refusal: Option<BackendUpdateError>,
 }
 
@@ -446,6 +448,9 @@ struct Report {
     release: Option<Release>,
     error: Option<ReportError>,
     space: Option<Space>,
+    /// A CLI from before #1948 doesn't say.
+    #[serde(default)]
+    stops_at_logout: bool,
     refusal: Option<ReportError>,
 }
 
@@ -515,6 +520,7 @@ fn checked(report: Report) -> BackendSetupCheck {
     BackendSetupCheck {
         needed_bytes: report.space.as_ref().map(|space| space.needed_bytes),
         free_bytes: report.space.and_then(|space| space.free_bytes),
+        stops_at_logout: report.stops_at_logout,
         refusal: report
             .refusal
             .filter(|refusal| valid_token(&refusal.code))

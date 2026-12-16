@@ -195,12 +195,14 @@ describe("checking a Host before setting a backend up there", () => {
 		mocks.invoke.mockResolvedValueOnce({
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toEqual({
 			kind: "checked",
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_setup_check", {
@@ -217,7 +219,20 @@ describe("checking a Host before setting a backend up there", () => {
 			kind: "checked",
 			neededBytes: null,
 			freeBytes: null,
+			stopsAtLogout: false,
 			refusal: { code: "backend_install_host_is_mac", message: "Linux only" },
+		});
+	});
+
+	it("says agents stop at logout only when the check says so", async () => {
+		const check = { neededBytes: 1060481024, freeBytes: null, refusal: null };
+		mocks.invoke.mockResolvedValueOnce({ ...check, stopsAtLogout: true });
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toMatchObject({
+			stopsAtLogout: true,
+		});
+		mocks.invoke.mockResolvedValueOnce({ ...check, stopsAtLogout: "yes" });
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toMatchObject({
+			stopsAtLogout: false,
 		});
 	});
 
