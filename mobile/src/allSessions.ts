@@ -347,15 +347,17 @@ export type PasteRoute =
  * the screen came from: it saves the paste itself where its row offers it
  * (`paste_images`), at the attached terminal, and otherwise stages it by the
  * session's id. Only a server whose Dure CLI predates pastes gives way to the
- * next. A computer this phone cannot reach now takes none. Empty when nothing
- * would take it.
+ * next. A computer this phone cannot reach now takes none, unless the screen
+ * came from it. Empty when nothing would take it.
  */
 export function pasteRoutes(pasted: PastedTerminal): readonly PasteRoute[] {
   // A computer that lists the session first; else a full Host's own hub the
   // screen came from, with its own row of it.
   const sessionId = pasted.session.session_id;
   const screenHub = pasted.screen?.kind === "hub" ? pasted.screen.id : undefined;
-  const reachable = pasted.hubs.filter((hub) => hub.reachable);
+  // The computer the screen came from still carries it, whatever its last
+  // check said.
+  const reachable = pasted.hubs.filter((hub) => hub.reachable || hub.hubId === screenHub);
   const listed =
     listingKnowing(computers(reachable), sessionId) ??
     listingKnowing(reachable.filter((hub) => hub.hubId === screenHub), sessionId);

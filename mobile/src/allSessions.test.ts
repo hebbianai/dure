@@ -332,11 +332,15 @@ describe("pasteRoutes", () => {
   /** A computer this phone cannot reach now keeps its rows on screen, but takes no paste. */
   it("skips a computer this phone cannot reach now", () => {
     const hubs = [
-      { hubId: "SHA256:a", hubLabel: "MacBook", reachable: false, sessions: [hubSession("s-1", { paste_images: true })] },
+      { hubId: "SHA256:a", hubLabel: "MacBook", reachable: false, sessions: [hubSession("s-1", { paste_images: true, workspace_id: "ws-9" })] },
     ];
 
     expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
       { via: "server", serverId: "server-1" },
+    ]);
+    // The computer the screen came from still carries it.
+    expect(pasteRoutes(pasted(hubs, { kind: "hub", id: "SHA256:a" }))).toEqual([
+      { via: "hub", hubId: "SHA256:a", at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" } },
     ]);
   });
 
