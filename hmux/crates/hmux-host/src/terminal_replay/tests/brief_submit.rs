@@ -73,7 +73,7 @@ fn an_enter_that_came_before_the_prompt_is_written_again_once() {
     // The Host's Enter crosses the PTY, and nothing more is ever written.
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
         .unwrap();
     assert!(!replay.brief_resubmit_admitted());
     assert!(!claims_after(&mut replay, start, LONG));
@@ -248,9 +248,10 @@ fn a_program_that_reports_no_status_is_never_second_guessed() {
 /// A sender's guarded write waits behind a brief's Enter the program may
 /// not have read (#2361). Typed then, it would join the brief on the line
 /// and, before the prompt takes keys, lose its Enter too, and its keys would
-/// leave the brief to the person: neither would be sent. The program's work,
-/// the provider's report of the turn or the Host's own Enter frees the
-/// terminal.
+/// leave the brief to the person: neither would be sent. The program's work
+/// or the provider's report of the turn frees the terminal. The Host's own
+/// Enter reaches the program at rest, so the send still waits for the
+/// program to take the brief up, 10 s at most from that Enter.
 #[test]
 fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
     let mut replay = reported_ready();
@@ -276,9 +277,32 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
     );
     replay.record_controller_key_input();
     replay
-        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
         .unwrap();
-    assert!(!replay.input_reserved_for_person_at(claimed));
+    assert!(
+        replay.input_reserved_for_person_at(claimed),
+        "the Host's Enter reached the program at rest, which has not taken the brief up"
+    );
+    assert!(!replay.brief_resubmit_admitted());
+    draws(&mut replay, WORKING);
+    assert!(
+        !replay.input_reserved_for_person_at(claimed),
+        "the program took the brief up"
+    );
+
+    // Nothing reports it: only so long after the Host's Enter.
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .unwrap();
+    let resubmitted = Instant::now();
+    assert!(replay.input_reserved_for_person_at(resubmitted + BRIEF_ENTER_HOLD / 2));
+    assert!(!replay.input_reserved_for_person_at(resubmitted + BRIEF_ENTER_HOLD));
 
     let work = |replay: &mut TerminalReplay| draws(replay, WORKING);
     let turn = |replay: &mut TerminalReplay| {

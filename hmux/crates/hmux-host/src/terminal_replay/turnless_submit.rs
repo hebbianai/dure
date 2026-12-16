@@ -30,14 +30,14 @@
 //! Without the program's status, or with no prompt known on the screen, the
 //! Enter waits for a report as before.
 //!
-//! The same note of how the program stood at the Enter tells a fresh brief's
-//! Enter that reached the program before it could read keys, and keeps a
-//! sender behind any fresh brief's Enter until the program takes it up
-//! (`brief_submit`).
+//! Where the provider reports turns, the same note of how the program stood
+//! at the Enter tells a fresh brief's Enter that reached the program before
+//! it could read keys, and keeps a sender behind a fresh brief's Enter until
+//! the program takes it up (`brief_submit`).
 use std::time::Instant;
 
 use super::TerminalReplay;
-use super::agent_runtime::InputAcknowledgement;
+use super::agent_runtime::{InputAcknowledgement, SubmitWrite};
 use super::brief_submit::UnreadBrief;
 use super::line_reading::PromptFrame;
 
@@ -67,14 +67,17 @@ pub(super) enum Standing {
 }
 
 impl TerminalReplay {
-    /// Notes how the program stood as an Enter arrived `now`, and the prompt
-    /// it was `pressed_at`; `brief` when the Enter is a fresh brief's. An
-    /// Enter after another that nothing acknowledged yet shares that one's
-    /// note, as it shares its wait.
+    /// Notes how the program stood as an Enter arrived `now` in `write`, and
+    /// the prompt it was `pressed_at`. An Enter after another that nothing
+    /// acknowledged yet shares that one's note, as it shares its wait. The
+    /// Host's own Enter for a brief the program never read shares the
+    /// brief's wait, but the brief's note ended as its key crossed
+    /// (`forget_brief_submit`): it notes the brief's Enter anew, reaching the
+    /// program at rest, as the Host writes it only then.
     pub(super) fn note_program_at_submit(
         &mut self,
         pressed_at: Option<PromptFrame>,
-        brief: bool,
+        write: Option<SubmitWrite>,
         now: Instant,
     ) {
         if self
@@ -91,9 +94,18 @@ impl TerminalReplay {
             }) = &mut self.submit_note
             {
                 *shared = shared.take().or(pressed_at);
+            } else if self.submit_note.is_none() && write == Some(SubmitWrite::BriefResubmit) {
+                self.submit_note = Some(SubmitNote {
+                    busy_reports: self.program_status.busy_reports(),
+                    standing: Standing::Rested {
+                        pressed_at,
+                        brief_at: Some(now),
+                    },
+                });
             }
             return;
         }
+        let brief = write == Some(SubmitWrite::Brief);
         let standing = if self.program_rests() {
             Some(Standing::Rested {
                 pressed_at,

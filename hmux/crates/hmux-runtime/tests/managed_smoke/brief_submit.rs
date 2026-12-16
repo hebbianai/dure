@@ -6,11 +6,12 @@
 //!
 //! A `dure send` waits behind such an Enter (#2361): typed while the Enter is
 //! unread, its text would join the brief's line, its own Enter could be
-//! dropped too, and its keys would leave the brief to the person. Its wait
-//! ends at the Host's Enter, or at the Host's bound when the program never
-//! comes to rest.
+//! dropped too, and its keys would leave the brief to the person. The Host's
+//! Enter reaches the program at rest, and the send waits on until the
+//! program reports the brief taken up, or for the Host's bound when the
+//! program never comes to rest.
 
-use super::held_fresh_prompt::guarded_send;
+use super::held_fresh_prompt::{TAKES_IT_UP_AFTER, guarded_send, reads_prompts, takes_it_up};
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
@@ -19,7 +20,8 @@ const PAST_THE_WAIT: Duration = Duration::from_secs(12);
 
 /// Keeps the text of a line typed before its prompt is up but drops its
 /// Enter, then shows its prompt with that text on the line, reports itself at
-/// rest, and takes the line at the next Enter.
+/// rest, and takes the line at the next Enter. It reports each line it took
+/// taken up a while later (`takes_it_up`), as Claude reports work.
 fn typeahead_provider() -> String {
     format!(
         "stty -echo; \
@@ -28,8 +30,9 @@ fn typeahead_provider() -> String {
          IFS= read -r rest; \
          printf '%s%s\\n' \"$early\" \"$rest\" >> \"$1\"; \
          printf '\\r\\nAGENT_PROMPT_CONSUMED:%s%s\\r\\n' \"$early\" \"$rest\"; \
-         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+         {}; {}",
+        takes_it_up(),
+        reads_prompts()
     )
 }
 
@@ -121,8 +124,8 @@ fn a_brief_that_reached_a_resting_prompt_gets_no_second_enter() {
 /// Claude reported itself ready before its prompt took keys, and a `dure
 /// send` comes right after the brief: it waits while the brief's Enter is
 /// unread, the Host writes that Enter once, the program takes the brief
-/// once, and then the send is typed and taken once, on a line of its own,
-/// with nothing left on the line.
+/// once, and once it reports the brief taken up the send is typed and taken
+/// once, on a line of its own, with nothing left on the line.
 #[test]
 fn a_send_waits_behind_a_brief_whose_enter_came_before_the_prompt() {
     let fixture =
@@ -134,11 +137,21 @@ fn a_send_waits_behind_a_brief_whose_enter_came_before_the_prompt() {
         "the send waits behind the brief's unread Enter"
     );
     // The Host's Enter comes after the rest and `BRIEF_SUBMIT_SETTLE` (3 s),
-    // on a tick; the Host's bound would let the send go only at 10 s.
+    // on a tick, and the program takes the brief.
+    wait_until("the Host's Enter never submitted the brief", || {
+        received(&fixture) == "the brief\n"
+    });
+    assert!(
+        send_finished.recv_timeout(TAKES_IT_UP_AFTER / 3).is_err(),
+        "the send waits until the program reports the brief taken up"
+    );
+    assert_eq!(received(&fixture), "the brief\n");
+    // Its report comes `TAKES_IT_UP_AFTER` after it took the brief; the
+    // Host's bound would let the send go only 10 s after the Host's Enter.
     assert_eq!(
-        send_finished.recv_timeout(Duration::from_secs(7)),
+        send_finished.recv_timeout(Duration::from_secs(6)),
         Ok(Ok(true)),
-        "the Host's Enter for the brief lets the send go, well before the bound"
+        "the program's report of the brief lets the send go, well before the bound"
     );
     sender.join().unwrap();
     wait_until("the program never took the brief and the send", || {

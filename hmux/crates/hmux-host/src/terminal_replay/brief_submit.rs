@@ -28,16 +28,17 @@
 //! neither would be sent. At rest, Claude Code 2.1.347 read the Enter but
 //! added text that followed within a moment to the brief's line, and sent
 //! both as one prompt, just after its first-run question. Work the program
-//! reports, the provider's report of the turn, an Enter that settles as one
-//! that started no turn (`turnless_submit`) or the Host's own Enter ends
-//! that wait, and `BRIEF_ENTER_HOLD` bounds it: counted from the brief, or,
-//! for one before the prompt, from the program's last change of status
-//! while it has not rested and from its rest after. So a program that
-//! reports no status keeps a sender behind its brief until its provider
-//! reports the turn, 10 s at most, as the Host cannot tell whether it took
-//! keys. A program slower than that to come to its prompt, or a Host with
-//! no Enter of its own to write (Windows), lets the sender's write go as
-//! before.
+//! reports, a provider report, or an Enter that settles as one that started
+//! no turn (`turnless_submit`) ends that wait. The Host's own Enter is the
+//! brief's Enter reaching the program at rest, and the wait goes on behind
+//! it as behind any such Enter. `BRIEF_ENTER_HOLD` bounds the wait: counted
+//! from the brief's Enter at rest, or, for one before the prompt, from the
+//! program's last change of status while it has not rested and from its
+//! rest after. So a program that reports no status keeps a sender behind
+//! its brief until its provider reports the turn, 10 s at most, as the Host
+//! cannot tell whether it took keys. A program slower than that to come to
+//! its prompt, or a Host with no Enter of its own to write (Windows), lets
+//! the sender's write go as before.
 //!
 //! A brief that reached the program in the moment after its line editor
 //! took keys but before it reported its rest, and that opened a picker of
@@ -57,8 +58,8 @@ use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 pub(super) const BRIEF_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// How long a sender's guarded write waits behind a brief's Enter the
-/// program has not shown it took up (`brief_enter_untaken`): from the brief,
-/// for a program at rest to report work, or from the program's last change
+/// program has not shown it took up (`brief_enter_untaken`): from the Enter
+/// at rest, the brief's or the Host's own, for the program to report work, or from the program's last change
 /// of status, for one not at rest to come to its prompt, and from its rest,
 /// for the Host's own Enter after `BRIEF_SUBMIT_SETTLE`. A program that never
 /// comes to rest or reports work, or a Host that writes no Enter of its own,
@@ -161,11 +162,12 @@ impl TerminalReplay {
     /// Whether a sender's guarded write waits behind a brief's Enter the
     /// program has not shown it took up: one it may not have read
     /// (`noted_brief`), until it comes to rest and while the Host's own Enter
-    /// is still to come, or one that reached it at rest, until it reports
-    /// work. Each wait lasts `BRIEF_ENTER_HOLD` at most: from the start's last
-    /// move, from that rest, or from the brief.
+    /// is still to come, or one that reached it at rest, the Host's own among
+    /// them, until it reports work. Each wait lasts `BRIEF_ENTER_HOLD` at
+    /// most: from the start's last move, from that rest, or from the Enter at
+    /// rest.
     pub(super) fn brief_enter_untaken(&self, now: Instant) -> bool {
-        let since = match self.unacknowledged_submit() {
+        let since = match self.unacknowledged_standing() {
             Some(Standing::Rested {
                 brief_at: Some(brief_at),
                 ..
@@ -200,7 +202,7 @@ impl TerminalReplay {
     /// rest, while the program was never busy since and nothing acknowledged
     /// the brief: an Enter it may not have read.
     fn noted_brief(&self) -> Option<UnreadBrief> {
-        match self.unacknowledged_submit() {
+        match self.unacknowledged_standing() {
             Some(Standing::BeforeItsPrompt(brief)) => Some(*brief),
             _ => None,
         }
@@ -208,7 +210,7 @@ impl TerminalReplay {
 
     /// How the program stood at the Enter of a submitted prompt that nothing
     /// acknowledged, while the program was never busy since.
-    fn unacknowledged_submit(&self) -> Option<&Standing> {
+    fn unacknowledged_standing(&self) -> Option<&Standing> {
         let note = self.submit_note.as_ref()?;
         (note.busy_reports == self.program_status.busy_reports()
             && self.pending_controller_input

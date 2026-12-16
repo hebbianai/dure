@@ -15,7 +15,7 @@ const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
 const WORKING: &str = "\\033]7501;state=working:app=fixture\\007";
 const DONE: &str = "\\033]7501;state=done:app=fixture\\007";
 /// How long the provider takes to report a prompt it read taken up.
-const TAKES_IT_UP_AFTER: Duration = Duration::from_secs(3);
+pub(super) const TAKES_IT_UP_AFTER: Duration = Duration::from_secs(3);
 
 /// Draws a dialog and reports it open once `$1.open` appears, reads nothing
 /// until `$1.close` appears, reports it closed, then reads prompts.
@@ -36,8 +36,15 @@ fn dialog_provider() -> String {
 pub(super) fn reads_prompts() -> String {
     format!(
         "while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; \
-         sleep {}; printf '{WORKING}{DONE}'; done",
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; {}; done",
+        takes_it_up()
+    )
+}
+
+/// Reports the prompt it just read taken up, `TAKES_IT_UP_AFTER` later.
+pub(super) fn takes_it_up() -> String {
+    format!(
+        "sleep {}; printf '{WORKING}{DONE}'",
         TAKES_IT_UP_AFTER.as_secs()
     )
 }
@@ -120,7 +127,7 @@ pub(super) fn assert_the_brief_then_the_send(
     assert_eq!(
         send_finished.recv_timeout(Duration::from_secs(15)),
         Ok(Ok(true)),
-        "the send is written, guarded, once the start converged"
+        "the send is written, guarded, once the provider took the brief up"
     );
     sender.join().unwrap();
     wait_for_screen_text(

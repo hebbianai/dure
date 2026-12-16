@@ -240,7 +240,8 @@ impl InputAdmission {
     /// `dure enter` that skips or falls back from its draft guard. A draft
     /// resolution is the person's own Enter on the line as it stands. Every
     /// other admitted kind writes for a sender, a fresh agent's brief among
-    /// them, and the Host's own Enter for a brief writes for that sender. An
+    /// them, and the Host's own Enter for a brief writes for that sender, as
+    /// the brief's Enter. An
     /// attention answer records no submit (its keys are a write only), so it
     /// never reaches the Host as one.
     pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
@@ -256,7 +257,7 @@ impl InputAdmission {
                 SubmitWrite::Admitted
             }
             #[cfg(all(unix, feature = "terminal-state-stream"))]
-            Self::BriefResubmit => SubmitWrite::Admitted,
+            Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
     }
 
