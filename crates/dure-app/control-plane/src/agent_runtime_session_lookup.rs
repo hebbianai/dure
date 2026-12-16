@@ -65,9 +65,21 @@ pub(crate) async fn session_agent(
     session_id: &str,
     workspace_id: &str,
 ) -> Option<AgentIdV1> {
+    session_owner(state, session_id, workspace_id)
+        .await
+        .map(|owner| owner.binding.agent_id)
+}
+
+/// The binding authority of [`session_agent`]: the one Agent whose current
+/// binding names this exact Hmux Session.
+pub(crate) async fn session_owner(
+    state: &ServiceState,
+    session_id: &str,
+    workspace_id: &str,
+) -> Option<AgentCheckpointBindingAuthorityV1> {
     let owners = session_owners(state, session_id, Some(workspace_id), 2).await?;
     let [owner] = <[_; 1]>::try_from(owners).ok()?;
-    Some(owner.binding.agent_id)
+    Some(owner)
 }
 
 /// The binding authorities of the Agents whose current binding names this

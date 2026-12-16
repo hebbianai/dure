@@ -5355,6 +5355,45 @@ describe("페어링한 컴퓨터", () => {
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
   });
 
+  /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
+  it("opens an ended agent on its last conversation without attaching a terminal", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_name: "Ended agent",
+      lifecycle: "exited",
+      ready: false,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { displayState: "exited" },
+      last_conversation: true,
+    }];
+    hubLayouts = {
+      [HUB_ID]: {
+        placements: { [remoteSession().session_id]: { desktop: "Workspace", project: "dure", order: 0 } },
+        desktop_order: ["Workspace"],
+      },
+    };
+    const root = await launch();
+    root.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+      .find((row) => row.textContent?.includes("Ended agent"))?.click();
+    await settle();
+
+    await vi.waitFor(() => expect(root.textContent).toContain("Run the tests"));
+    expect(root.querySelector(".agent-chat-screen")).not.toBeNull();
+    expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.ended"));
+    expect(root.querySelector(".chat__input")).toBeNull();
+    expect(root.querySelector(".terminal")).toBeNull();
+    const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
+    expect(asked?.args).toMatchObject({
+      id: HUB_ID,
+      input: { boxId: "this-laptop", sessionId: remoteSession().session_id, after: null },
+    });
+    expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+  });
+
   /**
    * 스캔의 결과는 목록이지 문장이 아니다. 배너만 띄우고 페어링 화면에 남으면,
    * 방금 받아 온 목록을 보려고 사용자가 뒤로 나가서 다시 눌러야 한다.

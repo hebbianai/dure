@@ -56,7 +56,6 @@ import {
   type ChatFallback,
   type ChatTranscript,
   type ChatWait,
-  chatRows,
   completedTurns,
   promptAdmission,
   refreshMark,
@@ -72,7 +71,6 @@ import {
 import type { CopyText } from "./chatCodeBlock";
 import { createChatFrame } from "./chatFrame";
 import type { AskImage } from "./chatImages";
-import { createChatImages } from "./chatImagesView";
 import {
   afterDelivery,
   type DeliveryResult,
@@ -88,7 +86,7 @@ import {
   saveReturnedDraft,
   settleDelivery,
 } from "./chatQueue";
-import { chatLogRow } from "./chatLogRow";
+import { createTranscriptLog } from "./chatLogRow";
 import { messageRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
@@ -342,22 +340,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     saveReturned();
   };
 
-  const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
-
-  const openedSummaries = new Set<string>();
-  // An appended message adds its row and, with the window full, takes the
-  // oldest off the front; every other row stays as drawn, images and all.
-  const paintRows = () =>
-    frame.keepPlace(() => {
-      older.hidden = !transcript || transcript.historyComplete;
-      const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
-      frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) =>
-          chatLogRow(row, { copyText: options.copyText, images, conversationId, opened: openedSummaries }),
-        ),
-      );
-      images.prune();
-    });
+  const log = createTranscriptLog(frame, older, options);
+  const paintRows = () => log.show(transcript);
 
   // Runtime records arrive often while an agent works; repainting a bubble
   // nobody changed would take the Edit or Cancel being pressed out from under
@@ -880,7 +864,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
       disposed = true;
       stopPolling();
       holdWatch();
-      images.dispose();
+      log.dispose();
       // A picture still being made ready then has no chat to change.
       pictures?.clear();
       if (retryTimer !== undefined) clearTimeout(retryTimer);

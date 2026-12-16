@@ -566,6 +566,22 @@ html[data-keyboard="on"] .chat__composer {
   padding-bottom: 8px;
 }
 
+/* An ended agent's conversation takes no message (#844): one quiet line
+   stands where the composer stands, as on the desktop's Work view, with the
+   status line's type. */
+.chat__closed {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  text-align: center;
+}
+
 /* One field holds the text and, at its right end, the controls and Send.
    They sit on its last line as it grows, under the thumb. What is attached
    takes a row of its own above the text. */

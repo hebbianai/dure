@@ -107,6 +107,17 @@ pub struct HubCatalogEntry {
     /// with `StageSessionFileV1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paste_images: bool,
+    /// This session's Host ended, and this desktop answers
+    /// `ConversationTranscriptV1`, and the image requests of its answers,
+    /// from the last conversation it recorded for the session's agent, read
+    /// only
+    /// (#844): it takes no prompt, and nothing in it moves. Whether a record
+    /// exists is answered by the request itself (`conversation_unknown`), as
+    /// for `conversation`. Its own flag, so a phone never opens an ended
+    /// session on a desktop that predates it, which answers `unavailable`;
+    /// absent there, and for remote sessions, an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_conversation: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -704,7 +715,7 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 6] = [
+        let flags: [(&str, Flag); 7] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
@@ -713,6 +724,7 @@ mod tests {
             }),
             ("prompt_images", |entry| &mut entry.prompt_images),
             ("paste_images", |entry| &mut entry.paste_images),
+            ("last_conversation", |entry| &mut entry.last_conversation),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
@@ -1026,6 +1038,7 @@ mod tests {
             prompt_while_working: false,
             prompt_images: false,
             paste_images: false,
+            last_conversation: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

@@ -132,8 +132,7 @@ import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
-import { AGENT_CHAT_PAGE } from "./agentChat";
-import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { createChatOnlyScreens, opensChatOnly } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
   type SourceControlChanges,
@@ -870,9 +869,8 @@ export function startApp(root: HTMLElement): () => void {
    */
   let chat: ChatController | undefined;
   let chatKey: string | undefined;
-  /** The open chat-owned agent's chat, kept across renders of its screen. */
-  let agentChat: AgentChatController | undefined;
-  let agentChatKey: string | undefined;
+  /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
+  const chatOnly = createChatOnlyScreens({ copyText, holdBack: nativeBack.hold });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -1169,11 +1167,6 @@ export function startApp(root: HTMLElement): () => void {
       chat.dispose();
       chat = undefined;
       chatKey = undefined;
-    }
-    if (agentChat && agentChatKeyOf(state.screen) !== agentChatKey) {
-      agentChat.dispose();
-      agentChat = undefined;
-      agentChatKey = undefined;
     }
     if (!keeping) {
       surface?.dispose();
@@ -1501,14 +1494,16 @@ export function startApp(root: HTMLElement): () => void {
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
-      case "agent-chat":
-        detail.append(renderAgentChat(state.screen));
+      case "agent-chat": {
+        const { returnTo } = state.screen;
+        detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
         break;
+      }
     }
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
-    agentChat?.setVisible(state.screen.kind === "agent-chat");
+    chatOnly.sync(state.screen.kind === "agent-chat" ? state.screen : undefined);
 
     if (state.screen.kind === "terminal" && state.panel !== "none") {
       nativeBack.bind(() => openTrayPanel("none"));
@@ -2816,9 +2811,9 @@ export function startApp(root: HTMLElement): () => void {
     returnTo: Screen,
     intent: "open" | "terminal" | "reconnect" = "open",
   ): Promise<void> {
-    // A chat-owned agent has no terminal: it opens on its chat, and a terminal
-    // open beside it is let go first.
-    if (source.kind === "hub" && (session as Partial<HubProbeSession>).agent_chat === true) {
+    // A chat-owned agent has no terminal, and an ended one's is gone: it opens
+    // on its chat, and a terminal open beside it is let go first.
+    if (source.kind === "hub" && opensChatOnly(session)) {
       const screen: Screen = { kind: "agent-chat", source, session, returnTo };
       leaveForHomeAction(() => setState({ banner: undefined, opening: undefined, screen }));
       return;
@@ -4333,39 +4328,6 @@ export function startApp(root: HTMLElement): () => void {
     return created;
   }
 
-  function agentChatKeyOf(screen: Screen): string | undefined {
-    return screen.kind === "agent-chat"
-      ? JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id])
-      : undefined;
-  }
-
-  /** The chat of this chat-owned agent, created on first use and kept across renders. */
-  function agentChatFor(screenState: Extract<Screen, { kind: "agent-chat" }>): AgentChatController {
-    const key = agentChatKeyOf(screenState);
-    if (agentChat && agentChatKey === key) return agentChat;
-    agentChat?.dispose();
-    const { source, session } = screenState;
-    const target = { boxId: source.boxId, agentId: session.session_id };
-    const watched = (session as Partial<HubProbeSession>).chat_watch === true;
-    agentChat = createAgentChatView({
-      fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
-      act: (action) => ipc.hubAgentChatAction(source.id, target, action),
-      copyText,
-      watch: watched ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
-    });
-    agentChatKey = key;
-    return agentChat;
-  }
-
-  function renderAgentChat(screenState: Extract<Screen, { kind: "agent-chat" }>): HTMLElement {
-    return renderAgentChatScreen(
-      { title: sessionTitle(screenState.session), machine: screenState.source.label },
-      {
-        back: nativeBack.bind(() => setState({ screen: screenState.returnTo })),
-        chat: (container) => agentChatFor(screenState).mount(container),
-      },
-    );
-  }
 
   function switchSessionView(next: SessionView): void {
     if (state.screen.kind !== "terminal" || state.screen.view === undefined) return;
@@ -4890,7 +4852,7 @@ export function startApp(root: HTMLElement): () => void {
     approvalGate?.reset();
     homeApprovalGate?.reset();
     chat?.dispose();
-    agentChat?.dispose();
+    chatOnly.dispose();
     clearTimeout(hostRetryTimer);
     cancelHandover();
   };

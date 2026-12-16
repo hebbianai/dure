@@ -699,8 +699,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 }
 
 /**
- * The screen of a chat-owned agent: a header and its chat, nothing else.
- * There is no terminal tab — the agent has no terminal.
+ * The screen of an agent that is its chat alone: a header and its chat,
+ * nothing else (`chatOnlyScreen.ts`). There is no terminal tab — a chat-owned
+ * agent has no terminal, and an ended agent's is gone.
  */
 export function renderAgentChatScreen(
   model: { readonly title: string; readonly machine: string },
