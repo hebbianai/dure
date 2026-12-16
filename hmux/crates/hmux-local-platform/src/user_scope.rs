@@ -1,5 +1,6 @@
 //! A process's own scope of the user's systemd, which it keeps after the
-//! user's login ends (#1948, #1429).
+//! user's login ends (#1948, #1429) and which a shutdown stops on its own
+//! (#1430).
 //!
 //! logind gives each login its own control group. On a host set to end a
 //! user's processes at logout (`KillUserProcesses=yes`), closing the login
@@ -8,7 +9,10 @@
 //! the user lingers. A process in its own transient scope of that manager
 //! therefore outlives the login only when the user lingers, or when its caller
 //! already runs under that manager, which then keeps both alike. Its own scope
-//! also lets systemd-oomd and a shutdown act on it alone.
+//! also lets systemd-oomd and a shutdown act on it alone: a shutdown stops a
+//! scope with SIGTERM first, where a service ends what it leaves running by
+//! its own rules. The backend's boot service leaves it running
+//! (`KillMode=process`), so there a shutdown ended it with SIGKILL.
 //!
 //! `systemd-run --user --scope` makes the scope around itself and then runs the
 //! command in its place, so the process keeps its ID, start time, session,
@@ -30,9 +34,11 @@ pub enum UserScope {
     /// Each agent's Host gets one, so an agent outlives the login and is ended
     /// on its own.
     Own,
-    /// Only to leave a login of a user who lingers. For a process that the
-    /// user's systemd may already run in a unit of its own: the backend.
-    OutsideLogin,
+    /// Only to leave a login of a user who lingers, or a service of the user's
+    /// systemd, such as the backend's boot service. A scope there is kept,
+    /// the process's own included, so a process that runs itself again in its
+    /// own scope moves once: the backend.
+    OutsideLoginOrService,
 }
 
 /// `program` with `args`, started in its own scope of the user's systemd when
@@ -89,8 +95,12 @@ mod platform {
     pub(super) enum Placement {
         /// A login session's scope, which logind may end at logout.
         Login,
-        /// Somewhere under the user's own systemd, `user@UID.service`.
-        UserManager,
+        /// A scope of the user's own systemd, `user@UID.service`: the
+        /// process's own, or an app's or a terminal's.
+        ManagerScope,
+        /// Any other unit of the user's own systemd, such as a service, which
+        /// ends what it leaves running by its own rules.
+        ManagerService,
         /// Anywhere else: a system service, a container, another user's tree.
         Elsewhere,
     }
@@ -98,7 +108,8 @@ mod platform {
     pub(super) fn wants_own_scope(scope: UserScope, placement: Placement, lingers: bool) -> bool {
         match placement {
             Placement::Login => lingers,
-            Placement::UserManager => scope == UserScope::Own,
+            Placement::ManagerService => true,
+            Placement::ManagerScope => scope == UserScope::Own,
             Placement::Elsewhere => false,
         }
     }
@@ -124,7 +135,12 @@ mod platform {
         if slice != format!("user-{uid}.slice") {
             Placement::Elsewhere
         } else if unit == format!("user@{uid}.service") {
-            Placement::UserManager
+            // The innermost unit decides; a delegated unit's own groups below
+            // it and the slices above it are not units that hold processes.
+            match units.rfind(|name| name.ends_with(".scope") || name.ends_with(".service")) {
+                Some(innermost) if innermost.ends_with(".scope") => Placement::ManagerScope,
+                _ => Placement::ManagerService,
+            }
         } else if unit.starts_with("session-") && unit.ends_with(".scope") {
             Placement::Login
         } else {
@@ -302,11 +318,26 @@ mod tests {
             ),
             (
                 "0::/user.slice/user-1000.slice/user@1000.service/app.slice/dure-backend.service\n",
-                Placement::UserManager,
+                Placement::ManagerService,
             ),
             (
                 "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run-r1.scope\n",
-                Placement::UserManager,
+                Placement::ManagerScope,
+            ),
+            // A desktop app's or a terminal's scope, and a group of its own
+            // that a delegated unit made below it.
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-dure-41.scope\n",
+                Placement::ManagerScope,
+            ),
+            (
+                "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-dure@a1.service/payload\n",
+                Placement::ManagerService,
+            ),
+            // The manager's own group, as cgroup v1 may leave it.
+            (
+                "1:name=systemd:/user.slice/user-1000.slice/user@1000.service\n",
+                Placement::ManagerService,
             ),
             // cgroup v1 names the systemd hierarchy; the others say nothing.
             (
@@ -334,23 +365,27 @@ mod tests {
 
     #[test]
     fn only_a_scope_that_lasts_as_long_as_the_caller_is_asked_for() {
-        for scope in [UserScope::Own, UserScope::OutsideLogin] {
+        for scope in [UserScope::Own, UserScope::OutsideLoginOrService] {
             // Without lingering the user's systemd ends with the last logout,
             // where a login a host does not end keeps running.
             assert!(!wants_own_scope(scope, Placement::Login, false));
             assert!(wants_own_scope(scope, Placement::Login, true));
             assert!(!wants_own_scope(scope, Placement::Elsewhere, true));
+            // A service such as the backend's boot service leaves its
+            // processes to a shutdown's SIGKILL; a scope is stopped with
+            // SIGTERM first.
+            assert!(wants_own_scope(scope, Placement::ManagerService, false));
         }
         assert!(wants_own_scope(
             UserScope::Own,
-            Placement::UserManager,
+            Placement::ManagerScope,
             false
         ));
-        // The backend is already in its own unit there; moving again would
-        // never settle.
+        // The backend keeps a scope it already has, its own included; moving
+        // again would never settle.
         assert!(!wants_own_scope(
-            UserScope::OutsideLogin,
-            Placement::UserManager,
+            UserScope::OutsideLoginOrService,
+            Placement::ManagerScope,
             true
         ));
     }

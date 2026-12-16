@@ -216,13 +216,15 @@ fn parse_args() -> Command {
     if command == "preflight" {
         Command::Preflight(options)
     } else {
-        // A backend started from a login moves into its own scope of the
-        // user's systemd before anything else, so it outlives that login
-        // (#1429). The move runs this process again in place, with the same
-        // arguments and environment; when the user's systemd gives no scope,
-        // the backend stays where it is.
-        if let Err(error) = user_scope::rerun_in_own_scope(UserScope::OutsideLogin) {
-            eprintln!("dure-control-plane: could not leave the login session: {error}");
+        // A backend started from a login or by a service, such as its boot
+        // service, moves into its own scope of the user's systemd before
+        // anything else, so it outlives that login (#1429) and a shutdown ends
+        // it with SIGTERM, which its run record keeps (#1430). The move runs
+        // this process again in place, with the same arguments and
+        // environment; when the user's systemd gives no scope, the backend
+        // stays where it is.
+        if let Err(error) = user_scope::rerun_in_own_scope(UserScope::OutsideLoginOrService) {
+            eprintln!("dure-control-plane: could not move into its own scope: {error}");
         }
         let launch = HubLaunch::observed(std::env::var(LAUNCH_REASON_ENVIRONMENT).ok().as_deref());
         // SAFETY: arguments are parsed before the runtime starts any thread.
