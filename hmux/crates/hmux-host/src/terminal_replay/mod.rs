@@ -2336,10 +2336,7 @@ impl TerminalReplay {
             };
             let current = AgentRuntimeObservation::of(current);
             let counts_turn = pending.report.turn_completed;
-            let counted = self.fold_agent_runtime_observation(current, counts_turn, false, now)?;
-            // With no end pending any more, a prompt the interrupted work
-            // asked ends as at any interrupt (`follow_provider_prompt`).
-            return Ok(self.follow_provider_prompt(false, now)?.or(counted));
+            return self.fold_agent_runtime_observation(current, counts_turn, false, now);
         }
         match self.apply_arriving_agent_state_report(
             pending.report,
