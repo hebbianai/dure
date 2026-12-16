@@ -14,6 +14,7 @@ use std::sync::Arc;
 use terminal_state_protocol::{InputIntent, KeyInputIntent, input_intent};
 
 use crate::controller_input_effect::ControllerInputEffect;
+use crate::input_transaction::InputTransactionOutcome;
 use crate::pty_input::{InputAdmission, PtyInput, apply_pty_input};
 
 use super::ServerState;
@@ -51,12 +52,23 @@ fn write_enter(state: &ServerState) {
     else {
         return;
     };
-    let _ = apply_pty_input(
+    match apply_pty_input(
         state,
         PtyInput::Structured(&enter),
         effect,
         InputAdmission::BriefResubmit,
         None,
         None,
-    );
+    ) {
+        Ok(application) if application.outcome == InputTransactionOutcome::Written => {
+            eprintln!("hmux-runtime: wrote the Enter of a brief the program never read");
+        }
+        Ok(application) => eprintln!(
+            "hmux-runtime: the Enter of a brief the program never read was not written: {:?}",
+            application.outcome
+        ),
+        Err(error) => eprintln!(
+            "hmux-runtime: the Enter of a brief the program never read was not written: {error}"
+        ),
+    }
 }

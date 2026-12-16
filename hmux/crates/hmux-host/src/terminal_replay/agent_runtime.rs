@@ -219,7 +219,9 @@ pub enum SubmitWrite {
     /// Ordinary input whose write also carried text before its Enter.
     OrdinaryText,
     /// Input admitted for a sender: an agent prompt to a conversation (a
-    /// Work detail send, an inbox wake) or a draft-guarded write.
+    /// Work detail send, an inbox wake), a draft-guarded write, or the Host's
+    /// own Enter for a brief whose Enter the program never read
+    /// (`brief_submit`).
     Admitted,
     /// A fresh agent's brief, admitted for its sender. If the program came to
     /// its prompt only after it, its Enter may never have been read
@@ -606,7 +608,12 @@ impl TerminalReplay {
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
                 self.line_view.submitted_nothing(None);
-                return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, read);
+                return self.fold_controller_submit(
+                    SubmittedInput::DialogAnswer,
+                    None,
+                    false,
+                    read,
+                );
             }
             Some(DialogKey::Chooses) => return Ok(None),
             None => {}
@@ -824,8 +831,9 @@ impl TerminalReplay {
     /// Records that key input from a controller reached the PTY: typing, a
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
-    /// it, so no attention response is admitted for it any more. A brief's
-    /// Enter the program never read is the person's to submit from then on.
+    /// it, so no attention response is admitted for it any more. Nor does
+    /// the Host write a brief's Enter the program never read once any key
+    /// reached the line after it (`brief_submit`).
     pub fn record_controller_key_input(&mut self) {
         self.forget_brief_submit();
         if self
@@ -1075,19 +1083,17 @@ impl TerminalReplay {
         // before the submit empties it.
         let submitted = self.submitted_input(write);
         let pressed_at = self.enter_reached_line(write);
-        let projection = self.fold_controller_submit(submitted, pressed_at, read)?;
-        if write == SubmitWrite::Brief {
-            self.note_brief_submit();
-        }
-        Ok(projection)
+        self.fold_controller_submit(submitted, pressed_at, write == SubmitWrite::Brief, read)
     }
 
     /// Folds input that answered a dialog or submitted the line, an Enter
-    /// among it having been `pressed_at` a prompt the Host could tell.
+    /// among it having been `pressed_at` a prompt the Host could tell, and a
+    /// fresh agent's `brief`.
     fn fold_controller_submit(
         &mut self,
         submitted: SubmittedInput,
         pressed_at: Option<PromptFrame>,
+        brief: bool,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
@@ -1124,7 +1130,7 @@ impl TerminalReplay {
             if submitted == SubmittedInput::Prompt {
                 self.note_prompt_queued();
             }
-            self.note_program_at_submit(pressed_at);
+            self.note_program_at_submit(pressed_at, brief);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

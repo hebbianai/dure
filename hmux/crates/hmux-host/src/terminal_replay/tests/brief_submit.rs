@@ -90,6 +90,27 @@ fn an_enter_that_came_before_the_prompt_is_written_again_once() {
     assert!(!claims_after(&mut replay, start, LONG));
 }
 
+/// The wait is for a rest without a break: a program that stops reporting
+/// its rest, and reports it again later, starts the wait again.
+#[test]
+fn the_wait_starts_again_when_the_rest_breaks() {
+    const CLEARED: &[u8] = b"\x1b]7501;state=clear:app=claude-code\x07";
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    let start = Instant::now();
+    replay
+        .ingest_output_at(&input_box(30, 100, &[BRIEF]), start)
+        .unwrap();
+    replay.ingest_output_at(IDLE, start).unwrap();
+    let broken = start + BRIEF_SUBMIT_SETTLE / 2;
+    replay.ingest_output_at(CLEARED, broken).unwrap();
+    assert!(!replay.claim_brief_resubmit(start + LONG));
+    let again = start + BRIEF_SUBMIT_SETTLE;
+    replay.ingest_output_at(IDLE, again).unwrap();
+    assert!(!replay.claim_brief_resubmit(again + BRIEF_SUBMIT_SETTLE / 2));
+    assert!(replay.claim_brief_resubmit(again + BRIEF_SUBMIT_SETTLE));
+}
+
 /// A program already at rest when the brief arrived was reading keys, so it
 /// read the Enter, however long its report takes or whatever the Enter did.
 #[test]

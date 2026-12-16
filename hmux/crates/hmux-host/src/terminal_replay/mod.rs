@@ -634,10 +634,11 @@ pub struct TerminalReplay {
     // program reported open, also the program's rest); an unsubmitted draft
     // must survive it.
     pending_controller_input: PendingControllerInput,
-    // How the program stood when the submit above arrived, if it rested: an
-    // Enter after which it still rests and shows its empty prompt started no
-    // turn. See `turnless_submit`.
-    resting_submit: Option<turnless_submit::RestingSubmit>,
+    // How the program stood when the submit above arrived: an Enter after
+    // which it still rests and shows its empty prompt started no turn, and a
+    // fresh brief's Enter that came before it rested may never have been
+    // read. See `turnless_submit` and `brief_submit`.
+    submit_note: Option<turnless_submit::SubmitNote>,
     // The Host's estimate of the draft-capable controller input accepted
     // after the last accepted submit. Unlike `pending_controller_input`, this
     // fact does not wait for provider acknowledgement and is cleared by any
@@ -679,9 +680,6 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<AgentPromptKey>,
-    /// A fresh brief's Enter the program had not reported reading when the
-    /// brief reached it; see `brief_submit`.
-    brief_submit: Option<brief_submit::BriefSubmit>,
     // A bare Escape reached a provider-reported working turn. Host-owned and
     // not on the wire: it widens agent prompt admission while the projection
     // stays `working`, and every later typed runtime observation, applied
@@ -1046,7 +1044,7 @@ impl TerminalReplay {
             recovered_presentation: None,
             recovered_history_boundary: None,
             pending_controller_input: PendingControllerInput::None,
-            resting_submit: None,
+            submit_note: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1056,7 +1054,6 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
-            brief_submit: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1115,7 +1112,7 @@ impl TerminalReplay {
             process_load: None,
             recovered_presentation: None,
             pending_controller_input: PendingControllerInput::None,
-            resting_submit: None,
+            submit_note: None,
             unsubmitted_controller_draft: ControllerDraft::Empty,
             draft_revision: 0,
             draft_unfollowed_key: false,
@@ -1125,7 +1122,6 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
-            brief_submit: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,

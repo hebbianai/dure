@@ -7,8 +7,9 @@
 //! provider's lifecycle, begin a turn or count one the provider did not
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
-//! as the last two items below say; nothing else lets them. The Host reads
-//! them in eight places:
+//! as the last two items below say; nothing else lets them. The one key they
+//! ever lead the Host to write is a brief's Enter the program never read
+//! (`brief_submit`, below). The Host reads them in eight places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
