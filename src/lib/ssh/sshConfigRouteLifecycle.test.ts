@@ -1,9 +1,23 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	createSshHostDurably: vi.fn(),
 	updateSshHostCredentialsDurably: vi.fn(),
+	recordLearnedSshRoute: vi.fn(async () => 1),
 	resolveSshConfigAlias: vi.fn(),
+	listeners: new Map<string, (event: { payload: unknown }) => void>(),
+	unlisten: vi.fn(),
+}));
+
+vi.mock("@/lib/platform/tauriBridge", () => ({
+	listenWhenReady: vi.fn(
+		async (event: string, handler: (event: { payload: unknown }) => void) => {
+			mocks.listeners.set(event, handler);
+			return mocks.unlisten;
+		},
+	),
 }));
 
 vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
@@ -13,12 +27,14 @@ vi.mock("@/lib/ssh/sshConfigAliasRoute", async (original) => ({
 
 vi.mock("@/lib/ssh/sshCredentialLifecycle", () => ({
 	createSshHostDurably: mocks.createSshHostDurably,
+	recordLearnedSshRoute: mocks.recordLearnedSshRoute,
 	updateSshHostCredentialsDurably: mocks.updateSshHostCredentialsDurably,
 }));
 
 import {
 	registerSshConfigHostDurably,
 	sshConfigRouteAdoptionUpdate,
+	startLearnedSshRouteRecording,
 } from "@/lib/ssh/sshConfigRouteLifecycle";
 import type { SshConfigHostDraft } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
@@ -156,5 +172,41 @@ describe("SSH config route lifecycle", () => {
 		expect(mocks.updateSshHostCredentialsDurably).toHaveBeenCalledWith(
 			sshConfigRouteAdoptionUpdate(passwordHost, { ...draft, ...address }),
 		);
+	});
+});
+
+describe("routes learned for Hosts saved before Dure kept one", () => {
+	const learned = {
+		sshConfigAlias: "gate",
+		host: "gate.example.test",
+		port: 2202,
+		user: "deploy",
+		knownHostsName: "gate-trust",
+		routeDigest: "route.files",
+	};
+
+	it("saves each one the backend tells, and nothing else", async () => {
+		const stop = startLearnedSshRouteRecording();
+		await vi.waitFor(() =>
+			expect(mocks.listeners.has("dure://ssh/route-learned")).toBe(true),
+		);
+		const tell = mocks.listeners.get("dure://ssh/route-learned");
+		tell?.({ payload: learned });
+		tell?.({ payload: { ...learned, routeDigest: 7 } });
+		tell?.({ payload: "route.files" });
+		expect(mocks.recordLearnedSshRoute.mock.calls).toEqual([[learned]]);
+		stop();
+		expect(mocks.unlisten).toHaveBeenCalledOnce();
+	});
+
+	it("listens in the main window, which alone writes Hosts, for its whole life", () => {
+		const app = readFileSync(
+			fileURLToPath(new URL("../../App.tsx", import.meta.url)),
+			"utf8",
+		);
+		expect(app).toMatch(
+			/\n\s+useEffect\(\(\) => \(isMainWindow\(\) \? startLearnedSshRouteRecording\(\) : undefined\), \[\]\);\n/,
+		);
+		expect(app.match(/startLearnedSshRouteRecording\b/g)).toHaveLength(2);
 	});
 });

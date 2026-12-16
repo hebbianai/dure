@@ -12,6 +12,8 @@ import {
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
 	findRegisteredHost,
+	type LearnedSshRoute,
+	learnsSshRoute,
 	sameSshHostAddress,
 	sameSshHostPlace,
 	sshConfigHostId,
@@ -475,6 +477,38 @@ export function updateSshHostCredentialsDurably(
 	});
 }
 
+/** Saves the route a connection learned with each Host it is about
+ *  ([`learnsSshRoute`]) and answers how many. Nothing else about the Host
+ *  changes, its registration generation included: its connections go where
+ *  they went, and from now on they compare the route too. */
+export function recordLearnedSshRoute(learned: LearnedSshRoute): Promise<number> {
+	return withSshCredentialLifecycle(async () => {
+		const recorded = await durableAppStorage.transact(
+			DURABLE_APP_STORE_NAME,
+			(current) => {
+				if (!current) return { value: current, result: 0 };
+				const state = normalizePersistedState(current.state);
+				let recorded = 0;
+				const sshHosts = state.sshHosts.map((host) => {
+					if (!learnsSshRoute(host, learned)) return host;
+					recorded += 1;
+					return { ...host, routeDigest: learned.routeDigest };
+				});
+				if (recorded === 0) return { value: current, result: 0 };
+				return {
+					value: {
+						version: PERSIST_VERSION,
+						state: persistedSlice({ ...state, sshHosts }),
+					},
+					result: recorded,
+				};
+			},
+		);
+		if (recorded > 0) await recoverCredentialProjectionBestEffort();
+		return recorded;
+	});
+}
+
 /** Migrates legacy credential references through the same lifecycle authority. */
 export async function migrateLegacySshCredentials(): Promise<void> {
 	const hosts = await withSshCredentialLifecycle(() =>
@@ -500,6 +534,7 @@ export async function migrateLegacySshCredentials(): Promise<void> {
 					sshConfigAlias: host.sshConfigAlias,
 					followsSshConfig: host.followsSshConfig,
 					knownHostsName: host.knownHostsName,
+					routeDigest: host.routeDigest,
 					host: host.host,
 					port: host.port,
 					user: host.user,

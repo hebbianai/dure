@@ -22,7 +22,10 @@ import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
 import {
   readSshConfigAliasRoute,
+  type SshAliasDestination,
   type SshAliasRoute,
+  type SshRouteChange,
+  sshAliasChange,
   sshAliasProxyName,
   sshAliasReach,
   unfollowableAlias,
@@ -62,6 +65,38 @@ import {
 } from "@/components/ui/select";
 
 // ---------- add / edit ssh host dialog ----------
+
+/** What the dialog says when only the way to the saved server changed: the
+ *  ProxyJump by its hops, the rest by what kind of change it is. One that
+ *  names the proxy already stands for the line that names the route. */
+const ROUTE_CHANGE_SAYS: Record<
+  SshRouteChange,
+  {
+    readonly says: (alias: string, proxy: SshAliasDestination["proxy"]) => string;
+    readonly namesProxy: boolean;
+  }
+> = {
+  jump: {
+    says: (alias, proxy) =>
+      t("ssh.hostDialog.aliasViaJump", {
+        alias,
+        route: proxy ? sshAliasProxyName(proxy) : "ProxyJump",
+      }),
+    namesProxy: true,
+  },
+  command: {
+    says: (alias) => t("ssh.hostDialog.aliasViaCommand", { alias }),
+    namesProxy: true,
+  },
+  direct: {
+    says: (alias) => t("ssh.hostDialog.aliasDirect", { alias }),
+    namesProxy: false,
+  },
+  knownHostsFiles: {
+    says: (alias) => t("ssh.hostDialog.aliasKnownHostsFile", { alias }),
+    namesProxy: false,
+  },
+};
 
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
@@ -116,7 +151,10 @@ export function AddSshHostDialog({
   // A route this computer can't take is said under the route, before Add.
   const aliasRefused =
     aliasRoute?.route.kind === "refused" ? aliasRoute.refusal : undefined;
-  const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
+  // Which machine the alias led to, and how it reached it.
+  const [aliasPlace, setAliasPlace] = useState<
+    Pick<SshHostConfig, "knownHostsName" | "routeDigest">
+  >({ knownHostsName: seed?.knownHostsName, routeDigest: seed?.routeDigest });
   const [failedSaves, setFailedSaves] = useState(0);
   const acceptedKeys = useDureAcceptedKeys(existing !== undefined);
 
@@ -140,7 +178,10 @@ export function AddSshHostDialog({
         const now = route.destination;
         const shown = following && now.accepted ? following : now.address;
         setAliasRoute({ route });
-        setKnownHostsName(shown.knownHostsName);
+        setAliasPlace({
+          knownHostsName: shown.knownHostsName,
+          routeDigest: shown.routeDigest,
+        });
         setHost(shown.host);
         setPort(String(shown.port));
         setUser(shown.user);
@@ -217,19 +258,29 @@ export function AddSshHostDialog({
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
 
+  // What changed where the saved Host's alias leads, while connections wait.
+  const aliasChange =
+    following && aliasNow && !aliasNow.accepted
+      ? sshAliasChange(following, aliasNow)
+      : undefined;
+  const routeChange =
+    aliasChange === "address" || aliasChange === "name" ? undefined : aliasChange;
+  const proxyNamed = routeChange !== undefined && ROUTE_CHANGE_SAYS[routeChange].namesProxy;
+
   const aliasSays = () => {
-    if (!alias || !following || !aliasNow || aliasNow.accepted) {
+    if (!alias || !following || !aliasNow || !aliasChange) {
       return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
     }
     const previous = sshHostAddressText(following);
-    if (!sameSshHostAddress(aliasNow.address, following)) {
-      return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    if (aliasChange === "address") return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    if (aliasChange === "name") {
+      return t("ssh.hostDialog.aliasRenamed", {
+        alias,
+        name: aliasNow.address.knownHostsName ?? previous,
+        previous: following.knownHostsName ?? previous,
+      });
     }
-    return t("ssh.hostDialog.aliasRenamed", {
-      alias,
-      name: aliasNow.address.knownHostsName ?? previous,
-      previous: following.knownHostsName ?? previous,
-    });
+    return ROUTE_CHANGE_SAYS[aliasChange].says(alias, aliasNow.proxy);
   };
 
   // Saving another place takes back the key accepted in Dure for this Host.
@@ -242,7 +293,7 @@ export function AddSshHostDialog({
       next: {
         ...existing,
         ...source,
-        knownHostsName: alias !== undefined ? knownHostsName : undefined,
+        knownHostsName: alias !== undefined ? aliasPlace.knownHostsName : undefined,
         host: host.trim(),
         port: parsedPort.port,
         user: user.trim(),
@@ -260,7 +311,7 @@ export function AddSshHostDialog({
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
       ...source,
-      ...(alias !== undefined && { knownHostsName }),
+      ...(alias !== undefined && aliasPlace),
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -364,7 +415,7 @@ export function AddSshHostDialog({
               alias && (
                 <>
                   {aliasSays()}{" "}
-                  {aliasProxy && (
+                  {aliasProxy && !proxyNamed && (
                     <>
                       {t("ssh.hostDialog.aliasRoute", {
                         route: sshAliasProxyName(aliasProxy),

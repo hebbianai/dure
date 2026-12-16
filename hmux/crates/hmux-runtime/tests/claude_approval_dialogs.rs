@@ -1,5 +1,6 @@
-//! An answer to an approval goes into Claude Code's dialog only while that
-//! takes it, and a question shows only while its own dialog is open. Each
+//! An answer to an approval or a question goes into Claude Code's dialog only
+//! while that takes it, and a question shows only while its own dialog is
+//! open. Each
 //! recording is what the real program drew and reported to ask for one tool
 //! call, and the hook event beside it, read here by the adapter and the Host's
 //! own terminal (`scripts/qa/claude-approval-dialogs.py` records them, and
@@ -127,21 +128,27 @@ fn asks_a_question(recording: &Value) -> bool {
 
 /// The keys the Host would write as the answer to the approval that waits.
 fn admitted_keys(replay: &TerminalReplay) -> Vec<&'static str> {
-    admitted_keys_at(replay, Instant::now())
+    admitted_keys_at(
+        replay,
+        AgentRuntimeAttention::ApprovalRequired,
+        Instant::now(),
+    )
 }
 
-/// Those keys at `now`.
-fn admitted_keys_at(replay: &TerminalReplay, now: Instant) -> Vec<&'static str> {
+/// The keys it would write at `now` as the answer to what waits for the
+/// person, `attention`.
+fn admitted_keys_at(
+    replay: &TerminalReplay,
+    attention: AgentRuntimeAttention,
+    now: Instant,
+) -> Vec<&'static str> {
     let state = replay.agent_runtime_state().unwrap();
     assert_eq!(
         (state.activity, state.attention),
-        (
-            AgentRuntimeActivity::Waiting,
-            AgentRuntimeAttention::ApprovalRequired
-        )
+        (AgentRuntimeActivity::Waiting, attention)
     );
     let attention_id = state.attention_id.clone().unwrap();
-    ["1", "2", "3", "Enter", "Escape"]
+    ["1", "2", "3", "4", "Enter", "Escape"]
         .into_iter()
         .filter(|key| {
             let response = AttentionResponse {
@@ -169,7 +176,7 @@ fn claudes_dialogs_take_an_answer_where_they_have_the_keys() {
             // offered (#2078).
             let later = Instant::now() + ALWAYS_RULE_SETTLE;
             replay.expire_agent_runtime_state(later).unwrap();
-            let keys = admitted_keys_at(&replay, later);
+            let keys = admitted_keys_at(&replay, AgentRuntimeAttention::ApprovalRequired, later);
             let takes = recording["takesKeys"].as_bool().unwrap();
             // What pressing `2` saved, where the Host offers it: one rule its
             // option shows on one row.
@@ -338,7 +345,9 @@ fn the_plan_is_named_as_claude_names_its_dialog() {
 }
 
 /// A question shows what it asks while the program names its dialog as the
-/// adapter does, and nothing over a dialog that asks something else.
+/// adapter does, and nothing over a dialog that asks something else. Where
+/// the dialog takes an option's number, its options are offered, and the Host
+/// writes each option's key and no other (#1730).
 #[test]
 fn claudes_questions_show_while_their_dialog_is_open() {
     let fresh = std::env::var_os("DURE_CLAUDE_DIALOG_RECORDINGS").map(PathBuf::from);
@@ -354,6 +363,7 @@ fn claudes_questions_show_while_their_dialog_is_open() {
                 .question_request
                 .unwrap_or_else(|| panic!("{case}: the adapter reads the question"));
             asked.dialog = None;
+            asked.drawing = None;
             let shown = |event: &Map<String, Value>| {
                 let state = host_after(&recording, event)
                     .agent_runtime_state()
@@ -366,9 +376,29 @@ fn claudes_questions_show_while_their_dialog_is_open() {
                 );
                 state.question_request.map(|request| *request)
             };
+            let mut projected = shown(event).unwrap_or_else(|| panic!("{case}: not shown"));
+            let named = projected.dialog_name.take();
             assert_eq!(
-                shown(event).as_ref(),
-                Some(&asked),
+                projected, asked,
+                "{case} of Claude Code {}",
+                recording["claude"]
+            );
+            let takes = recording["takesKeys"].as_bool().unwrap();
+            let replay = host_after(&recording, event);
+            let keys = admitted_keys_at(
+                &replay,
+                AgentRuntimeAttention::InputRequired,
+                Instant::now(),
+            );
+            let options = asked.questions[0].options.len();
+            let expected = if takes {
+                &["1", "2", "3", "4"][..options]
+            } else {
+                &[]
+            };
+            assert_eq!(
+                (keys.as_slice(), named.is_some()),
+                (expected, takes),
                 "{case} of Claude Code {}",
                 recording["claude"]
             );

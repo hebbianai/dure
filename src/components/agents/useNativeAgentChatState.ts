@@ -7,7 +7,6 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { useRuntimeOwnedValue } from "@/components/agents/useRuntimeOwnedValue";
-import type { NativeAgentApprovalAnswer } from "@/lib/agents/chat/nativeAgentApproval";
 import {
 	type NativeAgentChatPendingPrompt,
 	nativeAgentChatLivePending,
@@ -16,6 +15,7 @@ import {
 	nativeAgentChatPendingReleased,
 } from "@/lib/agents/chat/nativeAgentChat";
 import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
+import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import type { NativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
 import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 
@@ -57,8 +57,9 @@ export function useNativeAgentChatState(
 	const [sendError, setSendError] =
 		useRuntimeOwnedValue<NativeAgentInputFailure>(ownerKey);
 	const [sending, setSending] = useRuntimeOwnedValue<boolean>(ownerKey);
-	const [approvalAnswer, setApprovalAnswer] =
-		useRuntimeOwnedValue<NativeAgentApprovalAnswer>(ownerKey);
+	// This chat's answer to the approval or question the agent waits on.
+	const [requestAnswer, setRequestAnswer] =
+		useRuntimeOwnedValue<NativeAgentRequestAnswer>(ownerKey);
 	const [idleSinceMs, setIdleSinceMs] = useState<number>();
 
 	const [queueEmptySinceMs, setQueueEmptySinceMs] = useState<number>();
@@ -116,8 +117,8 @@ export function useNativeAgentChatState(
 		setSendError,
 		sending: sending === true,
 		setSending,
-		approvalAnswer,
-		setApprovalAnswer,
+		requestAnswer,
+		setRequestAnswer,
 	};
 }
 

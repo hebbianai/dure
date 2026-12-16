@@ -3,11 +3,15 @@ import type { SshConfigHost, SshHostConfig } from "@/types";
 import {
   findRegisteredHost,
   isGroupOpen,
+  learnsSshRoute,
   parseSshHostDraft,
+  readLearnedSshRoute,
   sameSshHostAddress,
+  sameSshHostPlace,
   serializeSshHostDraft,
   sshConfigHostDraft,
   sshConfigHostId,
+  sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 
 const configHost = (over: Partial<SshConfigHost> = {}): SshConfigHost => ({
@@ -195,5 +199,71 @@ describe("isGroupOpen", () => {
     const toggled = new Set(["registered", "~/.ssh/config"]);
     expect(isGroupOpen(toggled, "registered", true)).toBe(false);
     expect(isGroupOpen(toggled, "~/.ssh/config", false)).toBe(true);
+  });
+});
+
+describe("a route learned for a Host saved before Dure kept one", () => {
+  const learned = {
+    sshConfigAlias: "db",
+    host: "10.0.0.5",
+    port: 22,
+    user: "ops",
+    knownHostsName: "db-trust",
+    routeDigest: "route.files",
+  };
+  const saved: SshHostConfig = {
+    id: "host-1",
+    name: "db",
+    sshConfigAlias: " db ",
+    followsSshConfig: true,
+    knownHostsName: "db-trust",
+    host: "10.0.0.5",
+    port: 22,
+    user: "ops",
+    auth: "key",
+  };
+
+  it("reads only the backend's word", () => {
+    expect(readLearnedSshRoute(learned)).toEqual(learned);
+    expect(readLearnedSshRoute({ ...learned, knownHostsName: null })).toEqual({
+      ...learned,
+      knownHostsName: null,
+    });
+    for (const other of [
+      null,
+      { ...learned, routeDigest: "" },
+      { ...learned, port: "22" },
+      { ...learned, knownHostsName: "" },
+      { ...learned, extra: true },
+    ]) {
+      expect(readLearnedSshRoute(other)).toBeUndefined();
+    }
+  });
+
+  it("is about the Host that follows the alias where it led, and has no route yet", () => {
+    expect(learnsSshRoute(saved, learned)).toBe(true);
+    for (const other of [
+      { ...saved, routeDigest: "saved.route" },
+      { ...saved, followsSshConfig: undefined },
+      { ...saved, sshConfigAlias: "db2" },
+      { ...saved, host: "10.0.0.9" },
+      { ...saved, port: 2222 },
+      { ...saved, user: "root" },
+      { ...saved, knownHostsName: "db-other" },
+      { ...saved, knownHostsName: undefined },
+    ]) {
+      expect(learnsSshRoute(other, learned)).toBe(false);
+    }
+  });
+
+  it("travels with every request and tells two places apart", () => {
+    expect(sshConfigRoute({ ...saved, routeDigest: "route.files" })).toEqual({
+      sshConfigAlias: "db",
+      knownHostsName: "db-trust",
+      routeDigest: "route.files",
+    });
+    const place = { host: "10.0.0.5", port: 22, user: "ops", knownHostsName: "db" };
+    expect(sameSshHostPlace({ ...place, routeDigest: "a.b" }, { ...place, routeDigest: "a.b" })).toBe(true);
+    expect(sameSshHostPlace({ ...place, routeDigest: "a.b" }, { ...place, routeDigest: "c.d" })).toBe(false);
   });
 });

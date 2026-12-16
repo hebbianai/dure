@@ -145,11 +145,15 @@ impl fmt::Debug for ObserverApprovalRequest {
 }
 
 /// The pending question's questions and the options each offers, for the
-/// chat views that show it.
+/// chat views that show it and answer it.
 #[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObserverQuestionRequest {
     pub questions: Vec<ObserverQuestion>,
+    /// The question's dialog while it takes an answer from outside the
+    /// terminal: a card offers the options only beside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog_name: Option<String>,
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize)]
@@ -187,6 +191,7 @@ impl fmt::Debug for ObserverQuestionRequest {
                     .map(|question| question.options.len())
                     .collect::<Vec<_>>(),
             )
+            .field("dialog_named", &self.dialog_name.is_some())
             .finish()
     }
 }
@@ -212,6 +217,7 @@ impl From<hmux_client::AgentQuestionRequest> for ObserverQuestionRequest {
                     other_answer: question.other_answer,
                 })
                 .collect(),
+            dialog_name: request.dialog_name,
         }
     }
 }

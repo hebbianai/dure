@@ -54,10 +54,6 @@ impl PendingProxy {
         })
     }
 
-    pub(super) fn route(&self) -> &ProxyRoute {
-        &self.route
-    }
-
     /// None are taken where the route is refused.
     pub(super) fn jump_hosts(&self) -> &[JumpHost] {
         &[]

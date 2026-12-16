@@ -39,7 +39,7 @@
 
 use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
-use super::host::LocalBox;
+use super::host::{InboxWakes, LocalBox};
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{ROUTES_FILES, route_files};
 use super::watch::Changes;
@@ -47,7 +47,7 @@ use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::paste::NotRouted;
 use dure_hub_conversation::{
-    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
+    EntryReads, ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_hub_protocol::background_work::{
@@ -57,7 +57,7 @@ use dure_hub_protocol::background_work::{
 };
 use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
-    HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
+    HubConversationTranscriptResult, InboxMessage, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
@@ -73,12 +73,36 @@ use hmux_client::{
 };
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How long the Host has to admit and confirm one prompt. The phone's
 /// connection waits longer than this (`server::CONNECTION_TIMEOUT`).
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one transcript answer spends naming the messages behind its
+/// wakes, from its first ask. A wake left when it is spent says only that a
+/// message arrived, so a slow inbox delays an answer by this and one read at
+/// most.
+const WAKES_WITHIN: Duration = Duration::from_secs(2);
+
+/// The host's inbox, asked by one answer until [`WAKES_WITHIN`] after its
+/// first ask.
+struct InboxWithin<'a> {
+    inbox: &'a dyn InboxWakes,
+    until: OnceLock<Instant>,
+}
+
+impl InboxWakes for InboxWithin<'_> {
+    fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage> {
+        let until = *self.until.get_or_init(|| Instant::now() + WAKES_WITHIN);
+        if Instant::now() < until {
+            self.inbox.told(reference, messages)
+        } else {
+            Vec::new()
+        }
+    }
+}
 
 /// Whether the catalog offers a chat for a local session: one this desktop
 /// serves whose manifest still says it runs. An exited session would only be
@@ -836,6 +860,9 @@ pub struct LocalConversations {
     attachments: Option<PathBuf>,
     /// What this run keeps to answer for them.
     attached: AttachedPictures,
+    /// The inbox the host keeps its agents' messages in: a wake's entry
+    /// names the messages behind it. None names none.
+    inbox: Option<Arc<dyn InboxWakes>>,
 }
 
 impl LocalConversations {
@@ -846,7 +873,15 @@ impl LocalConversations {
             record_images: RecordImages::new(super::record_images::KEPT_FOR),
             attachments: None,
             attached: AttachedPictures::new(),
+            inbox: None,
         }
+    }
+
+    /// Name the messages behind Dure's inbox wakes from `inbox`.
+    #[must_use]
+    pub fn naming_wakes_from(mut self, inbox: Arc<dyn InboxWakes>) -> Self {
+        self.inbox = Some(inbox);
+        self
     }
 
     /// Name and read the pictures a person attached as files inside `root`,
@@ -984,16 +1019,25 @@ impl ConversationSink for LocalConversations {
         // nothing did and the agent is idle, it is the whole cost of the
         // answer: the provider file is not read.
         match self.observe(&request.workspace_id, &request.session_id) {
-            Ok((observed, _)) => transcript_answer(
-                &observed,
-                request.limit,
-                request.after.as_ref(),
-                MAX_TRANSCRIPT_BYTES,
-                self.attachments_root(),
-                |provider, conversation_id, page| {
-                    self.transcripts.activity(provider, conversation_id, page)
-                },
-            ),
+            Ok((observed, _)) => {
+                let inbox = self.inbox.as_deref().map(|inbox| InboxWithin {
+                    inbox,
+                    until: OnceLock::new(),
+                });
+                transcript_answer(
+                    &observed,
+                    request.limit,
+                    request.after.as_ref(),
+                    MAX_TRANSCRIPT_BYTES,
+                    EntryReads {
+                        attachments_under: self.attachments_root(),
+                        inbox: inbox.as_ref().map(|inbox| inbox as &dyn InboxWakes),
+                    },
+                    |provider, conversation_id, page| {
+                        self.transcripts.activity(provider, conversation_id, page)
+                    },
+                )
+            }
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
         }
     }
@@ -1222,6 +1266,38 @@ mod tests {
         ProviderConversationIdentitySource,
     };
     use std::sync::Mutex;
+
+    /// An inbox that counts its asks and names one message each time.
+    #[derive(Default)]
+    struct CountedInbox(Mutex<usize>);
+
+    impl InboxWakes for CountedInbox {
+        fn told(&self, _: &str, _: u64) -> Vec<InboxMessage> {
+            *self.0.lock().unwrap() += 1;
+            vec![InboxMessage::default()]
+        }
+    }
+
+    /// One answer's time to name its wakes starts at its first ask, after
+    /// the transcript was read, and once spent the host's inbox is not asked
+    /// again.
+    #[test]
+    fn an_answer_asks_the_inbox_only_within_its_time() {
+        let inbox = CountedInbox::default();
+        let fresh = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::new(),
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(fresh.told("aaaaaaaaaaaa", 1).len(), 1);
+        assert!(*fresh.until.get().unwrap() > Instant::now() + WAKES_WITHIN / 2);
+        let spent = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::from(Instant::now()),
+        };
+        assert!(spent.told("aaaaaaaaaaaa", 1).is_empty());
+        assert_eq!(*inbox.0.lock().unwrap(), 1);
+    }
 
     #[derive(Default)]
     struct Recorder {

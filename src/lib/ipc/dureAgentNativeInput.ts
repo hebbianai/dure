@@ -122,7 +122,7 @@ export async function sendNativeAgentPrompt(
 	};
 }
 
-export interface NativeAgentApprovalReceiptV1 {
+export interface NativeAgentAnswerReceiptV1 {
 	readonly terminalEpoch: string;
 	readonly attentionId: string;
 }
@@ -136,25 +136,73 @@ const APPROVAL_CHOICES: ReadonlySet<string> = new Set([
 /** Answers the native agent's pending approval through
  * `agent_runtime.native.answer`: the Host writes the provider's keys only
  * while the approval `attentionId` names is pending and no one has typed
- * into the terminal since it was raised, so a stale card types nothing. The
- * exact selection revision is read fresh first, as for a prompt. There is no
- * retry: an uncertain PTY write must never be sent twice. "Always allow"
- * names the rule the card showed it saves (`alwaysRule`), and is written only
- * while the request still saves that one. */
+ * into the terminal since it was raised, so a stale card types nothing.
+ * "Always allow" names the rule the card showed it saves (`alwaysRule`), and
+ * is written only while the request still saves that one. */
 export async function answerNativeAgentApproval(
 	target: NativeAgentPromptTargetV1,
 	attentionId: string,
 	choice: AgentApprovalChoice,
 	options?: { alwaysRule?: string; invokeCommand?: DureBackendInvoke },
-): Promise<NativeAgentApprovalReceiptV1> {
+): Promise<NativeAgentAnswerReceiptV1> {
 	const alwaysRule = options?.alwaysRule;
+	return sendNativeAgentAnswer(
+		target,
+		attentionId,
+		"agent_runtime.native.answer",
+		APPROVAL_CHOICES.has(choice) &&
+			(choice === "approve_always") === Boolean(alwaysRule)
+			? { choice, ...(alwaysRule ? { alwaysRule } : {}) }
+			: undefined,
+		options?.invokeCommand,
+	);
+}
+
+/** Answers the native agent's pending question through
+ * `agent_runtime.native.answer_question` by picking its option `option`, as
+ * the card showed it under `question`: the Host writes that option's key
+ * only while the question `attentionId` names is pending, its dialog stands
+ * whole and untouched on the terminal, and no one has typed into the
+ * terminal since it was raised. A backend that predates it refuses before
+ * anything is sent. */
+export async function answerNativeAgentQuestion(
+	target: NativeAgentPromptTargetV1,
+	attentionId: string,
+	question: string,
+	option: string,
+	options?: { invokeCommand?: DureBackendInvoke },
+): Promise<NativeAgentAnswerReceiptV1> {
+	const text = (value: string) =>
+		value.trim() !== "" && new TextEncoder().encode(value).length <= 1024;
+	return sendNativeAgentAnswer(
+		target,
+		attentionId,
+		"agent_runtime.native.answer_question",
+		text(question) && text(option) ? { question, option } : undefined,
+		options?.invokeCommand,
+	);
+}
+
+/** Sends one answer to the attention `attentionId` names through
+ * `operation`, with `answer`, the fields that say what it picks (none when
+ * the caller found them malformed). The exact selection revision is read
+ * fresh first, as for a prompt. There is no retry: an uncertain PTY write
+ * must never be sent twice. */
+async function sendNativeAgentAnswer(
+	target: NativeAgentPromptTargetV1,
+	attentionId: string,
+	operation:
+		| "agent_runtime.native.answer"
+		| "agent_runtime.native.answer_question",
+	answer: Record<string, string> | undefined,
+	invokeCommand: DureBackendInvoke | undefined,
+): Promise<NativeAgentAnswerReceiptV1> {
 	if (
 		!isDureDomainIdV1(target.agentId) ||
 		!isDureBackendProfileIdV1(target.backendProfileId) ||
 		!target.expectedTerminalEpoch ||
 		!attentionId ||
-		!APPROVAL_CHOICES.has(choice) ||
-		(choice === "approve_always") !== Boolean(alwaysRule)
+		!answer
 	) {
 		throw refused(
 			"agent_runtime_native_request_invalid",
@@ -163,7 +211,7 @@ export async function answerNativeAgentApproval(
 	}
 	const projection = await createDureAgentRuntimeClient({
 		profileId: target.backendProfileId,
-		invokeCommand: options?.invokeCommand,
+		invokeCommand,
 	}).inspect(target.agentId);
 	if (
 		projection.state !== "stable" ||
@@ -172,29 +220,28 @@ export async function answerNativeAgentApproval(
 	) {
 		throw refused(
 			"agent_runtime_native_changed",
-			"agents.nativeChat.approval.error.changed",
+			"agents.nativeChat.answer.error.changed",
 		);
 	}
 	const request = createDureBackendRequester({
 		profileId: target.backendProfileId,
-		invokeCommand: options?.invokeCommand,
+		invokeCommand,
 		invalidResponseCode: "agent_runtime_native_answer_unconfirmed",
-		invalidResponseMessage: "agents.nativeChat.approval.error.unconfirmed",
+		invalidResponseMessage: "agents.nativeChat.answer.error.unconfirmed",
 		backendChangedCode: "agent_runtime_native_changed",
-		backendChangedMessage: "agents.nativeChat.approval.error.changed",
+		backendChangedMessage: "agents.nativeChat.answer.error.changed",
 		requestFailedCode: "agent_runtime_native_answer_failed",
-		requestFailedMessage: "agents.nativeChat.approval.error.failed",
+		requestFailedMessage: "agents.nativeChat.answer.error.failed",
 	});
 	const response = await request(
-		"agent_runtime.native.answer",
+		operation,
 		{
 			schemaVersion: 1,
 			agentId: target.agentId,
 			expectedSelectionRevision: projection.selectionRevision,
 			expectedTerminalEpoch: target.expectedTerminalEpoch,
 			attentionId,
-			choice,
-			...(alwaysRule ? { alwaysRule } : {}),
+			...answer,
 		},
 		{ kind: "exact", authority: projection.routeAuthority },
 	);
@@ -208,7 +255,7 @@ export async function answerNativeAgentApproval(
 	) {
 		throw refused(
 			"agent_runtime_native_answer_unconfirmed",
-			"agents.nativeChat.approval.error.unconfirmed",
+			"agents.nativeChat.answer.error.unconfirmed",
 		);
 	}
 	return { terminalEpoch: target.expectedTerminalEpoch, attentionId };

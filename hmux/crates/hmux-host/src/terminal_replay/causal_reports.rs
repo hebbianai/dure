@@ -191,7 +191,7 @@ impl TerminalReplay {
     /// and orders its reports, so that turn was the last one, also where the
     /// turn before it never ended by report (Escape). A turn the Host did see
     /// begin, and another supersede, is over: its late end is obsolete.
-    fn completes_unannounced_turn(
+    pub(super) fn completes_unannounced_turn(
         &self,
         incoming: &crate::local_protocol::AgentStateReportCausality,
     ) -> bool {

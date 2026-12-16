@@ -699,22 +699,68 @@ impl TerminalSurfaceAttachment {
         timeout: Duration,
         admits: impl FnOnce(&hmux_session_protocol::AgentApprovalRequest) -> bool,
     ) -> Result<InputReceipt, ClientError> {
+        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
+            match offered_approval(runtime, attention_id, choice, always_rule).map(admits) {
+                Some(true) => Ok(keys.to_vec()),
+                Some(false) => Err(attention_response_not_admitted(
+                    "the pending approval takes no such answer from here; nothing was written",
+                )),
+                None => Err(attention_response_changed()),
+            }
+        })
+    }
+
+    /// Answers the question `attention_id` names on one exact local managed
+    /// generation by picking its option `option`, the one the person read
+    /// under `question`, with that option's key among `option_keys` (the W3C
+    /// key and code pairs the provider's dialog takes for its options, in
+    /// their order). Refuses before writing (`hmux_attention_response_changed`)
+    /// unless the attach seed shows that question pending and answerable from
+    /// here (`AgentQuestionRequest::answerable_question`), asking `question`
+    /// and offering `option`; the Host then rechecks under its PTY writer that
+    /// the terminal shows that question's dialog whole and untouched, and that
+    /// the key picks one of its options. An option `option_keys` has no key
+    /// for is not written (`hmux_attention_response_not_admitted`). There is
+    /// no retry.
+    #[cfg(feature = "local-runtime")]
+    pub fn answer_local_question(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+        attention_id: &str,
+        question: &str,
+        option: &str,
+        option_keys: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<InputReceipt, ClientError> {
+        Self::answer_local_attention(catalog, expected, attention_id, timeout, |runtime| {
+            let place = offered_option(runtime, attention_id, question, option)
+                .ok_or_else(attention_response_changed)?;
+            let key = option_keys.get(place).copied().ok_or_else(|| {
+                attention_response_not_admitted(
+                    "this question's dialog takes no answer from here; nothing was written",
+                )
+            })?;
+            Ok(vec![key])
+        })
+    }
+
+    /// Answers the attention `attention_id` names with the keys `answer`
+    /// picks from the runtime state of the attach that writes them, or
+    /// refuses with nothing written as `answer` says.
+    #[cfg(feature = "local-runtime")]
+    fn answer_local_attention<'k>(
+        catalog: &LocalSessionCatalog,
+        expected: &SessionFence,
+        attention_id: &str,
+        timeout: Duration,
+        answer: impl FnOnce(
+            Option<&crate::AgentRuntimeStateDescriptor>,
+        ) -> Result<Vec<(&'k str, &'k str)>, ClientError>,
+    ) -> Result<InputReceipt, ClientError> {
         let mut surface = Self::connect_local_attention_response(catalog, expected)?;
-        let admitted = offered_approval(
-            surface.initial_agent_runtime_state(),
-            attention_id,
-            choice,
-            always_rule,
-        )
-        .map(admits);
-        let answered = match admitted {
-            Some(true) => surface.send_attention_response_confirmed(attention_id, keys, timeout),
-            Some(false) => Err(ClientError::transport(
-                "hmux_attention_response_not_admitted",
-                "the pending approval takes no such answer from here; nothing was written",
-            )),
-            None => Err(attention_response_changed()),
-        };
+        let answered = answer(surface.initial_agent_runtime_state()).and_then(|keys| {
+            surface.send_attention_response_confirmed(attention_id, &keys, timeout)
+        });
         let _ = surface.detach();
         answered
     }
@@ -2425,11 +2471,37 @@ fn offered_approval<'a>(
         })
 }
 
+/// The place of `option` among the options of the question the runtime
+/// state names as `attention_id`, while that question is answerable from
+/// here (`AgentQuestionRequest::answerable_question`) and asks `question`.
+fn offered_option(
+    runtime: Option<&crate::AgentRuntimeStateDescriptor>,
+    attention_id: &str,
+    question: &str,
+    option: &str,
+) -> Option<usize> {
+    let asked = runtime
+        .filter(|runtime| runtime.attention_id.as_deref() == Some(attention_id))?
+        .question_request
+        .as_deref()?
+        .answerable_question()
+        .filter(|asked| asked.question == question)?;
+    asked
+        .options
+        .iter()
+        .position(|offered| offered.label == option)
+}
+
 fn attention_response_changed() -> ClientError {
     ClientError::transport(
         "hmux_attention_response_changed",
         "the attention was already answered or replaced; nothing was written",
     )
+}
+
+/// The caller's own rule turns the answer down: nothing was written.
+fn attention_response_not_admitted(message: &'static str) -> ClientError {
+    ClientError::transport("hmux_attention_response_not_admitted", message)
 }
 
 /// An attention that moved on is a definite not-written outcome with its own
@@ -2763,6 +2835,97 @@ mod tests {
             "attention-4",
             AgentApprovalChoice::Approve
         ));
+    }
+
+    #[test]
+    fn an_answer_names_the_pending_question_and_one_of_its_options() {
+        use super::offered_option;
+        use hmux_session_protocol::{AgentQuestion, AgentQuestionOption, AgentQuestionRequest};
+        let question = AgentQuestion {
+            header: "Database".into(),
+            question: "Which database?".into(),
+            options: ["PostgreSQL", "SQLite"]
+                .map(|label| AgentQuestionOption {
+                    label: label.into(),
+                    description: String::new(),
+                })
+                .into(),
+            multi_select: false,
+            other_answer: true,
+        };
+        let mut pending = crate::AgentRuntimeStateDescriptor {
+            progress: None,
+            terminal_epoch: "terminal-1".into(),
+            revision: "4".into(),
+            observed_through_output_seq: "9".into(),
+            lifecycle: crate::AgentRuntimeLifecycle::Running,
+            activity: crate::AgentRuntimeActivity::Waiting,
+            attention: crate::AgentRuntimeAttention::InputRequired,
+            attention_id: Some("attention-4".into()),
+            source: crate::AgentRuntimeStateSource::ProviderEvent,
+            turn_completed_count: "1".into(),
+            program_status: None,
+            background_work: false,
+            scheduled_only: false,
+            approval_request: None,
+            question_request: Some(Box::new(AgentQuestionRequest {
+                questions: vec![question.clone()],
+                dialog: None,
+                drawing: None,
+                dialog_name: Some("answer: Which database? (PostgreSQL · SQLite)".into()),
+            })),
+            held_prompts: None,
+            turn_failure: None,
+            startup_gate: None,
+            input_reason: None,
+        };
+        let offered = |runtime: Option<&_>, attention_id, asked, option| {
+            offered_option(runtime, attention_id, asked, option)
+        };
+        let which = "Which database?";
+        assert_eq!(
+            offered(Some(&pending), "attention-4", which, "PostgreSQL"),
+            Some(0)
+        );
+        assert_eq!(
+            offered(Some(&pending), "attention-4", which, "SQLite"),
+            Some(1)
+        );
+        assert_eq!(offered(Some(&pending), "attention-4", which, "MySQL"), None);
+        assert_eq!(
+            offered(Some(&pending), "attention-4", "Which?", "SQLite"),
+            None
+        );
+        assert_eq!(
+            offered(Some(&pending), "attention-3", which, "SQLite"),
+            None
+        );
+        assert_eq!(offered(None, "attention-4", which, "SQLite"), None);
+        // One that takes several options, beside a second question, or
+        // without its dialog on the terminal, is answered there.
+        let request = pending.question_request.as_mut().unwrap();
+        request.questions[0].multi_select = true;
+        assert_eq!(
+            offered(Some(&pending), "attention-4", which, "SQLite"),
+            None
+        );
+        let request = pending.question_request.as_mut().unwrap();
+        request.questions[0].multi_select = false;
+        request.questions.push(AgentQuestion {
+            question: "And?".into(),
+            ..question
+        });
+        assert_eq!(
+            offered(Some(&pending), "attention-4", which, "SQLite"),
+            None
+        );
+        let request = pending.question_request.as_mut().unwrap();
+        request.questions.pop();
+        request.dialog_name = None;
+        assert_eq!(
+            offered(Some(&pending), "attention-4", which, "SQLite"),
+            None
+        );
     }
 
     use super::*;
