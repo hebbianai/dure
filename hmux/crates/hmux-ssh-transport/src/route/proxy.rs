@@ -382,6 +382,7 @@ impl AsyncWrite for AsyncProxyStream {
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
 
     fn endpoint() -> SshEndpoint {
         SshEndpoint {
@@ -475,20 +476,20 @@ mod tests {
              Host elsewhere\n User nobody\n",
         )
         .unwrap();
+        // OpenSSH refuses an included file others may write to.
+        std::fs::set_permissions(&user_config, PermissionsExt::from_mode(0o600)).unwrap();
         let profile = Profile::write(&OpenSsh::new("ssh", &user_config)).unwrap();
-        // A machine whose system configuration sets keepalives keeps them.
-        let system_only = directory.path().join("system-only");
-        std::fs::write(&system_only, "Include /etc/ssh/ssh_config\n").unwrap();
-        let [system_interval, system_count] = keepalives(&system_only, "plain");
-        let interval = match system_interval.as_str() {
-            "0" => "15".to_string(),
-            _ => system_interval,
-        };
+        // What a hop that sets nothing gets: the machine's own keepalives
+        // where its system configuration sets them, otherwise 15 s and 3.
+        let unset = directory.path().join("unset");
+        std::fs::write(
+            &unset,
+            "Include /etc/ssh/ssh_config\nServerAliveInterval 15\nServerAliveCountMax 3\n",
+        )
+        .unwrap();
+        let [interval, count] = keepalives(&unset, "plain");
         let profile = profile.0.path();
-        assert_eq!(
-            keepalives(profile, "plain"),
-            [interval.clone(), system_count]
-        );
+        assert_eq!(keepalives(profile, "plain"), [interval.clone(), count]);
         assert_eq!(keepalives(profile, "own"), ["7", "1"]);
         assert_eq!(keepalives(profile, "count-only"), [interval, "9".into()]);
     }

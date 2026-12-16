@@ -947,13 +947,14 @@ apart). Anything else, and every change for a Host with a saved password, is
 refused until the person opens the Host in Dure, checks the new address and
 saves it. That includes another `HostKeyAlias` at the same address. A change of
 only the jump host is not noticed when both servers' keys are trusted under the
-same known_hosts name; give each server its own `HostKeyAlias` there. The jump
-hosts Dure starts must already be in `known_hosts`, and nothing prompts. Unless
-the SSH config sets `ServerAliveInterval` or `ServerAliveCountMax` for a jump
-host, it sends a keepalive every 15 s and gives up after three go unanswered, so
-a jump host that stops answering ends the connection in about a minute. A
-`ProxyCommand` runs as written, with neither the checks nor the keepalives, so
-for that route the endpoint's own pinned key is the guarantee.
+same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
+`known_hosts`, and nothing prompts. A `ProxyCommand` runs as
+written, so for that route the endpoint's own pinned key is the guarantee.
+Dure's connection to each jump host it starts sends a keepalive every 15 s and
+gives up after three go unanswered, unless the SSH config sets
+`ServerAliveInterval` or `ServerAliveCountMax` for that jump host, so a jump
+host that stops answering ends the connection in about a minute. A
+`ProxyCommand` gets no keepalives from Dure.
 Every connection checks the endpoint's key against `known_hosts`, under the
 alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
 one that goes through a proxy where the app cannot follow it (Windows for now),
