@@ -7,7 +7,9 @@
 use hmux_client::FreshAgentPromptDelivery;
 
 use super::background_work::observe;
-use super::held_fresh_prompt::{answer, assert_the_brief_then_the_send, send_that_waits};
+use super::held_fresh_prompt::{
+    answer, assert_the_brief_then_the_send, reads_prompts, send_that_waits,
+};
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
@@ -17,14 +19,13 @@ const YES: &str = r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAc
 
 /// Draws its question and says nothing else until `$1.answer` appears, then
 /// reports its program status at rest, as Claude does once it is past the
-/// question, and reads prompts.
+/// question, and reads prompts (`reads_prompts`).
 fn questioning_provider() -> String {
     format!(
         "stty -echo; printf 'TURN_ON_FEATURE?\\r\\n'; \
          while [ ! -e \"$1.answer\" ]; do sleep 0.02; done; \
-         printf '{IDLE}ANSWERED\\r\\n'; \
-         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+         printf '{IDLE}ANSWERED\\r\\n'; {}",
+        reads_prompts()
     )
 }
 

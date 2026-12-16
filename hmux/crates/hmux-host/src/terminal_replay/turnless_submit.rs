@@ -31,7 +31,8 @@
 //! Enter waits for a report as before.
 //!
 //! The same note of how the program stood at the Enter tells a fresh brief's
-//! Enter that reached the program before it could read keys
+//! Enter that reached the program before it could read keys, and keeps a
+//! sender behind any fresh brief's Enter until the program takes it up
 //! (`brief_submit`).
 use std::time::Instant;
 
@@ -53,8 +54,13 @@ pub(super) struct SubmitNote {
 pub(super) enum Standing {
     /// It rested at its prompt. The prompt it was pressed at, if a rule
     /// closes it there, or else the first such prompt of the Enters that
-    /// share its wait: one pressed in a picker has none.
-    Rested { pressed_at: Option<PromptFrame> },
+    /// share its wait: one pressed in a picker has none. When the Enter was
+    /// a fresh brief's, when it arrived: until the program shows it took the
+    /// brief up, a sender's write waits behind it (`brief_submit`).
+    Rested {
+        pressed_at: Option<PromptFrame>,
+        brief_at: Option<Instant>,
+    },
     /// It had reported no rest yet, and the Enter was a fresh brief's, which
     /// it may never have read (`brief_submit`).
     BeforeItsPrompt(UnreadBrief),
@@ -77,7 +83,10 @@ impl TerminalReplay {
             .is_some()
         {
             if let Some(SubmitNote {
-                standing: Standing::Rested { pressed_at: shared },
+                standing:
+                    Standing::Rested {
+                        pressed_at: shared, ..
+                    },
                 ..
             }) = &mut self.submit_note
             {
@@ -86,7 +95,10 @@ impl TerminalReplay {
             return;
         }
         let standing = if self.program_rests() {
-            Some(Standing::Rested { pressed_at })
+            Some(Standing::Rested {
+                pressed_at,
+                brief_at: brief.then_some(now),
+            })
         } else {
             brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         };
@@ -103,7 +115,7 @@ impl TerminalReplay {
     pub(super) fn settle_turnless_submit(&mut self, now: Instant) {
         let Some(SubmitNote {
             busy_reports,
-            standing: Standing::Rested { pressed_at },
+            standing: Standing::Rested { pressed_at, .. },
         }) = &self.submit_note
         else {
             return;

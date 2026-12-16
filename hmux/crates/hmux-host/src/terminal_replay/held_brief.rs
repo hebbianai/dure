@@ -17,8 +17,8 @@
 //! Before the provider's first report a held brief does so only while the
 //! start still moves (`HELD_BRIEF_START_GRACE`), so a provider that never
 //! reports keeps its brief but not its terminal. Once written, the brief
-//! goes first until the program read its Enter, where that Enter may have
-//! come before the program took keys (`brief_submit`).
+//! goes first until the program shows it took its Enter up
+//! (`brief_submit`).
 
 use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
 use crate::local_protocol::AgentRuntimeLifecycle;
@@ -102,8 +102,8 @@ impl TerminalReplay {
 
     /// Whether a fresh brief is on its way at `now`: a write of it waits for
     /// the start or is being written, the Host holds it while the provider
-    /// has reported its start or the start moved within its grace, or its
-    /// Enter may be one the program never read (`brief_submit`). See the
+    /// has reported its start or the start moved within its grace, or the
+    /// program has not shown it took its Enter up (`brief_submit`). See the
     /// module.
     pub(super) fn fresh_prompt_on_its_way(&self, now: Instant) -> bool {
         self.awaited_fresh_prompts != 0
@@ -111,7 +111,7 @@ impl TerminalReplay {
                 self.provider_reported
                     || now.saturating_duration_since(held.start_moved_at) < HELD_BRIEF_START_GRACE
             })
-            || self.brief_enter_unread(now)
+            || self.brief_enter_untaken(now)
     }
 
     /// Whether a fresh brief for `target` can no longer be admitted in this

@@ -12,6 +12,10 @@ use super::*;
 
 const BLOCKED: &str = "\\033]7501;state=blocked:kind=question:app=fixture\\007";
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
+const WORKING: &str = "\\033]7501;state=working:app=fixture\\007";
+const DONE: &str = "\\033]7501;state=done:app=fixture\\007";
+/// How long the provider takes to report a prompt it read taken up.
+const TAKES_IT_UP_AFTER: Duration = Duration::from_secs(3);
 
 /// Draws a dialog and reports it open once `$1.open` appears, reads nothing
 /// until `$1.close` appears, reports it closed, then reads prompts.
@@ -21,9 +25,20 @@ fn dialog_provider() -> String {
          while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
          printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; \
          while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
-         printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
-         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+         printf '{IDLE}DIALOG_CLOSED\\r\\n'; {}",
+        reads_prompts()
+    )
+}
+
+/// Reads prompts into `$1`, and reports each taken up, its work and then its
+/// rest, `TAKES_IT_UP_AFTER` after it read it: Claude reports its work only
+/// once it took the prompt up.
+pub(super) fn reads_prompts() -> String {
+    format!(
+        "while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; \
+         sleep {}; printf '{WORKING}{DONE}'; done",
+        TAKES_IT_UP_AFTER.as_secs()
     )
 }
 
@@ -86,13 +101,22 @@ pub(super) fn answer(fixture: &UnixAgentPromptFixture, marker: &str, shown: &str
     wait_for_screen_text(fixture.created.session(), &[shown]);
 }
 
-/// The send was written, guarded, after the brief, and each reached the
-/// provider once.
+/// The send was written, guarded, after the brief, once the provider
+/// reported the brief taken up, and each reached the provider once.
 pub(super) fn assert_the_brief_then_the_send(
     fixture: &UnixAgentPromptFixture,
     sender: thread::JoinHandle<()>,
     send_finished: &mpsc::Receiver<Result<bool, String>>,
 ) {
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:the brief"],
+    );
+    assert!(
+        send_finished.recv_timeout(TAKES_IT_UP_AFTER / 3).is_err(),
+        "the send waits until the provider reports the brief taken up"
+    );
+    assert_eq!(received(fixture), "the brief\n");
     assert_eq!(
         send_finished.recv_timeout(Duration::from_secs(15)),
         Ok(Ok(true)),

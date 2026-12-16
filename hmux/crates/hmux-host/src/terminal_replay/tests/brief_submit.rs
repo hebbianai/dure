@@ -4,7 +4,10 @@
 //! prompt is up, `working` within milliseconds of an Enter it reads, and
 //! nothing for one it dropped. The Host writes that Enter again, once, and
 //! only when the program came to rest after the brief and was never busy.
+//! Until the program shows it took the brief up, a sender's guarded write
+//! waits behind it (#2361).
 use super::super::brief_submit::{BRIEF_ENTER_HOLD, BRIEF_SUBMIT_SETTLE};
+use super::super::line_reading::{LINE_SETTLE, TURNLESS_SUBMIT_SETTLE};
 use super::emptied_line::input_box;
 use super::line_steps::{draws, ticks_from, types};
 use super::*;
@@ -297,13 +300,6 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
         takes_it_up(&mut replay);
         assert!(!replay.input_reserved_for_person(), "{case}");
     }
-
-    let mut replay = resting_at_its_prompt();
-    types_the_brief(&mut replay);
-    assert!(
-        !replay.input_reserved_for_person(),
-        "a prompt at rest read the Enter"
-    );
 }
 
 /// The wait is bounded: from the brief while the program has not come to
@@ -354,4 +350,64 @@ fn a_send_waits_behind_an_unread_enter_only_so_long() {
         "counted from the break"
     );
     assert!(!replay.input_reserved_for_person_at(broken + BRIEF_ENTER_HOLD));
+}
+
+/// A prompt at rest reads the brief's Enter, but Claude Code 2.1.347, just
+/// after its Code Mode question, added a send written within a moment of the
+/// brief to the brief's line and sent both as one prompt (#2361). A send
+/// waits until the program reports work, the provider the turn, or the Enter
+/// settles as one that started no turn, and only so long. A sender's own
+/// Enter at rest keeps no later sender back.
+#[test]
+fn a_send_waits_until_a_resting_program_takes_the_brief_up() {
+    let work = |replay: &mut TerminalReplay| draws(replay, WORKING);
+    let turn = |replay: &mut TerminalReplay| {
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+    };
+    for (case, takes_it_up) in [
+        (
+            "the program reports work",
+            &work as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("the provider reports the turn", &turn),
+    ] {
+        let mut replay = resting_at_its_prompt();
+        types_the_brief(&mut replay);
+        assert!(replay.input_reserved_for_person(), "{case}: before it");
+        takes_it_up(&mut replay);
+        assert!(!replay.input_reserved_for_person(), "{case}");
+    }
+
+    // Back at its empty prompt with nothing reported: an Enter that started
+    // no turn.
+    let mut replay = resting_at_its_prompt();
+    types_the_brief(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    let start = Instant::now();
+    let settled = start + LINE_SETTLE * 2 + TURNLESS_SUBMIT_SETTLE;
+    ticks_from(&mut replay, start, settled - start);
+    assert!(!replay.has_pending_controller_input(), "started no turn");
+    assert!(settled < start + BRIEF_ENTER_HOLD);
+    assert!(!replay.input_reserved_for_person_at(settled));
+
+    let mut replay = resting_at_its_prompt();
+    types_the_brief(&mut replay);
+    let start = Instant::now();
+    assert!(replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD / 2));
+    assert!(
+        !replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD),
+        "a program that never reports it"
+    );
+
+    let mut replay = resting_at_its_prompt();
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.has_pending_controller_input());
+    assert!(!replay.input_reserved_for_person(), "a sender's own Enter");
 }
