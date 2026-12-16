@@ -154,6 +154,16 @@ pub enum AgentChatItemNotice {
     Unknown,
 }
 
+/// A notice the phone can't read as its kind, as a later desktop could send
+/// one, reads as [`AgentChatItemNotice::Unknown`]: the message it rides on
+/// still shows, and the rest of the timeline with it.
+fn lenient_notice<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AgentChatItemNotice>, D::Error> {
+    let notice = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(notice.map(|notice| serde_json::from_value(notice).unwrap_or(AgentChatItemNotice::Unknown)))
+}
+
 /// One child Run's part: the name it was started under, and what became of
 /// it, a `dure_app::ChildOutcomeV1` token.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,7 +256,11 @@ pub enum AgentChatItem {
         /// the desktop's notice row for it, never the person's message.
         /// Absent from older desktops, and an older phone ignores it and
         /// shows the message as it did.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "lenient_notice"
+        )]
         notice: Option<AgentChatItemNotice>,
     },
     /// A tool call, by name and state only.
@@ -1193,13 +1207,30 @@ mod tests {
             wire["notice"],
             serde_json::json!({ "kind": "child_results", "parts": [{ "name": "work-5", "outcome": "error" }] })
         );
-        let mut later = wire;
-        later["notice"] = serde_json::json!({ "kind": "poll_results", "votes": 3 });
-        let read: AgentChatItem = serde_json::from_value(later).expect("reads");
+        // A later kind, and a known kind in a shape this phone can't read:
+        // the message still reads, and the timeline with it.
+        for later in [
+            serde_json::json!({ "kind": "poll_results", "votes": 3 }),
+            serde_json::json!({ "kind": "remote_message" }),
+            serde_json::json!({ "kind": "child_results", "parts": [{ "name": 5 }] }),
+            serde_json::json!("child_results"),
+        ] {
+            let mut item = wire.clone();
+            item["notice"] = later;
+            let read: AgentChatItem = serde_json::from_value(item).expect("reads");
+            let AgentChatItem::Message { notice, text, .. } = read else {
+                panic!("a message")
+            };
+            assert_eq!(notice, Some(AgentChatItemNotice::Unknown));
+            assert_eq!(text, "1 run needs a look");
+        }
+        let mut item = wire;
+        item["notice"] = serde_json::Value::Null;
+        let read: AgentChatItem = serde_json::from_value(item).expect("reads");
         let AgentChatItem::Message { notice, .. } = read else {
             panic!("a message")
         };
-        assert_eq!(notice, Some(AgentChatItemNotice::Unknown));
+        assert_eq!(notice, None);
     }
 
     #[test]

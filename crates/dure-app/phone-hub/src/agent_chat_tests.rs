@@ -540,19 +540,24 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
         }, "markdown": framed})
         ),
     ]);
+    // The remote message waits for a turn to take it up, as the person's
+    // own message would.
+    read["page"]["rows"][1]["item"]["clientMessageId"] = json!("notice-5");
     let AgentTimelineReadV1::Page { page: shown_page } = serde_json::from_value(read).unwrap()
     else {
         panic!("a page")
     };
     let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
-    let items = project(&chat_binding, *shown_page, &BTreeSet::new()).items;
+    let held: BTreeSet<AgentClientMessageIdV1> =
+        BTreeSet::from([serde_json::from_value(json!("notice-5")).unwrap()]);
+    let items = project(&chat_binding, *shown_page, &held).items;
     let message = |sequence: u64, text: &str, notice: AgentChatItemNotice| AgentChatItem::Message {
         sequence,
         role: AgentChatRole::User,
         text: text.to_string(),
         truncated: false,
-        held: false,
-        client_message_id: None,
+        held: sequence == 5,
+        client_message_id: (sequence == 5).then(|| "notice-5".to_string()),
         notice: Some(notice),
     };
     assert_eq!(

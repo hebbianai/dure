@@ -164,7 +164,13 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
       const notice = item.role === "user" ? chatItemNotice(item.notice) : undefined;
       return row(() => {
         const message = notice
-          ? noticeRow(notice, item.text, copyText, opened, `notice:${item.sequence}`)
+          ? noticeRow(
+              notice,
+              { markdown: item.text, truncated: item.truncated === true },
+              copyText,
+              opened,
+              `notice:${item.sequence}`,
+            )
           : messageRow(item.role, item.text, item.truncated === true, copyText);
         // The agent has it but has not taken it up: it keeps its place.
         return item.held ? queuedLook(message, t("agentChat.held")) : message;

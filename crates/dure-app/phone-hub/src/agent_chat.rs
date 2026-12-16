@@ -884,7 +884,7 @@ fn project(
                     role: AgentChatRole::User,
                     text: markdown,
                     truncated: false,
-                    notice: Some(chat_notice(&notice)),
+                    notice: chat_notice(&notice),
                 });
             }
             AgentTimelineItemBodyV1::Tool {
@@ -1208,9 +1208,10 @@ mod tests;
 
 /// Dure's notice in the terms the phone words itself: what became of each
 /// child, by the name it was started under and its outcome's token, or who a
-/// remote message is from.
-fn chat_notice(notice: &AgentNoticeV1) -> AgentChatItemNotice {
-    match notice.kind {
+/// remote message is from. None for a remote message without its sender,
+/// which the store never keeps.
+fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
+    Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
             parts: notice
                 .parts
@@ -1224,8 +1225,9 @@ fn chat_notice(notice: &AgentNoticeV1) -> AgentChatItemNotice {
                 })
                 .collect(),
         },
-        AgentNoticeKindV1::RemoteMessage => match &notice.sender {
-            Some(sender) => AgentChatItemNotice::RemoteMessage {
+        AgentNoticeKindV1::RemoteMessage => {
+            let sender = notice.sender.as_ref()?;
+            AgentChatItemNotice::RemoteMessage {
                 sender: AgentChatNoticeSender {
                     label: sender.label.clone(),
                     remote: sender.remote.as_ref().map(|remote| AgentChatNoticeRemote {
@@ -1234,8 +1236,7 @@ fn chat_notice(notice: &AgentNoticeV1) -> AgentChatItemNotice {
                         name: remote.name.clone(),
                     }),
                 },
-            },
-            None => AgentChatItemNotice::Unknown,
-        },
-    }
+            }
+        }
+    })
 }

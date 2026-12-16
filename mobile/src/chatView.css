@@ -269,19 +269,15 @@
 }
 
 /* Dure's notice: a child that asks the lead to act rings in the attention
-   colour; a remote message's first line sits under who it is from. */
+   colour; a remote message's first line sits whole under who it is from. */
 .chat__notice-icon--attention {
   color: var(--status-warn);
 }
 
 .chat__notice-quote {
-  display: -webkit-box;
-  overflow: hidden;
+  display: block;
   color: var(--foreground);
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
 }
 
 /* A notice the agent has not taken up says so under its line. */

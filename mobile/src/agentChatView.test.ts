@@ -226,6 +226,46 @@ describe("the chat of a chat-owned agent", () => {
     expect(row?.querySelector(".chat__notice-quote")?.textContent).toBe("Done.");
   });
 
+  it("keeps a notice the agent has not taken up queued in place, and marks one the computer cut", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "message",
+                sequence: 1,
+                role: "user",
+                text: "Untrusted message from agent `a` on `build-box`.\n\n> Long log\n>\n> line 2",
+                truncated: true,
+                held: true,
+                client_message_id: "notice-1",
+                notice: {
+                  kind: "remote_message",
+                  sender: {
+                    label: "an agent on build-box",
+                    remote: { profile_id: "build-box", agent_id: "agent-remote-1" },
+                  },
+                },
+              },
+            ],
+            latest: 1,
+            turn: { turn_id: "turn-1", held: true },
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const notice = container.querySelector<HTMLElement>(".chat__notice");
+    expect(notice?.classList.contains("chat__row--queued")).toBe(true);
+    expect(notice?.querySelector(":scope > .chat__meta")?.textContent).toBe(t("agentChat.held"));
+    // A nameless sender by its short ID, and what was cut says so.
+    expect(notice?.querySelector(".chat__summary-part")?.textContent).toContain(
+      t("agentChat.notice.remoteSender", { agent: "agent-remote-1", backend: "build-box" }),
+    );
+    expect(notice?.querySelector(".chat__summary-text .chat__truncated")?.textContent).toBe(t("chat.truncated"));
+  });
+
   it("shows a message whose notice it can't read as the message, as a phone before notices did", async () => {
     const { container } = open({
       fetch: vi.fn(async () =>

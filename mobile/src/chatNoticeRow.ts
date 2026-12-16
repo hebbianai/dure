@@ -22,14 +22,21 @@ import { currentLanguage, t } from "./i18n";
 type ChildResults = Extract<AgentChatItemNotice, { kind: "child_results" }>;
 type RemoteMessage = Extract<AgentChatItemNotice, { kind: "remote_message" }>;
 
+/** The message a notice is, as the computer sent it. */
+interface Told {
+  readonly markdown: string;
+  /** The computer cut it, as it cuts a long message. */
+  readonly truncated: boolean;
+}
+
 /**
- * The row for `notice`, the message `markdown` is. `opened` holds the keys of
- * the rows the person opened, so one stays open when the log draws it again;
+ * The row for `notice`, the message `told` is. `opened` holds the keys of the
+ * rows the person opened, so one stays open when the log draws it again;
  * `key` names this one.
  */
 export function noticeRow(
   notice: AgentChatItemNotice,
-  markdown: string,
+  told: Told,
   copyText: CopyText,
   opened: Set<string>,
   key: string,
@@ -38,10 +45,18 @@ export function noticeRow(
   row.dataset.notice = notice.kind;
   row.append(
     notice.kind === "remote_message"
-      ? remoteMessage(notice, markdown, copyText, opened, key)
-      : childResults(notice, markdown, copyText, opened, key),
+      ? remoteMessage(notice, told, copyText, opened, key)
+      : childResults(notice, told, copyText, opened, key),
   );
   return row;
+}
+
+/** What the row opens onto: `markdown`, and the cut mark when the computer cut it. */
+function opensOnto(markdown: string, truncated: boolean, copyText: CopyText): HTMLElement[] {
+  if (markdown.trim() === "") return [];
+  const body = markdownBlocks(markdown, copyText);
+  if (truncated) body.push(element("p", "chat__truncated", t("chat.truncated")));
+  return body;
 }
 
 /** The children and what became of each, grouped by outcome; with more than
@@ -50,7 +65,7 @@ export function noticeRow(
  * the line. */
 function childResults(
   notice: ChildResults,
-  markdown: string,
+  told: Told,
   copyText: CopyText,
   opened: Set<string>,
   key: string,
@@ -70,7 +85,7 @@ function childResults(
         attention ? "chat__summary-icon chat__notice-icon--attention" : "chat__summary-icon",
       ),
       parts: said.map((phrase) => element("span", "chat__summary-part", phrase)),
-      body: markdownBlocks(markdown, copyText),
+      body: opensOnto(told.markdown, told.truncated, copyText),
     },
     opened,
     key,
@@ -78,10 +93,11 @@ function childResults(
 }
 
 /** Who a remote message is from, as the app names it (a relayed sender is a
- * claim, quoted), and the first line of what was written. */
+ * claim, quoted), and the first line of what was written, whole: the row
+ * opens onto the rest. */
 function remoteMessage(
   notice: RemoteMessage,
-  markdown: string,
+  told: Told,
   copyText: CopyText,
   opened: Set<string>,
   key: string,
@@ -90,13 +106,13 @@ function remoteMessage(
   const from = remote
     ? t("agentChat.notice.remoteSender", { agent: remoteAgentName(remote), backend: remote.profileId })
     : t("agentChat.notice.labelSender", { label });
-  const { title, text } = framedMessagePreview(markdown);
+  const { title, text } = framedMessagePreview(told.markdown);
   return foldedRow(
     {
       icon: glyph(iconInbox, 14, "chat__summary-icon"),
       parts: [element("span", "chat__summary-part", t("agentChat.notice.remoteMessage", { sender: from }))],
       under: title ? withMessageLang(element("span", "chat__notice-quote", title), title) : undefined,
-      body: text ? markdownBlocks(text, copyText) : [],
+      body: opensOnto(text, told.truncated, copyText),
     },
     opened,
     key,
