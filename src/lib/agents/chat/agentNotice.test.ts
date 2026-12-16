@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { AgentNoticeV1, ChildOutcomeV1 } from "./agentConversationTypes";
+import type {
+	AgentChildResultsNoticeV1,
+	ChildOutcomeV1,
+} from "./agentConversationTypes";
 import {
 	agentNoticeGroups,
 	agentNoticeOutcomeKey,
@@ -8,7 +11,7 @@ import {
 
 function notice(
 	...parts: [name: string, outcome: ChildOutcomeV1][]
-): AgentNoticeV1 {
+): AgentChildResultsNoticeV1 {
 	return {
 		kind: "child_results",
 		parts: parts.map(([name, outcome]) => ({

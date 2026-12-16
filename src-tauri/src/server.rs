@@ -123,8 +123,11 @@ const SERVER_CAPABILITY_FEATURES: CapabilityFeatures = CapabilityFeatures(&[
     (
         "ssh_hosts.get_v1",
         // The answer carries `trust`: the keys OpenSSH trusts for the Host,
-        // or why there are none (#1787).
-        &["trusted_keys_v1"],
+        // or why there are none (#1787). With `profile_pins_v1`,
+        // `/ssh/hosts/pin` has the app write a backend profile's pinned host
+        // keys from the keys it trusts for the Host, under its own trust
+        // lock; a CLI then never writes them itself (#2232).
+        &["trusted_keys_v1", "profile_pins_v1"],
     ),
     (
         "ssh_hosts.add_v1",
@@ -202,7 +205,7 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "agent.input" | "hmux.input" => HMUX_INPUT_CLAIMED_REQUEST_TIMEOUT,
         "hmux.remote-shell" => HMUX_REMOTE_SHELL_CLAIMED_REQUEST_TIMEOUT,
         "project.add" => PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT,
-        "ssh.host.add" | "ssh.host.get" | "ssh.host.key" | "ssh.host.ports" => {
+        "ssh.host.add" | "ssh.host.get" | "ssh.host.key" | "ssh.host.pin" | "ssh.host.ports" => {
             SSH_HOST_CLAIMED_REQUEST_TIMEOUT
         }
         "spawn" => SPAWN_CLAIMED_REQUEST_TIMEOUT,
@@ -557,6 +560,16 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/ssh/hosts/key",
         action: "ssh.host.key",
+        waits_for_receipt: true,
+        scope: RouteScope::Control,
+        destructive: false,
+    },
+    // Writes only keys the app trusts for the Host already, and only where
+    // they are the ones the request names (#2232).
+    FrontendRoute {
+        method: Method::Post,
+        path: "/ssh/hosts/pin",
+        action: "ssh.host.pin",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2310,6 +2323,7 @@ mod tests {
                 "ssh.host.add",
                 "ssh.host.get",
                 "ssh.host.key",
+                "ssh.host.pin",
                 "ssh.host.ports"
             ]
         );
@@ -2346,8 +2360,21 @@ mod tests {
     }
 
     #[test]
+    fn ssh_host_pin_is_an_authenticated_correlated_write_of_trusted_keys() {
+        assert_eq!(
+            frontend_action(&Method::Post, "/ssh/hosts/pin"),
+            Some(("ssh.host.pin", true))
+        );
+        assert_eq!(
+            required_scope(&Method::Post, "/ssh/hosts/pin"),
+            Some(RouteScope::Control)
+        );
+        assert_eq!(frontend_action(&Method::Get, "/ssh/hosts/pin"), None);
+    }
+
+    #[test]
     fn a_claimed_ssh_host_request_outlasts_a_key_check_and_answers_before_the_cli_gives_up() {
-        for action in ["ssh.host.add", "ssh.host.get", "ssh.host.key"] {
+        for action in ["ssh.host.add", "ssh.host.get", "ssh.host.key", "ssh.host.pin"] {
             let budget = claimed_request_timeout(action);
             // `ssh -G`, a 10 s connect and a 20 s key exchange.
             assert!(budget > Duration::from_secs(40), "{action}");
@@ -2393,7 +2420,7 @@ mod tests {
             serde_json::to_value(SERVER_CAPABILITY_FEATURES).unwrap(),
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
-                "ssh_hosts.get_v1": ["trusted_keys_v1"],
+                "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"],
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
         );
@@ -3002,7 +3029,7 @@ mod tests {
             contents["capabilityFeatures"],
             serde_json::json!({
                 "agent.run_background_v1": ["worker_column_floor_v1"],
-                "ssh_hosts.get_v1": ["trusted_keys_v1"],
+                "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"],
                 "ssh_hosts.add_v1": ["key_check_v1", "given_fingerprint_v1", "key_v1", "key_wait_v1", "asked_by_v1", "ports_v1"],
             })
         );

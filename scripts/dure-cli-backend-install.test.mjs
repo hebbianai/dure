@@ -544,6 +544,7 @@ describe("dure backend install", () => {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
             lookupHost,
+            pinHostKeys: async () => null,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,

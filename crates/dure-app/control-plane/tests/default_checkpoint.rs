@@ -15,6 +15,9 @@ mod client_link_ssh;
 #[cfg(target_os = "linux")]
 #[path = "default_checkpoint/environment_doctor.rs"]
 mod environment_doctor;
+#[cfg(target_os = "linux")]
+#[path = "default_checkpoint/host_hub_ssh.rs"]
+mod host_hub_ssh;
 #[path = "default_checkpoint/launch_features.rs"]
 mod launch_features;
 #[path = "default_checkpoint/launch_umask.rs"]

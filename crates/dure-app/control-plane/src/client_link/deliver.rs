@@ -358,6 +358,7 @@ pub(crate) async fn decide(
                     &entry.sender,
                 ))),
                 hearing: Hearing::OwnTurn,
+                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. }),
             },
         )
         .await;

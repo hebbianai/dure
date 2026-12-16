@@ -61,12 +61,19 @@ pub struct AgentQueuedInputPageV1 {
 }
 
 impl AgentQueuedInputPageV1 {
-    /// The page as a reader before typed notices reads it: Dure's notice is
-    /// an input like any other, its text the preview.
+    /// The page as version `version` of the conversation read shows it:
+    /// Dure's notice of a kind that version doesn't type is an input like any
+    /// other, its text the preview.
     #[must_use]
-    pub fn into_v7(mut self) -> Self {
+    pub fn for_read(mut self, version: u16) -> Self {
         for input in &mut self.inputs {
-            input.notice = None;
+            if input
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.kind.first_read_version() > version)
+            {
+                input.notice = None;
+            }
         }
         self
     }
@@ -110,6 +117,19 @@ pub trait AgentQueuedTurnStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+    ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
+        self.enqueue_agent_turn_from(intent, origin, None)
+    }
+
+    /// As [`Self::enqueue_agent_turn`], for input a link gave the
+    /// conversation from an agent on another backend (`from`, #1799): it
+    /// waits as Dure's notice of who it is from, which a turn that takes it
+    /// records. Only the backend's own delivery names `from`.
+    fn enqueue_agent_turn_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&'a crate::AgentNoticeSenderV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1>;
 
     fn cancel_queued_agent_turn<'a>(

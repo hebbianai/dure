@@ -102,15 +102,45 @@ export interface AgentNoticePartV1 {
 	outcome: ChildOutcomeV1;
 }
 
-/** Dure's own notice in a conversation (`agent_conversation.read.v8`): the
- * agent reads it as input, and a person sees it as Dure's, never as their own
- * message. The client words its title from the parts. */
-export interface AgentNoticeV1 {
+/** Dure's notice of what became of the Runs the agent started
+ * (`agent_conversation.read.v8`). The client words its title from the
+ * parts. */
+export interface AgentChildResultsNoticeV1 {
 	kind: "child_results";
 	parts: readonly AgentNoticePartV1[];
 	/** Names what the notice holds; withdrawing it names the one seen. */
 	revision: string;
 }
+
+/** An agent on another backend: this computer's profile of that backend, and
+ * the agent's ID and Run name there. Text from another machine, to show. */
+interface AgentNoticeRemoteSenderV1 {
+	profileId: string;
+	agentId: string;
+	name?: string;
+}
+
+/** Who a remote message is from: a label of the backend's own words, and the
+ * agent on another backend its link read. A relayed sender is a claim, by
+ * label alone. */
+export interface AgentNoticeSenderV1 {
+	label: string;
+	remote?: AgentNoticeRemoteSenderV1;
+}
+
+/** Dure's notice of a message an agent on another backend left for the
+ * agent (#1799, `agent_conversation.read.v9`). */
+export interface AgentRemoteMessageNoticeV1 {
+	kind: "remote_message";
+	sender: AgentNoticeSenderV1;
+	revision: string;
+}
+
+/** Dure's own notice in a conversation: the agent reads it as input, and a
+ * person sees it as Dure's, never as their own message. */
+export type AgentNoticeV1 =
+	| AgentChildResultsNoticeV1
+	| AgentRemoteMessageNoticeV1;
 
 export type AgentTimelineItemBodyV1 =
 	| {

@@ -627,8 +627,9 @@ pub enum HubRequest {
     /// code that is unknown, expired or already redeemed by another phone gets
     /// no document and a clean close (`redemption.rs`).
     ///
-    /// Sent only for a code in `offer::PAIRING_SCHEME_V4`, which a hub that
-    /// predates this request never draws.
+    /// Sent only for a code in `offer::PAIRING_SCHEME_V4` or
+    /// `offer::PAIRING_SCHEME_V5`, which a hub that predates this request
+    /// never draws.
     RedeemOfferV1 {
         /// A retry after a lost answer repeats it and gets the same device and
         /// token (`redemption.rs`, "One use means one phone").
@@ -636,6 +637,11 @@ pub enum HubRequest {
         /// What the person calls this phone: how the computer lists it. Text
         /// from a phone the hub does not know yet.
         device_label: String,
+        /// This phone's device at the computer that drew the code
+        /// (`offer::HostPairing::drawn_by`), for a full Host's own hub. A hub
+        /// that predates it ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_as: Option<crate::redemption::KnownAs>,
     },
     /// Ask one question of a team organization this hub hosts (`team.rs`).
     ///

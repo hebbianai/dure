@@ -1014,16 +1014,16 @@ const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 impl LocalSessions {
     /// Seat this box's running agents that `layout` does not (`seats.rs`).
     /// A layout no screen published stays unpublished: the phone keeps the
-    /// one it remembers rather than a layout of these seats alone.
+    /// one it remembers rather than a layout of these seats alone. Its
+    /// agents are named all the same, in the sidebar this returns, which
+    /// rows are presented from and no catalog carries: a full Host's own hub
+    /// has no screen at all (#2247).
     fn seat_unplaced(
         &self,
         layout: &mut SidebarLayout,
         sessions: &[SessionDescriptor],
         chats: &[ChatAgent],
-    ) {
-        if !layout.is_published() {
-            return;
-        }
+    ) -> Option<SidebarLayout> {
         let sessions = sessions
             .iter()
             .filter(|session| {
@@ -1041,12 +1041,14 @@ impl LocalSessions {
             .cloned()
             .collect::<Vec<_>>();
         if sessions.is_empty() && chats.is_empty() {
-            return;
+            return None;
         }
-        seats::seat(
-            layout,
-            self.unplaced.find(&sessions, &chats, UNPLACED_BUDGET),
-        );
+        let agents = self.unplaced.find(&sessions, &chats, UNPLACED_BUDGET);
+        if !layout.is_published() {
+            return Some(seats::names(agents));
+        }
+        seats::seat(layout, agents);
+        None
     }
 }
 
@@ -1078,13 +1080,14 @@ impl CatalogSource for LocalSessions {
             let recovery = (self.live_states && self.rows.is_some())
                 .then(|| scope.spawn(|| self.recovery.read(RECOVERY_BUDGET)));
             let census = self.local.census(std::time::Duration::from_millis(1_500));
-            self.seat_unplaced(
+            let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
                 &chats.agents,
             );
+            let shown = names.as_ref().unwrap_or(&layout);
             let mut catalog = HubCatalog {
-                chat_sessions: layout.chat_sessions(chats.agents, &self.box_id, &self.box_label),
+                chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 layout: layout.to_catalog_layout(),
                 // Every host takes a grant (#660 S3). With no service to use,
@@ -1102,7 +1105,7 @@ impl CatalogSource for LocalSessions {
                         .map(|descriptor| {
                             let mut entry =
                                 catalog::entry_from(descriptor, &self.box_id, &self.box_label);
-                            layout.present(&mut entry);
+                            shown.present(&mut entry);
                             entry
                         })
                         .collect::<Vec<HubCatalogEntry>>();
@@ -1135,7 +1138,7 @@ impl CatalogSource for LocalSessions {
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(mut rows)) => {
-                        rows.iter_mut().for_each(|row| layout.present(row));
+                        rows.iter_mut().for_each(|row| shown.present(row));
                         catalog.sessions.extend(rows);
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1455,6 +1458,7 @@ pub(super) fn serve_one(
     if let HubRequest::RedeemOfferV1 {
         redemption_id,
         device_label,
+        known_as,
     } = &hello.request
     {
         pairing_codes::serve(
@@ -1463,7 +1467,10 @@ pub(super) fn serve_one(
             hub.codes,
             &hello.token,
             redemption_id,
-            device_label,
+            &pairing_codes::Phone {
+                label: device_label,
+                known_as: known_as.as_ref(),
+            },
         );
         return;
     }
@@ -1872,14 +1879,46 @@ mod tests {
         );
     }
 
-    /// With no layout a screen published, the host is not asked and no
-    /// layout is sent: a phone keeps the sidebar it remembers.
+    /// With no layout a screen published, as on a full Host's own hub, which
+    /// no screen attaches to (#2247), no layout is sent: a phone keeps the
+    /// sidebar it remembers. Each running agent still has its name on its
+    /// row, and says whose it is.
     #[test]
-    fn with_no_published_layout_the_host_is_not_asked() {
+    fn with_no_published_layout_agents_are_named_on_their_rows_alone() {
         let (census, catalog) = census_of(SidebarLayout::default());
-        assert!(census.asked.lock().unwrap().is_empty());
+        assert_eq!(
+            *census.asked.lock().unwrap(),
+            [(
+                vec!["session-placed".to_string(), "session-new".to_string()],
+                vec!["agent-chat".to_string()]
+            )],
+            "an exited row is not asked about"
+        );
         assert_eq!(catalog.layout, None);
         assert_eq!(catalog.sessions.len(), 3);
+        let entry = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .unwrap()
+        };
+        assert_eq!(
+            entry("session-new").display_title.as_deref(),
+            Some("Started while closed: session-new")
+        );
+        assert_eq!(
+            entry("session-new")
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.agent_id.as_deref()),
+            Some("agent-of-session-new")
+        );
+        assert_eq!(entry("session-ended").display_title, None);
+        assert_eq!(
+            catalog.chat_sessions[0].display_title.as_deref(),
+            Some("Started while closed: agent-chat")
+        );
     }
 
     fn is_closed(outcome: &std::io::Result<usize>) -> bool {

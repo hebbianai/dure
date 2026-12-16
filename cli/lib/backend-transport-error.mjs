@@ -27,6 +27,8 @@ const MESSAGES = Object.freeze({
     "the backend endpoint is not supported by this transport",
   backend_transport_generation_mismatch:
     "the backend this profile pins was replaced on its host",
+  backend_transport_host_key_not_pinned:
+    "this backend profile pins no host key, so Dure won't connect to it",
   backend_transport_invalid_request: "the backend request is invalid",
   backend_transport_malformed_response: "the backend response is malformed",
   backend_transport_output_limit:

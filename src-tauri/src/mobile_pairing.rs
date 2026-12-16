@@ -719,6 +719,7 @@ mod tests {
                 "hmux-pair:1?a=192.168.0.7&p=47821&t=dGVzdC10b2tlbi12YWx1ZS1oZXJlLTMyLWJ5dGVz&k=ssh-ed25519&f=abcdEFGH-_1234abcdEFGH-_1234abcdEFGH-_123&e=1800000000000"
                     .into(),
             ),
+            host: Default::default(),
         };
         let matrix = mobile_pairing_qr(encode(&offer)).expect("a QR code");
 

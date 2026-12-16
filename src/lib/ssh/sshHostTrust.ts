@@ -13,6 +13,10 @@ import {
 	sshHostRegistered,
 	sshHostTrustedKeys,
 } from "@/lib/ipc";
+import {
+	type SshProfilePinRequest,
+	sshProfilePin,
+} from "@/lib/ipc/sshProfilePin";
 import { sshConfigRoute } from "@/lib/ssh/sshConfigRegistration";
 import { bringSshKeyCardForward } from "@/lib/ssh/sshKeyCardState";
 import type { SshHostConfig } from "@/types";
@@ -81,6 +85,13 @@ async function askBackend<T>(
 export const sshHostTrustedKeysOf = (
 	host: SshHostConfig,
 ): Promise<SshTrustedKeys | undefined> => askBackend(sshHostTrustedKeys, host);
+
+/** Has the app pin the keys it trusts for `host` now as a backend profile's
+ *  copy, where they are the ones `request` names (#2232). */
+export const sshProfilePinOf = (
+	host: SshHostConfig,
+	request: SshProfilePinRequest,
+) => sshProfilePin(keyQuestion(host), request);
 
 /** The key `host`'s server shows now and whether it is trusted. An unknown
  *  key waits for the person on a card. With a `fingerprint` given on the

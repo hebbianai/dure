@@ -921,9 +921,15 @@ exited.
 When the person stops trusting a key accepted in Dure, or removes or
 re-addresses its host, every profile pinned to that key loses it and stops
 connecting; the app's own connections to it close at once, and a terminal
-already attached through it stays open until it closes. Once the person
-has accepted a key for the host again, `profiles add` with the same ID and
-`--host` pins it. `dure profiles remove ID` removes a profile and the keys it
+already attached through it stays open until it closes. A profile left
+pinning no key is refused with `backend_transport_host_key_not_pinned`, and
+`dure profiles list` and `show` say so (`hostKeysPinned: false` in `--json`).
+Once the person has accepted a key for the host again, `profiles add` with
+the same ID and `--host` pins it. The app writes the pinned keys itself,
+so `profiles add` and `backend install` refuse with
+`backend_profiles_add_home_mismatch` when this CLI keeps its profiles in
+another Dure folder than the app's (a `DURE_ORCHESTRATION_HOME` pointing
+elsewhere). `dure profiles remove ID` removes a profile and the keys it
 pinned; it needs no app and never touches the host.
 
 `host add` imports an SSH config alias or registers explicit connection fields

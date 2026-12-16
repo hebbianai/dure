@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
+import { pinsAKey } from "./backend-ssh-options.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 
 const MAX_PATH_BYTES = 1024;
@@ -146,7 +147,7 @@ export function readBackendSshCatalog(filePath, maximumBytes) {
   }
 }
 
-export function selectBackendSshMaterial(path) {
+function assertMaterialPath(path) {
   if (
     typeof path !== "string" ||
     !isAbsolute(path) ||
@@ -154,11 +155,38 @@ export function selectBackendSshMaterial(path) {
     /[\u0000-\u001f\u007f]/.test(path)
   )
     unavailable();
+}
+
+export function selectBackendSshMaterial(path) {
+  assertMaterialPath(path);
   const { source, snapshot, digest } = readOwnerOnlyRegular(
     path,
     MAX_MATERIAL_BYTES,
   );
   source.fill(0);
+  return Object.freeze({ path, snapshot, digest });
+}
+
+/**
+ * A profile's pinned copy of host keys, selected as other material is. One
+ * that is gone, or pins no key, throws what `notPinned()` throws instead: Dure
+ * stopped trusting every key it held, or it was taken away (#2232).
+ */
+export function selectPinnedKnownHosts(path, notPinned) {
+  assertMaterialPath(path);
+  try {
+    lstatSync(path);
+  } catch (error) {
+    if (error?.code === "ENOENT") notPinned();
+    unavailable();
+  }
+  const { source, snapshot, digest } = readOwnerOnlyRegular(
+    path,
+    MAX_MATERIAL_BYTES,
+  );
+  const pins = pinsAKey(source);
+  source.fill(0);
+  if (!pins) notPinned();
   return Object.freeze({ path, snapshot, digest });
 }
 

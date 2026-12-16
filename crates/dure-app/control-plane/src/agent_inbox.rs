@@ -45,6 +45,11 @@ pub(crate) struct InboxMessage {
     /// claimed sender (#1799). Never a request's claim.
     pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
+    /// Whether a Chat shows it as Dure's notice of who it is from: a
+    /// Message from an agent on another backend (#1799). A child Run's
+    /// result from there is not one yet, since that notice would say what
+    /// became of the Run; it reads as its framed text.
+    pub(crate) chat_notice: bool,
 }
 
 /// When a conversation's agent hears a Message.
@@ -146,6 +151,12 @@ impl AgentInbox {
                     message.ids.input_id,
                     message.markdown,
                     message.hearing,
+                    message
+                        .from
+                        .as_ref()
+                        .filter(|_| message.chat_notice)
+                        .and_then(notice_sender)
+                        .as_ref(),
                 )
                 .await
             }
@@ -248,19 +259,38 @@ async fn open_message(
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
 /// or only in a turn of its own
 /// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
+/// One `from` someone waits as Dure's notice of who it is from (#1799);
+/// the agent's input is `input`, as this backend framed it.
 async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
     input: String,
     hearing: Hearing,
+    from: Option<&dure_app::AgentNoticeSenderV1>,
 ) -> Result<(), BackendDispatchError> {
     let intent = input_intent(binding, id, input)?;
     let given = match hearing {
         Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent).await,
+        Hearing::OwnTurn => state.agent_conversations.queue_input(&intent, from).await,
     };
     given.map_err(|error| error.code().into())
+}
+
+/// Who a Message is from, as a Chat shows Dure's notice of it: the label, and
+/// the agent on another backend a link read, when it read one.
+fn notice_sender(sender: &InteractionSender) -> Option<dure_app::AgentNoticeSenderV1> {
+    Some(dure_app::AgentNoticeSenderV1 {
+        label: sender.label.clone()?,
+        remote: sender
+            .remote
+            .as_ref()
+            .map(|remote| dure_app::AgentNoticeRemoteSenderV1 {
+                profile_id: remote.profile_id.clone(),
+                agent_id: remote.agent_id.clone(),
+                name: remote.name.clone(),
+            }),
+    })
 }
 
 /// The turn one piece of Dure's input starts in the conversation, or joins

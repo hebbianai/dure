@@ -161,6 +161,7 @@ pub fn existing_kinds() -> Vec<HubRequest> {
         HubRequest::RedeemOfferV1 {
             redemption_id: id().into(),
             device_label: id(),
+            known_as: None,
         },
         // No picture: the hub answers it without reading a frame.
         HubRequest::AgentPromptV2 {

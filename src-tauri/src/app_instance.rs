@@ -11,7 +11,8 @@ use fs2::FileExt;
 use crate::app_channel::AppChannel;
 
 pub(crate) const LOCK_VERSION: u8 = 1;
-const LOCK_FILE: &str = "app-instance-v1.lock";
+/// A backend reads it as the mark that the app has used its Dure home.
+const LOCK_FILE: &str = dure_session_runtime::app_instance_marker::APP_INSTANCE_LOCK;
 const MAX_DESCRIPTOR_BYTES: u64 = 32 * 1024;
 static INSTANCE: OnceLock<AppInstance> = OnceLock::new();
 

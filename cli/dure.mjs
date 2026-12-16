@@ -4008,11 +4008,10 @@ async function cmdProfiles(opts) {
     backendProfilesErrorReport,
     formatBackendProfilesReport,
     loadBackendProfiles,
-    projectBackendProfile,
     selectBackendProfile,
   } = await import("./lib/backend-profiles.mjs");
-  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }] = await Promise.all([
-    import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs")]);
+  const [{ loadBackendProfilesWithDefault }, { localBackendErrorReport }, { listedBackendProfile }] = await Promise.all([
+    import("./lib/local-backend.mjs"), import("./lib/local-backend-error.mjs"), import("./lib/backend-profile-files.mjs")]);
   const action = groupSubcommand(PROFILES_COMMANDS, opts.rest, ["add", "remove", "messages", "list", "show", "resolve", "test"]);
   if (action === undefined) return;
   const profileId = opts.rest[1];
@@ -4048,7 +4047,7 @@ async function cmdProfiles(opts) {
         schemaVersion: 1,
         apiVersion: "dure.backend-profiles/v1",
         kind: "dure.backend_profiles.list",
-        profiles: catalog.profiles.map(projectBackendProfile),
+        profiles: catalog.profiles.map((profile) => listedBackendProfile(profile)),
       };
     } else {
       const selection = selectBackendProfile(catalog, {
@@ -4078,7 +4077,7 @@ async function cmdProfiles(opts) {
             source: selection.source,
             id: selection.profile.id,
           },
-          profile: projectBackendProfile(selection.profile),
+          profile: listedBackendProfile(selection.profile),
         };
       }
     }
