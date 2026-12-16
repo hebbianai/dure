@@ -772,14 +772,20 @@ impl TerminalReplay {
     /// Whether the terminal's input is its person's right now: they typed
     /// text they have not submitted, the provider reports a question or
     /// approval prompt it has not moved past and the keys still go to it
-    /// (`has_open_provider_prompt`), or a dialog holds the keys
-    /// (`terminal_dialog_open`). Text and Enter written now would merge into
-    /// their draft or answer for them, so draft-guarded input waits for this.
+    /// (`has_open_provider_prompt`), a dialog holds the keys
+    /// (`terminal_dialog_open`), a first-run question the provider shows
+    /// before it says anything may be on screen
+    /// (`first_run_prompt_may_show`), or the brief they started the agent
+    /// with is still on its way (`fresh_prompt_on_its_way`). Text and Enter
+    /// written now would merge into their draft, answer for them or go before
+    /// their brief, so draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
         self.has_unsubmitted_controller_draft()
             || self.has_open_provider_prompt()
             || self.terminal_dialog_open()
+            || self.first_run_prompt_may_show()
+            || self.fresh_prompt_on_its_way()
     }
 
     /// Records that a bare Escape reached the PTY. While the provider reports

@@ -9,6 +9,11 @@
 //! hold lasts until its attempt is over: the brief written, the one attempt
 //! spent another way, or the agent gone. Every other refusal is a moment the
 //! held brief waits through.
+//!
+//! A brief on its way goes before every other write a sender's guard admits
+//! (`input_reserved_for_person`): while one of its writes waits for the start
+//! or the Host holds it, `dure send` waits too. Written first, that text
+//! would take the brief's one attempt, or reach a start still converging.
 
 use super::{AgentPromptKey, AgentPromptTarget, TerminalReplay};
 use crate::local_protocol::AgentRuntimeLifecycle;
@@ -40,6 +45,23 @@ impl TerminalReplay {
     /// Lets the held brief go once its writer is done with it.
     pub fn release_fresh_prompt(&mut self) {
         self.held_fresh_prompt = None;
+    }
+
+    /// A write of a fresh brief began: it waits for the agent's start, then
+    /// writes. Each one ends with `fresh_prompt_write_ended`.
+    pub fn fresh_prompt_write_began(&mut self) {
+        self.awaited_fresh_prompts = self.awaited_fresh_prompts.saturating_add(1);
+    }
+
+    /// A write of a fresh brief ended: written, refused or held.
+    pub fn fresh_prompt_write_ended(&mut self) {
+        self.awaited_fresh_prompts = self.awaited_fresh_prompts.saturating_sub(1);
+    }
+
+    /// Whether a fresh brief is on its way: a write of it waits for the
+    /// start or is being written, or the Host holds it. See the module.
+    pub(super) fn fresh_prompt_on_its_way(&self) -> bool {
+        self.awaited_fresh_prompts != 0 || self.held_fresh_prompt.is_some()
     }
 
     /// Whether a fresh brief for `target` can no longer be admitted in this

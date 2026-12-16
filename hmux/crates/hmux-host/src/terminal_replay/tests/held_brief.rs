@@ -41,3 +41,33 @@ fn a_held_briefs_attempt_ends_only_when_it_is_spent_or_the_agent_exits() {
         AgentPromptAdmission::Refused
     );
 }
+
+/// A brief on its way goes before a sender's guarded write: while a write of
+/// it waits for the start or is being written, and while the Host holds it,
+/// the terminal is reserved. Its last write's end or its release frees it.
+#[test]
+fn a_brief_on_its_way_reserves_the_terminal_until_its_writes_end() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    assert!(!replay.input_reserved_for_person());
+    replay.fresh_prompt_write_began();
+    replay.fresh_prompt_write_began();
+    assert!(replay.input_reserved_for_person());
+    replay.fresh_prompt_write_ended();
+    assert!(replay.input_reserved_for_person(), "its repeat still waits");
+
+    // The last write's wait ran out with the start converging: held.
+    assert_eq!(
+        replay.hold_fresh_prompt(AgentPromptKey::of(b"the brief")),
+        FreshPromptHold::Started
+    );
+    replay.fresh_prompt_write_ended();
+    assert!(replay.input_reserved_for_person(), "held");
+    replay.release_fresh_prompt();
+    assert!(!replay.input_reserved_for_person());
+
+    replay.fresh_prompt_write_ended();
+    assert!(
+        !replay.input_reserved_for_person(),
+        "an end no write began counts nothing"
+    );
+}

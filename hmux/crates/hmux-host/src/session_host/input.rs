@@ -356,6 +356,32 @@ impl SessionHost {
         }
     }
 
+    /// A write of a fresh brief began; see
+    /// `TerminalReplay::fresh_prompt_write_began`.
+    pub fn fresh_prompt_write_began(
+        &mut self,
+        expected_fence: &SessionFence,
+    ) -> Result<(), SessionHostError> {
+        let ProviderEpoch::Running { replay, .. } = &mut self.current else {
+            return Err(SessionHostError::SessionExited);
+        };
+        expected_fence
+            .ensure_matches(replay.fence())
+            .map_err(|_| SessionHostError::FenceMismatch)?;
+        replay.fresh_prompt_write_began();
+        Ok(())
+    }
+
+    /// A write of a fresh brief that began in the epoch `expected_fence`
+    /// names ended. Another epoch never counted it.
+    pub fn fresh_prompt_write_ended(&mut self, expected_fence: &SessionFence) {
+        if let ProviderEpoch::Running { replay, .. } = &mut self.current {
+            if expected_fence.ensure_matches(replay.fence()).is_ok() {
+                replay.fresh_prompt_write_ended();
+            }
+        }
+    }
+
     /// Whether a fresh brief can no longer be admitted in this epoch; see
     /// `TerminalReplay::fresh_prompt_attempt_over`. An ended or replaced
     /// epoch ends it too.

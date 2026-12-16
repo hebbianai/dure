@@ -53,10 +53,13 @@ pub(crate) fn start_writer(
     spawned.map(drop)
 }
 
+/// Lets the brief go, and wakes the writes that waited for it to go first
+/// (`TerminalReplay::input_reserved_for_person`).
 fn release(state: &ServerState) {
     if let Ok(mut host) = lock(&state.host) {
         host.release_fresh_prompt();
     }
+    state.agent_prompt_admission.notify();
 }
 
 /// Waits until the Host admits the held brief, then writes it. A write that

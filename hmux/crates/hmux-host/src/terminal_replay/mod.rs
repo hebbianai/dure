@@ -678,6 +678,9 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<AgentPromptKey>,
+    /// Writes of a fresh brief that wait for the agent's start or are being
+    /// written; see `held_brief`.
+    awaited_fresh_prompts: usize,
     // A bare Escape reached a provider-reported working turn. Host-owned and
     // not on the wire: it widens agent prompt admission while the projection
     // stays `working`, and every later typed runtime observation, applied
@@ -1052,6 +1055,7 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
+            awaited_fresh_prompts: 0,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1120,6 +1124,7 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
+            awaited_fresh_prompts: 0,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,

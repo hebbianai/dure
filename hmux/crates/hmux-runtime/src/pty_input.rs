@@ -57,6 +57,8 @@ pub(crate) fn apply_pty_input(
     state.inspection_pace.saw_input(std::time::Instant::now());
     #[cfg(feature = "terminal-state-stream")]
     let started = std::time::Instant::now();
+    #[cfg(feature = "terminal-state-stream")]
+    let _fresh_prompt_write = FreshPromptWrite::begin(state, &admission);
     loop {
         #[cfg(feature = "terminal-state-stream")]
         if let Some(refused) = wait_for_host_admission(state, &admission, started)? {
@@ -98,6 +100,38 @@ pub(crate) fn apply_pty_input(
                 crate::agent_prompt_admission::AgentPromptWaitOutcome::TimedOut,
             );
         }
+    }
+}
+
+/// A write of a fresh brief, which the Host counts while it lasts
+/// (`SessionHost::fresh_prompt_write_began`): a sender's guarded write waits
+/// for the brief to go first. Its end wakes the writes that wait.
+#[cfg(feature = "terminal-state-stream")]
+struct FreshPromptWrite<'a> {
+    state: &'a ServerState,
+}
+
+#[cfg(feature = "terminal-state-stream")]
+impl<'a> FreshPromptWrite<'a> {
+    fn begin(state: &'a ServerState, admission: &InputAdmission) -> Option<Self> {
+        admission
+            .agent_prompt()
+            .filter(|(target, _)| target.is_fresh())?;
+        lock(&state.host)
+            .ok()?
+            .fresh_prompt_write_began(&state.fence)
+            .ok()?;
+        Some(Self { state })
+    }
+}
+
+#[cfg(feature = "terminal-state-stream")]
+impl Drop for FreshPromptWrite<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut host) = lock(&self.state.host) {
+            host.fresh_prompt_write_ended(&self.state.fence);
+        }
+        self.state.agent_prompt_admission.notify();
     }
 }
 
