@@ -316,10 +316,7 @@ function chipTone(status: { label: string; tone: string }): {
   return { label: status.label, tone: status.tone === WARN_TONE ? "warn" : "ok" };
 }
 
-function cliStatus(
-  preflight: ProviderPreflight | null | undefined,
-): { label: string; tone: string } {
-  const display = preflightDisplay(preflight);
+function cliStatus(display: PreflightDisplay): { label: string; tone: string } {
   return {
     label: PREFLIGHT_LABEL[display.key](),
     tone: display.tone === "ok" ? OK_TONE : WARN_TONE,
@@ -470,6 +467,7 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
         {providers.map((provider, idx) => {
           const spec = PROVIDERS[provider];
           const preflight = preflights[provider];
+          const display = preflightDisplay(preflight);
           const account = activeAccounts[provider]
             ? accounts.find((candidate) => candidate.id === activeAccounts[provider])
             : undefined;
@@ -480,9 +478,7 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
           );
           const rawFiles = RAW_FILES[provider];
           const installCommand =
-            preflightDisplay(preflight).key === "missing"
-              ? providerInstallCommand(provider)
-              : undefined;
+            display.key === "missing" ? providerInstallCommand(provider) : undefined;
           return (
             // The section's own 24px between rows, as every settings page.
             <SettingsSection key={provider} first={idx === 0}>
@@ -514,20 +510,19 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
                   // 응답 전에는 설명을 비운다 — 상태 낱말이 이미 "확인 중…"이라
                   // 같은 말을 두 줄에 겹쳐 쓰면 오른쪽 칸이 왼쪽을 되풀이할 뿐이다.
                   desc={
-                    preflight === undefined
-                      ? undefined
-                      : preflight === null
-                        ? t("settings.providers.statusCheckFailed")
-                        : !preflight.ready
-                          ? preflight.message
-                          : (
-                              <span className="font-mono break-all">
-                                {preflight.resolvedPath ?? preflight.commandPath ?? spec.cmd}
-                              </span>
-                            )
+                    preflight?.ready ? (
+                      <span className="font-mono break-all">
+                        {preflight.resolvedPath ?? preflight.commandPath ?? spec.cmd}
+                      </span>
+                    ) : (
+                      // A sentence may carry a path; it wraps, never runs out.
+                      display.detail && (
+                        <span className="[overflow-wrap:anywhere]">{display.detail}</span>
+                      )
+                    )
                   }
                 >
-                  <StatusChip {...chipTone(cliStatus(preflight))} />
+                  <StatusChip {...chipTone(cliStatus(display))} />
                 </SettingRow>
                 {installCommand && (
                   <ProviderInstallList
