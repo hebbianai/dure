@@ -366,12 +366,29 @@ impl Lab {
         Ok(exec_on(&session, "printf routed")?.stdout)
     }
 
+    /// The logins sshd has logged. The listener hands each connection to a
+    /// child of its own, which writes that connection's lines to the log, so
+    /// once the listener has no child left every finished connection is in
+    /// it. A fixed wait instead read 0 where a loaded runner wrote the line
+    /// late. A connection still open keeps its child: then this reads after
+    /// the deadline, when its login, logged before it was let in, is there.
     fn logins(&self) -> usize {
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.handles_a_connection() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::read_to_string(self.path("sshd.log"))
             .unwrap_or_default()
             .matches("Accepted publickey")
             .count()
+    }
+
+    /// Whether the listener still has a child, a connection it handles.
+    fn handles_a_connection(&self) -> bool {
+        Command::new("pgrep")
+            .args(["-P", &self.server.id().to_string()])
+            .output()
+            .is_ok_and(|listed| !listed.stdout.is_empty())
     }
 }
 
