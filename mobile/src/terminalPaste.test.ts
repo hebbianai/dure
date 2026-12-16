@@ -3,7 +3,12 @@ import {
 	createTerminalPaste,
 	MAX_PASTE_IMAGE_BYTES,
 	readTerminalClipboard,
+	stagePastedImage,
 } from "./terminalPaste";
+import { t } from "./i18n";
+
+const invoked = vi.hoisted(() => vi.fn(async () => ["/tmp/agent-ide-drop-1/0-pasted-image.png"]));
+vi.mock("./invokeCommand", () => ({ invoke: invoked }));
 
 const image = () => {
 	const bytes = new Uint8Array([137, 80, 78, 71]);
@@ -126,5 +131,43 @@ describe("attachment-owned paste", () => {
 			if (previous) Object.defineProperty(navigator, "clipboard", previous);
 			else Reflect.deleteProperty(navigator, "clipboard");
 		}
+	});
+});
+
+describe("staging a pasted picture", () => {
+	const file = { fileName: "pasted-image.png", dataB64: "iVBORw==" };
+	const row = {
+		session_id: "s-1",
+		workspace_id: "ws-1",
+		box_id: "this-laptop",
+		paste_images: true,
+	};
+	const hubs = [
+		{
+			hubId: "SHA256:a",
+			hubLabel: "MacBook",
+			reachable: true,
+			sessions: [row as never],
+		},
+	];
+
+	it("asks the computer that saves it for the session at the attached terminal", async () => {
+		await expect(
+			stagePastedImage(file, { hubs, sessionId: "s-1", terminalEpoch: "terminal-2" }),
+		).resolves.toEqual(["/tmp/agent-ide-drop-1/0-pasted-image.png"]);
+		expect(invoked).toHaveBeenLastCalledWith("hub_stage_session_file", {
+			id: "SHA256:a",
+			sessionId: "s-1",
+			file,
+			at: { boxId: "this-laptop", workspaceId: "ws-1", terminalEpoch: "terminal-2" },
+		});
+	});
+
+	it("says a computer is needed when none lists the session", async () => {
+		invoked.mockClear();
+		await expect(
+			stagePastedImage(file, { hubs: [], sessionId: "s-1", terminalEpoch: "terminal-2" }),
+		).rejects.toThrow(t("terminal.paste.desktopRequired"));
+		expect(invoked).not.toHaveBeenCalled();
 	});
 });

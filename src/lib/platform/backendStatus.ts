@@ -13,10 +13,15 @@
 // (#1932). The backends watch pins it again by itself when the CLI finds the
 // install this computer pinned, updated; when it finds another install or an
 // older release, the status names that check (#1995). A backend whose update
-// was followed that way says so until a person pins it.
+// was followed that way says so until a person pins it. One whose profile
+// pins no host key must be pinned again by a person, from a key they accept
+// (#2232).
 
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	isDureBackendProfileIdV1,
+	isDureSshHostIdV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type {
 	BackendFailedCheck,
@@ -34,7 +39,8 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 	readonly profileId: string;
 	/** Another computer updated the backend, and this computer pinned it
 	 * again by itself: the release it was updated to, and when. A backend
-	 * replaced since then says nothing of it. */
+	 * replaced since then, or whose profile pins no host key now, says
+	 * nothing of it. */
 	readonly updatedElsewhere?: {
 		readonly release: string;
 		readonly atMs: number;
@@ -46,6 +52,13 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 				/** Why it was not pinned again by itself; absent while that is
 				 * still to be tried, or when it could not be. */
 				readonly failedCheck?: BackendFailedCheck;
+		  }
+		| {
+				/** Its profile pins no host key (#2232). */
+				readonly kind: "notPinned";
+				/** The SSH Host the profile is linked to, which pinning it again
+				 * asks about; null for a profile pinned before links. */
+				readonly hostId: string | null;
 		  }
 		| {
 				readonly kind: "outdated";
@@ -68,6 +81,15 @@ export function backendStatus(
 			remote,
 			kind: "replaced",
 			...(failedCheck && { failedCheck }),
+		};
+	// It must be pinned again too, by a person: what it was updated to says
+	// nothing now.
+	if (observation.state === "notPinned")
+		return {
+			profileId: profile.id,
+			remote,
+			kind: "notPinned",
+			hostId: profile.hostId ?? null,
 		};
 	const followed = profile.lastAutomaticRepin;
 	const base = {
@@ -95,10 +117,11 @@ export function backendStatus(
 const ATTENTION_ORDER: Record<BackendStatus["kind"], number> = {
 	outdated: 0,
 	replaced: 1,
-	unreachable: 2,
-	behind: 3,
-	current: 4,
-	checking: 5,
+	notPinned: 2,
+	unreachable: 3,
+	behind: 4,
+	current: 5,
+	checking: 6,
 };
 
 /** Backends in the order a person deals with them: by status, then by name,
@@ -204,6 +227,11 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 			if (failedCheck === undefined || updatedElsewhere) return undefined;
 			return { ...base, kind: "replaced", ...(failedCheck && { failedCheck }) };
 		}
+		case "notPinned":
+			return !updatedElsewhere &&
+				(entry.hostId === null || isDureSshHostIdV1(entry.hostId))
+				? { ...base, kind: "notPinned", hostId: entry.hostId }
+				: undefined;
 		case "outdated":
 			return (entry.reason === "features" || entry.reason === "fix") &&
 				(entry.version === null || isBackendReleaseVersion(entry.version))

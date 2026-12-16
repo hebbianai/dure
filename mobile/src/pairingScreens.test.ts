@@ -183,6 +183,20 @@ describe("confirm", () => {
     expect(host.textContent ?? "").not.toContain(":0");
   });
 
+  /** A full Host's own hub's code names the account the phone will reach
+   *  there, with the Host, beside the fingerprint as for a computer (#2247). */
+  it("names the account on a Host beside its fingerprint", () => {
+    const host = renderConfirm(
+      { ...offer, boxLabel: "Build box", user: "dev" },
+      { back: () => {}, cancel: () => {}, connect: () => {} },
+    );
+
+    expect(host.querySelector(".confirm__device-name")?.textContent).toBe(
+      t("pairing.confirm.account", { user: "dev", host: "Build box" }),
+    );
+    expect(host.textContent ?? "").toContain(FINGERPRINT);
+  });
+
   it("shows the count once there is one", () => {
     const host = renderConfirm(
       { ...offer, sessionCount: 3 },

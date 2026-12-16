@@ -129,6 +129,8 @@ mod tests {
             relay_endpoint: Some("relay.example:8787".to_string()),
             server_id: Some("server-1".to_string()),
             push_registration: Some(dure_hub_protocol::push::PUSH_REGISTRATION_VERSION),
+            account: None,
+            device_id: None,
         }
     }
 

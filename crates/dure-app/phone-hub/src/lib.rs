@@ -54,6 +54,7 @@ pub mod seats;
 pub mod server;
 pub mod session_account;
 pub mod session_file;
+mod session_route;
 mod shown_text;
 pub mod ssh_key_asks;
 pub mod start_agent;

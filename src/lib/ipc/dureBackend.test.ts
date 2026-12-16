@@ -5,6 +5,9 @@ import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
 	dureBackendInvokeFailure,
+	dureBackendNotPinned,
+	dureBackendReachFailure,
+	dureBackendUnreachable,
 	parseDureBackendEnvelope,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
@@ -497,5 +500,28 @@ describe("Dure backend route IPC", () => {
 			code: "changed",
 			failure: { kind: "authority_changed" },
 		});
+	});
+});
+
+describe("a profile that pins no host key", () => {
+	const notPinned = {
+		code: "backend_transport_host_key_not_pinned",
+		message: "backend profile pins no host key",
+	};
+
+	it("is its own refusal, and to a request that needed the backend it can't be reached", () => {
+		const error = dureBackendInvokeFailure(notPinned, "unused", "unused");
+		expect(dureBackendNotPinned(error)).toBe(true);
+		expect(dureBackendUnreachable(error)).toBe(false);
+		expect(dureBackendReachFailure(notPinned)).toBe("unreachable");
+		expect(
+			dureBackendNotPinned(
+				dureBackendInvokeFailure(
+					{ code: "backend_transport_eof", message: "eof" },
+					"unused",
+					"unused",
+				),
+			),
+		).toBe(false);
 	});
 });

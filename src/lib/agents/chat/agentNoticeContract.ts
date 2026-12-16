@@ -11,7 +11,9 @@ import {
 	token,
 } from "./agentConversationGuards";
 
-const CHILD_OUTCOMES: readonly ChildOutcomeV1[] = [
+/** What can become of a child Run, as the backend names it. The phone reads
+ * the same list. */
+export const CHILD_OUTCOMES: readonly ChildOutcomeV1[] = [
 	"turn_completed",
 	"input_required",
 	"dialog_open",
@@ -22,18 +24,28 @@ const CHILD_OUTCOMES: readonly ChildOutcomeV1[] = [
 	"session_ended",
 	"stopped",
 ];
-const MAX_NOTICE_PARTS = 256;
+export const MAX_NOTICE_PARTS = 256;
 const MAX_NOTICE_NAME_BYTES = 256;
+
+/** The name a child Run was started under, as the app takes it. The phone
+ * takes the same. */
+export const noticePartName = (value: unknown): value is string =>
+	token(value) && boundedText(value, MAX_NOTICE_NAME_BYTES, false);
 
 /** At most this many bytes of a remote sender's label, profile, ID or name,
  * as the backend bounds them. */
 const MAX_SENDER_BYTES = 256;
 
+/** A remote sender's label, profile, ID or name as the app takes it: nonempty
+ * and bounded. */
 const senderText = (value: unknown): value is string =>
 	typeof value === "string" && boundedText(value, MAX_SENDER_BYTES, false);
 
-/** Who a remote message is from, or `undefined`. */
-function parseNoticeSender(value: unknown): AgentNoticeSenderV1 | undefined {
+/** Who a remote message is from, or `undefined`. The phone reads its
+ * sender with the same bounds. */
+export function parseNoticeSender(
+	value: unknown,
+): AgentNoticeSenderV1 | undefined {
 	const sender = record(value);
 	if (
 		!sender ||
@@ -99,8 +111,7 @@ function parseChildResultsNotice(
 			!part ||
 			!hasOnlyKeys(part, ["agentId", "name", "outcome"]) ||
 			!nullableDomainId(part.agentId) ||
-			!token(part.name) ||
-			!boundedText(part.name, MAX_NOTICE_NAME_BYTES, false) ||
+			!noticePartName(part.name) ||
 			!CHILD_OUTCOMES.includes(part.outcome as ChildOutcomeV1)
 		)
 			return undefined;

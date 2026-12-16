@@ -180,6 +180,7 @@ fn a_check_changes_nothing_so_it_runs_beside_an_action_on_the_profile() {
         BackendAction::Setup,
         BackendAction::Update,
         BackendAction::Repin,
+        BackendAction::PinAgain,
         BackendAction::Remove
     ]
     .into_iter()
@@ -411,6 +412,20 @@ fn only_a_setup_names_its_host_and_it_must_be_a_host_id_the_app_makes() {
             .code,
         "backend_update_host_invalid"
     );
+    // Pinning a profile again names the Host it is linked to (#2232).
+    assert_eq!(
+        command_of(BackendAction::PinAgain, "vm-1", Some("ssh-vm"))
+            .unwrap()
+            .arguments(),
+        ["profiles", "add", "vm-1", "--host", "ssh-vm", "--json"]
+    );
+    assert_eq!(
+        command_of(BackendAction::PinAgain, "vm-1", None)
+            .err()
+            .unwrap()
+            .code,
+        "backend_update_host_invalid"
+    );
 }
 
 #[test]
@@ -459,6 +474,33 @@ fn a_repin_answers_once_the_profile_pins_the_backend_running_there() {
     assert_eq!(
         finished(BackendAction::Repin, &fake_cli(dir.path(), "", report, 0)),
         Ok(())
+    );
+}
+
+/// A profile left pinning no host key is pinned again through
+/// `dure profiles add` (#2232): its report answers, and a refusal keeps the
+/// CLI's code, such as a key the person hasn't accepted again.
+#[test]
+fn a_pin_again_answers_with_the_profile_added_and_keeps_the_clis_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.add","hostId":"ssh-vm","replaced":true,"profile":{}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::PinAgain,
+            &fake_cli(dir.path(), "", report, 0)
+        ),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_add_host_key_unknown","message":"no key is trusted for that SSH host"}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::PinAgain,
+            &fake_cli(dir.path(), "", refused, 2)
+        ),
+        Err(refusal(
+            "backend_profiles_add_host_key_unknown",
+            "no key is trusted for that SSH host"
+        ))
     );
 }
 

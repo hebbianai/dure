@@ -456,27 +456,59 @@ fn a_redemption_is_named_once_per_code_and_computer() {
     assert_eq!(written.len(), 43, "32 bytes: as hard to guess as a token");
 }
 
-/// A full Host's own hub's code needs a phone that tells that Host's rows
-/// from a computer's (#2247): this one says it needs a newer app, as every
-/// phone before it, rather than pairing with it as a computer.
+/// A full Host's own hub's code pairs (#2247), also one a later build wrote
+/// with fields this one doesn't know. The phone keeps the account the code
+/// names, which tells that Host's rows apart, and names itself at the
+/// computer that drew the code by the device that computer knows it as.
 #[test]
-fn a_hosts_own_code_reads_as_one_for_a_newer_app() {
-    let hub = TestHub::start();
-    let computers = hub.one_time_code();
-    let hosts = HubOffer {
+fn a_hosts_own_code_keeps_its_account_and_names_the_phone_at_its_computer() {
+    let laptop = TestHub::start();
+    let host = TestHub::start();
+    let phone = Phone::new();
+    phone.pair(&laptop.one_time_code()).expect("the laptop");
+    let account = offer::HostMachine {
+        user: "dev".into(),
+        host_key_fingerprints: vec![fingerprint::of_der(b"an ssh host key")],
+    };
+    let drawn = HubOffer {
         direct_pairing_payload: None,
         host: offer::HostPairing {
             field_version: Some(offer::HOST_PAIRING_FIELDS),
-            machine: Some(offer::HostMachine {
-                user: "dev".into(),
-                host_key_fingerprints: vec![fingerprint::of_der(b"an ssh host key")],
-            }),
-            drawn_by: None,
+            machine: Some(account.clone()),
+            drawn_by: Some(laptop.fingerprint.clone()),
         },
-        ..computers.clone()
+        ..host.one_time_code()
     };
-    let scanned = offer::encode(&hosts);
-    assert!(scanned.starts_with(offer::PAIRING_SCHEME_V5), "{scanned}");
-    assert_eq!(read_code(&scanned), Err(OfferError::NewerVersion));
-    assert_eq!(read_code(&offer::encode(&computers)), Ok(computers));
+    let mut body = serde_json::to_value(&drawn).unwrap();
+    body["field_version"] = 9.into();
+    body["a_later_field"] = serde_json::json!({ "kind": "a_later_kind" });
+    let scanned = format!(
+        "{}?o={}",
+        offer::PAIRING_SCHEME_V5,
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&body).unwrap())
+    );
+
+    phone
+        .pair(&offer::decode(&scanned).unwrap())
+        .expect("the Host");
+
+    let saved = phone.saved();
+    let kept = |id: &str| saved.iter().find(|hub| hub.id == id).unwrap();
+    assert_eq!(kept(&host.fingerprint).account, Some(account));
+    assert_eq!(kept(&laptop.fingerprint).account, None);
+    assert_eq!(
+        kept(&laptop.fingerprint).device_id.as_deref(),
+        Some("device-1")
+    );
+    let desk = host.desk();
+    let HubRequest::RedeemOfferV1 { known_as, .. } = &desk.greetings[0].1 else {
+        panic!("the Host's code is redeemed first");
+    };
+    assert_eq!(
+        known_as,
+        &Some(KnownAs {
+            computer: laptop.fingerprint.clone(),
+            device_id: "device-1".into(),
+        })
+    );
 }

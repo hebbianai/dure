@@ -21,7 +21,8 @@
 //!   into a terminal, and the files a person attaches in a composer or Quick
 //!   dispatch (`chat-attachments/`, `quick-dispatch/`).
 //! - The phone hubs, for the pictures a person attaches on the phone
-//!   (`dure-phone-hub`'s `prompt_images`, #1749), and to read the file that
+//!   (`dure-phone-hub`'s `prompt_images`, #1749) or pastes into a session's
+//!   terminal there (its `session_file`, #1779), and to read the file that
 //!   names another push service ([`read_owned_file`], #660).
 //!
 //! All keep the same limits per message ([`MAX_FILES`], [`MAX_BYTES`]), and
@@ -65,6 +66,16 @@ pub const MAX_BYTES: usize = 50 * 1024 * 1024;
 /// What a file is called while it is written, before it takes its name. A
 /// writer that stopped partway leaves only such a hidden name behind.
 pub const PARTIAL_PREFIX: &str = ".dure-partial-";
+/// How a paste's folder is named in the system's temporary folder
+/// ([`PrivateFiles::for_a_paste`]).
+pub const PASTE_FOLDER_PREFIX: &str = "agent-ide-drop-";
+
+/// Where the folders of pastes and drops into a terminal on this computer
+/// are made: the system's temporary folder.
+#[must_use]
+pub fn paste_root() -> PathBuf {
+    std::env::temp_dir()
+}
 /// How many free names a kept folder tries for a taken one.
 const MAX_FREE_NAME_TRIES: usize = 1000;
 
@@ -205,6 +216,17 @@ impl PrivateFiles {
             bytes: 0,
             kept: false,
         })
+    }
+
+    /// A new private folder for one paste or drop into a terminal on this
+    /// computer, in the system's temporary folder ([`PASTE_FOLDER_PREFIX`]),
+    /// which the system clears in its own time. A paste is no message of a
+    /// conversation, so nothing shows it again and nothing keeps it longer.
+    ///
+    /// # Errors
+    /// As [`Self::create`].
+    pub fn for_a_paste() -> Result<Self, String> {
+        Self::create(&paste_root(), PASTE_FOLDER_PREFIX)
     }
 
     /// Write into `directory`, a folder kept for a conversation or a task,

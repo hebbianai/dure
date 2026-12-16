@@ -97,6 +97,7 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
+use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
@@ -365,6 +366,8 @@ struct Hosting {
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
+    /// Each phone's paste budget while this backend hosts.
+    pastes: Arc<PasteBudget>,
     /// Until when a full Host's own hub's link stays up for the code that the
     /// computer that turned it on draws next. A drawn code ends it.
     wanted_until: Option<Instant>,
@@ -1064,6 +1067,7 @@ impl PhoneHubService {
             registrations: Arc::default(),
             notices_on: self.notices.on(),
             codes: Arc::default(),
+            pastes: Arc::default(),
             wanted_until: None,
             backend,
         };
@@ -1216,6 +1220,10 @@ impl PhoneHubService {
                     _ => Err("the hmux toolchain changed since this backend started".into()),
                 },
             )),
+        )
+        .saving_pastes_with(
+            Arc::new(LocalPastes::new(local.clone())),
+            Arc::clone(&hosting.pastes),
         )
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())

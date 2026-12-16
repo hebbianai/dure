@@ -1,28 +1,34 @@
-// What Settings → Backends runs for an SSH backend (#1751, #1932, #1949): Set
-// up installs this app's release on an SSH Host that has no backend and pins
-// a profile linked to that Host; Update installs this app's release on a
-// backend that runs an older one; Pin again pins this computer's profile to
-// the backend that replaced the one it pinned. The CLI does the work and owns
-// its refusals; this keeps each backend's run in this window and says what a
-// refusal means for the person.
+// What Settings → Backends runs for an SSH backend (#1751, #1932, #1949,
+// #2232): Set up installs this app's release on an SSH Host that has no
+// backend and pins a profile linked to that Host; Update installs this app's
+// release on a backend that runs an older one; Pin again pins this computer's
+// profile to the backend that replaced the one it pinned; Pin again… pins a
+// profile left pinning no host key to the keys the app trusts for its Host
+// now, after the person accepts one on its card. The CLI does the work and
+// owns its refusals; this keeps each backend's run in this window and says
+// what a refusal means for the person.
 
 import { create } from "zustand";
 import {
 	type BackendActionOutcome,
 	type BackendSetupCheck,
 	type BackendUpdateProgress,
+	pinDureBackendAgain,
 	repinDureBackend,
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
+import { errorMessage } from "@/lib/payloadGuards";
 import {
 	BACKEND_WATCH_INTERVAL_MS,
 	recheckBackends,
 	useBackendCompatibilityStore,
 } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { askOnSshKeyCard, sshKeyCardAnswered } from "@/lib/ssh/sshHostTrust";
+import type { SshHostConfig } from "@/types";
 
-export type BackendAction = "setup" | "update" | "repin";
+export type BackendAction = "setup" | "update" | "repin" | "pinAgain";
 
 /** What a refused action tells the person; each action has a sentence for
  * every failure it names, and for `other`. */
@@ -37,6 +43,7 @@ export type BackendActionFailure =
 	| "release"
 	| "newer"
 	| "hostKey"
+	| "keysChanged"
 	| "certified"
 	| "password"
 	| "keyFile"
@@ -52,10 +59,23 @@ export interface BackendActionSubject {
 	readonly hostId?: string;
 }
 
+/** Where a run stands: an install's stage, or, before a profile is pinned
+ * again, the Host `name`'s key waiting on its card for the person. */
+type BackendActionProgress =
+	| BackendUpdateProgress
+	| { readonly stage: "key"; readonly name: string };
+
+/** How a run ended: the CLI's answer, or `cancelled` when the person called
+ * it off before anything changed. */
+type RunOutcome = BackendActionOutcome | { readonly kind: "cancelled" };
+
+const CANCELLED: RunOutcome = Object.freeze({ kind: "cancelled" });
+
+/** `onStage(null)` says the run goes on past its last stage. */
 type RunAction<Subject extends BackendActionSubject> = (
 	subject: Subject,
-	onStage: (progress: BackendUpdateProgress) => void,
-) => Promise<BackendActionOutcome>;
+	onStage: (progress: BackendActionProgress | null) => void,
+) => Promise<RunOutcome>;
 
 type HostSubject = Required<BackendActionSubject>;
 
@@ -95,6 +115,7 @@ const ACTIONS: {
 	readonly setup: BackendActionSpec<HostSubject>;
 	readonly update: BackendActionSpec<BackendActionSubject>;
 	readonly repin: BackendActionSpec<BackendActionSubject>;
+	readonly pinAgain: BackendActionSpec<HostSubject>;
 } = {
 	setup: {
 		run: ({ hostId, profileId }, onStage) =>
@@ -120,6 +141,22 @@ const ACTIONS: {
 			backend_profiles_add_ssh_failed: "connection",
 			backend_profiles_add_no_backend: "noBackend",
 			backend_profiles_repin_other_backend: "otherBackend",
+		}),
+	},
+	// Pins from the keys the app trusts for the Host now; it trusts none
+	// itself.
+	pinAgain: {
+		run: ({ hostId, profileId }) => pinDureBackendAgain(hostId, profileId),
+		failures: failures({
+			backend_update_running: "running",
+			backend_update_cli_unavailable: "cli",
+			backend_profiles_add_ssh_failed: "connection",
+			backend_profiles_add_no_backend: "noBackend",
+			backend_profiles_add_host_key_unknown: "hostKey",
+			backend_profiles_add_host_key_changed: "keysChanged",
+			backend_profiles_add_host_key_certified_only: "certified",
+			backend_profiles_add_password_auth: "password",
+			backend_profiles_add_key_unavailable: "keyFile",
 		}),
 	},
 };
@@ -169,13 +206,13 @@ export type BackendActionRun = {
 } & (
 	| {
 			readonly phase: "running";
-			/** The update stage under way; null until the first one starts,
-			 * and for a re-pin, which has none. */
-			readonly progress: BackendUpdateProgress | null;
+			/** The stage under way; null until the first one starts, and for
+			 * a re-pin, which has none. */
+			readonly progress: BackendActionProgress | null;
 	  }
 	| {
 			readonly phase: "done";
-			/** The release an update installed; null after a re-pin. */
+			/** The release an update installed; null after a pin. */
 			readonly version: string | null;
 	  }
 	| {
@@ -219,8 +256,9 @@ export function shownBackendStatusKind(
 /** The action a row offers, given the run it shows: the one under way; none
  * once one succeeded or met a refusal it can't get past; otherwise Set up for
  * a Host with no backend (`status` undefined), Update for a backend on an
- * older release, which installs this app's, and Pin again for one another
- * generation replaced. */
+ * older release, which installs this app's, Pin again for one another
+ * generation replaced, and Pin again… for one whose profile pins no host key
+ * and is linked to a Host, whose key it asks about. */
 export function offeredBackendAction(
 	status: BackendStatus | undefined,
 	run?: BackendActionRun,
@@ -235,6 +273,8 @@ export function offeredBackendAction(
 			return "update";
 		case "replaced":
 			return "repin";
+		case "notPinned":
+			return status.hostId === null ? null : "pinAgain";
 		default:
 			return null;
 	}
@@ -377,15 +417,62 @@ export function askBackendSetup(hostId: string): void {
  * again, so its status follows. */
 export function startBackendAction(
 	status: BackendStatus,
-	action: Exclude<BackendAction, "setup">,
+	action: "update" | "repin",
 	run: RunAction<BackendActionSubject> = ACTIONS[action].run,
 	recheck = recheckBackends,
 ): Promise<void> {
 	return runAction(
 		action,
+		status.profileId,
 		{ profileId: status.profileId },
 		backendStatusBasis(status),
 		run,
+		recheck,
+	);
+}
+
+/** Pins the backend `status` describes, whose profile pins no host key,
+ * again, from the keys the app trusts for `host`, the SSH Host the profile
+ * is linked to, unless this window is already running an action for it.
+ * Pinning trusts no key: where the app trusts none of the server's, the
+ * Host's card asks the person first, with its fingerprint, and `onCard`
+ * makes way for it. The profile is pinned once they accept that key; when
+ * they decline it, the run ends and nothing changed. */
+export function startBackendPinAgain(
+	status: BackendStatus,
+	host: SshHostConfig,
+	onCard: () => void,
+	{
+		ask = askOnSshKeyCard,
+		answered = sshKeyCardAnswered,
+		pin = ACTIONS.pinAgain.run,
+		recheck = recheckBackends,
+	}: {
+		ask?: typeof askOnSshKeyCard;
+		answered?: typeof sshKeyCardAnswered;
+		pin?: RunAction<HostSubject>;
+		recheck?: () => void;
+	} = {},
+): Promise<void> {
+	return runAction(
+		"pinAgain",
+		status.profileId,
+		{ profileId: status.profileId, hostId: host.id },
+		backendStatusBasis(status),
+		async (subject, onStage) => {
+			const card = await ask(host);
+			if (card.state === "waiting") {
+				onStage({ stage: "key", name: host.name });
+				onCard();
+				if ((await answered(host.id, card.fingerprint)) === "declined")
+					return CANCELLED;
+				// Answered: the row says the pin is under way, not the card.
+				onStage(null);
+			}
+			// Any other answer the CLI's refusal names: a key the app doesn't
+			// trust is not pinned.
+			return pin(subject, onStage);
+		},
 		recheck,
 	);
 }
@@ -402,6 +489,7 @@ export function startBackendSetup(
 ): Promise<void> {
 	return runAction(
 		"setup",
+		hostRunKey(hostId),
 		{ hostId, profileId },
 		backendStatusBasis(undefined),
 		run,
@@ -409,24 +497,41 @@ export function startBackendSetup(
 	);
 }
 
+/** Runs `action` on `subject`, keeping its run under `key`: the profile ID
+ * of a backend's row, `hostRunKey` of a Host's. */
 async function runAction<Subject extends BackendActionSubject>(
 	action: BackendAction,
+	key: string,
 	subject: Subject,
 	basis: string,
 	run: RunAction<Subject>,
 	recheck: () => void,
 ): Promise<void> {
-	const key =
-		subject.hostId === undefined ? subject.profileId : hostRunKey(subject.hostId);
 	if (useBackendActionStore.getState().runs[key]?.phase === "running") return;
 	// A stage can arrive after the answer; the run has ended by then.
 	let ended = false;
-	setRun(key, { action, basis, phase: "running", progress: null });
-	if (subject.hostId !== undefined) noteStopsAtLogout(subject.hostId, false);
-	const outcome = await run(subject, (progress) => {
-		if (!ended) setRun(key, { action, basis, phase: "running", progress });
-	});
+	let running: BackendActionRun = { action, basis, phase: "running", progress: null };
+	setRun(key, running);
+	// A Set up asks the host itself from here on.
+	if (action === "setup" && subject.hostId !== undefined)
+		noteStopsAtLogout(subject.hostId, false);
+	let outcome: RunOutcome;
+	try {
+		outcome = await run(subject, (progress) => {
+			if (ended) return;
+			running = { action, basis, phase: "running", progress };
+			setRun(key, running);
+		});
+	} catch (error) {
+		// A step this window takes itself failed: the run ends, never stays
+		// under way.
+		outcome = { kind: "refused", code: "", message: errorMessage(error) };
+	}
 	ended = true;
+	if (outcome.kind === "cancelled") {
+		dropRun(key, running);
+		return;
+	}
 	const finished = settled(action, basis, outcome);
 	setRun(key, finished);
 	if (
