@@ -5,25 +5,25 @@
 
 use super::refusal::{record, HostRefusal, Reason};
 #[cfg(not(windows))]
-use hmux_ssh_transport::SshEndpoint;
+use hmux_ssh_transport::{SavedAlias, SshEndpoint};
 use hmux_ssh_transport::{trusted_fingerprints, KnownHost, Untrusted};
 
 pub(super) use hmux_ssh_transport::keys_of_one_machine;
 pub(crate) use hmux_ssh_transport::types_of;
 
-/// The pins for a Host saved as `user` at `endpoint` with the known_hosts name
-/// `known_as`, which logs in with `auth`. They are looked up as OpenSSH looks
-/// them up for it, through its SSH config alias when it has one. Only remote
-/// Hmux asks, which the Windows build does not have.
+/// The pins for a Host saved as `user` at `endpoint` with what it `reached`
+/// through its SSH config alias, which logs in with `auth`.
+/// They are looked up as OpenSSH looks them up for it, through that alias when
+/// it has one. Only remote Hmux asks, which the Windows build does not have.
 #[cfg(not(windows))]
 pub(crate) fn host_fingerprints(
     endpoint: &SshEndpoint,
     user: &str,
     auth: &str,
     ssh_config_alias: Option<&str>,
-    known_as: Option<&str>,
+    reached: SavedAlias<'_>,
 ) -> Result<Vec<String>, String> {
-    let saved = super::route::saved_host(endpoint, user, known_as, Some(auth));
+    let saved = super::route::saved_host(endpoint, user, reached, Some(auth));
     super::route::Local::of_user().host_fingerprints(saved, ssh_config_alias)
 }
 

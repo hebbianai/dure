@@ -65,17 +65,21 @@ export const agentPromptCommands = {
     }),
 
   /**
-   * Type one prompt into an agent on a server through its Host's idle-only
-   * admission, over this phone's SSH connection. As for `hubAgentPrompt`, a
-   * refusal is an answer and an error means nothing was written;
-   * `server_unreachable` says the SSH connection itself failed.
+   * Type one prompt into an agent on a server through its Host's admission,
+   * over this phone's SSH connection: at an idle prompt, and during a turn
+   * too with `acceptsInputWhileWorking`, the provider adapter's declaration
+   * (`serverChatOffers`), which the Host honours only where the server
+   * negotiates it. As for `hubAgentPrompt`, a refusal is an answer and an
+   * error means nothing was written; `server_unreachable` says the SSH
+   * connection itself failed.
    */
   sshAgentPrompt: (
     serverId: string,
     session: RemoteSession,
     text: string,
     expectedTerminalEpoch: string,
-    expectedConversationId?: string,
+    expectedConversationId: string | undefined,
+    { acceptsInputWhileWorking }: { readonly acceptsInputWhileWorking: boolean },
   ) =>
     invoke<AgentPromptAnswer>("ssh_agent_prompt", {
       serverId,
@@ -83,5 +87,6 @@ export const agentPromptCommands = {
       text,
       expectedTerminalEpoch,
       expectedConversationId: expectedConversationId ?? null,
+      acceptsInputWhileWorking,
     }),
 };

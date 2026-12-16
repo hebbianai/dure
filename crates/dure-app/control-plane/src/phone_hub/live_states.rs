@@ -20,6 +20,11 @@
 //!
 //! Both count time by the rows' own clock, which also dates each reading
 //! and the readers' first sight of a sign-out.
+//!
+//! The chat agents' rows come from the feed of their conversations
+//! (`chat_watch.rs`), with no probe: the alert watch's while the watch
+//! writes the rows, which writes them before its news waits, otherwise one
+//! this reader opens while it writes the rows.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -31,6 +36,7 @@ use dure_phone_hub::watched_rows::{self, Read, WatchedRows, Writer};
 use serde::Deserialize;
 
 use super::Alerting;
+use super::chat_watch::ChatFeed;
 use crate::ServiceState;
 use crate::host_pass::{Between, HostReader, HostReading};
 
@@ -152,6 +158,9 @@ impl RowsWriter {
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
     rows: RowsWriter,
+    /// The chat agents' feed it opened, and the rows it writes, while the
+    /// alert watch does not write the rows.
+    chats: Option<(Arc<WatchedRows>, ChatFeed)>,
 }
 
 impl LiveStates {
@@ -159,6 +168,33 @@ impl LiveStates {
     pub(crate) fn new() -> Self {
         Self {
             rows: RowsWriter::new(Writer::Rows),
+            chats: None,
+        }
+    }
+
+    /// While it writes the rows, the chat agents' rows are written too: by
+    /// the alert watch's feed while the watch writes the rows (its reader
+    /// joins them earlier in the same pass), otherwise by a feed of its own,
+    /// for the rows it writes now. One that failed starts over at the next
+    /// pass.
+    fn read_chats(&mut self, state: &ServiceState, rows: Option<&Arc<WatchedRows>>) {
+        let Some(rows) = rows.filter(|rows| !rows.written_by(Writer::Alerts)) else {
+            self.chats = None;
+            return;
+        };
+        let current = self
+            .chats
+            .as_ref()
+            .is_some_and(|(writes, feed)| Arc::ptr_eq(writes, rows) && !feed.ended());
+        if !current {
+            self.chats = Some((
+                Arc::clone(rows),
+                ChatFeed::open(
+                    Arc::clone(&state.store),
+                    state.agent_conversations.notifications(),
+                    Some((Arc::clone(rows), Writer::Rows)),
+                ),
+            ));
         }
     }
 }
@@ -172,8 +208,9 @@ impl HostReader for LiveStates {
             .phone_hub
             .alerting()
             .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS));
-        self.rows
-            .begin(alerting.as_ref().map(|alerting| &alerting.rows));
+        let rows = alerting.as_ref().map(|alerting| &alerting.rows);
+        self.rows.begin(rows);
+        self.read_chats(state, rows);
         self.rows.writes()
     }
 

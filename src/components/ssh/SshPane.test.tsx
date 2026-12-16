@@ -111,7 +111,9 @@ function configRow(target: string): HTMLElement {
 /** Where the backend says an alias leads. Of a saved Host, it accepts the
  *  address it was saved with, and another only for the `sameMachine`. */
 function leadsTo(
-  over: Partial<Pick<SshHostConfig, "host" | "port" | "user" | "knownHostsName">> = {},
+  over: Partial<
+    Pick<SshHostConfig, "host" | "port" | "user" | "knownHostsName" | "routeDigest">
+  > = {},
   sameMachine = false,
 ) {
   const address = { host: "10.0.0.1", port: 22, user: "ubuntu", ...over };
@@ -648,6 +650,41 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     const [saved] = useStore.getState().sshHosts;
     expect(saved).toMatchObject({ host: "10.0.0.1", knownHostsName: "site-b" });
     // It is another machine, whatever else is the same.
+    expect(saved.registrationGeneration).not.toBe(host.registrationGeneration);
+  });
+
+  it("asks about the same address and name reached through another jump host", async () => {
+    const host: SshHostConfig = {
+      ...sshConfigHostDraft(scan.files[0].hosts[0], scan.defaultUser),
+      id: "host-gate1",
+      registrationGeneration: "generation-1",
+      knownHostsName: "site",
+      routeDigest: "jump-a.files",
+    };
+    useStore.setState({ sshHosts: [host] });
+    await writeDurableSshProjection({ sshHosts: [host] });
+    const leads = leadsTo({ knownHostsName: "site", routeDigest: "jump-b.files" });
+    mocks.routeCheck.mockImplementation(async (alias: string, saved?: SshHostConfig) => ({
+      ...(await leads(alias, saved)),
+      routeChange: "jump",
+      proxy: { kind: "jump", hops: ["bastion-2", "db-gate"] },
+    }));
+    const onClose = vi.fn();
+    render(<AddSshHostDialog existing={host} onClose={onClose} />);
+    const says = t("ssh.hostDialog.aliasViaJump", {
+      alias: "gate1",
+      route: "ProxyJump bastion-2 → db-gate",
+    });
+    await screen.findByText(says, { exact: false });
+    // The sentence names the route, so the line that names it is left out.
+    const named = t("ssh.hostDialog.aliasRoute", { route: "ProxyJump bastion-2 → db-gate" });
+    expect(screen.queryByText(named, { exact: false })).toBeNull();
+    expect(useStore.getState().sshHosts).toEqual([host]);
+
+    fireEvent.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    const [saved] = useStore.getState().sshHosts;
+    expect(saved).toMatchObject({ host: "10.0.0.1", routeDigest: "jump-b.files" });
     expect(saved.registrationGeneration).not.toBe(host.registrationGeneration);
   });
 

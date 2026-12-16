@@ -392,7 +392,11 @@ export function createChatView(options: ChatViewOptions): ChatController {
         persist();
         paint();
       });
-      meta.append(lines, edit, cancel);
+      // One group, so a caption with no room beside them moves both to the
+      // next line together rather than leaving Cancel alone there.
+      const links = element("div", "chat__meta-links");
+      links.append(edit, cancel);
+      meta.append(lines, links);
     }
     row.append(meta);
     return row;

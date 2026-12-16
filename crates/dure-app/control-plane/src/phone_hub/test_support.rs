@@ -30,8 +30,13 @@ pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
-/// A real relay on loopback.
+/// A real relay on loopback. It stays up for the rest of the test process,
+/// so the hub tests run under the open-file limit the backend raises itself
+/// to when it starts (`open_files::raise_at_startup`), not the lower default
+/// a test process is given.
 pub(crate) fn relay() -> String {
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(dure_phone_hub::open_files::raise_at_startup);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = listener.local_addr().unwrap().to_string();
     let relay = Arc::new(dure_relay::Relay::new());

@@ -48,11 +48,10 @@ While Dure is closed, the phone still lists the agents on this computer, also on
 - starting an agent from the phone, switching its account or changing its settings
 - pasting a picture into a terminal on Windows, or from an older version of the phone app
 - agents on SSH servers, apart from what the phone reaches over its own SSH connection (below)
-- whether a Chat agent is working or waiting in the phone's list
 
 The phone can list agents that your sidebar does not show, such as one started from a terminal while Dure was closed.
 
-Pairing also gives the phone its own SSH connection to SSH hosts. It adds a key for the phone to each SSH host in the app's list at that moment where the app has installed Hmux and this computer signs in without a password. This step needs the phone to reach this computer directly, for example on the same network, and a host added later gets no key from it. With that key, the phone connects to the host itself, also while Dure is closed or this computer is off: it lists the host's sessions, opens terminals and chats, sends a prompt to an idle agent, pastes a picture into a terminal, shows changes and starts a shell. Answer an agent's approvals in its terminal; the host itself sends the phone no alerts. You can also add an SSH host on the phone. [Ways to run Dure](/en/ways-to-run#where-the-phone-fits) shows how this fits with remote backends and VM environments.
+Pairing also gives the phone its own SSH connection to SSH hosts. It adds a key for the phone to each SSH host in the app's list at that moment where the app has installed Hmux and this computer signs in without a password. This step needs the phone to reach this computer directly, for example on the same network, and a host added later gets no key from it. With that key, the phone connects to the host itself, also while Dure is closed or this computer is off: it lists the host's sessions, opens terminals and chats, sends a prompt to an idle agent (to a Claude Code agent also while it works), pastes a picture into a terminal, shows changes and starts a shell. Answer an agent's approvals in its terminal; the host itself sends the phone no alerts. You can also add an SSH host on the phone. [Ways to run Dure](/en/ways-to-run#where-the-phone-fits) shows how this fits with remote backends and VM environments.
 
 To end a phone's access, remove it under **Settings → Mobile**; that also takes its key off the SSH hosts. The app has no other switch to turn the phone connection off.
 

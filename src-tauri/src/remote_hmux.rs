@@ -50,7 +50,7 @@ use crate::hmux_input_contract::{
 use crate::managed_create_resolution::ManagedCreateAdvanceCommandResolution;
 use crate::ssh;
 use crate::ssh::known_hosts;
-use crate::ssh::route::{saved_host, Local as SshLocal};
+use crate::ssh::route::{saved_alias, saved_host, Local as SshLocal};
 use crate::structured_terminal_access::RequestedTerminalSurfaceAccess;
 
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -987,10 +987,11 @@ fn hub_remote_target(
             &ssh.user,
             &ssh.auth,
             ssh.ssh_config_alias.as_deref(),
-            ssh.known_hosts_name.as_deref(),
+            saved_alias(&ssh.known_hosts_name, &ssh.route_digest),
         )?,
         ssh_config_alias: ssh.ssh_config_alias.clone(),
         known_hosts_name: ssh.known_hosts_name.clone(),
+        route_digest: ssh.route_digest.clone(),
     })
 }
 
@@ -1909,6 +1910,7 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
     auth: String,
     ssh_config_alias: Option<String>,
     known_hosts_name: Option<String>,
+    route_digest: Option<String>,
 ) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         known_hosts::host_fingerprints(
@@ -1916,7 +1918,7 @@ pub(crate) async fn remote_hmux_known_host_fingerprints(
             &user,
             &auth,
             ssh_config_alias.as_deref(),
-            known_hosts_name.as_deref(),
+            saved_alias(&known_hosts_name, &route_digest),
         )
     })
         .await
@@ -2017,8 +2019,8 @@ pub(crate) fn build_config_from(
 ) -> Result<SshExecConfig, String> {
     request.validate()?;
     let alias = request.ssh_config_alias.as_deref();
-    let known_as = request.known_hosts_name.as_deref();
-    let route = SshRoute::for_config_alias(alias, known_as, &local.openssh)
+    let saved = saved_alias(&request.known_hosts_name, &request.route_digest);
+    let route = SshRoute::for_config_alias(alias, saved, &local.openssh)
         .map_err(|error| format!("remote_hmux_target_invalid: {error}"))?;
     let authentication = resolve_authentication(request)?;
     let endpoint = SshEndpoint {
@@ -2028,7 +2030,7 @@ pub(crate) fn build_config_from(
     let pins = &request.host_key_fingerprints;
     let known_types = known_hosts::types_of(pins, || {
         // Only to learn the types: a Host with none keeps the usual order.
-        let saved = saved_host(&endpoint, &request.user, known_as, Some(&request.auth));
+        let saved = saved_host(&endpoint, &request.user, route.saved(), Some(&request.auth));
         let _ = local.host_fingerprints(saved, alias);
     });
     let host_key = HostKeyPolicy::pinned(pins.iter().cloned())
@@ -2308,6 +2310,7 @@ mod tests {
             host_key_fingerprints: vec!["SHA256:abcdefghijklmnop".into()],
             ssh_config_alias: None,
             known_hosts_name: None,
+            route_digest: None,
         }
     }
 
@@ -2639,9 +2642,11 @@ mod tests {
         assert_eq!(build_config(&request).unwrap().route, SshRoute::Direct);
         request.ssh_config_alias = Some("db-via-bastion".into());
         request.known_hosts_name = Some("db-trust".into());
+        request.route_digest = Some("route.files".into());
         let route = build_config(&request).unwrap().route;
         assert_eq!(route.alias(), Some("db-via-bastion"));
-        assert_eq!(route.known_as(), Some("db-trust"));
+        assert_eq!(route.saved().known_as, Some("db-trust"));
+        assert_eq!(route.saved().route_digest, Some("route.files"));
     }
 
     #[test]

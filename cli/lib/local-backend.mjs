@@ -353,7 +353,7 @@ function catalogSource(profile) {
   }, null, 2)}\n`;
 }
 
-function syncDirectory(path) {
+export function syncDirectory(path) {
   const directory = openSync(
     path,
     fsConstants.O_RDONLY | (fsConstants.O_CLOEXEC ?? 0),

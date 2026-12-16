@@ -27,8 +27,8 @@ use super::accepted::{is_sha256_fingerprint, AcceptedLine, Locked, Said, Via};
 use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
 use super::route::{
-    asked_key_types, known_algorithm, open_stream, open_stream_for_type, saved_host, Local,
-    Located,
+    asked_key_types, known_algorithm, open_stream, open_stream_for_type, saved_alias, saved_host,
+    Local, Located,
 };
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
@@ -51,6 +51,8 @@ pub(crate) struct KeyQuestion {
     auth: String,
     ssh_config_alias: Option<String>,
     known_hosts_name: Option<String>,
+    #[serde(default)]
+    route_digest: Option<String>,
     /// The registered Host's ID: a card asks the person about its key where
     /// the key is unknown, and a key accepted for it is written beside it.
     #[serde(default)]
@@ -69,7 +71,7 @@ impl KeyQuestion {
         saved_host(
             endpoint,
             &self.user,
-            self.known_hosts_name.as_deref(),
+            saved_alias(&self.known_hosts_name, &self.route_digest),
             Some(&self.auth),
         )
     }

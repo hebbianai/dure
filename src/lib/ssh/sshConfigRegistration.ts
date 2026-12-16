@@ -1,4 +1,5 @@
 import type { SshConfigHost, SshHostConfig } from "@/types";
+import { hasOnlyKeys, isRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { LEGACY_PRODUCT_COMPATIBILITY } from "@/lib/platform/legacyProductCompatibility";
 import { canonicalSshNetworkHost } from "@/lib/ssh/sshNetworkHost";
 
@@ -33,8 +34,8 @@ const AUTH_MODES: ReadonlySet<string> = new Set(["auto", "password", "key"]);
 
 /** Where a Host's connections go, and as whom. */
 export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
-/** That, and which machine was there. */
-export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName">;
+/** That, which machine was there, and how the alias reached it. */
+export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName" | "routeDigest">;
 
 /** An address as a person reads it: `ops@db.example:2200`. */
 export function sshHostAddressText({ user, host, port }: SshHostAddress): string {
@@ -42,7 +43,11 @@ export function sshHostAddressText({ user, host, port }: SshHostAddress): string
 }
 
 export function sameSshHostPlace(left: SshHostPlace, right: SshHostPlace): boolean {
-  return sameSshHostAddress(left, right) && left.knownHostsName === right.knownHostsName;
+  return (
+    sameSshHostAddress(left, right) &&
+    left.knownHostsName === right.knownHostsName &&
+    left.routeDigest === right.routeDigest
+  );
 }
 
 /** OpenSSH prints a literal address in its standard form, whatever way the
@@ -64,15 +69,76 @@ export function normalizeSshConfigAlias(alias: string | undefined): string | und
 
 /** What every SSH connection request carries about a Host's route: the alias
  *  whose address, account and ProxyJump or ProxyCommand the connection follows,
- *  as `ssh <alias>` does, when the Host was registered to follow one, and the
- *  machine it led to then. */
+ *  as `ssh <alias>` does, when the Host was registered to follow one, the
+ *  machine it led to then, and how it reached that machine. */
 export function sshConfigRoute(
-  host: Pick<SshHostConfig, "sshConfigAlias" | "followsSshConfig" | "knownHostsName">,
-): Pick<SshHostConfig, "sshConfigAlias" | "knownHostsName"> {
+  host: Pick<
+    SshHostConfig,
+    "sshConfigAlias" | "followsSshConfig" | "knownHostsName" | "routeDigest"
+  >,
+): Pick<SshHostConfig, "sshConfigAlias" | "knownHostsName" | "routeDigest"> {
   const alias = normalizeSshConfigAlias(host.sshConfigAlias);
   if (!alias || !host.followsSshConfig) return {};
-  const { knownHostsName } = host;
-  return { sshConfigAlias: alias, ...(knownHostsName ? { knownHostsName } : {}) };
+  const { knownHostsName, routeDigest } = host;
+  return {
+    sshConfigAlias: alias,
+    ...(knownHostsName ? { knownHostsName } : {}),
+    ...(routeDigest ? { routeDigest } : {}),
+  };
+}
+
+/** What a connection learned about the route of a Host saved before Dure kept
+ *  one: the Host by what it was saved with, and the route digest to save. The
+ *  backend tells it only for a connection that reached the saved place at a
+ *  key it pins for the Host there. */
+export interface LearnedSshRoute {
+  readonly sshConfigAlias: string;
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly knownHostsName: string | null;
+  readonly routeDigest: string;
+}
+
+const LEARNED_ROUTE_KEYS = [
+  "sshConfigAlias",
+  "host",
+  "port",
+  "user",
+  "knownHostsName",
+  "routeDigest",
+] as const satisfies readonly (keyof LearnedSshRoute)[];
+
+/** The backend's word about a learned route, or undefined for anything else. */
+export function readLearnedSshRoute(value: unknown): LearnedSshRoute | undefined {
+  if (!isRecord(value) || !hasOnlyKeys(value, LEARNED_ROUTE_KEYS)) return undefined;
+  const { sshConfigAlias, host, port, user, knownHostsName, routeDigest } = value;
+  if (
+    !nonEmptyString(sshConfigAlias) ||
+    !nonEmptyString(host) ||
+    typeof port !== "number" ||
+    !Number.isInteger(port) ||
+    typeof user !== "string" ||
+    (knownHostsName !== null && !nonEmptyString(knownHostsName)) ||
+    !nonEmptyString(routeDigest)
+  ) {
+    return undefined;
+  }
+  return { sshConfigAlias, host, port, user, knownHostsName, routeDigest };
+}
+
+/** Whether `learned` is about `host`: it follows that alias, has no route
+ *  yet, and was saved where the alias led, as its requests describe it. */
+export function learnsSshRoute(host: SshHostConfig, learned: LearnedSshRoute): boolean {
+  const route = sshConfigRoute(host);
+  return (
+    route.sshConfigAlias === learned.sshConfigAlias &&
+    route.routeDigest === undefined &&
+    (route.knownHostsName ?? null) === learned.knownHostsName &&
+    host.host === learned.host &&
+    host.port === learned.port &&
+    host.user === learned.user
+  );
 }
 
 /** `~/.ssh/config` 호스트 → 등록 호스트 초안. `User`가 없으면 로컬 사용자명을 쓴다. */

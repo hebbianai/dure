@@ -42,8 +42,13 @@ function remoteCode(error) {
   return error instanceof BackendTransportError ? backendTransportErrorReport(error).error.remoteCode : undefined;
 }
 
-/** `[ID, action, --scope any]` from what follows `messages`. */
+/** `[ID, action, --scope any]` from what follows `messages`; `--reset` alone
+ * is the repair, for every profile at once. */
 export function parseProfileMessagesArgs(rest) {
+  if (rest[0] === "--reset") {
+    if (rest.length > 1) throw usageRefusal();
+    return { action: "reset" };
+  }
   const [profileId, ...others] = rest;
   if (others[0] === "relay") {
     const [, relayTo, action, ...extra] = others;
@@ -64,7 +69,18 @@ export function parseProfileMessagesArgs(rest) {
 }
 
 /** What each of the backend's refusals means here, by its code. */
+/** What to do about a record of removed profiles this computer's backend
+ * can't read. */
+const RESET_NEXT = "Run dure profiles messages --reset to drop every consent and relay and start that record again";
+
 const REFUSALS = {
+  client_link_removals_unreadable: () => ["profile_messages_removals_unreadable",
+    `This computer's backend can't read its record of removed backend profiles, so no consent holds. ${RESET_NEXT}. ` +
+    "Nothing was changed."],
+  client_link_removals_unwritable: () => ["profile_messages_removals_unwritable",
+    "This computer's backend changed the consents but couldn't update its record of removed backend profiles " +
+    "beside its profile catalog: consents for profiles removed since don't hold until it can. Check that " +
+    "folder's permissions."],
   client_link_consent_declined: () => ["profile_messages_declined",
     "You didn't confirm on this Mac's prompt. Nothing was changed."],
   client_link_consent_busy: () => ["profile_messages_busy",
@@ -132,7 +148,7 @@ function beforeAnyPrompt(error) {
 
 /** The answers after which nothing can have changed. */
 const KNOWN_ENDINGS = new Set(["profile_messages_declined", "profile_messages_unavailable", "profile_messages_store_failed",
-  "profile_messages_key_unavailable", "profile_messages_consents_dropped"]);
+  "profile_messages_key_unavailable", "profile_messages_consents_dropped", "profile_messages_removals_unreadable"]);
 
 /** A failure after this command showed its prompt's code: unless the backend
  * said how the prompt ended, the prompt may still be open. */
@@ -207,6 +223,7 @@ const LAPSES = {
   moved: "the profile now points elsewhere or pins another host key",
   terminal: "it was given at a terminal, and this Mac takes consent only at its prompt",
   unconfirmed: "this computer's backend can't confirm it gave it",
+  removals_unreadable: "this computer's backend can't read its record of removed backend profiles, so no consent holds",
 };
 
 function describe(profileId, entry, keyUsable) {
@@ -221,7 +238,10 @@ function describe(profileId, entry, keyUsable) {
     ? `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)}, given at ${given}. ` +
       `${describeLink(entry.link)} ${DELIVERED_AS}\n`
     : `Consent to messages from agents on ${profileId} for ${reachOf(consent.scope)} was given at ${given}, but no ` +
-      `longer holds: ${why}. Give it again with dure profiles messages ${profileId} on.\n`;
+      `longer holds: ${why}. ` +
+      (keyUsable !== false && entry.lapsed === "removals_unreadable"
+        ? `${RESET_NEXT}, then give it again.\n`
+        : `Give it again with dure profiles messages ${profileId} on.\n`);
 }
 
 /** The host of `profileId`, as a person at an interactive terminal outside
@@ -252,6 +272,14 @@ export async function runProfileMessages(rest, {
   request = performBackendProfileRequest, platform = process.platform,
 }) {
   const parsed = parseProfileMessagesArgs(rest);
+  if (parsed.action === "reset") {
+    const { removed } = await call(backend, request, "client_link.consents.reset", { schemaVersion: 1 });
+    stdout(removed
+      ? "Every consent to messages and every relay is dropped, and the record of removed backend profiles starts " +
+        "again. Give each one again with dure profiles messages <ID> on.\n"
+      : "No consent to messages or relay was kept. The record of removed backend profiles starts again.\n");
+    return 0;
+  }
   if (parsed.relayTo !== undefined) {
     return runRelay(parsed, { backend, profiles, environment, isTty, readLine, stdout, request, platform });
   }

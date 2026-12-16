@@ -29,6 +29,8 @@ const REFUSALS: Readonly<Record<string, string>> = {
 	client_link_key_unavailable: "keyUnavailable",
 	client_link_consents_dropped: "consentsDropped",
 	client_link_store_failed: "store",
+	client_link_removals_unreadable: "removalsUnreadable",
+	client_link_removals_unwritable: "removalsUnwritable",
 	client_link_relay_needs_consents: "relayNeedsConsents",
 	client_link_relay_same_backend: "relaySameBackend",
 	client_link_relay_words_too_long: "relayWordsTooLong",
@@ -43,6 +45,7 @@ const KNOWN_ENDINGS: ReadonlySet<string> = new Set([
 	"client_link_store_failed",
 	"client_link_key_unavailable",
 	"client_link_consents_dropped",
+	"client_link_removals_unreadable",
 ]);
 
 function codeOf(error: unknown): string | undefined {

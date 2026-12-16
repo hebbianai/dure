@@ -16,15 +16,19 @@
 //!   long as it keeps moving, so a large picture on a slow link arrives
 //!   instead of starting over. Only a server that serves it names images, so
 //!   a phone never asks one that predates it.
-//! - **The prompt** goes through the Host's own idle-only admission, over
+//! - **The prompt** goes through the Host's own admission, over
 //!   [`hmux_ssh_transport::attach_agent_prompt_over_ssh`]: the Host writes it
-//!   only while it observes the agent idle, with no attention, on the
-//!   conversation the provider reported, and writes text and submit as one
-//!   record. Nothing here re-decides that.
+//!   while it observes the agent idle, with no attention, on the conversation
+//!   the provider reported, and writes text and submit as one record. With
+//!   the provider adapter's declaration that its prompt takes typed input
+//!   during a turn (`accepts_input_while_working`, which the chat reads from
+//!   the adapter table's projection, #2007), the Host also admits it while
+//!   the program itself reports working, as it does for the computer's hub.
+//!   Nothing here re-decides that.
 //!
 //! The refusal names below are the desktop hub's
-//! (`src-tauri/src/hub/conversation.rs`), applied to what this attach
-//! observed, so a prompt reads the same refused by either.
+//! (`crates/dure-app/phone-hub/src/conversation.rs`), applied to what this
+//! attach observed, so a prompt reads the same refused by either.
 //!
 //! - **Following the transcript** while the chat is shown and the agent
 //!   works is one `conversation_follow` stream (gateway request 16,
@@ -40,6 +44,14 @@
 //! Dure CLI" and gives way to the terminal, which still works. A server that
 //! serves request 12 but not 13 names no images, so its `[Image #N]` tokens
 //! stay text and nothing asks it for one.
+//!
+//! A server whose gateway predates relaying `agent_prompt_while_working_v1`
+//! never negotiates it, so the declaration does not reach its Host
+//! (`hmux_client`'s prompt target drops it). That Host refuses a prompt
+//! during a turn as one to an agent that is not idle. The chat keeps the
+//! message queued, asks again on its retry floor (one SSH connection per
+//! poll interval while the turn runs), and delivers it once the agent is
+//! idle.
 //!
 //! # A prompt whose answer is lost
 //!
@@ -538,13 +550,16 @@ fn attach_refusal(error: &ClientError) -> HubAgentPromptResult {
     }
 }
 
-/// Type one prompt into a server session's agent.
+/// Type one prompt into a server session's agent. `accepts_input_while_working`
+/// is the provider adapter's declaration for the session's provider; the
+/// Host honours it only where the attach negotiated it.
 pub fn prompt(
     config: SshExecConfig,
     session: &RemoteSession,
     text: &str,
     expected_terminal_epoch: &str,
     expected_conversation_id: Option<&str>,
+    accepts_input_while_working: bool,
 ) -> Result<HubAgentPromptResult, CommandError> {
     let (fence, text) = match prompt_fence(session, text, expected_terminal_epoch) {
         Ok(prepared) => prepared,
@@ -570,7 +585,12 @@ pub fn prompt(
             return Ok(refused);
         }
     };
-    let sent = surface.send_existing_idle_agent_prompt_confirmed(text, &expected, PROMPT_TIMEOUT);
+    let sent = surface.send_existing_agent_prompt_confirmed(
+        text,
+        &expected,
+        accepts_input_while_working,
+        PROMPT_TIMEOUT,
+    );
     let _ = surface.detach();
     Ok(match sent {
         Ok(receipt) => HubAgentPromptResult::written(

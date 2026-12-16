@@ -431,6 +431,7 @@ pub fn run() {
         .build(context)
         .expect("failed to build the Dure Windows desktop app");
     crate::ssh::accepted::tell_windows_of_changes(app.handle());
+    crate::ssh::route::tell_windows_of_learned_routes(app.handle());
     let mut durable_exit = crate::durable_window_exit::DurableWindowExitCoordinator::default();
     app.run(move |app, event| durable_exit.handle(app, event));
 }

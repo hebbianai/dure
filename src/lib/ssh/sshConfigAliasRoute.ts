@@ -14,9 +14,18 @@ import {
 } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
 
+/** What differs in how an alias reaches the address and machine a Host was
+ *  saved with, when only that does: another ProxyJump or ProxyCommand, none
+ *  any more, or other known_hosts files. */
+export type SshRouteChange = NonNullable<
+	Awaited<ReturnType<typeof sshConfigAliasRoute>>["routeChange"]
+>;
+
 /** Where `ssh <alias>` goes now. */
 export interface SshAliasDestination {
 	readonly address: SshHostPlace;
+	/** For a saved Host, what differs in the way there, if only that does. */
+	readonly routeChange?: SshRouteChange;
 	/** Whether connections to the saved Host go there. They do to another
 	 *  address of the same machine, unless the Host logs in with a saved
 	 *  password. Anything else waits until the person has saved the address. */
@@ -59,14 +68,35 @@ export async function readSshConfigAliasRoute(
 	} catch (detail) {
 		return { kind: "unresolved", detail };
 	}
-	const { host, port, user, knownHostsName, accepted, lost, proxy, refusal } =
-		report;
+	const { host, port, user, knownHostsName, routeDigest, routeChange } = report;
+	const { accepted, lost, proxy, refusal } = report;
 	if (lost) return { kind: "lost", detail: lost };
 	if (refusal) {
 		return { kind: "refused", address: { host, port, user }, proxy, detail: refusal };
 	}
-	const address = { host, port, user, knownHostsName };
-	return { kind: "follows", destination: { address, accepted, proxy } };
+	const address = {
+		host,
+		port,
+		user,
+		knownHostsName,
+		...(routeDigest ? { routeDigest } : {}),
+	};
+	return {
+		kind: "follows",
+		destination: { address, ...(routeChange ? { routeChange } : {}), accepted, proxy },
+	};
+}
+
+/** What differs between where the alias of a Host saved at `saved` leads
+ *  `now` and where it led then, for an alias connections don't follow there:
+ *  the address, only the way there (as the backend tells it), or else the
+ *  name of the machine there. */
+export function sshAliasChange(
+	saved: SshHostAddress,
+	now: SshAliasDestination,
+): "address" | "name" | SshRouteChange {
+	if (!sameSshHostAddress(saved, now.address)) return "address";
+	return now.routeChange ?? "name";
 }
 
 /** The proxy's words as the config names it: `ProxyJump`, then each hop, the

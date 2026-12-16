@@ -526,7 +526,11 @@ impl RegisteredHost {
         let saved = hmux_ssh_transport::SavedHost {
             endpoint: &endpoint,
             user: &self.user,
-            known_as: self.known_as.as_deref(),
+            // Only the name is looked for here, which no route changes.
+            reached: hmux_ssh_transport::SavedAlias {
+                known_as: self.known_as.as_deref(),
+                route_digest: None,
+            },
             sends_password: self.sends_password,
         };
         let (_, known_host) = openssh.locate(saved, self.alias.as_deref(), limit).ok()?;

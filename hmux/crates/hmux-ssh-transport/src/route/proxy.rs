@@ -138,10 +138,6 @@ impl PendingProxy {
         &self.jump_hosts
     }
 
-    pub(super) fn route(&self) -> &ProxyRoute {
-        &self.route
-    }
-
     /// Unix starts every route.
     pub(super) fn refusal(&self) -> Option<SshTransportError> {
         None
