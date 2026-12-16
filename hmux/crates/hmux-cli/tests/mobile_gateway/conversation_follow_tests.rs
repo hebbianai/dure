@@ -1,6 +1,6 @@
 //! Following the transcript (`conversation_follow`, #2006), served by the
 //! real gateway binary for a real managed Host: request 12 names where its
-//! read ended, and request 15 streams what is appended after it while the
+//! read ended, and request 16 streams what is appended after it while the
 //! agent works, then ends on its own once the turn is over.
 
 use super::*;
@@ -65,7 +65,7 @@ impl AgentFixture {
         }
         let mut child = command.spawn().unwrap();
         let payload = serde_json::to_vec(&serde_json::json!({
-            "gateway_request_version": 15,
+            "gateway_request_version": 16,
             "request": { "conversation_follow": question },
         }))
         .unwrap();

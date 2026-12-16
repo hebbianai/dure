@@ -67,7 +67,7 @@ pub const ATTACHMENTS_REQUEST_VERSION: u16 = 14;
 
 /// The request-document version that follows the transcript: the transcript
 /// question, answered as a stream.
-pub const FOLLOW_REQUEST_VERSION: u16 = 15;
+pub const FOLLOW_REQUEST_VERSION: u16 = 16;
 
 /// Which session, as the exact fence the client already listed, plus the
 /// hub's paging and cursor. `C` is the cursor type the answer handed out,

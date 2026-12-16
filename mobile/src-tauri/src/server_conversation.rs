@@ -27,7 +27,7 @@
 //! observed, so a prompt reads the same refused by either.
 //!
 //! - **Following the transcript** while the chat is shown and the agent
-//!   works is one `conversation_follow` stream (gateway request 15,
+//!   works is one `conversation_follow` stream (gateway request 16,
 //!   [`follow`]): one exec channel for the turn, each document the answer a
 //!   transcript request would get, read on from the one before. The screen
 //!   asks for it only after an answer named where its read ended, which only
