@@ -3,7 +3,7 @@ import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
-import { opensChatOnly } from "./chatOnlyScreen";
+import { opensChatOnly } from "./chat";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph, loader } from "./dom";

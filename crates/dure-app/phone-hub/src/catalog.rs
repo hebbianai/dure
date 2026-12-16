@@ -154,7 +154,7 @@ mod tests {
     struct Records;
 
     impl RecordedConversations for Records {
-        fn recorded(&self, _: &SessionDescriptor) -> Option<String> {
+        fn recorded(&self, _: &hmux_client::SessionFence) -> Result<Option<String>, String> {
             unreachable!("the catalog never reads a record")
         }
     }

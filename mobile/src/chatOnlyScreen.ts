@@ -4,6 +4,7 @@
  * and an ended agent's last conversation, read only (#844), whose terminal
  * is gone. Both open from a computer's row without attaching anything, and
  * stand on one screen: a header over the chat (`renderAgentChatScreen`).
+ * Which rows open on one is `chat.opensChatOnly`.
  */
 
 import { AGENT_CHAT_PAGE } from "./agentChat";
@@ -18,13 +19,6 @@ import { type RemoteSession, sessionTitle } from "./sessions";
 interface ChatOnlyScreen {
   readonly source: { readonly id: string; readonly label: string; readonly boxId: string };
   readonly session: RemoteSession;
-}
-
-/** Whether a computer's row opens on a chat alone: a chat-owned agent's, or
- * an ended agent's whose computer reads its last conversation. */
-export function opensChatOnly(session: RemoteSession): boolean {
-  const offers = session as Partial<HubProbeSession>;
-  return offers.agent_chat === true || (offers.last_conversation === true && !session.ready);
 }
 
 interface ChatOnlyController {

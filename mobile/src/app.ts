@@ -127,12 +127,12 @@ import {
   yieldTrayDrawer,
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, type SessionView } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, opensChatOnly, type SessionView } from "./chat";
 import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
-import { createChatOnlyScreens, opensChatOnly } from "./chatOnlyScreen";
+import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
   type SourceControlChanges,

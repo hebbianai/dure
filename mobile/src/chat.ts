@@ -113,6 +113,17 @@ export function offersServerChat(session: RemoteSession): boolean {
   );
 }
 
+/**
+ * Whether a computer's row opens on a chat alone, with nothing to attach: a
+ * chat-owned agent's (#562), or an ended agent's whose computer reads its
+ * last conversation, read only (#844).
+ */
+export function opensChatOnly(
+  session: Pick<RemoteSession, "ready"> & Partial<Pick<HubProbeSession, "agent_chat" | "last_conversation">>,
+): boolean {
+  return session.agent_chat === true || (session.last_conversation === true && !session.ready);
+}
+
 /** How often an open chat asks again while nothing else has told it to. */
 export const CHAT_POLL_INTERVAL_MS = 15_000;
 

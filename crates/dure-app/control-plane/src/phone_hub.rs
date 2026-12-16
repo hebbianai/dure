@@ -1298,6 +1298,15 @@ impl PhoneHubService {
         Arc::new(chats::BackendChats::new(backend))
     }
 
+    /// What this backend recorded of its ended sessions' conversations, as
+    /// the hub asks.
+    #[cfg(test)]
+    pub(crate) fn recorded_conversations(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::RecordedConversations> {
+        Arc::new(chats::BackendChats::new(backend))
+    }
+
     /// Who names this backend's agents that no seat names, as the hub asks.
     #[cfg(test)]
     pub(crate) fn unplaced_agents(

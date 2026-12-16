@@ -14,7 +14,7 @@ use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
 use super::seats::{SessionKey, UnplacedAgent};
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
-use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,9 +81,11 @@ pub trait LocalBox: Send + Sync {
 /// conversation, and this is where its last one is read from, read only.
 pub trait RecordedConversations: Send + Sync {
     /// The provider conversation the host recorded for the one agent bound
-    /// to `session` on its exact Host generation, within the host's own short
-    /// deadline. None when no one agent is, or its record names none.
-    fn recorded(&self, session: &SessionDescriptor) -> Option<String>;
+    /// to this exact Host `generation`: none when no one agent is, or its
+    /// record names none. An error, with why, when the records could not be
+    /// read within the host's own short deadline: then a person may ask
+    /// again.
+    fn recorded(&self, generation: &SessionFence) -> Result<Option<String>, String>;
 }
 
 /// The chat-owned agents this box lists (#562).

@@ -965,17 +965,27 @@ impl LocalConversations {
             && let Some(records) = self.local.recorded_conversations()
         {
             let ended = &inspection.descriptor;
-            return records
-                .recorded(ended)
-                .map(|conversation| {
-                    ObservedAgent::ended(&ended.terminal_epoch, &ended.provider_id, conversation)
-                })
-                .ok_or_else(|| {
-                    (
-                        ConversationRefusal::ConversationUnknown,
-                        "This computer recorded no conversation for this ended session".to_string(),
-                    )
-                });
+            let generation = generation_of(ended).map_err(|refusal| {
+                (
+                    refusal,
+                    "The session reported an unreadable generation".to_string(),
+                )
+            })?;
+            return match records.recorded(&generation) {
+                Ok(Some(conversation)) => Ok(ObservedAgent::ended(
+                    &ended.terminal_epoch,
+                    &ended.provider_id,
+                    conversation,
+                )),
+                Ok(None) => Err((
+                    ConversationRefusal::ConversationUnknown,
+                    "This computer recorded no conversation for this ended session".to_string(),
+                )),
+                Err(detail) => Err((
+                    ConversationRefusal::Unavailable,
+                    format!("Could not read this computer's records now ({detail})"),
+                )),
+            };
         }
         observed(inspection).map(|(observed, _)| observed)
     }
@@ -1039,23 +1049,28 @@ impl LocalConversations {
         if descriptor.terminal_epoch != expected_terminal_epoch {
             return Err(identity_changed());
         }
-        let Ok(channel_epoch) = descriptor.channel_epoch.parse() else {
-            return Err(HubAgentPromptResult::refused(
-                ConversationRefusal::Unavailable,
-                "The session reported an unreadable generation",
-            ));
-        };
-        let fence = SessionFence {
-            workspace_id: descriptor.workspace_id.clone(),
-            session_id: descriptor.session_id.clone(),
-            runner_principal: descriptor.runner_principal.clone(),
-            runner_instance: descriptor.runner_instance.clone(),
-            channel_epoch,
-            host_instance_id: descriptor.host_instance_id.clone(),
-            terminal_epoch: expected_terminal_epoch.to_string(),
-        };
+        let fence = generation_of(&descriptor).map_err(|code| {
+            HubAgentPromptResult::refused(code, "The session reported an unreadable generation")
+        })?;
         Ok((catalog, descriptor, fence))
     }
+}
+
+/// The exact Host generation a catalog row names: what a write is fenced to,
+/// and what an ended session's record is kept for.
+fn generation_of(descriptor: &SessionDescriptor) -> Result<SessionFence, ConversationRefusal> {
+    Ok(SessionFence {
+        workspace_id: descriptor.workspace_id.clone(),
+        session_id: descriptor.session_id.clone(),
+        runner_principal: descriptor.runner_principal.clone(),
+        runner_instance: descriptor.runner_instance.clone(),
+        channel_epoch: descriptor
+            .channel_epoch
+            .parse()
+            .map_err(|_| ConversationRefusal::Unavailable)?,
+        host_instance_id: descriptor.host_instance_id.clone(),
+        terminal_epoch: descriptor.terminal_epoch.clone(),
+    })
 }
 
 /// What one inspection proves of a running Host's agent, with the session
