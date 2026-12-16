@@ -827,10 +827,28 @@ impl Watched {
 /// A chat agent's row shows its state with the app closed, from the feed the
 /// alert watch reads, dated by its timeline's newest committed row: a turn
 /// that finished has the time of its last row, as the desktop dates it, not
-/// the time the hub read it (S4 PR 5).
+/// the time the hub read it (S4 PR 5). While the watch writes the rows, the
+/// rows' reader opens no feed of its own: one feed. And the store dates a
+/// row from the newest rows only, newest first, as many as asked.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_chat_agents_row_shows_what_its_feed_tells() {
-    let watched = Watched::with_chats().await;
+async fn a_chat_agents_row_shows_what_the_watchs_feed_tells() {
+    let mut watched = Watched::with_chats().await;
+    let rows = Arc::clone(&watched.alerting().rows);
+    once("the watch's feed", || async {
+        rows.chats_written_by(Writer::Alerts).then_some(())
+    })
+    .await;
+    let mut live = crate::phone_hub::LiveStates::new();
+    assert_eq!(watched.chat_row("c").await, None);
+    watched
+        .pass
+        .read(
+            &watched.hosts.state,
+            &mut [&mut watched.watch as &mut dyn HostReader, &mut live],
+        )
+        .await
+        .unwrap();
+
     let mut chat = Chat::join(&watched, "c").await;
     chat.did_at(&watched, &[Did::Started("s-1")], 1_000_100)
         .await;
@@ -847,6 +865,31 @@ async fn a_chat_agents_row_shows_what_its_feed_tells() {
         watched.chat_row_reads("c", "waiting").await,
         ("waiting".to_owned(), Some(1_000_200)),
         "the finished turn's last row, however late it is read"
+    );
+    assert!(!rows.chats_written_by(Writer::Rows), "a second feed");
+
+    // Rows newer by their sequence but older by their time: the newest five
+    // are read, never the one older than them.
+    for id in ["s-2", "s-3", "s-4", "s-5", "s-6"] {
+        chat.did_at(&watched, &[Did::Started(id)], 900_000).await;
+    }
+    let marks = watched
+        .hosts
+        .state
+        .store
+        .agent_timeline_tail_marks(
+            &chat.binding.interaction_session_id,
+            &chat.binding.timeline_epoch,
+            5,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        marks
+            .iter()
+            .map(|mark| mark.created_at_ms)
+            .collect::<Vec<_>>(),
+        [900_000; 5]
     );
 }
 
@@ -889,59 +932,4 @@ async fn a_phone_that_takes_no_alerts_reads_its_chat_agents_rows() {
     })
     .await;
     assert_eq!(watched.chat_row("c").await, None, "no feed tells it");
-}
-
-/// While the alert watch writes the rows, its feed writes the chat agents'
-/// rows too, and the rows' reader opens no feed of its own: one feed.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_rows_reader_leaves_the_chats_to_the_alert_watch() {
-    let mut watched = Watched::with_chats().await;
-    let mut live = crate::phone_hub::LiveStates::new();
-    assert_eq!(watched.chat_row("c").await, None);
-    let rows = Arc::clone(&watched.alerting().rows);
-    once("the watch's feed", || async {
-        rows.chats_written_by(Writer::Alerts).then_some(())
-    })
-    .await;
-    watched
-        .pass
-        .read(
-            &watched.hosts.state,
-            &mut [&mut watched.watch as &mut dyn HostReader, &mut live],
-        )
-        .await
-        .unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!rows.chats_written_by(Writer::Rows), "a second feed");
-}
-
-/// A chat row is dated from its timeline's newest rows, the page a
-/// desktop's conversation holds, whatever older rows say.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_chat_row_is_dated_from_its_timelines_newest_rows() {
-    let watched = Watched::with_chats().await;
-    let mut chat = Chat::join(&watched, "c").await;
-    chat.did_at(&watched, &[Did::Started("s-0")], 9_000_000)
-        .await;
-    for turn in 1..=130 {
-        let id: &'static str = Box::leak(format!("s-{turn}").into_boxed_str());
-        chat.did_at(&watched, &[Did::Started(id)], 1_000_000).await;
-    }
-    let marks = watched
-        .hosts
-        .state
-        .store
-        .agent_timeline_tail_marks(
-            &chat.binding.interaction_session_id,
-            &chat.binding.timeline_epoch,
-            128,
-        )
-        .await
-        .unwrap();
-    assert_eq!(marks.len(), 128);
-    assert!(
-        marks.iter().all(|mark| mark.created_at_ms == 1_000_000),
-        "an older row was read: {:?}",
-        marks.iter().map(|mark| mark.created_at_ms).max()
-    );
 }
