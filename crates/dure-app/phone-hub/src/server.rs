@@ -969,6 +969,21 @@ pub trait CatalogSource: Send + Sync + 'static {
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
+
+    /// Paste `picture` into the session `target` names on a remote box this
+    /// source lists (`RemoteBoxes::paste`).
+    fn remote_paste(
+        &self,
+        host: &super::layout::RemoteHost,
+        target: &super::session_file::PasteTarget,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        let _ = (host, target, image, picture);
+        dure_hub_protocol::session_file::SessionFileResult::refused(
+            "This computer reaches no server's sessions",
+        )
+    }
 }
 
 /// 이 기계의 로컬 세션.
@@ -1167,6 +1182,29 @@ impl CatalogSource for LocalSessions {
         writable: bool,
     ) -> Result<RemoteGateway, String> {
         self.remotes.gateway(host, writable)
+    }
+
+    /// The session's exact fence comes from the box's rows as this hub last
+    /// listed them, the ones the phone pasted from, at the terminal it is
+    /// attached to.
+    fn remote_paste(
+        &self,
+        host: &super::layout::RemoteHost,
+        target: &super::session_file::PasteTarget,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        let listed = self
+            .remotes
+            .catalog(host, std::time::Duration::ZERO)
+            .ok()
+            .and_then(|rows| super::session_file::listed_fence(&rows, target));
+        match listed {
+            Some(fence) => self.remotes.paste(host, &fence, image, picture),
+            None => dure_hub_protocol::session_file::SessionFileResult::refused(
+                "This computer does not list that session on the server now. Open it again",
+            ),
+        }
     }
 }
 

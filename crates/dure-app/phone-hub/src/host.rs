@@ -13,8 +13,10 @@
 use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
 use super::seats::{SessionKey, UnplacedAgent};
+use dure_hub_protocol::prompt_image::PromptImageHeader;
+use dure_hub_protocol::session_file::SessionFileResult;
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
-use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -143,6 +145,25 @@ pub trait RemoteBoxes: Send + Sync {
 
     /// Open one remote box's `hmux mobile-gateway`.
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+
+    /// Save `picture`, pasted on a phone into the terminal of the session
+    /// `fence` names on this box, and give it to that session (#1779): the
+    /// path the session's program reads it by, or why not. `image` announced
+    /// it, and the hub checked both. A host that reaches no box this way
+    /// refuses.
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        fence: &SessionFence,
+        image: &PromptImageHeader,
+        picture: &[u8],
+    ) -> SessionFileResult {
+        let _ = (fence, image, picture);
+        SessionFileResult::refused(format!(
+            "This computer cannot paste into the sessions of {}",
+            host.name
+        ))
+    }
 }
 
 /// An open `hmux mobile-gateway` on a remote box, whatever carries it.

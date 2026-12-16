@@ -13,11 +13,14 @@
 //!   prompt's pictures are, saved privately in a new folder of the system's
 //!   temporary folder while the disk keeps room, and routed by the session's
 //!   Host (`session_route`), so an SSH hop in its terminal gets its own copy.
+//!   For a session on a remote box this hub reaches, the box itself saves
+//!   and routes it (`RemoteBoxes::paste`), named by the exact fence of the
+//!   row the phone pasted from ([`listed_fence`]).
 //! - **`StageSessionFileV1`**: one file for a session named by its id alone.
 //!   An older phone sends it, and so does a newer one wherever the entry does
-//!   not carry `paste_images`: a session on a remote box, or a computer that
-//!   routes no file. The screen saves it with its location table and
-//!   private-file transfer ([`SessionFileSink`]).
+//!   not carry `paste_images`: an older computer, or one that routes no
+//!   file. The screen saves it with its location table and private-file
+//!   transfer ([`SessionFileSink`]).
 //!
 //! # How much a phone pastes
 //!
@@ -30,15 +33,18 @@
 //! One that was not given to the session goes at once. One that was stays in
 //! the temporary folder, which the system clears; nothing shows it again.
 
+use super::catalog::HubCatalogEntry;
 use super::conversation::{BoxRoute, bounded_identifier};
 use super::host::LocalBox;
+use super::layout::RemoteHost;
 use super::notice::{Pace, SenderBudgets};
 use super::roundtrip::{Deliver, deliver_or};
+use super::server::ServedHub;
 use super::session_route::{ROUTES_FILES, route};
 use dure_hub_conversation::paste;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::{self, SessionFile, SessionFileRefusal, SessionFileResult};
-use hmux_client::SessionLifecycle;
+use hmux_client::{SessionFence, SessionLifecycle};
 use serde::Serialize;
 use std::io::Read;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -198,13 +204,13 @@ impl SessionPastes for LocalPastes {
 }
 
 /// Read the picture `device` sends after a `StageSessionFileV2` greeting
-/// and save it for the session with `pasting`, within the device's budget,
-/// in the order `paste::receive` keeps: nothing is read past a header out of
-/// its bounds, and the picture is read off before any other refusal.
+/// and save it for the session on `box_id`, within the device's budget, in
+/// the order `paste::receive` keeps: nothing is read past a header out of its
+/// bounds, and the picture is read off before any other refusal.
 pub(super) fn receive_picture(
     stream: &mut impl Read,
-    route: BoxRoute,
-    pasting: Option<&Pasting>,
+    hub: &ServedHub<'_>,
+    box_id: &str,
     device: &str,
     target: &PasteTarget,
     image: &PromptImageHeader,
@@ -213,16 +219,45 @@ pub(super) fn receive_picture(
         stream,
         image,
         || {
-            let pasting = admit(route, pasting, target)?;
+            let (pasting, destination) = admit(hub, box_id, target)?;
             pasting
                 .budget
                 .take(device, Instant::now())
                 .map_err(rate_limited)?;
-            Ok(pasting)
+            Ok(destination)
         },
-        |pasting, kind, bytes| pasting.pastes.paste(target, kind, bytes),
+        |destination, kind, bytes| match destination {
+            Destination::Here(pastes) => pastes.paste(target, kind, bytes),
+            // The box checks and saves it itself (`RemoteBoxes::paste`).
+            Destination::Remote(host) => hub.source.remote_paste(&host, target, image, bytes),
+        },
     )
     .unwrap_or_else(|refusal| refusal)
+}
+
+/// Where an admitted paste is saved.
+enum Destination<'a> {
+    /// This box's own session, by the hub.
+    Here(&'a dyn SessionPastes),
+    /// A session on a remote box this hub reaches, by that box.
+    Remote(Box<RemoteHost>),
+}
+
+/// The exact session `target` names among a remote box's `rows`, at the
+/// terminal the phone is attached to: the fence that box's gateway takes.
+pub(crate) fn listed_fence(rows: &[HubCatalogEntry], target: &PasteTarget) -> Option<SessionFence> {
+    let row = rows.iter().find(|row| {
+        row.session_id == target.session_id && row.workspace_id == target.workspace_id
+    })?;
+    Some(SessionFence {
+        workspace_id: row.workspace_id.clone(),
+        session_id: row.session_id.clone(),
+        runner_principal: row.runner_principal.clone(),
+        runner_instance: row.runner_instance.clone(),
+        channel_epoch: row.channel_epoch.parse().ok()?,
+        host_instance_id: row.host_instance_id.clone(),
+        terminal_epoch: target.expected_terminal_epoch.clone(),
+    })
 }
 
 /// The refusal of a paste past the phone's budget, `wait` before the next.
@@ -241,26 +276,14 @@ fn rate_limited(wait: Duration) -> SessionFileResult {
     )
 }
 
-/// Who saves the paste, once the request names a session of this box this
-/// hub could hold.
+/// Who saves the paste and the budget it is counted in, once the request
+/// names a session this hub could hold: this box's own, where this computer
+/// routes a file to the session's program, or one on a remote box it reaches.
 fn admit<'a>(
-    route: BoxRoute,
-    pasting: Option<&'a Pasting>,
+    hub: &ServedHub<'a>,
+    box_id: &str,
     target: &PasteTarget,
-) -> Result<&'a Pasting, SessionFileResult> {
-    match route {
-        BoxRoute::Local => {}
-        BoxRoute::Remote => {
-            return Err(SessionFileResult::refused(
-                "This computer saves a pasted picture itself only for its own sessions",
-            ));
-        }
-        BoxRoute::Unknown => {
-            return Err(SessionFileResult::refused(
-                "This computer serves no such session",
-            ));
-        }
-    }
+) -> Result<(&'a Pasting, Destination<'a>), SessionFileResult> {
     if ![
         &target.workspace_id,
         &target.session_id,
@@ -273,9 +296,23 @@ fn admit<'a>(
             "The paste does not name a valid session or process",
         ));
     }
-    pasting
-        .filter(|_| ROUTES_FILES)
-        .ok_or_else(|| SessionFileResult::refused("This computer cannot receive pasted pictures"))
+    let cannot = || SessionFileResult::refused("This computer cannot receive pasted pictures");
+    let pasting = hub.pastes.ok_or_else(cannot)?;
+    let destination = match hub.box_route(box_id) {
+        BoxRoute::Local if ROUTES_FILES => Destination::Here(pasting.pastes.as_ref()),
+        BoxRoute::Local => return Err(cannot()),
+        BoxRoute::Remote => {
+            Destination::Remote(Box::new(hub.source.remote_host(box_id).ok_or_else(
+                || SessionFileResult::refused("This computer serves no such session"),
+            )?))
+        }
+        BoxRoute::Unknown => {
+            return Err(SessionFileResult::refused(
+                "This computer serves no such session",
+            ));
+        }
+    };
+    Ok((pasting, destination))
 }
 
 #[cfg(test)]

@@ -140,6 +140,16 @@ impl Known {
 }
 
 impl RemoteBoxes for RemoteRows {
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        fence: &hmux_client::SessionFence,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        self.boxes.paste(host, fence, image, picture)
+    }
+
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
         let mut boxes = self.known.lock();
         let remembered = boxes

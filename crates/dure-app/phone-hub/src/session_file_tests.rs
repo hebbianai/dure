@@ -51,11 +51,22 @@ fn framed(picture: &[u8]) -> Vec<u8> {
     stream
 }
 
-/// What the hub pastes with: `pastes`, and a fresh budget.
-fn pasting(pastes: Arc<Recorded>) -> Pasting {
-    Pasting {
-        pastes,
-        budget: Arc::default(),
+/// A hub of this box ([`BOX_ID`]) that also reaches the remote box the
+/// remote-box tests list, saving this box's pastes with `pastes`, if any,
+/// within a fresh budget.
+fn hub(pastes: Option<Arc<Recorded>>) -> crate::server::HubServices {
+    use crate::host::remote_box_tests::sessions_reaching;
+    let services = crate::server::HubServices::with_gateway(
+        Arc::new(sessions_reaching(Arc::new(PastedBox::default()))),
+        crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            std::path::PathBuf::new(),
+            std::path::PathBuf::new(),
+        ),
+    );
+    match pastes {
+        Some(pastes) => services.saving_pastes_with(pastes, Arc::default()),
+        None => services,
     }
 }
 
@@ -63,15 +74,15 @@ const DEVICE: &str = "device-1";
 
 /// The answer, and how many of the bytes sent were left unread.
 fn paste(
-    pasting: Option<&Pasting>,
-    route: BoxRoute,
+    hub: &crate::server::HubServices,
+    box_id: &str,
     target: &PasteTarget,
     image: &PromptImageHeader,
     picture: &[u8],
 ) -> (SessionFileResult, usize) {
     let sent = framed(picture);
     let mut stream = sent.as_slice();
-    let result = receive_picture(&mut stream, route, pasting, DEVICE, target, image);
+    let result = receive_picture(&mut stream, &hub.served(), box_id, DEVICE, target, image);
     (result, stream.len())
 }
 
@@ -85,11 +96,11 @@ fn refused(result: &SessionFileResult) -> &str {
 #[test]
 fn a_pasted_picture_is_saved_for_the_session_it_names() {
     let pastes = Arc::new(Recorded::default());
-    let with = pasting(Arc::clone(&pastes));
+    let with = hub(Some(Arc::clone(&pastes)));
     let picture = png(640, 480);
     let (result, unread) = paste(
-        Some(&with),
-        BoxRoute::Local,
+        &with,
+        BOX_ID,
         &target(),
         &header("image/png", &picture),
         &picture,
@@ -112,25 +123,25 @@ fn a_pasted_picture_is_saved_for_the_session_it_names() {
 #[test]
 fn a_paste_this_hub_does_not_save_is_refused_after_reading_it_off() {
     let pastes = Arc::new(Recorded::default());
-    let with = pasting(Arc::clone(&pastes));
+    let with = hub(Some(Arc::clone(&pastes)));
     let picture = jpeg(1024, 768);
     let image = header("image/jpeg", &picture);
     let mut unnamed = target();
     unnamed.expected_terminal_epoch = "terminal\n1".into();
-    let cases: [(Option<&Pasting>, BoxRoute, PasteTarget); 4] = [
-        (Some(&with), BoxRoute::Remote, target()),
-        (Some(&with), BoxRoute::Unknown, target()),
-        (Some(&with), BoxRoute::Local, unnamed),
-        (None, BoxRoute::Local, target()),
+    let without = hub(None);
+    let cases: [(&crate::server::HubServices, &str, PasteTarget); 3] = [
+        (&with, "nowhere", target()),
+        (&with, BOX_ID, unnamed),
+        (&without, BOX_ID, target()),
     ];
-    for (hub, route, named) in cases {
-        let (result, unread) = paste(hub, route, &named, &image, &picture);
-        assert!(!refused(&result).is_empty(), "{route:?}");
-        assert_eq!(unread, 0, "{route:?}");
+    for (served, box_id, named) in cases {
+        let (result, unread) = paste(served, box_id, &named, &image, &picture);
+        assert!(!refused(&result).is_empty(), "{box_id}");
+        assert_eq!(unread, 0, "{box_id}");
     }
     let (result, unread) = paste(
-        Some(&with),
-        BoxRoute::Local,
+        &with,
+        BOX_ID,
         &target(),
         &header("image/heic", &picture),
         &picture,
@@ -146,22 +157,22 @@ fn a_paste_this_hub_does_not_save_is_refused_after_reading_it_off() {
 #[test]
 fn a_paste_past_the_phones_budget_is_refused_by_code() {
     let pastes = Arc::new(Recorded::default());
-    let with = pasting(Arc::clone(&pastes));
+    let with = hub(Some(Arc::clone(&pastes)));
     let picture = png(640, 480);
     let image = header("image/png", &picture);
     for _ in 0..3 {
-        let (result, _) = paste(Some(&with), BoxRoute::Remote, &target(), &image, &picture);
+        let (result, _) = paste(&with, "nowhere", &target(), &image, &picture);
         refused(&result);
     }
     let burst = PASTE_PACE.burst as usize;
     for _ in 0..burst {
-        let (result, _) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
+        let (result, _) = paste(&with, BOX_ID, &target(), &image, &picture);
         assert!(
             matches!(result, SessionFileResult::Saved { .. }),
             "{result:?}"
         );
     }
-    let (result, unread) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
+    let (result, unread) = paste(&with, BOX_ID, &target(), &image, &picture);
     let SessionFileResult::Refused {
         detail,
         code: Some(SessionFileRefusal::RateLimited),
@@ -172,7 +183,8 @@ fn a_paste_past_the_phones_budget_is_refused_by_code() {
     assert!(detail.contains("Try again in 10 seconds"), "{detail}");
     assert_eq!(unread, 0);
     assert_eq!(pastes.pastes.lock().unwrap().len(), burst);
-    assert_eq!(with.budget.take("device-2", Instant::now()), Ok(()));
+    let budget = &with.pastes.as_ref().unwrap().budget;
+    assert_eq!(budget.take("device-2", Instant::now()), Ok(()));
 }
 
 /// A header past its bounds says nothing a frame after it could be read
@@ -180,7 +192,7 @@ fn a_paste_past_the_phones_budget_is_refused_by_code() {
 #[test]
 fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
     let pastes = Arc::new(Recorded::default());
-    let with = pasting(Arc::clone(&pastes));
+    let with = hub(Some(Arc::clone(&pastes)));
     let picture = png(64, 64);
     for image in [
         PromptImageHeader {
@@ -196,7 +208,7 @@ fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
             bytes: 0,
         },
     ] {
-        let (result, unread) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
+        let (result, unread) = paste(&with, BOX_ID, &target(), &image, &picture);
         refused(&result);
         assert_eq!(unread, framed(&picture).len());
     }
@@ -208,25 +220,13 @@ fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
 #[test]
 fn a_picture_that_is_not_what_its_header_says_is_refused() {
     let pastes = Arc::new(Recorded::default());
-    let with = pasting(Arc::clone(&pastes));
+    let with = hub(Some(Arc::clone(&pastes)));
     let shot = jpeg(640, 480);
-    let (result, _) = paste(
-        Some(&with),
-        BoxRoute::Local,
-        &target(),
-        &header("image/png", &shot),
-        &shot,
-    );
+    let (result, _) = paste(&with, BOX_ID, &target(), &header("image/png", &shot), &shot);
     assert!(refused(&result).contains("not the type or length"));
 
     let huge = png(8000, 6000);
-    let (result, _) = paste(
-        Some(&with),
-        BoxRoute::Local,
-        &target(),
-        &header("image/png", &huge),
-        &huge,
-    );
+    let (result, _) = paste(&with, BOX_ID, &target(), &header("image/png", &huge), &huge);
     assert!(refused(&result).contains("megapixels"));
     assert!(pastes.pastes.lock().unwrap().is_empty());
 }
@@ -317,4 +317,97 @@ fn a_paste_the_session_does_not_take_leaves_no_folder() {
         "{result:?}"
     );
     assert_eq!(own_paste_folders(), before);
+}
+
+/// A remote box that records each paste it is handed, as it would save it.
+#[derive(Default)]
+struct PastedBox {
+    pasted: Mutex<Vec<(String, SessionFence, Vec<u8>)>>,
+}
+
+impl crate::host::RemoteBoxes for PastedBox {
+    fn catalog(
+        &self,
+        host: &RemoteHost,
+        _within: Duration,
+    ) -> Result<Vec<HubCatalogEntry>, String> {
+        crate::host::remote_box_tests::rows_of(&host.id)
+    }
+
+    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<crate::host::RemoteGateway, String> {
+        Err("not opened here".into())
+    }
+
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        fence: &SessionFence,
+        image: &PromptImageHeader,
+        picture: &[u8],
+    ) -> SessionFileResult {
+        assert_eq!(image.bytes, picture.len() as u64);
+        self.pasted
+            .lock()
+            .unwrap()
+            .push((host.id.clone(), fence.clone(), picture.to_vec()));
+        SessionFileResult::Saved {
+            path: "/tmp/hmux-paste.1/0-pasted-image.png".into(),
+        }
+    }
+}
+
+/// A paste into a session on a remote box goes to that box, named by the
+/// exact fence of the row the phone pasted from, at the terminal it is
+/// attached to; one for a session the box does not list, or a box this hub
+/// does not reach, goes nowhere.
+#[test]
+fn a_remote_boxs_paste_goes_to_that_box_by_its_rows_fence() {
+    use crate::host::remote_box_tests::{REMOTE_BOX, sessions_reaching};
+    let remote = Arc::new(PastedBox::default());
+    let sessions = sessions_reaching(Arc::clone(&remote) as Arc<dyn crate::host::RemoteBoxes>);
+    let hub = TestHub::start(|services| {
+        crate::server::HubServices {
+            source: Arc::new(sessions),
+            ..services
+        }
+        .saving_pastes_with(Arc::new(Recorded::default()), Arc::default())
+    });
+    let picture = png(320, 200);
+    let paste = |box_id: &str, session_id: &str| {
+        let mut phone = hub.ask(HubRequest::StageSessionFileV2 {
+            box_id: box_id.into(),
+            workspace_id: "workspace".into(),
+            session_id: session_id.into(),
+            expected_terminal_epoch: "attached-terminal".into(),
+            image: header("image/png", &picture),
+        });
+        write_image(&mut phone, &picture).unwrap();
+        let result: SessionFileResult =
+            frame::read(&mut phone, session_file::MAX_RESULT_BYTES).unwrap();
+        result
+    };
+
+    assert_eq!(
+        paste(REMOTE_BOX, "seated"),
+        SessionFileResult::Saved {
+            path: "/tmp/hmux-paste.1/0-pasted-image.png".into()
+        }
+    );
+    let fence = SessionFence {
+        workspace_id: "workspace".into(),
+        session_id: "seated".into(),
+        runner_principal: "user".into(),
+        runner_instance: "runner".into(),
+        channel_epoch: 1,
+        host_instance_id: "host".into(),
+        terminal_epoch: "attached-terminal".into(),
+    };
+    assert_eq!(
+        *remote.pasted.lock().unwrap(),
+        [(REMOTE_BOX.to_string(), fence, picture.clone())]
+    );
+
+    assert!(refused(&paste(REMOTE_BOX, "gone")).contains("does not list"));
+    assert!(refused(&paste("nowhere", "seated")).contains("no such session"));
+    assert_eq!(remote.pasted.lock().unwrap().len(), 1);
 }

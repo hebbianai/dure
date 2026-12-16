@@ -130,8 +130,8 @@ pub(super) fn serve(
         } => {
             let result = session_file::receive_picture(
                 &mut tls,
-                hub.box_route(&box_id),
-                hub.pastes,
+                hub,
+                &box_id,
                 &device.device_id,
                 &session_file::PasteTarget {
                     workspace_id,

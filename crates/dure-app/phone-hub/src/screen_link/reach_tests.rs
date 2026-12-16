@@ -555,3 +555,94 @@ fn a_quiet_watch_is_let_go_when_the_hub_leaves() {
     });
     assert_eq!(backend.watched(), 0);
 }
+
+/// A desktop that answers only pastes: it records each one, as the box it
+/// reaches would be handed it, and says where the box saved it.
+#[derive(Default)]
+struct PastingDesktop {
+    pasted: Mutex<Vec<(String, hmux_client::SessionFence, Vec<u8>)>>,
+}
+
+impl Answers for PastingDesktop {
+    fn serves(&self) -> Vec<String> {
+        vec![wire::REMOTE_PASTE.to_string()]
+    }
+
+    fn answer(&self, serves: &str, stream: UnixStream) {
+        assert_eq!(serves, wire::REMOTE_PASTE);
+        crate::screen_link::remote_boxes::answer_paste(
+            stream,
+            |host_id, fence, image, picture, within| {
+                assert_eq!(image.bytes, picture.len() as u64);
+                assert!(within > Duration::from_secs(10), "{within:?}");
+                self.pasted.lock().unwrap().push((
+                    host_id.to_string(),
+                    fence.clone(),
+                    picture.to_vec(),
+                ));
+                dure_hub_protocol::session_file::SessionFileResult::Saved {
+                    path: "/tmp/hmux-paste.1/0-pasted-image.png".into(),
+                }
+            },
+        );
+    }
+
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        Err("not asked here".into())
+    }
+
+    fn terminal_widths(&self, _: Snapshot) {}
+}
+
+fn pasted_into(
+    boxes: &ScreenBoxes,
+    picture: &[u8],
+) -> dure_hub_protocol::session_file::SessionFileResult {
+    let host = crate::layout::RemoteHost {
+        id: REMOTE_BOX.into(),
+        name: "Gate".into(),
+        ssh: None,
+    };
+    let image = dure_hub_protocol::prompt_image::PromptImageHeader {
+        media_type: "image/png".into(),
+        bytes: picture.len() as u64,
+    };
+    boxes.paste(&host, &fence(), &image, picture)
+}
+
+/// The backend's hub hands a remote box's paste to the screen, picture and
+/// all, and answers with what the screen's box said.
+#[test]
+fn a_remote_box_is_pasted_into_through_the_screen() {
+    let hub = Hub::hosting();
+    let desktop = Arc::new(PastingDesktop::default());
+    let (_screen, _) = hub.attach(Arc::clone(&desktop) as Arc<dyn Answers>);
+    let picture = dure_hub_protocol::prompt_image::test_pictures::png(640, 480);
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+
+    assert_eq!(
+        pasted_into(&boxes, &picture),
+        dure_hub_protocol::session_file::SessionFileResult::Saved {
+            path: "/tmp/hmux-paste.1/0-pasted-image.png".into()
+        }
+    );
+    let pasted = desktop.pasted.lock().unwrap();
+    assert_eq!(*pasted, [(REMOTE_BOX.to_string(), fence(), picture)]);
+}
+
+/// A screen whose Dure predates pastes on a server is never asked one: the
+/// paste is refused with what to do.
+#[test]
+fn a_screen_that_does_not_paste_is_not_asked_to() {
+    let hub = Hub::hosting();
+    let (desktop, _reached) = desktop();
+    let (_screen, _) = hub.attach(desktop);
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let picture = dure_hub_protocol::prompt_image::test_pictures::png(64, 64);
+    let refused = pasted_into(&boxes, &picture);
+    assert!(
+        matches!(&refused, dure_hub_protocol::session_file::SessionFileResult::Refused { detail, .. }
+            if detail.contains("up to date")),
+        "{refused:?}"
+    );
+}
