@@ -27,6 +27,12 @@ impl AgentPromptWaitOutcome {
     }
 }
 
+/// How long a waiter goes at most before it looks at the Host again with
+/// no wake. Some of the Host's readiness lapses with time alone, such as how
+/// long a brief on its way goes before a sender's write (`held_brief`,
+/// `brief_submit`), and no event wakes a waiter then.
+const RECHECK_AFTER: Duration = Duration::from_millis(500);
+
 /// Wake coordination for Host-owned agent-prompt readiness. The revision is
 /// deliberately not readiness state; every observation is re-derived from the
 /// authoritative SessionHost while holding its own lock.
@@ -181,13 +187,14 @@ impl AgentPromptAdmissionSignal {
                 .changed
                 .wait_timeout_while(
                     revision,
-                    deadline.saturating_duration_since(now),
+                    deadline.saturating_duration_since(now).min(RECHECK_AFTER),
                     |current| current.revision == observed_revision,
                 )
                 .map_err(|_| "agent prompt admission signal wait poisoned")?;
             if timed_out.timed_out() && next.revision == observed_revision {
-                // Re-enter once so a transition racing the timeout is decided
-                // by the authoritative Host observation, not this wake token.
+                // Look again: readiness that lapsed with time, or a transition
+                // racing the deadline, is decided by the authoritative Host
+                // observation, not this wake token.
                 continue;
             }
         }
@@ -259,6 +266,28 @@ mod tests {
             AgentPromptWaitOutcome::Ready
         );
         assert_eq!(observations.load(Ordering::Acquire), 2);
+    }
+
+    /// Readiness that comes with time alone, and no wake, is seen well
+    /// before the deadline.
+    #[test]
+    fn readiness_that_lapses_with_no_wake_is_seen_before_the_deadline() {
+        let signal = AgentPromptAdmissionSignal::default();
+        let started = Instant::now();
+        let ready_at = started + RECHECK_AFTER;
+        assert_eq!(
+            signal
+                .wait(Duration::from_secs(60), || {
+                    Ok(if Instant::now() >= ready_at {
+                        AgentPromptAdmission::Eligible
+                    } else {
+                        AgentPromptAdmission::Pending
+                    })
+                })
+                .unwrap(),
+            AgentPromptWaitOutcome::Ready
+        );
+        assert!(started.elapsed() < RECHECK_AFTER * 4);
     }
 
     #[test]

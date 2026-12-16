@@ -4,7 +4,7 @@
 //! prompt is up, `working` within milliseconds of an Enter it reads, and
 //! nothing for one it dropped. The Host writes that Enter again, once, and
 //! only when the program came to rest after the brief and was never busy.
-use super::super::brief_submit::BRIEF_SUBMIT_SETTLE;
+use super::super::brief_submit::{BRIEF_ENTER_HOLD, BRIEF_SUBMIT_SETTLE};
 use super::emptied_line::input_box;
 use super::line_steps::{draws, ticks_from, types};
 use super::*;
@@ -240,4 +240,100 @@ fn a_program_that_reports_no_status_is_never_second_guessed() {
     let start = Instant::now();
     assert!(!claims_after(&mut replay, start, LONG));
     assert!(replay.has_pending_controller_input());
+}
+
+/// A sender's guarded write waits behind a brief's Enter the program may
+/// not have read (#2361). Typed then, it would join the brief on the line
+/// and, before the prompt takes keys, lose its Enter too, and its keys would
+/// leave the brief to the person: neither would be sent. The program's work,
+/// the provider's report of the turn or the Host's own Enter frees the
+/// terminal.
+#[test]
+fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    let start = Instant::now();
+    assert!(
+        replay.input_reserved_for_person_at(start),
+        "before the program's prompt"
+    );
+    replay
+        .ingest_output_at(&input_box(30, 100, &[BRIEF]), start)
+        .unwrap();
+    replay.ingest_output_at(IDLE, start).unwrap();
+    assert!(
+        replay.input_reserved_for_person_at(start),
+        "at its prompt, the Enter unread"
+    );
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    let claimed = start + BRIEF_SUBMIT_SETTLE;
+    assert!(
+        replay.input_reserved_for_person_at(claimed),
+        "until the Host's own Enter crosses"
+    );
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(!replay.input_reserved_for_person_at(claimed));
+
+    let work = |replay: &mut TerminalReplay| draws(replay, WORKING);
+    let turn = |replay: &mut TerminalReplay| {
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+    };
+    for (case, takes_it_up) in [
+        (
+            "the program reports work",
+            &work as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("the provider reports the turn", &turn),
+    ] {
+        let mut replay = reported_ready();
+        types_the_brief(&mut replay);
+        takes_it_up(&mut replay);
+        assert!(!replay.input_reserved_for_person(), "{case}");
+    }
+
+    let mut replay = resting_at_its_prompt();
+    types_the_brief(&mut replay);
+    assert!(
+        !replay.input_reserved_for_person(),
+        "a prompt at rest read the Enter"
+    );
+}
+
+/// The wait is bounded: from the brief while the program has not come to
+/// rest, and from its rest after, so a program that never comes to its
+/// prompt, or a Host that writes no Enter of its own, keeps no sender out
+/// for long.
+#[test]
+fn a_send_waits_behind_an_unread_enter_only_so_long() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    let start = Instant::now();
+    assert!(replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD / 2));
+    assert!(
+        !replay.input_reserved_for_person_at(start + BRIEF_ENTER_HOLD),
+        "a program that never rests"
+    );
+
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    let rest = Instant::now() + BRIEF_ENTER_HOLD / 2;
+    replay
+        .ingest_output_at(&input_box(30, 100, &[BRIEF]), rest)
+        .unwrap();
+    replay.ingest_output_at(IDLE, rest).unwrap();
+    assert!(
+        replay.input_reserved_for_person_at(rest + BRIEF_ENTER_HOLD * 3 / 4),
+        "counted from its rest"
+    );
+    assert!(
+        !replay.input_reserved_for_person_at(rest + BRIEF_ENTER_HOLD),
+        "no Enter of the Host's came"
+    );
 }

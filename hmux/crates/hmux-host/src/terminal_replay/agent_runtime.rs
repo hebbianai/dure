@@ -1140,7 +1140,7 @@ impl TerminalReplay {
             if submitted == SubmittedInput::Prompt {
                 self.note_prompt_queued();
             }
-            self.note_program_at_submit(pressed_at, brief);
+            self.note_program_at_submit(pressed_at, brief, now);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

@@ -62,10 +62,15 @@ pub(super) enum Standing {
 
 impl TerminalReplay {
     /// Notes how the program stood as an Enter arrived, and the prompt it was
-    /// `pressed_at`; `brief` when the Enter is a fresh brief's. An Enter after
+    /// `pressed_at`, `now`; `brief` when the Enter is a fresh brief's. An Enter after
     /// another that nothing acknowledged yet shares that one's note, as it
     /// shares its wait.
-    pub(super) fn note_program_at_submit(&mut self, pressed_at: Option<PromptFrame>, brief: bool) {
+    pub(super) fn note_program_at_submit(
+        &mut self,
+        pressed_at: Option<PromptFrame>,
+        brief: bool,
+        now: Instant,
+    ) {
         if self
             .pending_controller_input
             .unacknowledged_submit()
@@ -83,7 +88,7 @@ impl TerminalReplay {
         let standing = if self.program_rests() {
             Some(Standing::Rested { pressed_at })
         } else {
-            brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::default()))
+            brief.then(|| Standing::BeforeItsPrompt(UnreadBrief::noted(now)))
         };
         self.submit_note = standing.map(|standing| SubmitNote {
             busy_reports: self.program_status.busy_reports(),

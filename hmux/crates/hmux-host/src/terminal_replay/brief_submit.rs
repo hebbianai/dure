@@ -21,6 +21,12 @@
 //! whatever it made of it, and a program that reports no status is never
 //! second-guessed: the brief waits for its provider report as before.
 //!
+//! Until the program read that Enter, or the Host wrote its own, a sender's
+//! guarded write waits behind it (`brief_enter_unread`, #2361): written
+//! then, its text would join the brief on the line and, before the prompt
+//! takes keys, lose its Enter too, and its keys would leave the brief to the
+//! person, so neither would be sent. `BRIEF_ENTER_HOLD` bounds that wait.
+//!
 //! A brief that reached the program in the moment after its line editor
 //! took keys but before it reported its rest, and that opened a picker of
 //! the program's own (a local command), would get that Enter in the picker:
@@ -38,14 +44,34 @@ use crate::local_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 /// so this is time for one slow to read its input.
 pub(super) const BRIEF_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
+/// How long a sender's guarded write waits behind a brief's Enter the
+/// program may not have read (`brief_enter_unread`): from the brief, for the
+/// program to come to its prompt, and from its rest, for the Host's own
+/// Enter after `BRIEF_SUBMIT_SETTLE`. A program that never comes to rest, or
+/// a Host that writes no Enter of its own, keeps a sender out no longer.
+pub(super) const BRIEF_ENTER_HOLD: Duration = Duration::from_secs(10);
+
 /// What the Host follows of a fresh brief's Enter that reached the program
 /// before it reported itself at rest.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct UnreadBrief {
+    /// When the brief's Enter reached the program.
+    noted_at: Instant,
     /// Since when the program has rested after the brief, without a break.
     rested_since: Option<Instant>,
     /// The Host's own Enter for it is on its way (`claim_brief_resubmit`).
     claimed: bool,
+}
+
+impl UnreadBrief {
+    /// A brief's Enter that reached the program `now`.
+    pub(super) fn noted(now: Instant) -> Self {
+        Self {
+            noted_at: now,
+            rested_since: None,
+            claimed: false,
+        }
+    }
 }
 
 impl TerminalReplay {
@@ -112,6 +138,30 @@ impl TerminalReplay {
     #[must_use]
     pub fn brief_resubmit_admitted(&self) -> bool {
         self.unread_brief().is_some_and(|brief| brief.claimed)
+    }
+
+    /// Whether a sender's guarded write waits behind a brief's Enter the
+    /// program may not have read: nothing acknowledged the brief and the
+    /// program was never busy since, and it has not come to rest yet, or it
+    /// rests and the Host's own Enter is still to come. Either wait lasts
+    /// `BRIEF_ENTER_HOLD` at most, from the brief or from that rest.
+    pub(super) fn brief_enter_unread(&self, now: Instant) -> bool {
+        let Some(SubmitNote {
+            busy_reports,
+            standing: Standing::BeforeItsPrompt(brief),
+        }) = &self.submit_note
+        else {
+            return false;
+        };
+        let since = match brief.rested_since {
+            None => brief.noted_at,
+            Some(rested_since) if self.unread_brief().is_some() => rested_since,
+            Some(_) => return false,
+        };
+        *busy_reports == self.program_status.busy_reports()
+            && self.pending_controller_input
+                == PendingControllerInput::Submitted(SubmittedInput::Prompt)
+            && now.saturating_duration_since(since) < BRIEF_ENTER_HOLD
     }
 
     /// The brief whose Enter still waits on that Enter alone: the program

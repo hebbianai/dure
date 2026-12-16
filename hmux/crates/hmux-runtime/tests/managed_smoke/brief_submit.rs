@@ -3,7 +3,14 @@
 //! Enter, as Claude Code does, then shows its prompt at rest. The Host writes
 //! that Enter again, once: the program takes the brief once, and its text is
 //! never typed twice. A brief that reached a resting prompt is left alone.
+//!
+//! A `dure send` waits behind such an Enter (#2361): typed while the Enter is
+//! unread, its text would join the brief's line, its own Enter could be
+//! dropped too, and its keys would leave the brief to the person. Its wait
+//! ends at the Host's Enter, or at the Host's bound when the program never
+//! comes to rest.
 
+use super::held_fresh_prompt::{assert_the_brief_then_the_send, guarded_send};
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
@@ -33,6 +40,13 @@ fn resting_provider() -> String {
          while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
          printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
     )
+}
+
+/// Takes every line it reads, and never reports a status.
+fn silent_provider() -> &'static str {
+    "stty -echo; \
+     while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+     printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
 }
 
 fn received(fixture: &UnixAgentPromptFixture) -> String {
@@ -102,4 +116,57 @@ fn a_brief_that_reached_a_resting_prompt_gets_no_second_enter() {
     thread::sleep(PAST_THE_WAIT);
     assert_eq!(received(&fixture), "the brief\n");
     fixture.stop("brief-rested");
+}
+
+/// Claude reported itself ready before its prompt took keys, and a `dure
+/// send` comes right after the brief: it waits while the brief's Enter is
+/// unread, the Host writes that Enter once, the program takes the brief
+/// once, and then the send is typed and taken once, on a line of its own,
+/// with nothing left on the line.
+#[test]
+fn a_send_waits_behind_a_brief_whose_enter_came_before_the_prompt() {
+    let fixture =
+        UnixAgentPromptFixture::with_provider_script("brief-early-send", &typeahead_provider());
+    sends_the_brief(&fixture);
+    let (sender, send_finished) = guarded_send(&fixture);
+    assert!(
+        send_finished.recv_timeout(Duration::from_secs(1)).is_err(),
+        "the send waits behind the brief's unread Enter"
+    );
+    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    thread::sleep(PAST_THE_WAIT);
+    assert_eq!(
+        received(&fixture),
+        "the brief\nthe send\n",
+        "the Host wrote the brief's Enter once, and nothing more"
+    );
+    fixture.stop("brief-early-send");
+}
+
+/// A program that never comes to rest keeps a sender out only for the
+/// Host's bound: the send waits, then goes as before, well within its own
+/// wait, with no deadlock.
+#[test]
+fn a_send_waits_behind_an_unread_enter_only_so_long() {
+    let fixture =
+        UnixAgentPromptFixture::with_provider_script("brief-never-rests", silent_provider());
+    sends_the_brief(&fixture);
+    wait_until("the brief never reached the program", || {
+        received(&fixture) == "the brief\n"
+    });
+    let (sender, send_finished) = guarded_send(&fixture);
+    assert!(
+        send_finished.recv_timeout(Duration::from_secs(2)).is_err(),
+        "the send waits behind the brief's unread Enter"
+    );
+    assert_eq!(
+        send_finished.recv_timeout(Duration::from_secs(15)),
+        Ok(Ok(true)),
+        "the send goes once the bound lapsed, before its own 20 s wait ends"
+    );
+    sender.join().unwrap();
+    wait_until("the send never reached the program", || {
+        received(&fixture) == "the brief\nthe send\n"
+    });
+    fixture.stop("brief-never-rests");
 }
