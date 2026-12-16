@@ -476,9 +476,7 @@ fn each_attachment_is_told_the_keys_that_wait_on_the_person() {
         attachment
     };
     let told = |what: &[&str]| {
-        until(&format!("{what:?}"), || {
-            *hub.recorded.0.lock().unwrap() == what
-        });
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
         hub.recorded.take();
     };
 
@@ -577,9 +575,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
         attachment
     };
     let told = |what: &[&str]| {
-        until(&format!("{what:?}"), || {
-            *hub.recorded.0.lock().unwrap() == what
-        });
+        until(&format!("{what:?}"), || hub.recorded.told() == what);
         hub.recorded.take();
     };
     let on = AlertRules {

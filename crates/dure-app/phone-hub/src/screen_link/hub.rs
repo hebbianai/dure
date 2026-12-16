@@ -50,8 +50,10 @@ const CONTROL_WRITE_LIMIT: Duration = Duration::from_secs(5);
 const ANSWER_MARGIN: Duration = Duration::from_millis(250);
 
 /// What the hub's host does with what the screen publishes. The link calls
-/// these under its own lock, in the order screens come and go, so they only
-/// store: they never wait and never call back into the link.
+/// these under its own lock, in the order screens come and go, so the host
+/// never hears from a screen after it heard that the screen left. They store
+/// and return, and never call back into the link: until one returns, the link
+/// waits.
 pub trait Published: Send + Sync {
     fn layout(&self, layout: crate::layout::SidebarLayout);
     fn launch_offer(&self, offer: HubLaunchOffer);
