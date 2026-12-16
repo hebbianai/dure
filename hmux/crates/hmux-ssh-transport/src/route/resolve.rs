@@ -30,6 +30,24 @@ pub(super) enum Proxy {
     Command(String),
 }
 
+/// How a route leaves this machine, without its details.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Via {
+    Direct,
+    Jump,
+    Command,
+}
+
+impl Via {
+    pub(super) fn of(proxy: Option<&Proxy>) -> Self {
+        match proxy {
+            None => Self::Direct,
+            Some(Proxy::Jump(_)) => Self::Jump,
+            Some(Proxy::Command(_)) => Self::Command,
+        }
+    }
+}
+
 impl Proxy {
     pub(super) fn description(&self) -> String {
         match self {
@@ -161,7 +179,7 @@ pub struct PrintedConfig {
     known_as: String,
     route_digest: RouteDigest,
     canonicalizes: bool,
-    proxied: bool,
+    via: Via,
     resolution: Resolution,
 }
 
@@ -178,7 +196,7 @@ impl PrintedConfig {
                 port: resolution.port,
             },
             canonicalizes: resolution.canonicalizes,
-            proxied: resolution.proxy.is_some(),
+            via: Via::of(resolution.proxy.as_ref()),
             resolution,
         })
     }
@@ -257,7 +275,7 @@ impl PrintedConfig {
             configured: &self.configured,
             known_as: &self.known_as,
             route_digest: Some(&self.route_digest),
-            proxied: self.proxied,
+            via: self.via,
         }
     }
 }
@@ -377,6 +395,7 @@ pub(super) fn alias(
         port: resolution.port,
     };
     let route_digest = RouteDigest::of(&resolution);
+    let via = Via::of(resolution.proxy.as_ref());
     let proxy = resolution
         .proxy
         .take()
@@ -397,6 +416,7 @@ pub(super) fn alias(
         configured,
         known_as: known_host.entry.clone(),
         route_digest: Some(route_digest),
+        via,
         proxy,
     };
     Ok((destination, known_host))

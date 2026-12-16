@@ -643,12 +643,14 @@ describe("SshPane — ~/.ssh/config 호스트", () => {
     };
     useStore.setState({ sshHosts: [host] });
     await writeDurableSshProjection({ sshHosts: [host] });
-    mocks.routeCheck.mockImplementation(
-      leadsTo({ knownHostsName: "site", routeDigest: "jump-b.files" }),
-    );
+    const leads = leadsTo({ knownHostsName: "site", routeDigest: "jump-b.files" });
+    mocks.routeCheck.mockImplementation(async (alias: string, saved?: SshHostConfig) => ({
+      ...(await leads(alias, saved)),
+      routeChange: "jump",
+    }));
     const onClose = vi.fn();
     render(<AddSshHostDialog existing={host} onClose={onClose} />);
-    await screen.findByText(t("ssh.hostDialog.aliasRerouted", { alias: "gate1" }), {
+    await screen.findByText(t("ssh.hostDialog.aliasViaJump", { alias: "gate1" }), {
       exact: false,
     });
     expect(useStore.getState().sshHosts).toEqual([host]);

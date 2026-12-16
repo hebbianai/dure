@@ -15,6 +15,7 @@ import { t } from "@/lib/i18n";
 import {
 	canFollowAlias,
 	resolveSshConfigAlias,
+	type SshRouteChange,
 	sshAliasChange,
 } from "./sshConfigAliasRoute";
 
@@ -38,16 +39,19 @@ beforeEach(() => {
 });
 
 describe("sshAliasChange", () => {
-	const saved = { ...address, routeDigest: "site-a.files" };
+	const now = (over: object, routeChange?: SshRouteChange) => ({
+		address: { ...address, ...over },
+		...(routeChange ? { routeChange } : {}),
+		accepted: false,
+	});
 
 	it("names what differs, the address first", () => {
-		expect(sshAliasChange(saved, { ...saved, host: "10.0.0.9" })).toBe("address");
-		expect(sshAliasChange(saved, { ...saved, knownHostsName: "db-b" })).toBe("name");
-		// Only another jump host, proxy or known_hosts file.
-		expect(sshAliasChange(saved, { ...saved, routeDigest: "site-b.files" })).toBe("route");
-		// A Host saved without a route compares none.
-		const { routeDigest: _, ...unrouted } = saved;
-		expect(sshAliasChange(unrouted, saved)).toBe("name");
+		expect(sshAliasChange(address, now({ host: "10.0.0.9" }, "jump"))).toBe("address");
+		expect(sshAliasChange(address, now({ knownHostsName: "db-b" }))).toBe("name");
+		// Only the way there, as the backend tells it.
+		for (const change of ["jump", "command", "direct", "knownHostsFiles"] as const) {
+			expect(sshAliasChange(address, now({}, change))).toBe(change);
+		}
 	});
 });
 
@@ -63,10 +67,12 @@ describe("resolveSshConfigAlias", () => {
 			...report,
 			route: "ProxyJump bastion",
 			routeDigest: "route.files",
+			routeChange: "jump",
 		});
 		const saved = { ...address, auth: "auto" as const };
 		await expect(resolveSshConfigAlias("db.corp", saved)).resolves.toEqual({
 			address: { ...address, routeDigest: "route.files" },
+			routeChange: "jump",
 			accepted: true,
 		});
 		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith("db.corp", saved);

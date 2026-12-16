@@ -6,6 +6,7 @@
 //! closed channel. A phone that can only say "could not connect" sends its user
 //! to the wrong fix.
 
+use crate::route::RouteChange;
 use hmux_client::ClientError;
 use std::fmt;
 use std::io;
@@ -30,10 +31,13 @@ pub enum SshTransportError {
         saved: String,
     },
     /// The alias still leads to the address and machine name the Host was
-    /// saved with, but through another jump host or proxy, or with its key
-    /// checked in other known_hosts files, and nothing proves it is the same
-    /// machine.
-    AliasRerouted { alias: String, saved: String },
+    /// saved with, but `change` differs in how it gets there, and nothing
+    /// proves it is the same machine.
+    AliasRerouted {
+        alias: String,
+        saved: String,
+        change: RouteChange,
+    },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -110,12 +114,29 @@ impl fmt::Display for SshTransportError {
                 "\u{201c}{alias}\u{201d} in the SSH config now leads to {now}, but this Host was \
                  saved as {saved}. Edit the Host to check the new address and save it"
             ),
-            Self::AliasRerouted { alias, saved } => write!(
-                formatter,
-                "\u{201c}{alias}\u{201d} in the SSH config now reaches {saved} through another \
-                 jump host or proxy, or checks its key in other known_hosts files, and Dure \
-                 can't tell it is the same server. Edit the Host to check it and save it"
-            ),
+            Self::AliasRerouted {
+                alias,
+                saved,
+                change,
+            } => {
+                let now = match change {
+                    RouteChange::Jump => format!("reaches {saved} through a different ProxyJump"),
+                    RouteChange::Command => {
+                        format!("reaches {saved} through a different ProxyCommand")
+                    }
+                    RouteChange::Direct => format!(
+                        "reaches {saved} directly, without the ProxyJump or ProxyCommand it used"
+                    ),
+                    RouteChange::KnownHostsFiles => {
+                        format!("checks the key of {saved} in a different known_hosts file")
+                    }
+                };
+                write!(
+                    formatter,
+                    "\u{201c}{alias}\u{201d} in the SSH config now {now}, so Dure can't tell \
+                     it is the same server. Edit the Host and save it only if you made this change"
+                )
+            }
             Self::HostKeyRejected {
                 target,
                 fingerprint,

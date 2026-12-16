@@ -1263,7 +1263,7 @@ fn through_another_jump_host(lab: &Lab, server: &Lab) -> String {
     )
 }
 
-const ASK_AGAIN: &str = "Edit the Host to check it and save it";
+const ASK_AGAIN: &str = "Edit the Host and save it only if you made this change";
 
 /// The accepted limit of #1218, closed by #1642: both servers' keys are
 /// trusted by hand under one name, and only the jump host tells them apart.
@@ -1280,10 +1280,11 @@ fn another_server_behind_another_jump_host_is_asked_about_when_both_are_trusted(
     configure_site(&lab, &through_another_jump_host(&lab, &other));
     // Nothing was presented yet, and the name holds two keys of one type.
     for opts in [saved.clone(), with_password(saved.clone())] {
-        assert_asks_saying(&lab, &opts, "through another jump host or proxy", ASK_AGAIN);
+        assert_asks_saying(&lab, &opts, "through a different ProxyCommand", ASK_AGAIN);
     }
+    assert_eq!(alias_report(&lab, &saved)["routeChange"], "command");
     let russh = lab.run_russh(&saved, both()).unwrap_err();
-    assert!(russh.contains("through another jump host"), "{russh}");
+    assert!(russh.contains("through a different ProxyCommand"), "{russh}");
 
     // The saved server presented its key where the Host was saved.
     configure_site(&lab, " ProxyJump jump");
@@ -1294,7 +1295,7 @@ fn another_server_behind_another_jump_host_is_asked_about_when_both_are_trusted(
         lab.run(&with_password(saved.clone())).unwrap_err(),
         lab.run_russh(&saved, both()).unwrap_err(),
     ] {
-        assert!(refusal.contains("through another jump host"), "{refusal}");
+        assert!(refusal.contains("through a different ProxyCommand"), "{refusal}");
     }
     assert_eq!(alias_report(&lab, &saved)["accepted"], false);
     assert_eq!(other.logins(), 0);
@@ -1314,7 +1315,8 @@ fn a_jump_host_used_only_when_away_reaches_the_same_server_without_a_question() 
     let saved = with_route(&lab, site(&lab));
     configure_site(&lab, " ProxyJump jump");
     for opts in [saved.clone(), with_password(saved.clone())] {
-        assert_eq!(alias_report(&lab, &opts)["accepted"], true);
+        let report = alias_report(&lab, &opts);
+        assert_eq!((&report["accepted"], &report["routeChange"]), (&true.into(), &"jump".into()));
         let endpoint = SshEndpoint {
             host: opts.host.clone(),
             port: lab.port,
@@ -1342,10 +1344,11 @@ fn keys_in_other_known_hosts_files_prove_the_server_only_once_it_presented_its_k
     let other_files = format!(" UserKnownHostsFile {}", elsewhere.display());
 
     configure_site(&lab, &other_files);
-    assert_asks_saying(&lab, &saved, "checks its key in other known_hosts files", ASK_AGAIN);
+    assert_asks_saying(&lab, &saved, "in a different known_hosts file", ASK_AGAIN);
+    assert_eq!(alias_report(&lab, &saved)["routeChange"], "knownHostsFiles");
     let pins = || vec![lab.pin("host_key")];
     let russh = lab.run_russh(&saved, pins()).unwrap_err();
-    assert!(russh.contains("other known_hosts files"), "{russh}");
+    assert!(russh.contains("in a different known_hosts file"), "{russh}");
 
     configure_site(&lab, "");
     assert_eq!(lab.run(&saved).unwrap(), "routed");

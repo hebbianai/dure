@@ -23,6 +23,7 @@ import { parseSshPort } from "@/lib/ssh/sshPort";
 import {
   resolveSshConfigAlias,
   type SshAliasDestination,
+  type SshRouteChange,
   sshAliasChange,
 } from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
@@ -60,6 +61,14 @@ import {
 } from "@/components/ui/select";
 
 // ---------- add / edit ssh host dialog ----------
+
+/** What the dialog says when only the way to the saved server changed. */
+const ROUTE_CHANGE_SAYS = {
+  jump: "ssh.hostDialog.aliasViaJump",
+  command: "ssh.hostDialog.aliasViaCommand",
+  direct: "ssh.hostDialog.aliasDirect",
+  knownHostsFiles: "ssh.hostDialog.aliasKnownHostsFile",
+} as const satisfies Record<SshRouteChange, string>;
 
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
@@ -213,18 +222,16 @@ export function AddSshHostDialog({
       return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
     }
     const previous = shownAddress(following);
-    switch (sshAliasChange(following, aliasNow.address)) {
-      case "address":
-        return t("ssh.hostDialog.aliasMoved", { alias, previous });
-      case "route":
-        return t("ssh.hostDialog.aliasRerouted", { alias });
-      case "name":
-        return t("ssh.hostDialog.aliasRenamed", {
-          alias,
-          name: aliasNow.address.knownHostsName ?? previous,
-          previous: following.knownHostsName ?? previous,
-        });
+    const change = sshAliasChange(following, aliasNow);
+    if (change === "address") return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    if (change === "name") {
+      return t("ssh.hostDialog.aliasRenamed", {
+        alias,
+        name: aliasNow.address.knownHostsName ?? previous,
+        previous: following.knownHostsName ?? previous,
+      });
     }
+    return t(ROUTE_CHANGE_SAYS[change], { alias });
   };
 
   // Saving another place takes back the key accepted in Dure for this Host.

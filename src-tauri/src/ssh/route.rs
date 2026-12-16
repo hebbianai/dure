@@ -12,8 +12,8 @@ use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
     ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, OpenSsh,
-    Presentation, RejectedKey, RouteProcess, SavedAlias, SavedHost, ShownKey, SshEndpoint,
-    SshTransportError, Untrusted,
+    Presentation, RejectedKey, RouteChange, RouteProcess, SavedAlias, SavedHost, ShownKey,
+    SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -487,6 +487,9 @@ pub(crate) struct SshConfigAliasRoute {
     /// How the alias reaches it ([`hmux_ssh_transport::RouteDigest`]). A Host
     /// is saved with it too. It never leaves this computer.
     route_digest: Option<String>,
+    /// What differs in how it reaches the saved address and machine, when
+    /// only that does.
+    route_change: Option<RouteChange>,
     /// Whether connections to the saved Host go there ([`Local::locate`]), or
     /// wait until the person has saved that address.
     accepted: bool,
@@ -531,14 +534,16 @@ impl Local {
                     saved.host
                 )
             });
-        let accepted = saved.is_none_or(|saved| {
-            let endpoint = SshEndpoint {
-                host: saved.host.clone(),
-                port: saved.port,
-            };
+        let endpoint = saved.map(|saved| SshEndpoint {
+            host: saved.host.clone(),
+            port: saved.port,
+        });
+        let saved = saved.zip(endpoint.as_ref()).map(|(saved, endpoint)| {
             let reached = saved_alias(&saved.known_hosts_name, &saved.route_digest);
-            let host = saved_host(&endpoint, &saved.user, reached, Some(&saved.auth));
-            destination.is_where_saved(host) || self.reaches_saved_machine(host, alias)
+            saved_host(endpoint, &saved.user, reached, Some(&saved.auth))
+        });
+        let accepted = saved.is_none_or(|saved| {
+            destination.is_where_saved(saved) || self.reaches_saved_machine(saved, alias)
         });
         Ok(SshConfigAliasRoute {
             host,
@@ -546,6 +551,7 @@ impl Local {
             user: destination.user.clone(),
             known_hosts_name: destination.known_as.clone(),
             route_digest: destination.route_digest.as_ref().map(ToString::to_string),
+            route_change: saved.and_then(|saved| destination.route_change(saved)),
             accepted,
             lost,
             route: destination.proxy().map(str::to_string),

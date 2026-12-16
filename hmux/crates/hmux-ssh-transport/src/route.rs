@@ -51,6 +51,8 @@ mod worded;
 
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
+use resolve::Via;
+use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,6 +60,7 @@ pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
 pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
+
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
@@ -314,6 +317,8 @@ pub struct Destination {
     pub known_as: String,
     /// How the alias reaches it, where an alias was resolved.
     pub route_digest: Option<RouteDigest>,
+    /// How the route leaves this machine, kept after its proxy is started.
+    via: Via,
     proxy: Option<PendingProxy>,
 }
 
@@ -325,6 +330,7 @@ impl Destination {
             endpoint,
             user: user.to_string(),
             route_digest: None,
+            via: Via::Direct,
             proxy: None,
         }
     }
@@ -351,6 +357,14 @@ impl Destination {
     #[must_use]
     pub fn is_where_saved(&self, saved: SavedHost<'_>) -> bool {
         self.arrival().is_where_saved(saved)
+    }
+
+    /// What differs in how the alias reaches the address and machine name
+    /// `saved` names, if only that differs. `None` elsewhere, and where
+    /// nothing differs.
+    #[must_use]
+    pub fn route_change(&self, saved: SavedHost<'_>) -> Option<RouteChange> {
+        self.arrival().route_change(saved)
     }
 
     /// Whether OpenSSH checks the machine's key in the known_hosts files
@@ -408,7 +422,7 @@ impl Destination {
             configured: &self.configured,
             known_as: &self.known_as,
             route_digest: self.route_digest.as_ref(),
-            proxied: self.proxy.is_some(),
+            via: self.via,
         }
     }
 
@@ -471,12 +485,27 @@ struct Arrival<'a> {
     known_as: &'a str,
     route_digest: Option<&'a RouteDigest>,
     /// Whether the route goes through a `ProxyJump` or `ProxyCommand`.
-    proxied: bool,
+    via: Via,
+}
+
+/// What differs, for the person, in how an alias reaches the address and
+/// machine name a Host was saved with.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RouteChange {
+    /// It goes through a `ProxyJump` other than the one it took then.
+    Jump,
+    /// Through a `ProxyCommand` other than the one it took then.
+    Command,
+    /// Directly, where it went through a proxy then.
+    Direct,
+    /// The same route, with the key checked in other known_hosts files.
+    KnownHostsFiles,
 }
 
 impl Arrival<'_> {
     fn is_own_name(self, alias: &str) -> bool {
-        !self.proxied && self.configured.host.eq_ignore_ascii_case(alias)
+        self.via == Via::Direct && self.configured.host.eq_ignore_ascii_case(alias)
     }
 
     fn require_defined(self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
@@ -505,6 +534,20 @@ impl Arrival<'_> {
         self.compares_digest(saved, RouteDigest::reads_files_of)
     }
 
+    fn route_change(self, saved: SavedHost<'_>) -> Option<RouteChange> {
+        if !self.is_at_saved_name(saved) {
+            return None;
+        }
+        if !self.compares_digest(saved, RouteDigest::takes_route_of) {
+            return Some(match self.via {
+                Via::Direct => RouteChange::Direct,
+                Via::Jump => RouteChange::Jump,
+                Via::Command => RouteChange::Command,
+            });
+        }
+        (!self.reads_saved_known_hosts(saved)).then_some(RouteChange::KnownHostsFiles)
+    }
+
     /// Whether `same` holds for how the alias reaches the machine now and how
     /// it did when `saved` was saved. A Host saved without a digest has
     /// nothing to compare, and keeps being reached as before.
@@ -530,7 +573,7 @@ impl Arrival<'_> {
     }
 
     fn moved(self, alias: &str, saved: SavedHost<'_>) -> SshTransportError {
-        if self.is_at_saved_name(saved) {
+        if let Some(change) = self.route_change(saved) {
             // Neither the address nor the name tells the two apart.
             return SshTransportError::AliasRerouted {
                 alias: alias.to_string(),
@@ -538,6 +581,7 @@ impl Arrival<'_> {
                     "{} at {}, port {}",
                     saved.user, saved.endpoint.host, saved.endpoint.port
                 ),
+                change,
             };
         }
         // Where the address is the same, only the name tells the two apart.
@@ -731,18 +775,25 @@ mod tests {
 
     /// How an alias that reaches `10.0.0.5:2222` as `dev` with `extra` in its
     /// `ssh -G` output gets there.
-    fn digest(extra: &str) -> RouteDigest {
+    fn printed(extra: &str) -> resolve::Resolution {
         let printed = format!(
             "user dev\nhostname 10.0.0.5\nport 2222\n\
              userknownhostsfile /home/dev/.ssh/known_hosts\n{extra}"
         );
-        RouteDigest::of(&resolve::read(&printed).unwrap())
+        resolve::read(&printed).unwrap()
     }
 
-    /// Where an alias leads now: the saved address and name, by `route`.
-    fn arriving(route: &RouteDigest) -> Destination {
+    fn digest(extra: &str) -> RouteDigest {
+        RouteDigest::of(&printed(extra))
+    }
+
+    /// Where an alias leads now: the saved address and name, the way `extra`
+    /// in its `ssh -G` output says.
+    fn arriving(extra: &str) -> Destination {
+        let resolution = printed(extra);
         let mut now = Destination::direct(endpoint("10.0.0.5"), "dev");
-        now.route_digest = Some(route.clone());
+        now.route_digest = Some(RouteDigest::of(&resolution));
+        now.via = Via::of(resolution.proxy.as_ref());
         now
     }
 
@@ -767,7 +818,7 @@ mod tests {
     fn another_route_to_the_saved_address_is_left_to_the_check_for_the_same_machine() {
         let at = endpoint("10.0.0.5");
         let site_a = digest("proxyjump site-a\n").to_string();
-        let now = arriving(&digest("proxyjump site-b\n"));
+        let now = arriving("proxyjump site-b\n");
         for sends_password in [true, false] {
             let saved = saved_with(&at, Some(&site_a), sends_password);
             assert!(!now.is_where_saved(saved));
@@ -780,21 +831,21 @@ mod tests {
             assert_eq!(asked.code(), "hmux_ssh_alias_rerouted");
             let words = asked.to_string();
             assert!(
-                words.contains("now reaches dev at 10.0.0.5, port 2222 through another jump host"),
+                words.contains(
+                    "now reaches dev at 10.0.0.5, port 2222 through a different ProxyJump"
+                ) && words.ends_with("save it only if you made this change"),
                 "{words}"
             );
         }
         let same = saved_with(&at, Some(&site_a), true);
-        assert!(arriving(&digest("proxyjump site-a\n")).is_where_saved(same));
+        assert!(arriving("proxyjump site-a\n").is_where_saved(same));
     }
 
     #[test]
     fn keys_in_other_known_hosts_files_prove_nothing_about_the_saved_machine() {
         let at = endpoint("10.0.0.5");
         let direct = digest("").to_string();
-        let per_site = arriving(&digest(
-            "userknownhostsfile /home/dev/.ssh/known_hosts_site_b\n",
-        ));
+        let per_site = arriving("userknownhostsfile /home/dev/.ssh/known_hosts_site_b\n");
         let saved = saved_with(&at, Some(&direct), false);
         assert!(!per_site.is_where_saved(saved));
         assert!(!per_site.reads_saved_known_hosts(saved));
@@ -804,10 +855,67 @@ mod tests {
         );
     }
 
+    /// The Host dialog and the refusal name what changed.
+    #[test]
+    fn names_what_changed_in_the_way_to_the_saved_place() {
+        let at = endpoint("10.0.0.5");
+        let jump = digest("proxyjump site-a\n").to_string();
+        let direct = digest("").to_string();
+        for (saved, now, change, words) in [
+            (
+                &jump,
+                "proxyjump site-b\n",
+                RouteChange::Jump,
+                "through a different ProxyJump",
+            ),
+            (
+                &jump,
+                "proxycommand nc %h %p\n",
+                RouteChange::Command,
+                "a different ProxyCommand",
+            ),
+            (
+                &jump,
+                "",
+                RouteChange::Direct,
+                "directly, without the ProxyJump",
+            ),
+            (
+                &direct,
+                "proxyjump site-b\n",
+                RouteChange::Jump,
+                "a different ProxyJump",
+            ),
+            (
+                &jump,
+                "proxyjump site-a\nuserknownhostsfile /home/dev/.ssh/site_b\n",
+                RouteChange::KnownHostsFiles,
+                "in a different known_hosts file",
+            ),
+        ] {
+            let saved = saved_with(&at, Some(saved), false);
+            let now = arriving(now);
+            assert_eq!(now.route_change(saved), Some(change));
+            let refusal = now.moved("db.corp", saved).to_string();
+            assert!(refusal.contains(words), "{refusal}");
+        }
+        // Nothing differs, or more than the way does.
+        let saved = saved_with(&at, Some(&jump), false);
+        assert_eq!(arriving("proxyjump site-a\n").route_change(saved), None);
+        let mut moved = arriving("proxyjump site-b\n");
+        moved.configured.host = "10.0.0.9".into();
+        assert_eq!(moved.route_change(saved), None);
+        assert_eq!(moved.moved("db.corp", saved).code(), "hmux_ssh_alias_moved");
+        assert_eq!(
+            serde_json::to_value(RouteChange::KnownHostsFiles).unwrap(),
+            "knownHostsFiles"
+        );
+    }
+
     #[test]
     fn a_host_saved_without_a_route_digest_compares_none() {
         let at = endpoint("10.0.0.5");
-        let now = arriving(&digest("proxyjump site-b\n"));
+        let now = arriving("proxyjump site-b\n");
         let saved = saved_with(&at, None, true);
         assert!(now.is_where_saved(saved));
         assert!(now.reads_saved_known_hosts(saved));
@@ -823,22 +931,21 @@ mod tests {
     #[test]
     fn a_presented_key_is_recorded_where_it_was_presented() {
         let at = endpoint("10.0.0.5");
-        let site_a = digest("proxyjump site-a\n");
-        let site_b = digest("proxyjump site-b\n");
-        let saved_text = site_a.to_string();
+        let (site_a, site_b) = ("proxyjump site-a\n", "proxyjump site-b\n");
+        let saved_text = digest(site_a).to_string();
         let saved = saved_with(&at, Some(&saved_text), false);
         let alias = "presentation-test";
         // A stranger where the Host was saved is not recorded there.
-        arriving(&site_a)
+        arriving(site_a)
             .presentation(alias, saved)
             .note("SHA256:x", false);
         assert_eq!(saved.place(alias).presented(), None);
-        arriving(&site_a)
+        arriving(site_a)
             .presentation(alias, saved)
             .note("SHA256:a", true);
         assert_eq!(saved.place(alias).presented().as_deref(), Some("SHA256:a"));
         // Over another route any key is recorded, but there only.
-        let other = arriving(&site_b);
+        let other = arriving(site_b);
         other.presentation(alias, saved).note("SHA256:b", false);
         assert_eq!(other.place(alias).presented().as_deref(), Some("SHA256:b"));
         assert_eq!(saved.place(alias).presented().as_deref(), Some("SHA256:a"));
@@ -861,7 +968,7 @@ mod tests {
     fn a_host_saved_without_a_route_learns_it_only_at_a_pinned_key_where_saved() {
         let at = endpoint("10.0.0.5");
         let route = digest("proxyjump site-a\n");
-        let now = arriving(&route);
+        let now = arriving("proxyjump site-a\n");
         let old = saved_with(&at, None, true);
         let alias = "learning-test";
         assert!(learned_by(alias).is_empty());
@@ -886,7 +993,7 @@ mod tests {
 
         // Another address, or a Host that has a route, learns nothing.
         let elsewhere_alias = "learning-elsewhere-test";
-        let mut elsewhere = arriving(&route);
+        let mut elsewhere = arriving("proxyjump site-a\n");
         elsewhere.configured = endpoint("10.0.0.9");
         elsewhere
             .presentation(elsewhere_alias, old)

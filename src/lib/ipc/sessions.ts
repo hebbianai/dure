@@ -733,6 +733,9 @@ export const sshConfigAliasRoute = (
 		knownHostsName: string;
 		/** Saved with the Host. It never leaves this computer. */
 		routeDigest: string | null;
+		/** What differs in how it reaches the saved address and machine, when
+		 *  only that does. */
+		routeChange: "jump" | "command" | "direct" | "knownHostsFiles" | null;
 		accepted: boolean;
 		lost: string | null;
 		route: string | null;
