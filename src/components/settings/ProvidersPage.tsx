@@ -314,17 +314,16 @@ function cliStatus(display: PreflightDisplay): { label: string; tone: string } {
 /** Why a CLI is not ready: the app's sentence leads, and the preflight's own
  *  words sit beneath it, muted and selectable, as a Chat failure's cause does.
  *  Both may carry a path, so they wrap rather than run out. */
-function CliNotReadyDetail({ display }: { display: PreflightDisplay }) {
-  if (!display.detail) return null;
+function CliNotReadyDetail({ detail, message }: { detail: string; message?: string }) {
   return (
     <>
-      <span className="[overflow-wrap:anywhere]">{display.detail}</span>
-      {display.message && (
+      <span className="[overflow-wrap:anywhere]">{detail}</span>
+      {message && (
         <span
           data-selectable
           className="mt-0.5 block text-muted-foreground/80 [overflow-wrap:anywhere]"
         >
-          {display.message}
+          {message}
         </span>
       )}
     </>
@@ -522,9 +521,9 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
                       <span className="font-mono break-all">
                         {preflight.resolvedPath ?? preflight.commandPath ?? spec.cmd}
                       </span>
-                    ) : (
-                      <CliNotReadyDetail display={display} />
-                    )
+                    ) : display.detail ? (
+                      <CliNotReadyDetail detail={display.detail} message={display.message} />
+                    ) : undefined
                   }
                 >
                   <StatusChip {...chipTone(cliStatus(display))} />

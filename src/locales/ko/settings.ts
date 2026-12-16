@@ -551,7 +551,7 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.brokenLink": "{path} 링크가 가리키는 파일이 없습니다. CLI를 다시 설치하거나 링크를 고치세요.",
 	"settings.providers.cli.notExecutable": "{path} 파일에 실행 권한이 없습니다. 권한을 고치거나 CLI를 다시 설치하세요.",
 	"settings.providers.cli.environmentTimeout": "PATH 조회가 너무 오래 걸려 {command} 명령을 확인하지 못했습니다.",
-	"settings.providers.cli.environmentFailed": "PATH 조회가 실패해 {command} 명령을 확인하지 못했습니다.",
+	"settings.providers.cli.environmentFailed": "PATH 조회에 실패해 {command} 명령을 확인하지 못했습니다.",
 	"settings.providers.cli.versionTimeout": "{command} --version 명령이 {seconds}초 안에 끝나지 않았습니다. 터미널에서 직접 실행해 원인을 확인하세요.",
 	"settings.providers.cli.versionFailed": "{command} --version 명령이 실패했습니다. 터미널에서 직접 실행해 오류를 확인하세요.",
 	"settings.providers.install.title": "다른 에이전트",

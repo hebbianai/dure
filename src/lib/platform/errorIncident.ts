@@ -1,5 +1,4 @@
 import { configuredFrontendAppChannel } from "@/lib/platform/appChannel";
-import { REDACTED, redactCredentials } from "@/lib/platform/credentialRedaction";
 import { frontendRuntimeObservation } from "@/lib/platform/frontendRuntimeObservation";
 
 const ERROR_REPORT_KIND = "dure.error-report" as const;
@@ -11,6 +10,7 @@ const STACK_LIMIT = 16 * 1024;
 const COMPONENT_STACK_LIMIT = 8 * 1024;
 const NOTES_LIMIT = 4 * 1024;
 const TOKEN_LIMIT = 96;
+const REDACTED = "[redacted]";
 
 export type ErrorReportSurface =
   | "main"
@@ -98,6 +98,14 @@ function bounded(value: string, maximum: number): string {
   return `${value.slice(0, maximum)}\n…[truncated]`;
 }
 
+function redactCredentialAssignments(value: string): string {
+  return value.replace(
+    /(["']?)(password|passwd|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie|credential)\1(\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|[^\s,;}\]]+)/gi,
+    (_match, quote: string, key: string, separator: string) =>
+      `${quote}${key}${quote}${separator}"${REDACTED}"`,
+  );
+}
+
 function redactEnvironmentValues(value: string): string {
   return value.replace(
     /\b([A-Z][A-Z0-9_]{1,63})=("[^"\n]*"|'[^'\n]*'|[^\s,;]+)/g,
@@ -154,8 +162,17 @@ export function redactErrorReportText(value: string, maximum = STACK_LIMIT): str
       (_match, pathname = "") => `app://${String(pathname).replace(/^\/+/, "")}`,
     )
     .replace(/\b(?:https?|wss?):\/\/[^\s<>"')\]]+/gi, "[url]")
+    .replace(/\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, REDACTED)
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g,
+      REDACTED,
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      REDACTED,
+    )
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[email]");
-  redacted = redactCredentials(redacted);
+  redacted = redactCredentialAssignments(redacted);
   redacted = redactEnvironmentValues(redacted);
   redacted = redactWindowsPaths(redacted);
   redacted = redactPosixPaths(redacted);

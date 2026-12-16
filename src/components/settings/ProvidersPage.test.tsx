@@ -171,6 +171,15 @@ describe("ProvidersPage install", () => {
 		expect(sentence.compareDocumentPosition(words) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 	});
 
+	it("leaves the CLI row's description empty while the check runs", async () => {
+		vi.mocked(providerPreflight).mockImplementation(() => new Promise(() => {}));
+		render(<ProvidersPage onClose={vi.fn()} />);
+		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;
+		await waitFor(() => expect(within(kimi).getByText(t("common.checking"))).toBeTruthy());
+		const title = within(kimi).getByText("CLI");
+		expect(title.parentElement?.querySelector("p")).toBeNull();
+	});
+
 	it("does not call an unchecked CLI missing", async () => {
 		render(<ProvidersPage onClose={vi.fn()} />);
 		const kimi = screen.getByText(PROVIDERS.kimi.label).closest("section") as HTMLElement;

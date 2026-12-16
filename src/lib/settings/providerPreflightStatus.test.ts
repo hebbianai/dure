@@ -146,13 +146,10 @@ describe("preflightDisplay", () => {
 	});
 
 	// The native words name what a person fixes (a shell's failing line, the
-	// CLI's own error); a credential in them never reaches the screen.
-	it("keeps the native words beneath, credentials redacted", () => {
-		const message =
-			"login shell environment exited with exit status: 1: /Users/dure/.zshrc:12: OPENAI_API_KEY=sk-live1234567890 not found";
-		expect(preflightDisplay(make("environment_failed", { message })).message).toBe(
-			'login shell environment exited with exit status: 1: /Users/dure/.zshrc:12: OPENAI_API_KEY="[redacted]" not found',
-		);
+	// CLI's own error); the native side redacts credentials before they cross.
+	it("keeps the native words beneath the sentence, and drops a blank one", () => {
+		const message = "qwen --version exited with exit status: 1: Error: Cannot find module 'undici'";
+		expect(preflightDisplay(make("version_failed", { message })).message).toBe(message);
 		expect(preflightDisplay(make("not_found", { message: "  " }))).not.toHaveProperty("message");
 	});
 });
