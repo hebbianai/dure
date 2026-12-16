@@ -5,9 +5,12 @@
 //! sets one up there (`dure backend install <ID> --host <HOST> --json`, which
 //! installs this release and pins a profile linked to that Host), updates one
 //! (`dure backend update <ID> --json`, through that profile's pinned files
-//! alone) and pins one again (`dure backend repin <ID> --json`, #1932), or by
-//! itself after another computer updated it (`--if-updated`, which pins only
-//! the same install on the same or a newer release, #1995).
+//! alone) and pins one again: to the backend that replaced the one it pinned
+//! (`dure backend repin <ID> --json`, #1932), by itself after another
+//! computer updated it (`--if-updated`, which pins only the same install on
+//! the same or a newer release, #1995), or, for a profile left pinning no
+//! host key, to the keys the app trusts for its Host now
+//! (`dure profiles add <ID> --host <HOST> --json`, #2232).
 //! Removing a Host takes its profile out (`dure profiles remove <ID> --json`).
 //! Each stage line an install prints on stderr reaches the window that asked;
 //! its report or refusal is the answer.
@@ -57,6 +60,7 @@ enum BackendAction {
     Update,
     Repin,
     RepinIfUpdated,
+    PinAgain,
     Remove,
 }
 
@@ -76,6 +80,7 @@ impl BackendAction {
             Self::Setup => ["backend", "install"],
             Self::Update => ["backend", "update"],
             Self::Repin | Self::RepinIfUpdated => ["backend", "repin"],
+            Self::PinAgain => ["profiles", "add"],
             Self::Remove => ["profiles", "remove"],
         }
     }
@@ -90,7 +95,7 @@ impl BackendAction {
 
     /// Whether it acts on an app SSH Host, which it names with `--host`.
     fn takes_host(self) -> bool {
-        matches!(self, Self::Check | Self::Setup)
+        matches!(self, Self::Check | Self::Setup | Self::PinAgain)
     }
 
     /// Whether it changes the profile, so one at a time runs for it. A check
@@ -113,7 +118,7 @@ impl BackendAction {
         match self {
             Self::Setup | Self::Update => INSTALL_TIMEOUT,
             Self::Check => CHECK_TIMEOUT,
-            Self::Repin | Self::RepinIfUpdated => REPIN_TIMEOUT,
+            Self::Repin | Self::RepinIfUpdated | Self::PinAgain => REPIN_TIMEOUT,
             Self::Remove => REMOVE_TIMEOUT,
         }
     }
@@ -125,6 +130,7 @@ impl BackendAction {
             Self::Setup => (INSTALL_API, "dure.backend.install"),
             Self::Update => (INSTALL_API, "dure.backend.update"),
             Self::Repin | Self::RepinIfUpdated => (PROFILES_API, "dure.backend_profiles.repin"),
+            Self::PinAgain => (PROFILES_API, "dure.backend_profiles.add"),
             Self::Remove => (PROFILES_API, "dure.backend_profiles.remove"),
         }
     }
@@ -241,6 +247,23 @@ async fn repin(action: BackendAction, profile_id: String) -> Result<(), BackendU
     run_action(action, profile_id, None, move |command| {
         run_command(action, command, |_| {}).map(drop)
     })
+    .await
+}
+
+/// Pins backend profile `profile_id` again, from the keys the app trusts for
+/// app SSH Host `host_id` now: the Host it is linked to, after its key was
+/// withdrawn and the person accepted one again (#2232).
+#[tauri::command(async)]
+pub(crate) async fn dure_backend_pin_again(
+    host_id: String,
+    profile_id: String,
+) -> Result<(), BackendUpdateError> {
+    run_action(
+        BackendAction::PinAgain,
+        profile_id,
+        Some(host_id),
+        |command| run_command(BackendAction::PinAgain, command, |_| {}).map(drop),
+    )
     .await
 }
 

@@ -7,6 +7,7 @@ import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
+import type { HostAccount } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
@@ -63,6 +64,8 @@ export interface HubRow {
   box_label: string;
   endpoint: string;
   relay_offered: boolean;
+  /** A full Host's own hub's account, from its code (#2247); null for a computer. */
+  account?: HostAccount | null;
 }
 
 /**
@@ -71,13 +74,10 @@ export interface HubRow {
  * Carries no token. The confirm screen has no use for one, and what never
  * leaves is always easier to take back than what does.
  */
-export interface HubOfferPreview {
-  box_label: string;
-  endpoint: string;
+export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" | "relay_offered" | "account"> {
   /** `SHA256:` plus 43 characters. The screen never shortens it — a prefix
    *  would make the compared thing a part of the value. */
   fingerprint: string;
-  relay_offered: boolean;
 }
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */

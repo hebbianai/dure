@@ -2438,6 +2438,7 @@ pub fn run() {
             dure_cli_install::backend_actions::dure_backend_setup,
             dure_cli_install::backend_actions::dure_backend_update,
             dure_cli_install::backend_actions::dure_backend_repin,
+            dure_cli_install::backend_actions::dure_backend_pin_again,
             dure_cli_install::backend_actions::dure_backend_repin_if_updated,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
             run_shell,

@@ -2,6 +2,7 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
+	dureBackendNotPinned,
 	dureBackendReplaced,
 	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
@@ -14,13 +15,15 @@ import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 /** What a backend says about its release: `reported` with its version,
  * `unreported` when it answers but predates the report, `unreachable` when
  * the app got no answer from it, `replaced` when another generation of it
- * runs there now and the profile must be pinned again, `unknown` when its
+ * runs there now and the profile must be pinned again, `notPinned` when the
+ * profile pins no host key, so nothing was asked (#2232), `unknown` when its
  * answer could not be read. */
 export type DureBackendReleaseObservation =
 	| { readonly state: "reported"; readonly version: string }
 	| { readonly state: "unreported" }
 	| { readonly state: "unreachable" }
 	| { readonly state: "replaced" }
+	| { readonly state: "notPinned" }
 	| { readonly state: "unknown" };
 
 const BACKEND_RELEASE_CAPABILITY = "backend.release.v1";
@@ -40,6 +43,9 @@ const UNREACHABLE: DureBackendReleaseObservation = Object.freeze({
 const REPLACED: DureBackendReleaseObservation = Object.freeze({
 	state: "replaced",
 });
+const NOT_PINNED: DureBackendReleaseObservation = Object.freeze({
+	state: "notPinned",
+});
 
 function releaseVersion(result: Record<string, unknown>): string | undefined {
 	return Object.keys(result).length === 2 &&
@@ -48,11 +54,12 @@ function releaseVersion(result: Record<string, unknown>): string | undefined {
 		: undefined;
 }
 
-/** A request that failed: unreachable, replaced, or answered in a way not
- * read here. */
+/** A request that failed: unreachable, replaced, refused for a profile that
+ * pins no host key, or answered in a way not read here. */
 export function failedReleaseObservation(
 	error: unknown,
 ): DureBackendReleaseObservation {
+	if (dureBackendNotPinned(error)) return NOT_PINNED;
 	if (dureBackendUnreachable(error)) return UNREACHABLE;
 	return dureBackendReplaced(error) ? REPLACED : UNKNOWN;
 }

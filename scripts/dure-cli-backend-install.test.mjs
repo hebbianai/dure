@@ -1451,6 +1451,21 @@ describe("dure backend repin", () => {
     expect(host.deadlines["backend.release"]).toBe(host.deadlines["backend.ping"]);
   });
 
+  it("refuses with --if-updated a profile that pins no host key, before it connects anywhere (#2232)", async () => {
+    const host = linuxHost();
+    const machine = computer({
+      link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" },
+    });
+    // The person stopped trusting the one key the profile pinned.
+    writeFileSync(machine.knownHostsPath, "# no key\n", { mode: 0o600 });
+
+    const error = await refusal(repin(host, machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe("backend_transport_host_key_not_pinned");
+    expect(host.calls).toEqual([]);
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
   it("refuses with --if-updated a profile that is no Host's backend", async () => {
     const machine = computer();
 

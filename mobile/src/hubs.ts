@@ -12,6 +12,7 @@
 import type { HubSessions } from "./allSessions";
 import type { HubProbe, HubRow } from "./ipc";
 import type { KeyAskWire } from "./keyAskWire";
+import { t } from "./i18n";
 
 /**
  * 목록에 그릴 컴퓨터 한 줄.
@@ -40,6 +41,41 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire): HubSessio
     ...(probe.ssh_key_answer && probe.ssh_key_asks?.length
       ? { keyAsks: probe.ssh_key_asks }
       : {}),
+    ...(hub.account ? { account: hub.account } : {}),
+  };
+}
+
+/**
+ * How the list of paired computers names `hub`: a full Host's own hub by the
+ * account the phone reaches there and the Host (#2247), as its confirm screen
+ * named it.
+ */
+export function hubListLabel(hub: HubRow): string {
+  return hub.account
+    ? t("pairing.confirm.account", { user: hub.account.user, host: hubTitle(hub) })
+    : hubTitle(hub);
+}
+
+/** What the dialog that forgets `hub` asks, as translation ids and their
+ *  values: a full Host's own hub keeps this phone on its own list until a
+ *  computer removes it there. */
+export function forgetQuestion(hub: HubRow | undefined): {
+  title: string;
+  description: string;
+  values: Record<string, string>;
+} {
+  if (hub?.account) {
+    return {
+      title: "computers.forgetHost.title",
+      description: "computers.forgetHost.description",
+      values: { server: hubListLabel(hub) },
+    };
+  }
+  return {
+    title: "이 컴퓨터를 잊을까요?",
+    description:
+      "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.",
+    values: { computer: hub ? hubTitle(hub) : "" },
   };
 }
 

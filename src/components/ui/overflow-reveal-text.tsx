@@ -1,17 +1,15 @@
 import {
 	memo,
 	useEffect,
-	useLayoutEffect,
 	useRef,
 	useState,
 	type ComponentPropsWithoutRef,
-	type RefObject,
 } from "react";
+import { MIN_OVERFLOW_PX, useClipped } from "@/lib/ui/clipped";
 import { cn } from "@/lib/utils";
 
 export const OVERFLOW_REVEAL_DELAY_MS = 700;
 
-const MIN_OVERFLOW_PX = 1;
 /** How wide the fade at a cut edge is, as FADE and the trailing padding say. */
 const FADE_PX = 16;
 const FADE =
@@ -32,30 +30,6 @@ function reducedMotionRequested() {
 		typeof window.matchMedia === "function" &&
 		window.matchMedia("(prefers-reduced-motion: reduce)").matches
 	);
-}
-
-/** Whether `content` is wider than its `viewport`, kept as either changes
- * size. Only an inline text asks: it alone sets its fade by the answer. */
-function useClipped(
-	inline: boolean,
-	viewportRef: RefObject<HTMLElement | null>,
-	contentRef: RefObject<HTMLElement | null>,
-): boolean {
-	const [clipped, setClipped] = useState(false);
-	useLayoutEffect(() => {
-		const viewport = viewportRef.current;
-		const content = contentRef.current;
-		if (!inline || !viewport || !content) return;
-		const measure = () =>
-			setClipped(content.scrollWidth - viewport.clientWidth > MIN_OVERFLOW_PX);
-		measure();
-		if (typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(measure);
-		observer.observe(viewport);
-		observer.observe(content);
-		return () => observer.disconnect();
-	}, [inline, viewportRef, contentRef]);
-	return clipped;
 }
 
 /** A one-line viewport that reveals genuine overflow after an intentional hover.
@@ -80,7 +54,8 @@ export const OverflowRevealText = memo(function OverflowRevealText({
 }) {
 	const viewportRef = useRef<HTMLSpanElement>(null);
 	const contentRef = useRef<HTMLSpanElement>(null);
-	const clipped = useClipped(inline, viewportRef, contentRef);
+	// Only an inline text asks: it alone sets its fade by the answer.
+	const clipped = useClipped(viewportRef, contentRef, inline);
 	const revealTimerRef = useRef<number | null>(null);
 	const [reveal, setReveal] = useState<{
 		readonly text: string;

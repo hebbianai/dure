@@ -14,6 +14,12 @@ import { formatMoment } from "@/lib/ui/moment";
  *  starts or stops waiting for the person. */
 const SSH_KEY_TRUST_EVENT = "dure://ssh/key-trust-changed";
 
+/** Calls `listener` each time Dure's SSH key trust changes, as the app
+ *  tells every window; resolves to what stops it. */
+export function onSshKeyTrustChanged(listener: () => void): Promise<() => void> {
+	return listenWhenReady(SSH_KEY_TRUST_EVENT, listener);
+}
+
 /** The keys accepted in Dure, by the Host each was accepted for. */
 export type DureAcceptedKeysByHost = ReadonlyMap<string, readonly SshAcceptedKey[]>;
 
@@ -58,7 +64,7 @@ export function useSshKeyTrustList<Item, Shaped>(
 				);
 		};
 		read();
-		const stop = disposableListener(listenWhenReady(SSH_KEY_TRUST_EVENT, read));
+		const stop = disposableListener(onSshKeyTrustChanged(read));
 		return () => {
 			mounted = false;
 			stop();

@@ -102,6 +102,18 @@ describe("observeDureBackendRelease", () => {
 		);
 	});
 
+	it("reads a profile that pins no host key as not pinned, never as unreachable", async () => {
+		const invoke = vi.fn(async () => {
+			throw {
+				code: "backend_transport_host_key_not_pinned",
+				message: "backend profile pins no host key",
+			};
+		});
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
+			{ state: "notPinned" },
+		);
+	});
+
 	it("does not call a backend unreachable when it answered oddly or this computer refused", async () => {
 		const otherCapability = vi.fn(async () => {
 			throw {
