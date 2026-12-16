@@ -1,5 +1,5 @@
-//! What this backend's account recovery does for its terminal agents, as the
-//! hub's rows say it beside their state (`dure_phone_hub::watched_rows`,
+//! What this backend's account recovery does for its agents, as the hub's
+//! rows say it beside their state (`dure_phone_hub::watched_rows`,
 //! #1246 S4): where it moves an expired sign-in, and when the same account
 //! continues an agent after its usage limit resets. Both are the backend's
 //! records, not a Host's reading, read from the store as the recovery API

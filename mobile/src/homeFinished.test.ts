@@ -548,6 +548,40 @@ describe("Recently finished in the app", () => {
 		expect(card()).not.toBeNull();
 	});
 
+	it("keeps a chat agent's result dismissed with the app open away once its hub serves the row", async () => {
+		// With the app open, the screen serves the row, dated by the turn's last
+		// row (#1246 S4 PR 5).
+		native.hubOpen.mockResolvedValue(
+			probe([
+				session("done", "waiting", {
+					agent_chat: true,
+					presentation: { activityAt: finishedAt, detail: "Run the tests again" },
+				}),
+			]),
+		);
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__dismiss')!.click();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(card()).toBeNull();
+
+		// The app quits, and the hub serves the row itself: its state, and the
+		// same time, as the shared table's finished chat turn has it.
+		const fromHub = (activityAt: number) =>
+			session("done", "waiting", { agent_chat: true, presentation: { activityAt } });
+		native.hubOpen.mockResolvedValue(probe([fromHub(finishedAt)]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+
+		// Its next finished turn is a result again.
+		native.hubOpen.mockResolvedValue(probe([fromHub(Date.now())]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).not.toBeNull();
+	});
+
 	it("keeps a dismissed result away across launches, until the agent's next turn", async () => {
 		dispose = startApp(root);
 		await settle();

@@ -25,10 +25,17 @@
 //! recovery is moving the agent until it ends, and the watch holds the
 //! sign-in alert until its first look after that. Every time here is on the
 //! store's one clock ([`WatchedRows::now_ms`]).
+//!
+//! Chat agents have no Host: the backend's feed of their conversations tells
+//! what each does ([`WatchedRows::chat_read`]), and their rows are served
+//! while a feed tells them, by the same rule, dated by their timeline's
+//! newest committed row (`row_state::chat_activity_at`), the time the
+//! desktop dates them by.
 
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
+use dure_hub_protocol::agent_chat::HubChatSession;
 use dure_hub_protocol::catalog::{
     HubCatalogEntry, SessionApproval, SessionApprovalRequest, SessionPresentation,
 };
@@ -45,6 +52,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// How many agents' readings are held, the newest read: as many agents as
 /// the hub's other records keep.
 const MAX_HELD: usize = 512;
+
+/// How many chat agents' rows are held, the newest told: as many as the
+/// feed's list holds (`MAX_SNAPSHOT_AGENTS` in the control plane).
+const MAX_CHATS: usize = 4_096;
 
 /// How long a reading is served: two passes of the Host pass, so one pass a
 /// Host did not answer in costs its row nothing.
@@ -127,8 +138,8 @@ impl Writer {
     }
 }
 
-/// What the backend's account recovery does for this box's terminal agents,
-/// by its own records and by Agent id: what a row says beside its state
+/// What the backend's account recovery does for this box's agents, by its
+/// own records and by Agent id: what a row says beside its state
 /// (`row_state`). Empty where they were not read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recovery {
@@ -189,6 +200,21 @@ struct Held {
     writers: u8,
     /// When a phone last asked for the catalog, in Unix milliseconds.
     asked_at_ms: Option<u64>,
+    /// The chat agents' rows, by Agent id, while a feed writes them.
+    chats: HashMap<String, ChatRow>,
+    /// The feeds that write the chat agents' rows now ([`Writer::bit`]).
+    chat_writers: u8,
+}
+
+/// A chat agent's last activity, as the backend's feed told it.
+#[derive(Clone, Debug)]
+struct ChatRow {
+    reading: Reading,
+    /// When its row was last active, by its timeline's committed rows
+    /// (`row_state::chat_activity_at`).
+    activity_at_ms: Option<u64>,
+    /// The order it was told in, for which to let go first.
+    order: u64,
 }
 
 impl Held {
@@ -358,6 +384,129 @@ impl WatchedRows {
         let mut held = self.held();
         held.by_key.retain(|key, _| keys.contains(key));
         held.sign_outs.retain(|key, _| keys.contains(key));
+    }
+
+    /// `writer`'s feed writes the chat agents' rows from now on.
+    pub fn chat_joins(&self, writer: Writer) {
+        self.held().chat_writers |= writer.bit();
+    }
+
+    /// `writer`'s feed stopped. Once no feed writes them, no chat row is
+    /// served: nothing tells it any more.
+    pub fn chat_leaves(&self, writer: Writer) {
+        let mut held = self.held();
+        held.chat_writers &= !writer.bit();
+        if held.chat_writers == 0 {
+            held.chats.clear();
+        }
+    }
+
+    /// Whether `writer`'s feed writes the chat agents' rows.
+    #[must_use]
+    pub fn chats_written_by(&self, writer: Writer) -> bool {
+        self.held().chat_writers & writer.bit() != 0
+    }
+
+    /// Whether `writer` writes the rows now ([`Self::joins`]).
+    #[must_use]
+    pub fn written_by(&self, writer: Writer) -> bool {
+        self.held().writers & writer.bit() != 0
+    }
+
+    /// What a feed told of the chat agent `agent_id`: its activity, and
+    /// when its row was last active, if that could be read. Within one
+    /// timeline the time never goes back, as on the desktop: a read that
+    /// failed keeps the time read before. An agent whose provider exited is
+    /// let go: no row lists it.
+    pub fn chat_read(
+        &self,
+        agent_id: &str,
+        activity: &row_state::ChatActivity,
+        activity_at_ms: Option<u64>,
+    ) {
+        let reading = row_state::chat_reading(activity);
+        let mut held = self.held();
+        if reading.lifecycle == AgentRuntimeLifecycle::Exited {
+            held.chats.remove(agent_id);
+            return;
+        }
+        held.reads += 1;
+        let order = held.reads;
+        let before = held
+            .chats
+            .get(agent_id)
+            .filter(|before| before.reading.terminal_epoch == reading.terminal_epoch)
+            .and_then(|before| before.activity_at_ms);
+        held.chats.insert(
+            agent_id.to_owned(),
+            ChatRow {
+                reading,
+                activity_at_ms: activity_at_ms.max(before),
+                order,
+            },
+        );
+        if held.chats.len() > MAX_CHATS {
+            let oldest = held
+                .chats
+                .iter()
+                .min_by_key(|(_, row)| row.order)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                held.chats.remove(&oldest);
+            }
+        }
+    }
+
+    /// The chat agent `agent_id` is on the chat runtime no more.
+    pub fn chat_left(&self, agent_id: &str) {
+        self.held().chats.remove(agent_id);
+    }
+
+    /// A feed's complete list names only the chat agents `agents`.
+    pub fn chat_listed(&self, agents: &BTreeSet<String>) {
+        self.held().chats.retain(|agent, _| agents.contains(agent));
+    }
+
+    /// Gives each of this box's chat `rows` that `screen` does not hold its
+    /// state and its activity time, with `states`, while a feed tells them:
+    /// the state by the rule a Host's reading goes by, the time of its
+    /// timeline's newest committed row that marks activity, and when recovery
+    /// continues it. A chat agent's row carries no approval, as on the
+    /// desktop. Without a feed, or a row a feed did not tell, it is as the
+    /// hub keeps it.
+    pub fn serve_chats(
+        &self,
+        rows: &mut [HubChatSession],
+        screen: &ScreenRows,
+        states: bool,
+        recovery: &Recovery,
+    ) {
+        if !states {
+            return;
+        }
+        let held = self.held();
+        if held.chat_writers == 0 {
+            return;
+        }
+        for row in rows {
+            if screen.holds(&row.agent_id) {
+                continue;
+            }
+            let Some(chat) = held.chats.get(&row.agent_id) else {
+                continue;
+            };
+            let shows = row_state::shows(&chat.reading, None);
+            let presentation = row
+                .presentation
+                .get_or_insert_with(SessionPresentation::default);
+            presentation.display_state = Some(shows.display_state.as_str().to_owned());
+            presentation.signed_out = None;
+            presentation.switching_account = None;
+            presentation.terminal_dialog = None;
+            presentation.held_prompts = None;
+            presentation.activity_at = chat.activity_at_ms;
+            presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+        }
     }
 
     /// `writer` writes the rows from now on.
