@@ -235,13 +235,21 @@ export const agentDiffReview = (path: string, baseRef?: string) =>
 		baseRef: baseRef ?? null,
 	});
 
-export interface ReviewTargetRecordV1 {
-	reviewId: string;
+/** What a review's first read captured: the worktree and its Git identity,
+ *  the base branch, the fork point and HEAD. */
+export interface CapturedReviewTargetV1 {
 	worktreePath: string;
 	worktreeGitDir: string;
 	baseRef: string;
 	baseCommitSha: string;
 	headCommitSha: string;
+}
+
+export interface ReviewTargetRecordV1 extends CapturedReviewTargetV1 {
+	reviewId: string;
+	/** The SSH Host whose worktree this is, where every read of the review
+	 *  runs; null for this computer. */
+	sshHostId: string | null;
 	sourceSessionId: string | null;
 	feedbackAgentId: string | null;
 	createdAtMs: number;
@@ -252,6 +260,12 @@ export interface ReviewSnapshotV1 {
 	review: AgentDiffReview;
 }
 
+/** The review's stored target, wherever it was captured; null before its
+ *  first read. */
+export const diffReviewTarget = (reviewId: string) =>
+	invoke<ReviewTargetRecordV1 | null>("diff_review_target", { reviewId });
+
+/** The review's target, captured on this computer by its first read. */
 export const createDiffReviewTarget = (input: {
 	reviewId: string;
 	path: string;
@@ -261,6 +275,23 @@ export const createDiffReviewTarget = (input: {
 	invoke<ReviewTargetRecordV1>("diff_review_target_create", {
 		reviewId: input.reviewId,
 		path: input.path,
+		sourceSessionId: input.sourceSessionId ?? null,
+		feedbackAgentId: input.feedbackAgentId ?? null,
+	});
+
+/** Records the target a review's first read captured on an SSH Host. A read
+ *  that recorded first keeps its target, and this answers with it. */
+export const recordDiffReviewTarget = (input: {
+	reviewId: string;
+	sshHostId: string;
+	captured: CapturedReviewTargetV1;
+	sourceSessionId?: string;
+	feedbackAgentId?: string;
+}) =>
+	invoke<ReviewTargetRecordV1>("diff_review_target_record", {
+		reviewId: input.reviewId,
+		sshHostId: input.sshHostId,
+		captured: input.captured,
 		sourceSessionId: input.sourceSessionId ?? null,
 		feedbackAgentId: input.feedbackAgentId ?? null,
 	});

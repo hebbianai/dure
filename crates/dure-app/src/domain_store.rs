@@ -3,6 +3,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 
+use dure_app_protocol::valid_app_ssh_host_id;
 pub(crate) use dure_app_protocol::validate_domain_id;
 pub use dure_app_protocol::{DomainIdErrorV1, OperationIdV1};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -14,9 +15,9 @@ use crate::{
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 80;
-pub const CURRENT_STORE_READER_VERSION: u32 = 80;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 80;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 81;
+pub const CURRENT_STORE_READER_VERSION: u32 = 81;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 81;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -374,6 +375,9 @@ impl AgentCheckpointWriteReceiptV1 {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewTargetRecordV1 {
     pub review_id: ReviewIdV1,
+    /// The app SSH Host whose worktree this is, where every read of the
+    /// review runs; none for this computer.
+    pub ssh_host_id: Option<String>,
     pub worktree_path: String,
     pub worktree_git_dir: String,
     pub base_ref: String,
@@ -386,6 +390,16 @@ pub struct ReviewTargetRecordV1 {
 
 impl ReviewTargetRecordV1 {
     pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
+        if self
+            .ssh_host_id
+            .as_deref()
+            .is_some_and(|host_id| !valid_app_ssh_host_id(host_id))
+        {
+            return Err(DomainStoreErrorV1::InvalidRecord {
+                field: "sshHostId",
+                reason: "must be an app SSH Host ID".into(),
+            });
+        }
         validate_path("worktreePath", &self.worktree_path)?;
         validate_path("worktreeGitDir", &self.worktree_git_dir)?;
         validate_token("baseRef", &self.base_ref)?;
@@ -1091,6 +1105,7 @@ mod tests {
     fn review_target_requires_full_immutable_git_identity() {
         let mut target = ReviewTargetRecordV1 {
             review_id: ReviewIdV1::new("review-1").unwrap(),
+            ssh_host_id: None,
             worktree_path: "/workspace/project/.worktrees/agent-1".into(),
             worktree_git_dir: "/workspace/project/.git/worktrees/agent-1".into(),
             base_ref: "origin/main".into(),
@@ -1110,6 +1125,34 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn review_target_names_its_host_by_the_app_ssh_host_id() {
+        let mut target = ReviewTargetRecordV1 {
+            review_id: ReviewIdV1::new("review-1").unwrap(),
+            ssh_host_id: Some("host-a".into()),
+            worktree_path: "/home/dev/project".into(),
+            worktree_git_dir: "/home/dev/project/.git".into(),
+            base_ref: "main".into(),
+            base_commit_sha: "a".repeat(40),
+            head_commit_sha: "b".repeat(40),
+            source_session_id: None,
+            feedback_agent_id: None,
+            created_at_ms: 10,
+        };
+        target.validate().unwrap();
+
+        for host_id in ["", "-host", "host a", "host/a"] {
+            target.ssh_host_id = Some(host_id.into());
+            assert!(matches!(
+                target.validate(),
+                Err(DomainStoreErrorV1::InvalidRecord {
+                    field: "sshHostId",
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

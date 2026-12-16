@@ -9,6 +9,7 @@
 //! the app shows on the backend's row.
 use std::path::Path;
 
+use dure_app_protocol::valid_app_ssh_host_id;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -17,20 +18,6 @@ use crate::{DureBackendTransportError, ssh_references, valid_profile_id};
 pub const HOST_LINKS_FILE: &str = "backend-hosts.json";
 /// As many as the profile catalog holds.
 const MAX_LINKS: usize = 32;
-/// A Host ID as the app makes them: one registered from an SSH config alias
-/// carries the alias in hex, and aliases run to 512 bytes.
-const MAX_HOST_ID_BYTES: usize = 2048;
-
-/// An app SSH Host ID: letters, digits, `-` and `_`, never starting with
-/// `-`, as `isDureSshHostIdV1` in the CLI's protocol identity has it.
-pub fn valid_app_ssh_host_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_HOST_ID_BYTES
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-}
 
 /// A backend profile's link to the app SSH Host it is the backend of.
 #[derive(Clone, Debug, Eq, PartialEq)]

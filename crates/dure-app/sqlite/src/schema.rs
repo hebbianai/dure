@@ -1117,6 +1117,10 @@ CREATE TABLE IF NOT EXISTS review_targets (
 )
 "#;
 
+/// The app SSH Host whose worktree a review is, none for this computer
+/// (#2002).
+const ADD_REVIEW_TARGET_SSH_HOST: &str = "ALTER TABLE review_targets ADD COLUMN ssh_host_id TEXT";
+
 const CREATE_REVIEW_TARGET_LIFECYCLE: &str = r#"
 CREATE TABLE IF NOT EXISTS review_target_lifecycle (
     review_id TEXT PRIMARY KEY REFERENCES review_targets(review_id) ON DELETE CASCADE,
@@ -2135,6 +2139,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
+    ADD_REVIEW_TARGET_SSH_HOST,
     CREATE_REVIEW_TARGET_LIFECYCLE,
     CREATE_PLUGIN_APPLY_EVENTS,
     CREATE_PLUGIN_APPLY_RECEIPTS,
@@ -3644,6 +3649,27 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     80,
                     &crate::remote_message_notices::CREATE_ALL,
                     "migrate_v79_to_v80",
+                )
+                .await?;
+            }
+            80 => {
+                // A diff review records the SSH Host it was captured on, so
+                // a review of a Host's worktree keeps its base across app
+                // restarts (#2002). An older host cannot read the store.
+                let statements =
+                    if table_column_exists(pool, "review_targets", "ssh_host_id").await? {
+                        vec![]
+                    } else {
+                        vec![ADD_REVIEW_TARGET_SSH_HOST]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    80,
+                    81,
+                    &statements,
+                    "migrate_v80_to_v81",
                 )
                 .await?;
             }
