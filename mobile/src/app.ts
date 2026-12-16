@@ -42,7 +42,10 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
+import { heldServers } from "./hostAccounts";
+import {
+  forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
+} from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -914,6 +917,7 @@ export function startApp(root: HTMLElement): () => void {
     return {
       census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
       hubs: Object.values(state.hubSessions),
+      held: heldServers(state.hubs, state.servers, hubTitle),
       layout: mergeLayouts(state.hubLayouts),
     };
   }
@@ -1449,7 +1453,7 @@ export function startApp(root: HTMLElement): () => void {
             {
               computers: sortHubs(state.hubs).map((hub) => ({
                 id: hub.id,
-                label: hubTitle(hub),
+                label: hubListLabel(hub),
                 endpoint: shownEndpoint(hub),
                 reach: hubReach(hub),
               })),
@@ -1462,15 +1466,12 @@ export function startApp(root: HTMLElement): () => void {
           ),
         );
         if (computers.forget) {
-          const hub = state.hubs.find((candidate) => candidate.id === computers.forget?.id);
+          const question = forgetQuestion(state.hubs.find((hub) => hub.id === computers.forget?.id));
           view.append(
             renderConfirmDialog(
               {
-                title: t("이 컴퓨터를 잊을까요?"),
-                description: t(
-                  "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.",
-                  { computer: hub ? hubTitle(hub) : "" },
-                ),
+                title: t(question.title),
+                description: t(question.description, question.values),
                 confirmLabel: t("잊기"),
                 busy: computers.forget.busy,
               },
@@ -2061,10 +2062,7 @@ export function startApp(root: HTMLElement): () => void {
    * menu that is standing over a row still on screen.
    */
   function listedRows() {
-    return flattenRows({
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-    });
+    return flattenRows(homeListing());
   }
 
   /**
@@ -2961,6 +2959,7 @@ export function startApp(root: HTMLElement): () => void {
         return renderConfirm(
           {
             boxLabel: stage.offer.box_label,
+            ...(stage.offer.account ? { user: stage.offer.account.user } : {}),
             endpoint: shownEndpoint(stage.offer),
             reach: t(reachOf(stage.offer.relay_offered)),
             fingerprint: stage.offer.fingerprint,

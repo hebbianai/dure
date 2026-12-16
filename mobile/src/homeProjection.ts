@@ -40,6 +40,7 @@ import {
 import {
 	buildUnifiedListing,
 	flattenRows,
+	hubSessionKey,
 	type UnifiedRow,
 	type UnifiedSource,
 } from "./allSessions";
@@ -47,6 +48,7 @@ import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { queueKey } from "./chatQueue";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
+import { hostGroupId } from "./hostAccounts";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
@@ -461,7 +463,7 @@ function restFacts(view: HomeRow): AgentRestFacts {
  */
 export function nextHomeRests(
 	previous: ReadonlyMap<string, RestSighting>,
-	model: Pick<CensusModel, "census" | "hubs" | "layout">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held">,
 	nowMs: number,
 ): ReadonlyMap<string, RestSighting> {
 	const facts = new Map<string, AgentRestFacts>();
@@ -474,7 +476,7 @@ export function nextHomeRests(
 
 /** Every row home lists, with what the answering computers say about it. */
 function homeViews(
-	model: Pick<CensusModel, "census" | "hubs" | "layout">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held">,
 ): { views: HomeRow[]; hidden: number } {
 	const listing = buildUnifiedListing(model);
 	const placed = model.layout.desktop_order.length > 0;
@@ -483,51 +485,58 @@ function homeViews(
 		: flattenRows(model);
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
+	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
+	// own account's rows, and only it speaks of them.
 	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
-			if (!listings.has(session.session_id))
-				listings.set(session.session_id, { hubId: hub.hubId, label: hub.hubLabel });
-			if (session.presentation && !presentations.has(session.session_id))
-				presentations.set(session.session_id, {
+			const key = hubSessionKey(hub, session.session_id);
+			if (!listings.has(key)) listings.set(key, { hubId: hub.hubId, label: hub.hubLabel });
+			if (session.presentation && !presentations.has(key))
+				presentations.set(key, {
 					...session.presentation,
 					displayState: presentedDisplayState(session.presentation),
 				});
-			const failure = failures.has(session.session_id)
-				? undefined
-				: currentFailure(session);
-			if (failure) failures.set(session.session_id, failure);
+			const failure = failures.has(key) ? undefined : currentFailure(session);
+			if (failure) failures.set(key, failure);
 		}
 	}
 	const views = rows.map((row): HomeRow => {
 		const source = row.source;
-		const seat = model.layout.placements[row.sessionId];
-		const presentation = presentations.get(row.sessionId);
+		const seat = row.hostGroup ? undefined : model.layout.placements[row.sessionId];
+		const presentation = presentations.get(row.key);
+		// A row on a Host's account is on that Host, whichever way it came:
+		// it keeps its machine, and its place, when the way changes.
+		const holder = source.holder;
 		const remote =
-			source.kind === "ssh" || source.session.box_id !== "this-laptop";
+			source.kind === "ssh" ||
+			holder !== undefined ||
+			source.session.box_id !== "this-laptop";
 		// The phone sees no wait begin, so a wait is dated by the agent's
 		// last activity: the moment it stopped to wait. An exit is dated by
 		// the Host. An error the computer's backend continues by itself after
 		// the limit resets needs no one, as on the desktop.
 		const need = needsPersonOf({
 			displayState: presentation?.displayState,
-			failure: failures.get(row.sessionId),
+			failure: failures.get(row.key),
 			waitingSinceMs: presentation?.activityAt,
 			continuesAtMs: presentation?.continuesAtMs,
 		});
 		return {
 			kind: remote ? "ssh" : "term",
-			hostId:
-				source.kind === "ssh"
+			hostId: holder
+				? holder.hubId
+				: source.kind === "ssh"
 					? source.serverId
 					: remote
 						? source.session.box_id
 						: undefined,
-			hostLabel:
-				source.kind === "ssh"
+			hostLabel: holder
+				? holder.label
+				: source.kind === "ssh"
 					? source.serverLabel
 					: source.session.box_label || source.hubLabel,
 			projectId: row.project || undefined,
@@ -539,11 +548,11 @@ function homeViews(
 						? undefined
 						: source.session.provider_id,
 			...presentation,
-			desktopId: seat?.desktop,
-			desktopName: seat?.desktop,
+			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,
+			desktopName: row.hostGroup ? row.hostGroup.label : seat?.desktop,
 			branch: row.branch,
 			...(need ? { need, needsPerson: need.reason } : {}),
-			...(listings.has(row.sessionId) ? { listedBy: listings.get(row.sessionId) } : {}),
+			...(listings.has(row.key) ? { listedBy: listings.get(row.key) } : {}),
 			row,
 		};
 	});
@@ -555,7 +564,7 @@ function homeViews(
  * rest sightings (`nextHomeRests`); without them nothing is idle.
  */
 export function homeRows(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests">,
 	now: number,
 ): { rows: HomeRow[]; hidden: number } {
 	const { views, hidden } = homeViews(model);
@@ -637,7 +646,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 }
 
 export function projectHome(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "rests" | "seenResults">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests" | "seenResults">,
 	options: SpacesViewOptions,
 	now: number,
 ) {

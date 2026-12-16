@@ -761,6 +761,8 @@ mod tests {
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
             push_registration: None,
+            account: None,
+            device_id: None,
         }]
     }
 

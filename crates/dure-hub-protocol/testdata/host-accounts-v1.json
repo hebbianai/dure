@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "about": "Whether an SSH login (user and pinned host key) is the account a full Host's own hub runs as (#2247): the same user and a shared host key. The phone's Rust (`HostMachine::is_reached_as`) and TypeScript (`mobile/src/hostAccounts.ts`) both read this table.",
+  "account": {
+    "user": "dev",
+    "host_key_fingerprints": [
+      "SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM",
+      "SHA256:3vLwz1Vz1bQyB5o3dz2bS8pN3xwS2Jw4h6bXbV0zZcQ"
+    ]
+  },
+  "cases": [
+    {
+      "about": "the same user, at one of the account's keys",
+      "user": "dev",
+      "hostKeyFingerprint": "SHA256:3vLwz1Vz1bQyB5o3dz2bS8pN3xwS2Jw4h6bXbV0zZcQ",
+      "same": true
+    },
+    {
+      "about": "another user on the same machine is another account",
+      "user": "root",
+      "hostKeyFingerprint": "SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM",
+      "same": false
+    },
+    {
+      "about": "the same user at another machine's key",
+      "user": "dev",
+      "hostKeyFingerprint": "SHA256:Zx0c8qXw1yS3r2l4vB6n7m9k8j7h6g5f4d3s2a1q0wE",
+      "same": false
+    },
+    {
+      "about": "a user differs by its case too",
+      "user": "Dev",
+      "hostKeyFingerprint": "SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM",
+      "same": false
+    },
+    {
+      "about": "an empty pin matches nothing",
+      "user": "dev",
+      "hostKeyFingerprint": "",
+      "same": false
+    }
+  ]
+}

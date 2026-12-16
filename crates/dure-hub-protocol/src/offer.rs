@@ -224,6 +224,22 @@ pub struct HostMachine {
     pub host_key_fingerprints: Vec<String>,
 }
 
+impl HostMachine {
+    /// Whether logging in as `user` at a machine whose pinned host key is
+    /// `host_key_fingerprint` reaches this account: the same user, and one of
+    /// its host keys. The phone's screen keeps the same rule
+    /// (`mobile/src/hostAccounts.ts`); both read `testdata/host-accounts-v1.json`.
+    #[must_use]
+    pub fn is_reached_as(&self, user: &str, host_key_fingerprint: &str) -> bool {
+        self.user == user
+            && !host_key_fingerprint.is_empty()
+            && self
+                .host_key_fingerprints
+                .iter()
+                .any(|fingerprint| fingerprint == host_key_fingerprint)
+    }
+}
+
 /// Leaves out the direct pairing invitation, which carries its own token.
 impl std::fmt::Debug for HubOffer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -776,6 +792,40 @@ mod tests {
                 ..computer
             };
             assert_eq!(decode(&code(scheme, &body)), Ok(later));
+        }
+    }
+
+    /// The one rule for which logins reach a Host's account, as the phone's
+    /// screen reads it too.
+    #[test]
+    fn an_account_is_reached_as_its_user_at_one_of_its_keys() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            about: String,
+            user: String,
+            host_key_fingerprint: String,
+            same: bool,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Table {
+            schema_version: u16,
+            account: HostMachine,
+            cases: Vec<Case>,
+        }
+        let table: Table =
+            serde_json::from_str(include_str!("../testdata/host-accounts-v1.json")).unwrap();
+        assert_eq!(table.schema_version, 1);
+        for case in table.cases {
+            assert_eq!(
+                table
+                    .account
+                    .is_reached_as(&case.user, &case.host_key_fingerprint),
+                case.same,
+                "{}",
+                case.about
+            );
         }
     }
 
