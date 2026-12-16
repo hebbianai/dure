@@ -100,7 +100,7 @@ async function installRelease(
 	}
 }
 
-/** Runs `command`, an action that installs nothing. */
+/** Runs `command`, an action that installs nothing, with `args`. */
 async function changeProfile(
 	command: string,
 	args: { readonly profileId: string } & Record<string, unknown>,
@@ -190,6 +190,16 @@ export function repinDureBackend(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
 	return changeProfile("dure_backend_repin", { profileId });
+}
+
+/** Pins profile `profileId` again from the keys the app trusts for SSH Host
+ * `hostId` now, the Host it is linked to, once it pins no host key (#2232).
+ * Full app windows only. */
+export function pinDureBackendAgain(
+	hostId: string,
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_pin_again", { hostId, profileId });
 }
 
 /** Pins profile `profileId` again only when the CLI finds the install it

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLang } from "@/lib/i18n";
 import {
 	checkDureBackendSetup,
+	pinDureBackendAgain,
 	repinDureBackend,
 	setupDureBackend,
 	updateDureBackend,
@@ -36,10 +37,13 @@ vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	setupDureBackend: vi.fn(),
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
+	pinDureBackendAgain: vi.fn(),
 }));
 vi.mock("@/lib/ssh/sshHostTrust", () => ({
 	askOnSshKeyCard: vi.fn(),
+	sshKeyCardAnswered: vi.fn(),
 }));
+import { askOnSshKeyCard, sshKeyCardAnswered } from "@/lib/ssh/sshHostTrust";
 // The platform comes from its one adapter, never the test machine's own
 // navigator: jsdom names the OS it runs on in its user agent.
 const platform = vi.hoisted(() => ({
@@ -170,6 +174,12 @@ describe("BackendsPage", () => {
 				remote,
 				kind: "replaced",
 			},
+			{
+				profileId: "keys",
+				remote,
+				kind: "notPinned",
+				hostId: null,
+			},
 		]);
 
 		expect(
@@ -181,6 +191,7 @@ describe("BackendsPage", () => {
 			["build-vm", "Outdated"],
 			["old-box", "Outdated"],
 			["lab", "Replaced"],
+			["keys", "No host key"],
 			["staging", "Can't be reached"],
 			["gpu-box", "Update available"],
 			["ci", "Up to date"],
@@ -209,6 +220,23 @@ describe("BackendsPage", () => {
 			"A new backend runs on its host now",
 		);
 		expect(row("ci")?.querySelector("button")).toBeNull();
+		// Not linked to a Host: the line and how to pin it again, no button.
+		expect(row("keys")?.textContent).toContain(
+			"Dure no longer trusts a key for this server, so this backend won't connect.",
+		);
+		expect(
+			Array.from(row("keys")?.querySelectorAll("button") ?? [], (button) =>
+				button.textContent?.trim(),
+			),
+		).toEqual(["How to pin it again"]);
+		fireEvent.click(
+			within(row("keys") as HTMLElement).getByRole("button", {
+				name: "How to pin it again",
+			}),
+		);
+		expect(openExternalUrl).toHaveBeenLastCalledWith(
+			"https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend",
+		);
 	});
 
 	it("opens the update steps from a backend that needs an update", () => {
@@ -503,6 +531,111 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(hostRow("ssh-laptop")?.querySelector("button")).toBeNull();
 	});
 
+	const keyless: BackendStatus = {
+		profileId: "build",
+		remote,
+		kind: "notPinned",
+		hostId: build.id,
+	};
+	const fingerprint = `SHA256:${"b".repeat(43)}`;
+
+	it("pins a backend that pins no host key again once the person accepts its Host's key on the card", async () => {
+		let answer: (value: "accepted" | "declined") => void = () => {};
+		vi.mocked(askOnSshKeyCard).mockResolvedValue({ state: "waiting", fingerprint });
+		vi.mocked(sshKeyCardAnswered).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+		);
+		vi.mocked(pinDureBackendAgain).mockResolvedValue({ kind: "done", version: null });
+		const onClose = vi.fn();
+		await showRead([pinned()], [keyless], [build], onClose);
+
+		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe(
+			"No host key",
+		);
+		expect(row("build")?.textContent).toContain(
+			"Accept the server's key on its Host, then pin the backend again.",
+		);
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+
+		// The card stands in front with the key's fingerprint; Settings gives
+		// way to it, and nothing is pinned yet.
+		expect(askOnSshKeyCard).toHaveBeenCalledWith(build);
+		expect(sshKeyCardAnswered).toHaveBeenCalledWith(build.id, fingerprint);
+		expect(onClose).toHaveBeenCalledTimes(1);
+		expect(pinDureBackendAgain).not.toHaveBeenCalled();
+		expect(row("build")?.textContent).toContain(
+			"Waiting for your answer on Build box's key card…",
+		);
+		await act(async () => answer("accepted"));
+
+		expect(pinDureBackendAgain).toHaveBeenCalledWith(build.id, "build");
+		expect(row("build")?.textContent).toContain(
+			"Pinned again to the key Dure trusts for its server.",
+		);
+	});
+
+	it("offers no messages or relays on a backend that must be pinned again", async () => {
+		for (const status of [keyless, { profileId: "build", remote, kind: "replaced" } as const]) {
+			await showRead([pinned()], [status], [build]);
+			expect(row("build")?.querySelector("[data-backend-messages]")).toBeNull();
+			expect(row("build")?.querySelector("[data-backend-relays]")).toBeNull();
+			expect(
+				within(row("build") as HTMLElement).queryByRole("button", { name: "Turn on…" }),
+			).toBeNull();
+			cleanup();
+		}
+		// Once it can be used again, its agents' line comes back.
+		await showRead([pinned()], [linked], [build]);
+		expect(row("build")?.querySelector("[data-backend-messages]")).not.toBeNull();
+	});
+
+	it("leaves the row as it was when the person declines the key", async () => {
+		vi.mocked(askOnSshKeyCard).mockResolvedValue({ state: "waiting", fingerprint });
+		vi.mocked(sshKeyCardAnswered).mockResolvedValue("declined");
+		await showRead([pinned()], [keyless], [build]);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+
+		expect(pinDureBackendAgain).not.toHaveBeenCalled();
+		expect(row("build")?.getAttribute("data-action")).toBeNull();
+		expect(row("build")?.querySelector('[role="status"]')?.textContent).toBe(
+			"No host key",
+		);
+		expect(
+			row("build")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again…");
+	});
+
+	it("says why the CLI refused, and keeps Pin again… to try once more", async () => {
+		vi.mocked(askOnSshKeyCard).mockResolvedValue({ state: "declined" });
+		vi.mocked(pinDureBackendAgain).mockResolvedValue({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		await showRead([pinned()], [keyless], [build]);
+
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: "Pin again…" }));
+		});
+
+		expect(sshKeyCardAnswered).not.toHaveBeenCalled();
+		expect(row("build")?.textContent).toContain(
+			"Dure doesn't trust a key for this server yet. Accept its key on its Host, then try again.",
+		);
+		expect(row("build")?.textContent).toContain("no key is trusted for that SSH host");
+		expect(
+			row("build")?.querySelector('button[aria-busy="false"]')?.textContent,
+		).toBe("Pin again…");
+	});
+
 	it("offers Set up again where the backend was set up for the Host's earlier address", async () => {
 		await showRead([pinned("old.example.test")], [linked], [build]);
 
@@ -723,7 +856,10 @@ describe("BackendsPage with SSH Hosts", () => {
 
 	it("asks on the Host's key card when this app doesn't trust its key yet, and trusts nothing itself", async () => {
 		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
-		vi.mocked(askOnSshKeyCard).mockResolvedValue("waiting");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue({
+			state: "waiting",
+			fingerprint: "SHA256:gpu",
+		});
 		vi.mocked(checkDureBackendSetup).mockResolvedValue({
 			kind: "refused",
 			code: "backend_profiles_add_host_key_unknown",
@@ -750,7 +886,7 @@ describe("BackendsPage with SSH Hosts", () => {
 
 	it("checks again when the Host's key was trusted meanwhile", async () => {
 		const { askOnSshKeyCard } = await import("@/lib/ssh/sshHostTrust");
-		vi.mocked(askOnSshKeyCard).mockResolvedValue("trusted");
+		vi.mocked(askOnSshKeyCard).mockResolvedValue({ state: "trusted" });
 		vi.mocked(checkDureBackendSetup)
 			.mockResolvedValueOnce({
 				kind: "refused",

@@ -5,7 +5,7 @@ import { setLang } from "@/lib/i18n";
 
 const mocks = vi.hoisted(() => ({
 	refusal: vi.fn(), write: vi.fn(), typed: vi.fn(), open: vi.fn(), noteRetry: vi.fn(),
-	main: vi.fn(() => true), card: vi.fn(async (_host: unknown): Promise<string> => "waiting"), toast: vi.fn(), errorToast: vi.fn(),
+	main: vi.fn(() => true), card: vi.fn(async (_host: unknown): Promise<{ state: string; fingerprint?: string }> => ({ state: "waiting", fingerprint: "SHA256:k" })), toast: vi.fn(), errorToast: vi.fn(),
 }));
 vi.mock("@/lib/workspace/window/windows", async (original) => ({
 	...(await original<typeof import("@/lib/workspace/window/windows")>()),
@@ -133,7 +133,7 @@ describe("a refused unknown key of a Host the app lists", () => {
 			askName: "db.corp",
 		});
 		mocks.main.mockReset().mockReturnValue(true);
-		mocks.card.mockReset().mockResolvedValue("waiting");
+		mocks.card.mockReset().mockResolvedValue({ state: "waiting", fingerprint: "SHA256:k" });
 		mocks.toast.mockReset();
 		mocks.errorToast.mockReset();
 		useStore.setState({ sshHosts: [db] });
@@ -157,7 +157,7 @@ describe("a refused unknown key of a Host the app lists", () => {
 			["otherwise", "ssh.refusal.cardOtherwise"],
 			["unread", "ssh.refusal.cardUnread"],
 		]) {
-			mocks.card.mockResolvedValueOnce(offer);
+			mocks.card.mockResolvedValueOnce({ state: offer });
 			await act(async () => fireEvent.click(checkInDure() as HTMLElement));
 			expect(mocks.toast).toHaveBeenLastCalledWith(t(said));
 		}
