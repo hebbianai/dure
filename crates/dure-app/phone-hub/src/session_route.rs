@@ -8,6 +8,7 @@
 //! its terminal (`session_file`). Each is fenced to the provider process the
 //! phone was looking at.
 
+use dure_hub_conversation::paste::NotRouted;
 use hmux_client::LocalSessionCatalog;
 
 /// Whether this computer routes a saved file to where a session's program
@@ -16,19 +17,9 @@ use hmux_client::LocalSessionCatalog;
 /// given.
 pub(crate) const ROUTES_FILES: bool = cfg!(unix);
 
-/// Why the files were not given to the session.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum NotRouted {
-    /// The session, its process or the SSH hop in its terminal is no longer
-    /// the one the request named.
-    Changed,
-    /// The route failed: its code, without the detail after it, since an SSH
-    /// hop's error carries its whole stderr.
-    Failed(String),
-}
-
 /// The paths `paths` are read by in the session's program, for the provider
-/// process `terminal_epoch` names.
+/// process `terminal_epoch` names, or why the route did not take them, in the
+/// shared classes (`dure_hub_conversation::paste::NotRouted`).
 pub(crate) fn route_files(
     catalog: &LocalSessionCatalog,
     workspace_id: &str,
@@ -36,18 +27,13 @@ pub(crate) fn route_files(
     terminal_epoch: &str,
     paths: Vec<String>,
 ) -> Result<Vec<String>, NotRouted> {
-    route(catalog, workspace_id, session_id, terminal_epoch, paths).map_err(|error| {
-        match error.split(':').next().unwrap_or_default() {
-            "session_file_session_changed"
-            | "session_file_process_changed"
-            | "session_file_ssh_changed" => NotRouted::Changed,
-            code => NotRouted::Failed(code.chars().take(120).collect()),
-        }
-    })
+    route(catalog, workspace_id, session_id, terminal_epoch, paths)
+        .map_err(|error| NotRouted::from_route_error(&error))
 }
 
+/// As [`route_files`], with the route's own error.
 #[cfg(unix)]
-fn route(
+pub(crate) fn route(
     catalog: &LocalSessionCatalog,
     workspace_id: &str,
     session_id: &str,
@@ -63,7 +49,7 @@ fn route(
 }
 
 #[cfg(not(unix))]
-fn route(
+pub(crate) fn route(
     _catalog: &LocalSessionCatalog,
     _workspace_id: &str,
     _session_id: &str,

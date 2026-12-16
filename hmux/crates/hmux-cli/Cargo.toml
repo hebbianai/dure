@@ -31,7 +31,8 @@ dure-hub-protocol = { path = "../../../crates/dure-hub-protocol", default-featur
 # with the same rules (`hub`).
 dure-provider-transcript = { path = "../../../crates/dure-app/provider-transcript", features = ["hub"] }
 # The Dure home's read-only rule (#1855), by which a server finds its own
-# chat attachments for a phone's pictures (#1749); libc only.
+# chat attachments for a phone's pictures (#1749), and the private folder and
+# disk floor a pasted picture is saved by (#1779); libc and fs2.
 dure-private-files = { path = "../../../crates/dure-app/private-files" }
 # The git and `gh` read shapes the desktop shares (numstat, commit log, the
 # revision and branch guards, the review read), so one screen reads the same

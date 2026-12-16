@@ -99,6 +99,7 @@ use crate::CliError;
 use clap::Args;
 mod conversation;
 mod downstream;
+mod session_paste;
 #[cfg(test)]
 use downstream::relay_downstream_body;
 use downstream::{GatewayDownstream, pump_downstream};
@@ -562,7 +563,7 @@ const LENGTH_PREFIX_BYTES: usize = 4;
 /// the three would make one of them un-evolvable.
 const GATEWAY_REQUEST_VERSION_MINIMUM: u16 = 1;
 const GATEWAY_REQUEST_VERSION_MAXIMUM: u16 =
-    hmux_ssh_transport::conversation::ATTACHMENTS_REQUEST_VERSION;
+    hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION;
 const GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_REQUEST_VERSION_ABANDON_UNPRESENTED_CREATION: u16 = 3;
 /// A listing that also carries what each session was launched to run and
@@ -694,6 +695,10 @@ enum GatewayRequest {
     /// Read the pictures one message attached as files, which a transcript
     /// answer named. A read: see [`conversation`].
     ConversationAttachments(conversation::ConversationImagesRequest),
+    /// Save a picture pasted into one session's terminal and give it to the
+    /// session; the picture follows this document. A write, by a controller
+    /// only: see [`session_paste`].
+    StageSessionFile(session_paste::StageSessionFileRequest),
 }
 
 #[derive(Debug, Eq, PartialEq, Deserialize)]
@@ -894,7 +899,8 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
             GatewayRequest::ResolveSession(_)
             | GatewayRequest::ConversationTranscript(_)
             | GatewayRequest::ConversationImages(_)
-            | GatewayRequest::ConversationAttachments(_) => false,
+            | GatewayRequest::ConversationAttachments(_)
+            | GatewayRequest::StageSessionFile(_) => false,
         },
         GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY => match &document.request {
             GatewayRequest::ListSessions => true,
@@ -948,6 +954,9 @@ fn gateway_request_is_supported(document: &GatewayRequestDocument) -> bool {
         }
         hmux_ssh_transport::conversation::ATTACHMENTS_REQUEST_VERSION => {
             matches!(document.request, GatewayRequest::ConversationAttachments(_))
+        }
+        hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION => {
+            matches!(document.request, GatewayRequest::StageSessionFile(_))
         }
         _ => false,
     }
@@ -2647,6 +2656,26 @@ where
             .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
             let mut guard = lock_sink(&sink)?;
             conversation::write_attachments(guard.output_mut(), &answer)?;
+            return Ok(());
+        }
+        FirstDocument::Request {
+            request: GatewayRequest::StageSessionFile(request),
+            ..
+        } => {
+            // A write, gated by the role rather than by the forced command:
+            // a paired phone's key always has one, and its writable pairing
+            // is what grants the controller role (`session_paste`).
+            let answer = session_paste::stage_session_file(
+                catalog,
+                &request,
+                role,
+                session_identifier,
+                workspace_id,
+                &mut input,
+            )
+            .map_err(|(refusal, retry)| refuse_with_retry(&sink, refusal, retry))?;
+            let mut guard = lock_sink(&sink)?;
+            write_gateway_document(guard.output_mut(), &answer, "a staged file answer")?;
             return Ok(());
         }
         FirstDocument::Refused(refusal) => return Err(refuse(&sink, refusal)),
@@ -6317,15 +6346,14 @@ mod tests {
     }
 
     /// A message's images and its pictures attached as files are each
-    /// admitted only at their own version, the attached pictures at the
-    /// current ceiling: a gateway that predates one refuses it as an
-    /// unsupported version, and neither request names a path.
+    /// admitted only at their own version: a gateway that predates one
+    /// refuses it as an unsupported version, and neither request names a
+    /// path.
     #[test]
     fn conversation_images_and_attachments_are_admitted_only_at_their_own_versions() {
         use hmux_ssh_transport::conversation::{
             ATTACHMENTS_REQUEST_VERSION, IMAGE_REQUEST_VERSION,
         };
-        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, ATTACHMENTS_REQUEST_VERSION);
         let record = serde_json::json!({
             "expected_fence": fence(),
             "expected_conversation_id": "conversation",
@@ -6371,6 +6399,60 @@ mod tests {
         // Each version admits its own request only.
         assert!(matches!(
             asking("conversation_images", ATTACHMENTS_REQUEST_VERSION, &record),
+            FirstDocument::Refused(_)
+        ));
+    }
+
+    /// A pasted picture is admitted only at its own version, the current
+    /// ceiling: a gateway that predates it refuses it as an unsupported
+    /// version, and no other request's body is read at that version.
+    #[test]
+    fn a_pasted_picture_is_admitted_only_at_its_own_version() {
+        use hmux_ssh_transport::session_paste::STAGE_SESSION_FILE_REQUEST_VERSION as OWN;
+        assert_eq!(GATEWAY_REQUEST_VERSION_MAXIMUM, OWN);
+        let pasted = serde_json::json!({
+            "expected_fence": fence(),
+            "image": { "media_type": "image/png", "bytes": 4_096 },
+        });
+        let asking = |kind: &str, version: u16, body: &serde_json::Value| {
+            let mut request = serde_json::Map::new();
+            request.insert(kind.to_string(), body.clone());
+            let document = serde_json::json!({
+                "gateway_request_version": version,
+                "request": request,
+            });
+            classify_first_document(&serde_json::to_vec(&document).unwrap())
+        };
+        for version in GATEWAY_REQUEST_VERSION_MINIMUM..=GATEWAY_REQUEST_VERSION_MAXIMUM + 1 {
+            match asking("stage_session_file", version, &pasted) {
+                FirstDocument::Request {
+                    request: GatewayRequest::StageSessionFile(request),
+                    ..
+                } if version == OWN => {
+                    assert_eq!(request.image.bytes, 4_096);
+                    assert_eq!(request.expected_fence.terminal_epoch, "epoch");
+                }
+                FirstDocument::Refused(refusal) if version != OWN => {
+                    assert_eq!(refusal.code, ErrorCode::UnsupportedProtocolVersion);
+                }
+                _ => panic!("a pasted picture at version {version}"),
+            }
+        }
+        // No path or name rides with it.
+        let mut with_path = pasted.clone();
+        with_path["path"] = "/tmp/x.png".into();
+        assert!(matches!(
+            asking("stage_session_file", OWN, &with_path),
+            FirstDocument::Refused(_)
+        ));
+        // Its version reads no other request's body.
+        let record = serde_json::json!({
+            "expected_fence": fence(),
+            "expected_conversation_id": "conversation",
+            "record": 4_096,
+        });
+        assert!(matches!(
+            asking("conversation_attachments", OWN, &record),
             FirstDocument::Refused(_)
         ));
     }

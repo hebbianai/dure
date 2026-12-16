@@ -22,12 +22,15 @@
 //!   dispatch (`chat-attachments/`, `quick-dispatch/`).
 //! - The phone hubs, for the pictures a person attaches on the phone
 //!   (`dure-phone-hub`'s `prompt_images`, #1749) or pastes into a session's
-//!   terminal there (its `session_file`, #1779), and to read the file that
-//!   names another push service ([`read_owned_file`], #660).
+//!   terminal there (`dure-hub-conversation`'s `paste`, #1779), and to read
+//!   the file that names another push service ([`read_owned_file`], #660).
+//! - `hmux mobile-gateway`, for a picture pasted into a terminal on a server
+//!   the phone reaches over SSH (#1779).
 //!
 //! All keep the same limits per message ([`MAX_FILES`], [`MAX_BYTES`]), and
 //! [`PrivateFiles::add`] enforces them, so no caller writes a message past
-//! them. Where a message's folder lives, and who may send one, is the
+//! them. Those that save what a phone sent also keep the disk's floor
+//! ([`FREE_SPACE_FLOOR`]). Where a message's folder lives, and who may send one, is the
 //! caller's to decide.
 
 #[cfg(unix)]
@@ -37,6 +40,7 @@ pub mod names;
 mod open_under;
 #[cfg(unix)]
 mod owned_read;
+mod space;
 #[cfg(unix)]
 mod tighten;
 
@@ -56,6 +60,7 @@ pub use names::{
 pub use open_under::open_owned_file_under;
 #[cfg(unix)]
 pub use owned_read::read_owned_file;
+pub use space::{FREE_SPACE_FLOOR, free_space, has_room_for, leaves_the_floor};
 #[cfg(unix)]
 pub use tighten::{Tightened, tighten};
 

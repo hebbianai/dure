@@ -22,10 +22,9 @@ hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = fa
 # A picture a message attached as a file goes back to the phone in base64
 # (`attached_picture`).
 base64 = "0.23"
-
-[target.'cfg(unix)'.dependencies]
-# The descriptor walk a picture attached as a file is opened by, and the
-# Dure home's read-only rule (libc only).
+# The descriptor walk a picture attached as a file is opened by (Unix), the
+# Dure home's read-only rule (Unix), and the private folder and disk floor a
+# pasted picture is saved by (`paste`).
 dure-private-files = { path = "../private-files" }
 
 [dev-dependencies]

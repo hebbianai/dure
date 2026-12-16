@@ -80,7 +80,7 @@ pub use catalog::{
     list_sessions_over_ssh, list_sessions_with_facts_over_ssh, source_control_status_over_ssh,
     write_session_input_over_ssh,
 };
-pub use catalog::{conversation, session_resolution};
+pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
 pub use error::{ForwardRefusal, SshTransportError};
