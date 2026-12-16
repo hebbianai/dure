@@ -106,13 +106,8 @@ struct PendingTurnCompletion {
     report: AgentStateReportObservation,
     /// See `ReportArrival::Settled`.
     counts_turn: bool,
-    /// A prompt may stand queued behind the turn, so the end waits for the
-    /// next turn's end or the program's rest (`queued_turn`).
-    held: bool,
-    /// The provider reported work of its own while the end was held. Only
-    /// the end of that work says what it left running, so without one the
-    /// agent is not at rest.
-    went_on: bool,
+    /// Whether prompts queued behind the turn hold the end (`queued_turn`).
+    hold: queued_turn::TurnEndHold,
 }
 
 /// How a provider report reaches the fold.
@@ -1783,7 +1778,7 @@ impl TerminalReplay {
                     // A delivery retry acknowledges the same candidate without
                     // extending its deadline or double-counting it. So does
                     // the same turn's next end, which ends what went on.
-                    pending.went_on = false;
+                    pending.hold.work_ended();
                     return Ok(AgentStateReportFold::NoOp);
                 }
                 let submitted_over = self.submitted_over_completed_turn(&report);
@@ -1823,8 +1818,8 @@ impl TerminalReplay {
                     // the turn the prompt starts may carry the same identity.
                     report.turn_completion_id = None;
                 }
-                let held = self.take_queued_prompts(&report);
-                self.settle_turn_end(report, counts_turn, held, now);
+                let queued = self.take_queued_prompts(&report);
+                self.settle_turn_end(report, counts_turn, queued, now);
                 if acknowledges_input {
                     self.acknowledge_provider_report(true, true);
                 }
@@ -2004,8 +1999,9 @@ impl TerminalReplay {
         if !self.held_end_outlives(&report) {
             self.retire_pending_turn_completion();
         } else if let Some(pending) = self.pending_turn_completion.as_mut() {
-            pending.went_on |=
-                report.activity == AgentRuntimeActivity::Working && !report.background_work;
+            pending.hold.work_reported(
+                report.activity == AgentRuntimeActivity::Working && !report.background_work,
+            );
         }
         if delivered {
             self.remember_report_causality(&report);
@@ -2088,7 +2084,7 @@ impl TerminalReplay {
         if let Some(pending) = self
             .pending_turn_completion
             .as_ref()
-            .filter(|pending| !pending.held)
+            .filter(|pending| !pending.hold.waits_for_program())
         {
             if now < pending.expires_at {
                 // While completion settles, its shorter deadline owns the
@@ -2282,7 +2278,7 @@ impl TerminalReplay {
     }
 
     /// Holds a turn's reported end through the provider's immediate
-    /// successor-turn boundary, or, `held`, until the prompts queued behind
+    /// successor-turn boundary, or, `queued`, until the prompts queued behind
     /// it have run (`queued_turn`). The observation fence authorized
     /// admission; terminal output drawn meanwhile is presentation, not a
     /// second authority over how the turn ended.
@@ -2290,7 +2286,7 @@ impl TerminalReplay {
         &mut self,
         report: AgentStateReportObservation,
         counts_turn: bool,
-        held: bool,
+        queued: bool,
         now: Instant,
     ) {
         self.pending_turn_completion = Some(PendingTurnCompletion {
@@ -2304,16 +2300,17 @@ impl TerminalReplay {
                 ..report
             },
             counts_turn,
-            held,
-            went_on: false,
+            hold: queued_turn::TurnEndHold::of(queued),
         });
     }
 
     /// Folds the pending end of a turn once its wait to settle passed. Any
-    /// state folded since supersedes it. One whose held turn the provider
-    /// reported going on (`went_on`) counts that turn and leaves the agent as
-    /// it is: the work after it was interrupted, which its provider reports
-    /// no more than any other interrupt (`record_controller_interrupt_request`).
+    /// state folded since supersedes an ordinary one; only a later report
+    /// supersedes one that was held (`queued_turn`). A held end whose turn
+    /// the provider reported going on, with no end of that work reported,
+    /// counts that turn and leaves the agent as it is: the work was
+    /// interrupted, which its provider reports no more than any other
+    /// interrupt (`record_controller_interrupt_request`).
     fn fold_settled_turn_end(
         &mut self,
         now: Instant,
@@ -2321,24 +2318,28 @@ impl TerminalReplay {
         let Some(pending) = self.pending_turn_completion.take() else {
             return Ok(None);
         };
-        if self
-            .agent_runtime_state
-            .as_ref()
-            .map(|current| current.revision)
-            != pending.state_revision
+        if !pending.hold.was_held()
+            && self
+                .agent_runtime_state
+                .as_ref()
+                .map(|current| current.revision)
+                != pending.state_revision
         {
             if let Some(completion_id) = pending.report.turn_completion_id {
                 self.accepted_turn_completions.remember(&completion_id);
             }
             return Ok(None);
         }
-        if pending.went_on {
+        if pending.hold.went_on() {
             let Some(current) = &self.agent_runtime_state else {
                 return Ok(None);
             };
             let current = AgentRuntimeObservation::of(current);
             let counts_turn = pending.report.turn_completed;
-            return self.fold_agent_runtime_observation(current, counts_turn, false, now);
+            let counted = self.fold_agent_runtime_observation(current, counts_turn, false, now)?;
+            // With no end pending any more, a prompt the interrupted work
+            // asked ends as at any interrupt (`follow_provider_prompt`).
+            return Ok(self.follow_provider_prompt(false, now)?.or(counted));
         }
         match self.apply_arriving_agent_state_report(
             pending.report,
@@ -2492,8 +2493,10 @@ impl TerminalReplay {
         // A program's status describes the agent that reported it.
         if observation.lifecycle == AgentRuntimeLifecycle::Exited {
             self.program_status.clear();
+            self.forget_queued_prompts();
         } else if agent_started {
             self.program_status.agent_started(now);
+            self.forget_queued_prompts();
             self.first_run_prompt_agent_started(now);
         }
         let projection = AgentRuntimeStateProjection {

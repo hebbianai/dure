@@ -663,6 +663,24 @@ fn a_queued_turn_asks_fails_and_leaves_background_work_as_any_turn_does() {
     session.assert_at_rest_after(1);
 }
 
+/// The person denies the queued turn's approval with Escape. The turn before
+/// counts, and the agent comes to rest as at any approval interrupted.
+#[test]
+fn a_denied_approval_in_the_queued_turn_counts_the_turn_before() {
+    let mut session = Session::new();
+    session.works("turn").program("working").queues_into("turn");
+    session.stops("turn").assert_working_after(0);
+    let mut asks = causal(0, "queued", false);
+    asks.activity = AgentRuntimeActivity::Waiting;
+    asks.attention = AgentRuntimeAttention::ApprovalRequired;
+    session.works("queued").report(asks).program("blocked");
+    session
+        .replay
+        .record_controller_interrupt_request()
+        .unwrap();
+    session.program("idle").settles().assert_at_rest_after(1);
+}
+
 /// Stop of `turn`, which left only prompts scheduled to run later.
 fn scheduled_only(turn: &str) -> AgentStateReportObservation {
     let mut report = left_work(turn);

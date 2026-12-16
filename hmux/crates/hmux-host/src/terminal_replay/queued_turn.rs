@@ -9,7 +9,7 @@
 //!
 //! So where the provider reports ordered events and a prompt was submitted
 //! into a turn while the program said `working`, the end the provider reports
-//! for that turn is held (`PendingTurnCompletion::held`). It waits for the
+//! for that turn is held (`TurnEndHold`). It waits for the
 //! next turn's end, which runs the queue and replaces it, or for the program
 //! to rest (`idle` or `done`) or stop reporting, whichever comes first; then
 //! it settles as any end does and counts its turn. That is the only place the
@@ -35,6 +35,67 @@ use super::{
     AgentStateReportObservation, ProgramStatusState, TerminalReplay, turn_end_settles_at,
 };
 
+/// How the pending end of a turn settles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum TurnEndHold {
+    /// Through the provider's successor-turn boundary: at its deadline,
+    /// unless any state is folded first.
+    Successor,
+    /// Until the turn that runs the prompts queued behind it ends, or the
+    /// program rests. `went_on`: the provider reported work of its own since,
+    /// and only the end of that work says what it left running.
+    Queue { went_on: bool },
+    /// The program rested: at its deadline, whatever state was folded since,
+    /// such as the close of a dialog the queued turn asked. Only a later
+    /// report supersedes it.
+    Rested { went_on: bool },
+}
+
+impl TurnEndHold {
+    pub(super) fn of(queued: bool) -> Self {
+        if queued {
+            Self::Queue { went_on: false }
+        } else {
+            Self::Successor
+        }
+    }
+
+    /// Whether the end waits for the program.
+    pub(super) fn waits_for_program(self) -> bool {
+        matches!(self, Self::Queue { .. })
+    }
+
+    /// Whether the end was held for a queue: any later state only tells of
+    /// the work that followed it.
+    pub(super) fn was_held(self) -> bool {
+        self != Self::Successor
+    }
+
+    /// Whether work of the provider's own followed the held end, and no end
+    /// of it came.
+    pub(super) fn went_on(self) -> bool {
+        matches!(
+            self,
+            Self::Queue { went_on: true } | Self::Rested { went_on: true }
+        )
+    }
+
+    /// The provider reported more of the work that follows the held end.
+    pub(super) fn work_reported(&mut self, foreground_works: bool) {
+        if let Self::Queue { went_on } = self {
+            *went_on |= foreground_works;
+        }
+    }
+
+    /// The held turn ended again under its own identity, which ends what
+    /// went on.
+    pub(super) fn work_ended(&mut self) {
+        if let Self::Queue { went_on } | Self::Rested { went_on } = self {
+            *went_on = false;
+        }
+    }
+}
+
 impl TerminalReplay {
     /// A prompt was submitted. While the program works on a turn, it queues
     /// the prompt: into the running turn, whose end then waits for the turn
@@ -49,9 +110,9 @@ impl TerminalReplay {
         if let Some(pending) = self
             .pending_turn_completion
             .as_mut()
-            .filter(|pending| !pending.held)
+            .filter(|pending| pending.hold == TurnEndHold::Successor)
         {
-            pending.held = true;
+            pending.hold = TurnEndHold::of(true);
         } else if self
             .agent_runtime_state
             .as_ref()
@@ -130,27 +191,25 @@ impl TerminalReplay {
             return;
         }
         self.prompts_queued = false;
-        let revision = self
-            .agent_runtime_state
-            .as_ref()
-            .map(|current| current.revision);
-        if let Some(pending) = self
-            .pending_turn_completion
-            .as_mut()
-            .filter(|pending| pending.held)
-        {
-            pending.held = false;
-            pending.counts_turn = true;
-            pending.expires_at = turn_end_settles_at(now);
-            pending.state_revision = revision;
+        if let Some(pending) = self.pending_turn_completion.as_mut() {
+            if let TurnEndHold::Queue { went_on } = pending.hold {
+                pending.hold = TurnEndHold::Rested { went_on };
+                pending.counts_turn = true;
+                pending.expires_at = turn_end_settles_at(now);
+            }
         }
     }
 
+    /// The agent started or exited: what was queued went with the program.
+    pub(super) fn forget_queued_prompts(&mut self) {
+        self.prompts_queued = false;
+    }
+
     /// Whether a turn's end is held for the prompts queued behind it.
-    pub(super) fn holds_turn_end(&self) -> bool {
+    fn holds_turn_end(&self) -> bool {
         self.pending_turn_completion
             .as_ref()
-            .is_some_and(|pending| pending.held)
+            .is_some_and(|pending| pending.hold.waits_for_program())
     }
 
     /// Whether `observation`, the agent's exit, counts the completed turn
@@ -160,7 +219,7 @@ impl TerminalReplay {
             && self
                 .pending_turn_completion
                 .as_ref()
-                .is_some_and(|pending| pending.held && pending.report.turn_completed)
+                .is_some_and(|pending| pending.hold.was_held() && pending.report.turn_completed)
     }
 }
 

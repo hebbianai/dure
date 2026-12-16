@@ -690,6 +690,9 @@ impl TerminalReplay {
             .is_some_and(|(incoming, current)| incoming.sequence < current.sequence);
         if overtaken {
             self.remember_overtaken_turn_end(&report);
+            // Its turn ended all the same, and took the prompts queued into
+            // it along (`queued_turn`).
+            self.take_queued_prompts(&report);
         }
         if !overtaken || !asks(report.attention) {
             return Ok(AgentStateReportFold::NoOp);
