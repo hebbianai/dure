@@ -90,6 +90,12 @@ struct WorkingDeadline {
     state_revision: u64,
 }
 
+/// When the end of a turn settles that nothing follows from `now` on.
+fn turn_end_settles_at(now: Instant) -> Instant {
+    now.checked_add(Duration::from_millis(IDENTIFIED_TURN_COMPLETION_SETTLE_MS))
+        .unwrap_or(now)
+}
+
 /// A turn's reported end that waits to settle: an identified completion, or a
 /// stop that proves only scheduled work is left (`proves_only_scheduled_work`).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -99,6 +105,12 @@ struct PendingTurnCompletion {
     report: AgentStateReportObservation,
     /// See `ReportArrival::Settled`.
     counts_turn: bool,
+    /// The program may have held a prompt since the turn ended
+    /// (`TerminalReplay::holds_turn_end`), so the end settles with its rest.
+    held: bool,
+    /// The provider reported work of its own since. Only the end of that says
+    /// what it left running, so without one the agent is not at rest.
+    went_on: bool,
 }
 
 /// How a provider report reaches the fold.
@@ -1757,14 +1769,13 @@ impl TerminalReplay {
         }
         if delivered && report.turn_completed {
             if let Some(completion_id) = report.turn_completion_id.as_ref() {
-                if self
-                    .pending_turn_completion
-                    .as_ref()
-                    .and_then(|pending| pending.report.turn_completion_id.as_ref())
-                    == Some(completion_id)
-                {
+                if let Some(pending) = self.pending_turn_completion.as_mut().filter(|pending| {
+                    pending.report.turn_completion_id.as_ref() == Some(completion_id)
+                }) {
                     // A delivery retry acknowledges the same candidate without
-                    // extending its deadline or double-counting it.
+                    // extending its deadline or double-counting it. So does
+                    // the same turn's next end, which ends what went on.
+                    pending.went_on = false;
                     return Ok(AgentStateReportFold::NoOp);
                 }
                 let submitted_over = self.submitted_over_completed_turn(&report);
@@ -1847,7 +1858,11 @@ impl TerminalReplay {
         // it. After any other failure that work still runs and is busy work,
         // and an approval or a question may be its own, which its next
         // report answers.
-        let activity = if seen.reports_only_background_work() && self.stopped_on_its_login() {
+        let ends_past_stop = self.ends_past_a_stopped_turn(&report);
+        let activity = if seen.reports_only_background_work()
+            && self.stopped_on_its_login()
+            && !ends_past_stop
+        {
             AgentRuntimeActivity::Waiting
         } else {
             seen.projected_activity()
@@ -1857,12 +1872,14 @@ impl TerminalReplay {
         // nothing here (`signs_in_at_no_gate`).
         let resolves_gate = self.resolves_current_startup_gate(&report);
         // So does the end of a turn, counted or not, once what it asked may
-        // be answered. Without a sign of that a completion keeps the
-        // episode, as any idle report does.
-        let ends_answered_episode = report.turn_completed && self.attention_may_be_answered();
+        // be answered, or when it went past what stopped the turn before.
+        // Without a sign of that a completion keeps the episode, as any idle
+        // report does.
+        let ends_past_episode =
+            report.turn_completed && (self.attention_may_be_answered() || ends_past_stop);
         let attention = match (activity, seen.attention) {
             (AgentRuntimeActivity::Waiting, AgentRuntimeAttention::None)
-                if resolves_gate || ends_answered_episode =>
+                if resolves_gate || ends_past_episode =>
             {
                 AgentRuntimeAttention::None
             }
@@ -1936,13 +1953,14 @@ impl TerminalReplay {
         // the foreground: a subagent's tool call, or a stop that leaves tasks
         // running, does not show the provider past the confirmation. Only a
         // foreground report that moves on, a completed turn, or the person's
-        // answer settling closes it.
+        // answer settling closes it. The end of a turn closed it when it was
+        // delivered; one open by the time that end settles is newer.
         let previous_sign_in_confirmation = self.sign_in_confirmation;
         self.sign_in_confirmation = if report.resolved_startup_gate.is_some()
             && lifecycle == AgentRuntimeLifecycle::Running
         {
             SignInConfirmation::Open
-        } else if keeps_attention_episode || report.reports_only_background_work() {
+        } else if keeps_attention_episode || report.reports_only_background_work() || !delivered {
             previous_sign_in_confirmation
         } else {
             SignInConfirmation::Closed
@@ -1959,7 +1977,7 @@ impl TerminalReplay {
             .fold_agent_runtime_observation_with_request(
                 observation,
                 asked,
-                arrival.counts_turn(&report),
+                arrival.counts_turn(&report) || (delivered && self.finishes_held_turn(&report)),
                 acknowledges_input,
                 now,
             )
@@ -1967,10 +1985,16 @@ impl TerminalReplay {
                 self.agent_progress = previous_progress;
                 self.sign_in_confirmation = previous_sign_in_confirmation;
             })?;
-        // Every later report supersedes a pending candidate, even when its
-        // activity is unchanged. Retire only after the fallible fold succeeds,
-        // and before the report can say that the candidate's turn goes on.
-        self.retire_pending_turn_completion();
+        // A later report supersedes a pending candidate, even when its
+        // activity is unchanged, unless it tells of work the program held.
+        // Retire only after the fallible fold succeeds, and before the report
+        // can say that the candidate's turn goes on.
+        if !self.held_end_outlives(&report) {
+            self.retire_pending_turn_completion();
+        } else if let Some(pending) = self.pending_turn_completion.as_mut() {
+            pending.went_on |=
+                report.activity == AgentRuntimeActivity::Working && !report.background_work;
+        }
         if delivered {
             self.remember_report_causality(&report);
         }
@@ -2047,37 +2071,20 @@ impl TerminalReplay {
         &mut self,
         now: Instant,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
-        if let Some(pending) = self.pending_turn_completion.as_ref() {
+        if self.holds_turn_end() {
+            // Of the turns that run what the program holds, the end of each
+            // replaces the one before, and the last settles with its rest
+            // (`settle_held_turn_end_from`).
+            if let Some(pending) = self.pending_turn_completion.as_mut() {
+                pending.held = true;
+            }
+        } else if let Some(pending) = self.pending_turn_completion.as_ref() {
             if now < pending.expires_at {
                 // While completion settles, its shorter deadline owns the
                 // state. An older working lease must not publish waiting first.
                 return Ok(None);
             }
-            let pending = self
-                .pending_turn_completion
-                .take()
-                .expect("pending completion was present");
-            if self
-                .agent_runtime_state
-                .as_ref()
-                .map(|current| current.revision)
-                != pending.state_revision
-            {
-                if let Some(completion_id) = pending.report.turn_completion_id {
-                    self.accepted_turn_completions.remember(&completion_id);
-                }
-                return Ok(None);
-            }
-            return match self.apply_arriving_agent_state_report(
-                pending.report,
-                now,
-                ReportArrival::Settled {
-                    counts_turn: pending.counts_turn,
-                },
-            )? {
-                AgentStateReportFold::Applied(projection) => Ok(Some(*projection)),
-                AgentStateReportFold::NoOp | AgentStateReportFold::DroppedExited => Ok(None),
-            };
+            return self.fold_settled_turn_end(now);
         }
         // An answered confirmation of a sign-in ends with its grace, and
         // whatever publishes next shows that.
@@ -2262,7 +2269,8 @@ impl TerminalReplay {
     }
 
     /// Holds a turn's reported end through the provider's immediate
-    /// successor-turn boundary. The observation fence authorized admission;
+    /// successor-turn boundary, or while the program may hold a prompt
+    /// (`holds_turn_end`). The observation fence authorized admission;
     /// terminal output drawn meanwhile is presentation, not a second
     /// authority over how the turn ended.
     fn settle_turn_end(
@@ -2272,9 +2280,7 @@ impl TerminalReplay {
         now: Instant,
     ) {
         self.pending_turn_completion = Some(PendingTurnCompletion {
-            expires_at: now
-                .checked_add(Duration::from_millis(IDENTIFIED_TURN_COMPLETION_SETTLE_MS))
-                .unwrap_or(now),
+            expires_at: turn_end_settles_at(now),
             state_revision: self
                 .agent_runtime_state
                 .as_ref()
@@ -2284,7 +2290,66 @@ impl TerminalReplay {
                 ..report
             },
             counts_turn,
+            held: self.holds_turn_end(),
+            went_on: false,
         });
+    }
+
+    /// The program reported something else of itself at `now`. Once it holds
+    /// no prompt any more, the end it held has its usual wait to settle: a
+    /// prompt sent as the program came to rest begins its turn within that.
+    fn settle_held_turn_end_from(&mut self, now: Instant) {
+        if self.holds_turn_end() {
+            return;
+        }
+        if let Some(pending) = self
+            .pending_turn_completion
+            .as_mut()
+            .filter(|pending| pending.held)
+        {
+            pending.expires_at = turn_end_settles_at(now);
+        }
+    }
+
+    /// Folds the pending end of a turn, if one stands. Anything folded since
+    /// supersedes it, but not one the program held a prompt over, where that
+    /// can be a notice or a dialog of the work that went on. That one counts
+    /// its turn also when a prompt was submitted over it: none follows any
+    /// more (`submitted_over_completed_turn`).
+    fn fold_settled_turn_end(
+        &mut self,
+        now: Instant,
+    ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
+        let Some(pending) = self.pending_turn_completion.take() else {
+            return Ok(None);
+        };
+        let current = self
+            .agent_runtime_state
+            .as_ref()
+            .map(|state| state.revision);
+        if !pending.held && current != pending.state_revision {
+            if let Some(completion_id) = pending.report.turn_completion_id {
+                self.accepted_turn_completions.remember(&completion_id);
+            }
+            return Ok(None);
+        }
+        if pending.went_on {
+            // The turn counts; the work after it was interrupted, which its
+            // provider reports no more than any other interrupt
+            // (`record_controller_interrupt_request`).
+            let Some(current) = &self.agent_runtime_state else {
+                return Ok(None);
+            };
+            let current = AgentRuntimeObservation::of(current);
+            return self.fold_agent_runtime_observation(current, true, false, now);
+        }
+        let arrival = ReportArrival::Settled {
+            counts_turn: pending.counts_turn || pending.held,
+        };
+        match self.apply_arriving_agent_state_report(pending.report, now, arrival)? {
+            AgentStateReportFold::Applied(projection) => Ok(Some(*projection)),
+            AgentStateReportFold::NoOp | AgentStateReportFold::DroppedExited => Ok(None),
+        }
     }
 
     fn retire_pending_turn_completion(&mut self) {

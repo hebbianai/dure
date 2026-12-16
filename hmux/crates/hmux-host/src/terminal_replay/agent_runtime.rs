@@ -150,6 +150,12 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report ends the foreground's turn, whether or not background work
+    /// it started runs on (`work_left_by_turn`).
+    pub(super) fn ends_foreground_turn(&self) -> bool {
+        self.work_left_by_turn().is_some()
+    }
+
     /// The report describes background work alone: a subagent's tool call,
     /// or a stop that leaves tasks running. It says nothing of the
     /// foreground, so it never moves the provider past what the foreground
@@ -490,6 +496,15 @@ impl TerminalReplay {
             && (self.agent_runtime_state.is_some() || self.pending_turn_completion.is_some())
         {
             return Ok(None);
+        }
+        // The turn a held end reports had ended before the provider did.
+        if observation.lifecycle == AgentRuntimeLifecycle::Exited
+            && self
+                .pending_turn_completion
+                .as_ref()
+                .is_some_and(|pending| pending.held)
+        {
+            self.fold_settled_turn_end(now)?;
         }
         let working_observation = observation.activity == AgentRuntimeActivity::Working;
         let controller_submit =
@@ -1098,6 +1113,9 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
+            if submitted == SubmittedInput::Prompt {
+                self.program_status.prompt_submitted();
+            }
             self.note_program_at_submit(pressed_at);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
