@@ -18,7 +18,8 @@ use std::time::Duration;
 use dure_app::{AgentIdV1, AgentInteractionSessionIdV1, AgentTimelineEpochV1};
 use dure_app_sqlite::{AgentTimelineRowKey, SqliteDomainStore};
 use dure_phone_hub::attention::{Episode, EpisodeKind, Heard, Reading};
-use hmux_session_protocol::{AgentRuntimeActivity, AgentRuntimeAttention, AgentRuntimeLifecycle};
+use dure_phone_hub::row_state::{self, ChatActivity};
+use hmux_session_protocol::{AgentRuntimeAttention, AgentRuntimeLifecycle};
 use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 
@@ -176,41 +177,35 @@ pub(super) struct Conversation {
 }
 
 /// A chat agent's state as the attention rule reads it, with its conversation.
-/// The epoch is the desktop's (`src/lib/agents/structuredAgentRuntime.ts`):
+/// The rule is the one the hub's rows read it by (`row_state::chat_reading`),
+/// which the desktop shares (`src/lib/agents/structuredAgentRuntime.ts`):
 /// both name an episode alike, or a phone is told twice.
 pub(super) fn reading(activity: &AgentActivityV1) -> (Reading, Conversation) {
     let conversation = Conversation {
         interaction_session_id: activity.interaction_session_id.clone(),
         timeline_epoch: activity.timeline_epoch.clone(),
     };
-    let reading = Reading {
-        terminal_epoch: format!(
-            "{}:{}",
-            activity.interaction_session_id.as_str(),
-            activity.timeline_epoch.as_str()
-        ),
+    (
+        row_state::chat_reading(&chat_activity(activity)),
+        conversation,
+    )
+}
+
+/// The feed's record of a chat agent, as the hub's rule reads it.
+pub(super) fn chat_activity(activity: &AgentActivityV1) -> ChatActivity {
+    ChatActivity {
+        interaction_session_id: activity.interaction_session_id.as_str().to_owned(),
+        timeline_epoch: activity.timeline_epoch.as_str().to_owned(),
         lifecycle: match activity.lifecycle {
             ActivityLifecycle::Starting => AgentRuntimeLifecycle::Starting,
             ActivityLifecycle::Running => AgentRuntimeLifecycle::Running,
             ActivityLifecycle::Exited => AgentRuntimeLifecycle::Exited,
         },
-        attention: match activity.attention {
-            "approval_required" => AgentRuntimeAttention::ApprovalRequired,
-            "input_required" => AgentRuntimeAttention::InputRequired,
-            "error" => AgentRuntimeAttention::Error,
-            _ => AgentRuntimeAttention::None,
-        },
+        activity: activity.activity.to_owned(),
+        attention: activity.attention.to_owned(),
         attention_id: activity.attention_id.clone(),
-        startup_gate: None,
-        turn_completed_count: activity.turn_completed_sequence.parse().unwrap_or(0),
-        activity: match activity.activity {
-            "working" => AgentRuntimeActivity::Working,
-            _ => AgentRuntimeActivity::Waiting,
-        },
-        input_reason: None,
-        held_prompts: None,
-    };
-    (reading, conversation)
+        turn_completed_sequence: activity.turn_completed_sequence.clone(),
+    }
 }
 
 impl Conversation {

@@ -268,6 +268,56 @@ pub(crate) async fn row_time(
     .map_err(|error| map_sqlx("read_agent_timeline_row_time", error))
 }
 
+/// One row of a conversation's timeline as far as its activity time reads it
+/// (`dure_phone_hub::row_state::chat_activity_at`): the kind of row, a
+/// lifecycle row's state, and when it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTimelineMark {
+    pub kind: String,
+    pub state: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// The newest `limit` rows of one timeline of a conversation, newest first.
+pub(crate) async fn tail_marks(
+    pool: &SqlitePool,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    limit: u32,
+) -> Result<Vec<AgentTimelineMark>, DomainStoreErrorV1> {
+    let rows = sqlx::query(
+        r#"
+        SELECT json_extract(body_json, '$.type') AS kind,
+               json_extract(body_json, '$.state') AS state,
+               created_at_ms
+        FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+        ORDER BY sequence DESC
+        LIMIT ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_timeline_tail_marks", error))?;
+    rows.into_iter()
+        .map(|row| {
+            let corrupt = |error| corrupt_row("agent_timeline_rows", error);
+            Ok(AgentTimelineMark {
+                kind: row
+                    .try_get::<Option<String>, _>("kind")
+                    .map_err(corrupt)?
+                    .unwrap_or_default(),
+                state: row.try_get("state").map_err(corrupt)?,
+                created_at_ms: row.try_get("created_at_ms").map_err(corrupt)?,
+            })
+        })
+        .collect()
+}
+
 /// Reads backwards from the newest row of the current timeline, so it costs
 /// the rows since the last finished turn.
 pub(crate) async fn latest_turn_completed(

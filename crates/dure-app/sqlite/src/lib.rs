@@ -87,7 +87,7 @@ mod workspace_catalog;
 
 pub use agent_recovery::{NativeRecoveryCandidateV1, NativeTerminalAgentV1};
 pub use agent_spawn::AgentSpawnListing;
-pub use agent_timeline::AgentTimelineRowKey;
+pub use agent_timeline::{AgentTimelineMark, AgentTimelineRowKey};
 pub use session_checkout::SessionCheckoutAdmission;
 
 pub use orchestration::{
@@ -184,6 +184,18 @@ impl SqliteDomainStore {
         row: AgentTimelineRowKey<'_>,
     ) -> Result<Option<i64>, DomainStoreErrorV1> {
         agent_timeline::row_time(&self.pool, interaction_session_id, timeline_epoch, row).await
+    }
+
+    /// The newest `limit` rows of one timeline of a conversation, newest
+    /// first, as far as a row's activity time reads them: the desktop dates a
+    /// chat agent's row from the newest page it holds.
+    pub async fn agent_timeline_tail_marks(
+        &self,
+        interaction_session_id: &dure_app::AgentInteractionSessionIdV1,
+        timeline_epoch: &dure_app::AgentTimelineEpochV1,
+        limit: u32,
+    ) -> Result<Vec<AgentTimelineMark>, DomainStoreErrorV1> {
+        agent_timeline::tail_marks(&self.pool, interaction_session_id, timeline_epoch, limit).await
     }
 
     /// Current native binding authorities that name one runtime Session,
