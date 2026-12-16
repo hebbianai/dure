@@ -7,7 +7,9 @@
 
 use super::known_host::entry_of;
 use super::process;
-use super::{Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, SavedHost};
+use super::{
+    Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, RouteDigest, SavedHost,
+};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::path::PathBuf;
@@ -52,7 +54,7 @@ pub(super) struct Resolution {
     pub(super) checks_again_with: Vec<&'static str>,
     /// Whether the host name may have been completed from a search list.
     canonicalizes: bool,
-    proxy: Option<Proxy>,
+    pub(super) proxy: Option<Proxy>,
     /// Whether the `ProxyCommand` hands back a connected descriptor.
     passes_descriptor: bool,
 }
@@ -69,7 +71,7 @@ fn parse(output: &str) -> Result<Resolution, String> {
 }
 
 /// Reads `ssh -G` output, whoever follows the route it names.
-fn read(output: &str) -> Result<Resolution, String> {
+pub(super) fn read(output: &str) -> Result<Resolution, String> {
     let mut host_name = None;
     let mut port = None;
     let mut user = None;
@@ -157,6 +159,7 @@ pub struct PrintedConfig {
     user: String,
     configured: SshEndpoint,
     known_as: String,
+    route_digest: RouteDigest,
     canonicalizes: bool,
     proxied: bool,
     resolution: Resolution,
@@ -168,6 +171,7 @@ impl PrintedConfig {
         let resolution = read(output)?;
         Ok(Self {
             known_as: entry_of(&resolution),
+            route_digest: RouteDigest::of(&resolution),
             user: resolution.user.clone(),
             configured: SshEndpoint {
                 host: resolution.host_name.clone(),
@@ -252,6 +256,7 @@ impl PrintedConfig {
             user: &self.user,
             configured: &self.configured,
             known_as: &self.known_as,
+            route_digest: Some(&self.route_digest),
             proxied: self.proxied,
         }
     }
@@ -368,9 +373,10 @@ pub(super) fn alias(
         port: resolution.port,
     };
     let endpoint = SshEndpoint {
-        host: resolution.host_name,
+        host: resolution.host_name.clone(),
         port: resolution.port,
     };
+    let route_digest = RouteDigest::of(&resolution);
     let proxy = resolution
         .proxy
         .take()
@@ -390,6 +396,7 @@ pub(super) fn alias(
         user: resolution.user,
         configured,
         known_as: known_host.entry.clone(),
+        route_digest: Some(route_digest),
         proxy,
     };
     Ok((destination, known_host))

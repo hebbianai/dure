@@ -47,6 +47,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostDialog.aliasMoved": "SSH 設定のエイリアス「{alias}」の接続先が {previous} からこのアドレスに変わりました。使用するには保存してください。",
 	"ssh.hostDialog.aliasReaches": "現在は同じサーバーに別のアドレス（{address}）で接続しています。",
 	"ssh.hostDialog.aliasRenamed": "SSH 設定のエイリアス「{alias}」は、このアドレスで「{previous}」ではなく「{name}」というサーバーに接続するようになりました。使用するには保存してください。",
+	"ssh.hostDialog.aliasRerouted": "SSH 設定のエイリアス「{alias}」は、別のジャンプホスト、プロキシ、または known_hosts ファイルを経由してこのアドレスに接続するようになったため、同じサーバーかどうかを Dure は確認できません。使用するには保存してください。",
 	"ssh.hostDialog.aliasUnresolved": "SSH 設定で「{alias}」を確認できませんでした。ターミナルで「ssh {alias}」が使えるか確認するか、アドレスを手動で入力してください。",
 	"ssh.hostDialog.aliasUnsupported": "「{alias}」は別のホストまたはプロキシ（{route}）を経由して接続しますが、このコンピューターの Dure はまだ対応していません。直接接続できるアドレスを入力してください。",
 	"ssh.hostDialog.auth": "認証",

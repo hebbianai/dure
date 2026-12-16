@@ -29,6 +29,11 @@ pub enum SshTransportError {
         now: String,
         saved: String,
     },
+    /// The alias still leads to the address and machine name the Host was
+    /// saved with, but through another jump host or proxy, or with its key
+    /// checked in other known_hosts files, and nothing proves it is the same
+    /// machine.
+    AliasRerouted { alias: String, saved: String },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -104,6 +109,12 @@ impl fmt::Display for SshTransportError {
                 formatter,
                 "\u{201c}{alias}\u{201d} in the SSH config now leads to {now}, but this Host was \
                  saved as {saved}. Edit the Host to check the new address and save it"
+            ),
+            Self::AliasRerouted { alias, saved } => write!(
+                formatter,
+                "\u{201c}{alias}\u{201d} in the SSH config now reaches {saved} through another \
+                 jump host or proxy, or checks its key in other known_hosts files, and Dure \
+                 can't tell it is the same server. Edit the Host to check it and save it"
             ),
             Self::HostKeyRejected {
                 target,
@@ -191,6 +202,7 @@ impl SshTransportError {
             Self::Route { .. } => "hmux_ssh_route_unavailable",
             Self::AliasLost { .. } => "hmux_ssh_alias_lost",
             Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
+            Self::AliasRerouted { .. } => "hmux_ssh_alias_rerouted",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

@@ -47,6 +47,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.hostDialog.aliasMoved": "The SSH config alias “{alias}” now leads here instead of {previous}. Save to use this address.",
 	"ssh.hostDialog.aliasReaches": "Right now it reaches the same server at {address}.",
 	"ssh.hostDialog.aliasRenamed": "The SSH config alias “{alias}” now expects a server known as “{name}” here instead of “{previous}”. Save to use it.",
+	"ssh.hostDialog.aliasRerouted": "The SSH config alias “{alias}” now reaches this address through another jump host, proxy or known_hosts file, so Dure can't tell it's the same server. Save to use it.",
 	"ssh.hostDialog.aliasUnresolved": "Dure couldn't look up “{alias}” in the SSH config. Check that “ssh {alias}” works in a terminal, or enter the address by hand.",
 	"ssh.hostDialog.aliasUnsupported": "“{alias}” connects through another host or a proxy ({route}), which Dure can't do on this computer yet. Enter an address it can reach directly.",
 	"ssh.hostDialog.auth": "Authentication",

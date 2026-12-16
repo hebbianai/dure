@@ -7,13 +7,14 @@
 
 use super::accepted::DureKeys;
 use super::refusal::ssh_host_refusal;
-use super::route::{saved_host, Local, SshConfigAliasHost};
+use super::route::{saved_alias, saved_host, Local, RouteLearned, SshConfigAliasHost};
 use super::target::SshTargetRequest;
 use super::trust::KeyQuestion;
 use super::{connect_from, exec_on, known_hosts, SshOptions};
 use crate::remote_hmux::build_config_from;
 use hmux_ssh_transport::{
-    execute_bounded_over_ssh, OpenSsh, OtherHostKey, RejectedKey, ShownKey, SshEndpoint,
+    execute_bounded_over_ssh, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, ShownKey,
+    SshEndpoint,
 };
 use serde_json::json;
 use std::net::{TcpListener, TcpStream};
@@ -322,6 +323,7 @@ impl Lab {
             host_key_fingerprints: Vec::new(),
             ssh_config_alias: alias.map(str::to_string),
             known_hosts_name: None,
+            route_digest: None,
         }
     }
 
@@ -342,6 +344,7 @@ impl Lab {
             host_key_fingerprints: pins,
             ssh_config_alias: opts.ssh_config_alias.clone(),
             known_hosts_name: opts.known_hosts_name.clone(),
+            route_digest: opts.route_digest.clone(),
         };
         let mut config = build_config_from(&request, &self.local())?;
         config.command = "printf routed".into();
@@ -473,7 +476,11 @@ fn a_host_trusted_for_remote_hmux_is_trusted_by_every_libssh2_connection() {
     };
     // Never trusted: the remote Hmux trust command and libssh2 refuse alike.
     let user = current_username();
-    let saved = saved_host(&direct, &user, Some("db-trust"), None);
+    let named = SavedAlias {
+        known_as: Some("db-trust"),
+        route_digest: None,
+    };
+    let saved = saved_host(&direct, &user, named, None);
     let russh = local.host_fingerprints(saved, None).unwrap_err();
     let libssh2 = lab.run(&lab.direct()).unwrap_err();
     assert_eq!(russh, libssh2);
@@ -511,7 +518,7 @@ fn a_host_known_only_by_its_rsa_key_is_asked_for_that_key() {
         host: "127.0.0.1".into(),
         port: lab.port,
     };
-    let saved = saved_host(&endpoint, "", None, None);
+    let saved = saved_host(&endpoint, "", SavedAlias::default(), None);
     let pins = lab.local().host_fingerprints(saved, None).unwrap();
     assert_eq!(
         known_hosts::types_of(&pins, || panic!("the lookup knows the type")),
@@ -657,7 +664,7 @@ fn another_key_type_is_a_changed_key_only_where_it_was_asked_for_first() {
     let opts = lab.direct();
     let endpoint = SshEndpoint { host: opts.host.clone(), port: lab.port };
     lab.trust(&[(&format!("[127.0.0.1]:{}", lab.port), "host_rsa")]);
-    let saved = saved_host(&endpoint, &opts.user, None, opts.auth.as_deref());
+    let saved = saved_host(&endpoint, &opts.user, SavedAlias::default(), opts.auth.as_deref());
     let openssh = lab.local().openssh;
     let (_, known_host) = openssh.locate(saved, None, Duration::from_secs(10)).unwrap();
     let shown = ShownKey {
@@ -814,14 +821,14 @@ fn a_hashed_entry_is_found_for_a_name_in_another_case() {
     };
     let refusal = lab
         .local()
-        .host_fingerprints(saved_host(&endpoint, "", None, None), None)
+        .host_fingerprints(saved_host(&endpoint, "", SavedAlias::default(), None), None)
         .unwrap_err();
     lab.follow(&refusal);
     let enrolled = std::fs::read_to_string(lab.known_hosts()).unwrap();
     assert!(enrolled.contains("\n|1|"), "{enrolled}");
     assert_eq!(
         lab.local()
-            .host_fingerprints(saved_host(&endpoint, "", None, None), None)
+            .host_fingerprints(saved_host(&endpoint, "", SavedAlias::default(), None), None)
             .unwrap()
             .len(),
         1
@@ -1009,12 +1016,20 @@ fn alias_report(lab: &Lab, opts: &SshOptions) -> serde_json::Value {
         user: opts.user.clone(),
         auth: opts.auth.clone().unwrap(),
         known_hosts_name: opts.known_hosts_name.clone(),
+        route_digest: opts.route_digest.clone(),
     };
     let alias = opts.ssh_config_alias.as_deref().unwrap();
     serde_json::to_value(lab.local().alias_route(alias, Some(&saved)).unwrap()).unwrap()
 }
 
 fn assert_asks(lab: &Lab, opts: &SshOptions) {
+    let next = "Edit the Host to check the new address and save it";
+    assert_asks_saying(lab, opts, "now leads to", next);
+}
+
+/// Both clients and the Host dialog refuse `opts`, saying `what` and `next`,
+/// before anything logs in.
+fn assert_asks_saying(lab: &Lab, opts: &SshOptions, what: &str, next: &str) {
     let logins = lab.logins();
     for refusal in [
         lab.run(opts).unwrap_err(),
@@ -1026,18 +1041,14 @@ fn assert_asks(lab: &Lab, opts: &SshOptions) {
                         port: opts.port.unwrap(),
                     },
                     &opts.user,
-                    opts.known_hosts_name.as_deref(),
+                    saved_alias(&opts.known_hosts_name, &opts.route_digest),
                     opts.auth.as_deref(),
                 ),
                 opts.ssh_config_alias.as_deref(),
             )
             .unwrap_err(),
     ] {
-        assert!(
-            refusal.contains("now leads to")
-                && refusal.contains("Edit the Host to check the new address and save it"),
-            "{refusal}"
-        );
+        assert!(refusal.contains(what) && refusal.contains(next), "{refusal}");
     }
     assert_eq!(alias_report(lab, opts)["accepted"], false);
     assert_eq!(lab.logins(), logins);
@@ -1100,8 +1111,8 @@ fn a_key_login_follows_its_alias_to_another_address_of_the_same_machine() {
         host: roaming.host.clone(),
         port: lab.port,
     };
-    let name = roaming.known_hosts_name.as_deref();
-    let saved = saved_host(&endpoint, &roaming.user, name, None);
+    let alias = saved_alias(&roaming.known_hosts_name, &roaming.route_digest);
+    let saved = saved_host(&endpoint, &roaming.user, alias, None);
     let pins = lab.local().host_fingerprints(saved, Some("roaming")).unwrap();
     assert_eq!(pins, [lab.pin("other_key")]);
     assert_eq!(lab.logins(), logins);
@@ -1216,6 +1227,198 @@ fn two_nodes_under_one_known_hosts_name_are_two_machines() {
     }
 }
 
+/// What the Host dialog saves for `opts`: the route its alias takes now.
+fn with_route(lab: &Lab, opts: SshOptions) -> SshOptions {
+    let route_digest = alias_report(lab, &opts)["routeDigest"].as_str().map(str::to_string);
+    assert!(route_digest.is_some());
+    SshOptions {
+        route_digest,
+        ..opts
+    }
+}
+
+/// The alias `site`, to the lab's own address and known as `db`, with
+/// `route` lines of its own.
+fn configure_site(lab: &Lab, route: &str) {
+    lab.configure(&format!(
+        "Host site\n HostName 127.0.0.1\n Port {}\n User {}\n HostKeyAlias db\n{route}",
+        lab.port,
+        current_username()
+    ));
+}
+
+fn site(lab: &Lab) -> SshOptions {
+    let opts = lab.options("127.0.0.1", lab.port, &current_username(), Some("site"));
+    known_as(opts, "db")
+}
+
+/// A route that keeps `site`'s address and name but reaches `server` through
+/// the lab's jump host, as another site's jump host would.
+fn through_another_jump_host(lab: &Lab, server: &Lab) -> String {
+    let config = lab.home().join(".ssh").join("config");
+    format!(
+        " ProxyCommand ssh -F {} -W 127.0.0.1:{} jump",
+        config.display(),
+        server.port
+    )
+}
+
+const ASK_AGAIN: &str = "Edit the Host to check it and save it";
+
+/// The accepted limit of #1218, closed by #1642: both servers' keys are
+/// trusted by hand under one name, and only the jump host tells them apart.
+#[test]
+fn another_server_behind_another_jump_host_is_asked_about_when_both_are_trusted() {
+    let (lab, other) = (Lab::start(), Lab::start());
+    std::fs::copy(lab.path("client_key.pub"), other.path("authorized_keys")).unwrap();
+    std::fs::copy(other.path("host_key.pub"), lab.path("node_key.pub")).unwrap();
+    lab.trust(&[("db", "host_key"), ("db", "node_key")]);
+    configure_site(&lab, " ProxyJump jump");
+    let saved = with_route(&lab, site(&lab));
+    let both = || vec![lab.pin("host_key"), lab.pin("node_key")];
+
+    configure_site(&lab, &through_another_jump_host(&lab, &other));
+    // Nothing was presented yet, and the name holds two keys of one type.
+    for opts in [saved.clone(), with_password(saved.clone())] {
+        assert_asks_saying(&lab, &opts, "through another jump host or proxy", ASK_AGAIN);
+    }
+    let russh = lab.run_russh(&saved, both()).unwrap_err();
+    assert!(russh.contains("through another jump host"), "{russh}");
+
+    // The saved server presented its key where the Host was saved.
+    configure_site(&lab, " ProxyJump jump");
+    assert_eq!(lab.run(&saved).unwrap(), "routed");
+    configure_site(&lab, &through_another_jump_host(&lab, &other));
+    for refusal in [
+        lab.run(&saved).unwrap_err(),
+        lab.run(&with_password(saved.clone())).unwrap_err(),
+        lab.run_russh(&saved, both()).unwrap_err(),
+    ] {
+        assert!(refusal.contains("through another jump host"), "{refusal}");
+    }
+    assert_eq!(alias_report(&lab, &saved)["accepted"], false);
+    assert_eq!(other.logins(), 0);
+
+    // Saving the Host with the new route accepts the other server.
+    let resaved = with_route(&lab, saved);
+    assert_eq!(lab.run(&resaved).unwrap(), "routed");
+    assert_eq!(other.logins(), 1);
+}
+
+/// A config that adds a jump host only when away from the server's network.
+#[test]
+fn a_jump_host_used_only_when_away_reaches_the_same_server_without_a_question() {
+    let lab = Lab::start();
+    lab.trust(&[("db", "host_key")]);
+    configure_site(&lab, "");
+    let saved = with_route(&lab, site(&lab));
+    configure_site(&lab, " ProxyJump jump");
+    for opts in [saved.clone(), with_password(saved.clone())] {
+        assert_eq!(alias_report(&lab, &opts)["accepted"], true);
+        let endpoint = SshEndpoint {
+            host: opts.host.clone(),
+            port: lab.port,
+        };
+        let alias = saved_alias(&opts.known_hosts_name, &opts.route_digest);
+        let saved = saved_host(&endpoint, &opts.user, alias, opts.auth.as_deref());
+        let pins = lab.local().host_fingerprints(saved, Some("site")).unwrap();
+        assert_eq!(pins, [lab.pin("host_key")]);
+    }
+    assert_eq!(lab.run(&saved).unwrap(), "routed");
+    let pins = vec![lab.pin("host_key")];
+    assert_eq!(lab.run_russh(&saved, pins).unwrap(), "routed");
+}
+
+/// Such as a known_hosts file per site, chosen with the jump host.
+#[test]
+fn keys_in_other_known_hosts_files_prove_the_server_only_once_it_presented_its_key() {
+    let lab = Lab::start();
+    lab.trust(&[("db", "host_key")]);
+    configure_site(&lab, "");
+    let saved = with_route(&lab, site(&lab));
+    let elsewhere = lab.path("site_known_hosts");
+    std::fs::write(&elsewhere, format!("db {}\n", lab.key_line("host_key"))).unwrap();
+    std::fs::set_permissions(&elsewhere, PermissionsExt::from_mode(0o600)).unwrap();
+    let other_files = format!(" UserKnownHostsFile {}", elsewhere.display());
+
+    configure_site(&lab, &other_files);
+    assert_asks_saying(&lab, &saved, "checks its key in other known_hosts files", ASK_AGAIN);
+    let pins = || vec![lab.pin("host_key")];
+    let russh = lab.run_russh(&saved, pins()).unwrap_err();
+    assert!(russh.contains("other known_hosts files"), "{russh}");
+
+    configure_site(&lab, "");
+    assert_eq!(lab.run(&saved).unwrap(), "routed");
+    configure_site(&lab, &other_files);
+    assert_eq!(lab.run(&saved).unwrap(), "routed");
+    assert_eq!(lab.run_russh(&saved, pins()).unwrap(), "routed");
+}
+
+/// Every route a connection learns in this test process.
+fn learned_at(lab: &Lab) -> Vec<serde_json::Value> {
+    use std::sync::Mutex;
+    static LEARNED: Mutex<Vec<hmux_ssh_transport::LearnedRoute>> = Mutex::new(Vec::new());
+    hmux_ssh_transport::tell_learned_routes_to(|learned| {
+        LEARNED.lock().unwrap().push(learned.clone());
+    });
+    let learned = LEARNED.lock().unwrap();
+    learned
+        .iter()
+        .filter(|learned| learned.port == lab.port)
+        .map(|learned| serde_json::to_value(RouteLearned::from(learned)).unwrap())
+        .collect()
+}
+
+/// The lead's rule on #1642 for Hosts saved before route digests: the route
+/// is recorded only from a connection that reached the saved place at a key
+/// Dure pins for the Host there.
+#[test]
+fn a_host_saved_without_a_route_learns_it_only_at_a_pinned_key_where_saved() {
+    let lab = Lab::start();
+    configure_site(&lab, " ProxyJump jump");
+    let old = site(&lab);
+    assert!(learned_at(&lab).is_empty());
+    let route = alias_report(&lab, &old)["routeDigest"].clone();
+
+    // A stranger at the saved place teaches nothing.
+    lab.trust(&[("db", "other_key")]);
+    assert!(lab.run(&old).is_err());
+    let pins = vec![lab.pin("other_key")];
+    assert!(lab.run_russh(&old, pins).is_err());
+    assert!(learned_at(&lab).is_empty());
+
+    // Neither does another address of the same machine.
+    lab.trust(&[("db", "host_key")]);
+    lab.configure(&format!(
+        "Host site\n HostName localhost\n Port {}\n User {}\n HostKeyAlias db\n ProxyJump jump",
+        lab.port,
+        current_username()
+    ));
+    assert_eq!(lab.run(&old).unwrap(), "routed");
+    assert!(learned_at(&lab).is_empty());
+
+    // The saved machine at its pinned key, over either client.
+    configure_site(&lab, " ProxyJump jump");
+    assert_eq!(lab.run(&old).unwrap(), "routed");
+    let pins = vec![lab.pin("host_key")];
+    assert_eq!(lab.run_russh(&old, pins.clone()).unwrap(), "routed");
+    let expected = json!({
+        "sshConfigAlias": "site",
+        "host": "127.0.0.1",
+        "port": lab.port,
+        "user": current_username(),
+        "knownHostsName": "db",
+        "routeDigest": route,
+    });
+    assert_eq!(learned_at(&lab), [expected.clone(), expected]);
+
+    // A Host saved with a route has nothing to learn.
+    let routed = with_route(&lab, old);
+    assert_eq!(lab.run(&routed).unwrap(), "routed");
+    assert_eq!(lab.run_russh(&routed, pins).unwrap(), "routed");
+    assert_eq!(learned_at(&lab).len(), 2);
+}
+
 /// Such as another machine that got its address for a while.
 #[test]
 fn a_stranger_at_the_saved_address_does_not_become_the_saved_machine() {
@@ -1293,6 +1496,7 @@ fn asked(opts: &SshOptions) -> serde_json::Value {
         "auth": opts.auth.as_deref().unwrap_or("auto"),
         "sshConfigAlias": opts.ssh_config_alias,
         "knownHostsName": opts.known_hosts_name,
+        "routeDigest": opts.route_digest,
     })
 }
 
@@ -1555,7 +1759,8 @@ fn a_fingerprint_given_first_is_trusted_by_every_connection() {
         port: lab.port,
     };
     let user = current_username();
-    let pins = lab.local().host_fingerprints(saved_host(&endpoint, &user, None, None), None).unwrap();
+    let saved = saved_host(&endpoint, &user, SavedAlias::default(), None);
+    let pins = lab.local().host_fingerprints(saved, None).unwrap();
     assert_eq!(pins, [lab.pin("host_key")]);
     assert_eq!(lab.run_russh(&opts, pins).unwrap(), "routed");
     let keys = serde_json::to_value(lab.local().trusted_keys(&question(&opts))).unwrap();

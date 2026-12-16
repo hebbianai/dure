@@ -12,7 +12,11 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { t } from "@/lib/i18n";
-import { canFollowAlias, resolveSshConfigAlias } from "./sshConfigAliasRoute";
+import {
+	canFollowAlias,
+	resolveSshConfigAlias,
+	sshAliasChange,
+} from "./sshConfigAliasRoute";
 
 const address = {
 	host: "10.0.0.5",
@@ -33,6 +37,20 @@ beforeEach(() => {
 	mocks.sshConfigAliasRoute.mockReset();
 });
 
+describe("sshAliasChange", () => {
+	const saved = { ...address, routeDigest: "site-a.files" };
+
+	it("names what differs, the address first", () => {
+		expect(sshAliasChange(saved, { ...saved, host: "10.0.0.9" })).toBe("address");
+		expect(sshAliasChange(saved, { ...saved, knownHostsName: "db-b" })).toBe("name");
+		// Only another jump host, proxy or known_hosts file.
+		expect(sshAliasChange(saved, { ...saved, routeDigest: "site-b.files" })).toBe("route");
+		// A Host saved without a route compares none.
+		const { routeDigest: _, ...unrouted } = saved;
+		expect(sshAliasChange(unrouted, saved)).toBe("name");
+	});
+});
+
 describe("resolveSshConfigAlias", () => {
 	let warn: ReturnType<typeof vi.spyOn>;
 	beforeEach(() => {
@@ -44,10 +62,11 @@ describe("resolveSshConfigAlias", () => {
 		mocks.sshConfigAliasRoute.mockResolvedValue({
 			...report,
 			route: "ProxyJump bastion",
+			routeDigest: "route.files",
 		});
 		const saved = { ...address, auth: "auto" as const };
 		await expect(resolveSshConfigAlias("db.corp", saved)).resolves.toEqual({
-			address,
+			address: { ...address, routeDigest: "route.files" },
 			accepted: true,
 		});
 		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith("db.corp", saved);

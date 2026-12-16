@@ -17,6 +17,8 @@ export interface TrustedSshTargetV1 {
 	readonly sshConfigAlias?: string;
 	/** The known_hosts name of the machine it led to when the Host was saved. */
 	readonly knownHostsName?: string;
+	/** How the alias reached that machine then. */
+	readonly routeDigest?: string;
 }
 
 const TARGET_KEYS = [
@@ -31,6 +33,7 @@ const TARGET_KEYS = [
 	"hostKeyFingerprints",
 	"sshConfigAlias",
 	"knownHostsName",
+	"routeDigest",
 ] as const satisfies readonly (keyof TrustedSshTargetV1)[];
 
 const optionalText = (value: unknown): value is string | undefined =>
@@ -57,6 +60,7 @@ export function parseTrustedSshTargetV1(
 		!optionalText(value.keyPath) ||
 		!optionalText(value.sshConfigAlias) ||
 		!optionalText(value.knownHostsName) ||
+		!optionalText(value.routeDigest) ||
 		!Array.isArray(fingerprints) ||
 		fingerprints.length === 0 ||
 		!fingerprints.every(nonEmptyString)
@@ -75,5 +79,6 @@ export function parseTrustedSshTargetV1(
 		hostKeyFingerprints: [...fingerprints],
 		...(value.sshConfigAlias ? { sshConfigAlias: value.sshConfigAlias } : {}),
 		...(value.knownHostsName ? { knownHostsName: value.knownHostsName } : {}),
+		...(value.routeDigest ? { routeDigest: value.routeDigest } : {}),
 	};
 }

@@ -47,6 +47,7 @@ export const ssh: Record<string, string> = {
 	"ssh.hostDialog.aliasMoved": "SSH 설정의 별칭({alias})이 {previous} 대신 이 주소로 연결됩니다. 저장하면 이 주소를 사용합니다.",
 	"ssh.hostDialog.aliasReaches": "지금은 같은 서버에 다른 주소({address})로 연결됩니다.",
 	"ssh.hostDialog.aliasRenamed": "SSH 설정의 별칭({alias})이 이제 이 주소에서 ‘{previous}’ 대신 ‘{name}’ 서버에 연결됩니다. 저장하면 이 서버를 사용합니다.",
+	"ssh.hostDialog.aliasRerouted": "SSH 설정의 별칭({alias})이 이제 다른 점프 호스트, 프록시 또는 known_hosts 파일을 거쳐 이 주소에 연결되므로, Dure가 같은 서버인지 확인할 수 없습니다. 저장하면 이 경로를 사용합니다.",
 	"ssh.hostDialog.aliasUnresolved": "SSH 설정에서 별칭({alias})을 확인하지 못했습니다. 터미널에서 ‘ssh {alias}’로 연결되는지 확인하거나 주소를 직접 입력하세요.",
 	"ssh.hostDialog.aliasUnsupported": "별칭({alias})은 다른 호스트나 프록시({route})를 거쳐 연결되는데, 이 컴퓨터의 Dure는 아직 이 방식을 지원하지 않습니다. 바로 연결할 수 있는 주소를 입력하세요.",
 	"ssh.hostDialog.auth": "인증",

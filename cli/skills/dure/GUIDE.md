@@ -937,11 +937,20 @@ address, port and user OpenSSH names. When the SSH config later leads to another
 address of the same server, a Host that logs in with an agent or key follows it:
 the user must be the same, and the server must present the host key it presented
 where the Host was saved (two cloned servers with one host key can't be told
-apart). Anything else, and every change for a Host with a saved password, is
-refused until the person opens the Host in Dure, checks the new address and
-saves it. That includes another `HostKeyAlias` at the same address. A change of
-only the jump host is not noticed when both servers' keys are trusted under the
-same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
+apart). Anything else, and any other address or known_hosts name for a Host
+with a saved password, is refused until the person opens the Host in Dure,
+checks the new address and saves it. That includes another `HostKeyAlias` at
+the same address. The Host is also saved with digests of the alias's route (its
+`ProxyJump` or `ProxyCommand` as `ssh -G` prints it) and of the known_hosts
+files the key is checked in. When only those change, a Host, also one with a
+saved password, goes on only to the same server: the one that presented its key
+where the Host was saved or, while the known_hosts files are the same ones, the
+one holding the only key of its type under the saved name. Otherwise Dure asks
+in the same way. The digest covers the `ProxyJump` text, not where a jump host's own alias
+leads. A Host saved before Dure kept the digest records it on its first
+connection that reaches the saved address at a key Dure pins for it; until
+then, a change of only the jump host is not noticed when both servers' keys
+are trusted under the same known_hosts name. The jump hosts Dure starts must already be in
 `known_hosts`, and nothing prompts. A `ProxyCommand` runs as
 written, so for that route the endpoint's own pinned key is the guarantee.
 Every connection checks the endpoint's key against `known_hosts`, under the

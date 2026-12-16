@@ -6,6 +6,7 @@ import {
 } from "@/lib/ipc";
 import {
 	type SshHostPlace,
+	sameSshHostAddress,
 	sshConfigRoute,
 } from "@/lib/ssh/sshConfigRegistration";
 import type { SshHostConfig } from "@/types";
@@ -68,8 +69,31 @@ export async function resolveSshConfigAlias(
 			report.refusal,
 		);
 	}
-	const { host, port, user, knownHostsName, accepted } = report;
-	return { address: { host, port, user, knownHostsName }, accepted };
+	const { host, port, user, knownHostsName, routeDigest, accepted } = report;
+	return {
+		address: {
+			host,
+			port,
+			user,
+			knownHostsName,
+			...(routeDigest ? { routeDigest } : {}),
+		},
+		accepted,
+	};
+}
+
+/** What differs between where the alias of a Host saved at `saved` leads
+ *  `now` and where it led then, for an alias connections don't follow there:
+ *  the address, the name of the machine there, or only the way the alias
+ *  reaches it (a jump host, a proxy or the known_hosts files). A Host saved
+ *  without a route has only the first two to compare. */
+export function sshAliasChange(
+	saved: SshHostPlace,
+	now: SshHostPlace,
+): "address" | "name" | "route" {
+	if (!sameSshHostAddress(saved, now)) return "address";
+	const sameName = saved.knownHostsName === now.knownHostsName;
+	return sameName && saved.routeDigest !== undefined ? "route" : "name";
 }
 
 /** Whether Dure takes a command for the Host to where `ssh` would. `port` is

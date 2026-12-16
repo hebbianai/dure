@@ -11,8 +11,9 @@ use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, OpenSsh, Place,
-    RejectedKey, RouteProcess, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
+    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, OpenSsh,
+    Presentation, RejectedKey, RouteProcess, SavedAlias, SavedHost, ShownKey, SshEndpoint,
+    SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -32,19 +33,31 @@ const HOST_KEY_PREFERENCE: [&str; 6] = [
     "rsa-sha2-256",
 ];
 
-/// The Host a request describes, which was saved with the known_hosts name
-/// `known_as` and logs in with `auth`.
+/// The Host a request describes, which saved what it `reached` through its
+/// SSH config alias and logs in with `auth`.
 pub(crate) fn saved_host<'a>(
     endpoint: &'a SshEndpoint,
     user: &'a str,
-    known_as: Option<&'a str>,
+    reached: SavedAlias<'a>,
     auth: Option<&str>,
 ) -> SavedHost<'a> {
     SavedHost {
         endpoint,
         user,
-        known_as,
+        reached,
         sends_password: auth == Some("password"),
+    }
+}
+
+/// What a request carries about the machine a Host's SSH config alias led to
+/// when it was saved: its known_hosts name and how the alias reached it.
+pub(crate) fn saved_alias<'a>(
+    known_hosts_name: &'a Option<String>,
+    route_digest: &'a Option<String>,
+) -> SavedAlias<'a> {
+    SavedAlias {
+        known_as: known_hosts_name.as_deref(),
+        route_digest: route_digest.as_deref(),
     }
 }
 
@@ -104,7 +117,7 @@ impl Local {
             .map_err(|error| error.to_string())?;
         let mut same_machine = None;
         if let Some(alias) = ssh_config_alias.filter(|_| !destination.is_where_saved(saved)) {
-            let keys = self.keys_of_saved_machine(saved, alias, &known_host)?;
+            let keys = self.keys_of_saved_machine(saved, alias, &destination, &known_host)?;
             if keys.is_empty() {
                 return Err(destination.moved(alias, saved).to_string());
             }
@@ -119,19 +132,25 @@ impl Local {
 
     /// The keys trusted for `now` that tell the machine the Host was saved
     /// with: the one it presented there, or, before it did, those filed under
-    /// the name it was saved with. What the configuration says is not enough,
-    /// also not a `HostKeyAlias`. Fails for a machine whose key is not trusted
-    /// at all, with the way to enrol it.
+    /// the name it was saved with, in the known_hosts files it was saved with.
+    /// What the configuration says is not enough, also not a `HostKeyAlias`.
+    /// Fails for a machine whose key is not trusted at all, with the way to
+    /// enrol it.
     fn keys_of_saved_machine(
         &self,
         saved: SavedHost<'_>,
         alias: &str,
+        destination: &Destination,
         now: &KnownHost,
     ) -> Result<Vec<String>, String> {
         let mut keys = known_hosts::fingerprints(now)?;
         let saved_keys = match saved.place(alias).presented() {
             Some(key) => vec![key],
-            None => known_hosts::keys_of_one_machine(&saved.name(), now),
+            None if destination.reads_saved_known_hosts(saved) => {
+                known_hosts::keys_of_one_machine(&saved.name(), now)
+            }
+            // Keys in other files say nothing about the saved machine.
+            None => Vec::new(),
         };
         keys.retain(|key| saved_keys.contains(key));
         Ok(keys)
@@ -211,8 +230,8 @@ pub(super) struct Attached {
     /// The refusal of another machine, where an alias leads to another place
     /// than the Host was saved with.
     moved: Option<String>,
-    /// Where the alias leads, to record the key that is presented there.
-    place: Option<Place>,
+    /// What is noted about the key presented at the end of the alias.
+    presentation: Option<Presentation>,
     known_host: KnownHost,
     /// The host key algorithms the session asks for, in their order.
     asked: Vec<&'static str>,
@@ -235,9 +254,8 @@ impl Attached {
             .ok_or_else(|| "ssh host key is unavailable after handshake".to_string())?;
         let fingerprint = super::host_key_fingerprint(key);
         let pinned = self.pins.contains(&fingerprint);
-        // A stranger that answers where the Host was saved is not its machine.
-        if let Some(place) = self.place.as_ref().filter(|_| pinned || self.moved.is_some()) {
-            place.record_presented(&fingerprint);
+        if let Some(presentation) = &self.presentation {
+            presentation.note(&fingerprint, pinned);
         }
         if pinned {
             return Ok(());
@@ -286,7 +304,7 @@ pub(super) fn attach(
     let saved = saved_host(
         &endpoint,
         &opts.user,
-        opts.known_hosts_name.as_deref(),
+        saved_alias(&opts.known_hosts_name, &opts.route_digest),
         opts.auth.as_deref(),
     );
     let alias = opts.ssh_config_alias.as_deref();
@@ -303,7 +321,7 @@ pub(super) fn attach(
     local.retire_superseded(&located.known_host);
     let moved = located.same_machine.as_ref().and(alias);
     let moved = moved.map(|alias| located.destination.moved(alias, saved).to_string());
-    let place = alias.map(|alias| located.destination.place(alias));
+    let presentation = alias.map(|alias| located.destination.presentation(alias, saved));
     let Located {
         mut destination,
         known_host,
@@ -322,7 +340,7 @@ pub(super) fn attach(
         ),
         pins,
         moved,
-        place,
+        presentation,
         known_host,
         asked,
         user: destination.user,
@@ -452,6 +470,8 @@ pub(crate) struct SshConfigAliasHost {
     pub(super) user: String,
     pub(super) auth: String,
     pub(super) known_hosts_name: Option<String>,
+    #[serde(default)]
+    pub(super) route_digest: Option<String>,
 }
 
 /// What a Host that follows an alias is saved with.
@@ -464,6 +484,9 @@ pub(crate) struct SshConfigAliasRoute {
     user: String,
     /// The name its key is filed under. A Host is saved with it too.
     known_hosts_name: String,
+    /// How the alias reaches it ([`hmux_ssh_transport::RouteDigest`]). A Host
+    /// is saved with it too. It never leaves this computer.
+    route_digest: Option<String>,
     /// Whether connections to the saved Host go there ([`Local::locate`]), or
     /// wait until the person has saved that address.
     accepted: bool,
@@ -513,8 +536,8 @@ impl Local {
                 host: saved.host.clone(),
                 port: saved.port,
             };
-            let known_as = saved.known_hosts_name.as_deref();
-            let host = saved_host(&endpoint, &saved.user, known_as, Some(&saved.auth));
+            let reached = saved_alias(&saved.known_hosts_name, &saved.route_digest);
+            let host = saved_host(&endpoint, &saved.user, reached, Some(&saved.auth));
             destination.is_where_saved(host) || self.reaches_saved_machine(host, alias)
         });
         Ok(SshConfigAliasRoute {
@@ -522,12 +545,55 @@ impl Local {
             port: destination.configured.port,
             user: destination.user.clone(),
             known_hosts_name: destination.known_as.clone(),
+            route_digest: destination.route_digest.as_ref().map(ToString::to_string),
             accepted,
             lost,
             route: destination.proxy().map(str::to_string),
             refusal: destination.refusal().map(|error| error.to_string()),
         })
     }
+}
+
+/// Every window hears this when a connection learns the route of a Host saved
+/// without one. The main window saves it with the Host.
+const ROUTE_LEARNED_EVENT: &str = "dure://ssh/route-learned";
+
+/// A [`LearnedRoute`], as the windows read it: the Host by what it was saved
+/// with, and the route digest to save with it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RouteLearned<'a> {
+    ssh_config_alias: &'a str,
+    host: &'a str,
+    port: u16,
+    user: &'a str,
+    known_hosts_name: Option<&'a str>,
+    route_digest: &'a str,
+}
+
+impl<'a> From<&'a LearnedRoute> for RouteLearned<'a> {
+    fn from(learned: &'a LearnedRoute) -> Self {
+        Self {
+            ssh_config_alias: &learned.alias,
+            host: &learned.host,
+            port: learned.port,
+            user: &learned.user,
+            known_hosts_name: learned.known_hosts_name.as_deref(),
+            route_digest: &learned.route_digest,
+        }
+    }
+}
+
+/// Tells the windows of `app` each route a connection, libssh2 or russh,
+/// learns for a Host saved before Dure kept one.
+pub(crate) fn tell_windows_of_learned_routes(app: &tauri::AppHandle) {
+    use tauri::Emitter as _;
+    let app = app.clone();
+    hmux_ssh_transport::tell_learned_routes_to(move |learned| {
+        if let Err(error) = app.emit(ROUTE_LEARNED_EVENT, RouteLearned::from(learned)) {
+            eprintln!("[ssh] the windows were not told a Host's route: {error}");
+        }
+    });
 }
 
 /// Resolves `alias` the way a connection to it will, so a Host is saved with
