@@ -1042,12 +1042,12 @@ describe("compatibility notes", () => {
 const stageWithLinux = (value) =>
   value.run(script, "stage", "v0.2.29", value.original, value.sourceSha, "full", value.linuxOriginal);
 
-test("stages the macOS files, every signed Linux package and one feed for all of them", () => {
+test("stages the macOS files, every signed Linux package and backend payload, and one feed for the packages", () => {
   const value = fixture({ linux: true });
   success(stageWithLinux(value));
   const { release } = value.state();
   expect(release.assets.map((asset) => asset.name).sort()).toEqual(fs.readdirSync(value.published).sort());
-  expect(release.assets).toHaveLength(12);
+  expect(release.assets).toHaveLength(16);
   const staged = release.assets.find((asset) => asset.name === "latest.json");
   const bytes = fs.readFileSync(path.join(value.published, "latest.json"));
   expect(staged.digest).toBe(`sha256:${createHash("sha256").update(bytes).digest("hex")}`);
@@ -1067,7 +1067,7 @@ test("publication with Linux compares both signed artifacts and moves the feed t
   expect(runDownloads(value)).toEqual(expect.arrayContaining(["release-assets-v0.2.29", "release-linux-assets-v0.2.29"]));
   const feed = Buffer.from(value.state().previous.content, "base64");
   expect(feed).toEqual(fs.readFileSync(path.join(value.published, "latest.json")));
-  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(12);
+  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(16);
 });
 
 test("a run that signed Linux packages cannot publish a draft without them", () => {
@@ -1108,7 +1108,7 @@ test("publish reuses an unchanged verify of the same draft and still checks ever
   expect(published.stdout).toContain(`assets verified in ${receipt}`);
   expect(runDownloads(value).slice(artifacts)).toEqual(["release-selection"]);
   expect(draftDownloads(value)).toBe(drafts);
-  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(12);
+  expect(curls(value).filter((args) => args.includes("--output"))).toHaveLength(16);
   expect(value.state().release.draft).toBe(false);
   expect(Buffer.from(value.state().previous.content, "base64")).toEqual(
     fs.readFileSync(path.join(value.published, "latest.json")),

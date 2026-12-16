@@ -355,6 +355,39 @@ describe("createBackendReleaseTracker", () => {
 		expect(fake.follow).not.toHaveBeenCalled();
 	});
 
+	it("never pins a backend again by itself while its profile pins no host key, even one that was replaced", async () => {
+		const { fake, advance } = runtime({ vm: { state: "replaced" } });
+		// The pin couldn't run this time: the CLI asks again with the backoff.
+		fake.follow.mockResolvedValue({
+			kind: "refused",
+			code: "backend_profiles_repin_unchecked",
+			message: "",
+		});
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await expect(check().then(states)).resolves.toEqual(["replaced"]);
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+
+		// Then the person stopped trusting the key it pinned: the transport
+		// refuses before anything connects, whether it asks the backend or
+		// resolves the route.
+		fake.observe.mockResolvedValue({ state: "notPinned" });
+		for (const pass of [0, 1, 2]) {
+			advance(60 * 60_000);
+			if (pass === 2)
+				fake.authority.mockImplementation(async () => {
+					throw new DureBackendRequestError(
+						"backend_transport_host_key_not_pinned",
+						"backend profile pins no host key",
+						{ kind: "transport" },
+					);
+				});
+			await expect(check().then(states)).resolves.toEqual(["notPinned"]);
+		}
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+	});
+
 	it("shares one pass between overlapping checks", async () => {
 		const { fake } = runtime({ vm: { state: "unreported" } });
 		const check = createBackendReleaseTracker(fake);

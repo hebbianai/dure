@@ -21,6 +21,8 @@
 //! 말하고, 사용자가 지우고 다시 스캔하는 것이 유일한 회복이다.
 
 use crate::credential_store::{self, CredentialKind, CredentialStore, Holder};
+use dure_hub_protocol::offer::HostMachine;
+use dure_hub_protocol::redemption::KnownAs;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -68,6 +70,18 @@ pub struct HubEntry {
     /// build drops it on rewrite and the next catalog teaches it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_registration: Option<u16>,
+    /// The account a full Host's own hub runs as, as the code that paired
+    /// it named it (`dure-hub:5`, #2247): how this phone tells that
+    /// account's rows from another machine's. None for a computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<HostMachine>,
+    /// The device this hub knows this phone by, as its last acknowledgement
+    /// said: what this phone names itself by when it redeems a code drawn by
+    /// this hub's computer (`redemption::KnownAs`). None until a connection
+    /// says it. An older build drops it on rewrite and the next connection
+    /// teaches it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 /// 토큰을 찍지 않는다. 그 값을 가진 쪽은 이 폰인 척할 수 있다.
@@ -83,6 +97,8 @@ impl std::fmt::Debug for HubEntry {
             .field("relay_endpoint", &self.relay_endpoint)
             .field("server_id", &self.server_id)
             .field("push_registration", &self.push_registration)
+            .field("account", &self.account)
+            .field("device_id", &self.device_id)
             .finish()
     }
 }
@@ -309,17 +325,41 @@ pub fn upsert(document: &mut HubDocument, entry: HubEntry) -> Result<(), HubStor
     Ok(())
 }
 
-/// Records what the catalog of computer `id` advertised about push
-/// registration. `true` when the stored value changed, so the caller writes
-/// the file only then; an unknown id changes nothing.
-pub fn learn_push_registration(document: &mut HubDocument, id: &str, value: Option<u16>) -> bool {
-    match document.hubs.iter_mut().find(|row| row.id == id) {
-        Some(row) if row.push_registration != value => {
-            row.push_registration = value;
-            true
-        }
-        _ => false,
-    }
+/// What one answer of a computer teaches this phone about it: the push
+/// registration its catalog advertised, and the device it knows this phone
+/// by.
+pub struct Learned<'a> {
+    pub push_registration: Option<u16>,
+    pub device_id: &'a str,
+}
+
+/// Records what an answer of computer `id` taught. `true` when a stored
+/// value changed, so the caller writes the file only then; an unknown id
+/// changes nothing.
+pub fn learn(document: &mut HubDocument, id: &str, learned: Learned<'_>) -> bool {
+    let Some(row) = document.hubs.iter_mut().find(|row| row.id == id) else {
+        return false;
+    };
+    let device_id = Some(learned.device_id.to_string()).filter(|device_id| !device_id.is_empty());
+    let changed = row.push_registration != learned.push_registration || row.device_id != device_id;
+    row.push_registration = learned.push_registration;
+    row.device_id = device_id;
+    changed
+}
+
+/// Who this phone is at the computer whose certificate is `computer`, when
+/// it holds that computer and a connection told it its device there: what it
+/// names itself by when it redeems a code that computer drew on a Host
+/// (#2247).
+pub fn known_at(document: &HubDocument, computer: &str) -> Option<KnownAs> {
+    let row = document
+        .hubs
+        .iter()
+        .find(|row| row.fingerprint == computer)?;
+    Some(KnownAs {
+        computer: computer.to_string(),
+        device_id: row.device_id.clone()?,
+    })
 }
 
 /// 지웠으면 `true`.
@@ -343,7 +383,43 @@ mod tests {
             relay_endpoint: Some("relay.example:8787".to_string()),
             server_id: Some("server-1".to_string()),
             push_registration: None,
+            account: None,
+            device_id: None,
         }
+    }
+
+    /// An answer that names no device: only the push registration.
+    fn pushed(push_registration: Option<u16>) -> Learned<'static> {
+        Learned {
+            push_registration,
+            device_id: "",
+        }
+    }
+
+    /// Each connection says which device the computer knows this phone by.
+    /// It is kept, so a code that computer draws on a Host can name this
+    /// phone there; another computer's, or one never told, names nothing.
+    #[test]
+    fn the_device_a_computer_knows_this_phone_by_is_learned_and_named() {
+        let mut document = HubDocument::default();
+        upsert(&mut document, entry("SHA256:a", "Laptop")).unwrap();
+        upsert(&mut document, entry("SHA256:b", "Desktop")).unwrap();
+        assert_eq!(known_at(&document, "SHA256:a"), None);
+        let said = || Learned {
+            push_registration: None,
+            device_id: "device_0123456789abcdef",
+        };
+        assert!(learn(&mut document, "SHA256:a", said()));
+        assert!(!learn(&mut document, "SHA256:a", said()));
+        assert_eq!(
+            known_at(&document, "SHA256:a"),
+            Some(KnownAs {
+                computer: "SHA256:a".into(),
+                device_id: "device_0123456789abcdef".into(),
+            })
+        );
+        assert_eq!(known_at(&document, "SHA256:b"), None);
+        assert_eq!(known_at(&document, "SHA256:c"), None);
     }
 
     /// Learned from each catalog, written only when it changed, and readable
@@ -354,9 +430,9 @@ mod tests {
         let mut document = HubDocument::default();
         upsert(&mut document, entry("SHA256:a", "노트북")).unwrap();
 
-        assert!(learn_push_registration(&mut document, "SHA256:a", Some(2)));
-        assert!(!learn_push_registration(&mut document, "SHA256:a", Some(2)));
-        assert!(!learn_push_registration(&mut document, "SHA256:b", Some(2)));
+        assert!(learn(&mut document, "SHA256:a", pushed(Some(2))));
+        assert!(!learn(&mut document, "SHA256:a", pushed(Some(2))));
+        assert!(!learn(&mut document, "SHA256:b", pushed(Some(2))));
         assert_eq!(document.hubs[0].push_registration, Some(2));
 
         let root = tempfile::tempdir().unwrap();
@@ -380,7 +456,7 @@ mod tests {
         );
 
         // A computer that stops advertising it gets V1 again.
-        assert!(learn_push_registration(&mut document, "SHA256:a", None));
+        assert!(learn(&mut document, "SHA256:a", pushed(None)));
         let written = serde_json::to_value(&document).unwrap();
         assert!(written["hubs"][0].get("push_registration").is_none());
         assert_eq!(
@@ -684,7 +760,7 @@ mod tests {
             *store.locked.lock().unwrap() = true;
             let mut loaded = load_with(&path, Some(&store)).unwrap();
             assert_eq!(loaded.hubs[0].token, "");
-            learn_push_registration(&mut loaded, "SHA256:a", Some(2));
+            learn(&mut loaded, "SHA256:a", pushed(Some(2)));
             save_with(&path, &loaded, Some(&store)).unwrap();
             *store.locked.lock().unwrap() = false;
             assert_eq!(

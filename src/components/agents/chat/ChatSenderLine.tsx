@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import { ChatSystemSeparator } from "@/components/agents/chat/ChatSystemRow";
 import { messageLang } from "@/lib/i18n";
 
@@ -7,13 +8,16 @@ import { messageLang } from "@/lib/i18n";
 export function ChatSenderLine({
 	sender,
 	title,
+	titleRef,
 }: {
 	/** The whole phrase, such as "from claude-3 on build-box". */
 	sender?: string;
 	title: string;
+	/** The title as drawn, for a row that opens when it is cut. */
+	titleRef?: Ref<HTMLSpanElement>;
 }) {
 	const shown = (
-		<span lang={messageLang(title)} className="min-w-0 truncate">
+		<span ref={titleRef} lang={messageLang(title)} className="min-w-0 truncate">
 			{title}
 		</span>
 	);

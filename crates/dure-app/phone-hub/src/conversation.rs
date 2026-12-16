@@ -41,9 +41,10 @@ use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
-use super::session_route::{NotRouted, ROUTES_FILES, route_files};
+use super::session_route::{ROUTES_FILES, route_files};
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
+use dure_hub_conversation::paste::NotRouted;
 use dure_hub_conversation::{
     ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };

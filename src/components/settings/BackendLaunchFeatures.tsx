@@ -15,8 +15,8 @@ import type { Provider } from "@/types";
  * host, whatever this computer's setting; they are read and changed in that
  * backend's launch defaults, as `dure provider-defaults --backend` does.
  * Only the features this app offers show, as in Settings → General. A
- * backend that can't be reached or must be pinned again has nothing to read
- * here: its row says so. */
+ * backend that can't be reached, must be pinned again or pins no host key
+ * has nothing to read here: its row says so. */
 export function BackendLaunchFeatures({
 	backend,
 	name,
@@ -26,7 +26,11 @@ export function BackendLaunchFeatures({
 	name: string;
 }) {
 	const offered = useOfferedLaunchFeatures();
-	if (backend.kind === "unreachable" || backend.kind === "replaced")
+	if (
+		backend.kind === "unreachable" ||
+		backend.kind === "replaced" ||
+		backend.kind === "notPinned"
+	)
 		return null;
 	return offered.map(({ provider, feature }) => (
 		<BackendLaunchFeatureLine

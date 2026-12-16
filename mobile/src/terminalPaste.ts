@@ -5,9 +5,9 @@ import {
 import { bytesToBase64 } from "@/lib/platform/base64";
 import { shellQuote } from "@/lib/platform/shell";
 import { t } from "./i18n";
-import { describeError } from "./commandError";
+import { describeError, errorCode } from "./commandError";
 import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
-import { type PastedTerminal, pasteDestination } from "./allSessions";
+import { type PasteRoute, type PastedTerminal, pasteRoutes } from "./allSessions";
 import { invoke } from "./invokeCommand";
 
 export type TerminalPasteContent =
@@ -46,24 +46,46 @@ export async function readTerminalClipboard(): Promise<
 	return undefined;
 }
 
+/** A server whose Dure CLI predates pasted pictures (Rust `SERVER_UPDATE_REQUIRED`). */
+const SERVER_UPDATE_REQUIRED = "session_file_server_update_required";
+
 /**
- * Stage a picture pasted into a session's terminal on the computer
- * [`pasteDestination`] names, and answer the path to type: that computer
- * saves it for the session at the attached terminal where it can, and by the
- * session's id elsewhere.
+ * Save a picture pasted into a session's terminal by the first of its
+ * [`pasteRoutes`] that takes it, and answer the path to type. Only a server
+ * that needs updating gives way to the next route, and says so when it is
+ * the last; any other refusal is the answer.
  */
 export async function stagePastedImage(
 	file: DroppedFilePayload,
 	pasted: PastedTerminal,
 ): Promise<string[]> {
-	const to = pasteDestination(pasted);
-	if (!to) throw new Error(t("terminal.paste.desktopRequired"));
-	return invoke<string[]>("hub_stage_session_file", {
-		id: to.hubId,
-		sessionId: pasted.sessionId,
-		file,
-		at: to.at ?? null,
-	});
+	const routes = pasteRoutes(pasted);
+	if (routes.length === 0) throw new Error(t("terminal.paste.desktopRequired"));
+	for (const [index, route] of routes.entries()) {
+		try {
+			return await stageVia(route, file, pasted);
+		} catch (error) {
+			if (errorCode(error) !== SERVER_UPDATE_REQUIRED) throw error;
+			if (index === routes.length - 1) throw new Error(t("terminal.paste.updateServer"));
+		}
+	}
+	throw new Error(t("terminal.paste.desktopRequired"));
+}
+
+function stageVia(route: PasteRoute, file: DroppedFilePayload, pasted: PastedTerminal): Promise<string[]> {
+	return route.via === "hub"
+		? invoke<string[]>("hub_stage_session_file", {
+				id: route.hubId,
+				sessionId: pasted.session.session_id,
+				file,
+				at: route.at ?? null,
+			})
+		: invoke<string[]>("ssh_stage_session_file", {
+				serverId: route.serverId,
+				session: pasted.session,
+				terminalEpoch: pasted.terminalEpoch,
+				file,
+			});
 }
 
 /** One pending paste belongs to the mounted attachment, including its async file transfer. */

@@ -27,7 +27,7 @@
 //! at once, and nothing after them is read. Then everything decided without
 //! the pictures, before one is read or saved: whose session it is, its
 //! names, its words (`conversation::checked_prompt`), the pictures' types,
-//! a place to save them and room on its disk ([`FREE_SPACE_FLOOR`]). Then
+//! a place to save them and room on its disk (`dure_private_files::FREE_SPACE_FLOOR`). Then
 //! each picture as it arrives, one frame at a time, so at most one picture
 //! is held in memory (`dure_hub_protocol::prompt_image`). A refusal reads the
 //! rest of the pictures off first, without keeping them, so the phone hears
@@ -44,15 +44,11 @@ use dure_hub_protocol::conversation::{
 use dure_hub_protocol::prompt_image::{
     self, MAX_PROMPT_IMAGE_BYTES, MAX_PROMPT_IMAGES, PromptImageHeader,
 };
-use dure_private_files::PrivateFiles;
+use dure_private_files::{PrivateFiles, free_space, leaves_the_floor};
 use std::io::Read;
 use std::path::Path;
 
 const DIRECTORY_PREFIX: &str = "phone-";
-
-/// What stays free on the disk the pictures land on, past them, so the
-/// computer keeps room to work.
-const FREE_SPACE_FLOOR: u64 = 512 * 1024 * 1024;
 
 /// The most a prompt's pictures can be. It fits what the writer saves for one
 /// message and what the router carries for one paste, so a prompt within the
@@ -139,7 +135,7 @@ fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptRe
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
 /// if this computer has a place to save them, routes them to a session
 /// (`session_route::ROUTES_FILES`) and, when it knows the disk's `free`
-/// space, has room for them past [`FREE_SPACE_FLOOR`].
+/// space, has room for them past `dure_private_files::FREE_SPACE_FLOOR`.
 fn saving(
     attachments: Option<&Path>,
     announced: u64,
@@ -161,19 +157,6 @@ fn saving(
     }
     PrivateFiles::create(root, DIRECTORY_PREFIX)
         .map_err(|detail| refused(ConversationRefusal::Unavailable, detail))
-}
-
-/// Whether `announced` more bytes leave [`FREE_SPACE_FLOOR`] of the `free`
-/// space on a disk, when it is known. A terminal paste keeps to it too
-/// (`session_file`).
-pub(crate) fn leaves_the_floor(announced: u64, free: Option<u64>) -> bool {
-    free.is_none_or(|free| announced.saturating_add(FREE_SPACE_FLOOR) <= free)
-}
-
-/// The free space where `root` is, or would be created.
-pub(crate) fn free_space(root: &Path) -> Option<u64> {
-    let existing = root.ancestors().find(|folder| folder.exists())?;
-    fs2::available_space(existing).ok()
 }
 
 /// Read past the pictures `headers` announce, without keeping them, so a
@@ -202,6 +185,7 @@ mod tests {
     use dure_hub_protocol::prompt_image::test_pictures::{jpeg, png};
     use dure_hub_protocol::prompt_image::{MAX_MEDIA_TYPE_BYTES, MAX_PROMPT_IMAGES, write_image};
     use dure_hub_protocol::watch::Changes;
+    use dure_private_files::FREE_SPACE_FLOOR;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::{Arc, LazyLock, Mutex};
@@ -640,7 +624,6 @@ mod tests {
         assert!(left(&root).is_empty());
         // A disk that does not say is not refused.
         assert!(saving(Some(&root), 10, None).is_ok());
-        assert!(free_space(&root.join("not-yet").join("made")).is_some());
     }
 
     /// Nothing is read or created for headers past the bounds: no phone

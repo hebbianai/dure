@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import {
 	checkDureBackendSetup,
+	pinDureBackendAgain,
 	removeDureBackendProfile,
 	repinDureBackend,
 	repinDureBackendIfUpdated,
@@ -38,7 +39,7 @@ describe("updating a backend", () => {
 			const [channel] = mocks.channels;
 			channel?.onmessage?.({
 				stage: "download",
-				name: "Dure_0.2.121_amd64.deb",
+				name: "Dure_backend_0.2.121_linux_x86_64.tar.gz",
 			});
 			channel?.onmessage?.({ stage: "reboot" });
 			channel?.onmessage?.("install");
@@ -50,7 +51,7 @@ describe("updating a backend", () => {
 			updateDureBackend("vm-1", (stage) => stages.push(stage)),
 		).resolves.toEqual({ kind: "done", version: "0.2.121" });
 		expect(stages).toEqual([
-			{ stage: "download", name: "Dure_0.2.121_amd64.deb" },
+			{ stage: "download", name: "Dure_backend_0.2.121_linux_x86_64.tar.gz" },
 			{ stage: "install" },
 		]);
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_update", {
@@ -139,6 +140,29 @@ describe("re-pinning a backend", () => {
 			code: "backend_profiles_repin_other_backend",
 			message:
 				"that host now runs another backend than the one this profile pins",
+		});
+	});
+});
+
+describe("pinning a backend that pins no host key again", () => {
+	it("names the Host it is linked to and the profile, and keeps the CLI's refusal", async () => {
+		mocks.invoke.mockResolvedValueOnce(null);
+		await expect(pinDureBackendAgain("ssh-vm", "vm-1")).resolves.toEqual({
+			kind: "done",
+			version: null,
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_pin_again", {
+			hostId: "ssh-vm",
+			profileId: "vm-1",
+		});
+		mocks.invoke.mockRejectedValueOnce({
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
+		});
+		await expect(pinDureBackendAgain("ssh-vm", "vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_add_host_key_unknown",
+			message: "no key is trusted for that SSH host",
 		});
 	});
 });

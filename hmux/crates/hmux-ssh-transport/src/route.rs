@@ -47,6 +47,7 @@ mod worded;
 
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -356,11 +357,10 @@ impl Destination {
         self.arrival().moved(alias, saved)
     }
 
-    /// The proxy the route goes through, as `ProxyJump bastion` or
-    /// `ProxyCommand`, or `None` for a direct one.
+    /// The proxy the route goes through, or `None` for a direct one.
     #[must_use]
-    pub fn proxy(&self) -> Option<&str> {
-        self.proxy.as_ref().map(PendingProxy::description)
+    pub fn proxy(&self) -> Option<&ProxyRoute> {
+        self.proxy.as_ref().map(PendingProxy::route)
     }
 
     /// The `ProxyJump` hosts on the way, first to last. OpenSSH connects to
@@ -380,6 +380,26 @@ impl Destination {
     /// the caller dials `endpoint` itself.
     pub fn open(&mut self) -> Result<Option<ProxyStream>, SshTransportError> {
         self.proxy.take().map(PendingProxy::start).transpose()
+    }
+}
+
+/// The proxy a route goes through, as the configuration names it. The text of
+/// a `ProxyCommand` stays with `ssh`, which runs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProxyRoute {
+    /// `ProxyJump`: the hosts on the way, first to last, as it lists them.
+    Jump(Vec<String>),
+    /// `ProxyCommand`.
+    Command,
+}
+
+impl fmt::Display for ProxyRoute {
+    /// As `ProxyJump bastion,second` or `ProxyCommand`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Jump(hops) => write!(f, "ProxyJump {}", hops.join(",")),
+            Self::Command => f.write_str("ProxyCommand"),
+        }
     }
 }
 

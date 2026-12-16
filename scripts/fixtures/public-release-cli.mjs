@@ -209,6 +209,8 @@ export const LINUX_FIXTURE_PACKAGES = Object.freeze([
   "Dure_0.2.29_amd64.AppImage",
   "Dure_0.2.29_amd64.deb",
   "Dure_0.2.29_arm64.deb",
+  "Dure_backend_0.2.29_linux_aarch64.tar.gz",
+  "Dure_backend_0.2.29_linux_x86_64.tar.gz",
 ]);
 
 /** `linux` adds a signed Linux package artifact; the release then serves the

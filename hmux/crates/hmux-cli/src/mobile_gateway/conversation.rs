@@ -46,7 +46,7 @@
 //! claimed, nothing is written, and the key that sends it may already watch
 //! the same agent's terminal.
 
-use super::{GatewayRefusal, local_fence, validate_gateway_identifier};
+use super::fenced::{Miss, RequestRefusal, exact_session};
 use dure_hub_conversation::{
     ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
     serves_conversation, transcript_answer,
@@ -58,8 +58,8 @@ use dure_hub_protocol::conversation::{
 use dure_provider_transcript::{
     ActivityPage, ProviderConversationActivity, TranscriptImage, TranscriptRoots, hub,
 };
-use hmux_client::{LocalSessionCatalog, SessionSelector};
-use hmux_host::local_protocol::{ErrorCode, FrameLimits, RetryPosture, SessionFence};
+use hmux_client::LocalSessionCatalog;
+use hmux_host::local_protocol::{FrameLimits, SessionFence};
 use std::path::PathBuf;
 
 mod follow;
@@ -84,9 +84,6 @@ pub(super) enum AttachmentsAnswer {
 /// A refusal about the session itself, which the answer carries.
 type SessionRefusal = (ConversationRefusal, String);
 
-/// The gateway's own typed refusal: an unusable or out-of-scope request.
-type RequestRefusal = (GatewayRefusal, RetryPosture);
-
 fn session_refusal(code: ConversationRefusal, detail: impl Into<String>) -> SessionRefusal {
     (code, detail.into())
 }
@@ -106,68 +103,36 @@ fn observe(
     pinned_session: Option<&str>,
     pinned_workspace: Option<&str>,
 ) -> Result<Result<ObservedAgent, SessionRefusal>, RequestRefusal> {
-    for (label, value) in [
-        ("session id", expected.session_id.as_str()),
-        ("workspace id", expected.workspace_id.as_str()),
-        ("runner principal", expected.runner_principal.as_str()),
-        ("runner instance", expected.runner_instance.as_str()),
-        ("host instance id", expected.host_instance_id.as_str()),
-        ("terminal epoch", expected.terminal_epoch.as_str()),
-    ]
-    .iter()
-    .chain(identifiers)
-    {
-        if validate_gateway_identifier(label, value, 256).is_err() {
-            return Err((
-                GatewayRefusal::new(
-                    ErrorCode::IdentityMismatch,
-                    format!("the {what} {label} is invalid"),
-                ),
-                RetryPosture::Never,
-            ));
-        }
-    }
-    if pinned_session.is_some_and(|pinned| pinned != expected.session_id)
-        || pinned_workspace.is_some_and(|pinned| pinned != expected.workspace_id)
-    {
-        return Err((
-            GatewayRefusal::new(
-                ErrorCode::AuthorizationDenied,
-                format!("the {what} request is outside this gateway's pinned scope"),
-            ),
-            RetryPosture::Never,
-        ));
-    }
-    let descriptor = match catalog.find(&SessionSelector::new(
-        &expected.session_id,
-        Some(expected.workspace_id.clone()),
-    )) {
+    let descriptor = match exact_session(
+        catalog,
+        what,
+        expected,
+        identifiers,
+        pinned_session,
+        pinned_workspace,
+    )? {
         Ok(descriptor) => descriptor,
-        Err(error) if error.is_session_absent() => {
-            return Ok(Err(session_refusal(
-                ConversationRefusal::SessionNotFound,
-                "This server serves no such session",
-            )));
-        }
-        Err(error) => {
-            return Ok(Err(session_refusal(
-                ConversationRefusal::Unavailable,
-                format!("Could not find the session ({})", error.code()),
-            )));
+        Err(miss) => {
+            return Ok(Err(match miss {
+                Miss::Absent => session_refusal(
+                    ConversationRefusal::SessionNotFound,
+                    "This server serves no such session",
+                ),
+                Miss::Unlisted(code) => session_refusal(
+                    ConversationRefusal::Unavailable,
+                    format!("Could not find the session ({code})"),
+                ),
+                Miss::Unreadable => session_refusal(
+                    ConversationRefusal::Unavailable,
+                    "The session reported an unreadable generation",
+                ),
+                Miss::Changed => session_refusal(
+                    ConversationRefusal::IdentityChanged,
+                    "The agent's process changed. Read the conversation again",
+                ),
+            }));
         }
     };
-    let Ok(local) = local_fence(&descriptor) else {
-        return Ok(Err(session_refusal(
-            ConversationRefusal::Unavailable,
-            "The session reported an unreadable generation",
-        )));
-    };
-    if expected.ensure_matches(&local).is_err() {
-        return Ok(Err(session_refusal(
-            ConversationRefusal::IdentityChanged,
-            "The agent's process changed. Read the conversation again",
-        )));
-    }
     if !serves_conversation(&descriptor.session_class, &descriptor.provider_id) {
         return Ok(Err(session_refusal(
             ConversationRefusal::UnsupportedRuntime,

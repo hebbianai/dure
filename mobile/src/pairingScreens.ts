@@ -398,6 +398,9 @@ export function renderCodeEntry(model: CodeModel, actions: CodeActions): HTMLEle
 
 export interface ConfirmModel {
   boxLabel: string;
+  /** For a full Host's own hub (#2247), the account the phone reaches there:
+   *  the device line names it with the Host. */
+  user?: string;
   /** `host:port`, for a computer the phone would reach at it (`shownEndpoint`). */
   endpoint?: string;
   /** Whether it is reachable from outside. Arrives already translated. */
@@ -456,7 +459,16 @@ export function renderConfirm(model: ConfirmModel, actions: ConfirmActions): HTM
   const card = element("div", "confirm__card");
   const top = element("div", "confirm__device");
   const named = element("div", "confirm__device-name");
-  named.append(glyph(iconMonitor, 16), element("span", undefined, model.boxLabel));
+  named.append(
+    glyph(iconMonitor, 16),
+    element(
+      "span",
+      undefined,
+      model.user === undefined
+        ? model.boxLabel
+        : t("pairing.confirm.account", { user: model.user, host: model.boxLabel }),
+    ),
+  );
   top.append(named);
   if (model.sessionCount !== undefined) {
     top.append(

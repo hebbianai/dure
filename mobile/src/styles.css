@@ -545,6 +545,8 @@ body {
   background: rgb(11 13 16 / 92%);
   font-family: var(--font-mono);
   font-size: calc(11 * var(--type));
+  /* A reason or a code in it wraps at the narrowest phone, never past it. */
+  overflow-wrap: anywhere;
 }
 
 .structured-terminal-dom {

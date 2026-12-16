@@ -4,7 +4,7 @@
 //! types have no values, so the SSH client compiles unchanged.
 
 use super::resolve::{JumpHost, Proxy};
-use super::{OpenSsh, route_error};
+use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::convert::Infallible;
@@ -36,7 +36,7 @@ impl Profile {
 #[derive(Debug)]
 pub(super) struct PendingProxy {
     alias: String,
-    description: String,
+    route: ProxyRoute,
 }
 
 impl PendingProxy {
@@ -50,12 +50,12 @@ impl PendingProxy {
     ) -> Result<Self, String> {
         Ok(Self {
             alias: alias.to_string(),
-            description: proxy.description(),
+            route: proxy.route(),
         })
     }
 
-    pub(super) fn description(&self) -> &str {
-        &self.description
+    pub(super) fn route(&self) -> &ProxyRoute {
+        &self.route
     }
 
     /// None are taken where the route is refused.
@@ -69,7 +69,7 @@ impl PendingProxy {
             format!(
                 "it connects through {}, which Dure cannot follow on this platform yet; \
                  register an address Dure can reach directly instead",
-                self.description
+                self.route
             ),
         ))
     }

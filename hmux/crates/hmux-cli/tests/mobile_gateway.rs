@@ -45,6 +45,9 @@ mod resolution_tests;
 #[path = "mobile_gateway/conversation_tests.rs"]
 mod conversation_tests;
 
+#[path = "mobile_gateway/session_paste_tests.rs"]
+mod session_paste_tests;
+
 /// The runtime binary lands beside this package's binary in the same profile
 /// directory. Failing loudly beats skipping: a silently skipped relay test is
 /// indistinguishable from a passing one.

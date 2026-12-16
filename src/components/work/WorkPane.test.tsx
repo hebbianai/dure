@@ -447,6 +447,21 @@ describe("Work list", () => {
 				),
 			),
 		);
+		// A backend whose profile pins no host key can't be reached either.
+		act(() =>
+			useBackendCompatibilityStore.setState({
+				backends: [
+					{ profileId: "build-box", remote: null, kind: "notPinned", hostId: null },
+				],
+			}),
+		);
+		expect(rowWords("remote-worker", app)).toEqual(
+			expect.arrayContaining(
+				t("agents.row.runsOnUnreachable", { location: "build-box" }).split(
+					" · ",
+				),
+			),
+		);
 	});
 
 	it("moves the selection with the arrow keys and selects only", () => {

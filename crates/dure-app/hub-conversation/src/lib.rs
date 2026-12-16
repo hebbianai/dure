@@ -22,6 +22,9 @@
 //!   observed conversation's transcript, followed through the one registry,
 //!   and what a server's stream of answers writes for each watch signal.
 //!
+//! - **A picture pasted into a session's terminal** ([`paste`]): the order
+//!   it is checked in, and how it is saved and given to the session.
+//!
 //! Each side keeps its own routing and fence checks, the reader it passes in
 //! (where its providers keep their transcripts), and what it writes: the
 //! desktop's prompts, approval answers and background work stay there.
@@ -29,6 +32,7 @@
 mod attached_picture;
 mod follow;
 mod observed;
+pub mod paste;
 mod transcript;
 
 pub use attached_picture::{
