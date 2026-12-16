@@ -8,8 +8,9 @@
 //! unread, its text would join the brief's line, its own Enter could be
 //! dropped too, and its keys would leave the brief to the person. The Host's
 //! Enter reaches the program at rest, and the send waits on until the
-//! program reports the brief taken up, or for the Host's bound when the
-//! program never comes to rest.
+//! program reports the brief taken up. The Host's bound (10 s, from the
+//! Host's Enter or, for a program that never comes to rest, from the brief)
+//! lets the send go when nothing reports.
 
 use super::held_fresh_prompt::{TAKES_IT_UP_AFTER, guarded_send, reads_prompts, takes_it_up};
 use super::*;

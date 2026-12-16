@@ -59,11 +59,12 @@ pub(super) const BRIEF_SUBMIT_SETTLE: Duration = Duration::from_secs(3);
 
 /// How long a sender's guarded write waits behind a brief's Enter the
 /// program has not shown it took up (`brief_enter_untaken`): from the Enter
-/// at rest, the brief's or the Host's own, for the program to report work, or from the program's last change
-/// of status, for one not at rest to come to its prompt, and from its rest,
-/// for the Host's own Enter after `BRIEF_SUBMIT_SETTLE`. A program that never
-/// comes to rest or reports work, or a Host that writes no Enter of its own,
-/// keeps a sender out no longer.
+/// at rest, the brief's or the Host's own, for the program to report work,
+/// or from the program's last change of status, for one not at rest to come
+/// to its prompt, and from its rest, for the Host's own Enter after
+/// `BRIEF_SUBMIT_SETTLE`. A program that never comes to rest or reports
+/// work, or a Host that writes no Enter of its own, keeps a sender out no
+/// longer.
 pub(super) const BRIEF_ENTER_HOLD: Duration = Duration::from_secs(10);
 
 /// What the Host follows of a fresh brief's Enter that reached the program

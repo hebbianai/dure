@@ -290,6 +290,28 @@ fn a_send_waits_behind_a_briefs_enter_the_program_may_not_have_read() {
         "the program took the brief up"
     );
 
+    // A provider report ends the wait after the Host's Enter too.
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::BriefResubmit, ProgramStatusRead::Settled)
+        .unwrap();
+    let resubmitted = start + BRIEF_SUBMIT_SETTLE;
+    assert!(replay.input_reserved_for_person_at(resubmitted));
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(
+        !replay.input_reserved_for_person_at(resubmitted),
+        "a provider report"
+    );
+
     // Nothing reports it: only so long after the Host's Enter.
     let mut replay = reported_ready();
     types_the_brief(&mut replay);
