@@ -699,12 +699,13 @@ impl TerminalReplay {
     /// Republishes the agent projection after a fact from the terminal side
     /// changed: the program's own status, the prompts unsent input holds, a
     /// person-wait the Host raises (see `person_wait`) coming due or ending,
-    /// or whether a raised approval's dialog takes an answer from outside the
-    /// terminal (`answerable_dialog`). Only those and the ordering fields move. Nothing the provider
-    /// reported about the turn has changed, so every revision-fenced decision
-    /// (a settling turn completion, a working lease) moves to the new
-    /// revision instead of being superseded by it. Semantic idle age stays
-    /// put, unless such a person-wait was raised or ended.
+    /// or whether a raised approval's or question's dialog takes an answer
+    /// from outside the terminal (`answerable`). Only those and the ordering
+    /// fields move. Nothing the provider reported about the turn has changed,
+    /// so every revision-fenced decision (a settling turn completion, a
+    /// working lease) moves to the new revision instead of being superseded
+    /// by it. Semantic idle age stays put, unless such a person-wait was
+    /// raised or ended.
     pub(super) fn republish_presentation(
         &mut self,
         now: Instant,
@@ -815,14 +816,15 @@ impl TerminalReplay {
     }
 
     /// Whether `response` may be written now: the attention it names is still
-    /// the current one, no key input reached the PTY since it was raised, and
-    /// an approval's key goes to the dialog of the request the person read
+    /// the current one, no key input reached the PTY since it was raised, the
+    /// program's output is applied (a settled read, or, where the Host can not
+    /// settle, a program that wrote nothing for `ANSWER_QUIET`), and its key
+    /// goes to the dialog of the approval or question the person read
     /// (`takes_answer`). The caller checks under the serialized PTY writer, so
-    /// nothing can interleave before the first byte. An approval also needs
-    /// the program's output applied: a settled read, or, where the Host can
-    /// not settle, a program that wrote nothing for `ANSWER_QUIET`.
-    /// Only a provider's own attention takes a response: a terminal dialog
-    /// nothing reported has no answer the Host could write.
+    /// nothing can interleave before the first byte. Only a provider's own
+    /// request whose dialog its adapter describes takes a response: any
+    /// other wait, such as a terminal dialog nothing reported, has no answer
+    /// the Host could write.
     #[must_use]
     pub fn attention_response_admitted(
         &self,
@@ -841,12 +843,11 @@ impl TerminalReplay {
                 .last_output_at
                 .is_none_or(|at| now.saturating_duration_since(at) >= ANSWER_QUIET);
         is_current
-            && (self.observed_attention() != AgentRuntimeAttention::ApprovalRequired
-                || (output_applied
-                    && response
-                        .key
-                        .as_deref()
-                        .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))))
+            && output_applied
+            && response
+                .key
+                .as_deref()
+                .is_some_and(|key| self.takes_answer(key, response.arrived_at.min(now)))
     }
 
     /// Whether `response` waits at `now` before its key is written: the
@@ -865,12 +866,6 @@ impl TerminalReplay {
     pub fn attention_response_ready_at(&self, response: &AttentionResponse) -> Option<Instant> {
         response.key.as_ref()?;
         self.answer_ready_at(&response.expected_attention_id)
-    }
-
-    fn observed_attention(&self) -> AgentRuntimeAttention {
-        self.agent_runtime_state
-            .as_ref()
-            .map_or(AgentRuntimeAttention::None, |state| state.attention)
     }
 
     /// Whether a bare Escape reached a provider-reported working turn that no

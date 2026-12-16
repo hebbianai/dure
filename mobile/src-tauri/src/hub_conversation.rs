@@ -1038,6 +1038,7 @@ mod tests {
                     images: Vec::new(),
                     attachments: Vec::new(),
                     summary: None,
+                    origin: None,
                 }],
                 tools: Vec::new(),
                 tool_results: Vec::new(),

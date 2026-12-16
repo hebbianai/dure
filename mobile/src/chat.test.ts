@@ -430,6 +430,34 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(shown(longer), longer)).toMatchObject({ kind: "show", changed: false });
   });
 
+  it("draws Dure's inbox wake as its row, and an older computer's or a later kind's as the message it was", () => {
+    const prompt = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+    const told = [{ interaction_id: "message.1", agent_id: "agent-lead", agent_name: "lead", title: "Merged", text: "" }];
+    const wakes = transcriptAnswer({
+      entries: [
+        { role: "user", text: prompt, origin: { kind: "inbox_wake", messages: 1, told } },
+        { role: "user", text: prompt, origin: { kind: "inbox_wake", messages: 5 } },
+        { role: "user", text: prompt },
+        { role: "user", text: prompt, origin: { kind: "unknown" } },
+      ],
+    });
+    const previous = shown(wakes);
+    expect(chatRows(previous.entries).map((row) => [row.inboxWake?.messages ?? null, row.text])).toEqual([
+      [1, prompt],
+      [5, prompt],
+      [null, prompt],
+      [null, prompt],
+    ]);
+    // A wake whose messages the computer names on a later read draws again.
+    const named = transcriptAnswer({
+      entries: wakes.entries?.map((entry, index) =>
+        index === 1 ? { ...entry, origin: { kind: "inbox_wake" as const, messages: 5, told } } : entry,
+      ),
+    });
+    expect(applyTranscriptAnswer(previous, named)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(named), named)).toMatchObject({ kind: "show", changed: false });
+  });
+
   it("falls back to the terminal for remote and non-agent sessions", () => {
     for (const code of ["remote_unsupported", "unsupported_runtime"] as const) {
       expect(

@@ -23,6 +23,7 @@ fn entry(text: &str) -> ConversationEntry {
         images: Vec::new(),
         attachments: Vec::new(),
         summary: None,
+        origin: None,
     }
 }
 

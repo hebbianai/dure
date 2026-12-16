@@ -14,7 +14,8 @@
  */
 
 import type { ChatSummary } from "./chatSummaryRow";
-import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
@@ -26,7 +27,7 @@ import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcriptCalls } from "./chatTools";
 import { isCommandError } from "./commandError";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
@@ -133,7 +134,7 @@ export function approvalButtons(request: AgentApprovalRequest): AgentApprovalCho
 }
 
 /** One answer from this phone, for the approval it names. */
-export interface ApprovalAnswer extends ApprovalAnswerState {
+export interface ApprovalAnswer extends PendingAnswerState {
   /** Why it did not land, as a locale key. */
   readonly problem?: string;
 }
@@ -272,7 +273,8 @@ function sameEntries(
       entry.text === right[index].text &&
       Boolean(entry.truncated) === Boolean(right[index].truncated) &&
       JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []) &&
-      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null),
+      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null) &&
+      JSON.stringify(entry.origin ?? null) === JSON.stringify(right[index].origin ?? null),
   );
 }
 
@@ -492,6 +494,8 @@ export function sentPromptSettled(sent: SentPrompt, transcript: ChatTranscript):
 export interface ChatRow {
   /** A compaction, drawn as its folded row (`chatSummaryRow.ts`) instead of the rest. */
   readonly summary?: ChatSummary;
+  /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
+  readonly inboxWake?: InboxWake;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -570,13 +574,15 @@ export type ChatLine = ChatRow | ToolRun;
 /**
  * The chat's lines. Entries become rows one for one; empty messages are left
  * out. A compaction is a row whatever its text, which is then the command the
- * person typed for it (`ConversationEntry::summary`). A person's message
- * shows the images it names in place of their `[Image #N]` tokens
- * (`presentImages`), and lists the files a composer attached by path, whose
- * reference lines leave its text (`splitPromptAttachments`, the computer's
- * own rule). A file the computer names as a picture it shows carries it; any
- * other shows by name. Between the rows, each run of the tool calls made
- * there is one line (`placeCalls`).
+ * person typed for it (`ConversationEntry::summary`). Dure's inbox wake is its
+ * row, never the person's message (`ConversationEntry::origin`); a computer
+ * that sends no origin, or one of a kind this phone doesn't know, leaves the
+ * message as it was. A person's message shows the images it names in place of
+ * their `[Image #N]` tokens (`presentImages`), and lists the files a composer
+ * attached by path, whose reference lines leave its text
+ * (`splitPromptAttachments`, the computer's own rule). A file the computer
+ * names as a picture it shows carries it; any other shows by name. Between
+ * the rows, each run of the tool calls made there is one line (`placeCalls`).
  */
 export function chatLines({ entries, tools = [] }: Pick<ChatTranscript, "entries" | "tools">): ChatLine[] {
   return placeCalls(entries, tools, chatRow);
@@ -587,6 +593,9 @@ function chatRow(entry: ConversationEntry): ChatRow | undefined {
   if (entry.summary) {
     const command = entry.text.trim() === "" ? null : entry.text;
     return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
+  }
+  if (entry.origin?.kind === "inbox_wake") {
+    return { inboxWake: entry.origin, role: "user", text: entry.text, truncated, images: [], files: [] };
   }
   if (entry.role !== "user") {
     return entry.text.trim() === "" ? undefined : { role: "agent", text: entry.text, truncated, images: [], files: [] };

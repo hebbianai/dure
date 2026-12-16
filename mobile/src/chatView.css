@@ -237,6 +237,12 @@
   list-style: none;
 }
 
+/* A row inside another's opened text has no icon: its words start at the
+   hairline's indent. */
+.chat__summary-line--bare {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .chat__summary > summary {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -353,6 +359,18 @@
 .chat__summary-command {
   margin: 0;
   white-space: pre-wrap;
+}
+
+/* An inbox digest's messages (`chatInboxWakeRow.ts`), each a row of its own
+   under the digest's line, then how many more it stands for. */
+.chat__inbox-list > .chat__summary-line,
+.chat__inbox-list > .chat__summary > .chat__summary-line {
+  min-height: 0;
+  padding: 3px 0;
+}
+
+.chat__inbox-more {
+  margin: 3px 0 0;
 }
 
 .chat__truncated {

@@ -491,6 +491,8 @@ mod tests {
                 other_answer: true,
             }],
             dialog: None,
+            drawing: None,
+            dialog_name: None,
         };
         let report = AgentStateReport {
             progress: None,

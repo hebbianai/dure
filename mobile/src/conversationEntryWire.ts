@@ -21,6 +21,41 @@ export interface ConversationEntry {
   summary?: ConversationSummary | null;
   /** The pictures the person attached as files, by their reference line's place (#1749). */
   attachments?: Pick<ConversationImage, "record" | "index">[];
+  /**
+   * Dure wrote this message, which the provider records as the person's: an
+   * inbox wake is drawn as its row (`chatInboxWakeRow.ts`). A kind this phone
+   * doesn't know shows the text, as an older computer's entry without one does.
+   */
+  origin?: ConversationOrigin | null;
+}
+
+/** Rust `ConversationOrigin`: what wrote a message the person did not. */
+type ConversationOrigin = InboxWake | { kind: "unknown" };
+
+/**
+ * Rust `InboxWake`: Dure woke the agent to read its inbox. `messages` is how
+ * many its prompt stands for; `told` the ones the computer names, none where
+ * it keeps no inbox or no longer has them.
+ */
+export interface InboxWake {
+  kind: "inbox_wake";
+  messages: number;
+  told?: InboxMessage[];
+}
+
+/** Rust `InboxMessage`: who sent one message, as the computer recorded it, its title and its text. */
+export interface InboxMessage {
+  interaction_id: string;
+  agent_id?: string;
+  /** The computer's name for that Agent, while it still has it. */
+  agent_name?: string;
+  label?: string;
+  remote?: { profile_id: string; agent_id: string; name?: string };
+  framed?: boolean;
+  title: string;
+  text: string;
+  /** The computer cut the text to fit the entry. */
+  truncated?: boolean;
 }
 
 /** Rust `ConversationSummary`: the summary as Markdown, and what led to it. */

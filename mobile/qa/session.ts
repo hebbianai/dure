@@ -69,6 +69,10 @@ let prompt = "";
 // agent's first message, or after the error when the turn fails.
 // `&compacted` puts two compactions before the turn, and `&summary-open`
 // opens the last one's row once the turn's steps have run.
+// `&inbox=named|unnamed|older` puts Dure's inbox wakes before the turn, as a
+// computer that names their messages, one that names none, or one that sends
+// no origin (`chatFixture.ts`); `&inbox-open` opens every wake's row and
+// scrolls to the first once the turn's steps have run.
 // `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
 // app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
 // that takes none; `&history-pictures` puts earlier messages with attached
@@ -96,6 +100,9 @@ const chatFixture = createChatFixture({
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
+		: undefined,
+	inbox: query.has("inbox")
+		? ((["unnamed", "older"] as const).find((kind) => kind === query.get("inbox")) ?? "named")
 		: undefined,
 });
 const lost = query.get("lost");
@@ -276,6 +283,13 @@ if (view === "chat" && query.has("summary-open")) {
 		if (!row) return;
 		row.open = true;
 		row.scrollIntoView({ block: "start" });
+	}, Number(query.get("step") ?? 2_500) * 8);
+}
+if (view === "chat" && query.has("inbox-open")) {
+	setTimeout(() => {
+		const rows = document.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+		for (const row of rows) row.open = true;
+		rows[0]?.scrollIntoView({ block: "start" });
 	}, Number(query.get("step") ?? 2_500) * 8);
 }
 if (view === "chat" && query.has("tools-open")) {

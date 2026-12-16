@@ -281,7 +281,7 @@ mod tests {
                 request.limit,
                 request.after.as_ref(),
                 dure_hub_protocol::conversation::MAX_TRANSCRIPT_BYTES,
-                None,
+                dure_hub_conversation::EntryReads::default(),
                 |provider, id, page| {
                     dure_provider_profile::transcript::activity_page_from_file(
                         &self.path, provider, id, page,
