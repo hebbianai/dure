@@ -12,8 +12,8 @@ use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
     ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, OpenSsh,
-    Presentation, RejectedKey, RouteChange, RouteProcess, SavedAlias, SavedHost, ShownKey,
-    SshEndpoint, SshTransportError, Untrusted,
+    Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess, SavedAlias, SavedHost,
+    ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -496,10 +496,29 @@ pub(crate) struct SshConfigAliasRoute {
     /// What `ssh -G` says about an alias the configuration lost since the Host
     /// was saved, for the log.
     lost: Option<String>,
-    /// The proxy it goes through, as `ProxyJump bastion` or `ProxyCommand`.
-    route: Option<String>,
+    /// The proxy it goes through, if any.
+    proxy: Option<AliasProxy>,
     /// Why Dure cannot follow that route on this platform.
     refusal: Option<String>,
+}
+
+/// The proxy an alias goes through, for the app to name.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum AliasProxy {
+    /// `ProxyJump`: the hosts on the way, first to last.
+    Jump { hops: Vec<String> },
+    /// `ProxyCommand`.
+    Command,
+}
+
+impl From<&ProxyRoute> for AliasProxy {
+    fn from(route: &ProxyRoute) -> Self {
+        match route {
+            ProxyRoute::Jump(hops) => Self::Jump { hops: hops.clone() },
+            ProxyRoute::Command => Self::Command,
+        }
+    }
 }
 
 impl Local {
@@ -554,7 +573,7 @@ impl Local {
             route_change: saved.and_then(|saved| destination.route_change(saved)),
             accepted,
             lost,
-            route: destination.proxy().map(str::to_string),
+            proxy: destination.proxy().map(AliasProxy::from),
             refusal: destination.refusal().map(|error| error.to_string()),
         })
     }

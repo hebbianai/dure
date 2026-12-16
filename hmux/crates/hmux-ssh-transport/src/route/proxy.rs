@@ -13,7 +13,7 @@
 
 use super::process::{self, POLL_INTERVAL};
 use super::resolve::{JumpHost, Proxy};
-use super::{OpenSsh, route_error};
+use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::ffi::{OsStr, OsString};
@@ -88,7 +88,7 @@ fn profile_text(user_config: &Path) -> Result<String, String> {
 #[derive(Debug)]
 pub(super) struct PendingProxy {
     alias: String,
-    description: String,
+    route: ProxyRoute,
     jump_hosts: Vec<JumpHost>,
     command: Command,
     profile: Profile,
@@ -108,7 +108,7 @@ impl PendingProxy {
             user,
             alias,
         };
-        let description = proxy.description();
+        let route = proxy.route();
         let mut jump_hosts = Vec::new();
         let command = match proxy {
             Proxy::Jump(hops) => {
@@ -127,7 +127,7 @@ impl PendingProxy {
         };
         Ok(Self {
             alias: alias.to_string(),
-            description,
+            route,
             jump_hosts,
             command,
             profile,
@@ -138,10 +138,6 @@ impl PendingProxy {
         &self.jump_hosts
     }
 
-    pub(super) fn description(&self) -> &str {
-        &self.description
-    }
-
     /// Unix starts every route.
     pub(super) fn refusal(&self) -> Option<SshTransportError> {
         None
@@ -149,7 +145,7 @@ impl PendingProxy {
 
     pub(super) fn start(self) -> Result<ProxyStream, SshTransportError> {
         let alias = self.alias;
-        spawn(self.command, self.description, self.profile)
+        spawn(self.command, self.route.to_string(), self.profile)
             .map_err(|error| route_error(&alias, format!("could not start the proxy: {error}")))
     }
 }

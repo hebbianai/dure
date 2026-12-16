@@ -504,7 +504,8 @@ fn prompt_request(input: PromptInput) -> Result<Prompt, HubAgentPromptResult> {
 }
 
 /// The longest base64 a picture within [`MAX_PROMPT_IMAGE_BYTES`] takes.
-const MAX_PICTURE_BASE64_BYTES: usize = (MAX_PROMPT_IMAGE_BYTES as usize).div_ceil(3) * 4;
+pub(crate) const MAX_PICTURE_BASE64_BYTES: usize =
+    (MAX_PROMPT_IMAGE_BYTES as usize).div_ceil(3) * 4;
 
 /// Each picture's bytes and the header the greeting announces it by, once
 /// they keep to the protocol's limits (`check_headers`) and each is the

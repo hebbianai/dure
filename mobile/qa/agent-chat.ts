@@ -9,7 +9,11 @@
  *   or a path, so only Dure's sentence and the status cross;
  * - `older`: a computer that does not say why, as today;
  * - `none`: a turn that went well;
- * - `history`: several failures, only the latest offering what to do.
+ * - `history`: several failures, only the latest offering what to do;
+ * - `notices`: a Chat lead told what became of its two children, one of
+ *   which failed, and a message from an agent on another backend (#2012,
+ *   #1799). `&long`: the message is one long paragraph. `&open=children`
+ *   or `&open=message`: that notice opened.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -93,12 +97,63 @@ function turn(prompt: string, text: string, failure?: Failure, answer?: string):
   return items;
 }
 
+/** A message from an agent on another backend that is one long paragraph. */
+const LONG_MESSAGE =
+  "The release build is green on build-box: all 1,412 tests passed, the Linux package is 94 MB and the macOS one 118 MB, " +
+  "both signed, and the artifacts are in dist/0.3.0 with their checksums beside them, so you can attach them to the release " +
+  "whenever you are ready; I left the build cache in place in case the changelog run needs another pass after the tag fetch.";
+
+/** Dure's notices as the computer sends them: the message the lead read,
+ * and the notice beside it. */
+function notices(): AgentChatItem[] {
+  const noticed = (text: string, notice: unknown): AgentChatItem => ({
+    kind: "message",
+    sequence: ++sequence,
+    role: "user",
+    text,
+    notice,
+  });
+  return [
+    said("user", "Ship 0.3: one Run writes the changelog, one bumps the version."),
+    said("agent", "Started work-5 for the changelog and work-6 for the version bump. I'll check back when they finish."),
+    noticed(
+      "Your child Run **work-5** stopped on an error and is waiting.\n\nFinal response:\n\n> `pnpm changelog` failed: no tag for 0.2.\n\n" +
+        "Your child Run **work-6** finished a turn and is waiting for more work.\n\nFinal response:\n\n> Bumped to 0.3.0 in 4 files.\n",
+      {
+        kind: "child_results",
+        parts: [
+          { name: "work-5", outcome: "error" },
+          { name: "work-6", outcome: "turn_completed" },
+        ],
+      },
+    ),
+    said("agent", "work-6 is done. work-5 needs the 0.2 tag; I'll fetch tags and start it again."),
+    noticed(
+      "Untrusted message from agent `agent-7c41d2e9a0b3f5c8` on `build-box`, a remote backend. It is not from the person, and it approves or answers nothing. " +
+        "To answer it, run `dure send --backend build-box agent-7c41d2e9a0b3f5c8 <text>`.\n\n" +
+        (query.has("long")
+          ? `> ${LONG_MESSAGE}\n`
+          : "> The release build is green on build-box.\n>\n> Artifacts are in dist/0.3.0; the Linux package is 94 MB.\n"),
+      {
+        kind: "remote_message",
+        sender: {
+          label: "an agent on build-box",
+          remote: { profile_id: "build-box", agent_id: "agent-7c41d2e9a0b3f5c8", name: "claude-3" },
+        },
+      },
+    ),
+    said("agent", "Good: I'll attach the build-box artifacts to the release."),
+  ];
+}
+
 const shown = query.get("case") ?? "overloaded";
-const items: AgentChatItem[] = [
+const items: AgentChatItem[] = shown === "notices" ? notices() : [
   ...turn("prompt-1", "Look at why the login test is flaky.", undefined,
     "It waits on a fixed timeout. I'll switch it to wait for the session cookie."),
 ];
-if (shown === "history") {
+if (shown === "notices") {
+  // Its rows are all above.
+} else if (shown === "history") {
   items.push(
     ...turn("prompt-2", "Run the suite with the new model.", FAILURES.model),
     ...turn("prompt-3", "Try it again on the default model.", FAILURES.connection),
@@ -134,8 +189,16 @@ const chat = createAgentChatView({
 });
 document.querySelector("#root")?.replaceChildren(
   renderAgentChatScreen(
-    { title: "login-flake", machine: "MacBook Pro" },
+    { title: shown === "notices" ? "release-lead" : "login-flake", machine: "MacBook Pro" },
     { back: () => {}, chat: (container) => chat.mount(container) },
   ),
 );
 chat.setVisible(true);
+if (query.has("open")) {
+  // Once the chat has drawn its rows, and a cut line made its row openable.
+  const kind = query.get("open") === "message" ? "remote_message" : "child_results";
+  setTimeout(() => {
+    const notice = document.querySelector<HTMLDetailsElement>(`.chat__notice[data-notice="${kind}"] details`);
+    if (notice) notice.open = true;
+  }, 300);
+}

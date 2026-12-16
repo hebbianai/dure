@@ -7,8 +7,8 @@
 //! rules. What it heard of each agent is kept in the owner's record, not
 //! here: a restart reads again and compares again. Each reading it is handed
 //! goes into the hub's rows at once, in memory alone, before its alert is
-//! raised: the catalog serves the approval it holds on the rows no screen
-//! holds (`dure_phone_hub::watched_rows`, `live_states.rs`).
+//! raised: the catalog serves what it shows, the approval among it, on the
+//! rows no screen holds (`dure_phone_hub::watched_rows`, `live_states.rs`).
 //!
 //! The pass reads without waiting and raising waits for the push service, so
 //! the reader hands what it is given, in order, to a task of its own. While
@@ -41,7 +41,7 @@ use dure_phone_hub::alerts::{
     AgentFacts, Alert, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
 };
 use dure_phone_hub::attention::{self, Episode, EpisodeKind, Heard, Reading};
-use dure_phone_hub::layout::{LayoutState, SidebarLayout};
+use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::row_state;
 use dure_phone_hub::seats;
 use dure_phone_hub::watched_rows::{self, Writer};
@@ -569,7 +569,7 @@ impl Watch {
                 reply: shown.reply.clone(),
             },
         };
-        let facts = self.facts(&alerting.layout, shown, &occasion).await;
+        let facts = self.facts(&alerting, shown, &occasion).await;
         let provider = self
             .store
             .agent(&shown.agent_id)
@@ -612,10 +612,10 @@ impl Watch {
 
     /// What the person's rules read of the agent: only what can hold
     /// `occasion` back. A fact the store cannot read now holds nothing back.
-    async fn facts(&self, layout: &LayoutState, shown: &Shown, occasion: &Occasion) -> AgentFacts {
+    async fn facts(&self, alerting: &Alerting, shown: &Shown, occasion: &Occasion) -> AgentFacts {
         let finished = matches!(occasion, Occasion::TurnFinished { .. });
         AgentFacts {
-            muted: muted(&layout.get(), &shown.key, shown.agent_id.as_str()),
+            muted: alerting.muted(&shown.key, shown.agent_id.as_str()),
             dispatched_worker: (finished || *occasion == Occasion::Question)
                 && match &shown.on {
                     On::Terminal { workspace_id } => {
@@ -752,7 +752,8 @@ async fn provider_runs_in_its_shell(
         })
 }
 
-/// Whether the person muted the agent, by its seat in the sidebar.
+/// Whether the person muted the agent, by its seat in the sidebar
+/// (`Alerting::muted` reads the other ways too).
 pub(super) fn muted(layout: &SidebarLayout, key: &str, agent_id: &str) -> bool {
     seats::seat_of(layout, key, agent_id)
         .and_then(|seat| seat.presentation.as_ref()?.notifications_muted)

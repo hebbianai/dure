@@ -1,9 +1,13 @@
 import { Pin, RefreshCw, Server } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
@@ -26,10 +30,12 @@ import {
 	shownBackendAction,
 	shownBackendStatusKind,
 	startBackendAction,
+	startBackendPinAgain,
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
 import type { HostSetup } from "@/lib/platform/backendHostRows";
+import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
 	MINIMUM_BACKEND_RELEASE,
@@ -39,18 +45,24 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
+import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
 
 /** Settings → Backends: every SSH backend this app reaches and how it stands
  * against this app (#1751), named after the SSH Host it is the backend of,
  * then every Host without one (#1949). The title bar warns about a replaced
- * or an outdated one; this page also says which have an update or can't be
- * reached. It sets one up on a Host, updates one on an older release to this
- * app's, and pins one another generation replaced again (#1932). Each says
+ * or an outdated one; this page also says which have an update, can't be
+ * reached, or pin no host key (#2232). It sets one up on a Host, updates one
+ * on an older release to this app's, pins one another generation replaced
+ * again (#1932), and pins one that pins no host key again, once the person
+ * accepts its Host's key on the card (#2232); one another computer updated
+ * was pinned again by itself and says so, or says which check kept it from
+ * that (#1995). Each says
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
- * computer (#1799). */
+ * computer (#1799). Each also has its own launch features, such as Code
+ * Mode (#2263). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
@@ -88,12 +100,15 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								key={row.backend.profileId}
 								title={row.host?.name ?? row.backend.profileId}
 								backend={row.backend}
+								host={row.host}
 								appVersion={appVersion}
 								sharedWith={row.sharedWith}
+								onKeyCard={onClose}
 							>
 								{/* Its agents can't be shown while another Host has
-								    its address: nothing to let them message. */}
-								{row.sharedWith === undefined && (
+								    its address, and can't be reached while its profile
+								    must be pinned again: nothing to let them message. */}
+								{row.sharedWith === undefined && !mustPinAgain(row.backend) && (
 									<>
 										<BackendMessages
 											backend={row.backend}
@@ -108,6 +123,10 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 										/>
 									</>
 								)}
+								<BackendLaunchFeatures
+									backend={row.backend}
+									name={row.host?.name ?? row.backend.profileId}
+								/>
 							</BackendRow>
 						) : (
 							<HostRow
@@ -138,6 +157,11 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 	);
 }
 
+/** Whether a backend can be used here only once its profile is pinned again:
+ * another generation replaced it, or the profile pins no host key. */
+const mustPinAgain = ({ kind }: BackendStatus) =>
+	kind === "replaced" || kind === "notPinned";
+
 /** A link to the docs section that says what to do. */
 interface StepsLink {
 	readonly label: string;
@@ -148,14 +172,27 @@ interface RowLine {
 	readonly text: string;
 	readonly link?: StepsLink;
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
+	/** A command `text` names, set whole in the code face. */
+	readonly code?: string;
+	/** A command to run next, on its own line to copy, after `text`. */
+	readonly command?: string;
 }
 
-/** The steps an action's link opens: how to set a backend up, or how to
- * update one, which also say how to pin its profile again. */
+/** The steps an action's link opens: how to set a backend up or add its
+ * profile again for its Host, or how to update one, which also say how to
+ * pin its profile to a replacing backend. */
 const actionSteps = (action: BackendAction, label: string): StepsLink => ({
 	label: t(label),
-	section: action === "setup" ? "add-a-remote-backend" : "update-a-backend",
+	section:
+		action === "setup" || action === "pinAgain"
+			? "add-a-remote-backend"
+			: "update-a-backend",
 });
+
+/** Refusals whose fix is a command to run on the host. */
+const FAILURE_COMMANDS: Partial<Record<BackendActionFailure, string>> = {
+	lingering: LINGERING_FIX_COMMAND,
+};
 
 /** Refusals whose next step is another section than the action's own. */
 const FAILURE_STEPS: Partial<Record<BackendActionFailure, () => StepsLink>> = {
@@ -191,10 +228,22 @@ const ACTION_UI = {
 		done: "settings.backends.repin.done",
 		steps: "settings.backends.repinSteps",
 	},
+	pinAgain: {
+		icon: Pin,
+		label: "settings.backends.pinAgain.label",
+		busy: "settings.backends.pinAgain.busy",
+		starting: "settings.backends.pinAgain.starting",
+		done: "settings.backends.pinAgain.done",
+		steps: "settings.backends.repinSteps",
+	},
 } as const satisfies Record<BackendAction, unknown>;
 
-/** Where this window's action for the backend stands, once one started. */
-function actionLine(run: BackendActionRun | undefined): RowLine | null {
+/** Where this window's action for the backend stands, once one started.
+ * `user` is the account the backend runs as on its host. */
+function actionLine(
+	run: BackendActionRun | undefined,
+	user: string,
+): RowLine | null {
 	if (!run) return null;
 	const ui = ACTION_UI[run.action];
 	switch (run.phase) {
@@ -214,8 +263,9 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 			};
 		case "failed":
 			return {
-				text: t(`settings.backends.${run.action}.failed.${run.failure}`),
+				text: t(`settings.backends.${run.action}.failed.${run.failure}`, { user }),
 				link: FAILURE_STEPS[run.failure]?.() ?? actionSteps(run.action, ui.steps),
+				command: FAILURE_COMMANDS[run.failure],
 				// What the host is, said plainly: nothing failed that a retry fixes.
 				tone: backendActionFailureIsFact(run.failure)
 					? undefined
@@ -224,6 +274,18 @@ function actionLine(run: BackendActionRun | undefined): RowLine | null {
 						: "failed",
 			};
 	}
+}
+
+/** Why a replaced backend wasn't pinned again by itself, when a check
+ * failed, naming both releases where an older one came with them. */
+function replacedLine(failed: BackendFailedCheck | undefined): string {
+	if (!failed) return t("settings.backends.next.replaced");
+	if (failed.check === "olderRelease" && failed.releases)
+		return t(
+			"settings.backends.next.replacedCheck.olderReleaseNamed",
+			failed.releases,
+		);
+	return t(`settings.backends.next.replacedCheck.${failed.check}`);
 }
 
 /** What to do about a backend. */
@@ -249,7 +311,12 @@ function nextStep(
 				link: update,
 			};
 		case "replaced":
-			return { text: t("settings.backends.next.replaced") };
+			return { text: replacedLine(backend.failedCheck) };
+		case "notPinned":
+			return {
+				text: t("settings.backends.next.notPinned"),
+				link: actionSteps("pinAgain", "settings.backends.repinSteps"),
+			};
 		case "unreachable":
 			return {
 				text: t("settings.backends.next.unreachable"),
@@ -260,10 +327,22 @@ function nextStep(
 	}
 }
 
-/** A row's line under its title: what it says, and the docs it links to. */
+/** A row's line under its title: what it says, the docs it links to, and
+ * the command it says to run. */
 function StepLine({ step }: { step: RowLine }) {
-	const { link } = step;
-	return (
+	const { link, command } = step;
+	const docs = link && (
+		<button
+			type="button"
+			className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+			onClick={() =>
+				void openExternalUrl(publicDocsSectionUrl(currentLang(), link.section))
+			}
+		>
+			{link.label}
+		</button>
+	);
+	const line = (
 		<span
 			aria-live={step.tone ? "polite" : undefined}
 			className={cn(
@@ -271,23 +350,21 @@ function StepLine({ step }: { step: RowLine }) {
 				step.tone === "failed" && "text-destructive",
 			)}
 		>
-			{step.text}
-			{link && (
-				<>
-					{" "}
-					<button
-						type="button"
-						className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
-						onClick={() =>
-							void openExternalUrl(
-								publicDocsSectionUrl(currentLang(), link.section),
-							)
-						}
-					>
-						{link.label}
-					</button>
-				</>
-			)}
+			<KeepWhole
+				text={step.text}
+				name={step.code}
+				className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+			/>
+			{docs && !command && <> {docs}</>}
+		</span>
+	);
+	if (!command) return line;
+	// The sentence leads into the command, so the docs follow it.
+	return (
+		<span className="flex flex-col items-start gap-1.5">
+			{line}
+			<CopyableCommand command={command} wrap className="self-stretch" />
+			{docs}
 		</span>
 	);
 }
@@ -358,16 +435,23 @@ function RunDetails({ run }: { run: BackendActionRun | undefined }) {
 function BackendRow({
 	title,
 	backend,
+	host,
 	appVersion,
 	sharedWith,
+	onKeyCard,
 	children,
 }: {
 	/** The Host it is the backend of, or its profile when it serves none. */
 	title: string;
 	backend: BackendStatus;
+	/** The registered Host it is the backend of, if any. */
+	host: SshHostConfig | undefined;
 	appVersion: string | undefined;
 	/** The other Host at its address, when there is one. */
 	sharedWith?: string;
+	/** The Host's key waits on its card, with its fingerprint: Settings
+	 * gives way to it. */
+	onKeyCard: () => void;
 	/** What the row says below its status, such as its messages line. */
 	children?: ReactNode;
 }) {
@@ -381,13 +465,22 @@ function BackendRow({
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
 	const step =
-		actionLine(run) ??
+		actionLine(run, remote?.user ?? "") ??
 		(sharedWith === undefined
 			? nextStep(backend, appVersion)
 			: { text: t("settings.backends.host.shared", { twin: sharedWith }) });
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
-	const warns = kind === "outdated" || kind === "replaced";
+	const warns =
+		kind === "outdated" || kind === "replaced" || kind === "notPinned";
+	// Pin again… asks about the key of the Host the profile is linked to, so
+	// only that Host's row offers it.
+	const linkedHost =
+		backend.kind === "notPinned" && host?.id === backend.hostId
+			? host
+			: undefined;
+	const offered = offeredBackendAction(backend, run);
+	const action = offered === "pinAgain" && !linkedHost ? null : offered;
 	return (
 		<div
 			data-backend-row={backend.profileId}
@@ -413,6 +506,14 @@ function BackendRow({
 								)}
 							</span>
 						)}
+						{backend.updatedElsewhere && (
+							<span data-updated-elsewhere>
+								{t("settings.backends.updatedElsewhere", {
+									version: backend.updatedElsewhere.release,
+									when: momentLabel(backend.updatedElsewhere.atMs, Date.now()),
+								})}
+							</span>
+						)}
 						{step && <StepLine step={step} />}
 					</span>
 				}
@@ -424,10 +525,14 @@ function BackendRow({
 							: `settings.backends.status.${kind}`,
 					)}
 					warns={warns}
-					action={offeredBackendAction(backend, run)}
+					action={action}
 					running={run?.phase === "running"}
 					onAct={(action) => {
-						if (action !== "setup") void startBackendAction(backend, action);
+						if (action === "pinAgain") {
+							if (linkedHost)
+								void startBackendPinAgain(backend, linkedHost, onKeyCard);
+						} else if (action !== "setup")
+							void startBackendAction(backend, action);
 					}}
 				/>
 			</SettingRow>
@@ -475,6 +580,9 @@ function HostRow({
 		undefined,
 		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
 	);
+	const stopsAtLogout = useBackendActionStore(
+		(state) => state.stopsAtLogout[host.id] === true,
+	);
 	const note =
 		setup.kind === "blocked"
 			? setup.reason
@@ -482,12 +590,21 @@ function HostRow({
 				? setup.note
 				: undefined;
 	const step =
-		(setup.kind === "offer" ? actionLine(run) : null) ??
+		(setup.kind === "offer" ? actionLine(run, host.user) : null) ??
 		(note
 			? {
 					text: t(`settings.backends.host.${note}`, {
 						twin: setup.kind === "blocked" && setup.reason === "shared" ? setup.twin : "",
 					}),
+				}
+			: null) ??
+		(setup.kind === "offer" && stopsAtLogout
+			? {
+					text: t("settings.backends.host.stopsAtLogout", {
+						command: LINGERING_FIX_COMMAND,
+						user: host.user,
+					}),
+					code: LINGERING_FIX_COMMAND,
 				}
 			: null);
 	const status = hostStatus(setup, run);

@@ -41,6 +41,7 @@ use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
 use super::host::LocalBox;
 use super::record_images::{RecordImages, RecordKey};
+use super::session_route::{NotRouted, ROUTES_FILES, route_files};
 use super::watch::Changes;
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
@@ -130,21 +131,17 @@ pub fn offers_approval_answer(
 
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
 /// chat this desktop serves, on a computer that routes a picture to where
-/// the session's program reads it ([`ROUTES_PICTURES`]). Its agents read a
-/// picture by path, as they read a paste into the desktop's composer
-/// (`prompt_images`).
+/// the session's program reads it (`session_route::ROUTES_FILES`). Its
+/// agents read a picture by path, as they read a paste into the desktop's
+/// composer (`prompt_images`).
 #[must_use]
 pub fn offers_prompt_images(
     session_class: &SessionClass,
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    ROUTES_PICTURES && offers_conversation(session_class, provider_id, lifecycle)
+    ROUTES_FILES && offers_conversation(session_class, provider_id, lifecycle)
 }
-
-/// Whether this computer routes a saved picture to where a session's
-/// program reads it (`hmux_client::session_files`, Unix only).
-pub(crate) const ROUTES_PICTURES: bool = cfg!(unix);
 
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
 /// serves whose provider takes typed input while it works, on a Host that
@@ -493,7 +490,7 @@ fn admit<'a>(
 }
 
 /// The identifier shape Hmux accepts (`hmux::validate_identifier`).
-fn bounded_identifier(value: &str) -> bool {
+pub(crate) fn bounded_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
@@ -592,20 +589,19 @@ fn delivered_text(
     if request.attachments.is_empty() {
         return Ok(request.text.clone());
     }
-    let routed = route_attachments(catalog, request).map_err(|error| {
-        // The code alone: an SSH hop's error carries its whole stderr.
-        match error.split(':').next().unwrap_or_default() {
-            "session_file_session_changed"
-            | "session_file_process_changed"
-            | "session_file_ssh_changed" => identity_changed(),
-            code => HubAgentPromptResult::refused(
-                ConversationRefusal::Unavailable,
-                format!(
-                    "The pictures could not be given to the session ({})",
-                    code.chars().take(120).collect::<String>()
-                ),
-            ),
-        }
+    let routed = route_files(
+        catalog,
+        &request.workspace_id,
+        &request.session_id,
+        &request.expected_terminal_epoch,
+        request.attachments.clone(),
+    )
+    .map_err(|not_routed| match not_routed {
+        NotRouted::Changed => identity_changed(),
+        NotRouted::Failed(code) => HubAgentPromptResult::refused(
+            ConversationRefusal::Unavailable,
+            format!("The pictures could not be given to the session ({code})"),
+        ),
     })?;
     Ok(
         dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(
@@ -613,34 +609,6 @@ fn delivered_text(
             &routed,
         ),
     )
-}
-
-/// The pictures' paths as the session's program reads them, the route a
-/// paste into its terminal takes (`hmux_client::session_files`).
-#[cfg(unix)]
-fn route_attachments(
-    catalog: &LocalSessionCatalog,
-    request: &PromptRequest,
-) -> Result<Vec<String>, String> {
-    hmux_client::session_files::route_files(
-        catalog,
-        &SessionSelector::new(
-            request.session_id.clone(),
-            Some(request.workspace_id.clone()),
-        ),
-        &request.expected_terminal_epoch,
-        request.attachments.clone(),
-    )
-}
-
-/// Off Unix no route is known: a picture's path could name another machine's
-/// file once the terminal runs SSH, so none is given ([`ROUTES_PICTURES`]).
-#[cfg(not(unix))]
-fn route_attachments(
-    _catalog: &LocalSessionCatalog,
-    _request: &PromptRequest,
-) -> Result<Vec<String>, String> {
-    Err("session_file_route_unsupported".into())
 }
 
 fn identity_changed() -> HubAgentPromptResult {

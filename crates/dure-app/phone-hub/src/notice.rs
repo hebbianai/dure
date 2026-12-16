@@ -5,7 +5,8 @@
 //! protocol's (`dure_hub_protocol::notice`), since the phone applies them too.
 //!
 //! A sender names itself within the same OS user, so a sender's budget is
-//! fairness between senders. The bound on all of them together is the hub's
+//! fairness between senders. The same budgets pace each phone's terminal
+//! pastes, by its device (`session_file::PasteBudget`). The bound on all of them together is the hub's
 //! ([`HUB_PACE`], and its day, kept by the backend).
 
 use dure_hub_protocol::notice::HubNoticeAnswer;

@@ -125,8 +125,19 @@ fn a_check_says_the_room_the_install_needs_or_why_the_host_cant_take_it() {
         Ok(BackendSetupCheck {
             needed_bytes: Some(1_060_481_024),
             free_bytes: Some(137_763_823_616),
+            stops_at_logout: false,
             refusal: None,
         })
+    );
+    // A host that ends the user's processes at logout says so; a CLI from
+    // before #1948 says nothing, as above.
+    let ends_at_logout = ready.replace(
+        r#""refusal":null"#,
+        r#""stopsAtLogout":true,"refusal":null"#,
+    );
+    assert_eq!(
+        check_of(&ends_at_logout, 0).map(|check| check.stops_at_logout),
+        Ok(true)
     );
     // A host that can't take the release is a check that ran: exit 1.
     let mac = r#"{"schemaVersion":1,"apiVersion":"dure.backend-install/v1","kind":"dure.backend.install.check","hostId":"ssh-vm","release":{"version":"0.2.131"},"space":null,"refusal":{"code":"backend_install_host_is_mac","message":"dure backend install sets up Linux hosts"}}"#;
@@ -135,6 +146,7 @@ fn a_check_says_the_room_the_install_needs_or_why_the_host_cant_take_it() {
         Ok(BackendSetupCheck {
             needed_bytes: None,
             free_bytes: None,
+            stops_at_logout: false,
             refusal: Some(refusal(
                 "backend_install_host_is_mac",
                 "dure backend install sets up Linux hosts"
@@ -168,6 +180,7 @@ fn a_check_changes_nothing_so_it_runs_beside_an_action_on_the_profile() {
         BackendAction::Setup,
         BackendAction::Update,
         BackendAction::Repin,
+        BackendAction::PinAgain,
         BackendAction::Remove
     ]
     .into_iter()
@@ -263,15 +276,40 @@ fn an_answer_that_does_not_match_its_exit_is_a_failure() {
 
 #[test]
 fn one_update_of_a_backend_at_a_time() {
-    let first = claim("vm-claim").unwrap();
+    let first = claim("vm-claim", Duration::ZERO).unwrap();
     assert_eq!(
-        claim("vm-claim").err().unwrap().code,
+        claim("vm-claim", Duration::ZERO).err().unwrap().code,
         "backend_update_running"
     );
-    let other = claim("vm-other").unwrap();
+    let other = claim("vm-other", Duration::ZERO).unwrap();
     drop(first);
-    drop(claim("vm-claim").unwrap());
+    drop(claim("vm-claim", Duration::ZERO).unwrap());
     drop(other);
+}
+
+/// A removal waits out an action under way on its profile, such as the
+/// backends watch's own re-pin, and is refused only once its wait is over.
+#[test]
+fn a_removal_waits_for_the_action_under_way_on_its_profile() {
+    assert_eq!(BackendAction::Remove.waits_for(), REPIN_TIMEOUT);
+    assert_eq!(BackendAction::RepinIfUpdated.waits_for(), Duration::ZERO);
+
+    let running = claim("vm-wait", Duration::ZERO).unwrap();
+    let waiting = std::thread::spawn(|| claim("vm-wait", Duration::from_secs(30)).map(drop));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!waiting.is_finished());
+    drop(running);
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+
+    let running = claim("vm-wait", Duration::ZERO).unwrap();
+    assert_eq!(
+        claim("vm-wait", Duration::from_millis(50))
+            .err()
+            .unwrap()
+            .code,
+        "backend_update_running"
+    );
+    drop(running);
 }
 
 fn command_of(
@@ -311,6 +349,12 @@ fn the_profile_id_is_one_token() {
             [command[0], command[1], "vm-1", "--json"]
         );
     }
+    assert_eq!(
+        command_of(BackendAction::RepinIfUpdated, "vm-1", None)
+            .unwrap()
+            .arguments(),
+        ["backend", "repin", "vm-1", "--if-updated", "--json"]
+    );
 }
 
 #[test]
@@ -368,6 +412,20 @@ fn only_a_setup_names_its_host_and_it_must_be_a_host_id_the_app_makes() {
             .code,
         "backend_update_host_invalid"
     );
+    // Pinning a profile again names the Host it is linked to (#2232).
+    assert_eq!(
+        command_of(BackendAction::PinAgain, "vm-1", Some("ssh-vm"))
+            .unwrap()
+            .arguments(),
+        ["profiles", "add", "vm-1", "--host", "ssh-vm", "--json"]
+    );
+    assert_eq!(
+        command_of(BackendAction::PinAgain, "vm-1", None)
+            .err()
+            .unwrap()
+            .code,
+        "backend_update_host_invalid"
+    );
 }
 
 #[test]
@@ -419,6 +477,33 @@ fn a_repin_answers_once_the_profile_pins_the_backend_running_there() {
     );
 }
 
+/// A profile left pinning no host key is pinned again through
+/// `dure profiles add` (#2232): its report answers, and a refusal keeps the
+/// CLI's code, such as a key the person hasn't accepted again.
+#[test]
+fn a_pin_again_answers_with_the_profile_added_and_keeps_the_clis_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.add","hostId":"ssh-vm","replaced":true,"profile":{}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::PinAgain,
+            &fake_cli(dir.path(), "", report, 0)
+        ),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_add_host_key_unknown","message":"no key is trusted for that SSH host"}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::PinAgain,
+            &fake_cli(dir.path(), "", refused, 2)
+        ),
+        Err(refusal(
+            "backend_profiles_add_host_key_unknown",
+            "no key is trusted for that SSH host"
+        ))
+    );
+}
+
 #[test]
 fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
     let dir = tempfile::tempdir().unwrap();
@@ -447,6 +532,41 @@ fn a_repin_refusal_keeps_the_cli_code_and_a_mismatched_answer_is_a_failure() {
             "{stdout}"
         );
     }
+}
+
+/// A re-pin the app runs by itself answers as a person's does, and its
+/// refusal keeps the code that names the check that failed (#1995).
+#[test]
+fn a_repin_if_updated_answers_as_a_repin_and_keeps_the_check_that_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let followed = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.repin","destination":"dure@vm:22","previousGeneration":"local-v1-a","update":{"fromRelease":"0.2.140","toRelease":"0.2.141","atMs":1765000000000},"profile":{}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", followed, 0)
+        ),
+        Ok(())
+    );
+    let refused = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_older_release","message":"it runs Dure 0.2.139, and this profile pinned 0.2.140","releases":{"running":"0.2.139","pinned":"0.2.140"}}}"#;
+    let error = finished(
+        BackendAction::RepinIfUpdated,
+        &fake_cli(dir.path(), "", refused, 2),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "backend_profiles_repin_older_release");
+    assert_eq!(
+        serde_json::to_value(&error).unwrap()["releases"],
+        serde_json::json!({ "running": "0.2.139", "pinned": "0.2.140" })
+    );
+    // Releases it can't show are left out; the refusal stands.
+    let odd = r#"{"schemaVersion":1,"apiVersion":"dure.backend-profiles/v1","kind":"dure.backend_profiles.error","error":{"code":"backend_profiles_repin_older_release","message":"older","releases":{"running":"0.2.139 --x","pinned":"0.2.140"}}}"#;
+    assert_eq!(
+        finished(
+            BackendAction::RepinIfUpdated,
+            &fake_cli(dir.path(), "", odd, 2)
+        ),
+        Err(refusal("backend_profiles_repin_older_release", "older"))
+    );
 }
 
 #[test]

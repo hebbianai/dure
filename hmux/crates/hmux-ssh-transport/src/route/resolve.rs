@@ -8,7 +8,8 @@
 use super::known_host::entry_of;
 use super::process;
 use super::{
-    Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, RouteDigest, SavedHost,
+    Arrival, ConnectCommand, Destination, KnownHost, OpenSsh, PendingProxy, ProxyRoute,
+    RouteDigest, SavedHost,
 };
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
@@ -30,29 +31,12 @@ pub(super) enum Proxy {
     Command(String),
 }
 
-/// How a route leaves this machine, without its details.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Via {
-    Direct,
-    Jump,
-    Command,
-}
-
-impl Via {
-    pub(super) fn of(proxy: Option<&Proxy>) -> Self {
-        match proxy {
-            None => Self::Direct,
-            Some(Proxy::Jump(_)) => Self::Jump,
-            Some(Proxy::Command(_)) => Self::Command,
-        }
-    }
-}
-
 impl Proxy {
-    pub(super) fn description(&self) -> String {
+    /// The route as the configuration names it.
+    pub(super) fn route(&self) -> ProxyRoute {
         match self {
-            Self::Jump(hops) => format!("ProxyJump {hops}"),
-            Self::Command(_) => "ProxyCommand".to_string(),
+            Self::Jump(hops) => ProxyRoute::Jump(hops.split(',').map(str::to_string).collect()),
+            Self::Command(_) => ProxyRoute::Command,
         }
     }
 }
@@ -179,7 +163,7 @@ pub struct PrintedConfig {
     known_as: String,
     route_digest: RouteDigest,
     canonicalizes: bool,
-    via: Via,
+    route: Option<ProxyRoute>,
     resolution: Resolution,
 }
 
@@ -196,7 +180,7 @@ impl PrintedConfig {
                 port: resolution.port,
             },
             canonicalizes: resolution.canonicalizes,
-            via: Via::of(resolution.proxy.as_ref()),
+            route: resolution.proxy.as_ref().map(Proxy::route),
             resolution,
         })
     }
@@ -275,7 +259,7 @@ impl PrintedConfig {
             configured: &self.configured,
             known_as: &self.known_as,
             route_digest: Some(&self.route_digest),
-            via: self.via,
+            route: self.route.as_ref(),
         }
     }
 }
@@ -395,7 +379,7 @@ pub(super) fn alias(
         port: resolution.port,
     };
     let route_digest = RouteDigest::of(&resolution);
-    let via = Via::of(resolution.proxy.as_ref());
+    let route = resolution.proxy.as_ref().map(Proxy::route);
     let proxy = resolution
         .proxy
         .take()
@@ -416,7 +400,7 @@ pub(super) fn alias(
         configured,
         known_as: known_host.entry.clone(),
         route_digest: Some(route_digest),
-        via,
+        route,
         proxy,
     };
     Ok((destination, known_host))
@@ -656,6 +640,19 @@ mod tests {
         );
         let none = format!("{RESOLVED}proxyjump none\nproxycommand none\n");
         assert_eq!(parse(&none).unwrap().proxy, None);
+    }
+
+    #[test]
+    fn names_the_route_by_its_hops_and_never_by_its_command() {
+        let jump = Proxy::Jump("bob@bastion:2200,second".into()).route();
+        assert_eq!(
+            jump,
+            ProxyRoute::Jump(vec!["bob@bastion:2200".into(), "second".into()])
+        );
+        assert_eq!(jump.to_string(), "ProxyJump bob@bastion:2200,second");
+        let command = Proxy::Command("nc -X 5 -x proxy:1080 %h %p".into()).route();
+        assert_eq!(command, ProxyRoute::Command);
+        assert_eq!(command.to_string(), "ProxyCommand");
     }
 
     #[test]

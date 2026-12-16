@@ -828,6 +828,52 @@ describe("Dure backend profiles", () => {
     expect(result.stdout).not.toContain(configPath);
   });
 
+  it("says which SSH profile pins no host key, and how to pin one again (#2232)", () => {
+    const root = temporaryRoot();
+    writeCatalog(
+      root,
+      catalog([
+        namedRemoteProfile("remote-a", { defaultProfile: true }),
+        namedRemoteProfile("remote-b"),
+        namedRemoteProfile("remote-c"),
+      ]),
+    );
+    const paths = writeSshReferenceCatalog(root, ["remote-a", "remote-b", "remote-c"]);
+    // What the app leaves once the person stops trusting the only key.
+    writeFileSync(
+      paths["remote-b"].knownHostsFile,
+      `# Dure stopped trusting ssh-ed25519 SHA256:${"k".repeat(43)}\n`,
+    );
+    rmSync(paths["remote-c"].knownHostsFile);
+
+    const listed = runCli(root, ["profiles", "list", "--json"]);
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(
+      JSON.parse(listed.stdout).profiles.map(({ id, hostKeysPinned }) => [id, hostKeysPinned]),
+    ).toEqual([
+      ["remote-a", true],
+      ["remote-b", false],
+      ["remote-c", false],
+    ]);
+    const text = runCli(root, ["profiles", "list"]).stdout;
+    expect(text).toContain("* remote-a (ssh)\n");
+    expect(text).toContain(
+      "- remote-b (ssh): pins no host key; add it again with dure profiles add remote-b --host <SSH host ID>",
+    );
+    expect(runCli(root, ["profiles", "show", "remote-c"]).stdout).toContain(
+      "  host keys: pins no host key; add it again with dure profiles add remote-c --host <SSH host ID>",
+    );
+    // Its connections are refused before anything dials, with the same words.
+    for (const profile of ["remote-b", "remote-c"]) {
+      const tested = runCli(root, ["profiles", "test", profile, "--json"]);
+      expect(tested.status, tested.stderr).not.toBe(0);
+      expect(JSON.parse(tested.stdout).error).toMatchObject({
+        code: "backend_transport_host_key_not_pinned",
+        message: expect.stringContaining(`dure profiles add ${profile} --host <SSH host ID>`),
+      });
+    }
+  });
+
   it("tests exactly one remote profile with its isolated SSH references", () => {
     const root = temporaryRoot();
     writeCatalog(

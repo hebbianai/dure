@@ -184,6 +184,39 @@ fn shared_ssh_reference_catalog_isolates_two_profiles() {
     );
 }
 
+/// A copy Dure took every key out of, or one that is gone, pins nothing:
+/// the profile is refused with its own code before anything dials (#2232).
+#[test]
+fn a_profile_whose_copy_pins_no_key_is_refused_as_not_pinned() {
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-ssh-reference-not-pinned-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let root = temporary.path();
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let paths = write_ssh_reference_fixture(root);
+    write_catalog_profiles(root, vec![remote_profile("remote-a", true)]);
+    let select = || selected_profile(root, &RuntimeConfig::default(), Some("remote-a"));
+    assert!(select().is_ok());
+
+    let copy = &paths["__KNOWN_HOSTS_A__"];
+    std::fs::remove_file(copy).unwrap();
+    write_owner_file(
+        copy,
+        b"# Dure stopped trusting ssh-ed25519 SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA\n",
+        false,
+    );
+    let refused = select().unwrap_err();
+    assert_eq!(refused.code, "backend_transport_host_key_not_pinned");
+    assert!(!refused.message.contains(root.to_str().unwrap()));
+
+    std::fs::remove_file(copy).unwrap();
+    assert_eq!(
+        select().unwrap_err().code,
+        "backend_transport_host_key_not_pinned"
+    );
+}
+
 #[test]
 fn ssh_reference_catalog_replacement_during_read_fails_closed() {
     let temporary = tempfile::Builder::new()

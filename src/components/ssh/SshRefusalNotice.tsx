@@ -107,7 +107,7 @@ export function SshRefusalNotice({
 }
 
 /** What the person is told where checking the key raised no card. */
-const NO_CARD: Record<Exclude<SshKeyCardOffer, "waiting">, string> = {
+const NO_CARD: Record<Exclude<SshKeyCardOffer["state"], "waiting">, string> = {
 	trusted: "ssh.keyAsk.alreadyTrusted",
 	declined: "ssh.refusal.cardDeclined",
 	otherwise: "ssh.refusal.cardOtherwise",
@@ -127,10 +127,10 @@ function KeyCardButton({
 	const check = async () => {
 		setBusy(true);
 		try {
-			const offer = await askOnSshKeyCard(host);
+			const card = await askOnSshKeyCard(host);
 			// The card stands in the corner, behind any dialog.
-			if (offer === "waiting") leaveDialog?.();
-			else showToast(t(NO_CARD[offer]));
+			if (card.state === "waiting") leaveDialog?.();
+			else showToast(t(NO_CARD[card.state]));
 		} catch (error) {
 			console.warn("[ssh key card]", error);
 			showErrorToast(t("ssh.refusal.cardUnread"));

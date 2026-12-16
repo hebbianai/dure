@@ -1,7 +1,8 @@
 //! Whether a Host's key is trusted, asked before anything logs in to it.
 //!
 //! `dure client host add` reports it with a new Host, and `dure profiles add`
-//! pins the keys it lists. Both ask the app, so they get the answer every
+//! has the app pin the keys it lists ([`profile_pin`]). Both ask the app, so
+//! they get the answer every
 //! connection to the Host gets: where OpenSSH sends it, and the keys OpenSSH
 //! trusts for it there ([`Local::locate`]). Nothing logs in to the Host. A
 //! Host behind a jump host is reached through it, which logs in to the jump
@@ -17,6 +18,9 @@
 //! a card asked them about. What every answer printed or trusted is kept for
 //! the first rule. A check for a registered Host whose key is unknown asks the
 //! person on that card ([`super::accepted::asks`]).
+
+#[cfg(not(windows))]
+pub(crate) mod profile_pin;
 
 use super::accepted::asks::{self, Ask, AskReceipt};
 use super::accepted::{is_sha256_fingerprint, AcceptedLine, Locked, Said, Via};

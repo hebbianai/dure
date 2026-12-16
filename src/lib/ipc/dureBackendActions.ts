@@ -4,11 +4,13 @@
 // installs this app's release on that SSH Host and pins a profile linked to
 // it (#1949); Update runs `dure backend update <ID>`, which installs it on the
 // host the profile reaches; Pin again runs `dure backend repin <ID>`, which
-// pins the profile to the backend now running there (#1751, #1932). Removing a
+// pins the profile to the backend now running there (#1751, #1932), and the
+// backends watch runs it with `--if-updated` by itself (#1995). Removing a
 // Host runs `dure profiles remove <ID>` for its backend's profile. Update and
 // Pin again go through that profile's pinned files alone.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import { asRecord as record } from "@/lib/payloadGuards";
 
 const BACKEND_UPDATE_STAGES = [
@@ -38,6 +40,9 @@ export type BackendActionOutcome =
 			readonly code: string;
 			/** The CLI's English sentence, for the details. */
 			readonly message: string;
+			/** What an older-release refusal compared: the release running on
+			 * the host, and the one this computer pinned. */
+			readonly releases?: { readonly running: string; readonly pinned: string };
 	  };
 
 const ACTION_FAILED = "backend_update_failed";
@@ -56,11 +61,17 @@ function refused(
 	error: unknown,
 ): Extract<BackendActionOutcome, { kind: "refused" }> {
 	const refusal = record(error);
+	const releases = record(refusal?.releases);
 	return {
 		kind: "refused",
 		code: typeof refusal?.code === "string" ? refusal.code : ACTION_FAILED,
 		message:
 			typeof refusal?.message === "string" ? refusal.message : String(error),
+		...(releases &&
+			isBackendReleaseVersion(releases.running) &&
+			isBackendReleaseVersion(releases.pinned) && {
+				releases: { running: releases.running, pinned: releases.pinned },
+			}),
 	};
 }
 
@@ -89,13 +100,13 @@ async function installRelease(
 	}
 }
 
-/** Runs `command`, an action that installs nothing. */
+/** Runs `command`, an action that installs nothing, with `args`. */
 async function changeProfile(
 	command: string,
-	profileId: string,
+	args: { readonly profileId: string } & Record<string, unknown>,
 ): Promise<BackendActionOutcome> {
 	try {
-		await invoke(command, { profileId });
+		await invoke(command, args);
 		return { kind: "done", version: null };
 	} catch (error) {
 		return refused(error);
@@ -111,6 +122,10 @@ export type BackendSetupCheck =
 			 * read, or did not say. */
 			readonly neededBytes: number | null;
 			readonly freeBytes: number | null;
+			/** Whether the host ends this user's processes at logout and the
+			 * user doesn't linger there: agents there stop at logout, and the
+			 * install first asks the host to let the user linger. */
+			readonly stopsAtLogout: boolean;
 			/** Why the host can't take this release; null when it can. */
 			readonly refusal: { readonly code: string; readonly message: string } | null;
 	  }
@@ -135,6 +150,7 @@ export async function checkDureBackendSetup(
 			kind: "checked",
 			neededBytes: byteCount(answer?.neededBytes),
 			freeBytes: byteCount(answer?.freeBytes),
+			stopsAtLogout: answer?.stopsAtLogout === true,
 			refusal:
 				refusal && typeof refusal.code === "string"
 					? {
@@ -173,7 +189,27 @@ export function updateDureBackend(
 export function repinDureBackend(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_repin", profileId);
+	return changeProfile("dure_backend_repin", { profileId });
+}
+
+/** Pins profile `profileId` again from the keys the app trusts for SSH Host
+ * `hostId` now, the Host it is linked to, once it pins no host key (#2232).
+ * Full app windows only. */
+export function pinDureBackendAgain(
+	hostId: string,
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_pin_again", { hostId, profileId });
+}
+
+/** Pins profile `profileId` again only when the CLI finds the install it
+ * pinned there, on the same or a newer release: another computer updated it.
+ * Its refusal names the check that failed. Full app windows only; an app
+ * whose native side predates it refuses the command. */
+export function repinDureBackendIfUpdated(
+	profileId: string,
+): Promise<BackendActionOutcome> {
+	return changeProfile("dure_backend_repin_if_updated", { profileId });
 }
 
 /** Takes SSH profile `profileId` out of this computer's backend profiles,
@@ -182,5 +218,5 @@ export function repinDureBackend(
 export function removeDureBackendProfile(
 	profileId: string,
 ): Promise<BackendActionOutcome> {
-	return changeProfile("dure_backend_profile_remove", profileId);
+	return changeProfile("dure_backend_profile_remove", { profileId });
 }

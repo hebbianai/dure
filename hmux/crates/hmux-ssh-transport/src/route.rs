@@ -51,8 +51,8 @@ mod worded;
 
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
-use resolve::Via;
 use serde::Serialize;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -317,8 +317,8 @@ pub struct Destination {
     pub known_as: String,
     /// How the alias reaches it, where an alias was resolved.
     pub route_digest: Option<RouteDigest>,
-    /// How the route leaves this machine, kept after its proxy is started.
-    via: Via,
+    /// The proxy the route goes through, kept after it is started.
+    route: Option<ProxyRoute>,
     proxy: Option<PendingProxy>,
 }
 
@@ -330,7 +330,7 @@ impl Destination {
             endpoint,
             user: user.to_string(),
             route_digest: None,
-            via: Via::Direct,
+            route: None,
             proxy: None,
         }
     }
@@ -422,7 +422,7 @@ impl Destination {
             configured: &self.configured,
             known_as: &self.known_as,
             route_digest: self.route_digest.as_ref(),
-            via: self.via,
+            route: self.route.as_ref(),
         }
     }
 
@@ -447,11 +447,10 @@ impl Destination {
         self.arrival().moved(alias, saved)
     }
 
-    /// The proxy the route goes through, as `ProxyJump bastion` or
-    /// `ProxyCommand`, or `None` for a direct one.
+    /// The proxy the route goes through, or `None` for a direct one.
     #[must_use]
-    pub fn proxy(&self) -> Option<&str> {
-        self.proxy.as_ref().map(PendingProxy::description)
+    pub fn proxy(&self) -> Option<&ProxyRoute> {
+        self.route.as_ref()
     }
 
     /// The `ProxyJump` hosts on the way, first to last. OpenSSH connects to
@@ -474,6 +473,26 @@ impl Destination {
     }
 }
 
+/// The proxy a route goes through, as the configuration names it. The text of
+/// a `ProxyCommand` stays with `ssh`, which runs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ProxyRoute {
+    /// `ProxyJump`: the hosts on the way, first to last, as it lists them.
+    Jump(Vec<String>),
+    /// `ProxyCommand`.
+    Command,
+}
+
+impl fmt::Display for ProxyRoute {
+    /// As `ProxyJump bastion,second` or `ProxyCommand`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Jump(hops) => write!(f, "ProxyJump {}", hops.join(",")),
+            Self::Command => f.write_str("ProxyCommand"),
+        }
+    }
+}
+
 /// Where a connection logs in, as it is compared with where a Host was
 /// saved: the account, the address the configuration gives, the known_hosts
 /// name of the machine there, and how the alias reaches it. A [`Destination`]
@@ -484,8 +503,8 @@ struct Arrival<'a> {
     configured: &'a SshEndpoint,
     known_as: &'a str,
     route_digest: Option<&'a RouteDigest>,
-    /// Whether the route goes through a `ProxyJump` or `ProxyCommand`.
-    via: Via,
+    /// The `ProxyJump` or `ProxyCommand` the route goes through, if any.
+    route: Option<&'a ProxyRoute>,
 }
 
 /// What differs, for the person, in how an alias reaches the address and
@@ -505,7 +524,7 @@ pub enum RouteChange {
 
 impl Arrival<'_> {
     fn is_own_name(self, alias: &str) -> bool {
-        self.via == Via::Direct && self.configured.host.eq_ignore_ascii_case(alias)
+        self.route.is_none() && self.configured.host.eq_ignore_ascii_case(alias)
     }
 
     fn require_defined(self, alias: &str, saved_host: &str) -> Result<(), SshTransportError> {
@@ -539,10 +558,10 @@ impl Arrival<'_> {
             return None;
         }
         if !self.compares_digest(saved, RouteDigest::takes_route_of) {
-            return Some(match self.via {
-                Via::Direct => RouteChange::Direct,
-                Via::Jump => RouteChange::Jump,
-                Via::Command => RouteChange::Command,
+            return Some(match self.route {
+                None => RouteChange::Direct,
+                Some(ProxyRoute::Jump(_)) => RouteChange::Jump,
+                Some(ProxyRoute::Command) => RouteChange::Command,
             });
         }
         (!self.reads_saved_known_hosts(saved)).then_some(RouteChange::KnownHostsFiles)
@@ -582,6 +601,7 @@ impl Arrival<'_> {
                     saved.user, saved.endpoint.host, saved.endpoint.port
                 ),
                 change,
+                through: self.route.cloned(),
             };
         }
         // Where the address is the same, only the name tells the two apart.
@@ -793,7 +813,7 @@ mod tests {
         let resolution = printed(extra);
         let mut now = Destination::direct(endpoint("10.0.0.5"), "dev");
         now.route_digest = Some(RouteDigest::of(&resolution));
-        now.via = Via::of(resolution.proxy.as_ref());
+        now.route = resolution.proxy.as_ref().map(resolve::Proxy::route);
         now
     }
 
@@ -831,9 +851,8 @@ mod tests {
             assert_eq!(asked.code(), "hmux_ssh_alias_rerouted");
             let words = asked.to_string();
             assert!(
-                words.contains(
-                    "now reaches dev at 10.0.0.5, port 2222 through a different ProxyJump"
-                ) && words.ends_with("save it only if you made this change"),
+                words.contains("now reaches dev at 10.0.0.5, port 2222 through ProxyJump site-b")
+                    && words.ends_with("save it only if you made this change"),
                 "{words}"
             );
         }
@@ -866,7 +885,7 @@ mod tests {
                 &jump,
                 "proxyjump site-b\n",
                 RouteChange::Jump,
-                "through a different ProxyJump",
+                "through ProxyJump site-b,",
             ),
             (
                 &jump,
@@ -884,7 +903,7 @@ mod tests {
                 &direct,
                 "proxyjump site-b\n",
                 RouteChange::Jump,
-                "a different ProxyJump",
+                "through ProxyJump site-b,",
             ),
             (
                 &jump,

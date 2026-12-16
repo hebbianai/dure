@@ -95,10 +95,11 @@ pub use managed_broker::{
 };
 pub use route::{
     ConnectCommand, Destination, HostKey, JumpHost, KnownHost, LearnedRoute, OnFile, OpenSsh,
-    OtherHostKey, Place, Presentation, PrintedConfig, ProxyStream, RejectedKey, RejectedKeyReport,
-    RouteChange, RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey, SshRoute, Untrusted,
-    filed_in, forget_known_host_lookups, keys_of_one_machine, report_rejected_keys_to,
-    superseded_in_dure, tell_learned_routes_to, trusted_fingerprints, trusted_keys, types_of,
+    OtherHostKey, Place, Presentation, PrintedConfig, ProxyRoute, ProxyStream, RejectedKey,
+    RejectedKeyReport, RouteChange, RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey,
+    SshRoute, Untrusted, filed_in, forget_known_host_lookups, keys_of_one_machine,
+    report_rejected_keys_to, superseded_in_dure, tell_learned_routes_to, trusted_fingerprints,
+    trusted_keys, types_of,
 };
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,

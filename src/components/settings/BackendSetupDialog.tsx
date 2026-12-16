@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
+import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import {
 	Dialog,
@@ -25,9 +27,10 @@ import { formatBytes } from "@/lib/usage/systemResources";
 import type { SshHostConfig } from "@/types";
 
 /** Asks before setting a backend up on `host`, as profile `profileId`: it
- * checks the Host first and says the room the install needs there and what
- * it adds. A Host that can't take this release is refused here, and its row
- * keeps the reason. */
+ * checks the Host first and says the room the install needs there, that the
+ * install first asks a Host whose agents stop at logout to keep them running,
+ * and what it adds. A Host that can't take this release is refused here, and
+ * its row keeps the reason. */
 export function BackendSetupDialog({
 	host,
 	profileId,
@@ -53,7 +56,7 @@ export function BackendSetupDialog({
 			if (latest.current !== mine) return;
 			setCheck(checked);
 			if (checked.kind === "checked")
-				noteBackendSetupChecked(host.id, checked.refusal);
+				noteBackendSetupChecked(host.id, checked);
 		});
 	}, [host.id, profileId]);
 	useEffect(() => {
@@ -67,9 +70,9 @@ export function BackendSetupDialog({
 	const [asking, setAsking] = useState(false);
 	const askForKey = async () => {
 		setAsking(true);
-		const offer = await askOnSshKeyCard(host);
+		const card = await askOnSshKeyCard(host);
 		setAsking(false);
-		if (offer === "waiting") onKeyCard();
+		if (card.state === "waiting") onKeyCard();
 		else runCheck();
 	};
 
@@ -120,6 +123,14 @@ export function BackendSetupDialog({
 										free: formatBytes(check.freeBytes),
 									})}
 						</p>
+					)}
+					{ready && check.stopsAtLogout && (
+						<div className="flex flex-col gap-1.5">
+							<p className="text-foreground">
+								{t("settings.backends.setup.dialog.lingering", values)}
+							</p>
+							<CopyableCommand command={LINGERING_FIX_COMMAND} wrap />
+						</div>
 					)}
 					{failure === "hostKey" ? (
 						// A new Host's first step, not a failure.

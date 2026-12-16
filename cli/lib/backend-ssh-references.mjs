@@ -5,6 +5,7 @@ import {
   pinBackendSshMaterial,
   readBackendSshCatalog,
   selectBackendSshMaterial,
+  selectPinnedKnownHosts,
 } from "./backend-ssh-material.mjs";
 import { readBackendSshRoute } from "./backend-ssh-routes.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
@@ -91,14 +92,28 @@ function catalogPath(environment) {
   );
 }
 
-function referenceEntry(references, reference, kind) {
+function referenceEntry(references, reference, kind, select = selectBackendSshMaterial) {
   const parsedReference = parseReference(reference, kind);
   const entry = references.get(parsedReference);
   if (!entry || entry.kind !== kind) unavailable();
-  return selectBackendSshMaterial(entry.path);
+  return select(entry.path);
 }
 
-function resolveCatalogReferences({ auth, trust }, environment) {
+/** Profile `profileId`'s pinned host keys at `path`, refused with its own
+ * code where they are gone or pin no key. */
+function pinnedKnownHosts(profileId, path) {
+  return selectPinnedKnownHosts(path, () => {
+    throw new BackendTransportError("backend_transport_host_key_not_pinned", {
+      details: {
+        nextStep:
+          "Check the server's key in Dure, then add the profile again with " +
+          `\`dure profiles add ${profileId} --host <SSH host ID>\``,
+      },
+    });
+  });
+}
+
+function resolveCatalogReferences({ auth, profileId, trust }, environment) {
   const source = readBackendSshCatalog(
     catalogPath(environment),
     MAX_BACKEND_SSH_REFERENCES_BYTES,
@@ -110,6 +125,7 @@ function resolveCatalogReferences({ auth, trust }, environment) {
       references,
       trust.reference,
       "known_hosts_file",
+      (path) => pinnedKnownHosts(profileId, path),
     ),
   };
   if (auth.kind === "identity_file") {
@@ -130,7 +146,8 @@ function resolveCompatibilityReferences({ auth, profileId }, environment) {
     unavailable();
   }
   const resolved = {
-    knownHostsFile: selectBackendSshMaterial(
+    knownHostsFile: pinnedKnownHosts(
+      profileId,
       environment.DURE_BACKEND_KNOWN_HOSTS_FILE,
     ),
   };

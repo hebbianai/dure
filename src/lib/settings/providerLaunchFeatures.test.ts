@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	offeredLaunchFeatures,
 	providerLaunchFeatureRows,
 	providerLaunchFeaturesTurnedOn,
 	sshAgentLaunchFeatures,
@@ -16,7 +17,7 @@ describe("provider launch feature rows", () => {
 			defaults: { claude: { permissionMode: "require_approvals" } },
 			fingerprint,
 		};
-		expect(providerLaunchFeatureRows(["codex", "claude"], off)).toEqual([
+		expect(providerLaunchFeatureRows(offeredLaunchFeatures(["codex", "claude"]), off)).toEqual([
 			{ provider: "claude", feature: "experimental_code_mode", enabled: false },
 		]);
 		const on: ProviderLaunchDefaultsDocumentV1 = {
@@ -29,14 +30,14 @@ describe("provider launch feature rows", () => {
 				},
 			},
 		};
-		expect(providerLaunchFeatureRows(["claude"], on)).toEqual([
+		expect(providerLaunchFeatureRows(offeredLaunchFeatures(["claude"]), on)).toEqual([
 			{ provider: "claude", feature: "experimental_code_mode", enabled: true },
 		]);
 	});
 
 	it("has no rows for providers that offer none or before a projection", () => {
-		expect(providerLaunchFeatureRows(["codex", "gemini"], null)).toEqual([]);
-		expect(providerLaunchFeatureRows(["claude"], null)).toEqual([
+		expect(providerLaunchFeatureRows(offeredLaunchFeatures(["codex", "gemini"]), null)).toEqual([]);
+		expect(providerLaunchFeatureRows(offeredLaunchFeatures(["claude"]), null)).toEqual([
 			{ provider: "claude", feature: "experimental_code_mode", enabled: false },
 		]);
 	});

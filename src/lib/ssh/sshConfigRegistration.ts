@@ -37,6 +37,11 @@ export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
 /** That, which machine was there, and how the alias reached it. */
 export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName" | "routeDigest">;
 
+/** An address as a person reads it: `ops@db.example:2200`. */
+export function sshHostAddressText({ user, host, port }: SshHostAddress): string {
+  return `${user}@${host}:${port}`;
+}
+
 export function sameSshHostPlace(left: SshHostPlace, right: SshHostPlace): boolean {
   return (
     sameSshHostAddress(left, right) &&

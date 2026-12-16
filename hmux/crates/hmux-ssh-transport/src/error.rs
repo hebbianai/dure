@@ -6,7 +6,7 @@
 //! closed channel. A phone that can only say "could not connect" sends its user
 //! to the wrong fix.
 
-use crate::route::RouteChange;
+use crate::route::{ProxyRoute, RouteChange};
 use hmux_client::ClientError;
 use std::fmt;
 use std::io;
@@ -31,12 +31,13 @@ pub enum SshTransportError {
         saved: String,
     },
     /// The alias still leads to the address and machine name the Host was
-    /// saved with, but `change` differs in how it gets there, and nothing
-    /// proves it is the same machine.
+    /// saved with, but `change` differs in how it gets there, `through` the
+    /// proxy it takes now, and nothing proves it is the same machine.
     AliasRerouted {
         alias: String,
         saved: String,
         change: RouteChange,
+        through: Option<ProxyRoute>,
     },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
@@ -118,16 +119,20 @@ impl fmt::Display for SshTransportError {
                 alias,
                 saved,
                 change,
+                through,
             } => {
-                let now = match change {
-                    RouteChange::Jump => format!("reaches {saved} through a different ProxyJump"),
-                    RouteChange::Command => {
+                let now = match (change, through) {
+                    (RouteChange::Jump, Some(route)) => format!("reaches {saved} through {route}"),
+                    (RouteChange::Jump, None) => {
+                        format!("reaches {saved} through a different ProxyJump")
+                    }
+                    (RouteChange::Command, _) => {
                         format!("reaches {saved} through a different ProxyCommand")
                     }
-                    RouteChange::Direct => format!(
+                    (RouteChange::Direct, _) => format!(
                         "reaches {saved} directly, without the ProxyJump or ProxyCommand it used"
                     ),
-                    RouteChange::KnownHostsFiles => {
+                    (RouteChange::KnownHostsFiles, _) => {
                         format!("checks the key of {saved} in a different known_hosts file")
                     }
                 };

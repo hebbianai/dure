@@ -932,6 +932,46 @@ async fn the_loop_reads_a_nudged_agent_at_once_and_the_working_ones_at_the_quick
     );
 }
 
+/// Asked for a whole pass, as when a phone comes to look while no reader
+/// reads for it, the loop takes one at once, and the next a whole interval
+/// later. Asking again within the interval takes none.
+#[tokio::test]
+async fn the_loop_takes_a_whole_pass_when_asked_and_no_more_than_its_pace() {
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.show("a", resting(1));
+    let (ended, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let mut reader = Recorder {
+        ended: Some(ended),
+        ..Recorder::widening()
+    };
+    let nudges = Nudges::default();
+    let mut pass = HostPass::default();
+    let mut readers = [&mut reader as &mut dyn HostReader];
+    let reading = pass.keep_reading(&hosts.state, &mut readers, &nudges);
+    let checks = async {
+        assert_eq!(reads.recv().await.unwrap(), (true, names(&["a"])));
+        let passed = Instant::now();
+        for _ in 0..3 {
+            nudges.pass_now();
+        }
+        assert_eq!(reads.recv().await.unwrap(), (true, names(&["a"])));
+        assert!(passed.elapsed() < QUICK_INTERVAL);
+        nudges.pass_now();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), reads.recv())
+                .await
+                .is_err(),
+            "asked again within the pace"
+        );
+    };
+    tokio::select! {
+        () = reading => unreachable!("the loop reads until it is dropped"),
+        () = checks => {}
+    }
+    assert_eq!(hosts.probes(), vec![names(&["a"]), names(&["a"])]);
+}
+
 /// A working Agent is kept for the quick pace only for a reader that reads
 /// between passes: with none, as while the watch does not run, the loop
 /// never wakes for it.

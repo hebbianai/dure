@@ -146,6 +146,8 @@ pub struct WatchedRows {
     layout: Arc<LayoutState>,
     clock: Clock,
     held: Mutex<Held>,
+    /// Told when a phone asks while no reader writes the rows.
+    wake: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for WatchedRows {
@@ -247,6 +249,7 @@ impl WatchedRows {
             layout,
             clock,
             held: Mutex::default(),
+            wake: std::sync::OnceLock::new(),
         }
     }
 
@@ -374,9 +377,24 @@ impl WatchedRows {
         }
     }
 
-    /// A phone asked for the catalog at `now_ms`.
+    /// `wake` is told when a phone asks for the catalog while no reader
+    /// writes the rows, so the readers need not wait for their next pass to
+    /// start reading for it. Only the first one named is kept.
+    pub fn wakes(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.wake.set(wake);
+    }
+
+    /// A phone asked for the catalog at `now_ms`. While no reader writes
+    /// the rows, whoever [`Self::wakes`] named is told.
     pub fn asked(&self, now_ms: u64) {
-        self.held().asked_at_ms = Some(now_ms);
+        let unread = {
+            let mut held = self.held();
+            held.asked_at_ms = Some(now_ms);
+            held.writers == 0
+        };
+        if unread && let Some(wake) = self.wake.get() {
+            wake();
+        }
     }
 
     /// Whether a phone asked for the catalog in the `within_ms` before

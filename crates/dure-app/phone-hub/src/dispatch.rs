@@ -7,9 +7,9 @@
 //! never falls through to the session list.
 //!
 //! Most kinds are answered with exactly one frame ([`write_frame`]). A few
-//! keep the connection instead: a staged file reads the file after the
-//! greeting, a watch writes until what it watches ends, and an attach becomes
-//! the terminal stream.
+//! keep the connection instead: a staged file or a prompt's pictures are read
+//! after the greeting, a watch writes until what it watches ends, and an
+//! attach becomes the terminal stream.
 
 use super::devices::DeviceRegistry;
 use super::git_status::{GitStatusIntent, GitStatusRequest};
@@ -24,6 +24,7 @@ use super::{
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use std::io::Write;
 
@@ -117,11 +118,29 @@ pub(super) fn serve(
         // Files
         HubRequest::StageSessionFileV1 { session_id } => {
             let result = session_file::receive(&mut tls, session_id, hub.files);
-            write_frame(
+            write_staged(&mut tls, &result);
+        }
+        // The picture follows the greeting: read before the answer.
+        HubRequest::StageSessionFileV2 {
+            box_id,
+            workspace_id,
+            session_id,
+            expected_terminal_epoch,
+            image,
+        } => {
+            let result = session_file::receive_picture(
                 &mut tls,
-                frame::encode(&result, dure_hub_protocol::session_file::MAX_RESULT_BYTES),
-                "the staged file result",
+                hub.box_route(&box_id),
+                hub.pastes,
+                &device.device_id,
+                &session_file::PasteTarget {
+                    workspace_id,
+                    session_id,
+                    expected_terminal_epoch,
+                },
+                &image,
             );
+            write_staged(&mut tls, &result);
         }
 
         // Folders and launches
@@ -539,6 +558,14 @@ fn write_frame(out: &mut impl Write, framed: Result<Vec<u8>, FrameError>, what: 
         }
         Err(error) => eprintln!("[hub] Could not encode {what} in a frame: {error}"),
     }
+}
+
+fn write_staged(out: &mut impl Write, result: &SessionFileResult) {
+    write_frame(
+        out,
+        frame::encode(result, dure_hub_protocol::session_file::MAX_RESULT_BYTES),
+        "the staged file result",
+    );
 }
 
 fn source_control(out: &mut impl Write, hub: &ServedHub<'_>, request: GitStatusRequest) {

@@ -26,8 +26,11 @@ import {
 	type EndedScenario,
 	type FinishedScenario,
 	type HeldScenario,
+	HOST_TAB,
+	type HostScenario,
 	type IdleScenario,
 	type RecoveryScenario,
+	withHost,
 } from "./homeFixture";
 import { applyQaLanguage } from "./language";
 import { applyQaStore } from "./store";
@@ -42,7 +45,11 @@ import { watchTextSize } from "../src/textSize";
 // stand) or `&at=<session id>` scrolls there for a capture, and
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
-// screen attached, which keeps no row's state, and `&agents=<n>` keeps the
+// screen attached, which keeps no row's state; `&live` has that hub read its
+// agents' Hosts, so it serves their states (#1246 S4), and `&silent=<n>` has
+// the n-th of the rows it serves (from 0) be one whose Host it could not
+// read. With the screen attached, `&hub=<n>` makes the last n rows ones the
+// screen does not seat, served by the hub alike. `&agents=<n>` keeps the
 // first n rows. `&update=one|two|many` has one, two or three paired computers
 // serve newer phone features than this version shows (a close puts the line
 // away in this browser until `&feature=<n>` names a newer one). The line
@@ -57,13 +64,17 @@ import { watchTextSize } from "../src/textSize";
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
+// `&host=on|off|down` pairs a full Host's own hub beside the computer (#2247):
+// both answering, the computer off, or the Host's hub out of reach and the
+// phone's own SSH server bringing that account's rows; `&desktop=host` opens
+// the tab of the Host's own group.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
 watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
-const served = asServed(
+const servedRows = asServed(
 	idle === "many"
 		? createCatchtypeFixture()
 		: createHomeFixture(
@@ -75,10 +86,19 @@ const served = asServed(
 			),
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
+	{
+		rows: Number(query.get("hub") ?? 0),
+		live: query.has("live"),
+		silent: query.has("silent") ? Number(query.get("silent")) : undefined,
+	},
 );
+// `&answers=none`: no agent's last answer could be read, so no result card
+// stands, as for an agent that reported no conversation.
+const served: CensusModel =
+	query.get("answers") === "none" ? { ...servedRows, finishedAnswers: {} } : servedRows;
 const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
-const listing: CensusModel = ahead
+const listing: CensusModel = withHost(ahead
 	? {
 			...served,
 			hubs: [
@@ -89,7 +109,7 @@ const listing: CensusModel = ahead
 				.slice(0, ahead)
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
-	: served;
+	: served, query.get("host") as HostScenario | null);
 const keyScene = query.get("keys");
 const keyAsk = (patch: Partial<HubKeyAsk> = {}): HubKeyAsk => ({
 	host_id: "host-db",
@@ -150,6 +170,7 @@ const group = listing.layout.desktop_order[0];
 const opened = query.get("open");
 let model: CensusModel = {
 	...listing,
+	...(query.get("desktop") === "host" && { desktop: HOST_TAB }),
 	hubs: keyHubs,
 	keyAnswers:
 		keyScene === "problem"

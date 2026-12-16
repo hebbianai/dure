@@ -212,6 +212,14 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	);
 }
 
+const NOT_PINNED_CODE = "backend_transport_host_key_not_pinned";
+
+/** The profile pins no host key: Dure stopped trusting every key it pinned,
+ * so nothing dials with it until it is pinned again (#2232). */
+export function dureBackendNotPinned(error: unknown): boolean {
+	return dureBackendRefused(error, NOT_PINNED_CODE);
+}
+
 const REPLACED_CODE = "backend_transport_generation_mismatch";
 
 /** The backend the profile pins was replaced on its host by another
@@ -245,7 +253,10 @@ export function dureBackendReachFailure(
 ): DureBackendReachFailure | undefined {
 	const code = record(error)?.code;
 	if (typeof code !== "string") return undefined;
-	if (UNREACHABLE_CODES.includes(code)) return "unreachable";
+	// A profile that pins no host key reaches nothing either; Settings →
+	// Backends says why.
+	if (UNREACHABLE_CODES.includes(code) || code === NOT_PINNED_CODE)
+		return "unreachable";
 	if (code === REPLACED_CODE) return "replaced";
 	if (code === HOST_BACKEND_MOVED_CODE) return "moved";
 	if (code === HOST_BACKEND_SHARED_CODE) return "shared";

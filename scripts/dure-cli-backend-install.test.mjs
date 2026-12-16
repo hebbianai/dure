@@ -28,6 +28,7 @@ import {
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
 import {
+  backendProfileAddErrorReport,
   formatBackendProfileRepinReport,
   repinSshBackendProfile,
 } from "../cli/lib/backend-profile-add.mjs";
@@ -544,6 +545,7 @@ describe("dure backend install", () => {
             environment,
             loadCatalog: async () => loadBackendProfiles({ environment }),
             lookupHost,
+            pinHostKeys: async () => null,
             sshExchange: host.sshExchange,
             packageVersion: VERSION,
             allowDowngrade,
@@ -1389,6 +1391,35 @@ describe("dure backend repin", () => {
     const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
 
     expect(error.message).toContain(`: it runs Dure ${VERSION}, and this profile pinned 0.2.89.`);
+    // For the app to name them too.
+    expect(backendProfileAddErrorReport(error).error).toEqual({
+      code: "backend_profiles_repin_older_release",
+      message: error.message,
+      releases: { running: VERSION, pinned: "0.2.89" },
+    });
+  });
+
+  it("puts back no profile that was removed while it was pinned again", async () => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" } });
+    const host = linuxHost();
+    const catalogPath = join(machine.environment.DURE_HOME, "backend-profiles.json");
+    const removeWhileItReads = async (argv, input, options) => {
+      const answer = await host.sshExchange(argv, input, options);
+      if (host.calls.at(-1) === "backend.release") {
+        const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+        catalog.profiles = catalog.profiles.filter(({ id }) => id !== "vm-1");
+        writeFileSync(catalogPath, `${json(catalog)}\n`, { mode: 0o600 });
+      }
+      return answer;
+    };
+
+    const error = await refusal(
+      repin({ ...host, sshExchange: removeWhileItReads }, machine, "vm-1", { ifUpdated: true }),
+    );
+
+    expect(error.code).toBe("backend_profiles_selection_not_found");
+    expect(machine.profile()).toBeUndefined();
+    expect(machine.profile("other")).toBeDefined();
   });
 
   it("follows no update for a profile that already pins the backend there, and keeps the one it followed", async () => {
@@ -1418,6 +1449,21 @@ describe("dure backend repin", () => {
     // Bounded as the ping is, not by the profile's longer request deadline.
     expect(host.deadlines["backend.scope"]).toBe(host.deadlines["backend.ping"]);
     expect(host.deadlines["backend.release"]).toBe(host.deadlines["backend.ping"]);
+  });
+
+  it("refuses with --if-updated a profile that pins no host key, before it connects anywhere (#2232)", async () => {
+    const host = linuxHost();
+    const machine = computer({
+      link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" },
+    });
+    // The person stopped trusting the one key the profile pinned.
+    writeFileSync(machine.knownHostsPath, "# no key\n", { mode: 0o600 });
+
+    const error = await refusal(repin(host, machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe("backend_transport_host_key_not_pinned");
+    expect(host.calls).toEqual([]);
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
   });
 
   it("refuses with --if-updated a profile that is no Host's backend", async () => {

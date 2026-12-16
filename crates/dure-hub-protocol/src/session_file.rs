@@ -1,5 +1,13 @@
-//! One explicit file paste, after the paired-device handshake. The receiving
-//! desktop chooses the session computer and its existing private-file writer.
+//! One explicit file paste into a session's terminal, after the paired-device
+//! handshake, and its answer.
+//!
+//! `StageSessionFileV1` carries the file as one frame of its name and base64
+//! bytes ([`read_file`]); the receiving desktop's screen chooses the session's
+//! computer and its private-file writer. `StageSessionFileV2` carries one
+//! picture as a raw frame (`prompt_image`), which the computer that lists the
+//! session saves and hands to the session itself (#1779). Both are answered
+//! with a [`SessionFileResult`]: the path the session's program reads the file
+//! by, which the phone types into the terminal, or why not.
 use crate::frame::{self, FrameError};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -18,14 +26,45 @@ pub struct SessionFile {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionFileResult {
-    Saved { path: String },
-    Refused { detail: String },
+    Saved {
+        path: String,
+    },
+    Refused {
+        /// For a person.
+        detail: String,
+        /// What the phone may branch on, where the computer names it. Only
+        /// a `StageSessionFileV2` answer carries one: an older phone reads
+        /// no field it does not know, and an older computer names none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<SessionFileRefusal>,
+    },
+}
+
+/// Why a paste was refused, where the computer names it. A code a later
+/// build adds reads as [`Self::Unknown`] instead of breaking the answer.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFileRefusal {
+    /// This phone pasted more than the computer takes from one phone in a
+    /// while. Nothing was saved, and a later paste may go.
+    RateLimited,
+    #[serde(other)]
+    Unknown,
 }
 
 impl SessionFileResult {
     pub fn refused(detail: impl Into<String>) -> Self {
         Self::Refused {
             detail: detail.into(),
+            code: None,
+        }
+    }
+
+    /// A refusal that names why, for a phone that sent `StageSessionFileV2`.
+    pub fn refused_with(code: SessionFileRefusal, detail: impl Into<String>) -> Self {
+        Self::Refused {
+            detail: detail.into(),
+            code: Some(code),
         }
     }
 }
@@ -56,4 +95,51 @@ fn validate(file: &SessionFile) -> Result<(), FrameError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refusal without a code writes exactly what a phone that predates
+    /// codes reads, and one with a code round trips; an unknown code reads as
+    /// unknown.
+    #[test]
+    fn a_refusal_code_is_optional_both_ways() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum EarlierResult {
+            Saved { path: String },
+            Refused { detail: String },
+        }
+        let plain = serde_json::to_value(SessionFileResult::refused("No")).unwrap();
+        assert_eq!(
+            plain,
+            serde_json::json!({ "kind": "refused", "detail": "No" })
+        );
+        let earlier: EarlierResult = serde_json::from_value(plain).unwrap();
+        assert_eq!(
+            earlier,
+            EarlierResult::Refused {
+                detail: "No".into()
+            }
+        );
+
+        let limited = SessionFileResult::refused_with(SessionFileRefusal::RateLimited, "Later");
+        let value = serde_json::to_value(&limited).unwrap();
+        assert_eq!(value["code"], "rate_limited");
+        assert_eq!(
+            serde_json::from_value::<SessionFileResult>(value).unwrap(),
+            limited
+        );
+
+        let later: SessionFileResult = serde_json::from_value(serde_json::json!({
+            "kind": "refused", "detail": "Later", "code": "a_later_code",
+        }))
+        .unwrap();
+        assert_eq!(
+            later,
+            SessionFileResult::refused_with(SessionFileRefusal::Unknown, "Later")
+        );
+    }
 }

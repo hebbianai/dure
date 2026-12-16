@@ -91,7 +91,7 @@ fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, String> {
-    let paths = PrivateFiles::create(&std::env::temp_dir(), "agent-ide-drop-")?.write_all(
+    let paths = PrivateFiles::for_a_paste()?.write_all(
         files
             .iter()
             .map(|file| (file.file_name.as_str(), file.data.as_slice())),

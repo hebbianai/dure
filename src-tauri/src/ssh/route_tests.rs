@@ -369,12 +369,31 @@ impl Lab {
         Ok(exec_on(&session, "printf routed")?.stdout)
     }
 
+    /// The logins sshd has logged. The listener hands each connection to a
+    /// child of its own, which writes that connection's lines to the log, so
+    /// once the listener has no child left every finished connection is in
+    /// it. A fixed wait instead read 0 where a loaded runner wrote the line
+    /// late. A connection still open keeps its child: then this reads after
+    /// the deadline, when its login, logged before it was let in, is there.
     fn logins(&self) -> usize {
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.handles_a_connection() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::read_to_string(self.path("sshd.log"))
             .unwrap_or_default()
             .matches("Accepted publickey")
             .count()
+    }
+
+    /// Whether the listener still has a child, a connection it handles.
+    /// Without pgrep this would wait for nothing, so it fails instead.
+    fn handles_a_connection(&self) -> bool {
+        let listed = Command::new("pgrep")
+            .args(["-P", &self.server.id().to_string()])
+            .output()
+            .expect("pgrep lists the sshd listener's children");
+        !listed.stdout.is_empty()
     }
 }
 
@@ -1485,6 +1504,32 @@ fn an_alias_that_leads_elsewhere_is_dialled_once_the_host_is_saved_again() {
     assert_eq!((&private["accepted"], &private["lost"]), (&false.into(), &serde_json::Value::Null));
 }
 
+/// The route the app names for an alias: its jump hosts in order, a command
+/// without its text, or none.
+#[test]
+fn an_alias_report_names_the_route_it_goes_through() {
+    let lab = Lab::start();
+    lab.configure(
+        "Host chain.lab\n ProxyJump jump,ops@second:2200\n\
+         Host commanded.example\n HostName 127.0.0.1\n ProxyCommand nc %h %p\n\
+         Host direct.example\n HostName 127.0.0.1",
+    );
+    let report = |alias: &str| {
+        serde_json::to_value(lab.local().alias_route(alias, None).unwrap()).unwrap()
+    };
+    let chain = report("chain.lab");
+    assert_eq!(
+        chain["proxy"],
+        json!({ "kind": "jump", "hops": ["jump", "ops@second:2200"] })
+    );
+    assert_eq!(chain["refusal"], serde_json::Value::Null);
+    assert_eq!(report("db.lab")["proxy"], json!({ "kind": "jump", "hops": ["jump"] }));
+    assert_eq!(report("commanded.example")["proxy"], json!({ "kind": "command" }));
+    let direct = report("direct.example");
+    assert_eq!(direct["proxy"], serde_json::Value::Null);
+    assert_eq!((&direct["host"], &direct["port"]), (&json!("127.0.0.1"), &json!(22)));
+}
+
 /// A key question about `opts`' Host, as the app asks it: where the Host is
 /// and how it is reached, without its login.
 fn question(opts: &SshOptions) -> KeyQuestion {
@@ -2429,4 +2474,77 @@ fn a_phone_is_never_told_the_alias_or_the_user_that_logs_in() {
         assert!(asks[0].get("host_label").is_none(), "{label}: {asks}");
         assert_eq!(asks[0]["name"], json!(name));
     }
+}
+
+/// What `dure profiles add` has the app pin (#2232): the keys a connection
+/// trusts for the Host, in the bytes the CLI writes from `/ssh/hosts/get`,
+/// under Dure's lock. Only those keys, under that name, and never for a Host
+/// being removed; a withdrawal waits for the pin and goes over its copy, and
+/// a pin after a withdrawal no longer finds the key trusted.
+#[test]
+fn the_app_pins_a_profiles_keys_from_what_it_trusts_under_its_lock() {
+    use super::trust::profile_pin::PinRequest;
+    let lab = Lab::start();
+    let opts = lab.direct();
+    let name = format!("[127.0.0.1]:{}", lab.port);
+    let accepted = given(&lab, &opts, &lab.pin("host_key"));
+    assert_eq!(accepted["given"]["outcome"], "accepted", "{accepted}");
+    let asked = question_for_host(&opts, "host-1");
+    let request = |name: &str, fingerprints: &[String]| -> PinRequest {
+        serde_json::from_value(json!({ "profileId": "vm-1", "name": name, "fingerprints": fingerprints }))
+            .unwrap()
+    };
+    let pin = |request: &PinRequest| serde_json::to_value(lab.local().pin_profile(&asked, request)).unwrap();
+    let copy = lab.home().join(".dure").join("backend-ssh").join("vm-1.known_hosts");
+    let trusted = serde_json::to_value(lab.local().trusted_keys(&question(&opts))).unwrap();
+    let cli_would_write: String = trusted["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| format!("{name} {} {}\n", key["keyType"].as_str().unwrap(), key["blob"].as_str().unwrap()))
+        .collect();
+    let host_key = vec![lab.pin("host_key")];
+
+    // The lock another writer holds is waited for.
+    let held = lab.dure_keys();
+    let locked = held.lock().unwrap();
+    let (done, waiting) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| done.send(pin(&request(&name, &host_key))).unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(waiting.try_recv().is_err(), "the pin went ahead of the lock's holder");
+        drop(locked);
+        let pinned = waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(
+            pinned,
+            json!({ "state": "pinned", "changed": true,
+                    "keys": [{ "keyType": "ssh-ed25519", "fingerprint": lab.pin("host_key") }] })
+        );
+    });
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), cli_would_write);
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(pin(&request(&name, &host_key))["changed"], false);
+
+    // Other keys, or another name: the copy stays as it was.
+    let other_key = vec![lab.pin("other_key")];
+    for refused in [
+        request(&name, &other_key),
+        request(&name, &[lab.pin("host_key"), lab.pin("other_key")]),
+        request("[127.0.0.2]:22", &host_key),
+    ] {
+        let answer = pin(&refused);
+        assert_eq!(answer["code"], "ssh_host_keys_changed", "{answer}");
+    }
+    let malformed = pin(&request("db.*", &host_key));
+    assert_eq!(malformed["code"], "invalid_request", "{malformed}");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), cli_would_write);
+
+    // Withdrawn with its Host: the copy loses the key, a Host being removed
+    // pins nothing, and once it is registered again its key isn't trusted.
+    assert_eq!(lab.dure_keys().forget_removed_host("host-1").unwrap(), 1);
+    assert!(!std::fs::read_to_string(&copy).unwrap().contains(&cli_would_write));
+    assert_eq!(pin(&request(&name, &host_key))["code"], "ssh_host_not_found");
+    lab.dure_keys().host_registered("host-1");
+    assert_eq!(pin(&request(&name, &host_key))["code"], "ssh_host_keys_changed");
+    assert_eq!(lab.logins(), 0, "a pin logged in");
 }
