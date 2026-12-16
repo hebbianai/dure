@@ -4,9 +4,11 @@
 //! once answered, reports its own state. The Host answers and keeps the
 //! records the program wrote. They are presentation from the program about
 //! itself, as trustworthy as the screen it draws: they never change the
-//! provider's lifecycle or completed turns, change its activity and
-//! attention only as the last item below says, and are published only beside
-//! a running agent. The Host reads them in six places:
+//! provider's lifecycle, begin a turn or count one the provider did not
+//! report ending, and are published only beside a running agent. They change
+//! the agent's activity and attention, and when a reported end settles, only
+//! as the last two items below say; nothing else lets them. The Host reads
+//! them in seven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -23,6 +25,13 @@
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
 //!   started no turn (`turnless_submit`);
+//! - the one exception that keeps an agent working (#1620): where the
+//!   provider reports ordered events and a prompt was submitted while the
+//!   program said `working`, the end the provider reports for that turn waits
+//!   for the next turn's end, which runs the queued prompt, or for the program
+//!   to rest (`idle` or `done`) or stop reporting, whichever comes first. A
+//!   program that keeps saying `working` after a turn with nothing submitted
+//!   into it changes nothing (`queued_turn`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
@@ -370,6 +379,7 @@ impl TerminalReplay {
             self.program_works_past_sign_in_confirmation();
         }
         self.program_reported_past_first_run_prompt();
+        self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.
         let projection = match self.follow_provider_prompt(dialog_closed, now)? {

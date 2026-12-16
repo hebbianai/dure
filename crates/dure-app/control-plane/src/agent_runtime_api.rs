@@ -29,7 +29,8 @@ pub(super) async fn dispatch(
         }
         "agent_runtime.native.read"
         | "agent_runtime.native.input"
-        | "agent_runtime.native.answer" => {
+        | "agent_runtime.native.answer"
+        | "agent_runtime.native.answer_question" => {
             boxed_operation(|| agent_runtime_native_io::dispatch(state, request)).await
         }
         "agent_runtime.idle.inspect" => {

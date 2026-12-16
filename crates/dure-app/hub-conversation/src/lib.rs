@@ -39,6 +39,7 @@ pub use attached_picture::{
     ATTACHED_PICTURES_BUDGET, Picture, attached_pictures_answer, each_attached_picture,
     read_attached_picture,
 };
+pub use dure_provider_transcript::hub::{EntryReads, InboxWakes};
 pub use follow::{FOLLOW_PACE, FollowRefusal, FollowStep, FollowedStream, follow_observed};
 pub use observed::{
     ObservedAgent, ObservedConversation, ObservedRuntime, health_refusal, serves_conversation,

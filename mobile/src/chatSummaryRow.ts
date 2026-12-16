@@ -53,9 +53,11 @@ export function summaryRow(summary: ChatSummary, copyText: CopyText, opened: Set
 
 /** A quiet row in a chat's log, as a compaction and Dure's notices draw:
  * an icon, then its parts, `under` them a line more, and what it opens
- * onto; with nothing to open onto, it is just the line. */
+ * onto; with nothing to open onto, it is just the line. A row inside
+ * another's opened text, such as one message of an inbox digest, has no
+ * icon of its own. */
 export interface FoldedRow {
-  readonly icon: HTMLElement;
+  readonly icon?: HTMLElement;
   readonly parts: readonly HTMLElement[];
   readonly under?: HTMLElement;
   readonly body: readonly HTMLElement[];
@@ -80,17 +82,19 @@ export function foldedRow(row: FoldedRow, opened: Set<string>, key: string): HTM
     }
   });
   if (under) words.append(under);
+  const lineClass = icon ? "chat__summary-line" : "chat__summary-line chat__summary-line--bare";
   const line = (tag: "p" | "summary", className: string) => {
     const node = element(tag, className);
-    node.append(icon, words);
+    if (icon) node.append(icon);
+    node.append(words);
     return node;
   };
-  if (body.length === 0) return line("p", "chat__summary chat__summary-line");
+  if (body.length === 0) return line("p", `chat__summary ${lineClass}`);
   parts[parts.length - 1]?.append(" ", glyph(iconChevronRight, 12, "chat__summary-chevron"));
   const text = element("div", "chat__summary-text");
   text.append(...body);
   const details = element("details", "chat__summary");
-  details.append(line("summary", "chat__summary-line"), text);
+  details.append(line("summary", lineClass), text);
   details.open = opened.has(key);
   details.addEventListener("toggle", () => {
     if (details.open) opened.add(key);

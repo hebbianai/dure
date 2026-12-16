@@ -48,7 +48,7 @@
 
 use super::fenced::{Miss, RequestRefusal, exact_session};
 use dure_hub_conversation::{
-    ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
+    ATTACHED_PICTURES_BUDGET, EntryReads, ObservedAgent, each_attached_picture, health_refusal,
     serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::conversation::{
@@ -60,7 +60,7 @@ use dure_provider_transcript::{
 };
 use hmux_client::LocalSessionCatalog;
 use hmux_host::local_protocol::{FrameLimits, SessionFence};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod follow;
 pub(super) use follow::conversation_follow;
@@ -176,7 +176,7 @@ pub(super) fn conversation_transcript(
                 request.limit,
                 request.after.as_ref(),
                 FrameLimits::default().max_frame_bytes,
-                this_servers_attachments().as_deref(),
+                this_servers_entry_reads(this_servers_attachments().as_deref()),
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -295,6 +295,17 @@ pub(super) fn write_attachments<W: std::io::Write>(
         write(output, &whole(HubConversationImageResult::unavailable()))?;
     }
     Ok(())
+}
+
+/// What this server reads beside a transcript to name an entry's parts: the
+/// pictures a phone attached as files, under `attachments`
+/// ([`this_servers_attachments`]). A server keeps no inbox here, so a wake's
+/// row says only that a message arrived.
+fn this_servers_entry_reads(attachments: Option<&Path>) -> EntryReads<'_> {
+    EntryReads {
+        attachments_under: attachments,
+        inbox: None,
+    }
 }
 
 /// This server's chat attachments, where its backend keeps the pictures a
@@ -694,7 +705,7 @@ mod tests {
             None,
             None,
             FrameLimits::default().max_frame_bytes,
-            None,
+            EntryReads::default(),
             |_, _, _| Ok(transcript(&texts).into()),
         );
         let mut written = Vec::new();

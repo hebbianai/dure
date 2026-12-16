@@ -9,7 +9,7 @@
  */
 
 import { agentNoticeGroups, agentNoticeTone } from "@/lib/agents/chat/agentNotice";
-import { framedMessagePreview, remoteAgentName, remoteQuote } from "@/lib/interactions/framedMessage";
+import { framedMessagePreview, remoteQuote } from "@/lib/interactions/framedMessage";
 import iconBell from "./assets/icon-bell.svg";
 import iconBellRing from "./assets/icon-bell-ring.svg";
 import iconInbox from "./assets/icon-inbox.svg";
@@ -19,6 +19,7 @@ import { markdownBlocks } from "./chatMessageRow";
 import { foldedRow } from "./chatSummaryRow";
 import { element, glyph, withMessageLang } from "./dom";
 import { currentLanguage, t } from "./i18n";
+import { labelSenderName, remoteSenderName } from "./messageSender";
 
 type ChildResults = Extract<AgentChatItemNotice, { kind: "child_results" }>;
 type RemoteMessage = Extract<AgentChatItemNotice, { kind: "remote_message" }>;
@@ -128,9 +129,7 @@ function remoteMessage(
   key: string,
 ): HTMLElement {
   const { remote, label } = notice.sender;
-  const from = remote
-    ? t("agentChat.notice.remoteSender", { agent: remoteAgentName(remote), backend: remote.profileId })
-    : t("agentChat.notice.labelSender", { label });
+  const from = remote ? remoteSenderName(remote) : labelSenderName(label);
   const { title, text } = framedMessagePreview(told.markdown);
   return foldedRow(
     {

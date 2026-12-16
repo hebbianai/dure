@@ -33,6 +33,8 @@
 //! An option that saves a rule (`AgentApprovalDialogDrawing::always`) shows
 //! the rule the program chose, which nothing else says, so the Host reads it
 //! from that option's row. Only an option on one row says all of its rule.
+//!
+//! A question's dialog is read the same way (`question`).
 use super::line_reading::RowCell;
 use crate::local_protocol::{AgentApprovalDialogAlways, AgentApprovalDialogDrawing};
 
@@ -99,14 +101,14 @@ fn find(
         return None;
     }
 
-    let first = asks.iter().position(|row| row.is_pointed_at())?;
+    let first = asks.iter().position(|row| row.is_pointed_at(INDENT))?;
     let pointer = (rows.len() - asks.len() + first, INDENT);
     let (before, options) = asks.split_at(first);
     let question = before
         .iter()
         .rposition(Row::is_blank)
         .map_or(before, |blank| &before[blank + 1..]);
-    let question = unspaced(question)?;
+    let question = unspaced(question, INDENT)?;
     let is_asked = dialog
         .questions
         .iter()
@@ -115,7 +117,7 @@ fn find(
         options[0].text_after(INDENT)? == format!("{POINTER} {}", dialog.first_option);
     let hints = after_options(&options[1..])?;
     let hint = without_spaces(&dialog.hint);
-    let is_hinted = unspaced(without_blank_end(hints))?
+    let is_hinted = unspaced(without_blank_end(hints), INDENT)?
         .split('·')
         .any(|shown| shown == hint);
     let others = &options[1..options.len() - hints.len() - 1];
@@ -190,13 +192,13 @@ fn after_options<'a, 'b>(rows: &'b [Row<'a>]) -> Option<&'b [Row<'a>]> {
 /// that starts where it stands and breaks where the row is full. Any other end
 /// of a row ends its line.
 fn rows_of(lines: &[String], rows: &[Row]) -> Option<usize> {
-    let gutter = rows.first().is_some_and(Row::has_gutter);
+    let gutter = rows.first().is_some_and(|row| row.has_gutter(INDENT));
     let start = INDENT + if gutter { GUTTER_COLUMNS } else { 0 };
     let mut taken = 0;
     for line in lines {
         let mut rest = line.as_str();
         loop {
-            let row = rows.get(taken)?.block(gutter)?;
+            let row = rows.get(taken)?.block(gutter, INDENT)?;
             taken += 1;
             rest = rest.strip_prefix(text_of(row).as_str())?;
             if rest.is_empty() {
@@ -204,7 +206,7 @@ fn rows_of(lines: &[String], rows: &[Row]) -> Option<usize> {
             }
             let next = rows.get(taken)?;
             let width = next.columns().saturating_sub(start + MARGIN);
-            let next = next.block(gutter)?;
+            let next = next.block(gutter, INDENT)?;
             let starts_a_word = rest.starts_with(' ');
             if row.len() + columns_of_next_word(next) <= width
                 || (starts_a_word && first_word(rest) != first_word(&text_of(next)))
@@ -243,11 +245,11 @@ fn without_blank_end<'a, 'b>(rows: &'b [Row<'a>]) -> &'b [Row<'a>] {
     &rows[..end.map_or(0, |last| last + 1)]
 }
 
-/// The text of rows of one wrapped text, without its spaces: the program
-/// drops the one it breaks at.
-fn unspaced(rows: &[Row]) -> Option<String> {
+/// The text of rows of one wrapped text that starts at `column`, without its
+/// spaces: the program drops the one it breaks at.
+fn unspaced(rows: &[Row], column: usize) -> Option<String> {
     rows.iter()
-        .map(|row| row.text_after(INDENT).map(|text| without_spaces(&text)))
+        .map(|row| row.text_after(column).map(|text| without_spaces(&text)))
         .collect()
 }
 
@@ -315,27 +317,31 @@ impl<'a> Row<'a> {
             .map(text_of)
     }
 
-    fn has_gutter(&self) -> bool {
-        self.after(INDENT).is_some() && self.shows(INDENT, GUTTER)
+    /// Whether a gutter stands at `indent`, the dialog's first column.
+    fn has_gutter(&self, indent: usize) -> bool {
+        self.after(indent).is_some() && self.shows(indent, GUTTER)
     }
 
-    /// Its cells of a text wrapped behind `gutter`, or behind none.
-    fn block(&self, gutter: bool) -> Option<&'a [RowCell]> {
+    /// Its cells of a text wrapped behind `gutter`, or behind none, in a
+    /// dialog whose texts start at `indent`.
+    fn block(&self, gutter: bool, indent: usize) -> Option<&'a [RowCell]> {
         if !gutter {
-            return self.after(INDENT);
+            return self.after(indent);
         }
-        let start = (INDENT + GUTTER_COLUMNS).min(self.end);
-        (self.has_gutter()
-            && self.cells[INDENT + 1..start.max(INDENT + 1)]
+        let start = (indent + GUTTER_COLUMNS).min(self.end);
+        (self.has_gutter(indent)
+            && self.cells[indent + 1..start.max(indent + 1)]
                 .iter()
                 .all(|cell| *cell == RowCell::Blank))
         .then(|| &self.cells[start..self.end])
     }
 
-    fn is_pointed_at(&self) -> bool {
-        self.after(INDENT).is_some() && self.shows(INDENT, POINTER)
+    /// Whether the pointer stands at `indent`, the dialog's first column.
+    fn is_pointed_at(&self, indent: usize) -> bool {
+        self.after(indent).is_some() && self.shows(indent, POINTER)
     }
 }
 
+pub(super) mod question;
 #[cfg(test)]
 mod tests;

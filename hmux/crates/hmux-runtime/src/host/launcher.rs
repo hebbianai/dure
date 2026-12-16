@@ -16,7 +16,7 @@ use hmux_runtime_contract::{
     ProviderConversationIdentitySeed, ProviderStateEnvironment, StandaloneResurrectionRecipe,
     TerminalEnvironment, write_json_frame,
 };
-use hmux_local_platform::user_scope::{self, UserScope};
+use hmux_local_platform::user_scope;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::ffi::OsStr;
@@ -186,11 +186,7 @@ where
         env::current_exe().map_err(|error| HostSpawnFailure::definite(error.to_string()))?;
     // Its own scope of the user's systemd keeps the agent after the login that
     // started it ends, and ends it apart from its siblings.
-    let mut command = user_scope::command(
-        &executable,
-        &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)],
-        UserScope::Own,
-    );
+    let mut command = user_scope::command(&executable, &[OsStr::new(INTERNAL_HOST_SUBCOMMAND)]);
     // Broker diagnostics must not become inherited provider/descendant policy.
     command.env_remove("HMUX_BROKER_TIMING_REQUEST");
     for key in hmux_runtime_contract::launching_client_session_env_keys(

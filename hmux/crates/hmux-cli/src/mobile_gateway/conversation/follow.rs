@@ -28,7 +28,8 @@
 
 use super::{
     ConversationTranscriptRequest, RequestRefusal, SessionRefusal, observe,
-    read_this_users_transcript, session_refusal, this_servers_attachments, this_users_transcript,
+    read_this_users_transcript, session_refusal, this_servers_attachments,
+    this_servers_entry_reads, this_users_transcript,
 };
 use dure_hub_conversation::{
     FOLLOW_PACE, FollowedStream, ObservedAgent, follow_observed, transcript_answer,
@@ -110,7 +111,7 @@ pub(in crate::mobile_gateway) fn conversation_follow<W: Write>(
                     request.limit,
                     after,
                     max_answer_bytes,
-                    attachments.as_deref(),
+                    this_servers_entry_reads(attachments.as_deref()),
                     read_followed(follow.path()),
                 )
             },

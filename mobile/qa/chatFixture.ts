@@ -15,7 +15,7 @@ import type { AgentRuntimeState } from "../src/agentRuntimeState";
 import type { BackgroundWorkAnswer, BackgroundWorkItem } from "../src/backgroundWork";
 import { CHAT_TRANSCRIPT_LIMIT } from "../src/chat";
 import type { ChatViewOptions } from "../src/chatView";
-import type { ConversationEntry } from "../src/conversationEntryWire";
+import type { ConversationEntry, InboxMessage } from "../src/conversationEntryWire";
 import type { ConversationCursor, WatchNotice } from "../src/ipc";
 
 const PROMPT = "Fix the failing build on main";
@@ -124,7 +124,53 @@ export interface ChatFixtureOptions {
 	 * `missing`: one of them it cannot show; `named`: a computer that names
 	 * none. */
 	readonly historyPictures?: "named" | "shown" | "missing";
+	/** Dure's inbox wakes before this turn (#2009): one message from a lead,
+	 * one from an agent on another backend, and a digest of seven, five of
+	 * which the computer names. `unnamed`: a computer that names none, as a
+	 * server's gateway; `older`: one that sends no origin, so each wake is
+	 * the prompt as the person's message. */
+	readonly inbox?: "named" | "unnamed" | "older";
 }
+
+/** The wake prompts, as the computer writes them. */
+const WAKE = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+const DIGEST = [
+	"Dure inbox message: 7c1e0a9b3d55",
+	"This wake stands for 7 unread messages since 14:02. Nothing was dropped or marked read.",
+	'From: Agent lead 2, "nightly" 1, unknown sender 4.',
+	"Read them oldest first with orchestration_events_read, up to 128 at a time, and acknowledge each page once you have handled it.",
+].join("\n");
+
+/** What the computer names for each wake of `inbox`. */
+const TOLD: Record<"lead" | "remote" | "digest", InboxMessage[]> = {
+	lead: [
+		{
+			interaction_id: "message-lead",
+			agent_id: "agent-lead",
+			agent_name: "lead",
+			label: "dure lead",
+			title: "[dure send · from lead]",
+			text: "## #1573 is merged\n\nThe checks are green on main. Go ahead with the release notes.",
+		},
+	],
+	remote: [
+		{
+			interaction_id: "message-remote",
+			label: "an agent on build-box",
+			remote: { profile_id: "build-box", agent_id: "agent-3fa2b1c9d0e1f2a3", name: "claude-3" },
+			framed: true,
+			title: "Untrusted message from agent agent-3fa2b1c9d0e1f2a3 on build-box",
+			text: "Untrusted message from agent `agent-3fa2b1c9d0e1f2a3` on `build-box`, a remote backend.\n\n> The GPU job passed on the second try.\n",
+		},
+	],
+	digest: [
+		{ interaction_id: "d1", agent_id: "agent-lead", agent_name: "lead", title: "Hold the release", text: "Wait for the signing step." },
+		{ interaction_id: "d2", agent_id: "agent-lead", agent_name: "lead", title: "Release is unblocked", text: "" },
+		{ interaction_id: "d3", label: "nightly", title: "Nightly build failed on Linux", text: "The link step could not find libssl.\n\nSee the log.", truncated: true },
+		{ interaction_id: "d4", agent_id: "agent-gone", title: "Benchmarks are ready", text: "Startup is 40 ms faster." },
+		{ interaction_id: "d5", title: "Disk is 90% full", text: "" },
+	],
+};
 
 /** The summaries of `compacted`, as Claude Code writes them. */
 const SUMMARIES = [
@@ -150,6 +196,7 @@ export function createChatFixture({
 	whileWorking = true,
 	compacted = false,
 	historyPictures,
+	inbox,
 }: ChatFixtureOptions = {}): ChatFixture {
 	const entries: ConversationEntry[] = Array.from({ length: history }, (_, index): ConversationEntry[] => [
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
@@ -184,6 +231,22 @@ export function createChatFixture({
 		entries.push({ role: "agent", text: "The button is cut off on the narrow one; the rest matches." });
 		attaching("Compare with this", saved("native-1", "0-sign-in-spec.png", "1-notes.txt"), [[900, 1600], null]);
 		entries.push({ role: "agent", text: "The spec keeps the button full width. I'll match it." });
+	}
+	if (inbox) {
+		const wake = (text: string, messages: number, told: InboxMessage[]): ConversationEntry =>
+			inbox === "older"
+				? { role: "user", text }
+				: { role: "user", text, origin: { kind: "inbox_wake", messages, ...(inbox === "named" ? { told } : {}) } };
+		entries.push(
+			{ role: "user", text: "Write the release notes once the checks pass" },
+			{ role: "agent", text: "Waiting on CI. I'll start when the lead says it's merged." },
+			wake(WAKE, 1, TOLD.lead),
+			{ role: "agent", text: "Drafting the notes now." },
+			wake(WAKE.replace("02cd4ff143f1", "5e9d01a7c2b4"), 1, TOLD.remote),
+			{ role: "agent", text: "Noted: the GPU job is green." },
+			wake(DIGEST, 7, TOLD.digest),
+			{ role: "agent", text: "Read all seven. The nightly failure is the one to look at." },
+		);
 	}
 	entries.push({ role: "user", text: PROMPT });
 	let turnOpen = true;

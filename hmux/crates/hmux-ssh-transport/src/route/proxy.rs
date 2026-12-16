@@ -36,6 +36,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 /// How long a failure waits for a proxy that is exiting to finish saying why.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
+/// The system's OpenSSH configuration, which `-F` keeps OpenSSH from reading.
+const SYSTEM_CONFIG: &str = "/etc/ssh/ssh_config";
 
 /// The `-F` profile that `ssh -G` and every hop of a jump chain read.
 ///
@@ -43,8 +45,16 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// come ahead of the user's configuration and hold on every hop: a key must
 /// already be known, nothing prompts, no hop learns new keys into known_hosts
 /// (`UpdateHostKeys`), and no hop starts a shared master that outlives it.
-/// Everything else is the user's own. `-F` skips the system file, so it is included
-/// last, where OpenSSH would otherwise read it.
+/// Everything else is the user's own. `-F` skips the system file, so it is
+/// included next, where OpenSSH would otherwise read it.
+///
+/// Last come keepalives. They stand in only for OpenSSH's default of none, so
+/// a `ServerAlive*` the user's or the system's configuration sets for a hop
+/// still wins. A hop whose server stops answering then ends about a minute
+/// after it last did, once three keepalives 15 s apart went unanswered, and
+/// the SSH client over the socket pair fails there rather than at its
+/// deadline: libssh2 cannot tell that its own keepalives went unanswered, and
+/// the OS bounds no socket pair. A `ProxyCommand` reads no profile.
 #[derive(Debug)]
 pub(super) struct Profile(NamedTempFile);
 
@@ -55,7 +65,8 @@ impl Profile {
             .suffix(".conf")
             .tempfile()
             .map_err(|error| format!("could not write the route profile: {error}"))?;
-        file.write_all(profile_text(&openssh.user_config)?.as_bytes())
+        let text = profile_text(&openssh.user_config, Path::new(SYSTEM_CONFIG))?;
+        file.write_all(text.as_bytes())
             .and_then(|()| file.flush())
             .map_err(|error| format!("could not write the route profile: {error}"))?;
         Ok(Self(file))
@@ -66,11 +77,11 @@ impl Profile {
     }
 }
 
-fn profile_text(user_config: &Path) -> Result<String, String> {
-    let user_config = user_config
-        .to_str()
-        .filter(|path| !path.chars().any(|c| c == '"' || c.is_control()))
+fn profile_text(user_config: &Path, system_config: &Path) -> Result<String, String> {
+    let user_config = include(user_config)
         .ok_or("the user's SSH configuration path cannot be written to a profile")?;
+    let system_config = include(system_config)
+        .ok_or("the system's SSH configuration path cannot be written to a profile")?;
     Ok(format!(
         "# Written by Dure to follow an SSH config alias's route.\n\
          # Every jump host's key must already be known, nothing may prompt,\n\
@@ -79,9 +90,20 @@ fn profile_text(user_config: &Path) -> Result<String, String> {
          BatchMode yes\n\
          UpdateHostKeys no\n\
          ControlMaster no\n\
-         Include \"{user_config}\"\n\
-         Include /etc/ssh/ssh_config\n"
+         {user_config}\n\
+         {system_config}\n\
+         # Unless a configuration above says otherwise, a hop whose server\n\
+         # stops answering ends about a minute after it last did.\n\
+         ServerAliveInterval 15\n\
+         ServerAliveCountMax 3\n"
     ))
+}
+
+/// The `Include` line for `path`, unless a quoted path cannot hold it.
+fn include(path: &Path) -> Option<String> {
+    path.to_str()
+        .filter(|path| !path.chars().any(|c| c == '"' || c.is_control()))
+        .map(|path| format!("Include \"{path}\""))
 }
 
 /// A route's proxy, built from what `ssh -G` resolved but not yet started.
@@ -366,6 +388,7 @@ impl AsyncWrite for AsyncProxyStream {
 mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
 
     fn endpoint() -> SshEndpoint {
         SshEndpoint {
@@ -409,7 +432,8 @@ mod tests {
 
     #[test]
     fn the_profile_puts_the_trust_rules_ahead_of_the_users_configuration() {
-        let text = profile_text(Path::new("/home/dev one/.ssh/config")).unwrap();
+        let system = Path::new(SYSTEM_CONFIG);
+        let text = profile_text(Path::new("/home/dev one/.ssh/config"), system).unwrap();
         let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
         assert_eq!(
             lines,
@@ -419,10 +443,79 @@ mod tests {
                 "UpdateHostKeys no",
                 "ControlMaster no",
                 "Include \"/home/dev one/.ssh/config\"",
-                "Include /etc/ssh/ssh_config",
+                "Include \"/etc/ssh/ssh_config\"",
+                "ServerAliveInterval 15",
+                "ServerAliveCountMax 3",
             ]
         );
-        assert!(profile_text(Path::new("/home/\"quoted\"/.ssh/config")).is_err());
+        assert!(profile_text(Path::new("/home/\"quoted\"/.ssh/config"), system).is_err());
+    }
+
+    /// The `ServerAliveInterval` and `ServerAliveCountMax` real OpenSSH gives
+    /// a hop to `host` under the `-F` file `config`, with `home` as HOME, or
+    /// nothing where no `ssh` is on PATH. `-F` keeps the user's own
+    /// `~/.ssh/config` and the system's file unread.
+    fn keepalives(config: &Path, home: &Path, host: &str) -> Option<[String; 2]> {
+        let output = Command::new("ssh")
+            .arg("-F")
+            .arg(config)
+            .args(["-G", "--", host])
+            .env("HOME", home)
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            output => output.unwrap(),
+        };
+        assert!(output.status.success(), "{output:?}");
+        let resolved = String::from_utf8(output.stdout).unwrap();
+        Some(
+            ["serveraliveinterval ", "serveralivecountmax "].map(|option| {
+                resolved
+                    .lines()
+                    .find_map(|line| line.strip_prefix(option))
+                    .unwrap_or_else(|| panic!("no {option}in {resolved}"))
+                    .to_string()
+            }),
+        )
+    }
+
+    /// Real OpenSSH reads the profile over a user and a system configuration
+    /// in a scratch folder. Unix only, as this module is: elsewhere Dure starts
+    /// no hop and writes no profile (`route/unsupported.rs`).
+    #[test]
+    fn a_hop_gets_the_keepalive_defaults_unless_a_configuration_sets_its_own() {
+        let directory = tempfile::tempdir().unwrap();
+        let scratch = |name: &str, text: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            // OpenSSH refuses an included file others may write to.
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+            path
+        };
+        // Both end inside another host's block, as a configuration may.
+        let user = scratch(
+            "config",
+            "Host own\n ServerAliveInterval 7\n ServerAliveCountMax 1\n\
+             Host count-only\n ServerAliveCountMax 9\n\
+             Host elsewhere\n User nobody\n",
+        );
+        let system = scratch(
+            "ssh_config",
+            "Host own\n ServerAliveInterval 41\n\
+             Host by-system\n ServerAliveInterval 40\n\
+             Host elsewhere\n User nobody\n",
+        );
+        let profile = scratch("profile", &profile_text(&user, &system).unwrap());
+        let ask = |host| keepalives(&profile, directory.path(), host);
+        let Some(unset) = ask("plain") else {
+            eprintln!("skipped: no `ssh` on PATH to read the route profile with");
+            return;
+        };
+        assert_eq!(unset, ["15", "3"]);
+        // The user's configuration comes first, then the system's.
+        assert_eq!(ask("own").unwrap(), ["7", "1"]);
+        assert_eq!(ask("count-only").unwrap(), ["15", "9"]);
+        assert_eq!(ask("by-system").unwrap(), ["40", "3"]);
     }
 
     #[test]

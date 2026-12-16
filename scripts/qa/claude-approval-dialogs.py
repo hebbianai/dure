@@ -1,10 +1,10 @@
 """Does the installed Claude Code still draw its approval dialogs as Dure reads them?
 
-Dure answers an approval from a card only while the terminal shows the dialog
-its adapter describes (dure-provider-hooks, native_approval.rs), so a reworded
-dialog has to be answered in the terminal until the adapter knows it, and shows
-a question only while the program names the dialog as the adapter does
-(native_question.rs). This records the dialogs of the Claude Code on PATH, and
+Dure answers an approval or a question from a card only while the terminal
+shows the dialog its adapter describes (dure-provider-hooks, native_approval.rs
+and native_question.rs), so a reworded dialog has to be answered in the
+terminal until the adapter knows it, and shows a question only while the
+program names the dialog as the adapter does. This records the dialogs of the Claude Code on PATH, and
 what it draws while one does not have the keys, and replays them through the
 Host's terminal and the adapter (hmux-runtime, tests/claude_approval_dialogs.rs).
 
@@ -64,6 +64,13 @@ CHECKS = {'question': 'Which checks should run before the release?', 'header': '
           'options': [{'label': 'Lint', 'description': 'Style and static checks'},
                       {'label': 'Unit  tests', 'description': 'The fast suite'},
                       {'label': 'End to end', 'description': 'The browser suite'}]}
+# A question and descriptions that take more than one row of a narrow pane.
+LONG_DATABASE = {**DATABASE, 'question': 'Which database should the service use for the release pipeline and the '
+                                         'nightly reports that run after it?',
+                 'options': [{'label': 'PostgreSQL', 'description': "Relational, with the team's tooling, the "
+                                                                     'replicas and the nightly backups'},
+                             {'label': 'SQLite', 'description': 'One file, no server to run'},
+                             {'label': 'DuckDB', 'description': 'Columns'}]}
 
 
 def in_project(name, **fields):
@@ -102,8 +109,12 @@ CASES = {
     'amended': (bash('npm run build'), 100, {'after': [b'\t'], 'takes': False}),
     'taller-than-the-screen': (bash('\n'.join(f'echo {n}' for n in range(40))), 100, {'takes': False}),
     # Its own questions, which a card shows while the program names their dialog,
-    # by the first question also once the person moved on to the next.
-    'question': (ask(DATABASE), 100, {'takes': False}),
+    # by the first question also once the person moved on to the next. An
+    # option's number answers a question alone that takes one option, and
+    # only while the pointer is still on the first.
+    'question': (ask(DATABASE), 100, {}),
+    'question-wrapped': (ask(LONG_DATABASE), 60, {}),
+    'question-moved': (ask(DATABASE), 100, {'takes': False, 'after': [b'\x1b[B']}),
     # A plan, reviewed with its own options in plan mode.
     'plan': (('ExitPlanMode', {'plan': '# Release\n\n1. Run the checks.\n2. Tag the release.'}), 100,
              {'mode': 'plan', 'takes': False}),

@@ -60,6 +60,7 @@ mod alerts;
 mod chat_watch;
 mod chats;
 mod home;
+mod inbox_wakes;
 mod kept_layout;
 mod live_states;
 mod local_box;
@@ -1196,6 +1197,7 @@ impl PhoneHubService {
         });
         let screen = &hosting.screen;
         let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let inbox = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1227,7 +1229,8 @@ impl PhoneHubService {
         )
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
-                .reading_attachments_in(self.attachments.clone()),
+                .reading_attachments_in(self.attachments.clone())
+                .naming_wakes_from(inbox),
             owner: Arc::clone(&hosting.alerts),
             nudges: self.nudges.clone(),
         }))
@@ -1282,6 +1285,15 @@ impl PhoneHubService {
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         drop(hosting.lock);
+    }
+
+    /// What names the messages behind this backend's inbox wakes, as the
+    /// hub asks.
+    #[cfg(test)]
+    pub(crate) fn inbox_wakes(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::InboxWakes> {
+        Arc::new(chats::BackendChats::new(backend))
     }
 
     /// Who names this backend's agents that no seat names, as the hub asks.
