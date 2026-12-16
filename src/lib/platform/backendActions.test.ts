@@ -657,7 +657,11 @@ describe("pinning a backend that pins no host key again", () => {
 					answer = resolve;
 				}),
 		);
-		const pin = vi.fn(pinned);
+		let seenWhilePinning: BackendActionRun | undefined;
+		const pin = vi.fn(async () => {
+			seenWhilePinning = run("vm-1");
+			return pinned();
+		});
 		const onCard = vi.fn();
 		const started = startBackendPinAgain(notPinned, host, onCard, {
 			ask: async () => ({ state: "waiting", fingerprint }),
@@ -677,7 +681,27 @@ describe("pinning a backend that pins no host key again", () => {
 		answer("accepted");
 		await started;
 		expect(pin).toHaveBeenCalledTimes(1);
+		// While it pins, the row no longer says it waits on the card.
+		expect(seenWhilePinning).toMatchObject({ phase: "running", progress: null });
 		expect(run("vm-1")).toMatchObject({ phase: "done" });
+	});
+
+	it("ends a run whose own step failed, instead of leaving it under way", async () => {
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered: async () => {
+				throw new Error("can't hear key trust changes");
+			},
+			pin: vi.fn(pinned),
+			recheck: vi.fn(),
+		});
+		expect(run("vm-1")).toMatchObject({
+			action: "pinAgain",
+			phase: "failed",
+			failure: "other",
+			detail: "can't hear key trust changes",
+		});
+		expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
 	});
 
 	it("leaves everything as it was when the person declines the key", async () => {

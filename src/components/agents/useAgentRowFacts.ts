@@ -120,7 +120,9 @@ function useRunsElsewhere(
 	const unreachable = useBackendCompatibilityStore((state) =>
 		state.backends.some(
 			(backend) =>
-				backend.profileId === elsewhere && backend.kind === "unreachable",
+				backend.profileId === elsewhere &&
+				// A profile that pins no host key reaches nothing either.
+				(backend.kind === "unreachable" || backend.kind === "notPinned"),
 		),
 	);
 	if (elsewhere === undefined) return undefined;

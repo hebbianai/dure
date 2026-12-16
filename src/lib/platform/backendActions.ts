@@ -18,6 +18,7 @@ import {
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
+import { errorMessage } from "@/lib/payloadGuards";
 import {
 	BACKEND_WATCH_INTERVAL_MS,
 	recheckBackends,
@@ -70,9 +71,10 @@ type RunOutcome = BackendActionOutcome | { readonly kind: "cancelled" };
 
 const CANCELLED: RunOutcome = Object.freeze({ kind: "cancelled" });
 
+/** `onStage(null)` says the run goes on past its last stage. */
 type RunAction<Subject extends BackendActionSubject> = (
 	subject: Subject,
-	onStage: (progress: BackendActionProgress) => void,
+	onStage: (progress: BackendActionProgress | null) => void,
 ) => Promise<RunOutcome>;
 
 type HostSubject = Required<BackendActionSubject>;
@@ -464,6 +466,8 @@ export function startBackendPinAgain(
 				onCard();
 				if ((await answered(host.id, card.fingerprint)) === "declined")
 					return CANCELLED;
+				// Answered: the row says the pin is under way, not the card.
+				onStage(null);
 			}
 			// Any other answer the CLI's refusal names: a key the app doesn't
 			// trust is not pinned.
@@ -511,11 +515,18 @@ async function runAction<Subject extends BackendActionSubject>(
 	// A Set up asks the host itself from here on.
 	if (action === "setup" && subject.hostId !== undefined)
 		noteStopsAtLogout(subject.hostId, false);
-	const outcome = await run(subject, (progress) => {
-		if (ended) return;
-		running = { action, basis, phase: "running", progress };
-		setRun(key, running);
-	});
+	let outcome: RunOutcome;
+	try {
+		outcome = await run(subject, (progress) => {
+			if (ended) return;
+			running = { action, basis, phase: "running", progress };
+			setRun(key, running);
+		});
+	} catch (error) {
+		// A step this window takes itself failed: the run ends, never stays
+		// under way.
+		outcome = { kind: "refused", code: "", message: errorMessage(error) };
+	}
 	ended = true;
 	if (outcome.kind === "cancelled") {
 		dropRun(key, running);

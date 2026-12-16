@@ -14,6 +14,7 @@ const backend = vi.hoisted(() => ({
 }));
 const trust = vi.hoisted(() => ({
 	listeners: new Set<() => void>(),
+	refuse: false,
 	change() {
 		for (const listener of trust.listeners) listener();
 	},
@@ -21,6 +22,7 @@ const trust = vi.hoisted(() => ({
 vi.mock("./dureAcceptedKeys", async (original) => ({
 	...(await original<typeof import("./dureAcceptedKeys")>()),
 	onSshKeyTrustChanged: async (listener: () => void) => {
+		if (trust.refuse) throw new Error("no event channel");
 		trust.listeners.add(listener);
 		return () => trust.listeners.delete(listener);
 	},
@@ -262,5 +264,16 @@ describe("waiting for the person's answer on a key card", () => {
 		expect(answer).toBe("accepted");
 
 		await expect(sshKeyCardAnswered("host-vm1", fingerprint)).resolves.toBe("accepted");
+	});
+
+	it("fails when it can't hear key trust change, rather than wait forever", async () => {
+		trust.refuse = true;
+		try {
+			await expect(sshKeyCardAnswered("host-vm1", fingerprint)).rejects.toThrow(
+				"no event channel",
+			);
+		} finally {
+			trust.refuse = false;
+		}
 	});
 });

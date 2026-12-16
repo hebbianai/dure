@@ -170,12 +170,13 @@ export async function askOnSshKeyCard(host: SshHostConfig): Promise<SshKeyCardOf
  *  the Host `hostId`'s server showed: `accepted` once Dure trusts that key
  *  for the Host, `declined` once no card asks about it any more and Dure
  *  still doesn't. It settles when Dure's key trust next changes so, and a
- *  read that fails waits for the next change. */
+ *  read that fails waits for the next change; it fails when it can't hear
+ *  those changes. */
 export function sshKeyCardAnswered(
 	hostId: string,
 	fingerprint: string,
 ): Promise<"accepted" | "declined"> {
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
 		let stop: (() => void) | undefined;
 		let answer: "accepted" | "declined" | undefined;
 		let latest = 0;
@@ -205,16 +206,14 @@ export function sshKeyCardAnswered(
 				(error) => console.warn("[ssh key card]", error),
 			);
 		};
-		// Read once listening, so an answer given meanwhile is seen too.
-		void onSshKeyTrustChanged(read).then(
-			(unlisten) => {
-				if (answer) unlisten();
-				else {
-					stop = unlisten;
-					read();
-				}
-			},
-			(error) => console.warn("[ssh key card]", error),
-		);
+		// Read once listening, so an answer given meanwhile is seen too. One
+		// that can't listen would never hear the answer: it fails.
+		void onSshKeyTrustChanged(read).then((unlisten) => {
+			if (answer) unlisten();
+			else {
+				stop = unlisten;
+				read();
+			}
+		}, reject);
 	});
 }
