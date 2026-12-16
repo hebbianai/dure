@@ -19,10 +19,12 @@
 //! failure or a stop at the sign-in is never put off: it replaces the held
 //! end uncounted, and the end of the queued turn that gets past it ends that
 //! episode. A queued turn that leaves background work running counts the turn
-//! at once, since no completion follows while that work runs. Where the
-//! person interrupts the queued turn after it reported work, the turn before
-//! counts and the agent stays as after any Escape: only the interrupted
-//! turn's end could say what it left running.
+//! at once, since no completion follows while that work runs. An Escape
+//! that interrupts the turn the prompts were queued into ends it with no
+//! report, and Claude Code runs them at once as one turn, whose end then ends
+//! the wait. Where the person interrupts the queued turn after it reported
+//! work, the turn before counts and the agent stays as after any Escape: only
+//! the interrupted turn's end could say what it left running.
 //!
 //! A command queued beside messages runs as one more unannounced turn after
 //! theirs; the agent reads waiting between the two, as before.
@@ -64,6 +66,13 @@ impl TerminalReplay {
     /// so that next turn's own end waits only for prompts queued into it.
     pub(super) fn take_queued_prompts(&mut self, report: &AgentStateReportObservation) -> bool {
         ends_or_stops_turn(report) && std::mem::take(&mut self.prompts_queued)
+    }
+
+    /// An Escape interrupted the running turn, which ends it with no report.
+    /// Claude Code then runs the prompts queued into it at once, together
+    /// with the one interrupted, as a turn whose own end ends the wait.
+    pub(super) fn queued_turn_interrupted(&mut self) {
+        self.prompts_queued = false;
     }
 
     /// Whether the held end of a turn stands past `report`: anything but the

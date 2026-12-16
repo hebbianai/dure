@@ -809,6 +809,7 @@ impl TerminalReplay {
                 && !state.background_work
         }) {
             self.interrupt_requested = true;
+            self.queued_turn_interrupted();
         }
         let now = Instant::now();
         self.person_answered_dialog(now);

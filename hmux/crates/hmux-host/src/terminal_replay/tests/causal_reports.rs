@@ -915,8 +915,8 @@ fn an_interrupted_queue_counts_only_a_completed_turn() {
     session.assert_working_after(0);
 }
 
-/// Escape ends the turn without a report, and the queue runs at once. The
-/// program works through both.
+/// Escape ends the turn without a report, and the queue runs at once, as one
+/// turn whose end ends the wait while the program still runs its Stop hooks.
 #[test]
 fn the_queue_escape_released_finishes_once() {
     let mut session = Session::new();
@@ -926,8 +926,8 @@ fn the_queue_escape_released_finishes_once() {
         .replay
         .record_controller_interrupt_request()
         .unwrap();
-    session.stops("queued").assert_working_after(0);
-    session.program("done").settles().assert_at_rest_after(1);
+    session.assert_working_after(0);
+    session.stops("queued").assert_at_rest_after(1);
 }
 
 /// Every order real Claude Code reported a prompt queued around the end of
