@@ -6,7 +6,7 @@
 //! itself, as trustworthy as the screen it draws: they never change the
 //! provider's lifecycle or completed turns, change its activity and
 //! attention only as the last item below says, and are published only beside
-//! a running agent. The Host reads them in six places:
+//! a running agent. The Host reads them in seven places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -23,6 +23,9 @@
 //! - an Enter that arrived while the program rested, after which it reported
 //!   itself neither working nor blocked and is back at its empty prompt,
 //!   started no turn (`turnless_submit`);
+//! - a fresh brief's Enter that reached the program before it reported
+//!   itself at rest, after which it rested and was never busy, was never
+//!   read, and the Host writes it again once (`brief_submit`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input
@@ -379,6 +382,7 @@ impl TerminalReplay {
         if self.program_rests() {
             self.acknowledge_controller_submit(InputAcknowledgement::ProgramAtRest);
         }
+        self.follow_brief_submit(now);
         Ok(projection)
     }
 

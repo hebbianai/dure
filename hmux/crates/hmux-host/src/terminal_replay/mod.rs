@@ -2,6 +2,7 @@ mod agent_identity;
 mod agent_progress;
 mod agent_runtime;
 mod approval_dialog;
+mod brief_submit;
 mod canonical_snapshot;
 mod causal_reports;
 mod choice_keys;
@@ -665,6 +666,9 @@ pub struct TerminalReplay {
     /// A fresh brief its sender left with the Host, by its text; see
     /// `held_brief`.
     held_fresh_prompt: Option<AgentPromptKey>,
+    /// A fresh brief's Enter the program had not reported reading when the
+    /// brief reached it; see `brief_submit`.
+    brief_submit: Option<brief_submit::BriefSubmit>,
     // A bare Escape reached a provider-reported working turn. Host-owned and
     // not on the wire: it widens agent prompt admission while the projection
     // stays `working`, and every later typed runtime observation, applied
@@ -1038,6 +1042,7 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
+            brief_submit: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,
@@ -1105,6 +1110,7 @@ impl TerminalReplay {
             provider_reported: false,
             input_before_provider_report: false,
             held_fresh_prompt: None,
+            brief_submit: None,
             interrupt_requested: false,
             attention_input_since_raised: false,
             answerable_since: None,

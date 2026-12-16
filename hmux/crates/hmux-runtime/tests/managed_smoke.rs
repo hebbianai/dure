@@ -43,6 +43,10 @@ mod fresh_host;
 mod program_dialog;
 
 #[cfg(feature = "terminal-state-stream")]
+#[path = "managed_smoke/brief_submit.rs"]
+mod brief_submit;
+
+#[cfg(feature = "terminal-state-stream")]
 #[path = "managed_smoke/held_fresh_prompt.rs"]
 mod held_fresh_prompt;
 

@@ -1,0 +1,182 @@
+//! A fresh brief whose Enter reached Claude Code before its prompt took keys
+//! (#2360). Claude Code 2.1.347 keeps text typed before its prompt is up and
+//! shows it on its line, but drops the Enter. It reports `idle` once its
+//! prompt is up, `working` within milliseconds of an Enter it reads, and
+//! nothing for one it dropped. The Host writes that Enter again, once, and
+//! only when the program came to rest after the brief and was never busy.
+use super::super::brief_submit::BRIEF_SUBMIT_SETTLE;
+use super::emptied_line::input_box;
+use super::line_steps::{draws, ticks_from, types};
+use super::*;
+
+const IDLE: &[u8] = b"\x1b]7501;state=idle:app=claude-code\x07";
+const WORKING: &[u8] = b"\x1b]7501;state=working:app=claude-code\x07";
+const DONE: &[u8] = b"\x1b]7501;state=done:app=claude-code\x07";
+const PERMISSION: &[u8] = b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07";
+const BRIEF: &str = "Run the release checks and report.";
+/// Longer than any wait the Host makes for the brief's Enter.
+const LONG: Duration = Duration::from_secs(20);
+
+/// Claude Code, which reported itself ready before its prompt took keys.
+fn reported_ready() -> TerminalReplay {
+    let replay = TerminalReplay::new(fence(), 30, 100, TerminalReplayLimits::default()).unwrap();
+    provider_ready(replay).0
+}
+
+/// The same, whose prompt was up and at rest before the brief.
+fn resting_at_its_prompt() -> TerminalReplay {
+    let mut replay = reported_ready();
+    draws(&mut replay, &input_box(30, 100, &[""]));
+    draws(&mut replay, IDLE);
+    replay
+}
+
+/// The brief's text and Enter cross the PTY in one admitted write.
+fn types_the_brief(replay: &mut TerminalReplay) {
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
+        .unwrap();
+}
+
+/// Claude's prompt comes up with the brief's text on its line, at rest.
+fn shows_the_brief_at_rest(replay: &mut TerminalReplay) {
+    draws(replay, &input_box(30, 100, &[BRIEF]));
+    draws(replay, IDLE);
+}
+
+/// The Host's periodic ticks from `start` over `duration`, then whether the
+/// last one claims the brief's Enter.
+fn claims_after(replay: &mut TerminalReplay, start: Instant, duration: Duration) -> bool {
+    ticks_from(replay, start, duration);
+    replay.claim_brief_resubmit(start + duration)
+}
+
+#[test]
+fn an_enter_that_came_before_the_prompt_is_written_again_once() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE / 2));
+    assert!(replay.has_pending_controller_input());
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    assert!(replay.brief_resubmit_admitted());
+    assert!(
+        !replay.claim_brief_resubmit(start + LONG),
+        "the Enter is claimed once"
+    );
+
+    // The Host's Enter crosses the PTY, and nothing more is ever written.
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Admitted, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(!replay.brief_resubmit_admitted());
+    assert!(!claims_after(&mut replay, start, LONG));
+    assert!(
+        replay.has_pending_controller_input(),
+        "the Enter waits for the provider's report of its turn"
+    );
+
+    // Claude takes the brief up.
+    draws(&mut replay, WORKING);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(!replay.has_pending_controller_input());
+    assert!(!claims_after(&mut replay, start, LONG));
+}
+
+/// A program already at rest when the brief arrived was reading keys, so it
+/// read the Enter, however long its report takes or whatever the Enter did.
+#[test]
+fn an_enter_that_reached_a_resting_prompt_is_never_written_again() {
+    let mut replay = resting_at_its_prompt();
+    types_the_brief(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[BRIEF]));
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, LONG));
+    assert!(replay.has_pending_controller_input());
+    // Nor when it reports its rest again.
+    draws(&mut replay, DONE);
+    assert!(!claims_after(&mut replay, start + LONG, LONG));
+}
+
+/// Claude may draw its prompt and then read the Enter it kept: the work it
+/// reports, or the provider's report of the turn, shows it read it.
+#[test]
+fn a_brief_the_program_takes_up_after_its_prompt_came_is_left_alone() {
+    let work = |replay: &mut TerminalReplay| draws(replay, WORKING);
+    let work_and_rest = |replay: &mut TerminalReplay| {
+        draws(replay, WORKING);
+        draws(replay, DONE);
+    };
+    let turn = |replay: &mut TerminalReplay| {
+        replay
+            .observe_agent_runtime_state(AgentRuntimeObservation::working(
+                AgentRuntimeStateSource::ProviderEvent,
+            ))
+            .unwrap();
+    };
+    for (case, takes_it_up) in [
+        (
+            "the program reports work",
+            &work as &dyn Fn(&mut TerminalReplay),
+        ),
+        ("the program works and rests again", &work_and_rest),
+        ("the provider reports the turn", &turn),
+    ] {
+        let mut replay = reported_ready();
+        types_the_brief(&mut replay);
+        shows_the_brief_at_rest(&mut replay);
+        takes_it_up(&mut replay);
+        let start = Instant::now();
+        assert!(!claims_after(&mut replay, start, LONG), "{case}");
+    }
+}
+
+/// The person's key, a dialog the program reports, or a key that comes
+/// after the claim leaves the brief on the line for the person.
+#[test]
+fn a_key_or_a_dialog_after_the_brief_leaves_it_to_the_person() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    replay.record_controller_key_input();
+    types(&mut replay, " Now.");
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, LONG), "a key");
+
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    draws(&mut replay, PERMISSION);
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, LONG), "a dialog");
+
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    shows_the_brief_at_rest(&mut replay);
+    let start = Instant::now();
+    assert!(claims_after(&mut replay, start, BRIEF_SUBMIT_SETTLE));
+    replay.record_controller_key_input();
+    assert!(
+        !replay.brief_resubmit_admitted(),
+        "a key after the claim keeps the Host's Enter out"
+    );
+}
+
+/// Without the program's status the Host cannot tell a dropped Enter from
+/// a slow report, so the brief waits for its report as before.
+#[test]
+fn a_program_that_reports_no_status_is_never_second_guessed() {
+    let mut replay = reported_ready();
+    types_the_brief(&mut replay);
+    draws(&mut replay, &input_box(30, 100, &[BRIEF]));
+    let start = Instant::now();
+    assert!(!claims_after(&mut replay, start, LONG));
+    assert!(replay.has_pending_controller_input());
+}
