@@ -55,6 +55,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult, ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES,
     MAX_IMAGE_RESULT_BYTES,
 };
+use dure_hub_protocol::watch::WatchSignal;
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
@@ -262,10 +263,11 @@ pub fn transcript(
 }
 
 /// Follow one server session's transcript from `after` while its chat is
-/// shown and the agent works: `opened` is handed what stops the stream once
-/// it is open, then `each` each answer as it arrives (a quiet document has
-/// none), until the stream ends or `each` returns false. An error before
-/// `opened` means the stream never opened; after it, the stream ended.
+/// shown and the agent works: once the server took the question, `opened` is
+/// handed what stops the stream; then `each` gets each answer as it arrives,
+/// until the stream ends or `each` returns false. An error before `opened`
+/// means the stream never opened (a server whose Dure CLI predates it is
+/// [`SERVER_UPDATE_REQUIRED`]); after it, the stream ended.
 pub fn follow(
     config: SshExecConfig,
     session: &RemoteSession,
@@ -281,16 +283,45 @@ pub fn follow(
         &request,
         FOLLOW_LIMITS,
         opened,
-        |event: ConversationFollowEvent| {
-            if event.version() != HUB_CONVERSATION_VERSION {
-                other_version = Some(event.version());
-                return false;
+        |event: ConversationFollowEvent| match followed(event) {
+            Followed::Answer(answer) => each(*answer),
+            Followed::Quiet => true,
+            Followed::Ended => false,
+            Followed::OtherVersion(version) => {
+                other_version = Some(version);
+                false
             }
-            event.answer.is_none_or(&mut each)
         },
     )
     .map_err(catalog_failure)?;
     other_version.map_or(Ok(()), |version| Err(version_unsupported(version)))
+}
+
+/// What one document of a followed transcript gives the chat.
+#[derive(Debug, PartialEq)]
+enum Followed {
+    /// An answer to show, read on from the one before.
+    Answer(Box<HubConversationTranscriptResult>),
+    /// Nothing changed; the stream is alive.
+    Quiet,
+    /// The server stopped serving the stream (`refused`). Its answer never
+    /// reaches the chat: the watch just ends, as a computer's refused watch
+    /// does, so it is not taken for one that answers and its reopening waits
+    /// longer each time, while the chat's own reads say why.
+    Ended,
+    /// A document in another conversation version than this phone reads.
+    OtherVersion(u16),
+}
+
+fn followed(event: ConversationFollowEvent) -> Followed {
+    if event.version() != HUB_CONVERSATION_VERSION {
+        return Followed::OtherVersion(event.version());
+    }
+    match (event.signal, event.answer) {
+        (WatchSignal::Refused, _) => Followed::Ended,
+        (_, Some(answer)) => Followed::Answer(Box::new(answer)),
+        (_, None) => Followed::Quiet,
+    }
 }
 
 /// Read the images of one message a transcript answer named: the record at
@@ -840,6 +871,44 @@ mod tests {
         assert_eq!(
             refusal(&attach_refusal(&absent)),
             Some(ConversationRefusal::SessionNotFound)
+        );
+    }
+
+    /// A followed document hands the chat its answer, says nothing while
+    /// quiet, and ends the stream on a refusal without the chat seeing it, or
+    /// on a version this phone does not read.
+    #[test]
+    fn a_followed_document_shows_an_answer_and_a_refusal_only_ends_the_stream() {
+        let unchanged = HubConversationTranscriptResult::unchanged(
+            "claude".into(),
+            "conversation-1".into(),
+            dure_hub_protocol::conversation::ConversationCursor {
+                terminal_epoch: "terminal-1".into(),
+                conversation_id: "conversation-1".into(),
+                turn_completed_count: 1,
+                turn_open: true,
+                runtime_revision: 1,
+                transcript: None,
+            },
+        );
+        assert_eq!(
+            followed(ConversationFollowEvent::answered(
+                WatchSignal::Changed,
+                unchanged.clone()
+            )),
+            Followed::Answer(Box::new(unchanged))
+        );
+        assert_eq!(followed(ConversationFollowEvent::quiet()), Followed::Quiet);
+        let refused = ConversationFollowEvent::answered(
+            WatchSignal::Watching,
+            HubConversationTranscriptResult::refused(ConversationRefusal::Unavailable, "no watch"),
+        );
+        assert_eq!(followed(refused), Followed::Ended);
+        let mut newer = ConversationFollowEvent::quiet();
+        newer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
+        assert_eq!(
+            followed(newer),
+            Followed::OtherVersion(HUB_CONVERSATION_VERSION + 1)
         );
     }
 }

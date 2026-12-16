@@ -236,11 +236,12 @@ pub fn transcript_over_ssh<C: Serialize, T: DeserializeOwned>(
     decode(payload)
 }
 
-/// Follow a session's transcript over SSH, within `limits`: `opened` is
-/// handed what stops the stream from another thread once the question is
-/// sent, then `each` each document in `T` as it arrives, until the stream
-/// ends, `each` returns false, or it stops moving. A gateway that predates
-/// the request refuses it before any document
+/// Follow a session's transcript over SSH, within `limits`: once the gateway
+/// took the question (its first document arrived), `opened` is handed what
+/// stops the stream from another thread; then `each` gets each document in
+/// `T` as it arrives, until the stream ends, `each` returns false, or it
+/// stops moving. A gateway that predates the request refuses it in place of a
+/// first document, so `opened` is never called
 /// ([`CatalogError::is_unsupported_protocol_version`]).
 pub fn follow_over_ssh<C: Serialize, T: DeserializeOwned>(
     config: SshExecConfig,
@@ -251,12 +252,19 @@ pub fn follow_over_ssh<C: Serialize, T: DeserializeOwned>(
 ) -> Result<(), CatalogError> {
     let limit = Limit::total(limits.first_bytes_within)?;
     let mut transport = exchange::send::<CatalogError>(config, &follow_request(question)?, limit)?;
-    opened(Arc::clone(&transport.interrupt));
+    let interrupt = Arc::clone(&transport.interrupt);
+    let mut opened = Some(opened);
     read_stream(
         &mut transport.reader,
         FrameLimits::default().max_frame_bytes,
         limits.idle,
-        |payload| decode(Some(payload)).map(&mut each),
+        |payload| {
+            let document = decode(Some(payload))?;
+            if let Some(opened) = opened.take() {
+                opened(Arc::clone(&interrupt));
+            }
+            Ok(each(document))
+        },
     )
 }
 
