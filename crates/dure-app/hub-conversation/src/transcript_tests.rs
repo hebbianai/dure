@@ -4,9 +4,10 @@
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
 use dure_hub_protocol::conversation::{
-    ConversationImage, ConversationRole, MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES,
-    TranscriptOutcome,
+    ConversationImage, ConversationOrigin, ConversationRole, InboxMessage, InboxWake,
+    MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, TranscriptOutcome,
 };
+use dure_provider_transcript::hub::InboxWakes;
 use dure_provider_transcript::{
     ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
     ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImageReference,
@@ -27,7 +28,7 @@ fn answer(
         None,
         after.as_ref(),
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         read,
     )
 }
@@ -279,6 +280,100 @@ fn a_conversation_summary_is_appended_as_its_row() {
     );
 }
 
+/// An inbox that names one message for any wake.
+struct Inbox;
+
+impl InboxWakes for Inbox {
+    fn told(&self, _: &str, _: u64) -> Vec<InboxMessage> {
+        vec![InboxMessage {
+            interaction_id: "message.1".into(),
+            agent_name: Some("lead".into()),
+            title: "#1573 is merged".into(),
+            ..InboxMessage::default()
+        }]
+    }
+}
+
+/// Dure's wake typed during the turn is appended with its origin, which
+/// names the messages behind it where the side keeps an inbox, and only says
+/// one arrived where it keeps none (a server's gateway). Its prompt stays the
+/// text an older phone shows.
+#[test]
+fn an_inbox_wake_is_appended_with_what_the_sides_inbox_names() {
+    let prompt = dure_provider_transcript::inbox_wake::InboxWake::for_message("02cd4ff143f1");
+    let woken = page(&[(ConversationTurnRole::User, prompt.as_str())], Some(180));
+    let started = answer(&working_at("13"), None, |_, _, _| Ok(transcript()));
+    let appended = |reads: EntryReads<'_>| {
+        transcript_answer(
+            &working_at("20"),
+            None,
+            started.cursor.as_ref(),
+            MAX_TRANSCRIPT_BYTES,
+            reads,
+            |_, _, _| Ok(woken.clone()),
+        )
+    };
+
+    let named = appended(EntryReads {
+        inbox: Some(&Inbox),
+        ..EntryReads::default()
+    });
+    assert_eq!(named.outcome, TranscriptOutcome::Appended);
+    assert_eq!(named.entries[0].text, prompt);
+    let Some(ConversationOrigin::InboxWake(wake)) = &named.entries[0].origin else {
+        panic!("a wake");
+    };
+    assert_eq!(wake.messages, 1);
+    assert_eq!(wake.told[0].agent_name.as_deref(), Some("lead"));
+
+    let unnamed = appended(EntryReads::default());
+    assert_eq!(
+        unnamed.entries[0].origin,
+        Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 1,
+            told: Vec::new(),
+        }))
+    );
+}
+
+/// Only the entries an answer can keep ask the side's inbox about their
+/// wakes: a page may hold thousands, of which the phone asks for its newest.
+#[test]
+fn only_the_newest_entries_ask_about_their_wakes() {
+    struct Counted(std::sync::Mutex<Vec<String>>);
+    impl InboxWakes for Counted {
+        fn told(&self, reference: &str, _: u64) -> Vec<InboxMessage> {
+            self.0.lock().expect("asked").push(reference.to_owned());
+            Vec::new()
+        }
+    }
+    let prompts: Vec<String> = ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]
+        .iter()
+        .map(|reference| dure_provider_transcript::inbox_wake::InboxWake::for_message(reference))
+        .collect();
+    let entries: Vec<_> = prompts
+        .iter()
+        .map(|prompt| (ConversationTurnRole::User, prompt.as_str()))
+        .collect();
+    let inbox = Counted(std::sync::Mutex::default());
+    let result = transcript_answer(
+        &idle_agent(),
+        Some(2),
+        None,
+        MAX_TRANSCRIPT_BYTES,
+        EntryReads {
+            inbox: Some(&inbox),
+            ..EntryReads::default()
+        },
+        |_, _, _| Ok(page(&entries, Some(300))),
+    );
+    assert_eq!(result.entries.len(), 2);
+    assert_eq!(
+        *inbox.0.lock().expect("asked"),
+        ["bbbbbbbbbbbb", "cccccccccccc"]
+    );
+}
+
 /// A message typed during the turn names its images as a whole read does:
 /// their records are the transcript's own offsets, whichever read found
 /// them.
@@ -354,7 +449,7 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
         Some(1),
         started.cursor.as_ref(),
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         |_, _, asked| match asked {
             ActivityPage::After(_) => Ok(page(
                 &[
@@ -452,7 +547,7 @@ fn a_whole_reads_answers_name_no_position() {
         Some(50),
         None,
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         whole,
     );
     assert_eq!(first.outcome, TranscriptOutcome::Transcript);
@@ -496,9 +591,14 @@ fn the_answer_fits_the_frame_the_side_names() {
 
     let hub = answer(&idle_agent(), None, |_, _, _| Ok(heavy(Some(100))));
     assert_eq!(hub.entries.len(), 8);
-    let fitted = transcript_answer(&idle_agent(), None, None, small, None, |_, _, _| {
-        Ok(heavy(Some(100)))
-    });
+    let fitted = transcript_answer(
+        &idle_agent(),
+        None,
+        None,
+        small,
+        EntryReads::default(),
+        |_, _, _| Ok(heavy(Some(100))),
+    );
     assert!(!fitted.entries.is_empty() && fitted.entries.len() < 8);
     assert!(!fitted.history_complete);
 
@@ -512,7 +612,7 @@ fn the_answer_fits_the_frame_the_side_names() {
             None,
             started.cursor.as_ref(),
             max_bytes,
-            None,
+            EntryReads::default(),
             |_, _, asked| {
                 pages.push(asked.clone());
                 Ok(match asked {

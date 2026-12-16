@@ -39,7 +39,7 @@
 
 use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
-use super::host::LocalBox;
+use super::host::{InboxWakes, LocalBox};
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{ROUTES_FILES, route_files};
 use super::watch::Changes;
@@ -47,7 +47,7 @@ use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::paste::NotRouted;
 use dure_hub_conversation::{
-    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
+    EntryReads, ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_hub_protocol::background_work::{
@@ -57,7 +57,7 @@ use dure_hub_protocol::background_work::{
 };
 use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
-    HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
+    HubConversationTranscriptResult, InboxMessage, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
@@ -74,11 +74,32 @@ use hmux_client::{
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the Host has to admit and confirm one prompt. The phone's
 /// connection waits longer than this (`server::CONNECTION_TIMEOUT`).
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one transcript answer spends naming the messages behind its
+/// wakes. A wake left when it is spent says only that a message arrived, so
+/// a slow inbox delays an answer by this and one read at most.
+const WAKES_WITHIN: Duration = Duration::from_secs(2);
+
+/// The host's inbox, asked only until `until`: one answer's reads.
+struct InboxUntil<'a> {
+    inbox: &'a dyn InboxWakes,
+    until: Instant,
+}
+
+impl InboxWakes for InboxUntil<'_> {
+    fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage> {
+        if Instant::now() < self.until {
+            self.inbox.told(reference, messages)
+        } else {
+            Vec::new()
+        }
+    }
+}
 
 /// Whether the catalog offers a chat for a local session: one this desktop
 /// serves whose manifest still says it runs. An exited session would only be
@@ -836,6 +857,9 @@ pub struct LocalConversations {
     attachments: Option<PathBuf>,
     /// What this run keeps to answer for them.
     attached: AttachedPictures,
+    /// The inbox the host keeps its agents' messages in: a wake's entry
+    /// names the messages behind it. None names none.
+    inbox: Option<Arc<dyn InboxWakes>>,
 }
 
 impl LocalConversations {
@@ -846,7 +870,15 @@ impl LocalConversations {
             record_images: RecordImages::new(super::record_images::KEPT_FOR),
             attachments: None,
             attached: AttachedPictures::new(),
+            inbox: None,
         }
+    }
+
+    /// Name the messages behind Dure's inbox wakes from `inbox`.
+    #[must_use]
+    pub fn naming_wakes_from(mut self, inbox: Arc<dyn InboxWakes>) -> Self {
+        self.inbox = Some(inbox);
+        self
     }
 
     /// Name and read the pictures a person attached as files inside `root`,
@@ -984,16 +1016,25 @@ impl ConversationSink for LocalConversations {
         // nothing did and the agent is idle, it is the whole cost of the
         // answer: the provider file is not read.
         match self.observe(&request.workspace_id, &request.session_id) {
-            Ok((observed, _)) => transcript_answer(
-                &observed,
-                request.limit,
-                request.after.as_ref(),
-                MAX_TRANSCRIPT_BYTES,
-                self.attachments_root(),
-                |provider, conversation_id, page| {
-                    self.transcripts.activity(provider, conversation_id, page)
-                },
-            ),
+            Ok((observed, _)) => {
+                let inbox = self.inbox.as_deref().map(|inbox| InboxUntil {
+                    inbox,
+                    until: Instant::now() + WAKES_WITHIN,
+                });
+                transcript_answer(
+                    &observed,
+                    request.limit,
+                    request.after.as_ref(),
+                    MAX_TRANSCRIPT_BYTES,
+                    EntryReads {
+                        attachments_under: self.attachments_root(),
+                        inbox: inbox.as_ref().map(|inbox| inbox as &dyn InboxWakes),
+                    },
+                    |provider, conversation_id, page| {
+                        self.transcripts.activity(provider, conversation_id, page)
+                    },
+                )
+            }
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
         }
     }

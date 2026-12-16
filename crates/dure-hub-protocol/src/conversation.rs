@@ -81,6 +81,7 @@
 //! Like `session_account`, so a phone that meets a desktop speaking another
 //! version of this document loses the chat only, not the session list.
 
+use crate::agent_chat::AgentChatNoticeRemote;
 use crate::frame::{self, FrameError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
@@ -176,6 +177,82 @@ pub struct ConversationEntry {
         deserialize_with = "lenient"
     )]
     pub summary: Option<ConversationSummary>,
+    /// Dure wrote this message, which the provider records as the person's:
+    /// the phone draws its row instead of their bubble. Absent from the
+    /// person's own messages, and from older desktops and gateways, whose
+    /// entries keep today's bubble. An older phone ignores it and shows the
+    /// text as written.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient"
+    )]
+    pub origin: Option<ConversationOrigin>,
+}
+
+/// What wrote a message the provider records as the person's, when they did
+/// not.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversationOrigin {
+    /// Dure woke the agent to read its inbox. The prompt is for the agent,
+    /// so the phone shows who wrote and what about instead.
+    InboxWake(InboxWake),
+    /// A kind a later computer sends: the phone shows the entry's text.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The most inbox messages one wake's entry names. A digest of more says
+/// how many it stands for, and the phone counts the rest.
+pub const MAX_WAKE_MESSAGES: usize = 50;
+
+/// An inbox wake: how many messages its prompt stands for, and those the
+/// computer names.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InboxWake {
+    /// How many messages the prompt says it stands for: one, or a digest's
+    /// count.
+    pub messages: u64,
+    /// The messages the computer names: the one the prompt names, then the
+    /// others written with it, oldest first, at most [`MAX_WAKE_MESSAGES`].
+    /// Their texts share one message's [`MAX_ENTRY_TEXT_BYTES`]. Empty from
+    /// a side that keeps no inbox, or for a message it no longer has: the
+    /// phone then says only that one arrived.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<InboxMessage>,
+}
+
+/// One message a wake told the agent about, or the answer to a question it
+/// asked: who sent it, as the computer recorded it, its title and its text.
+/// None of the sender's parts is an authenticated identity.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InboxMessage {
+    /// What the phone keys the message's row by.
+    pub interaction_id: String,
+    /// The Agent the computer recorded as its sender.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// That Agent's name on the computer, while it still has the Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// The label the sender chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// An agent on another backend, as the computer's link there read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<AgentChatNoticeRemote>,
+    /// A link framed it around another machine's text, which the quote that
+    /// ends it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub framed: bool,
+    /// The message's title, or the question's.
+    pub title: String,
+    /// The message, or the answer.
+    pub text: String,
+    /// The text was cut to fit the entry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 /// One picture a person attached as a file: the `index`th reference line of
@@ -761,6 +838,14 @@ fn bounded(mut entry: ConversationEntry) -> ConversationEntry {
     if let Some(summary) = entry.summary.as_mut() {
         summary.truncated |= truncate_on_char_boundary(&mut summary.text, MAX_ENTRY_TEXT_BYTES);
     }
+    if let Some(ConversationOrigin::InboxWake(wake)) = entry.origin.as_mut() {
+        wake.told.truncate(MAX_WAKE_MESSAGES);
+        let mut left = MAX_ENTRY_TEXT_BYTES;
+        for message in &mut wake.told {
+            message.truncated |= truncate_on_char_boundary(&mut message.text, left);
+            left -= message.text.len();
+        }
+    }
     entry
 }
 
@@ -809,6 +894,11 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
     let summary = entry.summary.as_ref().map_or(0, |summary| {
         r#","summary":"#.len() + summary_json_len(summary)
     });
+    // and, for Dure's message, ,"origin":{…}, bounded by `bounded`
+    let origin = entry
+        .origin
+        .as_ref()
+        .map_or(0, |origin| r#","origin":"#.len() + serialized_len(origin));
     r#"{"role":"","text":}"#.len()
         + role
         + json_string_len(&entry.text)
@@ -816,6 +906,7 @@ fn entry_json_len(entry: &ConversationEntry) -> usize {
         + images
         + attachments
         + summary
+        + origin
 }
 
 /// The bytes `serde_json` writes for `summary`, its text counted unwritten.
@@ -1072,6 +1163,7 @@ mod tests {
             images: Vec::new(),
             attachments: Vec::new(),
             summary: None,
+            origin: None,
         }
     }
 
@@ -1379,6 +1471,45 @@ mod tests {
         all
     }
 
+    /// No origin, a later computer's kind, and inbox wakes that name no
+    /// message, one, or a remote one with every field.
+    fn origins(text: &str) -> Vec<Option<ConversationOrigin>> {
+        let named = InboxMessage {
+            interaction_id: "message.1".to_string(),
+            agent_id: Some("agent-lead".to_string()),
+            agent_name: Some("lead".to_string()),
+            title: "#1573 is merged".to_string(),
+            text: text.to_string(),
+            ..InboxMessage::default()
+        };
+        let remote = InboxMessage {
+            interaction_id: "message.2".to_string(),
+            label: Some("an agent on build-box".to_string()),
+            remote: Some(AgentChatNoticeRemote {
+                profile_id: "build-box".to_string(),
+                agent_id: "agent-remote-1".to_string(),
+                name: Some("claude-3".to_string()),
+            }),
+            framed: true,
+            title: "Untrusted message".to_string(),
+            text: text.to_string(),
+            truncated: true,
+            ..InboxMessage::default()
+        };
+        vec![
+            None,
+            Some(ConversationOrigin::Unknown),
+            Some(ConversationOrigin::InboxWake(InboxWake {
+                messages: 1,
+                told: Vec::new(),
+            })),
+            Some(ConversationOrigin::InboxWake(InboxWake {
+                messages: 5,
+                told: vec![named, remote],
+            })),
+        ]
+    }
+
     /// The frame is filled by counting, not by writing every entry twice; the
     /// count must be exactly what `serde_json` writes.
     #[test]
@@ -1419,7 +1550,10 @@ mod tests {
                             ],
                         ),
                     ] {
-                        for summary in summaries(text) {
+                        for (summary, origin) in summaries(text)
+                            .into_iter()
+                            .zip(origins(text).into_iter().cycle())
+                        {
                             let entry = ConversationEntry {
                                 role,
                                 text: text.to_string(),
@@ -1427,6 +1561,7 @@ mod tests {
                                 images: images.clone(),
                                 attachments: attachments.clone(),
                                 summary,
+                                origin,
                             };
                             assert_eq!(entry_json_len(&entry), serialized_len(&entry), "{entry:?}");
                         }
@@ -1836,6 +1971,135 @@ mod tests {
         let budget = 256 * 1024;
         let fitted =
             HubConversationTranscriptResult::transcript_within(parts(vec![long; 20]), None, budget);
+        assert!(serde_json::to_vec(&fitted).expect("encode").len() <= budget);
+        assert!(!fitted.entries.is_empty() && fitted.entries.len() < 20);
+    }
+
+    const WAKE_PROMPT: &str = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+
+    /// Dure's inbox wake is an entry with an origin, whose text is the
+    /// prompt an older phone shows as before; an older computer's entry has
+    /// no origin, and keeps its bubble.
+    #[test]
+    fn an_inbox_wake_uses_its_wire_names_and_an_older_phone_reads_its_text() {
+        let mut wake = entry(ConversationRole::User, WAKE_PROMPT);
+        wake.origin = Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 1,
+            told: vec![InboxMessage {
+                interaction_id: "message.1".to_string(),
+                agent_id: Some("agent-lead".to_string()),
+                agent_name: Some("lead".to_string()),
+                title: "#1573 is merged".to_string(),
+                text: "Details.".to_string(),
+                ..InboxMessage::default()
+            }],
+        }));
+        let value = serde_json::to_value(&wake).expect("to value");
+        assert_eq!(
+            value,
+            serde_json::json!({"role": "user", "text": WAKE_PROMPT, "origin": {
+                "kind": "inbox_wake", "messages": 1, "told": [{
+                    "interaction_id": "message.1", "agent_id": "agent-lead",
+                    "agent_name": "lead", "title": "#1573 is merged", "text": "Details."}]}})
+        );
+        let read: ConversationEntry = serde_json::from_value(value.clone()).expect("reads");
+        assert_eq!(read, wake);
+        let unnamed = ConversationOrigin::InboxWake(InboxWake {
+            messages: 5,
+            told: Vec::new(),
+        });
+        assert_eq!(
+            serde_json::to_value(&unnamed).expect("to value"),
+            serde_json::json!({"kind": "inbox_wake", "messages": 5})
+        );
+
+        /// The entry as phones before the origin read it.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct OlderEntry {
+            role: ConversationRole,
+            text: String,
+            #[serde(default)]
+            truncated: bool,
+        }
+        let older: OlderEntry = serde_json::from_value(value).expect("an older phone reads it");
+        assert_eq!(older.text, WAKE_PROMPT);
+        let from_older: ConversationEntry =
+            serde_json::from_value(serde_json::json!({"role": "user", "text": WAKE_PROMPT}))
+                .expect("an older computer's entry");
+        assert_eq!(from_older.origin, None);
+    }
+
+    /// An origin of a kind a later computer sends reads as unknown, and one
+    /// of another shape as none: the entry, and the answer, still read, and
+    /// the phone shows the entry's text.
+    #[test]
+    fn an_origin_the_phone_cannot_read_leaves_the_entry_its_text() {
+        let read = |origin: serde_json::Value| -> Option<ConversationOrigin> {
+            serde_json::from_value::<ConversationEntry>(
+                serde_json::json!({"role": "user", "text": WAKE_PROMPT, "origin": origin}),
+            )
+            .expect("the entry reads")
+            .origin
+        };
+        assert_eq!(
+            read(serde_json::json!({"kind": "queued_input", "from": "lead"})),
+            Some(ConversationOrigin::Unknown)
+        );
+        assert_eq!(
+            read(serde_json::json!({"kind": "inbox_wake", "messages": 2, "later": true})),
+            Some(ConversationOrigin::InboxWake(InboxWake {
+                messages: 2,
+                told: Vec::new(),
+            }))
+        );
+        assert_eq!(
+            read(serde_json::json!({"kind": "inbox_wake", "messages": "one"})),
+            None
+        );
+        assert_eq!(
+            read(serde_json::json!({"kind": "inbox_wake", "messages": 2, "told": [{"title": 7}]})),
+            None
+        );
+        assert_eq!(read(serde_json::json!("inbox_wake")), None);
+        assert_eq!(read(serde_json::json!(null)), None);
+    }
+
+    /// A wake names at most `MAX_WAKE_MESSAGES`, whose texts share one
+    /// message's bound in order, and they count toward the frame.
+    #[test]
+    fn a_wakes_messages_are_bounded_and_count_toward_the_frame() {
+        let mut digest = entry(ConversationRole::User, WAKE_PROMPT);
+        digest.origin = Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 80,
+            told: (0..80)
+                .map(|index| InboxMessage {
+                    interaction_id: format!("message.{index}"),
+                    title: format!("Message {index}"),
+                    text: "가".repeat(4_096),
+                    ..InboxMessage::default()
+                })
+                .collect(),
+        }));
+        let sent = HubConversationTranscriptResult::transcript(parts(vec![digest.clone()]), None);
+        let Some(ConversationOrigin::InboxWake(wake)) = &sent.entries[0].origin else {
+            panic!("a wake");
+        };
+        assert_eq!(wake.messages, 80);
+        assert_eq!(wake.told.len(), MAX_WAKE_MESSAGES);
+        let texts: usize = wake.told.iter().map(|message| message.text.len()).sum();
+        assert!(texts <= MAX_ENTRY_TEXT_BYTES);
+        assert!(!wake.told[0].truncated && wake.told[0].text.len() == 3 * 4_096);
+        let last = wake.told.last().expect("a last message");
+        assert!(last.truncated && last.text.is_empty());
+        assert_eq!(last.title, "Message 49");
+
+        let budget = 256 * 1024;
+        let fitted = HubConversationTranscriptResult::transcript_within(
+            parts(vec![digest; 20]),
+            None,
+            budget,
+        );
         assert!(serde_json::to_vec(&fitted).expect("encode").len() <= budget);
         assert!(!fitted.entries.is_empty() && fitted.entries.len() < 20);
     }

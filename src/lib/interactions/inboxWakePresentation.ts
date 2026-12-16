@@ -1,20 +1,16 @@
-import { splitDureSendHeader } from "@/lib/agents/dureSendHeader";
 import { promptLine } from "@/lib/agents/promptLine";
-import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
-import {
-	opening,
-	remoteAgentName,
-	remoteQuote,
-} from "@/lib/interactions/framedMessage";
-import { remoteSenderName } from "@/lib/interactions/remoteSender";
 import { t } from "@/lib/i18n";
-import type {
-	InboxWakeMessageV1,
-	InboxWakeReceiptV1,
-} from "@/lib/ipc/inboxWakeReceipt";
+import {
+	type InboxSender,
+	showInboxMessage,
+	showInboxWake,
+} from "@/lib/interactions/inboxWakeMessages";
+import type { InboxWakeV1 } from "@/lib/interactions/inboxWakeReads";
+import { remoteSenderName } from "@/lib/interactions/remoteSender";
+import type { InboxWakeReceiptV1 } from "@/lib/ipc/inboxWakeReceipt";
 
 /** One inbox message in a conversation: who sent it, and its title in one
- * line above its text. */
+ * line above its text, in the app's words. */
 export interface InboxMessagePresentation {
 	readonly key: string;
 	/** Absent when the sender is unknown. */
@@ -31,84 +27,18 @@ export interface InboxWakePresentation {
 	readonly messages: readonly InboxMessagePresentation[];
 }
 
-/** Who sent a message: an agent on another backend, as this computer's link
- * there read it, unquoted since no sender claimed it; else this app's name
- * for the Agent the backend recorded, else the name `dure send` put ahead of
- * the message when it was sent (an Agent since removed, or a message from
- * before senders were recorded), else the label the sender chose. None of
- * them is an authenticated identity. */
-function senderName(
-	{ agentId, label, remote }: InboxWakeMessageV1,
-	header: ReturnType<typeof splitDureSendHeader>,
-	agentName: (agentId: string) => string | undefined,
-): string | undefined {
-	if (remote) return remoteSenderName(remote);
-	const name =
-		(agentId === undefined ? undefined : agentName(agentId)) ??
-		header?.agentName;
-	if (name) return name;
-	if (label !== undefined)
-		return t("agents.heldPrompts.labelSender", { label });
-	return agentId === undefined
-		? undefined
-		: t("agents.heldPrompts.unnamedAgent");
-}
-
-/** `dure send` titles a message with only its header, so such a message is
- * titled by its own first line. A body that opens with its title shows from
- * the next line, so the title never reads twice. A message from an agent on
- * another backend shows what that agent wrote, titled by its first line,
- * never the frame a backend here wrote around it for the agent, which names
- * the sender, and a relaying computer, by ID. */
-function presentInboxMessage(
-	message: InboxWakeMessageV1,
-	agentName: (agentId: string) => string | undefined,
-): InboxMessagePresentation {
-	const header = splitDureSendHeader(message.title);
-	const sender = senderName(message, header, agentName);
-	const shown = message.framed
-		? framedShown(message)
-		: {
-				title: (header ? header.body : message.title).trim(),
-				text: message.text,
-			};
-	const body = opening(shown.text);
-	const title = shown.title || body.line;
-	return {
-		key: message.interactionId,
-		...(sender ? { sender } : {}),
-		title: title || t("agents.chat.inbox.message"),
-		text: body.line && body.line === title ? body.rest : shown.text,
-	};
-}
-
-/** A message a link framed around another machine's text: what was
- * written, when the message ends with it, as a remote agent's message and a
- * relayed one do. Otherwise a child Run's result, titled by what the child
- * did, in this computer's backend's words, and opening onto the start of
- * its answer. */
-function framedShown(message: InboxWakeMessageV1): {
-	title: string;
-	text: string;
-} {
-	const quote = remoteQuote(message.text);
-	if (quote?.ends) return { title: "", text: quote.text };
-	const { remote } = message;
-	const child = remote && `Child Run ${remote.agentId} on ${remote.profileId} `;
-	// What the child did, in this computer's words; its sender names it.
-	const did =
-		child && message.title.startsWith(child)
-			? message.title.slice(child.length)
-			: undefined;
-	return {
-		title: did
-			? `${did.charAt(0).toUpperCase()}${did.slice(1)}`
-			: (remote
-					? message.title.split(remote.agentId).join(remoteAgentName(remote))
-					: message.title
-				).trim(),
-		text: quote?.text ?? "",
-	};
+/** The sender in the app's words. */
+function senderName(sender: InboxSender): string {
+	switch (sender.kind) {
+		case "remote":
+			return remoteSenderName(sender.remote);
+		case "agent":
+			return sender.name;
+		case "label":
+			return t("agents.heldPrompts.labelSender", { label: sender.label });
+		case "unnamed_agent":
+			return t("agents.heldPrompts.unnamedAgent");
+	}
 }
 
 /** What a wake is called without its messages. */
@@ -131,22 +61,25 @@ export function inboxWakeLine(
 	const told =
 		message?.kind === "answer"
 			? message.text
-			: message && presentInboxMessage(message, () => undefined).title;
+			: message && showInboxMessage(message, () => undefined).title;
 	return (told && promptLine(told)) || inboxWakeLabel(wake.messages);
 }
 
-/** What a wake's row says. A wake for one message is that message's, the
- * first the backend names; a digest counts its backlog as its prompt did. */
+/** What a wake's row says ([`showInboxWake`]), in the app's words. Senders
+ * are named by `agentName`, this app's name for the Agent the backend
+ * recorded. */
 export function presentInboxWake(
 	wake: InboxWakeV1,
 	receipt: InboxWakeReceiptV1 | undefined,
 	agentName: (agentId: string) => string | undefined,
 ): InboxWakePresentation {
-	const messages = receipt?.messages ?? [];
+	const shown = showInboxWake(wake.messages, receipt?.messages, agentName);
 	return {
-		count: wake.messages,
-		messages: (wake.messages === 1 ? messages.slice(0, 1) : messages).map(
-			(message) => presentInboxMessage(message, agentName),
-		),
+		count: shown.count,
+		messages: shown.messages.map(({ sender, title, ...message }) => ({
+			...message,
+			...(sender ? { sender: senderName(sender) } : {}),
+			title: title || t("agents.chat.inbox.message"),
+		})),
 	};
 }
