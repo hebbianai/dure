@@ -36,6 +36,11 @@ export type SshHostAddress = Pick<SshHostConfig, "host" | "port" | "user">;
 /** That, and which machine was there. */
 export type SshHostPlace = SshHostAddress & Pick<SshHostConfig, "knownHostsName">;
 
+/** An address as a person reads it: `ops@db.example:2200`. */
+export function sshHostAddressText({ user, host, port }: SshHostAddress): string {
+  return `${user}@${host}:${port}`;
+}
+
 export function sameSshHostPlace(left: SshHostPlace, right: SshHostPlace): boolean {
   return sameSshHostAddress(left, right) && left.knownHostsName === right.knownHostsName;
 }

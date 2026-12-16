@@ -711,6 +711,12 @@ export async function sshPrepareAccountOverlay(
  *  읽기 전용이라 실패해도 등록된 호스트 목록에는 영향이 없다. */
 export const sshConfigHosts = () => invoke<SshConfigScan>("ssh_config_hosts");
 
+/** The proxy an SSH config alias goes through: its `ProxyJump` hosts, first
+ *  to last, or a `ProxyCommand`, whose text stays with `ssh`. */
+export type SshAliasProxy =
+	| { kind: "jump"; hops: string[] }
+	| { kind: "command" };
+
 /** Where a connection to an SSH config alias goes, as `ssh -G` resolves it:
  *  the address, port and account, the proxy it goes through, and why this
  *  platform refuses it, if it does. For the Host `saved`, `accepted` says
@@ -730,7 +736,7 @@ export const sshConfigAliasRoute = (
 		knownHostsName: string;
 		accepted: boolean;
 		lost: string | null;
-		route: string | null;
+		proxy: SshAliasProxy | null;
 		refusal: string | null;
 	}>("ssh_config_alias_route", {
 		alias,
