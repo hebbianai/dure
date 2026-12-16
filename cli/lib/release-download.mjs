@@ -177,13 +177,21 @@ export async function readReleaseAssetRange({
     { ...REQUEST_HEADERS, Range: `bytes=${start}-${end}` },
   );
   // A server that ignores the range sends the whole asset; only one that
-  // starts at its first byte can be read so.
+  // starts at its first byte can be read so. A range of another asset than
+  // the one the release recorded, as when it was replaced meanwhile, is not
+  // taken.
   const served = response.headers?.get?.("content-range");
   if (
-    (response.status === 206 && served && !served.startsWith(`bytes ${start}-${end}/`)) ||
+    (response.status === 206 && served && served !== `bytes ${start}-${end}/${size}`) ||
     (response.status !== 206 && !(response.status === 200 && start === 0))
   ) {
-    fail("release_download_failed", { detail: `HTTP ${response.status}` });
+    await response.body?.cancel?.().catch(() => {});
+    fail("release_download_failed", {
+      detail:
+        response.status === 200
+          ? "the server sent the whole asset, not the byte range asked for"
+          : `HTTP ${response.status}`,
+    });
   }
   let bytes;
   try {

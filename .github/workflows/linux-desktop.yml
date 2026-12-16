@@ -25,6 +25,7 @@ on:
       - .github/workflows/linux-desktop-build.yml
       - scripts/install-dure-cli.mjs
       - scripts/lib/packaged-node.mjs
+      - scripts/lib/gzip-tar.mjs
       - scripts/linux-desktop-supply.mjs
       - scripts/linux-release-packages.mjs
       # The smoke installs the fake Claude and starts a managed agent from it,

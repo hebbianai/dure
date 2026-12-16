@@ -7,6 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   collectLinuxPackages,
   finishAppImage,
+  finishBackendPayload,
   finishDeb,
   signLinuxPackages,
   stagedDureCli,
@@ -55,24 +56,27 @@ function bundle(root, files) {
 }
 
 test.each([
-  ["x86_64", "Dure_0.2.63_amd64.AppImage", "Dure_0.2.63_amd64.deb"],
-  ["aarch64", "Dure_0.2.63_aarch64.AppImage", "Dure_0.2.63_arm64.deb"],
-])("collects exactly this version's %s AppImage and Debian package", (arch, appimage, deb) => {
+  ["x86_64", "Dure_0.2.63_amd64.AppImage", "Dure_0.2.63_amd64.deb", "Dure_backend_0.2.63_linux_x86_64.tar.gz"],
+  ["aarch64", "Dure_0.2.63_aarch64.AppImage", "Dure_0.2.63_arm64.deb", "Dure_backend_0.2.63_linux_aarch64.tar.gz"],
+])("collects exactly this version's %s AppImage, Debian package and backend payload", (arch, appimage, deb, backend) => {
   const root = checkout();
-  const bundleRoot = bundle(root, [["appimage", appimage], ["deb", deb]]);
+  const bundleRoot = bundle(root, [["appimage", appimage], ["deb", deb], ["backend", backend]]);
   const output = collectLinuxPackages({ root, bundleRoot, arch, output: path.join(root, "out") });
-  expect(fs.readdirSync(output).sort()).toEqual([appimage, deb].sort());
+  expect(fs.readdirSync(output).sort()).toEqual([appimage, deb, backend].sort());
   expect(fs.readFileSync(path.join(output, deb), "utf8")).toBe(`package ${deb}`);
+  expect(fs.readFileSync(path.join(output, backend), "utf8")).toBe(`package ${backend}`);
 });
 
 test.each([
   ["a stale version beside the new one", [["appimage", "Dure_0.2.62_amd64.AppImage"]]],
   ["the other architecture's name", [["deb", "Dure_0.2.63_arm64.deb"]]],
+  ["another architecture's backend payload", [["backend", "Dure_backend_0.2.63_linux_aarch64.tar.gz"]]],
 ])("refuses %s", (_name, extra) => {
   const root = checkout();
   const bundleRoot = bundle(root, [
     ["appimage", "Dure_0.2.63_amd64.AppImage"],
     ["deb", "Dure_0.2.63_amd64.deb"],
+    ["backend", "Dure_backend_0.2.63_linux_x86_64.tar.gz"],
     ...extra,
   ]);
   expect(() => collectLinuxPackages({ root, bundleRoot, arch: "x86_64", output: path.join(root, "out") }))
@@ -86,6 +90,8 @@ const PACKAGES = [
   "Dure_0.2.63_amd64.AppImage",
   "Dure_0.2.63_amd64.deb",
   "Dure_0.2.63_arm64.deb",
+  "Dure_backend_0.2.63_linux_aarch64.tar.gz",
+  "Dure_backend_0.2.63_linux_x86_64.tar.gz",
 ];
 
 function packages(root, names = PACKAGES) {
@@ -95,7 +101,7 @@ function packages(root, names = PACKAGES) {
   return input;
 }
 
-test("signs every Linux package and checks each signature against this commit's updater key", () => {
+test("signs every Linux package and backend payload and checks each signature against this commit's updater key", () => {
   const key = updaterKey();
   const root = checkout(key.pubkey);
   const signed = [];
@@ -123,6 +129,21 @@ test("refuses a signature from another key and an incomplete package set", () =>
   expect(() => signLinuxPackages({
     root: partial, input: packages(partial, PACKAGES.slice(1)), output: path.join(partial, "signed"), sign: other.signFile,
   })).toThrow("must be exactly");
+});
+
+test("signs a source's packages alone when it built no backend payloads, but never half of them", () => {
+  const key = updaterKey();
+  const root = checkout(key.pubkey);
+  const packagesOnly = PACKAGES.filter((name) => !name.startsWith("Dure_backend_"));
+  const output = signLinuxPackages({ root, input: packages(root, packagesOnly), output: path.join(root, "signed"), sign: key.signFile });
+  expect(fs.readdirSync(output).sort()).toEqual(packagesOnly.flatMap((name) => [name, `${name}.sig`]).sort());
+
+  const half = checkout(key.pubkey);
+  const signer = vi.fn();
+  expect(() => signLinuxPackages({
+    root: half, input: packages(half, PACKAGES.slice(0, -1)), output: path.join(half, "signed"), sign: signer,
+  })).toThrow("must be exactly");
+  expect(signer).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -347,6 +368,47 @@ test.skipIf(!dpkgDeb)("adds the Dure CLI to the Debian package with its links, m
   const before = fs.readFileSync(deb);
   expect(finishDeb({ root, bundleRoot, arch: "x86_64" })).toBe(false);
   expect(fs.readFileSync(deb).equals(before)).toBe(true);
+});
+
+test("writes the Dure CLI alone as the backend payload, with its links and package modes", async () => {
+  const root = checkout();
+  stageCli(root);
+  const bundleRoot = path.join(root, "bundle");
+  const archive = path.join(bundleRoot, "backend/Dure_backend_0.2.63_linux_x86_64.tar.gz");
+  // An earlier build of the same version left another payload.
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.writeFileSync(archive, "an earlier build's payload");
+
+  expect(await finishBackendPayload({ root, bundleRoot, arch: "x86_64" })).toBe(archive);
+
+  const unpacked = path.join(root, "unpacked");
+  fs.mkdirSync(unpacked);
+  execFileSync("tar", ["-xpzf", archive, "-C", unpacked]);
+  expect(fs.readdirSync(unpacked)).toEqual(["dure-cli"]);
+  expect(listing(path.join(unpacked, "dure-cli"))).toEqual(PACKAGED_CLI);
+  expect(fs.readdirSync(path.dirname(archive))).toEqual(["Dure_backend_0.2.63_linux_x86_64.tar.gz"]);
+});
+
+test.each([
+  ["holds another entry beside the Dure CLI", (archive, directory) => {
+    execFileSync("tar", ["-xpzf", archive, "-C", directory]);
+    fs.writeFileSync(path.join(directory, "usr"), "the desktop app");
+  }],
+  ["does not unpack", () => {
+    throw new Error("tar: unexpected end of file");
+  }],
+])("keeps the previous backend payload when the new one %s, and leaves no partial file", async (_name, extract) => {
+  const root = checkout();
+  stageCli(root, 183);
+  const bundleRoot = path.join(root, "bundle");
+  const archive = path.join(bundleRoot, "backend/Dure_backend_0.2.63_linux_aarch64.tar.gz");
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  fs.writeFileSync(archive, "the previous payload");
+
+  await expect(finishBackendPayload({ root, bundleRoot, arch: "aarch64", extract })).rejects.toThrow();
+
+  expect(fs.readdirSync(path.dirname(archive))).toEqual(["Dure_backend_0.2.63_linux_aarch64.tar.gz"]);
+  expect(fs.readFileSync(archive, "utf8")).toBe("the previous payload");
 });
 
 test("keeps the original AppImage when the repacked one does not hold the source bytes", () => {

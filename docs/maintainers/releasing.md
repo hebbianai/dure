@@ -516,7 +516,11 @@ How the packages are made:
    also stages the Dure CLI payload (CLI, its Node runtime, the control-plane
    backend, the Claude process relay and Hmux), and
    `linux-release-packages.mjs finish` adds it to both packages at
-   `usr/lib/Dure/resources/dure-cli`; the smoke requires the app to install
+   `usr/lib/Dure/resources/dure-cli`. It also writes that payload alone as
+   the backend payload `Dure_backend_X.Y.Z_linux_<arch>.tar.gz`, which
+   `dure backend install` and `dure backend update` send to a Linux host in
+   place of the whole Debian package (about 90 MiB instead of 170). The smoke
+   requires the app to install
    that CLI and start its backend, run a command and `dure ls` in a terminal
    pane, and start a managed agent there with the repository's QA fake
    provider as `claude`. Ubuntu 22.04 sets the glibc 2.35 floor.
@@ -531,17 +535,22 @@ How the packages are made:
    architectures' packages in parallel within 10 minutes, retrying once (a
    stalled download once used the job's whole two hours, #836). The download
    action checks each archive's digest, and signing refuses anything but this
-   version's four packages as regular nonempty files. It signs the four
-   packages with the existing
+   version's four packages and two backend payloads as regular nonempty files
+   (a source from before the payloads builds the four packages alone).
+   It signs them with the existing
    `TAURI_SIGNING_PRIVATE_KEY` (and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
    through the pinned Tauri CLI, checks every signature against the tag's
-   updater public key and keeps the eight files as `release-linux-assets-vX.Y.Z`
+   updater public key and keeps the twelve files as `release-linux-assets-vX.Y.Z`
    for 90 days. No new secret is needed.
-3. `draft` waits for both platforms and stages twelve files: the four macOS
+3. `draft` waits for both platforms and stages sixteen files: the four macOS
    files with a `latest.json` that gains `linux-x86_64-appimage`,
    `linux-x86_64-deb`, `linux-aarch64-appimage` and `linux-aarch64-deb`
-   entries, plus the four packages and their signatures. The macOS entry,
-   version and date keep the macOS build's bytes.
+   entries, plus the four packages, the two backend payloads and their
+   signatures. `latest.json` lists only the packages. The macOS entry,
+   version and date keep the macOS build's bytes. Releases made before
+   the backend payloads existed (#2246) carry none; `release-public.mjs` still
+   verifies and publishes them, since a release carries both payloads or
+   neither.
 
 Linux needs two repository variables, both set since v0.2.63:
 

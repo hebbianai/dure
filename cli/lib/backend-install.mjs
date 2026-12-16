@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { createReadStream, mkdtempSync, rmSync } from "node:fs";
+import { closeSync, createReadStream, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { createGunzip } from "node:zlib";
 import { providerSignInNext } from "./app-ssh-hosts.mjs";
 import { BOOT_SERVICE_ID } from "./backend-boot-service.mjs";
 import {
@@ -32,7 +33,12 @@ import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { debDataArchive, debInstalledSizeFromHead, debInstalledSizeKiB } from "./deb-archive.mjs";
 import { LINGERING_FIX_COMMAND } from "./host-lingering.mjs";
-import { linuxDebPackage } from "./release-assets.mjs";
+import {
+  BACKEND_PAYLOAD_ROOT,
+  LINUX_DEB_DURE_CLI_PAYLOAD,
+  linuxBackendPayload,
+  linuxDebPackage,
+} from "./release-assets.mjs";
 import {
   ReleaseDownloadError,
   downloadVerifiedReleaseAsset,
@@ -46,8 +52,12 @@ import {
 //
 // 1. Read the host without changing it, and refuse a host this release
 //    cannot run on, or a downgrade, before downloading anything.
-// 2. Download the release's Linux package and verify it here, before any byte
-//    leaves this machine; refuse a host without room for it.
+// 2. Download the release's backend payload for the host's architecture (the
+//    Dure CLI tree alone, about half the Debian package) and verify it here,
+//    before any byte leaves this machine; refuse a host without room for it.
+//    A release from before the payloads has only its Debian package, whose
+//    data member carries the same tree: that release installs from it, with
+//    the room rule it always had.
 // 3. On a host that ends a user's processes at logout, ask it to let the user
 //    linger, which the backend needs to outlive the install's login. Refuse
 //    when it won't (#1429).
@@ -62,9 +72,10 @@ import {
 // older than the one installed or running there is refused.
 //
 // `dure backend check` makes the same refusals without changing the host or
-// downloading the package: it reads the host and the package's first
-// bytes, and says how much room the install needs there and how much is free,
-// and whether the install will first ask the host to let the user linger.
+// downloading the payload: it reads the host and the payload's first two
+// bytes and last four (an older release's Debian package: its first bytes),
+// and says how much room the install needs there and how much is free, and
+// whether the install will first ask the host to let the user linger.
 
 const API_VERSION = "dure.backend-install/v1";
 const FACTS_DEADLINE_MS = 60_000;
@@ -73,7 +84,10 @@ const ROLLBACK_DEADLINE_MS = 60_000;
 const READINESS_DEADLINE_MS = 20 * 60_000;
 const MAX_FACTS_BYTES = 16 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
-// The package's head that holds its control member, as the release builds it.
+// The smallest gzip file: a 10-byte header and an 8-byte trailer.
+const GZIP_MIN_BYTES = 18;
+// The Debian package's head that holds its control member, as the release
+// builds it.
 const PACKAGE_HEAD_BYTES = 64 * 1024;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 const SOURCE_BUILD_FALLBACK =
@@ -89,7 +103,7 @@ const MESSAGES = Object.freeze({
   backend_install_ssh_failed:
     "the connection to that SSH host failed while installing; run the command again",
   backend_install_package_unreadable:
-    "the release's Linux package has an unexpected layout; nothing was installed",
+    "the release's backend payload has an unexpected layout; nothing was installed",
   backend_install_host_failed: "installing the Dure backend on that SSH host failed",
   backend_install_backend_mismatch:
     "the backend running on that host after activation is not the build just installed",
@@ -153,11 +167,157 @@ async function keepBackendAfterLogout(run, assessed) {
   }
 }
 
-function readPackage(file) {
+/** What a gzip payload of `size` bytes unpacks to, in KiB, from its first two
+ * bytes (`head`) and its last four (`trailer`), as the install and
+ * `dure backend check` both read it: a gzip member records its unpacked size
+ * last (RFC 1952 ISIZE), modulo 4 GiB. A recorded size below the archive's
+ * own was cut by that modulo, since no payload compresses so badly; the size
+ * is then unknown, and neither goes ahead. */
+function unpackedSizeKiB(size, head, trailer) {
+  if (
+    size < GZIP_MIN_BYTES ||
+    head.length !== 2 ||
+    head[0] !== 0x1f ||
+    head[1] !== 0x8b ||
+    trailer.length !== 4
+  ) {
+    fail("backend_install_package_unreadable", { detail: "not a gzip archive" });
+  }
+  const unpacked = trailer.readUInt32LE(0);
+  if (unpacked < size) {
+    fail("backend_install_package_unreadable", {
+      detail: "its gzip trailer records less than the archive's own size, so its unpacked size is unknown",
+    });
+  }
+  return Math.ceil(unpacked / 1024);
+}
+
+/** The downloaded payload `file`: the bytes to send, and its size as its
+ * trailer says once the file is one gzip archive that unpacks to exactly
+ * that. The release writes one gzip member; in a file of several, the last
+ * trailer gives only the last member's size, which `dure backend check`,
+ * reading that trailer alone, cannot tell. */
+async function readPayload(file) {
+  const fd = openSync(file, "r");
+  let size;
+  let head;
+  let trailer;
   try {
-    return { data: debDataArchive(file), installedSizeKiB: debInstalledSizeKiB(file) };
+    size = fstatSync(fd).size;
+    const read = (bytes, position) =>
+      bytes.subarray(0, position < 0 ? 0 : readSync(fd, bytes, 0, bytes.length, position));
+    head = read(Buffer.alloc(2), 0);
+    trailer = read(Buffer.alloc(4), size - 4);
+  } finally {
+    closeSync(fd);
+  }
+  const payloadKiB = unpackedSizeKiB(size, head, trailer);
+  const recorded = trailer.readUInt32LE(0);
+  let unpacked = 0;
+  try {
+    for await (const chunk of createReadStream(file).pipe(createGunzip())) {
+      unpacked += chunk.length;
+      if (unpacked > recorded) break;
+    }
+  } catch (error) {
+    fail("backend_install_package_unreadable", { cause: error, detail: "not a gzip archive" });
+  }
+  if (unpacked !== recorded) {
+    fail("backend_install_package_unreadable", {
+      detail: "it is not one gzip member whose trailer gives its unpacked size",
+    });
+  }
+  return { data: { offset: 0, size }, size: { payloadKiB } };
+}
+
+/** Release payload `name`'s size, as `readPayload` reads it from the
+ * downloaded payload, read here from the payload's first two bytes and last
+ * four alone. */
+async function releasePayloadSize({ packageVersion, fetchImpl }, name) {
+  let size;
+  const read = (range) =>
+    readReleaseAssetRange({
+      version: packageVersion,
+      name,
+      range: (recorded) => {
+        size = recorded;
+        return range(recorded);
+      },
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+    });
+  const head = await read(() => [0, 1]);
+  const trailer = await read((recorded) => [recorded - 4, recorded - 1]);
+  return { payloadKiB: unpackedSizeKiB(size, head, trailer) };
+}
+
+/** The downloaded Debian package `file`: its data member, to send, and its
+ * installed size. */
+async function readDebPackage(file) {
+  try {
+    return { data: debDataArchive(file), size: { packageKiB: debInstalledSizeKiB(file) } };
   } catch (error) {
     fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
+  }
+}
+
+/** Release Debian package `name`'s installed size, as `readDebPackage` reads
+ * it from the downloaded package, read here from the package's first bytes
+ * alone. */
+async function releaseDebPackageSize({ packageVersion, fetchImpl }, name) {
+  const read = (bytes) =>
+    readReleaseAssetRange({
+      version: packageVersion,
+      name,
+      range: () => [0, bytes - 1],
+      ...(fetchImpl === undefined ? {} : { fetchImpl }),
+    });
+  try {
+    let found = debInstalledSizeFromHead(await read(PACKAGE_HEAD_BYTES));
+    if (found.needBytes !== undefined) {
+      found = debInstalledSizeFromHead(await read(found.needBytes));
+    }
+    if (found.sizeKiB === undefined) throw new Error("deb_archive_invalid");
+    return { packageKiB: found.sizeKiB };
+  } catch (error) {
+    if (error instanceof ReleaseDownloadError) throw error;
+    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
+  }
+}
+
+/**
+ * What the install takes from a release, newest first: its backend payload,
+ * or, in a release from before the payloads (v0.2.131 and older), its Debian
+ * package, whose data member carries the same Dure CLI tree. For each: the
+ * asset for an architecture, the tar entry of that tree in what is sent, what
+ * the downloaded asset gives (`data`, the byte range to send, and `size`, for
+ * `installSpace`), and the same size read from the release without
+ * downloading it, for `dure backend check`.
+ */
+const RELEASE_FORMATS = Object.freeze([
+  {
+    asset: linuxBackendPayload,
+    root: BACKEND_PAYLOAD_ROOT,
+    read: readPayload,
+    readRelease: releasePayloadSize,
+  },
+  {
+    asset: linuxDebPackage,
+    root: `./${LINUX_DEB_DURE_CLI_PAYLOAD}`,
+    read: readDebPackage,
+    readRelease: releaseDebPackageSize,
+  },
+]);
+
+/** `attempt(format, name)` for the newest format whose asset the release
+ * publishes for `arch`: an older one only when the release lacks the newer. */
+async function withReleaseFormat(arch, version, attempt) {
+  for (const [index, format] of RELEASE_FORMATS.entries()) {
+    try {
+      return await attempt(format, format.asset(arch, version));
+    } catch (error) {
+      const missing = error instanceof ReleaseDownloadError && error.code === "release_asset_missing";
+      if (!missing || index === RELEASE_FORMATS.length - 1) throw error;
+    }
   }
 }
 
@@ -179,10 +339,11 @@ async function rollBack(run, token) {
   return "Restoring the host's previous Dure commands failed; run dure backend activate there.";
 }
 
-/** Stream the package's data to the host and install it as run `token`, or
- * put back what was there and fail. The package is opened only once the
- * connection reads it, so one refused before it dials opens nothing. */
-async function installOnHost(run, file, data, token, { allowDowngrade }) {
+/** Stream the `data` byte range of `file` to the host and install the
+ * payload at its tar entry `root` as run `token`, or put back what was there
+ * and fail. The file is opened only once the connection reads it, so one
+ * refused before it dials opens nothing. */
+async function installOnHost(run, file, data, token, { root, allowDowngrade }) {
   const archive = Readable.from(
     (async function* () {
       yield* createReadStream(file, { start: data.offset, end: data.offset + data.size - 1 });
@@ -191,7 +352,7 @@ async function installOnHost(run, file, data, token, { allowDowngrade }) {
   );
   let exchange;
   try {
-    exchange = await run(hostInstallCommand(token, { allowDowngrade }), archive, {
+    exchange = await run(hostInstallCommand(token, { root, allowDowngrade }), archive, {
       deadlineMs: INSTALL_DEADLINE_MS,
       maxResponseBytes: MAX_OUTPUT_BYTES,
     });
@@ -258,19 +419,24 @@ async function installRelease(
     downgradeFlag,
   });
   if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
-  const name = linuxDebPackage(assessed.arch, packageVersion);
   const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
   try {
-    onProgress({ stage: "download", name });
-    const asset = await downloadVerifiedReleaseAsset({
-      version: packageVersion,
-      name,
-      directory,
-      ...(fetchImpl === undefined ? {} : { fetchImpl }),
-      ...(publicKey === undefined ? {} : { publicKey }),
-    });
-    const contents = readPackage(asset.file);
-    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.installedSizeKiB);
+    const { format, asset, contents } = await withReleaseFormat(
+      assessed.arch,
+      packageVersion,
+      async (format, name) => {
+        onProgress({ stage: "download", name });
+        const asset = await downloadVerifiedReleaseAsset({
+          version: packageVersion,
+          name,
+          directory,
+          ...(fetchImpl === undefined ? {} : { fetchImpl }),
+          ...(publicKey === undefined ? {} : { publicKey }),
+        });
+        return { format, asset, contents: await format.read(asset.file) };
+      },
+    );
+    const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.size);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     await keepBackendAfterLogout(host.run, assessed);
     onProgress({ stage: "install", name: asset.name });
@@ -278,34 +444,11 @@ async function installRelease(
     // backup only.
     const token = randomBytes(16).toString("hex");
     const build = await stream(() =>
-      installOnHost(host.run, asset.file, contents.data, token, { allowDowngrade }));
+      installOnHost(host.run, asset.file, contents.data, token, { root: format.root, allowDowngrade }),
+    );
     return { assessed, asset, build, token };
   } finally {
     rmSync(directory, { recursive: true, force: true });
-  }
-}
-
-/** What release package `name` unpacks to, in KiB, as `readPackage` reads it
- * from the downloaded package, read here from the package's first bytes
- * alone. */
-async function releaseInstalledSizeKiB({ packageVersion, fetchImpl }, name) {
-  const read = (bytes) =>
-    readReleaseAssetRange({
-      version: packageVersion,
-      name,
-      range: () => [0, bytes - 1],
-      ...(fetchImpl === undefined ? {} : { fetchImpl }),
-    });
-  try {
-    let found = debInstalledSizeFromHead(await read(PACKAGE_HEAD_BYTES));
-    if (found.needBytes !== undefined) {
-      found = debInstalledSizeFromHead(await read(found.needBytes));
-    }
-    if (found.sizeKiB === undefined) throw new Error("deb_archive_invalid");
-    return found.sizeKiB;
-  } catch (error) {
-    if (error instanceof ReleaseDownloadError) throw error;
-    fail("backend_install_package_unreadable", { cause: error, detail: error?.message });
   }
 }
 
@@ -361,7 +504,7 @@ export function installSshBackend(request, given) {
 /**
  * Whether `installSshBackend` would install this CLI's release on the host:
  * the same refusals before the download, and the room it needs there,
- * without changing the host or downloading the package. Resolves a report
+ * without changing the host or downloading the payload. Resolves a report
  * with `refusal` null when it would, and the refusal otherwise.
  * `stopsAtLogout` says the install will first ask the host to let the user
  * linger, which a host may refuse; only asking tells.
@@ -385,8 +528,12 @@ export function checkSshBackendInstall(request, given) {
       return { code: error.code, message: error.message };
     };
     if (assessed.refusal) return { ...report, refusal: refused(assessed.refusal) };
-    const name = linuxDebPackage(assessed.arch, options.packageVersion);
-    const space = installSpace(assessed.freeKiB, await releaseInstalledSizeKiB(options, name));
+    const { name, size } = await withReleaseFormat(
+      assessed.arch,
+      options.packageVersion,
+      async (format, name) => ({ name, size: await format.readRelease(options, name) }),
+    );
+    const space = installSpace(assessed.freeKiB, size);
     return {
       ...report,
       release: { version: options.packageVersion, package: name },
