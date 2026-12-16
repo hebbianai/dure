@@ -68,6 +68,7 @@ import {
 } from "@/lib/ipc/dureAgentNativeInput";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { managedAgentBuildRehostSource } from "@/lib/sessions/managed/managedBuildRehostAuthority";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
 import type { Agent } from "@/types";
 
@@ -377,8 +378,9 @@ export function NativeAgentChatComposer({
 					{onContinueInTerminal && (
 						<Button
 							type="button"
-							variant="ghost"
+							variant="outline"
 							size="xs"
+							className={CHAT_QUIET_ACTION}
 							onClick={onContinueInTerminal}
 						>
 							{t("agents.nativeChat.answer.openTerminal")}
