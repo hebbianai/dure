@@ -8,11 +8,12 @@
 //! (`StageSessionFileV2`), checked here as the computer will check it.
 //! Elsewhere it stages the file by the session's id (`StageSessionFileV1`).
 use crate::hub_client::{self, HubClientError};
+use crate::hub_conversation::MAX_PICTURE_BASE64_BYTES;
 use base64::Engine as _;
 use dure_hub_protocol::{
     frame,
     hello::HubRequest,
-    prompt_image::{self, PromptImageHeader, PromptImageType, MAX_PROMPT_IMAGE_BYTES},
+    prompt_image::{self, PromptImageHeader, PromptImageType},
     session_file::{self, SessionFile, SessionFileRefusal, SessionFileResult},
 };
 use serde::Deserialize;
@@ -35,9 +36,6 @@ enum Staged {
     File(SessionFile),
     Picture(Vec<u8>),
 }
-
-/// The longest base64 a picture within [`MAX_PROMPT_IMAGE_BYTES`] takes.
-const MAX_PICTURE_BASE64_BYTES: usize = (MAX_PROMPT_IMAGE_BYTES as usize).div_ceil(3) * 4;
 
 /// The greeting and what follows it. A picture for the computer that saves
 /// it is checked first as the computer will check it, its type read from its
@@ -136,8 +134,9 @@ pub async fn hub_stage_session_file(
     answer(result)
 }
 
-/// The path to type, or why not: a refusal the computer names by code is
-/// told apart, so the screen can say it plainly.
+/// The path to type, or why not. A refusal the computer names by code keeps
+/// that code as the error's, for the screen to branch on; the message is the
+/// computer's words, as for every refusal of a paste.
 fn answer(result: SessionFileResult) -> Result<Vec<String>, crate::CommandError> {
     match result {
         SessionFileResult::Saved { path } => Ok(vec![path]),

@@ -5,8 +5,6 @@ use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::prompt_image::test_pictures::{jpeg, png};
 use dure_hub_protocol::prompt_image::{MAX_MEDIA_TYPE_BYTES, MAX_PROMPT_IMAGE_BYTES, write_image};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
-use std::sync::Mutex;
-use std::time::Duration;
 
 /// A writer that saves nothing: it records what reached it and answers a
 /// path of its own.
@@ -53,29 +51,27 @@ fn framed(picture: &[u8]) -> Vec<u8> {
     stream
 }
 
-/// The answer, and how many of the bytes sent were left unread.
-fn paste(
-    pastes: Option<&dyn SessionPastes>,
-    route: BoxRoute,
-    target: &PasteTarget,
-    image: &PromptImageHeader,
-    picture: &[u8],
-) -> (SessionFileResult, usize) {
-    paste_within(pastes, route, target, image, picture, |_| Ok(()))
+/// What the hub pastes with: `pastes`, and a fresh budget.
+fn pasting(pastes: Arc<Recorded>) -> Pasting {
+    Pasting {
+        pastes,
+        budget: Arc::default(),
+    }
 }
 
-/// As [`paste`], within the budget `take` keeps.
-fn paste_within(
-    pastes: Option<&dyn SessionPastes>,
+const DEVICE: &str = "device-1";
+
+/// The answer, and how many of the bytes sent were left unread.
+fn paste(
+    pasting: Option<&Pasting>,
     route: BoxRoute,
     target: &PasteTarget,
     image: &PromptImageHeader,
     picture: &[u8],
-    take: impl FnOnce(u64) -> Result<(), Spent>,
 ) -> (SessionFileResult, usize) {
     let sent = framed(picture);
     let mut stream = sent.as_slice();
-    let result = receive_picture(&mut stream, route, pastes, target, image, take);
+    let result = receive_picture(&mut stream, route, pasting, DEVICE, target, image);
     (result, stream.len())
 }
 
@@ -88,10 +84,11 @@ fn refused(result: &SessionFileResult) -> &str {
 
 #[test]
 fn a_pasted_picture_is_saved_for_the_session_it_names() {
-    let pastes = Recorded::default();
+    let pastes = Arc::new(Recorded::default());
+    let with = pasting(Arc::clone(&pastes));
     let picture = png(640, 480);
     let (result, unread) = paste(
-        Some(&pastes),
+        Some(&with),
         BoxRoute::Local,
         &target(),
         &header("image/png", &picture),
@@ -114,24 +111,25 @@ fn a_pasted_picture_is_saved_for_the_session_it_names() {
 /// picture is read off so the phone hears it.
 #[test]
 fn a_paste_this_hub_does_not_save_is_refused_after_reading_it_off() {
-    let pastes = Recorded::default();
+    let pastes = Arc::new(Recorded::default());
+    let with = pasting(Arc::clone(&pastes));
     let picture = jpeg(1024, 768);
     let image = header("image/jpeg", &picture);
     let mut unnamed = target();
     unnamed.expected_terminal_epoch = "terminal\n1".into();
-    let cases: [(Option<&dyn SessionPastes>, BoxRoute, PasteTarget); 4] = [
-        (Some(&pastes), BoxRoute::Remote, target()),
-        (Some(&pastes), BoxRoute::Unknown, target()),
-        (Some(&pastes), BoxRoute::Local, unnamed),
+    let cases: [(Option<&Pasting>, BoxRoute, PasteTarget); 4] = [
+        (Some(&with), BoxRoute::Remote, target()),
+        (Some(&with), BoxRoute::Unknown, target()),
+        (Some(&with), BoxRoute::Local, unnamed),
         (None, BoxRoute::Local, target()),
     ];
-    for (with, route, named) in cases {
-        let (result, unread) = paste(with, route, &named, &image, &picture);
+    for (hub, route, named) in cases {
+        let (result, unread) = paste(hub, route, &named, &image, &picture);
         assert!(!refused(&result).is_empty(), "{route:?}");
         assert_eq!(unread, 0, "{route:?}");
     }
     let (result, unread) = paste(
-        Some(&pastes),
+        Some(&with),
         BoxRoute::Local,
         &target(),
         &header("image/heic", &picture),
@@ -143,47 +141,46 @@ fn a_paste_this_hub_does_not_save_is_refused_after_reading_it_off() {
 }
 
 /// A phone past its budget is told so by code, with the picture read off
-/// and nothing saved; the paste is counted by the length its header
-/// announces, and only once everything else would take it.
+/// and nothing saved. Only a paste everything else would take counts, and
+/// each phone has its own budget.
 #[test]
 fn a_paste_past_the_phones_budget_is_refused_by_code() {
-    let pastes = Recorded::default();
+    let pastes = Arc::new(Recorded::default());
+    let with = pasting(Arc::clone(&pastes));
     let picture = png(640, 480);
     let image = header("image/png", &picture);
-    let (result, unread) = paste_within(
-        Some(&pastes),
-        BoxRoute::Local,
-        &target(),
-        &image,
-        &picture,
-        |bytes| {
-            assert_eq!(bytes, picture.len() as u64);
-            Err(Spent::Minute)
-        },
-    );
-    assert_eq!(
-        result,
-        SessionFileResult::refused_with(SessionFileRefusal::RateLimited, Spent::Minute.to_string())
-    );
+    for _ in 0..3 {
+        let (result, _) = paste(Some(&with), BoxRoute::Remote, &target(), &image, &picture);
+        refused(&result);
+    }
+    let burst = PASTE_PACE.burst as usize;
+    for _ in 0..burst {
+        let (result, _) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
+        assert!(
+            matches!(result, SessionFileResult::Saved { .. }),
+            "{result:?}"
+        );
+    }
+    let (result, unread) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
+    let SessionFileResult::Refused {
+        detail,
+        code: Some(SessionFileRefusal::RateLimited),
+    } = &result
+    else {
+        panic!("not refused by its budget: {result:?}");
+    };
+    assert!(detail.contains("Try again in 10 seconds"), "{detail}");
     assert_eq!(unread, 0);
-    assert!(pastes.pastes.lock().unwrap().is_empty());
-
-    let (result, _) = paste_within(
-        Some(&pastes),
-        BoxRoute::Remote,
-        &target(),
-        &image,
-        &picture,
-        |_| panic!("a paste this hub refuses anyway is not counted"),
-    );
-    refused(&result);
+    assert_eq!(pastes.pastes.lock().unwrap().len(), burst);
+    assert_eq!(with.budget.take("device-2", Instant::now()), Ok(()));
 }
 
 /// A header past its bounds says nothing a frame after it could be read
 /// by: refused at once, nothing read.
 #[test]
 fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
-    let pastes = Recorded::default();
+    let pastes = Arc::new(Recorded::default());
+    let with = pasting(Arc::clone(&pastes));
     let picture = png(64, 64);
     for image in [
         PromptImageHeader {
@@ -199,7 +196,7 @@ fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
             bytes: 0,
         },
     ] {
-        let (result, unread) = paste(Some(&pastes), BoxRoute::Local, &target(), &image, &picture);
+        let (result, unread) = paste(Some(&with), BoxRoute::Local, &target(), &image, &picture);
         refused(&result);
         assert_eq!(unread, framed(&picture).len());
     }
@@ -210,10 +207,11 @@ fn a_header_past_its_bounds_is_refused_before_anything_is_read() {
 /// type, and a size in pixels within the limit.
 #[test]
 fn a_picture_that_is_not_what_its_header_says_is_refused() {
-    let pastes = Recorded::default();
+    let pastes = Arc::new(Recorded::default());
+    let with = pasting(Arc::clone(&pastes));
     let shot = jpeg(640, 480);
     let (result, _) = paste(
-        Some(&pastes),
+        Some(&with),
         BoxRoute::Local,
         &target(),
         &header("image/png", &shot),
@@ -223,7 +221,7 @@ fn a_picture_that_is_not_what_its_header_says_is_refused() {
 
     let huge = png(8000, 6000);
     let (result, _) = paste(
-        Some(&pastes),
+        Some(&with),
         BoxRoute::Local,
         &target(),
         &header("image/png", &huge),
@@ -234,12 +232,12 @@ fn a_picture_that_is_not_what_its_header_says_is_refused() {
 }
 
 /// The whole way: the greeting, the picture after it, and the answer, up to
-/// the phone's budget for a minute, which the hub keeps by its device.
+/// the phone's budget, which the hub keeps by its device.
 #[test]
 fn a_phone_pastes_a_picture_after_the_greeting() {
     let pastes = Arc::new(Recorded::default());
     let served = Arc::clone(&pastes);
-    let hub = TestHub::start(|services| services.saving_pastes_with(served));
+    let hub = TestHub::start(|services| services.saving_pastes_with(served, Arc::default()));
     let picture = png(320, 200);
     let send = || {
         let mut phone = hub.ask(HubRequest::StageSessionFileV2 {
@@ -254,7 +252,8 @@ fn a_phone_pastes_a_picture_after_the_greeting() {
             frame::read(&mut phone, session_file::MAX_RESULT_BYTES).unwrap();
         result
     };
-    for _ in 0..crate::paste_budget::PASTES_A_MINUTE {
+    let burst = PASTE_PACE.burst as usize;
+    for _ in 0..burst {
         assert!(matches!(send(), SessionFileResult::Saved { .. }));
     }
     assert!(matches!(
@@ -265,7 +264,7 @@ fn a_phone_pastes_a_picture_after_the_greeting() {
         }
     ));
     let pasted = pastes.pastes.lock().unwrap();
-    assert_eq!(pasted.len(), crate::paste_budget::PASTES_A_MINUTE);
+    assert_eq!(pasted.len(), burst);
     assert_eq!(pasted[0], (target(), PromptImageType::Png, picture));
 }
 
@@ -286,32 +285,36 @@ impl LocalBox for EmptyBox {
     }
 }
 
-/// The folders this test process made for a paste. No other test here
-/// makes one, and each name holds its maker's process id.
+/// The paste folders of this test process: each name holds its maker's
+/// process id. Another process that once had this id may have left some, so
+/// a test compares them before and after.
 fn own_paste_folders() -> Vec<std::path::PathBuf> {
     let own = format!(
         "{}{}-",
         dure_private_files::PASTE_FOLDER_PREFIX,
         std::process::id()
     );
-    std::fs::read_dir(std::env::temp_dir())
+    let mut folders: Vec<_> = std::fs::read_dir(dure_private_files::paste_root())
         .unwrap()
         .map(|entry| entry.unwrap())
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&own))
         .map(|entry| entry.path())
-        .collect()
+        .collect();
+    folders.sort();
+    folders
 }
 
 /// A picture the session's Host could not take is not kept: its folder
-/// goes with it.
+/// goes with it. No other test here makes a paste folder.
 #[test]
 fn a_paste_the_session_does_not_take_leaves_no_folder() {
     let pastes = LocalPastes::new(Arc::new(EmptyBox(tempfile::tempdir().unwrap())));
     let picture = png(64, 64);
+    let before = own_paste_folders();
     let result = pastes.paste(&target(), PromptImageType::Png, &picture);
     assert!(
         refused(&result).contains("could not be given to the session"),
         "{result:?}"
     );
-    assert!(own_paste_folders().is_empty());
+    assert_eq!(own_paste_folders(), before);
 }

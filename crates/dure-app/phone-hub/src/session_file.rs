@@ -10,17 +10,23 @@
 //!   terminal the phone is attached to. The hub saves it itself, with or
 //!   without a screen ([`LocalPastes`]). The shared private writer puts it in
 //!   a new folder of its own in the system's temporary folder, as a paste into
-//!   the desktop's terminal is (`PrivateFiles::for_a_paste`). The session's
-//!   Host then routes it to the session's process (`session_route`), so an
-//!   SSH hop in its terminal gets its own copy. The picture is checked as a
-//!   prompt's pictures are (`prompt_image`): its length, its type by its
-//!   bytes, its pixels, and it is named by that type. Each phone pastes
-//!   within a budget (`paste_budget`).
+//!   the desktop's terminal is (`PrivateFiles::for_a_paste`), while that disk
+//!   keeps room (`prompt_images::leaves_the_floor`). The session's Host then
+//!   routes it to the session's process (`session_route`), so an SSH hop in
+//!   its terminal gets its own copy. The picture is checked as a prompt's
+//!   pictures are (`prompt_image`): its length, its type by its bytes, its
+//!   pixels, and it is named by that type.
 //! - **`StageSessionFileV1`**: one file for a session named by its id alone.
 //!   An older phone sends it, and so does a newer one wherever the entry does
 //!   not carry `paste_images`: a session on a remote box, or a computer that
 //!   routes no file. The screen saves it with its location table and
 //!   private-file transfer ([`SessionFileSink`]).
+//!
+//! # How much a phone pastes
+//!
+//! A paired phone writes these files with no window open, so each pastes
+//! within its own budget on this hub ([`PasteBudget`], at [`PASTE_PACE`]),
+//! counted before its picture is read. One past it is refused `rate_limited`.
 //!
 //! # How long a paste stays
 //!
@@ -29,7 +35,8 @@
 
 use super::conversation::{BoxRoute, bounded_identifier};
 use super::host::LocalBox;
-use super::paste_budget::Spent;
+use super::notice::{Pace, SenderBudgets};
+use super::prompt_images::{free_space, leaves_the_floor};
 use super::roundtrip::{Deliver, deliver_or};
 use super::session_route::{NotRouted, ROUTES_FILES, route_files};
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
@@ -38,7 +45,8 @@ use dure_private_files::PrivateFiles;
 use hmux_client::SessionLifecycle;
 use serde::Serialize;
 use std::io::Read;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What a pasted picture is called before the type its bytes show, as a
 /// paste into the desktop's terminal calls its file.
@@ -110,6 +118,43 @@ pub struct PasteTarget {
     pub expected_terminal_epoch: String,
 }
 
+/// How fast one phone may paste on this hub: 6 at once, then one every 10
+/// seconds, at most 60 in any hour.
+pub const PASTE_PACE: Pace = Pace {
+    burst: 6,
+    refill: Duration::from_secs(10),
+    hourly: 60,
+};
+
+/// Each phone's paste budget on one hub, by its device: the notices'
+/// per-sender pacing (`notice::SenderBudgets`) at [`PASTE_PACE`]. The host
+/// keeps one for the hub, and its links share it, as they share its devices.
+pub struct PasteBudget(Mutex<SenderBudgets>);
+
+impl Default for PasteBudget {
+    fn default() -> Self {
+        Self(Mutex::new(SenderBudgets::new(PASTE_PACE)))
+    }
+}
+
+impl PasteBudget {
+    /// Count one paste from `device` at `now`, or say how long until one is
+    /// allowed and count nothing.
+    pub(crate) fn take(&self, device: &str, now: Instant) -> Result<(), Duration> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spend(device, now)
+    }
+}
+
+/// Who saves this hub's pastes, and each phone's budget for them.
+#[derive(Clone)]
+pub(crate) struct Pasting {
+    pub(crate) pastes: Arc<dyn SessionPastes>,
+    pub(crate) budget: Arc<PasteBudget>,
+}
+
 /// The side that saves a picture pasted on the phone for one of this box's
 /// sessions and gives it to that session.
 pub trait SessionPastes: Send + Sync {
@@ -148,6 +193,14 @@ impl SessionPastes for LocalPastes {
                 ));
             }
         };
+        if !leaves_the_floor(
+            bytes.len() as u64,
+            free_space(&dure_private_files::paste_root()),
+        ) {
+            return SessionFileResult::refused(
+                "This computer is short of disk space for the picture",
+            );
+        }
         // Dropped unkept on any refusal below, which removes it.
         let mut saved = match PrivateFiles::for_a_paste() {
             Ok(saved) => saved,
@@ -182,9 +235,8 @@ impl SessionPastes for LocalPastes {
     }
 }
 
-/// Read the picture the phone sends after a `StageSessionFileV2` greeting
-/// and save it for the session with `pastes`, within the phone's budget:
-/// `take` counts a paste of the announced length (`paste_budget`).
+/// Read the picture `device` sends after a `StageSessionFileV2` greeting
+/// and save it for the session with `pasting`, within the device's budget.
 ///
 /// Everything decided without the picture comes first: whose session it is,
 /// its names, its header's bounds and type, and the budget. A header past
@@ -194,22 +246,23 @@ impl SessionPastes for LocalPastes {
 pub(super) fn receive_picture(
     stream: &mut impl Read,
     route: BoxRoute,
-    pastes: Option<&dyn SessionPastes>,
+    pasting: Option<&Pasting>,
+    device: &str,
     target: &PasteTarget,
     image: &PromptImageHeader,
-    take: impl FnOnce(u64) -> Result<(), Spent>,
 ) -> SessionFileResult {
     let headers = std::slice::from_ref(image);
     if let Err(error) = prompt_image::check_bounds(headers) {
         return SessionFileResult::refused(error.to_string());
     }
-    let ready = admit(route, pastes, target).and_then(|pastes| {
+    let ready = admit(route, pasting, target).and_then(|pasting| {
         let kinds = prompt_image::check_types(headers)
             .map_err(|error| SessionFileResult::refused(error.to_string()))?;
-        take(image.bytes).map_err(|spent| {
-            SessionFileResult::refused_with(SessionFileRefusal::RateLimited, spent.to_string())
-        })?;
-        Ok((pastes, kinds[0]))
+        pasting
+            .budget
+            .take(device, Instant::now())
+            .map_err(rate_limited)?;
+        Ok((pasting.pastes.as_ref(), kinds[0]))
     });
     let (pastes, kind) = match ready {
         Ok(ready) => ready,
@@ -224,13 +277,29 @@ pub(super) fn receive_picture(
     }
 }
 
+/// The refusal of a paste past the phone's budget, `wait` before the next.
+fn rate_limited(wait: Duration) -> SessionFileResult {
+    let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
+    let when = if seconds < 90 {
+        format!("{seconds} seconds")
+    } else {
+        format!("{} minutes", seconds.div_ceil(60))
+    };
+    SessionFileResult::refused_with(
+        SessionFileRefusal::RateLimited,
+        format!(
+            "This phone has pasted as many pictures as this computer takes for now. Try again in {when}"
+        ),
+    )
+}
+
 /// Who saves the paste, once the request names a session of this box this
 /// hub could hold.
 fn admit<'a>(
     route: BoxRoute,
-    pastes: Option<&'a dyn SessionPastes>,
+    pasting: Option<&'a Pasting>,
     target: &PasteTarget,
-) -> Result<&'a dyn SessionPastes, SessionFileResult> {
+) -> Result<&'a Pasting, SessionFileResult> {
     match route {
         BoxRoute::Local => {}
         BoxRoute::Remote => {
@@ -256,7 +325,7 @@ fn admit<'a>(
             "The paste does not name a valid session or process",
         ));
     }
-    pastes
+    pasting
         .filter(|_| ROUTES_FILES)
         .ok_or_else(|| SessionFileResult::refused("This computer cannot receive pasted pictures"))
 }

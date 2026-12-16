@@ -128,8 +128,9 @@ pub(super) struct ServedHub<'a> {
     /// (`StageSessionFileV1`).
     pub files: Option<&'a super::session_file::SessionFileSink>,
     /// The side that saves a picture pasted for one of this box's sessions
-    /// itself (`StageSessionFileV2`). None: such a paste is refused.
-    pub pastes: Option<&'a dyn super::session_file::SessionPastes>,
+    /// itself (`StageSessionFileV2`), and each phone's budget for it. None:
+    /// such a paste is refused.
+    pub pastes: Option<&'a super::session_file::Pasting>,
     /// The side that reads and switches a session's provider account.
     pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
@@ -185,8 +186,9 @@ pub struct HubServices {
     pub(crate) diffs: Option<Arc<file_diff::FileDiffSink>>,
     /// The screen that stages a file pasted for a session it locates.
     pub(crate) files: Option<Arc<super::session_file::SessionFileSink>>,
-    /// The side that saves a picture pasted for one of this box's sessions.
-    pub(crate) pastes: Option<Arc<dyn super::session_file::SessionPastes>>,
+    /// The side that saves a picture pasted for one of this box's sessions,
+    /// and each phone's budget for it.
+    pub(crate) pastes: Option<super::session_file::Pasting>,
     /// The side that reads and switches a session's provider account.
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
@@ -222,13 +224,16 @@ impl HubServices {
     }
 
     /// Save the pictures pasted into this box's sessions' terminals with
-    /// `pastes` (`session_file::LocalPastes`), with no screen.
+    /// `pastes` (`session_file::LocalPastes`), with no screen, each phone
+    /// within its budget in `budget`. The host keeps one budget for the hub,
+    /// so every link it serves shares it, as they share its devices.
     #[must_use]
     pub fn saving_pastes_with(
         mut self,
         pastes: Arc<dyn super::session_file::SessionPastes>,
+        budget: Arc<super::session_file::PasteBudget>,
     ) -> Self {
-        self.pastes = Some(pastes);
+        self.pastes = Some(super::session_file::Pasting { pastes, budget });
         self
     }
 
@@ -273,7 +278,7 @@ impl HubServices {
             launch: self.launch.as_deref(),
             diffs: self.diffs.as_deref(),
             files: self.files.as_deref(),
-            pastes: self.pastes.as_deref(),
+            pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
             conversations: self.conversations.as_deref(),

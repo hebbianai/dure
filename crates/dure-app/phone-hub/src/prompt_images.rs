@@ -153,7 +153,7 @@ fn saving(
                 "This computer cannot receive pictures",
             )
         })?;
-    if free.is_some_and(|free| announced.saturating_add(FREE_SPACE_FLOOR) > free) {
+    if !leaves_the_floor(announced, free) {
         return Err(refused(
             ConversationRefusal::Unavailable,
             "This computer is short of disk space for the pictures",
@@ -163,8 +163,15 @@ fn saving(
         .map_err(|detail| refused(ConversationRefusal::Unavailable, detail))
 }
 
+/// Whether `announced` more bytes leave [`FREE_SPACE_FLOOR`] of the `free`
+/// space on a disk, when it is known. A terminal paste keeps to it too
+/// (`session_file`).
+pub(crate) fn leaves_the_floor(announced: u64, free: Option<u64>) -> bool {
+    free.is_none_or(|free| announced.saturating_add(FREE_SPACE_FLOOR) <= free)
+}
+
 /// The free space where `root` is, or would be created.
-fn free_space(root: &Path) -> Option<u64> {
+pub(crate) fn free_space(root: &Path) -> Option<u64> {
     let existing = root.ancestors().find(|folder| folder.exists())?;
     fs2::available_space(existing).ok()
 }

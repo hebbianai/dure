@@ -93,7 +93,7 @@ use dure_phone_hub::screen_link::chats::ChatsByProfile;
 use dure_phone_hub::screen_link::hub::HubLink;
 use dure_phone_hub::screen_link::remote_boxes::ScreenBoxes;
 use dure_phone_hub::server::{GatewayProcess, HubServices, LocalSessions};
-use dure_phone_hub::session_file::LocalPastes;
+use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeState, HostedIdentity, HubHome};
@@ -321,6 +321,8 @@ struct Hosting {
     screen: ScreenHost,
     /// The one-time codes drawn while this backend hosts.
     codes: Arc<PairingCodes>,
+    /// Each phone's paste budget while this backend hosts.
+    pastes: Arc<PasteBudget>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
 }
@@ -923,6 +925,7 @@ impl PhoneHubService {
             notices_on: self.notices.on(),
             live_states_on: live_states::offered(),
             codes: Arc::default(),
+            pastes: Arc::default(),
             backend,
         };
         self.open_home(&mut hosting);
@@ -1031,7 +1034,10 @@ impl PhoneHubService {
                 },
             )),
         )
-        .saving_pastes_with(Arc::new(LocalPastes::new(local.clone())))
+        .saving_pastes_with(
+            Arc::new(LocalPastes::new(local.clone())),
+            Arc::clone(&hosting.pastes),
+        )
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone()),

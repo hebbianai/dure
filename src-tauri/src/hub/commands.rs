@@ -53,6 +53,9 @@ pub struct HubState {
     registry: OnceLock<Arc<DeviceRegistry>>,
     /// The one-time pairing codes the hub in this app has drawn.
     codes: Arc<PairingCodes>,
+    /// Each phone's paste budget, which this app's listener and relay link
+    /// share.
+    paste_budget: Arc<dure_phone_hub::session_file::PasteBudget>,
     /// 릴레이와의 연결. QR 이 릴레이 주소를 실을지 여기서 정해진다.
     pub relay: Arc<dure_phone_hub::relay_dial::RelayLink>,
     /// 화면이 내려보낸 사이드바 배치. 카탈로그가 세션마다 여기서 자리를 찾는다.
@@ -121,9 +124,12 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
     )
     .reporting_diffs(screen::round_trip(app, &state.pending_diff))
     .receiving_files(screen::round_trip(app, &state.pending_file))
-    .saving_pastes_with(Arc::new(dure_phone_hub::session_file::LocalPastes::new(
-        Arc::new(super::desktop_host::ThisDesktop),
-    )))
+    .saving_pastes_with(
+        Arc::new(dure_phone_hub::session_file::LocalPastes::new(Arc::new(
+            super::desktop_host::ThisDesktop,
+        ))),
+        Arc::clone(&state.paste_budget),
+    )
     .switching_accounts(screen::round_trip(app, &state.pending_account))
     .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
     .serving_agent_chats(agent_chats(app, state))

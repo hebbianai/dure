@@ -69,6 +69,13 @@ pub const PARTIAL_PREFIX: &str = ".dure-partial-";
 /// How a paste's folder is named in the system's temporary folder
 /// ([`PrivateFiles::for_a_paste`]).
 pub const PASTE_FOLDER_PREFIX: &str = "agent-ide-drop-";
+
+/// Where the folders of pastes and drops into a terminal on this computer
+/// are made: the system's temporary folder.
+#[must_use]
+pub fn paste_root() -> PathBuf {
+    std::env::temp_dir()
+}
 /// How many free names a kept folder tries for a taken one.
 const MAX_FREE_NAME_TRIES: usize = 1000;
 
@@ -219,7 +226,7 @@ impl PrivateFiles {
     /// # Errors
     /// As [`Self::create`].
     pub fn for_a_paste() -> Result<Self, String> {
-        Self::create(&std::env::temp_dir(), PASTE_FOLDER_PREFIX)
+        Self::create(&paste_root(), PASTE_FOLDER_PREFIX)
     }
 
     /// Write into `directory`, a folder kept for a conversation or a task,
