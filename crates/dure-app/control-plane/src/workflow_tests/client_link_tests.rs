@@ -2516,32 +2516,42 @@ async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
     );
 }
 
+/// The record's directory, made owner-only as the CLI makes it.
+fn removals_directory(home: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = home.join(dure_backend_client::profile_removals::PROFILE_REMOVALS_DIRECTORY);
+    if !path.exists() {
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    path
+}
+
 /// `dure profiles remove` recording `profiles` as taken out, as the CLI
-/// writes its record beside the catalog (#2202): a new file renamed into
-/// place.
+/// writes them beside the catalog (#2202): one owner-only file each.
 fn record_removals(home: &Path, profiles: &[&str]) {
-    let removals: Vec<Value> = profiles
-        .iter()
-        .zip(1_i64..)
-        .map(|(profile, at)| json!({ "profileId": profile, "removedAtMs": at }))
-        .collect();
-    let written = home.join(".backend-profile-removals-fixture.tmp");
+    let directory = removals_directory(home);
+    for (profile, at) in profiles.iter().zip(1_i64..) {
+        let removal = dure_backend_client::profile_removals::ProfileRemoval {
+            profile_id: (*profile).to_owned(),
+            removed_at_ms: at,
+        };
+        dure_backend_client::test_support::write_owner_file(
+            &directory.join(removal.file_name()),
+            &serde_json::to_vec(&removal).unwrap(),
+            false,
+        );
+    }
+}
+
+/// An entry in the record's directory that isn't a removal: the record
+/// can't be read.
+fn spoil_removals(home: &Path) {
     dure_backend_client::test_support::write_owner_file(
-        &written,
-        json!({
-            "schemaVersion": 1,
-            "kind": "dure.backend_profile_removals",
-            "removals": removals,
-        })
-        .to_string()
-        .as_bytes(),
+        &removals_directory(home).join("remote-a-1.json"),
+        b"{\"profileId\":",
         false,
     );
-    std::fs::rename(
-        written,
-        home.join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE),
-    )
-    .unwrap();
 }
 
 /// The removals still waiting in the record.
@@ -2678,13 +2688,7 @@ async fn a_profile_removed_and_added_again_while_the_backend_was_down_starts_wit
 async fn a_record_of_removals_that_cant_be_read_holds_every_consent_back() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     consents_and_relay(&state).await;
-    dure_backend_client::test_support::write_owner_file(
-        &state
-            .home
-            .join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE),
-        b"{\"schemaVersion\":1,\"kind\":\"dure.backend_profile_removals\",\"removals\":[{",
-        false,
-    );
+    spoil_removals(&state.home);
     assert_eq!(holding_now(&state).await, (Vec::new(), false));
     let list = listed(&state).await;
     for row in list["consents"].as_array().unwrap() {
@@ -2723,10 +2727,7 @@ async fn a_record_of_removals_that_cant_be_read_holds_every_consent_back() {
 async fn the_repair_drops_every_consent_and_empties_the_record() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     consents_and_relay(&state).await;
-    let path = state
-        .home
-        .join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE);
-    dure_backend_client::test_support::write_owner_file(&path, b"not a record", false);
+    spoil_removals(&state.home);
     let reset = link_request(
         &state,
         "client_link.consents.reset",

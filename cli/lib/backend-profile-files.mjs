@@ -44,8 +44,9 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // backend-hosts.json, and the host keys it pins in
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
 // `dure profiles remove` takes them out, recording the profile's removal
-// first in backend-profile-removals.json (backend-profile-removals.mjs). Each file is read as an owner-only
-// file and replaced by a rename only while it still holds what was read.
+// first in backend-profile-removals.d/ (backend-profile-removals.mjs). Each
+// file is read as an owner-only file and replaced by a rename only while it
+// still holds what was read.
 //
 // The app writes the pinned host keys itself, under its own trust lock, from
 // the keys it trusts at that moment (src-tauri/src/ssh/trust/profile_pin.rs,

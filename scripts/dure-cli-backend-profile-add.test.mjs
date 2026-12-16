@@ -1231,10 +1231,11 @@ describe("dure profiles remove", () => {
     expect(readJson(join(root, "backend-ssh-routes.json")).routes).toEqual([]);
     expect(readJson(join(root, "backend-hosts.json")).links).toEqual([]);
     // Recorded, so this computer's backend drops its consents and relays
-    // even if it is added again as it was (#2202).
-    expect(readJson(join(root, "backend-profile-removals.json")).removals).toEqual([
-      { profileId: "vm-1", removedAtMs: expect.any(Number) },
-    ]);
+    // even if it is added again as it was (#2202): before it went and once it
+    // was gone, each a file of its own.
+    const removals = readdirSync(join(root, "backend-profile-removals.d"));
+    expect(removals.length).toBeGreaterThanOrEqual(1);
+    for (const name of removals) expect(name).toMatch(/^vm-1-\d+\.json$/);
     expect(existsSync(copy)).toBe(false);
     // The person's key file is theirs: only the reference to it goes.
     expect(readFileSync(keyPath, "utf8")).toBe("private key fixture\n");
@@ -1243,7 +1244,7 @@ describe("dure profiles remove", () => {
       "backend-ssh-references.json",
       "backend-ssh-routes.json",
       "backend-hosts.json",
-      "backend-profile-removals.json",
+      "backend-profile-removals.d",
     ]) {
       expect(statSync(join(root, file)).mode & 0o077).toBe(0);
     }
@@ -1257,7 +1258,8 @@ describe("dure profiles remove", () => {
   it("removes nothing while its record of removals can't be read, and names the repair", async () => {
     const root = seededHome();
     await addedProfile(root);
-    writeFileSync(join(root, "backend-profile-removals.json"), "{not a record", { mode: 0o600 });
+    mkdirSync(join(root, "backend-profile-removals.d"), { mode: 0o700 });
+    writeFileSync(join(root, "backend-profile-removals.d", "vm-1-1.json"), "{not a record", { mode: 0o600 });
     const before = snapshot(root);
 
     const refused = runCli(["profiles", "remove", "vm-1", "--json"], environmentOf(root));

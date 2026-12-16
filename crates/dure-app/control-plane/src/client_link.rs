@@ -24,7 +24,7 @@
 //!   this backend can't read (#2202).
 //!
 //! `dure profiles remove` records each profile it takes out
-//! (`backend-profile-removals.json`, beside the catalog). No consent or
+//! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
 //! relay given for a recorded profile holds, and the next change drops them
 //! the way a withdrawal does, then takes the profile out of the record: one
 //! added again under the same ID, pointing where it did and pinning what it

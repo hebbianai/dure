@@ -323,11 +323,11 @@ beside the profiles. A profile added earlier starts following it after
 and route, and the host keys it pinned under the Dure home. It needs no app, connects
 to nothing, and never deletes the key file or a known_hosts file a profile names
 elsewhere; this computer's own backend profile stays. It first records the removal in
-`backend-profile-removals.json`, so this computer's backend drops the profile's consent
+`backend-profile-removals.d/`, so this computer's backend drops the profile's consent
 to messages and every relay to or from it, even if it was down meanwhile: added again
 under the same ID, the profile starts with none. While that record can't be read, no
-consent holds; `dure profiles messages --reset` drops them all and starts it again. When the person stops trusting
-a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
+consent holds; `dure profiles messages --reset` drops them all and starts it again.
+When the person stops trusting a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
 out of every profile pinned to it as well. Each such profile stops connecting until
 `dure profiles add` runs again with the same ID and pins a key the app trusts, which
 after a withdrawal only the person can accept again on the card. The app closes its

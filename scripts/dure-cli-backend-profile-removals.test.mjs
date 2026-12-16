@@ -1,13 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  BACKEND_PROFILE_REMOVALS_FILE,
+  BACKEND_PROFILE_REMOVALS_DIRECTORY,
   MAX_PROFILE_REMOVALS,
-  parseProfileRemovals,
-  profileRemovalsSource,
+  parseProfileRemoval,
+  profileRemovalFileName,
   recordProfileRemoval,
 } from "../cli/lib/backend-profile-removals.mjs";
 
@@ -24,7 +24,10 @@ const shared = JSON.parse(
 
 const roots = [];
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) {
+    chmodSync(root, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 function home() {
@@ -33,53 +36,63 @@ function home() {
   return root;
 }
 
-const recorded = (root) => parseProfileRemovals(readFileSync(join(root, BACKEND_PROFILE_REMOVALS_FILE), "utf8"));
+const directoryOf = (root) => join(root, BACKEND_PROFILE_REMOVALS_DIRECTORY);
+const recorded = (root) =>
+  readdirSync(directoryOf(root))
+    .sort()
+    .map((name) => parseProfileRemoval(name, readFileSync(join(directoryOf(root), name), "utf8")));
+const unreadable = expect.objectContaining({ code: "backend_profiles_removals_unreadable" });
 
 describe("the record of removed backend profiles", () => {
-  it("reads and refuses the shared records as this computer's backend does", () => {
-    expect(parseProfileRemovals(JSON.stringify(shared.accepted.record))).toEqual(shared.accepted.removals);
-    for (const { name, record, source } of shared.refused) {
-      expect(() => parseProfileRemovals(source ?? JSON.stringify(record)), name).toThrow(
-        expect.objectContaining({ code: "backend_profiles_removals_unreadable" }),
-      );
+  it("reads and refuses the shared entries as this computer's backend does", () => {
+    for (const { fileName, entry, removal } of shared.accepted) {
+      expect(parseProfileRemoval(fileName, JSON.stringify(entry))).toEqual(removal);
+    }
+    for (const { name, fileName, entry, source } of shared.refused) {
+      expect(() => parseProfileRemoval(fileName, source ?? JSON.stringify(entry)), name).toThrow(unreadable);
     }
   });
 
-  it("records a removal owner-only, in place of an earlier one of the same profile", () => {
+  it("records each removal as a file of its own in an owner-only directory, leaving nothing half written", () => {
     const root = home();
     recordProfileRemoval(root, "build-box", 5);
     recordProfileRemoval(root, "gpu-box", 6);
     recordProfileRemoval(root, "build-box", 9);
+    // The same removal again is the one recorded.
+    recordProfileRemoval(root, "build-box", 9);
     expect(recorded(root)).toEqual([
-      { profileId: "gpu-box", removedAtMs: 6 },
+      { profileId: "build-box", removedAtMs: 5 },
       { profileId: "build-box", removedAtMs: 9 },
+      { profileId: "gpu-box", removedAtMs: 6 },
     ]);
-    expect(statSync(join(root, BACKEND_PROFILE_REMOVALS_FILE)).mode & 0o077).toBe(0);
+    expect(statSync(directoryOf(root)).mode & 0o777).toBe(0o700);
+    const entry = join(directoryOf(root), profileRemovalFileName({ profileId: "gpu-box", removedAtMs: 6 }));
+    expect(statSync(entry).mode & 0o077).toBe(0);
+    expect(readdirSync(root).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   it("refuses to record into a record it can't read or that is full, and leaves it as it was", () => {
-    const unreadable = home();
-    const path = join(unreadable, BACKEND_PROFILE_REMOVALS_FILE);
-    writeFileSync(path, "{not a record", { mode: 0o600 });
-    expect(() => recordProfileRemoval(unreadable, "build-box", 1)).toThrow(
-      expect.objectContaining({ code: "backend_profiles_removals_unreadable" }),
-    );
-    expect(readFileSync(path, "utf8")).toBe("{not a record");
-    // One another account could have written.
-    const shared = home();
-    writeFileSync(join(shared, BACKEND_PROFILE_REMOVALS_FILE), profileRemovalsSource([]), { mode: 0o644 });
-    expect(() => recordProfileRemoval(shared, "build-box", 1)).toThrow(
-      expect.objectContaining({ code: "backend_profiles_removals_unreadable" }),
-    );
+    // An entry that isn't a removal.
+    const spoiled = home();
+    mkdirSync(directoryOf(spoiled), { mode: 0o700 });
+    writeFileSync(join(directoryOf(spoiled), "build-box-1.json"), "{not a removal", { mode: 0o600 });
+    expect(() => recordProfileRemoval(spoiled, "gpu-box", 2)).toThrow(unreadable);
+    expect(readdirSync(directoryOf(spoiled))).toEqual(["build-box-1.json"]);
+    // A directory another account could write into.
+    const open = home();
+    mkdirSync(directoryOf(open), { mode: 0o700 });
+    chmodSync(directoryOf(open), 0o755);
+    expect(() => recordProfileRemoval(open, "gpu-box", 2)).toThrow(unreadable);
+    // A file where the directory should be.
+    const file = home();
+    writeFileSync(directoryOf(file), "x", { mode: 0o600 });
+    expect(() => recordProfileRemoval(file, "gpu-box", 2)).toThrow(unreadable);
 
     const full = home();
-    const removals = Array.from({ length: MAX_PROFILE_REMOVALS }, (_, at) => ({ profileId: `p${at}`, removedAtMs: at }));
-    writeFileSync(join(full, BACKEND_PROFILE_REMOVALS_FILE), profileRemovalsSource(removals), { mode: 0o600 });
+    for (let at = 0; at < MAX_PROFILE_REMOVALS; at += 1) recordProfileRemoval(full, `p${at}`, at);
     expect(() => recordProfileRemoval(full, "build-box", 1)).toThrow(
       expect.objectContaining({ code: "backend_profiles_removals_full" }),
     );
-    // One already waiting is replaced, which leaves room.
-    recordProfileRemoval(full, "p0", 999);
-    expect(recorded(full)).toHaveLength(MAX_PROFILE_REMOVALS);
+    expect(readdirSync(directoryOf(full))).toHaveLength(MAX_PROFILE_REMOVALS);
   });
 });
