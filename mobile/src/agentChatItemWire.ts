@@ -7,7 +7,8 @@
 /**
  * One row. `held`: a person's message the agent has not taken up yet (newest
  * page only). `client_message_id`: the prompt a person's message or a
- * summary belongs to (`agentChat.shownItems`).
+ * summary belongs to (`agentChat.shownItems`). `notice`: Dure's notice a
+ * message is, drawn as the desktop draws it rather than as the person's.
  */
 export type AgentChatItem =
   | {
@@ -18,6 +19,9 @@ export type AgentChatItem =
       truncated?: boolean;
       held?: boolean;
       client_message_id?: string | null;
+      /** Dure's notice the message is, read by `chatItemNotice`; absent
+       * from older computers. */
+      notice?: unknown;
     }
   /** A tool call, by name and state only: its input never leaves the computer. */
   | { kind: "tool"; sequence: number; name: string; state: "running" | "completed" | "failed" | "canceled" | "unknown" }

@@ -9,6 +9,7 @@ import {
 	HOST_BACKEND_SHARED_CODE,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
+import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import {
 	isDureBackendProfileIdV1,
@@ -31,6 +32,11 @@ export interface DureBackendProfileSummary extends DureBackendProfileChoice {
 	 * it (`backend-hosts.json`); absent for one pinned before that, or by
 	 * hand. */
 	hostId?: string;
+	/** The update another computer made to its backend that this computer's
+	 * CLI followed by itself (`dure backend repin --if-updated`, #1995): the
+	 * release it runs since, and when it was pinned. Absent once a person
+	 * pinned it, and for every pin before that. */
+	lastAutomaticRepin?: { readonly toRelease: string; readonly atMs: number };
 	/** What this app can ask a backend for that the profile's backend did not
 	 * declare when the profile was added (#1751). */
 	missingCapabilities: readonly string[];
@@ -60,6 +66,24 @@ function invalidProfileList(): never {
 function linkedHostId(value: unknown): { hostId?: string } {
 	if (value === undefined) return {};
 	return isDureSshHostIdV1(value) ? { hostId: value } : invalidProfileList();
+}
+
+function followedUpdate(
+	value: unknown,
+): Pick<DureBackendProfileSummary, "lastAutomaticRepin"> {
+	if (value === undefined) return {};
+	const note = asRecord(value);
+	return note &&
+		isBackendReleaseVersion(note.toRelease) &&
+		Number.isSafeInteger(note.atMs) &&
+		Number(note.atMs) > 0
+		? {
+				lastAutomaticRepin: {
+					toRelease: note.toRelease,
+					atMs: Number(note.atMs),
+				},
+			}
+		: invalidProfileList();
 }
 
 /** The catalog, read once more when the CLI replaced it during the read. */
@@ -102,6 +126,7 @@ export async function listDureBackendProfiles(): Promise<
 			kind: target.source,
 			target,
 			...linkedHostId(entry.hostId),
+			...followedUpdate(entry.lastAutomaticRepin),
 			missingCapabilities,
 			protocolSupported: entry.protocolSupported,
 		};

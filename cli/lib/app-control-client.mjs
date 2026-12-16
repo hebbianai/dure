@@ -291,6 +291,39 @@ export async function requestAppControl({
   return payload;
 }
 
+/** Ask the app to pin a backend profile's host keys (#2232): the keys it
+ * trusts for registered host `hostId` now, as profile `profileId`'s copy,
+ * where they are `fingerprints`, in order, filed under the known_hosts name
+ * `name`. Resolves `{ changed, keys }`; a refusal throws with the app's code
+ * and leaves the copy as it was. Only an app with `profile_pins_v1` in
+ * `ssh_hosts.get_v1` takes it. */
+export async function requestAppProfilePin(
+  { hostId, profileId, name, fingerprints },
+  { descriptor, fetchImpl } = {},
+) {
+  const payload = await requestAppControl({
+    descriptor,
+    path: "/ssh/hosts/pin",
+    body: { hostId, profileId, name, fingerprints },
+    fetchImpl,
+    advice: APP_SSH_HOST_ADVICE,
+  });
+  const pin = payload.pin;
+  const valid =
+    typeof pin?.changed === "boolean" &&
+    Array.isArray(pin.keys) &&
+    pin.keys.every(
+      (key) => typeof key?.keyType === "string" && typeof key.fingerprint === "string",
+    );
+  if (!valid) {
+    throw new AppControlClientError(
+      "client_response_invalid",
+      "The Dure app did not say which keys it pinned.",
+    );
+  }
+  return { changed: pin.changed, keys: pin.keys };
+}
+
 /** Ask the app that owns the SSH host registry for one registered host. The
  * answer holds `host`, and `trust` from apps with `trusted_keys_v1`, which
  * `profiles add` requires and checks; `client project add` reads only `host`. */

@@ -9,6 +9,7 @@
 import { create } from "zustand";
 import {
 	type BackendActionOutcome,
+	type BackendSetupCheck,
 	type BackendUpdateProgress,
 	repinDureBackend,
 	setupDureBackend,
@@ -29,6 +30,7 @@ export type BackendActionFailure =
 	| "mac"
 	| "system"
 	| "room"
+	| "lingering"
 	| "busy"
 	| "running"
 	| "connection"
@@ -75,6 +77,7 @@ const INSTALL_FAILURES: Record<string, NamedFailure> = {
 	backend_install_host_unsupported: "system",
 	backend_install_libc_unsupported: "system",
 	backend_install_disk_insufficient: "room",
+	backend_install_lingering_refused: "lingering",
 	backend_install_host_busy: "busy",
 	backend_update_running: "running",
 	backend_install_ssh_failed: "connection",
@@ -241,11 +244,26 @@ interface BackendActionState {
 	/** Each backend's latest action from this window, by profile ID, and each
 	 * Host's latest Set up, by `hostRunKey`. */
 	readonly runs: Readonly<Record<string, BackendActionRun>>;
+	/** The SSH Hosts, by ID, whose latest check found that agents there stop
+	 * at logout (`BackendSetupCheck.stopsAtLogout`), until a Set up there
+	 * starts: the install asks the host first, so its run's line speaks from
+	 * then on, and the next check reads the Host anew. */
+	readonly stopsAtLogout: Readonly<Record<string, true>>;
 }
 
 export const useBackendActionStore = create<BackendActionState>(() => ({
 	runs: {},
+	stopsAtLogout: {},
 }));
+
+/** Keeps whether agents on SSH Host `hostId` stop at logout. */
+function noteStopsAtLogout(hostId: string, stops: boolean) {
+	useBackendActionStore.setState(({ stopsAtLogout }) => {
+		if ((stopsAtLogout[hostId] === true) === stops) return {};
+		const { [hostId]: _dropped, ...rest } = stopsAtLogout;
+		return { stopsAtLogout: stops ? { ...rest, [hostId]: true } : rest };
+	});
+}
 
 function setRun(profileId: string, run: BackendActionRun) {
 	useBackendActionStore.setState(({ runs }) => ({
@@ -308,13 +326,21 @@ export function hostRunKey(hostId: string): string {
 	return `host:${hostId}`;
 }
 
-/** Keeps on a Host's row what a check of it found: that it can't take this
- * app's release, as a Set up refused there, or, once a check finds it can,
- * no such refusal any more. A Set up under way stays as it is. */
+/** Keeps on a Host's row what a check of it found: whether agents there stop
+ * at logout, and that it can't take this app's release, as a Set up refused
+ * there, or, once a check finds it can, no such refusal any more. A Set up
+ * under way stays as it is. */
 export function noteBackendSetupChecked(
 	hostId: string,
-	refusal: { readonly code: string; readonly message: string } | null,
+	{
+		refusal,
+		stopsAtLogout,
+	}: Pick<
+		Extract<BackendSetupCheck, { kind: "checked" }>,
+		"refusal" | "stopsAtLogout"
+	>,
 ): void {
+	noteStopsAtLogout(hostId, stopsAtLogout);
 	const key = hostRunKey(hostId);
 	const run = useBackendActionStore.getState().runs[key];
 	if (run?.phase === "running") return;
@@ -396,6 +422,7 @@ async function runAction<Subject extends BackendActionSubject>(
 	// A stage can arrive after the answer; the run has ended by then.
 	let ended = false;
 	setRun(key, { action, basis, phase: "running", progress: null });
+	if (subject.hostId !== undefined) noteStopsAtLogout(subject.hostId, false);
 	const outcome = await run(subject, (progress) => {
 		if (!ended) setRun(key, { action, basis, phase: "running", progress });
 	});

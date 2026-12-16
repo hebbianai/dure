@@ -22,6 +22,7 @@ import {
 	checkDureBackendSetup,
 	removeDureBackendProfile,
 	repinDureBackend,
+	repinDureBackendIfUpdated,
 	setupDureBackend,
 	updateDureBackend,
 } from "@/lib/ipc/dureBackendActions";
@@ -94,6 +95,36 @@ describe("re-pinning a backend", () => {
 		});
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_repin", {
 			profileId: "vm-1",
+		});
+	});
+
+	it("follows an update with its own command, and keeps the releases an older one names", async () => {
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_older_release",
+			message: "it runs Dure 0.2.120, and this profile pinned 0.2.131",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
+		});
+		await expect(repinDureBackendIfUpdated("vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_older_release",
+			message: "it runs Dure 0.2.120, and this profile pinned 0.2.131",
+			releases: { running: "0.2.120", pinned: "0.2.131" },
+		});
+		expect(mocks.invoke).toHaveBeenCalledWith(
+			"dure_backend_repin_if_updated",
+			{ profileId: "vm-1" },
+		);
+
+		// Releases it can't read are left out; the refusal stands.
+		mocks.invoke.mockRejectedValue({
+			code: "backend_profiles_repin_older_release",
+			message: "older",
+			releases: { running: "0.2", pinned: "0.2.131" },
+		});
+		await expect(repinDureBackendIfUpdated("vm-1")).resolves.toEqual({
+			kind: "refused",
+			code: "backend_profiles_repin_older_release",
+			message: "older",
 		});
 	});
 
@@ -171,12 +202,14 @@ describe("checking a Host before setting a backend up there", () => {
 		mocks.invoke.mockResolvedValueOnce({
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toEqual({
 			kind: "checked",
 			neededBytes: 1060481024,
 			freeBytes: 137763823616,
+			stopsAtLogout: false,
 			refusal: null,
 		});
 		expect(mocks.invoke).toHaveBeenCalledWith("dure_backend_setup_check", {
@@ -193,7 +226,20 @@ describe("checking a Host before setting a backend up there", () => {
 			kind: "checked",
 			neededBytes: null,
 			freeBytes: null,
+			stopsAtLogout: false,
 			refusal: { code: "backend_install_host_is_mac", message: "Linux only" },
+		});
+	});
+
+	it("says agents stop at logout only when the check says so", async () => {
+		const check = { neededBytes: 1060481024, freeBytes: null, refusal: null };
+		mocks.invoke.mockResolvedValueOnce({ ...check, stopsAtLogout: true });
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toMatchObject({
+			stopsAtLogout: true,
+		});
+		mocks.invoke.mockResolvedValueOnce({ ...check, stopsAtLogout: "yes" });
+		await expect(checkDureBackendSetup("ssh-vm", "build-box")).resolves.toMatchObject({
+			stopsAtLogout: false,
 		});
 	});
 

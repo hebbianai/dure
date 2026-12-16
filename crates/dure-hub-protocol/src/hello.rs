@@ -86,6 +86,34 @@ pub enum HubRequest {
     StageSessionFileV1 {
         session_id: String,
     },
+    /// A picture pasted into a session's terminal (#1779), for the computer
+    /// that lists the session to save and hand to it itself. It names the
+    /// session as [`Self::AgentPromptV2`] does, at the terminal the phone is
+    /// attached to, and announces the picture by its type and length; the
+    /// picture follows the greeting as one raw byte frame
+    /// (`prompt_image::write_image`), checked as a prompt's pictures are.
+    ///
+    /// The computer saves it privately and routes it to the session's
+    /// process for that terminal, so an SSH hop in the terminal gets its own
+    /// copy, and answers the path the session's program reads it by, which the
+    /// phone types as a paste into the terminal. Answered with a
+    /// `session_file::SessionFileResult`, as [`Self::StageSessionFileV1`] is.
+    ///
+    /// The phone sends it only where the catalog entry carries
+    /// `paste_images`. A desktop that predates it reads it as
+    /// [`Self::Unsupported`] and closes after the greeting, having saved
+    /// nothing.
+    StageSessionFileV2 {
+        /// The catalog entry's box, as `Attach` names it.
+        box_id: String,
+        /// The catalog entry's workspace.
+        workspace_id: String,
+        session_id: String,
+        /// The terminal the phone is attached to (the attachment's
+        /// `terminal_epoch`). Another process is refused.
+        expected_terminal_epoch: String,
+        image: crate::prompt_image::PromptImageHeader,
+    },
     #[default]
     Catalog,
     Attach {
@@ -1157,6 +1185,75 @@ mod tests {
                 request
             );
         }
+    }
+
+    /// A pasted picture names its session, the terminal the phone is
+    /// attached to and the picture's type and length, never a path or a
+    /// name; the longest ids still fit the greeting, and a desktop that
+    /// predates it reads it as `Unsupported`, beside the staged file it knows.
+    #[test]
+    fn a_pasted_picture_round_trips_within_the_greeting() {
+        use crate::prompt_image::{
+            MAX_MEDIA_TYPE_BYTES, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader,
+        };
+        let request = HubRequest::StageSessionFileV2 {
+            box_id: "b".to_string(),
+            workspace_id: "w".to_string(),
+            session_id: "s".to_string(),
+            expected_terminal_epoch: "t".to_string(),
+            image: PromptImageHeader {
+                media_type: "image/png".to_string(),
+                bytes: 48_213,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "stage_session_file_v2",
+                "box_id": "b",
+                "workspace_id": "w",
+                "session_id": "s",
+                "expected_terminal_epoch": "t",
+                "image": { "media_type": "image/png", "bytes": 48_213 },
+            })
+        );
+        let id = "i".repeat(256);
+        let longest = HubRequest::StageSessionFileV2 {
+            box_id: id.clone(),
+            workspace_id: id.clone(),
+            session_id: id.clone(),
+            expected_terminal_epoch: id,
+            image: PromptImageHeader {
+                media_type: "\"".repeat(MAX_MEDIA_TYPE_BYTES),
+                bytes: MAX_PROMPT_IMAGE_BYTES,
+            },
+        };
+        let token = "t".repeat(43);
+        for request in [request.clone(), longest] {
+            let framed = encode_phone_hello_for(&token, request.clone()).expect("fits");
+            assert_eq!(
+                read_hello(&mut framed.as_slice()).expect("reads").request,
+                request
+            );
+        }
+
+        #[derive(Debug, Deserialize, PartialEq)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum EarlierHubRequest {
+            StageSessionFileV1 {
+                session_id: String,
+            },
+            #[serde(other)]
+            Unsupported,
+        }
+        #[derive(Deserialize)]
+        struct EarlierHello {
+            request: EarlierHubRequest,
+        }
+        let framed = encode_hello_for("token-1", request).expect("encodes");
+        let payload = frame::read_bytes(&mut framed.as_slice(), MAX_HELLO_BYTES).expect("frame");
+        let earlier: EarlierHello = serde_json::from_slice(&payload).expect("still reads");
+        assert_eq!(earlier.request, EarlierHubRequest::Unsupported);
     }
 
     /// The attachment read carries only the session, the conversation it

@@ -153,10 +153,10 @@ impl ChatBackend for BackendChats {
                 .within(within);
         let operation = operation.to_string();
         let work = Box::pin(async move {
-            // The phone reads notices as the person's messages until its
-            // rows read them typed (#2012). Its own sends are the person's
-            // (#2239), which the hub says.
-            child_result_notices::serve(&backend, &operation, &body, ReadForm::V7, origin)
+            // The phone reads Dure's notices typed (#2012, #1799); an older
+            // phone draws each as the message it was. Its own sends are the
+            // person's (#2239), which the hub says.
+            child_result_notices::serve(&backend, &operation, &body, ReadForm::V9, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)

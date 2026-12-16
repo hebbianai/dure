@@ -150,7 +150,8 @@ async fn turning_the_hub_on_registers_and_pairs_phones() {
             "screen.v1",
             "alerts.v1",
             "one_time_codes.v1",
-            "host_hub.v1"
+            "host_hub.v1",
+            "live_states.v1"
         ])
     );
     assert_eq!(status["home"], "absent");
@@ -893,8 +894,6 @@ async fn the_screens_layout_is_kept_once_it_leaves() {
     .await;
 
     drop(screen);
-    // The hub tells its host last: the status already reads detached while
-    // the layout still has what the screen observed live.
     until(
         "the hub keeps the layout without its live state",
         async || kept.layout().get() == published.kept(),

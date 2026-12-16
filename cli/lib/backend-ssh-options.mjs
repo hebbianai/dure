@@ -45,3 +45,34 @@ export function profileKnownHostsName(host, port) {
   const name = host.toLowerCase();
   return port === 22 ? name : `[${name}]:${port}`;
 }
+
+/**
+ * The bytes of a profile's pinned copy of host keys: one
+ * `<name> <type> <blob>` line per key, in the order given. The app writes
+ * the same bytes (crates/dure-app/backend-client/src/pinned_keys.rs, held to
+ * these by testdata/profile-pins.json), and this computer's backend seals
+ * their digest into each consent for a remote backend's messages.
+ */
+export function pinnedCopy(name, keys) {
+  return keys.map(({ keyType, blob }) => `${name} ${keyType} ${blob}\n`).join("");
+}
+
+/**
+ * How many lines of a copy's bytes pin something a connection could trust:
+ * any but a blank one, a comment, or a key marked `@revoked`. A key Dure
+ * stops trusting stays in a copy as a comment naming it (#2232).
+ */
+export function pinnedKeyCount(source) {
+  return Buffer.from(source)
+    .toString("utf8")
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      return trimmed !== "" && !trimmed.startsWith("#") && trimmed.split(/\s+/)[0] !== "@revoked";
+    }).length;
+}
+
+/** Whether a copy's bytes pin anything a connection could trust. */
+export function pinsAKey(source) {
+  return pinnedKeyCount(source) > 0;
+}

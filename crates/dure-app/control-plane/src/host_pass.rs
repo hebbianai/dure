@@ -155,6 +155,10 @@ pub(crate) struct Nudges(Arc<NudgeQueue>);
 struct NudgeQueue {
     waiting: Mutex<Waiting>,
     nudged: Notify,
+    /// A whole pass is wanted now ([`Nudges::pass_now`]), and when it was
+    /// last asked for.
+    pass_wanted: Notify,
+    pass_asked_at: Mutex<Option<Instant>>,
     #[cfg(test)]
     patient: std::sync::atomic::AtomicBool,
 }
@@ -245,6 +249,38 @@ impl Nudges {
         self.0.nudged.notified().await;
     }
 
+    /// Asks for a whole pass now rather than at the next 15 s: a phone came
+    /// to look while no reader read for it (`WatchedRows::wakes`). At most
+    /// once a [`PASS_INTERVAL`], so a phone that keeps asking costs no more
+    /// passes than the pace.
+    pub(crate) fn pass_now(&self) {
+        let mut asked = self
+            .0
+            .pass_asked_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if asked.is_some_and(|at| at.elapsed() < PASS_INTERVAL) {
+            return;
+        }
+        *asked = Some(Instant::now());
+        self.0.pass_wanted.notify_one();
+    }
+
+    /// Whether a whole pass was asked for ([`Self::pass_now`]).
+    #[cfg(test)]
+    pub(crate) fn pass_asked(&self) -> bool {
+        self.0
+            .pass_asked_at
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .is_some()
+    }
+
+    /// Once a whole pass is wanted.
+    async fn pass_wanted(&self) {
+        self.0.pass_wanted.notified().await;
+    }
+
     /// Wakes the pass if a read still waits: a reader that sat it out caught
     /// up.
     pub(crate) fn wake(&self) {
@@ -311,7 +347,8 @@ struct Target {
 }
 
 impl HostPass {
-    /// A pass every 15 s. Between two passes, for the readers that read
+    /// A pass every 15 s, and one at once when it is asked for
+    /// ([`Nudges::pass_now`]). Between two passes, for the readers that read
     /// between: a quick read of the working Agents 5 s after the last pass
     /// or quick read, which a nudge does not put off, and each nudge's read
     /// once the pass is free.
@@ -329,6 +366,11 @@ impl HostPass {
             let between = tokio::select! {
                 biased;
                 _ = timer.tick() => None,
+                // The next pass comes a whole interval after this one.
+                () = nudges.pass_wanted() => {
+                    timer.reset();
+                    None
+                }
                 () = tokio::time::sleep_until(quick.unwrap_or_else(Instant::now)),
                     if quick.is_some() => Some(Between::Quick),
                 () = nudges.nudged() => Some(Between::Nudged),

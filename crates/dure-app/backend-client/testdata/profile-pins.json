@@ -1,0 +1,81 @@
+{
+  "comment": "The bytes of a backend profile's pinned copy of host keys, as the app (crates/dure-app/backend-client/src/pinned_keys.rs) and the CLI (cli/lib/backend-ssh-options.mjs) write and read them, filed under the known_hosts name each derives from the Host's saved address (profile_known_hosts_name / profileKnownHostsName). Consents seal their digest, so both writers must agree byte for byte.",
+  "copies": [
+    {
+      "name": "port 22 files under the lowercased host",
+      "host": "DB.Example",
+      "port": 22,
+      "keys": [
+        {
+          "keyType": "ssh-ed25519",
+          "blob": "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+          "fingerprint": "SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA"
+        }
+      ],
+      "copy": "db.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n"
+    },
+    {
+      "name": "another port files under [host]:port, keys in order",
+      "host": "db.example",
+      "port": 2222,
+      "keys": [
+        {
+          "keyType": "ssh-ed25519",
+          "blob": "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB",
+          "fingerprint": "SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA"
+        },
+        {
+          "keyType": "ssh-ed25519",
+          "blob": "AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC",
+          "fingerprint": "SHA256:baqJQcVDEweKmw1OiZxGooCG2MGxYtwsQQzzOstxmiA"
+        }
+      ],
+      "copy": "[db.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n[db.example]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC\n"
+    },
+    {
+      "name": "an address keeps its form",
+      "host": "10.0.0.5",
+      "port": 22,
+      "keys": [
+        {
+          "keyType": "ssh-ed25519",
+          "blob": "AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC",
+          "fingerprint": "SHA256:baqJQcVDEweKmw1OiZxGooCG2MGxYtwsQQzzOstxmiA"
+        }
+      ],
+      "copy": "10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC\n"
+    }
+  ],
+  "pinsAKey": [
+    {
+      "name": "one key",
+      "copy": "db.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n",
+      "pins": true
+    },
+    {
+      "name": "a key after a taken one",
+      "copy": "# Dure stopped trusting ssh-ed25519 SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA\ndb.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC\n",
+      "pins": true
+    },
+    {
+      "name": "a certificate authority",
+      "copy": "@cert-authority *.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n",
+      "pins": true
+    },
+    {
+      "name": "only a taken key",
+      "copy": "# Dure stopped trusting ssh-ed25519 SHA256:RXm/ruZ0eTzRXKwi1AQEDynB0VgHQ2ac9KPSFdf/YnA\n",
+      "pins": false
+    },
+    {
+      "name": "only blank lines and comments",
+      "copy": "\n   \n# kept\n\t# indented\n",
+      "pins": false
+    },
+    {
+      "name": "only a revoked key",
+      "copy": "@revoked db.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n",
+      "pins": false
+    }
+  ]
+}

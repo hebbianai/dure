@@ -617,8 +617,8 @@ impl AlertOwner {
     /// The screen told the person's rules (`FromScreen::AlertRules`). They
     /// hold from now on, also once the screen leaves, and are written at
     /// once for the next host in this home. A write that fails is the
-    /// watch's to write again, as what it heard is. Called on the screen
-    /// link's reader, which may wait on the disk.
+    /// watch's to write again, as what it heard is. Called under the screen
+    /// link's lock, which waits for the write: only when a rule changed.
     pub(crate) fn follow_rules(&self, rules: AlertRules) {
         let mut state = self.state();
         if state.record.rules == rules {

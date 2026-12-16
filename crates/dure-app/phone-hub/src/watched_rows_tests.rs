@@ -637,6 +637,29 @@ fn a_catalog_serves_by_the_layout_it_read() {
     assert_eq!(served[0].presentation, None);
 }
 
+/// A phone that asks while no reader writes the rows wakes the readers, at
+/// each such ask; while one writes, an ask wakes nobody.
+#[test]
+fn a_phone_asking_while_nobody_reads_wakes_the_readers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rows = Rows::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    rows.rows.wakes({
+        let woken = Arc::clone(&woken);
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    rows.rows.asked(T0);
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    rows.rows.joins(Writer::Rows);
+    rows.rows.asked(T0 + 1_000);
+    assert_eq!(woken.load(Ordering::SeqCst), 1, "a reader writes them");
+    rows.rows.leaves(Writer::Rows);
+    rows.rows.asked(T0 + 2_000);
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
+}
+
 /// A complete pass keeps only the agents it listed.
 #[test]
 fn a_pass_keeps_only_what_it_listed() {

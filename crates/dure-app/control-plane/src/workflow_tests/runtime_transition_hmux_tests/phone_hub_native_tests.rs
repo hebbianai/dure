@@ -7,8 +7,10 @@ use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationTranscriptResult, TranscriptOutcome,
     read_prompt,
 };
+use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, write_image};
+use dure_hub_protocol::session_file::{MAX_RESULT_BYTES, SessionFileResult};
 use std::time::{Duration, Instant};
 
 /// With no app running, a phone paired with the backend's hub lists this
@@ -20,10 +22,7 @@ use std::time::{Duration, Instant};
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
-    let (root, mut state, _, _) = fixture(Vec::new()).await;
-    let typed = root.path().join("typed-into-claude");
-    write_fixture_executable(
-        root.path().join("claude-fixture"),
+    let hosted = hosted(|root| {
         format!(
             r#"#!/bin/sh
 stty raw -echo
@@ -39,61 +38,22 @@ exec 3<&0
 ) &
 exec cat > "$typed"
 "#,
-            typed.display()
-        ),
-    );
-    let home = root.path().join("home");
-    write_claude_conversation(
-        &home.join(format!(".claude/projects/-repo/{CONVERSATION}.jsonl")),
-        "Fix the menu",
-        "The menu is fixed.",
-    );
-    let hmux = RealHmux::install(root, &mut state);
-    let source = launch_provider(
-        &state,
-        &hmux,
-        "phone-hub-agent",
-        "claude",
-        Some(CONVERSATION),
-    )
+            root.join("typed-into-claude").display()
+        )
+    })
     .await;
-    state_reporter::report_conversation(
-        &hmux,
-        &source,
-        hmux_client::AgentRuntimeActivity::Waiting,
-        hmux_client::AgentRuntimeAttention::None,
-        false,
-        Some(CONVERSATION),
-    );
-
-    // The backend's DURE_HOME, which holds its database, always exists.
-    let dure_home = hmux.root.join("dure-home");
-    fs::create_dir(&dure_home).unwrap();
-    let hub = crate::phone_hub::PhoneHubService::new(
-        &dure_home,
-        state.hmux_identity.clone(),
-        dure_agent_transcripts::TranscriptLocations {
-            roots: dure_provider_profile::transcript::TranscriptRoots::resolve(&home, |_| None),
-            home: None,
-        },
-        dure_phone_hub::push::PushService::new(None),
-        ensure_backend_root(&dure_home).unwrap(),
-        "native-test",
-    );
-    hub.host(std::sync::Weak::new()).await.unwrap();
-    turn_on(&hub, &relay()).await;
-    let phone = Phone::pair(&hub).await;
+    let Hosted {
+        hmux,
+        source,
+        phone,
+        dure_home,
+        ..
+    } = &hosted;
+    let typed = hmux.root.join("typed-into-claude");
 
     // List: the agent is this box's, and offers a chat and approval answers.
-    let catalog = phone.catalog().await;
-    let entry = catalog
-        .sessions
-        .iter()
-        .find(|entry| entry.session_id == source.session_id)
-        .expect("the phone lists the agent with no app running");
-    assert_eq!(entry.box_id, dure_phone_hub::host::THIS_BOX_ID);
+    let entry = hosted.entry().await;
     assert_eq!(entry.provider_id, "claude");
-    assert_eq!(entry.terminal_epoch, source.terminal_epoch);
     assert!(entry.conversation && entry.approval_answer);
 
     // Read: the conversation the Host reported, from its transcript.
@@ -140,8 +100,8 @@ exec cat > "$typed"
         (hmux_client::AgentRuntimeActivity::Waiting, true),
     ] {
         state_reporter::report_conversation(
-            &hmux,
-            &source,
+            hmux,
+            source,
             activity,
             hmux_client::AgentRuntimeAttention::None,
             completed,
@@ -208,12 +168,12 @@ exec cat > "$typed"
     let runtime = || {
         hmux_client::inspect_local_session(
             &hmux_client::LocalSessionCatalog::new(&hmux.discovery),
-            hmux.session(&source),
+            hmux.session(source),
         )
         .agent_runtime_state
         .expect("the agent runs")
     };
-    state_reporter::report_approval(&hmux, &source, CONVERSATION, request, || {
+    state_reporter::report_approval(hmux, source, CONVERSATION, request, || {
         fs::write(typed.with_extension("ask"), "").unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while runtime().program_status.is_none() {
@@ -256,9 +216,163 @@ exec cat > "$typed"
         bytes.len() > after_prompt.len() && bytes[after_prompt.len()..] == *b"1"
     });
 
-    operation(&hub, "phone_hub.disable", json!({ "schemaVersion": 1 })).await;
-    hub.shutdown().await;
-    hmux.stop(&source);
+    hosted.end().await;
+}
+
+/// With no app running, a picture pasted into the agent's terminal on the
+/// phone is saved by the backend itself (#1779): privately, in a new folder
+/// of the system's temporary folder, answered by the path the session's
+/// process reads it by, for the phone to type. One fenced on another process
+/// is not kept.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
+    let hosted = hosted(|root| {
+        format!(
+            "#!/bin/sh\nexec cat > '{}'\n",
+            root.join("typed-into-claude").display()
+        )
+    })
+    .await;
+    let entry = hosted.entry().await;
+    assert!(entry.paste_images);
+    let paste = |terminal_epoch: &str| {
+        let pasting = hosted.phone.clone();
+        let request = HubRequest::StageSessionFileV2 {
+            box_id: entry.box_id.clone(),
+            workspace_id: entry.workspace_id.clone(),
+            session_id: entry.session_id.clone(),
+            expected_terminal_epoch: terminal_epoch.to_string(),
+            image: PromptImageHeader {
+                media_type: "image/png".into(),
+                bytes: PICTURE.len() as u64,
+            },
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut stream = pasting.connect(request);
+            write_image(&mut stream, PICTURE).unwrap();
+            let answer: SessionFileResult = frame::read(&mut stream, MAX_RESULT_BYTES).unwrap();
+            answer
+        })
+    };
+    let pasted = paste(&entry.terminal_epoch).await.unwrap();
+    let SessionFileResult::Saved { path } = pasted else {
+        panic!("the paste was not saved: {pasted:?}");
+    };
+    let pasted = Path::new(&path);
+    let folder = pasted.parent().unwrap();
+    assert_eq!(folder.parent().unwrap(), std::env::temp_dir(), "{path}");
+    assert_eq!(pasted.file_name().unwrap(), "0-pasted-image.png");
+    assert_eq!(fs::read(pasted).unwrap(), PICTURE);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(folder), 0o700);
+        assert_eq!(mode(pasted), 0o600);
+    }
+    fs::remove_file(pasted).unwrap();
+    fs::remove_dir(folder).unwrap();
+    let stale = paste("another-terminal").await.unwrap();
+    assert!(
+        matches!(&stale, SessionFileResult::Refused { detail, .. } if detail.contains("changed")),
+        "{stale:?}"
+    );
+    hosted.end().await;
+}
+
+/// A backend hosting the phone hub with no app, beside a real Hmux Host
+/// that runs the fixture `script` writes (given the test's root) as a Claude
+/// agent on [`CONVERSATION`], and a phone paired with that hub through a
+/// real relay.
+struct Hosted {
+    _state: ServiceState,
+    hmux: RealHmux,
+    source: WorkflowSessionGenerationV1,
+    hub: crate::phone_hub::PhoneHubService,
+    phone: Phone,
+    /// The backend's DURE_HOME.
+    dure_home: PathBuf,
+}
+
+async fn hosted(script: impl FnOnce(&Path) -> String) -> Hosted {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    write_fixture_executable(root.path().join("claude-fixture"), script(root.path()));
+    let home = root.path().join("home");
+    write_claude_conversation(
+        &home.join(format!(".claude/projects/-repo/{CONVERSATION}.jsonl")),
+        "Fix the menu",
+        "The menu is fixed.",
+    );
+    let hmux = RealHmux::install(root, &mut state);
+    let source = launch_provider(
+        &state,
+        &hmux,
+        "phone-hub-agent",
+        "claude",
+        Some(CONVERSATION),
+    )
+    .await;
+    state_reporter::report_conversation(
+        &hmux,
+        &source,
+        hmux_client::AgentRuntimeActivity::Waiting,
+        hmux_client::AgentRuntimeAttention::None,
+        false,
+        Some(CONVERSATION),
+    );
+
+    // The backend's DURE_HOME, which holds its database, always exists.
+    let dure_home = hmux.root.join("dure-home");
+    fs::create_dir(&dure_home).unwrap();
+    let hub = crate::phone_hub::PhoneHubService::new(
+        &dure_home,
+        state.hmux_identity.clone(),
+        dure_agent_transcripts::TranscriptLocations {
+            roots: dure_provider_profile::transcript::TranscriptRoots::resolve(&home, |_| None),
+            home: None,
+        },
+        dure_phone_hub::push::PushService::new(None),
+        ensure_backend_root(&dure_home).unwrap(),
+        "native-test",
+    );
+    hub.host(std::sync::Weak::new()).await.unwrap();
+    turn_on(&hub, &relay()).await;
+    let phone = Phone::pair(&hub).await;
+    Hosted {
+        _state: state,
+        hmux,
+        source,
+        hub,
+        phone,
+        dure_home,
+    }
+}
+
+impl Hosted {
+    /// The agent as the phone lists it: this box's, on the process the Host
+    /// launched.
+    async fn entry(&self) -> dure_hub_protocol::catalog::HubCatalogEntry {
+        let catalog = self.phone.catalog().await;
+        let entry = catalog
+            .sessions
+            .into_iter()
+            .find(|entry| entry.session_id == self.source.session_id)
+            .expect("the phone lists the agent with no app running");
+        assert_eq!(entry.box_id, dure_phone_hub::host::THIS_BOX_ID);
+        assert_eq!(entry.terminal_epoch, self.source.terminal_epoch);
+        entry
+    }
+
+    async fn end(&self) {
+        operation(
+            &self.hub,
+            "phone_hub.disable",
+            json!({ "schemaVersion": 1 }),
+        )
+        .await;
+        self.hub.shutdown().await;
+        self.hmux.stop(&self.source);
+    }
 }
 
 /// A 16×16 PNG's header: as much of a picture as its type and size are told by.

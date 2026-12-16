@@ -138,7 +138,7 @@ fn refused(code: ConversationRefusal, detail: impl ToString) -> HubAgentPromptRe
 
 /// A new private folder for a prompt's pictures, `announced` bytes in all,
 /// if this computer has a place to save them, routes them to a session
-/// (`conversation::ROUTES_PICTURES`) and, when it knows the disk's `free`
+/// (`session_route::ROUTES_FILES`) and, when it knows the disk's `free`
 /// space, has room for them past [`FREE_SPACE_FLOOR`].
 fn saving(
     attachments: Option<&Path>,
@@ -146,14 +146,14 @@ fn saving(
     free: Option<u64>,
 ) -> Result<PrivateFiles, HubAgentPromptResult> {
     let root = attachments
-        .filter(|_| conversation::ROUTES_PICTURES)
+        .filter(|_| super::session_route::ROUTES_FILES)
         .ok_or_else(|| {
             refused(
                 ConversationRefusal::Unavailable,
                 "This computer cannot receive pictures",
             )
         })?;
-    if free.is_some_and(|free| announced.saturating_add(FREE_SPACE_FLOOR) > free) {
+    if !leaves_the_floor(announced, free) {
         return Err(refused(
             ConversationRefusal::Unavailable,
             "This computer is short of disk space for the pictures",
@@ -163,8 +163,15 @@ fn saving(
         .map_err(|detail| refused(ConversationRefusal::Unavailable, detail))
 }
 
+/// Whether `announced` more bytes leave [`FREE_SPACE_FLOOR`] of the `free`
+/// space on a disk, when it is known. A terminal paste keeps to it too
+/// (`session_file`).
+pub(crate) fn leaves_the_floor(announced: u64, free: Option<u64>) -> bool {
+    free.is_none_or(|free| announced.saturating_add(FREE_SPACE_FLOOR) <= free)
+}
+
 /// The free space where `root` is, or would be created.
-fn free_space(root: &Path) -> Option<u64> {
+pub(crate) fn free_space(root: &Path) -> Option<u64> {
     let existing = root.ancestors().find(|folder| folder.exists())?;
     fs2::available_space(existing).ok()
 }

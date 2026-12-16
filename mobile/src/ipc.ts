@@ -641,6 +641,8 @@ export interface HubProbeSession extends RemoteSession {
    * (`AgentPromptV2`). Missing from older computers.
    */
   prompt_images?: boolean;
+  /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
+  paste_images?: boolean;
   box_id: string;
   box_label: string;
 }
@@ -1076,8 +1078,6 @@ export const ipc = {
       want: want ?? null,
     }),
 
-  hubStageSessionFile: (id: string, sessionId: string, file: { fileName: string; dataB64: string }) =>
-    invoke<string[]>("hub_stage_session_file", { id, sessionId, file }),
   /**
    * 파일 하나의 패치를 노트북에 묻는다.
    *

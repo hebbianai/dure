@@ -12,10 +12,13 @@ import {
 	backendActionFailure,
 	backendActionFailureIsFact,
 	backendActionWaits,
+	hostRunKey,
+	noteBackendSetupChecked,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
 	startBackendAction,
+	startBackendSetup,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -36,7 +39,7 @@ vi.mock("@/lib/platform/backendCompatibilityStore", async () => {
 	};
 });
 
-beforeEach(() => useBackendActionStore.setState({ runs: {} }));
+beforeEach(() => useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} }));
 
 const run = (id: string) => useBackendActionStore.getState().runs[id];
 const remote = { host: "vm.example.test", port: 22, user: "dure" };
@@ -280,6 +283,8 @@ describe("what a refusal means", () => {
 		["update", "backend_install_ssh_failed", "connection"],
 		["update", "release_signature_invalid", "release"],
 		["update", "backend_install_downgrade_refused", "newer"],
+		["update", "backend_install_lingering_refused", "lingering"],
+		["setup", "backend_install_lingering_refused", "lingering"],
 		["update", "backend_install_host_failed", "other"],
 		["update", "backend_profiles_repin_other_backend", "other"],
 		["update", "backend_update_failed", "other"],
@@ -299,6 +304,37 @@ describe("what a refusal means", () => {
 			expect(t(key)).not.toBe(key);
 		},
 	);
+});
+
+describe("whether agents on a Host stop at logout", () => {
+	const stops = (hostId: string) =>
+		useBackendActionStore.getState().stopsAtLogout[hostId] === true;
+
+	it("is the latest check's word, until a Set up there starts", async () => {
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
+		expect(stops("ssh-gpu")).toBe(true);
+		expect(stops("ssh-build")).toBe(false);
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: false });
+		expect(stops("ssh-gpu")).toBe(false);
+
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
+		noteBackendSetupChecked("ssh-build", { refusal: null, stopsAtLogout: true });
+		// The install asks the host first: the host may let the user linger
+		// and still refuse the install, as busy, so the run speaks for it.
+		const setup = pendingUpdate([]);
+		void startBackendSetup("ssh-gpu", "gpu", setup.update, vi.fn());
+		expect(stops("ssh-gpu")).toBe(false);
+		expect(stops("ssh-build")).toBe(true);
+		setup.finish({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "",
+		});
+		await vi.waitFor(() =>
+			expect(run(hostRunKey("ssh-gpu"))).toMatchObject({ failure: "lingering" }),
+		);
+		expect(stops("ssh-gpu")).toBe(false);
+	});
 });
 
 describe("which refusals are only waiting", () => {

@@ -81,6 +81,7 @@ pub fn entry_from(
             &descriptor.provider_id,
             &descriptor.lifecycle,
         ),
+        paste_images: super::session_file::offers_paste_images(&descriptor.lifecycle),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
         failure: descriptor
@@ -199,6 +200,23 @@ mod tests {
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
         assert!(!entry_from(&exited, "this-laptop", "이 노트북").prompt_images);
         assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").prompt_images);
+    }
+
+    /// A picture pasted into any running session's terminal is saved here,
+    /// where the computer routes a file to the session's program (Unix): a
+    /// shell takes the path as an agent does. An exited one has no terminal
+    /// to paste into.
+    #[test]
+    fn a_running_session_offers_to_save_a_pasted_picture() {
+        let shell = descriptor();
+        assert_eq!(
+            entry_from(&shell, "this-laptop", "이 노트북").paste_images,
+            cfg!(unix)
+        );
+
+        let mut exited = shell;
+        exited.lifecycle = hmux_client::SessionLifecycle::Exited;
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북").paste_images);
     }
 
     /// Approvals are answered from the chat only where this desktop knows the

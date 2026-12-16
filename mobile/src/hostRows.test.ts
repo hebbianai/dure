@@ -6,7 +6,13 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { allSessionRows, buildUnifiedListing, hubKnowing, type HubSessions } from "./allSessions";
+import {
+  allSessionRows,
+  buildUnifiedListing,
+  hubKnowing,
+  type HubSessions,
+  pasteDestination,
+} from "./allSessions";
 import type { CensusRow } from "./census";
 import type { Holder } from "./hostAccounts";
 import { homeRows, recentlyFinished } from "./homeProjection";
@@ -256,5 +262,31 @@ describe("a full Host's own hub's rows", () => {
       layout: noLayout,
     });
     expect(rows.map((row) => row.sessionId).sort()).toEqual(["h-1", "l-1", "s-plain"]);
+  });
+
+  /** A picture pasted into a Host's screen goes to that Host's own hub, at
+   *  its own row of the session; a computer that lists the session comes
+   *  first, as for any screen. */
+  it("take a picture pasted into their screen at the Host's own row", () => {
+    const hostSession = session("s-1", { paste_images: true, box_id: "this-laptop", workspace_id: "w-host" });
+    expect(
+      pasteDestination({
+        hubs: [host(true, [hostSession])],
+        sessionId: "s-1",
+        terminalEpoch: "t-1",
+        screenHubId: HOST.hubId,
+      }),
+    ).toEqual({
+      hubId: HOST.hubId,
+      at: { boxId: "this-laptop", workspaceId: "w-host", terminalEpoch: "t-1" },
+    });
+    expect(
+      pasteDestination({
+        hubs: [host(true, [hostSession]), laptop([session("s-1")])],
+        sessionId: "s-1",
+        terminalEpoch: "t-1",
+        screenHubId: HOST.hubId,
+      }),
+    ).toEqual({ hubId: "SHA256:laptop" });
   });
 });

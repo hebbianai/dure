@@ -6,7 +6,9 @@ import { bytesToBase64 } from "@/lib/platform/base64";
 import { shellQuote } from "@/lib/platform/shell";
 import { t } from "./i18n";
 import { describeError } from "./commandError";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke, isTauri } from "@tauri-apps/api/core";
+import { type PastedTerminal, pasteDestination } from "./allSessions";
+import { invoke } from "./invokeCommand";
 
 export type TerminalPasteContent =
 	| { kind: "text"; text: string }
@@ -25,7 +27,7 @@ export async function readTerminalClipboard(): Promise<
 > {
 	if (isTauri())
 		return (
-			(await invoke<TerminalPasteContent | null>("read_terminal_clipboard")) ??
+			(await tauriInvoke<TerminalPasteContent | null>("read_terminal_clipboard")) ??
 			undefined
 		);
 	const items = await navigator.clipboard.read();
@@ -42,6 +44,26 @@ export async function readTerminalClipboard(): Promise<
 		}
 	}
 	return undefined;
+}
+
+/**
+ * Stage a picture pasted into a session's terminal on the computer
+ * [`pasteDestination`] names, and answer the path to type: that computer
+ * saves it for the session at the attached terminal where it can, and by the
+ * session's id elsewhere.
+ */
+export async function stagePastedImage(
+	file: DroppedFilePayload,
+	pasted: PastedTerminal,
+): Promise<string[]> {
+	const to = pasteDestination(pasted);
+	if (!to) throw new Error(t("terminal.paste.desktopRequired"));
+	return invoke<string[]>("hub_stage_session_file", {
+		id: to.hubId,
+		sessionId: pasted.sessionId,
+		file,
+		at: to.at ?? null,
+	});
 }
 
 /** One pending paste belongs to the mounted attachment, including its async file transfer. */

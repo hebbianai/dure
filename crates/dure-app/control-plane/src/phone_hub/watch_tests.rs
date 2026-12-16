@@ -2465,27 +2465,6 @@ async fn a_watch_behind_stops_writing_once_it_reaches_no_phone() {
     *watched.pushes.gate.lock().unwrap() = None;
 }
 
-/// A build that does not list `live_states.v1` serves the approval alone,
-/// as it always did: no state and no time, on that row or any other.
-#[tokio::test(flavor = "multi_thread")]
-async fn without_live_states_the_watch_serves_the_approval_alone() {
-    let mut watched = Watched::new().await;
-    watched.hosts.add("a", OTHER).await;
-    watched.hosts.add("b", OTHER).await;
-    watched
-        .hosts
-        .show("a", asking("e1", "attention-1", "Bash", &BOTH));
-    watched.hosts.show("b", working("e1", 0));
-    assert_eq!(watched.pass().await.len(), 1);
-    assert_eq!(
-        watched.presentations(&["a", "b"]).await,
-        [
-            Some(json!({ "approval": asks("attention-1", "Bash", &BOTH) })),
-            None
-        ]
-    );
-}
-
 /// With the watch off nothing is shown: what it read before goes with it.
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_watch_off_no_approval_is_shown() {

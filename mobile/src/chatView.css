@@ -251,8 +251,11 @@
   margin-top: 2px;
 }
 
+/* Whole where it fits; a part longer than the line wraps in itself. */
 .chat__summary-part {
-  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .chat__summary-chevron {
@@ -263,6 +266,34 @@
 
 .chat__summary[open] .chat__summary-chevron {
   transform: rotate(90deg);
+}
+
+/* Dure's notice: a child that asks the lead to act rings in the attention
+   colour; a remote message's first line sits under who it is from, in two
+   lines at most, and gives way to the whole message when the row opens. */
+.chat__notice-icon--attention {
+  color: var(--status-warn);
+}
+
+.chat__notice-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.chat__summary[open] .chat__notice-quote {
+  display: none;
+}
+
+/* A notice the agent has not taken up says so under its line. */
+.chat__notice > .chat__meta {
+  justify-content: flex-start;
+  margin-top: 0;
+  padding-left: 20px;
 }
 
 .chat__summary-text {
