@@ -18,6 +18,8 @@ import {
 	readSshConfigAliasRoute,
 	resolveSshConfigAlias,
 	type SshAliasRoute,
+	type SshRouteChange,
+	sshAliasChange,
 	sshAliasProxyName,
 	sshAliasRowNote,
 } from "./sshConfigAliasRoute";
@@ -42,6 +44,24 @@ beforeEach(() => {
 	mocks.sshConfigAliasRoute.mockReset();
 });
 
+describe("sshAliasChange", () => {
+	const now = (over: object, routeChange?: SshRouteChange) => ({
+		address: { ...address, ...over },
+		...(routeChange ? { routeChange } : {}),
+		accepted: false,
+		proxy: null,
+	});
+
+	it("names what differs, the address first", () => {
+		expect(sshAliasChange(address, now({ host: "10.0.0.9" }, "jump"))).toBe("address");
+		expect(sshAliasChange(address, now({ knownHostsName: "db-b" }))).toBe("name");
+		// Only the way there, as the backend tells it.
+		for (const change of ["jump", "command", "direct", "knownHostsFiles"] as const) {
+			expect(sshAliasChange(address, now({}, change))).toBe(change);
+		}
+	});
+});
+
 describe("resolveSshConfigAlias", () => {
 	let warn: ReturnType<typeof vi.spyOn>;
 	beforeEach(() => {
@@ -50,10 +70,16 @@ describe("resolveSshConfigAlias", () => {
 	afterEach(() => warn.mockRestore());
 
 	it("returns the address a route the backend follows leads to, and the proxy on the way", async () => {
-		mocks.sshConfigAliasRoute.mockResolvedValue({ ...report, proxy: bastion });
+		mocks.sshConfigAliasRoute.mockResolvedValue({
+			...report,
+			proxy: bastion,
+			routeDigest: "route.files",
+			routeChange: "jump",
+		});
 		const saved = { ...address, auth: "auto" as const };
 		await expect(resolveSshConfigAlias("db.corp", saved)).resolves.toEqual({
-			address,
+			address: { ...address, routeDigest: "route.files" },
+			routeChange: "jump",
 			accepted: true,
 			proxy: bastion,
 		});

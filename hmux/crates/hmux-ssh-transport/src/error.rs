@@ -6,6 +6,7 @@
 //! closed channel. A phone that can only say "could not connect" sends its user
 //! to the wrong fix.
 
+use crate::route::{ProxyRoute, RouteChange};
 use hmux_client::ClientError;
 use std::fmt;
 use std::io;
@@ -28,6 +29,15 @@ pub enum SshTransportError {
         alias: String,
         now: String,
         saved: String,
+    },
+    /// The alias still leads to the address and machine name the Host was
+    /// saved with, but `change` differs in how it gets there, `through` the
+    /// proxy it takes now, and nothing proves it is the same machine.
+    AliasRerouted {
+        alias: String,
+        saved: String,
+        change: RouteChange,
+        through: Option<ProxyRoute>,
     },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
@@ -105,6 +115,33 @@ impl fmt::Display for SshTransportError {
                 "\u{201c}{alias}\u{201d} in the SSH config now leads to {now}, but this Host was \
                  saved as {saved}. Edit the Host to check the new address and save it"
             ),
+            Self::AliasRerouted {
+                alias,
+                saved,
+                change,
+                through,
+            } => {
+                let now = match (change, through) {
+                    (RouteChange::Jump, Some(route)) => format!("reaches {saved} through {route}"),
+                    (RouteChange::Jump, None) => {
+                        format!("reaches {saved} through a different ProxyJump")
+                    }
+                    (RouteChange::Command, _) => {
+                        format!("reaches {saved} through a different ProxyCommand")
+                    }
+                    (RouteChange::Direct, _) => format!(
+                        "reaches {saved} directly, without the ProxyJump or ProxyCommand it used"
+                    ),
+                    (RouteChange::KnownHostsFiles, _) => {
+                        format!("checks the key of {saved} in a different known_hosts file")
+                    }
+                };
+                write!(
+                    formatter,
+                    "\u{201c}{alias}\u{201d} in the SSH config now {now}, so Dure can't tell \
+                     it is the same server. Edit the Host and save it only if you made this change"
+                )
+            }
             Self::HostKeyRejected {
                 target,
                 fingerprint,
@@ -191,6 +228,7 @@ impl SshTransportError {
             Self::Route { .. } => "hmux_ssh_route_unavailable",
             Self::AliasLost { .. } => "hmux_ssh_alias_lost",
             Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
+            Self::AliasRerouted { .. } => "hmux_ssh_alias_rerouted",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

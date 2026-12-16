@@ -13,6 +13,8 @@ pub(crate) struct SshTargetRequest {
     pub(crate) host_key_fingerprints: Vec<String>,
     pub(crate) ssh_config_alias: Option<String>,
     pub(crate) known_hosts_name: Option<String>,
+    #[serde(default)]
+    pub(crate) route_digest: Option<String>,
 }
 
 impl SshTargetRequest {
@@ -43,6 +45,7 @@ impl SshTargetRequest {
             host_key_fingerprints: self.host_key_fingerprints.clone(),
             ssh_config_alias: self.ssh_config_alias.clone(),
             known_hosts_name: self.known_hosts_name.clone(),
+            route_digest: self.route_digest.clone(),
         }
     }
 }

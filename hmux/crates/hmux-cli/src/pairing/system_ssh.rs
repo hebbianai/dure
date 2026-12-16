@@ -10,8 +10,8 @@ use super::inventory::{HostTarget, InventoryHost, SshInvocation};
 use base64::Engine as _;
 use hmux_client::online_pairing::pairing_time_remaining;
 use hmux_ssh_transport::{
-    ConnectCommand, HostKey, KnownHost, PrintedConfig, SavedHost, ShownKey, SshEndpoint,
-    host_key_algorithms_for, openssh_host_key_algorithms,
+    ConnectCommand, HostKey, KnownHost, PrintedConfig, SavedAlias, SavedHost, ShownKey,
+    SshEndpoint, host_key_algorithms_for, openssh_host_key_algorithms,
 };
 #[cfg(test)]
 use std::ffi::OsStr;
@@ -364,7 +364,11 @@ impl SystemSsh {
         let saved = SavedHost {
             endpoint: &endpoint,
             user: &host.user,
-            known_as: host.known_hosts_name.as_deref(),
+            // The registry carries no route digest: pairing compares the name.
+            reached: SavedAlias {
+                known_as: host.known_hosts_name.as_deref(),
+                route_digest: None,
+            },
             // Pairing logs in with `BatchMode`, never with a password.
             sends_password: false,
         };
@@ -830,7 +834,7 @@ fn refusal(
     }
     let at_saved_address = printed.is_at_saved_address(saved)
         || as_written.is_some_and(|as_written| printed.is_at_saved_address(as_written));
-    if saved.known_as.is_none() && at_saved_address {
+    if saved.reached.known_as.is_none() && at_saved_address {
         // Only the name differs from the one a Host saved without a name is
         // checked under. Editing such a Host records none; importing the alias
         // again makes it follow the alias, with the name.

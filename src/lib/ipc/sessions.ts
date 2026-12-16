@@ -104,6 +104,8 @@ export interface SshConnectOpts {
 	sshConfigAlias?: string;
 	/** The known_hosts name of the machine it led to when the Host was saved. */
 	knownHostsName?: string;
+	/** How the alias reached that machine then. */
+	routeDigest?: string;
 	passphrase?: string;
 	/** 원격 hebbian-session 데몬 경로(있으면 지속). 없으면 생 셸. */
 	sessionBin?: string;
@@ -499,6 +501,7 @@ export async function remoteHmuxKnownHostTrust(
 		| "sshConfigAlias"
 		| "followsSshConfig"
 		| "knownHostsName"
+		| "routeDigest"
 	>,
 ): Promise<RemoteHmuxHostTrustV1> {
 	if (!(await backendSupports(BACKEND_FEATURES.hmuxRemoteKnownHostTrust))) {
@@ -726,7 +729,7 @@ export const sshConfigAliasRoute = (
 	alias: string,
 	saved?: Pick<
 		SshHostConfig,
-		"host" | "port" | "user" | "auth" | "knownHostsName"
+		"host" | "port" | "user" | "auth" | "knownHostsName" | "routeDigest"
 	>,
 ) =>
 	invoke<{
@@ -734,6 +737,11 @@ export const sshConfigAliasRoute = (
 		port: number;
 		user: string;
 		knownHostsName: string;
+		/** Saved with the Host. It never leaves this computer. */
+		routeDigest: string | null;
+		/** What differs in how it reaches the saved address and machine, when
+		 *  only that does. */
+		routeChange: "jump" | "command" | "direct" | "knownHostsFiles" | null;
 		accepted: boolean;
 		lost: string | null;
 		proxy: SshAliasProxy | null;
@@ -747,6 +755,7 @@ export const sshConfigAliasRoute = (
 				user: saved.user,
 				auth: saved.auth,
 				knownHostsName: saved.knownHostsName,
+				routeDigest: saved.routeDigest,
 			},
 		}),
 	});
@@ -819,6 +828,7 @@ export interface SshHostKeyQuestion {
 	auth: "auto" | "password" | "key";
 	sshConfigAlias?: string;
 	knownHostsName?: string;
+	routeDigest?: string;
 	/** Written beside a key accepted for the Host. */
 	hostId?: string;
 }
