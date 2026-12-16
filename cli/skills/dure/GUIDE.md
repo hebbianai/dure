@@ -1386,7 +1386,7 @@ choice (`sendDelivery` in `dure runs list/show --json` and the receipt's
 summary); nothing changes it later, and the person still types in the terminal.
 Only a provider with Dure's durable inbox takes it (`claude`, `codex` and
 `antigravity`), and `antigravity` only from a macOS or Linux backend on Dure
-0.2.135 or later; `dure run` refuses anything else
+0.2.137 or later; `dure run` refuses anything else
 (`run_send_delivery_unsupported`) before anything starts. An agy agent's
 inbox also needs Dure's stable CLI on its host: without it the agent opens
 none, and `--track` is refused.
