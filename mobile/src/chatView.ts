@@ -348,7 +348,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   const openedRows = new Set<string>();
   // An appended message adds its row and, with the window full, takes the
   // oldest off the front; every other row stays as drawn, images and all. A
-  // run of tool calls that grew or changed is drawn again alone.
+  // run of tool calls that grew or changed is drawn again, with the rows
+  // after it.
   const paintRows = () =>
     frame.keepPlace(() => {
       older.hidden = !transcript || transcript.historyComplete;

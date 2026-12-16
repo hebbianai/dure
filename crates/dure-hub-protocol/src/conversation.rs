@@ -238,6 +238,22 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// A list each of whose items reads on its own: one of another shape is left
+/// out, and so is a list that is not one, rather than failing the answer.
+fn lenient_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// One image a person attached to a message: the `index`th image of the
 /// transcript record that starts at byte `record`. A request for its bytes
 /// echoes both.
@@ -404,14 +420,14 @@ pub struct HubConversationTranscriptResult {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient"
+        deserialize_with = "lenient_items"
     )]
     pub tools: Vec<ConversationTool>,
     /// How calls the answers before an `appended` one hold ended.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "lenient"
+        deserialize_with = "lenient_items"
     )]
     pub tool_results: Vec<ConversationToolResult>,
     /// The agent's last answer when its latest turn is complete; absent while

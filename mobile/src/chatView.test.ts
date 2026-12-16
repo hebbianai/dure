@@ -1432,7 +1432,12 @@ describe("following a working agent's transcript", () => {
       "message",
       `Edit · ${t("chat.tools.state.running")} · ${t("chat.tools.failed.one")}`,
     ]);
-    expect([...container.querySelectorAll(".chat__tools-call")].slice(1).map((call) => call.textContent)).toEqual([
+    const newest = [...container.querySelectorAll<HTMLDetailsElement>("details.chat__tools")].pop();
+    if (newest) {
+      newest.open = true;
+      newest.dispatchEvent(new Event("toggle"));
+    }
+    expect([...(newest?.querySelectorAll(".chat__tools-call") ?? [])].map((call) => call.textContent)).toEqual([
       `Bash${t("chat.tools.state.failed")}`,
       `Edit${t("chat.tools.state.running")}`,
     ]);

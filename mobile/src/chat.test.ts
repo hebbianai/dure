@@ -748,9 +748,11 @@ describe("tool calls between the messages", () => {
     ]);
   });
 
-  it("reads a call left without a result as stopped once its turn ended", () => {
-    const ended = shown(transcriptAnswer({ ...turns, cursor: cursor({ turn_open: false, turn_completed_count: 3 }) }));
-    expect(lines(ended).slice(-1)).toEqual([["Bash:canceled"]]);
+  it("reads the newest turn's call as running while it waits on an approval", () => {
+    // The Host reports no open turn while the agent waits for the person;
+    // the call it asks about still runs, as the desktop shows it.
+    const asking = shown(transcriptAnswer({ ...turns, cursor: cursor({ turn_open: false }) }));
+    expect(lines(asking).slice(-1)).toEqual([["Bash:running"]]);
   });
 
   it("shows the messages only from a computer that sends no calls", () => {

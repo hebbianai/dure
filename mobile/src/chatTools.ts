@@ -91,12 +91,10 @@ export function callsAfterDropping(calls: readonly ProviderToolCall[], dropped: 
 }
 
 /**
- * Where the turn a call can still run in starts: just past the person's
- * newest message while that turn is open, and past every entry once it
- * ended. A compaction is nobody's message and starts none.
+ * Where the newest turn starts: just past the person's newest message. A
+ * compaction is nobody's message and starts none.
  */
-function runningTurnStart(entries: readonly ConversationEntry[], turnOpen: boolean): number {
-  if (!turnOpen) return Number.POSITIVE_INFINITY;
+function newestTurnStart(entries: readonly ConversationEntry[]): number {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry?.role === "user" && !entry.summary) return index + 1;
@@ -108,16 +106,15 @@ function runningTurnStart(entries: readonly ConversationEntry[], turnOpen: boole
  * The chat's lines in order: each shown entry (`row(entry)`, undefined for
  * one the chat leaves out) and, between them, each run of the calls made
  * there. A run goes on across an entry the chat leaves out. A call without a
- * result reads as running only in the newest turn, while it is open
- * (`turnOpen`, as the computer last observed it); otherwise it was cut off.
+ * result reads as running in the newest turn only, as on the desktop: one
+ * waiting on an approval runs.
  */
 export function placeCalls<Row>(
   entries: readonly ConversationEntry[],
   calls: readonly ProviderToolCall[],
-  turnOpen: boolean,
   row: (entry: ConversationEntry) => Row | undefined,
 ): (Row | ToolRun)[] {
-  const turn = runningTurnStart(entries, turnOpen);
+  const turn = newestTurnStart(entries);
   const lines: (Row | ToolRun)[] = [];
   let run: ToolRunCall[] = [];
   let next = 0;

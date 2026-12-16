@@ -14,6 +14,15 @@ import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** Open a run of tools, as a tap does: its calls are listed then. */
+function openRun(run: Element | null | undefined): Element | null | undefined {
+  if (run instanceof HTMLDetailsElement) {
+    run.open = true;
+    run.dispatchEvent(new Event("toggle"));
+  }
+  return run;
+}
+
 /** The words of a tool run's line, its spacing as read. */
 const runLine = (run: Element | null | undefined) =>
   (run?.querySelector(".chat__summary-line")?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -85,7 +94,11 @@ describe("the chat of a chat-owned agent", () => {
     expect(text).toContain("Fixed.");
     const tool = container.querySelector(".chat__tools");
     expect(runLine(tool)).toBe("Bash");
-    expect(tool?.querySelector(".chat__tools-call")?.textContent).toBe(`Bash${t("chat.tools.state.completed")}`);
+    // Its calls are listed once it is opened.
+    expect(tool?.querySelector(".chat__tools-call")).toBeNull();
+    expect(openRun(tool)?.querySelector(".chat__tools-call")?.textContent).toBe(
+      `Bash${t("chat.tools.state.completed")}`,
+    );
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
   });
 
@@ -114,7 +127,7 @@ describe("the chat of a chat-owned agent", () => {
     expect(runLine(runs[0])).toBe(
       `${t("chat.tools.read.other", { n: 2 })} · ${t("chat.tools.run.one")} · ${t("chat.tools.failed.one")}`,
     );
-    expect([...(runs[0]?.querySelectorAll(".chat__tools-call") ?? [])].map((call) => call.textContent)).toEqual([
+    expect([...(openRun(runs[0])?.querySelectorAll(".chat__tools-call") ?? [])].map((call) => call.textContent)).toEqual([
       `Read${t("chat.tools.state.completed")}`,
       `Read${t("chat.tools.state.completed")}`,
       `Bash${t("chat.tools.state.failed")}`,
@@ -455,7 +468,9 @@ describe("the chat of a chat-owned agent", () => {
     expect(container.querySelector(".chat__row")).toBe(message);
     const finished = container.querySelector(".chat__tools");
     expect(finished).not.toBe(tool);
-    expect(finished?.querySelector(".chat__tools-call")?.textContent).toBe(`Bash${t("chat.tools.state.completed")}`);
+    expect(openRun(finished)?.querySelector(".chat__tools-call")?.textContent).toBe(
+      `Bash${t("chat.tools.state.completed")}`,
+    );
     expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
   });
 

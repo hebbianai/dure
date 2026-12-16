@@ -33,8 +33,7 @@ function part(text: string, modifier?: string): HTMLElement {
   return element("span", modifier ? `chat__summary-part chat__tools-${modifier}` : "chat__summary-part", text);
 }
 
-function callList(calls: readonly ToolRunCall[]): HTMLElement {
-  const list = element("ul", "chat__tools-calls");
+function fillCalls(list: HTMLElement, calls: readonly ToolRunCall[]): void {
   for (const call of calls) {
     const item = element("li", `chat__tools-call chat__tools-call--${call.state}`);
     item.append(
@@ -43,7 +42,6 @@ function callList(calls: readonly ToolRunCall[]): HTMLElement {
     );
     list.append(item);
   }
-  return list;
 }
 
 function draw(run: ToolRun, opened: Set<string>, openKey: string): HTMLElement {
@@ -60,11 +58,15 @@ function draw(run: ToolRun, opened: Set<string>, openKey: string): HTMLElement {
       part(line.failed === 1 ? t("chat.tools.failed.one") : t("chat.tools.failed.other", { n: line.failed }), "failed"),
     );
   }
-  const row = foldedRow(
-    { icon: glyph(iconWrench, 14, "chat__summary-icon"), parts, body: [callList(run.calls)] },
-    opened,
-    openKey,
-  );
+  // The calls are listed once the run is opened: a long turn's run is drawn
+  // again as each call joins it.
+  const list = element("ul", "chat__tools-calls");
+  const row = foldedRow({ icon: glyph(iconWrench, 14, "chat__summary-icon"), parts, body: [list] }, opened, openKey);
+  const listed = () => {
+    if (row instanceof HTMLDetailsElement && row.open && !list.hasChildNodes()) fillCalls(list, run.calls);
+  };
+  listed();
+  row.addEventListener("toggle", listed);
   row.classList.add("chat__tools");
   return row;
 }

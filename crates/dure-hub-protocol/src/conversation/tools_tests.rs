@@ -281,13 +281,28 @@ fn an_answer_reads_without_calls_and_past_calls_it_cannot_read() {
         "hub_conversation_version": 1,
         "outcome": "transcript",
         "entries": [{"role": "agent", "text": "hi"}],
-        "tools": [{"after_entries": 1, "id": "c", "name": "Bash", "state": "paused"}],
+        "tools": [
+            {"after_entries": 1, "id": "c", "name": "Bash", "state": "paused"},
+            {"after_entries": null, "id": "d", "name": "Read", "state": "completed"},
+            {"after_entries": 1, "id": "e", "state": "completed"},
+            {"after_entries": 1, "id": "f", "name": "Edit", "state": "failed"}
+        ],
         "tool_results": "not a list",
         "history_complete": true
     });
     let read: HubConversationTranscriptResult = serde_json::from_value(later).unwrap();
     assert_eq!(read.entries.len(), 1);
-    assert_eq!(read.tools[0].state, AgentChatToolState::Unknown);
+    // Each call reads on its own: one it cannot read leaves the others.
+    assert_eq!(
+        read.tools
+            .iter()
+            .map(|tool| (tool.id.as_str(), tool.state))
+            .collect::<Vec<_>>(),
+        [
+            ("c", AgentChatToolState::Unknown),
+            ("f", AgentChatToolState::Failed)
+        ]
+    );
     assert!(read.tool_results.is_empty());
 }
 

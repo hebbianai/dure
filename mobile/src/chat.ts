@@ -568,8 +568,8 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
 export type ChatLine = ChatRow | ToolRun;
 
 /**
- * The chat's lines, from the newest answer folded in. Entries become rows one
- * for one; empty messages are left out. A compaction is a row whatever its text, which is then the command the
+ * The chat's lines. Entries become rows one for one; empty messages are left
+ * out. A compaction is a row whatever its text, which is then the command the
  * person typed for it (`ConversationEntry::summary`). A person's message
  * shows the images it names in place of their `[Image #N]` tokens
  * (`presentImages`), and lists the files a composer attached by path, whose
@@ -578,8 +578,8 @@ export type ChatLine = ChatRow | ToolRun;
  * other shows by name. Between the rows, each run of the tool calls made
  * there is one line (`placeCalls`).
  */
-export function chatLines({ entries, tools = [], cursor }: Pick<ChatTranscript, "entries" | "tools" | "cursor">): ChatLine[] {
-  return placeCalls(entries, tools, cursor?.turn_open !== false, chatRow);
+export function chatLines({ entries, tools = [] }: Pick<ChatTranscript, "entries" | "tools">): ChatLine[] {
+  return placeCalls(entries, tools, chatRow);
 }
 
 function chatRow(entry: ConversationEntry): ChatRow | undefined {
