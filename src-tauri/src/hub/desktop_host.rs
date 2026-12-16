@@ -22,7 +22,7 @@ use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
-    RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
+    CatalogError, RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -129,14 +129,37 @@ fn paste_within(
         expected_fence: fence.clone(),
         image: image.clone(),
     };
-    match stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within) {
+    settle(
+        stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within),
+        || paste_by_upload(host, fence, image, picture, until),
+    )
+}
+
+/// The most of a gateway's own refusal a paste's answer carries.
+const GATEWAY_REASON_CHARS: usize = 200;
+
+/// What a paste comes to from the box gateway's answer: that answer; the
+/// app's upload and route (`by_upload`) for a gateway that predates pastes;
+/// otherwise a refusal naming what failed in a few words, never a command's
+/// output, so it fits the answer's frame.
+fn settle(
+    staged: Result<SessionFileResult, CatalogError>,
+    by_upload: impl FnOnce() -> SessionFileResult,
+) -> SessionFileResult {
+    match staged {
         Ok(answer) => answer,
-        Err(error) if error.is_unsupported_protocol_version() => {
-            paste_by_upload(host, fence, image, picture, until)
-        }
-        Err(error) => {
-            SessionFileResult::refused(format!("The server did not take the picture ({error})"))
-        }
+        Err(error) if error.is_unsupported_protocol_version() => by_upload(),
+        Err(CatalogError::Refused { message, .. }) => SessionFileResult::refused(format!(
+            "The server did not take the picture: {}",
+            message
+                .chars()
+                .take(GATEWAY_REASON_CHARS)
+                .collect::<String>()
+        )),
+        Err(error) => SessionFileResult::refused(format!(
+            "The server did not take the picture ({})",
+            error.code()
+        )),
     }
 }
 
@@ -161,17 +184,27 @@ fn paste_by_upload(
     };
     let file_name = format!("pasted-image.{}", kind.extension());
     let (picture, fence) = (picture.to_vec(), fence.clone());
-    let (answered, answer) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let pasted = crate::dropped_files::paste_on_remote_box(
+    answered_by(until, move || {
+        crate::dropped_files::paste_on_remote_box(
             opts,
             &file_name,
             picture,
             &fence.session_id,
             &fence.workspace_id,
             &fence.terminal_epoch,
-        );
-        let _ = answered.send(pasted);
+        )
+    })
+}
+
+/// The path `pasting` answers by `until`, or why not as a route refuses it.
+/// A paste that takes longer goes on by itself on its own thread.
+fn answered_by(
+    until: Instant,
+    pasting: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> SessionFileResult {
+    let (answered, answer) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = answered.send(pasting());
     });
     match answer.recv_timeout(until.saturating_duration_since(Instant::now())) {
         Ok(Ok(path)) => SessionFileResult::Saved { path },
@@ -353,3 +386,7 @@ fn transport_failure(
         message: error.message().to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "desktop_host_tests.rs"]
+mod tests;
