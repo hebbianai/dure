@@ -2515,3 +2515,242 @@ async fn real_backends_are_told_apart_by_place_and_generation_not_by_name() {
         "client_link_relay_same_backend"
     );
 }
+
+/// `dure profiles remove` recording `profiles` as taken out, as the CLI
+/// writes its record beside the catalog (#2202): a new file renamed into
+/// place.
+fn record_removals(home: &Path, profiles: &[&str]) {
+    let removals: Vec<Value> = profiles
+        .iter()
+        .zip(1_i64..)
+        .map(|(profile, at)| json!({ "profileId": profile, "removedAtMs": at }))
+        .collect();
+    let written = home.join(".backend-profile-removals-fixture.tmp");
+    dure_backend_client::test_support::write_owner_file(
+        &written,
+        json!({
+            "schemaVersion": 1,
+            "kind": "dure.backend_profile_removals",
+            "removals": removals,
+        })
+        .to_string()
+        .as_bytes(),
+        false,
+    );
+    std::fs::rename(
+        written,
+        home.join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE),
+    )
+    .unwrap();
+}
+
+/// The removals still waiting in the record.
+fn pending_removals(home: &Path) -> Vec<String> {
+    dure_backend_client::profile_removals::profile_removals(home)
+        .unwrap()
+        .into_iter()
+        .map(|removal| removal.profile_id)
+        .collect()
+}
+
+/// What holds where a link or a relay looks: the profiles whose consent
+/// holds, and whether the relay from `remote-a` to `remote-b` does.
+async fn holding_now(state: &ServiceState) -> (Vec<String>, bool) {
+    let mut profiles: Vec<String> = crate::client_link::holding_consents(state)
+        .await
+        .into_iter()
+        .map(|consent| consent.profile_id)
+        .collect();
+    profiles.sort();
+    let relay = crate::client_link::holding_relay(state, "remote-a", "remote-b")
+        .await
+        .unwrap()
+        .is_some();
+    (profiles, relay)
+}
+
+/// `remote-a` and `remote-b` with consent, and the relay from one to the
+/// other.
+async fn consents_and_relay(state: &ServiceState) {
+    profiles_on_two_hosts(state);
+    give(state, put("remote-a", Some(HOST))).await.unwrap();
+    give(state, put("remote-b", Some(GPU))).await.unwrap();
+    give_relay(state, "remote-a", "remote-b", Some(GPU))
+        .await
+        .unwrap();
+    assert_eq!(
+        holding_now(state).await,
+        (vec!["remote-a".to_owned(), "remote-b".to_owned()], true)
+    );
+}
+
+/// A profile removed while this backend runs drops its consent and every
+/// relay to or from it, the way a withdrawal does: added again under the
+/// same ID, pointing where it did and pinning what it did, before anything
+/// read the consents meanwhile, it starts with none (#2202).
+#[tokio::test]
+async fn a_profile_removed_and_added_again_as_it_was_starts_without_consent_or_relay() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    consents_and_relay(&state).await;
+    let mut gpu = remote_profile("remote-b", false);
+    gpu["transport"]["host"] = json!(GPU);
+    let local = local_profile(&state.home.join("backend.sock"));
+    record_removals(&state.home, &["remote-a"]);
+    replace_catalog_profiles(&state.home, vec![local.clone(), gpu.clone()]);
+    // Nothing holds for it from the moment it is recorded.
+    assert_eq!(
+        holding_now(&state).await,
+        (vec!["remote-b".to_owned()], false)
+    );
+    // Added again as it was, with nothing read in between: only the
+    // record says it went.
+    replace_catalog_profiles(
+        &state.home,
+        vec![local, remote_profile("remote-a", false), gpu],
+    );
+    assert_eq!(
+        holding_now(&state).await,
+        (vec!["remote-b".to_owned()], false)
+    );
+    let list = listed(&state).await;
+    assert_eq!(list["consents"].as_array().unwrap().len(), 1);
+    assert_eq!(list["consents"][0]["consent"]["profileId"], "remote-b");
+    assert_eq!(list["relays"], json!([]));
+    assert_eq!(pending_removals(&state.home), Vec::<String>::new());
+    assert!(!holds(&state, "remote-a").await);
+    // A consent given again holds.
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert!(holds(&state, "remote-a").await);
+}
+
+/// Removals recorded while no consent is kept are taken out at the next
+/// read, key or none: the record doesn't fill up for someone who never gave
+/// one (#2202).
+#[tokio::test]
+async fn removals_with_no_consent_kept_are_taken_out_at_the_next_read() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    profiles_on_two_hosts(&state);
+    record_removals(&state.home, &["remote-a", "remote-b"]);
+    assert_eq!(listed(&state).await["consents"], json!([]));
+    assert_eq!(pending_removals(&state.home), Vec::<String>::new());
+}
+
+/// A profile removed and added again as it was while this backend was down
+/// finds its record waiting: its old consent and relays never hold again,
+/// and a consent given after the record is handled holds (#2202).
+#[tokio::test]
+async fn a_profile_removed_and_added_again_while_the_backend_was_down_starts_without_consent() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    consents_and_relay(&state).await;
+    // The catalog this backend reads back is the one it had: only the
+    // record says what happened meanwhile.
+    record_removals(&state.home, &["remote-a"]);
+    assert_eq!(
+        holding_now(&state).await,
+        (vec!["remote-b".to_owned()], false)
+    );
+    let list = listed(&state).await;
+    let profiles: Vec<&Value> = list["consents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["consent"]["profileId"])
+        .collect();
+    assert_eq!(profiles, [&json!("remote-b")]);
+    assert_eq!(list["relays"], json!([]));
+    assert_eq!(pending_removals(&state.home), Vec::<String>::new());
+    // Given again while another removal waits: that one is handled, this
+    // one holds.
+    record_removals(&state.home, &["remote-b"]);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert_eq!(pending_removals(&state.home), Vec::<String>::new());
+    assert_eq!(
+        holding_now(&state).await,
+        (vec!["remote-a".to_owned()], false)
+    );
+}
+
+/// A record of removed profiles this backend can't read holds every consent
+/// and relay back: none holds, each says why, and none is recorded until the
+/// record is repaired. A withdrawal still goes, retiring the key as without
+/// one, so a saved copy of its row never holds again (#2202).
+#[tokio::test]
+async fn a_record_of_removals_that_cant_be_read_holds_every_consent_back() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    consents_and_relay(&state).await;
+    dure_backend_client::test_support::write_owner_file(
+        &state
+            .home
+            .join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE),
+        b"{\"schemaVersion\":1,\"kind\":\"dure.backend_profile_removals\",\"removals\":[{",
+        false,
+    );
+    assert_eq!(holding_now(&state).await, (Vec::new(), false));
+    let list = listed(&state).await;
+    for row in list["consents"].as_array().unwrap() {
+        assert_eq!(row["holds"], false);
+        assert_eq!(row["lapsed"], "removals_unreadable");
+    }
+    assert_eq!(list["consents"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        relays(&state).await,
+        [("remote-a>remote-b".to_owned(), false)]
+    );
+    assert_eq!(
+        refused(give(&state, put("remote-a", Some(HOST))).await),
+        "client_link_removals_unreadable"
+    );
+    assert_eq!(
+        refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
+        "client_link_removals_unreadable"
+    );
+    let removed = link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-b" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["othersStopped"], true);
+    assert_eq!(rows(&state).await.len(), 1);
+}
+
+/// The repair drops every consent and relay consent and empties the record,
+/// so no consent from before holds, whatever the record named; one given
+/// afterwards holds (#2202).
+#[tokio::test]
+async fn the_repair_drops_every_consent_and_empties_the_record() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    consents_and_relay(&state).await;
+    let path = state
+        .home
+        .join(dure_backend_client::profile_removals::PROFILE_REMOVALS_FILE);
+    dure_backend_client::test_support::write_owner_file(&path, b"not a record", false);
+    let reset = link_request(
+        &state,
+        "client_link.consents.reset",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset["removed"], true);
+    assert_eq!(rows(&state).await, []);
+    assert_eq!(state.store.client_link_relay_consents().await.unwrap(), []);
+    assert_eq!(pending_removals(&state.home), Vec::<String>::new());
+    assert_eq!(holding_now(&state).await, (Vec::new(), false));
+    let list = listed(&state).await;
+    assert_eq!(list["consents"], json!([]));
+    assert_eq!(list["relays"], json!([]));
+    // Nothing left to repair: it says so.
+    let again = link_request(
+        &state,
+        "client_link.consents.reset",
+        json!({ "schemaVersion": 1 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(again["removed"], false);
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+    assert!(holds(&state, "remote-a").await);
+}

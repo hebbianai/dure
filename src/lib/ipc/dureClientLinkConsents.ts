@@ -42,12 +42,18 @@ export interface ClientLinkStateV1 {
 }
 
 /** Why a consent no longer holds, as the backend says it. */
-type ClientLinkLapse = "moved" | "terminal" | "unconfirmed";
+type ClientLinkLapse =
+	| "moved"
+	| "terminal"
+	| "unconfirmed"
+	/** The backend can't read its record of removed profiles (#2202). */
+	| "removals_unreadable";
 
 const LAPSES: ReadonlySet<string> = new Set([
 	"moved",
 	"terminal",
 	"unconfirmed",
+	"removals_unreadable",
 ]);
 
 /** One profile's consent: what it opens up, how and when it was given,

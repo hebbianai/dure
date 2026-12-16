@@ -1,0 +1,1213 @@
+{
+  "accepted": {
+    "record": {
+      "schemaVersion": 1,
+      "kind": "dure.backend_profile_removals",
+      "removals": [
+        {
+          "profileId": "build-box",
+          "removedAtMs": 1765900000000
+        },
+        {
+          "profileId": "gpu-box",
+          "removedAtMs": 0
+        }
+      ]
+    },
+    "removals": [
+      {
+        "profileId": "build-box",
+        "removedAtMs": 1765900000000
+      },
+      {
+        "profileId": "gpu-box",
+        "removedAtMs": 0
+      }
+    ]
+  },
+  "refused": [
+    {
+      "name": "not JSON",
+      "source": "{not json"
+    },
+    {
+      "name": "a later schema",
+      "record": {
+        "schemaVersion": 2,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1765900000000
+          },
+          {
+            "profileId": "gpu-box",
+            "removedAtMs": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "another kind",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_hosts",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1765900000000
+          },
+          {
+            "profileId": "gpu-box",
+            "removedAtMs": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "an unknown field",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1765900000000
+          },
+          {
+            "profileId": "gpu-box",
+            "removedAtMs": 0
+          }
+        ],
+        "extra": true
+      }
+    },
+    {
+      "name": "an unknown field in a removal",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1,
+            "host": "build-box"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no removals list",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals"
+      }
+    },
+    {
+      "name": "an invalid profile ID",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "../build-box",
+            "removedAtMs": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty profile ID",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "",
+            "removedAtMs": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a negative time",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": -1
+          }
+        ]
+      }
+    },
+    {
+      "name": "a time that isn't a whole number",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "one profile twice",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "build-box",
+            "removedAtMs": 1
+          },
+          {
+            "profileId": "build-box",
+            "removedAtMs": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "more removals than the cap",
+      "record": {
+        "schemaVersion": 1,
+        "kind": "dure.backend_profile_removals",
+        "removals": [
+          {
+            "profileId": "p0",
+            "removedAtMs": 0
+          },
+          {
+            "profileId": "p1",
+            "removedAtMs": 1
+          },
+          {
+            "profileId": "p2",
+            "removedAtMs": 2
+          },
+          {
+            "profileId": "p3",
+            "removedAtMs": 3
+          },
+          {
+            "profileId": "p4",
+            "removedAtMs": 4
+          },
+          {
+            "profileId": "p5",
+            "removedAtMs": 5
+          },
+          {
+            "profileId": "p6",
+            "removedAtMs": 6
+          },
+          {
+            "profileId": "p7",
+            "removedAtMs": 7
+          },
+          {
+            "profileId": "p8",
+            "removedAtMs": 8
+          },
+          {
+            "profileId": "p9",
+            "removedAtMs": 9
+          },
+          {
+            "profileId": "p10",
+            "removedAtMs": 10
+          },
+          {
+            "profileId": "p11",
+            "removedAtMs": 11
+          },
+          {
+            "profileId": "p12",
+            "removedAtMs": 12
+          },
+          {
+            "profileId": "p13",
+            "removedAtMs": 13
+          },
+          {
+            "profileId": "p14",
+            "removedAtMs": 14
+          },
+          {
+            "profileId": "p15",
+            "removedAtMs": 15
+          },
+          {
+            "profileId": "p16",
+            "removedAtMs": 16
+          },
+          {
+            "profileId": "p17",
+            "removedAtMs": 17
+          },
+          {
+            "profileId": "p18",
+            "removedAtMs": 18
+          },
+          {
+            "profileId": "p19",
+            "removedAtMs": 19
+          },
+          {
+            "profileId": "p20",
+            "removedAtMs": 20
+          },
+          {
+            "profileId": "p21",
+            "removedAtMs": 21
+          },
+          {
+            "profileId": "p22",
+            "removedAtMs": 22
+          },
+          {
+            "profileId": "p23",
+            "removedAtMs": 23
+          },
+          {
+            "profileId": "p24",
+            "removedAtMs": 24
+          },
+          {
+            "profileId": "p25",
+            "removedAtMs": 25
+          },
+          {
+            "profileId": "p26",
+            "removedAtMs": 26
+          },
+          {
+            "profileId": "p27",
+            "removedAtMs": 27
+          },
+          {
+            "profileId": "p28",
+            "removedAtMs": 28
+          },
+          {
+            "profileId": "p29",
+            "removedAtMs": 29
+          },
+          {
+            "profileId": "p30",
+            "removedAtMs": 30
+          },
+          {
+            "profileId": "p31",
+            "removedAtMs": 31
+          },
+          {
+            "profileId": "p32",
+            "removedAtMs": 32
+          },
+          {
+            "profileId": "p33",
+            "removedAtMs": 33
+          },
+          {
+            "profileId": "p34",
+            "removedAtMs": 34
+          },
+          {
+            "profileId": "p35",
+            "removedAtMs": 35
+          },
+          {
+            "profileId": "p36",
+            "removedAtMs": 36
+          },
+          {
+            "profileId": "p37",
+            "removedAtMs": 37
+          },
+          {
+            "profileId": "p38",
+            "removedAtMs": 38
+          },
+          {
+            "profileId": "p39",
+            "removedAtMs": 39
+          },
+          {
+            "profileId": "p40",
+            "removedAtMs": 40
+          },
+          {
+            "profileId": "p41",
+            "removedAtMs": 41
+          },
+          {
+            "profileId": "p42",
+            "removedAtMs": 42
+          },
+          {
+            "profileId": "p43",
+            "removedAtMs": 43
+          },
+          {
+            "profileId": "p44",
+            "removedAtMs": 44
+          },
+          {
+            "profileId": "p45",
+            "removedAtMs": 45
+          },
+          {
+            "profileId": "p46",
+            "removedAtMs": 46
+          },
+          {
+            "profileId": "p47",
+            "removedAtMs": 47
+          },
+          {
+            "profileId": "p48",
+            "removedAtMs": 48
+          },
+          {
+            "profileId": "p49",
+            "removedAtMs": 49
+          },
+          {
+            "profileId": "p50",
+            "removedAtMs": 50
+          },
+          {
+            "profileId": "p51",
+            "removedAtMs": 51
+          },
+          {
+            "profileId": "p52",
+            "removedAtMs": 52
+          },
+          {
+            "profileId": "p53",
+            "removedAtMs": 53
+          },
+          {
+            "profileId": "p54",
+            "removedAtMs": 54
+          },
+          {
+            "profileId": "p55",
+            "removedAtMs": 55
+          },
+          {
+            "profileId": "p56",
+            "removedAtMs": 56
+          },
+          {
+            "profileId": "p57",
+            "removedAtMs": 57
+          },
+          {
+            "profileId": "p58",
+            "removedAtMs": 58
+          },
+          {
+            "profileId": "p59",
+            "removedAtMs": 59
+          },
+          {
+            "profileId": "p60",
+            "removedAtMs": 60
+          },
+          {
+            "profileId": "p61",
+            "removedAtMs": 61
+          },
+          {
+            "profileId": "p62",
+            "removedAtMs": 62
+          },
+          {
+            "profileId": "p63",
+            "removedAtMs": 63
+          },
+          {
+            "profileId": "p64",
+            "removedAtMs": 64
+          },
+          {
+            "profileId": "p65",
+            "removedAtMs": 65
+          },
+          {
+            "profileId": "p66",
+            "removedAtMs": 66
+          },
+          {
+            "profileId": "p67",
+            "removedAtMs": 67
+          },
+          {
+            "profileId": "p68",
+            "removedAtMs": 68
+          },
+          {
+            "profileId": "p69",
+            "removedAtMs": 69
+          },
+          {
+            "profileId": "p70",
+            "removedAtMs": 70
+          },
+          {
+            "profileId": "p71",
+            "removedAtMs": 71
+          },
+          {
+            "profileId": "p72",
+            "removedAtMs": 72
+          },
+          {
+            "profileId": "p73",
+            "removedAtMs": 73
+          },
+          {
+            "profileId": "p74",
+            "removedAtMs": 74
+          },
+          {
+            "profileId": "p75",
+            "removedAtMs": 75
+          },
+          {
+            "profileId": "p76",
+            "removedAtMs": 76
+          },
+          {
+            "profileId": "p77",
+            "removedAtMs": 77
+          },
+          {
+            "profileId": "p78",
+            "removedAtMs": 78
+          },
+          {
+            "profileId": "p79",
+            "removedAtMs": 79
+          },
+          {
+            "profileId": "p80",
+            "removedAtMs": 80
+          },
+          {
+            "profileId": "p81",
+            "removedAtMs": 81
+          },
+          {
+            "profileId": "p82",
+            "removedAtMs": 82
+          },
+          {
+            "profileId": "p83",
+            "removedAtMs": 83
+          },
+          {
+            "profileId": "p84",
+            "removedAtMs": 84
+          },
+          {
+            "profileId": "p85",
+            "removedAtMs": 85
+          },
+          {
+            "profileId": "p86",
+            "removedAtMs": 86
+          },
+          {
+            "profileId": "p87",
+            "removedAtMs": 87
+          },
+          {
+            "profileId": "p88",
+            "removedAtMs": 88
+          },
+          {
+            "profileId": "p89",
+            "removedAtMs": 89
+          },
+          {
+            "profileId": "p90",
+            "removedAtMs": 90
+          },
+          {
+            "profileId": "p91",
+            "removedAtMs": 91
+          },
+          {
+            "profileId": "p92",
+            "removedAtMs": 92
+          },
+          {
+            "profileId": "p93",
+            "removedAtMs": 93
+          },
+          {
+            "profileId": "p94",
+            "removedAtMs": 94
+          },
+          {
+            "profileId": "p95",
+            "removedAtMs": 95
+          },
+          {
+            "profileId": "p96",
+            "removedAtMs": 96
+          },
+          {
+            "profileId": "p97",
+            "removedAtMs": 97
+          },
+          {
+            "profileId": "p98",
+            "removedAtMs": 98
+          },
+          {
+            "profileId": "p99",
+            "removedAtMs": 99
+          },
+          {
+            "profileId": "p100",
+            "removedAtMs": 100
+          },
+          {
+            "profileId": "p101",
+            "removedAtMs": 101
+          },
+          {
+            "profileId": "p102",
+            "removedAtMs": 102
+          },
+          {
+            "profileId": "p103",
+            "removedAtMs": 103
+          },
+          {
+            "profileId": "p104",
+            "removedAtMs": 104
+          },
+          {
+            "profileId": "p105",
+            "removedAtMs": 105
+          },
+          {
+            "profileId": "p106",
+            "removedAtMs": 106
+          },
+          {
+            "profileId": "p107",
+            "removedAtMs": 107
+          },
+          {
+            "profileId": "p108",
+            "removedAtMs": 108
+          },
+          {
+            "profileId": "p109",
+            "removedAtMs": 109
+          },
+          {
+            "profileId": "p110",
+            "removedAtMs": 110
+          },
+          {
+            "profileId": "p111",
+            "removedAtMs": 111
+          },
+          {
+            "profileId": "p112",
+            "removedAtMs": 112
+          },
+          {
+            "profileId": "p113",
+            "removedAtMs": 113
+          },
+          {
+            "profileId": "p114",
+            "removedAtMs": 114
+          },
+          {
+            "profileId": "p115",
+            "removedAtMs": 115
+          },
+          {
+            "profileId": "p116",
+            "removedAtMs": 116
+          },
+          {
+            "profileId": "p117",
+            "removedAtMs": 117
+          },
+          {
+            "profileId": "p118",
+            "removedAtMs": 118
+          },
+          {
+            "profileId": "p119",
+            "removedAtMs": 119
+          },
+          {
+            "profileId": "p120",
+            "removedAtMs": 120
+          },
+          {
+            "profileId": "p121",
+            "removedAtMs": 121
+          },
+          {
+            "profileId": "p122",
+            "removedAtMs": 122
+          },
+          {
+            "profileId": "p123",
+            "removedAtMs": 123
+          },
+          {
+            "profileId": "p124",
+            "removedAtMs": 124
+          },
+          {
+            "profileId": "p125",
+            "removedAtMs": 125
+          },
+          {
+            "profileId": "p126",
+            "removedAtMs": 126
+          },
+          {
+            "profileId": "p127",
+            "removedAtMs": 127
+          },
+          {
+            "profileId": "p128",
+            "removedAtMs": 128
+          },
+          {
+            "profileId": "p129",
+            "removedAtMs": 129
+          },
+          {
+            "profileId": "p130",
+            "removedAtMs": 130
+          },
+          {
+            "profileId": "p131",
+            "removedAtMs": 131
+          },
+          {
+            "profileId": "p132",
+            "removedAtMs": 132
+          },
+          {
+            "profileId": "p133",
+            "removedAtMs": 133
+          },
+          {
+            "profileId": "p134",
+            "removedAtMs": 134
+          },
+          {
+            "profileId": "p135",
+            "removedAtMs": 135
+          },
+          {
+            "profileId": "p136",
+            "removedAtMs": 136
+          },
+          {
+            "profileId": "p137",
+            "removedAtMs": 137
+          },
+          {
+            "profileId": "p138",
+            "removedAtMs": 138
+          },
+          {
+            "profileId": "p139",
+            "removedAtMs": 139
+          },
+          {
+            "profileId": "p140",
+            "removedAtMs": 140
+          },
+          {
+            "profileId": "p141",
+            "removedAtMs": 141
+          },
+          {
+            "profileId": "p142",
+            "removedAtMs": 142
+          },
+          {
+            "profileId": "p143",
+            "removedAtMs": 143
+          },
+          {
+            "profileId": "p144",
+            "removedAtMs": 144
+          },
+          {
+            "profileId": "p145",
+            "removedAtMs": 145
+          },
+          {
+            "profileId": "p146",
+            "removedAtMs": 146
+          },
+          {
+            "profileId": "p147",
+            "removedAtMs": 147
+          },
+          {
+            "profileId": "p148",
+            "removedAtMs": 148
+          },
+          {
+            "profileId": "p149",
+            "removedAtMs": 149
+          },
+          {
+            "profileId": "p150",
+            "removedAtMs": 150
+          },
+          {
+            "profileId": "p151",
+            "removedAtMs": 151
+          },
+          {
+            "profileId": "p152",
+            "removedAtMs": 152
+          },
+          {
+            "profileId": "p153",
+            "removedAtMs": 153
+          },
+          {
+            "profileId": "p154",
+            "removedAtMs": 154
+          },
+          {
+            "profileId": "p155",
+            "removedAtMs": 155
+          },
+          {
+            "profileId": "p156",
+            "removedAtMs": 156
+          },
+          {
+            "profileId": "p157",
+            "removedAtMs": 157
+          },
+          {
+            "profileId": "p158",
+            "removedAtMs": 158
+          },
+          {
+            "profileId": "p159",
+            "removedAtMs": 159
+          },
+          {
+            "profileId": "p160",
+            "removedAtMs": 160
+          },
+          {
+            "profileId": "p161",
+            "removedAtMs": 161
+          },
+          {
+            "profileId": "p162",
+            "removedAtMs": 162
+          },
+          {
+            "profileId": "p163",
+            "removedAtMs": 163
+          },
+          {
+            "profileId": "p164",
+            "removedAtMs": 164
+          },
+          {
+            "profileId": "p165",
+            "removedAtMs": 165
+          },
+          {
+            "profileId": "p166",
+            "removedAtMs": 166
+          },
+          {
+            "profileId": "p167",
+            "removedAtMs": 167
+          },
+          {
+            "profileId": "p168",
+            "removedAtMs": 168
+          },
+          {
+            "profileId": "p169",
+            "removedAtMs": 169
+          },
+          {
+            "profileId": "p170",
+            "removedAtMs": 170
+          },
+          {
+            "profileId": "p171",
+            "removedAtMs": 171
+          },
+          {
+            "profileId": "p172",
+            "removedAtMs": 172
+          },
+          {
+            "profileId": "p173",
+            "removedAtMs": 173
+          },
+          {
+            "profileId": "p174",
+            "removedAtMs": 174
+          },
+          {
+            "profileId": "p175",
+            "removedAtMs": 175
+          },
+          {
+            "profileId": "p176",
+            "removedAtMs": 176
+          },
+          {
+            "profileId": "p177",
+            "removedAtMs": 177
+          },
+          {
+            "profileId": "p178",
+            "removedAtMs": 178
+          },
+          {
+            "profileId": "p179",
+            "removedAtMs": 179
+          },
+          {
+            "profileId": "p180",
+            "removedAtMs": 180
+          },
+          {
+            "profileId": "p181",
+            "removedAtMs": 181
+          },
+          {
+            "profileId": "p182",
+            "removedAtMs": 182
+          },
+          {
+            "profileId": "p183",
+            "removedAtMs": 183
+          },
+          {
+            "profileId": "p184",
+            "removedAtMs": 184
+          },
+          {
+            "profileId": "p185",
+            "removedAtMs": 185
+          },
+          {
+            "profileId": "p186",
+            "removedAtMs": 186
+          },
+          {
+            "profileId": "p187",
+            "removedAtMs": 187
+          },
+          {
+            "profileId": "p188",
+            "removedAtMs": 188
+          },
+          {
+            "profileId": "p189",
+            "removedAtMs": 189
+          },
+          {
+            "profileId": "p190",
+            "removedAtMs": 190
+          },
+          {
+            "profileId": "p191",
+            "removedAtMs": 191
+          },
+          {
+            "profileId": "p192",
+            "removedAtMs": 192
+          },
+          {
+            "profileId": "p193",
+            "removedAtMs": 193
+          },
+          {
+            "profileId": "p194",
+            "removedAtMs": 194
+          },
+          {
+            "profileId": "p195",
+            "removedAtMs": 195
+          },
+          {
+            "profileId": "p196",
+            "removedAtMs": 196
+          },
+          {
+            "profileId": "p197",
+            "removedAtMs": 197
+          },
+          {
+            "profileId": "p198",
+            "removedAtMs": 198
+          },
+          {
+            "profileId": "p199",
+            "removedAtMs": 199
+          },
+          {
+            "profileId": "p200",
+            "removedAtMs": 200
+          },
+          {
+            "profileId": "p201",
+            "removedAtMs": 201
+          },
+          {
+            "profileId": "p202",
+            "removedAtMs": 202
+          },
+          {
+            "profileId": "p203",
+            "removedAtMs": 203
+          },
+          {
+            "profileId": "p204",
+            "removedAtMs": 204
+          },
+          {
+            "profileId": "p205",
+            "removedAtMs": 205
+          },
+          {
+            "profileId": "p206",
+            "removedAtMs": 206
+          },
+          {
+            "profileId": "p207",
+            "removedAtMs": 207
+          },
+          {
+            "profileId": "p208",
+            "removedAtMs": 208
+          },
+          {
+            "profileId": "p209",
+            "removedAtMs": 209
+          },
+          {
+            "profileId": "p210",
+            "removedAtMs": 210
+          },
+          {
+            "profileId": "p211",
+            "removedAtMs": 211
+          },
+          {
+            "profileId": "p212",
+            "removedAtMs": 212
+          },
+          {
+            "profileId": "p213",
+            "removedAtMs": 213
+          },
+          {
+            "profileId": "p214",
+            "removedAtMs": 214
+          },
+          {
+            "profileId": "p215",
+            "removedAtMs": 215
+          },
+          {
+            "profileId": "p216",
+            "removedAtMs": 216
+          },
+          {
+            "profileId": "p217",
+            "removedAtMs": 217
+          },
+          {
+            "profileId": "p218",
+            "removedAtMs": 218
+          },
+          {
+            "profileId": "p219",
+            "removedAtMs": 219
+          },
+          {
+            "profileId": "p220",
+            "removedAtMs": 220
+          },
+          {
+            "profileId": "p221",
+            "removedAtMs": 221
+          },
+          {
+            "profileId": "p222",
+            "removedAtMs": 222
+          },
+          {
+            "profileId": "p223",
+            "removedAtMs": 223
+          },
+          {
+            "profileId": "p224",
+            "removedAtMs": 224
+          },
+          {
+            "profileId": "p225",
+            "removedAtMs": 225
+          },
+          {
+            "profileId": "p226",
+            "removedAtMs": 226
+          },
+          {
+            "profileId": "p227",
+            "removedAtMs": 227
+          },
+          {
+            "profileId": "p228",
+            "removedAtMs": 228
+          },
+          {
+            "profileId": "p229",
+            "removedAtMs": 229
+          },
+          {
+            "profileId": "p230",
+            "removedAtMs": 230
+          },
+          {
+            "profileId": "p231",
+            "removedAtMs": 231
+          },
+          {
+            "profileId": "p232",
+            "removedAtMs": 232
+          },
+          {
+            "profileId": "p233",
+            "removedAtMs": 233
+          },
+          {
+            "profileId": "p234",
+            "removedAtMs": 234
+          },
+          {
+            "profileId": "p235",
+            "removedAtMs": 235
+          },
+          {
+            "profileId": "p236",
+            "removedAtMs": 236
+          },
+          {
+            "profileId": "p237",
+            "removedAtMs": 237
+          },
+          {
+            "profileId": "p238",
+            "removedAtMs": 238
+          },
+          {
+            "profileId": "p239",
+            "removedAtMs": 239
+          },
+          {
+            "profileId": "p240",
+            "removedAtMs": 240
+          },
+          {
+            "profileId": "p241",
+            "removedAtMs": 241
+          },
+          {
+            "profileId": "p242",
+            "removedAtMs": 242
+          },
+          {
+            "profileId": "p243",
+            "removedAtMs": 243
+          },
+          {
+            "profileId": "p244",
+            "removedAtMs": 244
+          },
+          {
+            "profileId": "p245",
+            "removedAtMs": 245
+          },
+          {
+            "profileId": "p246",
+            "removedAtMs": 246
+          },
+          {
+            "profileId": "p247",
+            "removedAtMs": 247
+          },
+          {
+            "profileId": "p248",
+            "removedAtMs": 248
+          },
+          {
+            "profileId": "p249",
+            "removedAtMs": 249
+          },
+          {
+            "profileId": "p250",
+            "removedAtMs": 250
+          },
+          {
+            "profileId": "p251",
+            "removedAtMs": 251
+          },
+          {
+            "profileId": "p252",
+            "removedAtMs": 252
+          },
+          {
+            "profileId": "p253",
+            "removedAtMs": 253
+          },
+          {
+            "profileId": "p254",
+            "removedAtMs": 254
+          },
+          {
+            "profileId": "p255",
+            "removedAtMs": 255
+          },
+          {
+            "profileId": "p256",
+            "removedAtMs": 256
+          }
+        ]
+      }
+    }
+  ]
+}

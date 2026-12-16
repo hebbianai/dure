@@ -32,6 +32,7 @@ import {
   backendSshRoutesSource,
   parseBackendSshRoutes,
 } from "./backend-ssh-routes.mjs";
+import { recordProfileRemoval } from "./backend-profile-removals.mjs";
 import { pinnedKeyCount } from "./backend-ssh-options.mjs";
 import { replaceOwnerStateFile } from "./local-backend.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
@@ -42,7 +43,8 @@ import { readOwnerFile } from "./owner-file-read.mjs";
 // backend-ssh-routes.json, the app SSH Host it is the backend of in
 // backend-hosts.json, and the host keys it pins in
 // backend-ssh/<ID>.known_hosts. `dure profiles add` writes them and
-// `dure profiles remove` takes them out. Each file is read as an owner-only
+// `dure profiles remove` takes them out, recording the profile's removal
+// first in backend-profile-removals.json (backend-profile-removals.mjs). Each file is read as an owner-only
 // file and replaced by a rename only while it still holds what was read.
 //
 // The app writes the pinned host keys itself, under its own trust lock, from
@@ -322,9 +324,10 @@ export async function persistProfile(
   return { ...written, hostLinked };
 }
 
-/** Take profile `profileId`'s entry out of the catalog. The last one takes
- * the catalog with it, as before any profile was added. Answers whether the
- * catalog held it. */
+/** Take profile `profileId`'s entry out of the catalog, once its removal is
+ * recorded: the consents this computer's backend keeps for it never hold
+ * again. The last one takes the catalog with it, as before any profile was
+ * added. Answers whether the catalog held it. */
 function removeProfileEntry(catalogPath, profileId) {
   const source = readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES);
   if (source === null) return false;
@@ -333,6 +336,7 @@ function removeProfileEntry(catalogPath, profileId) {
   );
   if (!existing) return false;
   if (existing.transport.kind !== "ssh") fail("backend_profiles_remove_not_ssh");
+  recordProfileRemoval(dirname(catalogPath), profileId);
   const document = JSON.parse(source);
   const profiles = document.profiles.filter((candidate) => candidate.id !== profileId);
   if (profiles.length > 0) {
@@ -341,6 +345,15 @@ function removeProfileEntry(catalogPath, profileId) {
     unlinkSync(catalogPath);
   } else {
     fail("backend_profiles_config_changed");
+  }
+  // Recorded again once it is gone: a consent given while it was being
+  // removed, which the backend kept as it handled the first record, is
+  // dropped too. The first record already holds everything given before, so
+  // a failure here changes nothing that removal promised.
+  try {
+    recordProfileRemoval(dirname(catalogPath), profileId);
+  } catch {
+    // The first record stands.
   }
   return true;
 }

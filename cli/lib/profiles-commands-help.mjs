@@ -49,6 +49,11 @@ export const PROFILES_COMMANDS = Object.freeze({
       usage: ["dure profiles messages <A> relay <B> [on | off]"],
       summary: ["Show, give or withdraw your consent to relays from agents on A to agents on B"],
     },
+    {
+      name: "messages",
+      usage: ["dure profiles messages --reset"],
+      summary: ["Drop every consent to messages and every relay, and start the record of removed profiles again"],
+    },
   ],
   notes: [
     { about: ["add"], text: APP_SSH_HOST_ID_SOURCE },
@@ -95,7 +100,13 @@ not delivered, as is what is held when B or the relay is withdrawn. Withdrawing
 A stops reading A: what A holds waits there until it expires, or until A is
 turned on again, when it is reported not delivered. A relay reaches an agent at
 most once while B's record of it lasts: this computer keeps what became of it as
-soon as B answers, and B finds one it was given before.`,
+soon as B answers, and B finds one it was given before.
+
+Removing a profile with dure profiles remove drops its consent and every relay
+to or from it, even while this computer's backend is down: added again under
+the same ID, it starts with none. Should this computer's backend be unable to
+read its record of removed profiles, no consent or relay holds until you run
+dure profiles messages --reset, which drops them all so you give each again.`,
     },
   ],
 });

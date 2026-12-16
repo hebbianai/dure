@@ -46,9 +46,41 @@ describe("dure profiles messages", () => {
   it("reads its words", () => {
     expect(parseProfileMessagesArgs(["build-box"])).toEqual({ profileId: "build-box", action: "show", scope: "introduced" });
     expect(parseProfileMessagesArgs(["build-box", "on", "--scope", "any"])).toEqual({ profileId: "build-box", action: "on", scope: "any" });
-    for (const bad of [[], ["build-box", "maybe"], ["build-box", "off", "--scope", "any"], ["build-box", "on", "--scope", "all"]]) {
+    expect(parseProfileMessagesArgs(["--reset"])).toEqual({ action: "reset" });
+    for (const bad of [[], ["build-box", "maybe"], ["build-box", "off", "--scope", "any"], ["build-box", "on", "--scope", "all"],
+      ["--reset", "build-box"], ["build-box", "--reset"]]) {
       expect(() => parseProfileMessagesArgs(bad), bad.join(" ")).toThrow(/Usage/);
     }
+  });
+
+  it("drops every consent and relay with --reset, and says what it did (#2202)", async () => {
+    for (const [removed, said] of [
+      [true, "Every consent to messages and every relay is dropped, and the record of removed backend profiles starts " +
+        "again. Give each one again with dure profiles messages <ID> on.\n"],
+      [false, "No consent to messages or relay was kept. The record of removed backend profiles starts again.\n"],
+    ]) {
+      const reset = run(["--reset"], { request: vi.fn(async () => ({ result: { removed } })) });
+      await expect(reset.result).resolves.toBe(0);
+      expect(sent(reset.request)).toEqual([{
+        operation: "client_link.consents.reset", body: { schemaVersion: 1 }, requiredCapabilities: [CLIENT_LINK_CAPABILITY],
+      }]);
+      expect(reset.output).toEqual([said]);
+    }
+  });
+
+  it("says when its record of removed profiles holds every consent back, and names the repair (#2202)", async () => {
+    const shown = run(["build-box"], { consents: [{ consent, holds: false, lapsed: "removals_unreadable" }] });
+    await shown.result;
+    expect(shown.output.join("")).toBe(
+      "Consent to messages from agents on build-box for the agents this computer introduced to it was given at a " +
+      `terminal on ${new Date(consent.grantedAtMs).toISOString()}, but no longer holds: this computer's backend can't ` +
+      "read its record of removed backend profiles, so no consent holds. Run dure profiles messages --reset to drop " +
+      "every consent and relay and start that record again, then give it again.\n");
+    const unwritable = run(["build-box", "off"], { request: vi.fn(async () => {
+      throw new BackendTransportError("backend_transport_remote_error", { details: { code: "client_link_removals_unwritable" } });
+    }) });
+    await expect(unwritable.result).rejects.toMatchObject({ code: "profile_messages_removals_unwritable",
+      message: expect.stringMatching(/^This computer's backend changed the consents but couldn't update its record/) });
   });
 
   it("says whether a consent holds, what its link does, that messages arrive as untrusted text, and withdraws it from anywhere", async () => {
@@ -146,6 +178,7 @@ describe("dure profiles messages", () => {
       ["client_link_request_invalid", "profile_messages_request_invalid"],
       ["client_link_store_failed", "profile_messages_store_failed"],
       ["client_link_key_unavailable", "profile_messages_key_unavailable"],
+      ["client_link_removals_unreadable", "profile_messages_removals_unreadable"],
       ["backend_operation_unsupported", "profile_messages_refused"],
     ]) {
       // Refused before any prompt showed: no code, and nothing to confirm.
