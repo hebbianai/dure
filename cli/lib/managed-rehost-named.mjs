@@ -92,6 +92,13 @@ export async function collectManagedRehostNamed({
       expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
       resolveBackend: async () => backend, requestBackend,
     });
+    // The restart's own target did not start: the backend parked it again.
+    if (report.error?.remoteCode === "agent_runtime_repair_required") {
+      const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
+      return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
+        error: { ...report.error, message: `The restart did not start the provider either${reason}, so nothing ` +
+          "is running now. Resume tries again; if it fails the same way, report it with dure feedback." } };
+    }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
         receipt.selectionRevision <= expectedSourceRevision) {

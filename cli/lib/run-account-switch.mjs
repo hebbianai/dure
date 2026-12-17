@@ -142,8 +142,9 @@ export async function collectRunAccountSwitch({
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
   if (report.error?.remoteCode === "agent_runtime_repair_required") {
+    const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
     return { ...applied, ok: false, state: "exited", execution: "failed",
-      error: { ...report.error, message: "The provider did not start on the new account, so nothing is running now. " +
+      error: { ...report.error, message: `The provider did not start on the new account${reason}, so nothing is running now. ` +
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
   }

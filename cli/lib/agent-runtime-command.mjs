@@ -8,6 +8,7 @@ import {
   agentRuntimeHibernateBody,
   agentRuntimeIdleConfigureBody,
   agentRuntimeRepairTarget,
+  agentRuntimeTargetFailure,
   agentRuntimeTransitionBody,
   agentRuntimeWakeBody,
   agentRuntimeWakeTarget,
@@ -227,9 +228,17 @@ export async function collectAgentRuntimeCommand({
     return { ...base, ok: true, backend: response.backend, result };
   } catch (error) {
     const refusal = withSourceBusyGuidance(backendRequestFailure(error, backend.profile));
-    return failure(action === "hibernate"
-      ? withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId })
-      : refusal);
+    if (action === "hibernate") {
+      return failure(withHibernateGuidance(refusal, { agentId, backendProfileId: base.backendProfileId }));
+    }
+    // A switch whose target did not start parks it; the runtime says why.
+    if (action === "switch" && refusal.remoteCode === "agent_runtime_repair_required") {
+      const parked = await collectAgentRuntimeCommand({ args: ["get", agentId],
+        resolveBackend: async () => backend, requestBackend });
+      const targetFailure = parked.ok ? agentRuntimeTargetFailure(parked.result) : undefined;
+      return failure(targetFailure ? { ...refusal, targetFailure } : refusal);
+    }
+    return failure(refusal);
   }
 }
 
@@ -263,6 +272,7 @@ export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
+      ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
       `Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`].join("\n");
@@ -283,7 +293,7 @@ export function formatAgentRuntimeCommand(report) {
   const profile = report.result.receipt?.authority?.interactionProfile;
   const wakeTarget = agentRuntimeWakeTarget(report.result);
   const repair = agentRuntimeRepairTarget(report.result);
-  const failure = repair && report.result.targetFailure;
+  const failure = agentRuntimeTargetFailure(report.result);
   return [
     `${report.agentId}: ${wakeTarget ? "dormant" : report.result.state ?? "stable"}${profile ? ` (${profile})` : ""}`,
     ...(report.result.stage ? [`Stage: ${report.result.stage}`] : []),
@@ -294,7 +304,7 @@ export function formatAgentRuntimeCommand(report) {
     ...(report.result.receipt?.selectionRevision ? [`Selection revision: ${report.result.receipt.selectionRevision}`] : []),
     ...(report.result.journalRevision ? [`Journal revision: ${report.result.journalRevision}`] : []),
     ...(wakeTarget ? [`Wake: ${dureCommandLine(runtimeWakeArgs(report.agentId, wakeTarget))}${backendOption}`] : []),
-    ...(failure ? [`Target failed: ${failure.kind}${failure.providerCode ? ` (${failure.providerCode})` : ""}`] : []),
+    ...(failure ? [`Target failed: ${failure}`] : []),
     ...(repair ? [`Recover: dure runs resume ${report.agentId}${backendOption}`] : []),
     ...(report.action === "switch" && profile === "structured_protocol" ? scheduledUntold(report.result.receipt) : []),
     `Request: ${report.requestId}`,

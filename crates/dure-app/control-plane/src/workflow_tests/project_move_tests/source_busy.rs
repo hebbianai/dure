@@ -4,6 +4,19 @@
 use super::*;
 
 fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: bool) {
+    write_restart_inspection(state, "codex", runtime, pending, None);
+}
+
+/// The fake Host shows the `provider`'s source as `runtime` says and, once
+/// `target` names the operation that starts it, that operation's Terminal
+/// session, ready on the same conversation.
+fn write_restart_inspection(
+    state: &mut ServiceState,
+    provider: &str,
+    runtime: Value,
+    pending: bool,
+    target: Option<&OperationIdV1>,
+) {
     let mut agent_state = json!({"terminal_epoch": "coordinator-terminal", "revision": "3",
         "observed_through_output_seq": "9", "lifecycle": "running", "activity": "waiting",
         "attention": "none", "attention_id": null, "source": "provider_event", "turn_completed_count": "1"});
@@ -11,10 +24,9 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
         .as_object_mut()
         .unwrap()
         .extend(runtime.as_object().unwrap().clone());
-    write_observed_inspection(
-        state,
+    let source = source_inspection(
+        provider,
         "ready",
-        None,
         Some(json!({
             "output_seq": "9",
             "capabilities": [hmux_session_protocol::MANAGED_PROVIDER_SCHEDULED_WORK_STOP_CAPABILITY],
@@ -23,9 +35,26 @@ fn write_runtime_inspection(state: &mut ServiceState, runtime: Value, pending: b
             "providerConversationIdentity": {"session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
                 "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance", "channel_epoch": "1",
                 "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "revision": "1",
-                "observed_through_output_seq": "9", "provider_id": "codex", "conversation_id": CONVERSATION, "source": "provider_event"}
+                "observed_through_output_seq": "9", "provider_id": provider, "conversation_id": CONVERSATION, "source": "provider_event"}
         })),
     );
+    let target = target.map_or(Value::Null, |operation| {
+        let identity = dure_app::agent_runtime_native_launch_identity_v1(operation);
+        let generation = json!({"session_id": identity.session_id, "workspace_id": "workspace-1",
+            "runner_principal": "worker-runner", "runner_instance": "worker-instance", "channel_epoch": "2",
+            "host_instance_id": "worker-host", "terminal_epoch": "worker-terminal", "provider_id": provider,
+            "conversation_id": CONVERSATION});
+        let mut target = generation.clone();
+        target.as_object_mut().unwrap().extend(
+            json!({"schema_version": 1, "session_class": "managed", "lifecycle": "ready", "health": "healthy",
+                "output_seq": "0", "providerConversationIdentity": generation})
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        target
+    });
+    write_session_inspections(state, &source, &target);
     state.hmux_identity = resolve_hmux_toolchain_identity(
         &state.hmux_identity.executable_path,
         &state.hmux_identity.runtime_executable_path,
@@ -228,54 +257,168 @@ fn scheduled_prompt() -> dure_app::AgentRuntimeScheduledPromptV1 {
         .unwrap()
 }
 
-/// The new session's first prompt names what was scheduled, and so does that
-/// of the session a person starts after the first target failed.
+/// A restart over scheduled prompts never puts its notice on the new
+/// session's command line, which Claude refuses (#2431): the Host types it as
+/// the session's first prompt once the provider can take it, and here holds
+/// it. A target that did not start was told nothing, and the Resume that
+/// restarts the Agent as it was carries the same notice the same way.
 #[tokio::test]
-async fn the_next_terminal_session_is_told_what_was_scheduled_after_a_failed_one_too() {
-    let (_root, _destination, mut state, launcher) = setup(vec![
-        LaunchOutcome::Reject("fixture_target_rejected"),
-        LaunchOutcome::Reject("fixture_target_rejected"),
-    ])
-    .await;
-    write_runtime_inspection(&mut state, only_scheduled(), false);
-    let _ = agent_runtime_transition_apply::apply(
-        &state,
-        "scheduled-told",
-        switch_to(AgentInteractionProfileV1::NativeCli),
-    )
-    .await;
-    let admitted = active_switch(&state).await.unwrap();
-    let mut stopped = state
-        .store
-        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
-            schema_version: 1,
-            operation_id: admitted.intent.operation_id.clone(),
-            expected_journal_revision: admitted.journal_revision,
-            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            advanced_at_ms: admitted.updated_at_ms,
-        })
+async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_line() {
+    for provider in ["claude", "codex"] {
+        let (_root, _destination, mut state, launcher) = setup_provider(
+            vec![
+                LaunchOutcome::Reject("fixture_target_rejected"),
+                LaunchOutcome::Succeed,
+            ],
+            provider,
+        )
+        .await;
+        let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+            true,
+        )]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, provider, only_scheduled(), false, None);
+        // A restart on the same account, with another model.
+        let switch = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
+                effort: None,
+                permission_mode: None,
+            }),
+            ..switch_to(AgentInteractionProfileV1::NativeCli)
+        };
+        let _ =
+            agent_runtime_transition_apply::apply(&state, "scheduled-told", switch.clone()).await;
+        let admitted = active_switch(&state).await.unwrap();
+        assert_eq!(admitted.intent.pending_scheduled_prompts, Some(Vec::new()));
+        let stopped = state
+            .store
+            .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: admitted.intent.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                advanced_at_ms: admitted.updated_at_ms,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            agent_runtime_transition_apply::drive_locked(&state, stopped)
+                .await
+                .unwrap(),
+            agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
+        ));
+        let parked = active_switch(&state).await.unwrap();
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 1, "{provider}: {:?}", parked.target_failure);
+        assert_eq!(launches[0].initial_prompt, None, "{provider}");
+        assert!(deliverer.requests().is_empty(), "{provider}");
+
+        // `dure runs resume` replaces the failed change with its source.
+        let (resumed, _) = dure_app::agent_runtime_transition_identity("scheduled-resume").unwrap();
+        write_restart_inspection(
+            &mut state,
+            provider,
+            only_scheduled(),
+            false,
+            Some(&resumed),
+        );
+        let receipt = agent_runtime_transition_apply::apply(
+            &state,
+            "scheduled-resume",
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                expected_operation_id: Some(admitted.intent.operation_id.clone()),
+                target_launch_selection: None,
+                ..switch
+            },
+        )
         .await
         .unwrap();
-    stopped.intent.pending_scheduled_prompts = Some(vec![scheduled_prompt()]);
-    assert!(matches!(
-        agent_runtime_transition_apply::drive_locked(&state, stopped)
-            .await
-            .unwrap(),
-        agent_runtime_transition_apply::TransitionDriveOutcome::RepairRequired
-    ));
-    let told = launcher.requests()[0].initial_prompt.clone().unwrap();
-    assert!(told.contains("e5a8992b (41 * * * *, recurring)"), "{told}");
+        let receipt = serde_json::to_value(&receipt).unwrap();
+        assert_eq!(
+            receipt["providerConversationRef"], CONVERSATION,
+            "{receipt}"
+        );
+        assert_eq!(receipt["scheduledBeforeRestart"], json!([]), "{receipt}");
+        let launches = launcher.requests();
+        assert_eq!(launches.len(), 2, "{provider}");
+        assert_eq!(launches[1].initial_prompt, None, "{provider}");
+        let told = deliverer.requests();
+        assert_eq!(told.len(), 1, "{provider}");
+        assert_eq!(
+            told[0].intent,
+            dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+        );
+        assert_eq!(told[0].session.session_id, launches[1].session_id);
+        assert!(
+            told[0]
+                .handoff
+                .contains("Any cron job you had scheduled carried over."),
+            "{}",
+            told[0].handoff
+        );
+    }
+}
 
-    let _ = agent_runtime_transition_apply::apply(
-        &state,
-        "scheduled-told-again",
-        switch_to(AgentInteractionProfileV1::NativeCli),
+/// A notice the Host neither wrote nor holds is left in the new session's
+/// inbox, which wakes it to read it, so it still learns what carried over.
+#[tokio::test]
+async fn a_notice_the_host_could_not_take_is_left_in_the_sessions_inbox() {
+    let (_root, mut state, _launcher, deliverer) = fixture_with_delivery(
+        Vec::new(),
+        vec![
+            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+            DeliveryOutcome::Succeed,
+        ],
     )
     .await;
-    let successor = active_switch(&state).await.unwrap();
-    assert_ne!(successor.intent.operation_id, admitted.intent.operation_id);
-    assert_eq!(successor.intent.pending_scheduled_prompts, Some(Vec::new()));
-    assert!(launcher.requests()[1].initial_prompt.is_some());
+    make_fixture_mutation_authority(&mut state);
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let session = WorkflowSessionGenerationV1 {
+        session_id: "coordinator-session".into(),
+        workspace_id: "coordinator-workspace".into(),
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        runner_principal: "coordinator-runner".into(),
+        runner_instance: "coordinator-instance".into(),
+        channel_epoch: "1".into(),
+        host_instance_id: "coordinator-host".into(),
+        terminal_epoch: "coordinator-terminal".into(),
+    };
+    let operation = OperationIdV1::new("runtime-transition-inbox-fallback").unwrap();
+    agent_runtime_transition_apply::send_successor_prompt(
+        &state,
+        &[scheduled_prompt()],
+        &RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+        &session,
+        &operation,
+    )
+    .await;
+    let ids = agent_runtime_transition_apply::inbox_message_ids(&operation);
+    let message = super::super::child_result_delivery_tests::parent_message(
+        &state,
+        &context,
+        &ids.interaction_id,
+    )
+    .await;
+    assert_eq!(message["kind"], "message", "{message}");
+    assert_eq!(
+        message["common"]["title"],
+        "Your cron jobs carried over to this session"
+    );
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(body.contains("e5a8992b (41 * * * *, recurring)"), "{body}");
+    let sent = deliverer.requests();
+    assert_eq!(sent.len(), 2, "the session is woken to read it");
+    assert_eq!(
+        sent[0].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    assert_ne!(
+        sent[1].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
 }
 
 /// Commits `admitted` through the journal, without a Host: its target is a

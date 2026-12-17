@@ -20,6 +20,7 @@ use hmux_client::{
 use sha2::{Digest, Sha256};
 use tokio::time::{Instant, sleep};
 
+use super::successor_prompt::send_successor_prompt;
 use super::{
     HmuxSessionInspection, RuntimeWorkspaceError, ServiceState, TargetStartFailure, advance,
     clock_at_least, inspect_native_source, quiescent_stop_identity, runtime_workspace,
@@ -776,11 +777,8 @@ pub(super) async fn start_target(
             provider.resume_arguments,
             &transition.intent.target_execution_profile,
         ),
-        initial_prompt: transition
-            .intent
-            .pending_scheduled_prompts
-            .as_deref()
-            .map(super::scheduled_prompts_notice),
+        // Sent once the target runs (`send_successor_prompt`).
+        initial_prompt: None,
         working_directory,
         prelaunch_command: None,
         first_run_prompts: provider.first_run_prompts,
@@ -935,6 +933,16 @@ pub(super) async fn start_target(
             .await);
         }
     };
+    if let Some(scheduled) = transition.intent.pending_scheduled_prompts.as_deref() {
+        send_successor_prompt(
+            state,
+            scheduled,
+            &launch.runtime_kind_id,
+            &session,
+            target_attempt_operation_id(transition),
+        )
+        .await;
+    }
     state
         .store
         .upsert_agent_checkpoint_binding_authority(&authority)
