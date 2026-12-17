@@ -63,6 +63,11 @@ export function agentRuntimeTransitionStatePatch(
 					...state.agentRuntimeLaunchPresentation,
 					[current.id]: launchPresentation,
 				};
+	// A committed runtime replaces any change that was parked for repair.
+	const agentRuntimeRepair = omitRecord(
+		state.agentRuntimeRepair,
+		current.id,
+	);
 	const currentProfile = current.interactionProfile?.kind ?? "native_cli";
 	const retiredSessionId =
 		currentProfile !== transition.interactionProfile ||
@@ -72,25 +77,30 @@ export function agentRuntimeTransitionStatePatch(
 			: undefined;
 	const retiredProjection = retiredSessionId
 		? {
-				sessionAgentRuntimeObservers: omitSessionRecord(
+				sessionAgentRuntimeObservers: omitRecord(
 					state.sessionAgentRuntimeObservers,
 					retiredSessionId,
 				),
-				sessionAgentRuntimeState: omitSessionRecord(
+				sessionAgentRuntimeState: omitRecord(
 					state.sessionAgentRuntimeState,
 					retiredSessionId,
 				),
-				sessionCwd: omitSessionRecord(state.sessionCwd, retiredSessionId),
-				sessionAgent: omitSessionRecord(state.sessionAgent, retiredSessionId),
-				sessionTitle: omitSessionRecord(state.sessionTitle, retiredSessionId),
-				sessionActivity: omitSessionRecord(
+				sessionCwd: omitRecord(state.sessionCwd, retiredSessionId),
+				sessionAgent: omitRecord(state.sessionAgent, retiredSessionId),
+				sessionTitle: omitRecord(state.sessionTitle, retiredSessionId),
+				sessionActivity: omitRecord(
 					state.sessionActivity,
 					retiredSessionId,
 				),
 			}
 		: {};
 	if (transition.interactionProfile !== "native_cli") {
-		return { agents, agentRuntimeLaunchPresentation, ...retiredProjection };
+		return {
+			agents,
+			agentRuntimeLaunchPresentation,
+			agentRuntimeRepair,
+			...retiredProjection,
+		};
 	}
 	const sessionCwd = {
 		...state.sessionCwd,
@@ -101,6 +111,7 @@ export function agentRuntimeTransitionStatePatch(
 	return {
 		agents,
 		agentRuntimeLaunchPresentation,
+		agentRuntimeRepair,
 		...retiredProjection,
 		sessionCwd,
 		...(sameSelection
@@ -114,9 +125,9 @@ export function agentRuntimeTransitionStatePatch(
 	};
 }
 
-function omitSessionRecord<T>(record: Record<string, T>, sessionId: string) {
-	if (!(sessionId in record)) return record;
+function omitRecord<T>(record: Record<string, T>, key: string) {
+	if (!(key in record)) return record;
 	const next = { ...record };
-	delete next[sessionId];
+	delete next[key];
 	return next;
 }

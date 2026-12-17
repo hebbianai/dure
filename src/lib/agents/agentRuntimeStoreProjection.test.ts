@@ -43,6 +43,40 @@ describe("agent runtime store projection", () => {
 		expect({ ...committed, ...late }).toEqual(committed);
 	});
 
+	it("clears the change parked for repair when a runtime commits", () => {
+		const current = agentFixture({ sessionId: "session-old" });
+		const routeAuthority = testDureBackendRouteAuthority(
+			"backend-a",
+			"generation-a",
+		);
+		const state = {
+			...useStore.getState(),
+			agents: [current],
+			agentRuntimeLaunchPresentation: {},
+			agentRuntimeRepair: {
+				[current.id]: {
+					operationId: "switch-1",
+					providerCode: "codex_app_server_credential_unavailable",
+					routeAuthority,
+				},
+				"agent-other": {
+					operationId: "switch-2",
+					providerCode: "launch_failed",
+					routeAuthority,
+				},
+			},
+		};
+		const patch = agentRuntimeTransitionStatePatch(
+			state,
+			current,
+			{ ...current, sessionId: "session-new" },
+			transition("session-new", 4),
+		);
+		expect(Object.keys(patch.agentRuntimeRepair ?? {})).toEqual([
+			"agent-other",
+		]);
+	});
+
 	it("does not replay a committed snapshot over later user choices", () => {
 		const current = agentFixture({ sessionId: "session-new" });
 		const state = {

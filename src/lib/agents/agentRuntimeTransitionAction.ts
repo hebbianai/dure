@@ -22,6 +22,10 @@ import {
 	inspectSelectedAgentRuntimeProjection,
 	inspectStructuredAgentRuntimeProjection,
 } from "@/lib/agents/agentRuntimeProjectionRecovery";
+import {
+	type AgentRuntimeRepair,
+	agentRuntimeRepair,
+} from "@/lib/agents/agentRuntimeRepair";
 import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agentRuntimeRepairCredentialPreparation";
 import {
 	type AgentRuntimeRepairExecutionTargetV1,
@@ -403,6 +407,44 @@ export function switchAgentRuntimeCredential(
 	});
 }
 
+/** Restarts an Agent whose runtime change was parked for repair as it was
+ * before that change: its account, mode, launch settings and conversation.
+ * Input queued for it starts once it runs. `dure runs resume` runs the same
+ * repair. A repair that fails can park again under its own operation, which
+ * is recorded for the next Resume. */
+export async function resumeAgentRuntimeRepair(
+	agentId: string,
+	repair: AgentRuntimeRepair,
+): Promise<void> {
+	try {
+		await transitionAgentRuntime({
+			agentId,
+			targetInteractionProfile: "preserve",
+			expectedOperationId: repair.operationId,
+			expectedRouteAuthority: repair.routeAuthority,
+		});
+	} catch (error) {
+		await createDureAgentRuntimeClient({
+			profileId: repair.routeAuthority.profileId,
+		})
+			.inspectExact(agentId, repair.routeAuthority)
+			.then(
+				(observed) =>
+					recordAgentRuntimeRepair(agentId, agentRuntimeRepair(observed)),
+				() => {},
+			);
+		throw error;
+	}
+}
+
+function recordAgentRuntimeRepair(
+	agentId: string,
+	repair: AgentRuntimeRepair | undefined,
+) {
+	if (getAgentById(agentId))
+		useStore.getState().setAgentRuntimeRepair(agentId, repair);
+}
+
 type AgentRuntimeInspection = (
 	| DureAgentRuntimeInspectResultV1
 	| DureAgentRuntimeProjectionInspectResultV1
@@ -452,6 +494,7 @@ export const recoverStructuredAgentRuntimeProjection =
 		project: (agentId, observation) => {
 			projectAgentRuntimeTransition(agentId, observation);
 		},
+		observeRepair: recordAgentRuntimeRepair,
 		currentOwnerKey: (agentId) => {
 			const agent = getAgentById(agentId);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;

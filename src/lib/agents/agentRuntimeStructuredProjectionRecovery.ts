@@ -1,4 +1,8 @@
 import { observeRuntimeConvergence } from "@/lib/agents/agentRuntimeConvergence";
+import {
+	type AgentRuntimeRepair,
+	agentRuntimeRepair,
+} from "@/lib/agents/agentRuntimeRepair";
 import type {
 	StructuredAgentRuntimeProjectionGenerationV1,
 	StructuredAgentRuntimeProjectionSourceV1,
@@ -90,6 +94,9 @@ interface StructuredAgentRuntimeProjectionRecoveryDependencies {
 		agentId: string,
 		observation: StableStructuredRuntimeObservation,
 	): void;
+	/** Records the runtime change an inspection shows parked for repair, or
+	 * that none is. */
+	observeRepair(agentId: string, repair: AgentRuntimeRepair | undefined): void;
 	currentOwnerKey(agentId: string): string | undefined;
 }
 
@@ -283,11 +290,20 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 	): RecoveredStructuredAgentRuntimeProjection | undefined => {
 		const { source } = state;
 		if (
-			observation?.state !== "stable" ||
+			!observation ||
 			observation.agentId !== source.agentId ||
 			observation.backendProfileId !== source.backendProfileId ||
 			!dependencies.isCurrentSource(source)
 		) {
+			return undefined;
+		}
+		if (observation.state !== "stable") {
+			// Not stable: a change in progress, or one parked for repair,
+			// which runs nothing until a person resumes it.
+			dependencies.observeRepair(
+				source.agentId,
+				agentRuntimeRepair(observation),
+			);
 			return undefined;
 		}
 		const candidate = projectionAuthority(observation);
@@ -299,6 +315,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 			candidate,
 		);
 		if (comparison === "stale") return undefined;
+		dependencies.observeRepair(source.agentId, undefined);
 		if (comparison === "advance") {
 			dependencies.project(source.agentId, observation);
 		}

@@ -38,6 +38,7 @@ import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { openSelect } from "@/test/select";
 
 const mocks = vi.hoisted(() => ({
+	resumeRepair: vi.fn(),
 	launch: {
 		ownerKey: "fixture-runtime",
 		loaded: true,
@@ -54,6 +55,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 afterEach(() => chatInputLatency.resetMeasurements());
+vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
+	resumeAgentRuntimeRepair: mocks.resumeRepair,
+}));
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 	readText: vi.fn(async () => ""),
 }));
@@ -1250,6 +1254,93 @@ describe("ChatComposer after its provider exited", () => {
 			}
 		},
 	);
+});
+
+describe("ChatComposer while a runtime change is parked for repair", () => {
+	const repair = {
+		operationId: "switch-1",
+		providerCode: "codex_app_server_credential_unavailable",
+		routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+	};
+	beforeEach(() => {
+		mocks.resumeRepair.mockReset();
+		useStore.setState({ agentRuntimeRepair: { "agent-1": repair } });
+	});
+	afterEach(() => {
+		cleanup();
+		useStore.setState({ agentRuntimeRepair: {}, chatDrafts: {} });
+	});
+
+	it("says nothing runs and why, offers its Resume in place of the exit's, and says queued messages wait for it", async () => {
+		const value = exitedSession('{"code":143,"signal":null}');
+		value.queuedMessages = [
+			{ clientMessageId: "queue-1", sequence: 1, preview: "continue" },
+		];
+		render(<ChatComposer session={value} disabled={false} />);
+		expect(screen.getByText(t("agents.chat.runtimeRepair"))).toBeTruthy();
+		expect(screen.getByText(repair.providerCode)).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.providerExited"))).toBeNull();
+		expect(screen.getByText(t("agents.chat.queuedUntilResumed"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+			);
+		});
+		expect(mocks.resumeRepair).toHaveBeenCalledWith("agent-1", repair);
+		expect(value.resumeProvider).not.toHaveBeenCalled();
+
+		act(() => useStore.setState({ agentRuntimeRepair: {} }));
+		expect(screen.queryByText(t("agents.chat.runtimeRepair"))).toBeNull();
+		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+	});
+
+	it("waits on a running Resume and says why one did not restart the session", async () => {
+		let reject!: (error: unknown) => void;
+		mocks.resumeRepair.mockImplementation(
+			() =>
+				new Promise<void>((_, fail) => {
+					reject = fail;
+				}),
+		);
+		render(<ChatComposer session={session("codex")} disabled={false} />);
+		await act(async () => {
+			fireEvent.click(
+				screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+			);
+		});
+		const pending = screen.getByRole("button", {
+			name: t("agents.chat.resumingSession"),
+		}) as HTMLButtonElement;
+		expect(pending.disabled).toBe(true);
+
+		await act(async () => {
+			reject(
+				new DureBackendRequestError(
+					"agent_runtime_repair_required",
+					"The provider did not start on its previous account",
+					{ kind: "operation", disposition: "terminal" },
+				),
+			);
+		});
+		expect(
+			screen.getByText(
+				t("agents.chat.resumeFailed", {
+					reason: "The provider did not start on its previous account",
+				}),
+			),
+		).toBeTruthy();
+		expect(screen.getByText("agent_runtime_repair_required")).toBeTruthy();
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.chat.resumeSession"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(false);
+	});
 });
 
 describe("ChatComposer launch-selection controls", () => {

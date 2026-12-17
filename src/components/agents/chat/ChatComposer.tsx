@@ -4,6 +4,7 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
+import { ChatRuntimeRepairNotice } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
@@ -41,6 +42,7 @@ import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
+import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
@@ -190,6 +192,12 @@ export function ChatComposer({
 				providerResume: session.providerResume,
 			}),
 		[rows, runtime, session.providerResume],
+	);
+	// A change to the runtime, such as an account switch, did not start it:
+	// nothing runs until its Resume, which replaces the exit's.
+	const runtimeRepair = useAgentRuntimeRepair(identity.agentId);
+	const queuedHint = t(
+		runtimeRepair ? "agents.chat.queuedUntilResumed" : "agents.chat.queuedHint",
 	);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
@@ -535,17 +543,24 @@ export function ChatComposer({
 			}
 			header={
 				<>
-					{providerExit && (
-						<ChatProviderExitNotice
-							exit={providerExit}
-							session={session}
-							disabled={
-								disabled ||
-								replacementInFlight ||
-								session.phase !== "ready" ||
-								session.reconnecting
-							}
+					{runtimeRepair ? (
+						<ChatRuntimeRepairNotice
+							view={runtimeRepair}
+							disabled={disabled || replacementInFlight}
 						/>
+					) : (
+						providerExit && (
+							<ChatProviderExitNotice
+								exit={providerExit}
+								session={session}
+								disabled={
+									disabled ||
+									replacementInFlight ||
+									session.phase !== "ready" ||
+									session.reconnecting
+								}
+							/>
+						)
 					)}
 					{queueRows.length > 0 && (
 						<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
@@ -626,9 +641,9 @@ export function ChatComposer({
 							    label, and the hint keeps truncating first. */}
 							{session.queuedMessages.length > 0 && (
 								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
-									<Titled title={t("agents.chat.queuedHint")}>
+									<Titled title={queuedHint}>
 										<span className="min-w-0 flex-1 truncate">
-											{t("agents.chat.queuedHint")}
+											{queuedHint}
 										</span>
 									</Titled>
 									{"activeTurn" in session && session.activeTurn && (

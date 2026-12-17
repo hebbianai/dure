@@ -82,6 +82,7 @@ describe("structured runtime projection recovery", () => {
 			inspect,
 			isCurrentSource: () => true,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-2",
 		});
 		const source = {
@@ -117,6 +118,7 @@ describe("structured runtime projection recovery", () => {
 			inspect,
 			isCurrentSource: () => true,
 			project: vi.fn(),
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-2",
 		});
 		const source = {
@@ -148,6 +150,7 @@ describe("structured runtime projection recovery", () => {
 				),
 			isCurrentSource: () => true,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-current",
 		});
 		const source = {
@@ -208,6 +211,7 @@ describe("structured runtime projection recovery", () => {
 			inspect,
 			isCurrentSource: () => true,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-native-1",
 		});
 
@@ -261,6 +265,7 @@ describe("structured runtime projection recovery", () => {
 			inspect,
 			isCurrentSource: () => true,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-1",
 		});
 		const attach = new AbortController();
@@ -307,6 +312,7 @@ describe("structured runtime projection recovery", () => {
 			project: (_agentId, observation) => {
 				projected.push(observation.selectionRevision);
 			},
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-1",
 		});
 		const source = {
@@ -338,6 +344,7 @@ describe("structured runtime projection recovery", () => {
 				}),
 			isCurrentSource: () => current,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-1",
 		});
 		const pending = recover(
@@ -368,6 +375,7 @@ describe("structured runtime projection recovery", () => {
 			isCurrentSource: (source) =>
 				source.interactionSessionId === currentInteractionSessionId,
 			project,
+			observeRepair: vi.fn(),
 			currentOwnerKey: () => "owner-1",
 		});
 		const source = (interactionSessionId: string) => ({
@@ -387,5 +395,78 @@ describe("structured runtime projection recovery", () => {
 				([, observation]) => observation.selectionRevision,
 			),
 		).toEqual([3, 1, 1]);
+	});
+
+	it("records a runtime change parked for repair and forgets it once the runtime is back", async () => {
+		const parked = {
+			state: "repair_required" as const,
+			agentId: "agent-1",
+			operationId: "switch-1",
+			journalRevision: 3,
+			targetInteractionProfile: "structured_protocol" as const,
+			targetExecutionProfile: { kind: "provider_default" as const },
+			failureKind: "credential_unavailable" as const,
+			providerCode: "codex_app_server_credential_unavailable",
+			backend: routeAuthority.backend,
+			backendProfileId: routeAuthority.profileId,
+			routeAuthority,
+		};
+		const inspect = vi
+			.fn()
+			.mockResolvedValueOnce(parked)
+			.mockResolvedValueOnce(stable(3));
+		const project = vi.fn();
+		const observeRepair = vi.fn();
+		const recover = createStructuredAgentRuntimeProjectionRecovery({
+			inspect,
+			isCurrentSource: () => true,
+			project,
+			observeRepair,
+			currentOwnerKey: () => "owner-1",
+		});
+		const source = {
+			agentId: "agent-1",
+			backendProfileId: "local",
+			interactionSessionId: "interaction-1",
+		};
+
+		await expect(
+			recover(source, {
+				kind: "initial_attach",
+				signal: new AbortController().signal,
+			}),
+		).resolves.toBeUndefined();
+		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", {
+			operationId: "switch-1",
+			providerCode: "codex_app_server_credential_unavailable",
+			routeAuthority,
+		});
+		expect(project).not.toHaveBeenCalled();
+
+		await expect(recover(source, observedGeneration(3))).resolves.toMatchObject(
+			{ selectionRevision: 3 },
+		);
+		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", undefined);
+		expect(project).toHaveBeenCalledOnce();
+	});
+
+	it("records nothing for a replaced source", async () => {
+		const observeRepair = vi.fn();
+		const recover = createStructuredAgentRuntimeProjectionRecovery({
+			inspect: async () => stable(2),
+			isCurrentSource: () => false,
+			project: vi.fn(),
+			observeRepair,
+			currentOwnerKey: () => "owner-1",
+		});
+		await recover(
+			{
+				agentId: "agent-1",
+				backendProfileId: "local",
+				interactionSessionId: "interaction-1",
+			},
+			observedGeneration(2),
+		);
+		expect(observeRepair).not.toHaveBeenCalled();
 	});
 });

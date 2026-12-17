@@ -31,7 +31,10 @@ import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { prepareAgentProjectMove } from "./agentProjectMove";
-import { transitionAgentRuntime } from "./agentRuntimeTransitionAction";
+import {
+	resumeAgentRuntimeRepair,
+	transitionAgentRuntime,
+} from "./agentRuntimeTransitionAction";
 
 const routeAuthority = testDureBackendRouteAuthority("local", "backend-1");
 const admitted = {
@@ -254,6 +257,71 @@ describe("project move uses shared repair reconciliation", () => {
 				agentId: "agent-1",
 				targetInteractionProfile: "native_cli",
 				expectedOperationId: "other-operation",
+			}),
+		).rejects.toThrow("conflict");
+		expect(mocks.transition).not.toHaveBeenCalled();
+	});
+});
+
+describe("Resume of a runtime change parked for repair", () => {
+	const parked = {
+		...admitted,
+		state: "repair_required",
+		failureKind: "launch_failed",
+		providerCode: "codex_app_server_launch_failed",
+	} as const;
+	const repair = {
+		operationId: parked.operationId,
+		providerCode: parked.providerCode,
+		routeAuthority,
+	};
+	beforeEach(() => {
+		useStore.setState({ agentRuntimeRepair: {} });
+		mocks.inspect.mockResolvedValue(parked);
+		mocks.inspectTransitionIntent.mockResolvedValue({ ...intent, ...parked });
+	});
+
+	it("restarts the Agent as it was before the change, as dure runs resume does", async () => {
+		mocks.transition.mockResolvedValue({
+			...result,
+			interactionProfile: intent.sourceInteractionProfile,
+			executionProfile: intent.sourceExecutionProfile,
+			launchSelection: intent.sourceLaunchSelection,
+		});
+		await resumeAgentRuntimeRepair("agent-1", repair);
+		expect(mocks.transition).toHaveBeenCalledOnce();
+		expect(mocks.transition).toHaveBeenCalledWith({
+			agentId: "agent-1",
+			targetInteractionProfile: intent.sourceInteractionProfile,
+			expectedSourceRevision: intent.sourceSelectionRevision,
+			expectedOperationId: parked.operationId,
+			targetExecutionProfile: intent.sourceExecutionProfile,
+			targetLaunchSelection: intent.sourceLaunchSelection,
+			routeAuthority,
+		});
+	});
+
+	it("records the change a failed Resume parked, so the next Resume names it", async () => {
+		const failure = new Error("agent_runtime_repair_required");
+		const parkedAgain = { ...parked, operationId: "repair-2" };
+		mocks.transition.mockImplementationOnce(async () => {
+			mocks.inspect.mockResolvedValue(parkedAgain);
+			throw failure;
+		});
+		await expect(resumeAgentRuntimeRepair("agent-1", repair)).rejects.toBe(
+			failure,
+		);
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toEqual({
+			...repair,
+			operationId: "repair-2",
+		});
+	});
+
+	it("submits nothing when the parked change is no longer the one shown", async () => {
+		await expect(
+			resumeAgentRuntimeRepair("agent-1", {
+				...repair,
+				operationId: "other-operation",
 			}),
 		).rejects.toThrow("conflict");
 		expect(mocks.transition).not.toHaveBeenCalled();

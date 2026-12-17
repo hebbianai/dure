@@ -65,6 +65,7 @@ describe("settleDurableAppState", () => {
 			chatDrafts: {},
 			chatDraftMoves: {},
 			agentRuntimeLaunchPresentation: { "agent-1": "working" },
+			agentRuntimeRepair: { "agent-1": { operationId: "switch-1" } },
 			diffComments: { "agent-1": [] },
 			gitStatuses: { "agent-1": [] },
 			gitStatusErrors: { "agent-1": "error" },
@@ -84,6 +85,7 @@ describe("settleDurableAppState", () => {
 			expect.objectContaining({ id: "agent-1", sessionId: "session-new" }),
 		]);
 		expect(fixture.state.agentActivity).toEqual({});
+		expect(fixture.state.agentRuntimeRepair).toEqual({});
 		expect(fixture.state.sessionTitle).toEqual({});
 		expect(fixture.state.sessionAgentRuntimeObservers).toEqual({});
 		expect(fixture.state.detected).toEqual({});
