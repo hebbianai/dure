@@ -41,29 +41,6 @@ export interface QuickDispatchIntentFailureV1 {
 	code: string;
 	message: string;
 	atMs: number;
-	/** Set when the agent already started and replaying the dispatch risks
-	 *  sending the initial prompt twice (e.g. `prompt_delivery_uncertain`). */
-	doNotReplay?: true;
-}
-
-const NON_RETRYABLE_QUICK_DISPATCH_FAILURE_CODES = new Set([
-	"agent_run_prompt_uncertain",
-	"agent_spawn_prompt_uncertain",
-	"agent_spawn_prompt_unanswered",
-	"agent_spawn_prompt_behind_workspace_trust",
-	"agent_spawn_prompt_behind_login",
-	"agent_spawn_prompt_behind_code_mode",
-	"agent_spawn_prompt_held",
-]);
-
-/** Whether the quick-dispatch banner may offer "Try again" for this failure.
- *  False when the agent already started with an unconfirmed prompt. */
-export function canRetryQuickDispatchFailure(
-	failure: QuickDispatchIntentFailureV1 | undefined,
-): boolean {
-	if (!failure) return true;
-	if (failure.doNotReplay) return false;
-	return !NON_RETRYABLE_QUICK_DISPATCH_FAILURE_CODES.has(failure.code);
 }
 
 export interface QuickDispatchRemoteTarget {
@@ -209,16 +186,10 @@ function validFailure(value: unknown): value is QuickDispatchIntentFailureV1 {
 	const candidate = record(value);
 	return (
 		!!candidate &&
-		exactKeys(candidate, [
-			"code",
-			"message",
-			"atMs",
-			...(candidate.doNotReplay === undefined ? [] : ["doNotReplay"]),
-		]) &&
+		exactKeys(candidate, ["code", "message", "atMs"]) &&
 		boundedText(candidate.code, 256) &&
 		boundedText(candidate.message, 4096) &&
-		nonNegativeInteger(candidate.atMs) &&
-		(candidate.doNotReplay === undefined || candidate.doNotReplay === true)
+		nonNegativeInteger(candidate.atMs)
 	);
 }
 

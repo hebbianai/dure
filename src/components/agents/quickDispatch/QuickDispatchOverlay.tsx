@@ -60,7 +60,6 @@ import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { resolveQuickDispatchProject, quickDispatchRemoteTarget } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import {
 	beginQuickDispatchIntent,
-	canRetryQuickDispatchFailure,
 	completeQuickDispatchIntent,
 	newQuickDispatchIntentId,
 	type QuickDispatchIntentV1,
@@ -783,9 +782,6 @@ function FailedIntentRow({
 	onRetry: (intent: QuickDispatchIntentV1) => Promise<void>;
 	onDismiss: (intentId: string) => void;
 }) {
-	// An agent that already started with an unconfirmed prompt (for example,
-	// behind a folder-trust dialog) must not be re-dispatched blindly.
-	const canRetry = canRetryQuickDispatchFailure(intent.failure);
 	return (
 		<div className="flex items-start gap-3">
 			<Alert icon={false} className="flex-1">
@@ -793,11 +789,9 @@ function FailedIntentRow({
 					message: intent.failure?.message ?? "",
 				})}
 			</Alert>
-			{canRetry && (
-				<Button type="button" variant="ghost" size="xs" disabled={retrying} onClick={() => void onRetry(intent)}>
-					{t("common.retry")}
-				</Button>
-			)}
+			<Button type="button" variant="ghost" size="xs" disabled={retrying} onClick={() => void onRetry(intent)}>
+				{t("common.retry")}
+			</Button>
 			<button
 				type="button"
 				className="shrink-0 text-meta text-destructive underline underline-offset-2"
