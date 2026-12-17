@@ -17,11 +17,9 @@
  * on a slow interval while the chat is visible. Each ask echoes the previous
  * cursor, so the computer answers `unchanged` cheaply when nothing moved.
  *
- * While the agent works and the chat is shown, a computer that can follow the
- * transcript (`watch`) tells the chat each time it grows, and the chat asks
- * with its cursor: the answer holds only what was appended, so the
- * conversation follows the agent as it writes (`hubWatch.ts`). An idle agent
- * or a hidden chat holds no watch.
+ * While the agent works and the chat is shown, a computer's watch tells it
+ * each time the transcript grows, or a server hands it each answer on one
+ * stream (`chatSchedule.ts`): what was appended shows as the agent writes.
  *
  * A queued prompt (see `chatQueue.ts`) is delivered whenever the runtime
  * reports the agent idle with no attention, or working where the computer
@@ -48,7 +46,6 @@ import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork"
 import {
   type ApprovalAnswer,
   agentReadiness,
-  applyTranscriptAnswer,
   attentionNotice,
   approvalAnswerProblem,
   approvalButtons,
@@ -59,6 +56,7 @@ import {
   chatRows,
   completedTurns,
   promptAdmission,
+  applyAnswerFrom,
   refreshMark,
   type SentPrompt,
   sendsNow,
@@ -89,23 +87,18 @@ import {
   settleDelivery,
 } from "./chatQueue";
 import { chatLogRow } from "./chatLogRow";
+import { type ChatWatchSources, createChatSchedule } from "./chatSchedule";
 import { messageRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
 import { agentDot, element, glyph, loader, withMessageLang } from "./dom";
-import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { createRequestPresses } from "./requestPress";
 import { holdSentPictures } from "./sentPictures";
-import type {
-  AgentPromptAnswer,
-  ConversationCursor,
-  ConversationTranscriptAnswer,
-  WatchNotice,
-} from "./ipc";
+import type { AgentPromptAnswer, ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 
-export interface ChatViewOptions {
+export interface ChatViewOptions extends ChatWatchSources {
   /** `chatQueue.queueKey` of this session. */
   readonly queueKey: string;
   /** The provider process the catalog named, until a transcript names one. */
@@ -162,12 +155,6 @@ export interface ChatViewOptions {
   readonly readImage?: AskImage;
   /** How an image's viewer takes the platform's Back while it is open. */
   readonly holdBack?: (close: () => void) => () => void;
-  /**
-   * Be told when the transcript grows (`ipc.hubConversationWatch`): resolves
-   * with the function that stops the watch. Given only when the catalog entry
-   * carries `chat_watch`; without it the chat asks on its interval.
-   */
-  readonly watch?: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
 }
 
 export interface ChatController {
@@ -220,7 +207,6 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let again: { force: boolean } | undefined;
   let visible = false;
   let disposed = false;
-  let timer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   /**
    * The retry floor came due after a "not now". It stays due until a delivery
@@ -580,12 +566,26 @@ export function createChatView(options: ChatViewOptions): ChatController {
   let lastWorking: boolean | undefined;
   const agentWorking = () => runtime?.lifecycle === "running" && runtime.activity === "working";
 
-  const watcher = options.watch
-    ? createHubWatch({ open: options.watch, changed: () => void refresh() })
-    : undefined;
+  const schedule = createChatSchedule(
+    { pollMs, watch: options.watch, follow: options.follow },
+    { shown: () => transcript, refresh: () => void refresh(), tick: () => void refreshBackground(), offer },
+  );
   /** Watch the conversation shown while the agent works and the chat is shown. */
-  const holdWatch = () =>
-    watcher?.hold(visible && !disposed && !fallback && agentWorking() ? transcript?.conversationId : undefined);
+  const holdWatch = () => schedule.hold(visible && !disposed && !fallback && agentWorking());
+
+  /** A streamed answer, read on from `from`; one during the chat's own read is read again after it. */
+  function offer(answer: ConversationTranscriptAnswer, from: ConversationCursor | undefined): void {
+    if (disposed || fallback) return;
+    if (fetching) again = { force: again?.force ?? false };
+    else applyAnswer(answer, from, transcript);
+  }
+
+  /** Show `answer`, read on from `from`, over `previous` (none for a whole read); one that cannot join reads again. */
+  function applyAnswer(answer: ConversationTranscriptAnswer, from?: ConversationCursor, previous?: ChatTranscript): void {
+    const step = applyAnswerFrom(previous, answer, from);
+    if (step.kind === "read") void refresh();
+    else applyStep(step);
+  }
 
   const paintBackground = () => {
     const view =
@@ -684,9 +684,10 @@ export function createChatView(options: ChatViewOptions): ChatController {
     }
     fetching = true;
     try {
-      const answer = await options.fetch(force ? undefined : transcript?.cursor);
+      const after = force ? undefined : transcript?.cursor;
+      const answer = await options.fetch(after);
       silentCloses = 0;
-      if (!disposed) applyStep(applyTranscriptAnswer(force ? undefined : transcript, answer));
+      if (!disposed) applyAnswer(answer, after, force ? undefined : transcript);
     } catch (error) {
       const failed = transcriptFailure(error, silentCloses);
       silentCloses = failed.silentCloses;
@@ -825,19 +826,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
   send.addEventListener("click", submit);
   input.addEventListener("input", composerChanged);
 
-  function startPolling(): void {
-    if (timer !== undefined || disposed || fallback) return;
-    timer = setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      void refresh();
-      void refreshBackground();
-    }, pollMs);
-  }
-
-  function stopPolling(): void {
-    if (timer !== undefined) clearInterval(timer);
-    timer = undefined;
-  }
+  const startPolling = () => schedule.poll(!disposed && !fallback);
+  const stopPolling = () => schedule.poll(false);
 
   paint(true);
 

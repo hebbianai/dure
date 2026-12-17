@@ -1123,7 +1123,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
 }
 
 #[tokio::test]
-async fn schema_eighty_migrates_for_admitted_superseded_transition() {
+async fn schema_eighty_one_migrates_for_admitted_superseded_transition() {
     let temp_dir = TempDir::new().unwrap();
     let path = database_path(&temp_dir);
     let store = initialized_store(&path).await;
@@ -1132,12 +1132,12 @@ async fn schema_eighty_migrates_for_admitted_superseded_transition() {
         .await
         .unwrap();
     let plan = intent(
-        "transition-before-v81-migration",
-        "switch-before-v81-migration",
+        "transition-before-v82-migration",
+        "switch-before-v82-migration",
     );
     let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
     sqlx::query(
-        "UPDATE store_metadata SET schema_version = 80, min_reader_version = 80, min_writer_version = 80 WHERE singleton = 1",
+        "UPDATE store_metadata SET schema_version = 81, min_reader_version = 81, min_writer_version = 81 WHERE singleton = 1",
     )
     .execute(&store.pool)
     .await

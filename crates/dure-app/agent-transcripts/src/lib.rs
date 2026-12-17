@@ -15,9 +15,11 @@
 //! The roots are the caller's to give ([`TranscriptLocations`]). A host that
 //! resolves them the way the providers themselves do, from this process's
 //! environment, uses [`TranscriptLocations::from_environment`], the one place
-//! here that reads it. [`follow`] watches a transcript while it is written.
+//! here that reads it. [`follow`] watches a transcript while it is written:
+//! the process's one registry, which the reader crate owns so that a server's
+//! gateway follows with the same code.
 
-pub mod follow;
+pub use dure_provider_transcript::follow;
 
 use dure_provider_profile::background_work::{BackgroundWorkList, read_claude_background_work};
 use dure_provider_profile::transcript::{
@@ -76,6 +78,17 @@ impl TranscriptLocations {
             provider,
             conversation_id,
         )
+    }
+
+    /// The file a follow of `conversation` watches: its transcript among
+    /// these locations ([`follow::transcript_path`]).
+    pub fn file_to_follow(
+        &self,
+        conversation: &follow::FollowedConversation,
+    ) -> Result<PathBuf, follow::FollowError> {
+        follow::transcript_path(conversation, |provider, conversation_id| {
+            self.file(provider, conversation_id)
+        })
     }
 
     /// The conversation's messages.

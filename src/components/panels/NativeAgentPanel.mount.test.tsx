@@ -27,7 +27,11 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import type { Agent, SshHostConfig } from "@/types";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -98,6 +102,7 @@ vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	ensureManagedAgentRuntime: mocks.ensureLocal,
+	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
 }));
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensureRemote,
@@ -753,6 +758,97 @@ describe("NativeAgentPanel mount", () => {
 	afterEach(() => {
 		cleanup();
 		vi.unstubAllEnvs();
+	});
+
+	function renderRemoteAgent(agent: Agent) {
+		const account = {
+			id: "account-remote", provider: agent.provider as "codex",
+			name: "Remote account", dir: "/credentials/codex-remote",
+		};
+		mocks.accounts = [account];
+		mocks.sshHosts = [{
+			id: "host-1", name: "Remote", host: "remote.example.test",
+			port: 22, user: "dev", auth: "auto",
+		}];
+		mocks.projectOverride = {
+			id: agent.projectId, name: "Remote project", path: agent.worktreePath,
+			kind: "ssh", sshHostId: "host-1", isRepo: false,
+		};
+		useStore.setState({ agents: [agent] });
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		return account;
+	}
+
+	it("gives Reconnect the start of an SSH session that was never created, and starts nothing on mount", async () => {
+		const agent = { ...mountedAgent(1), provider: "codex" as const };
+		renderRemoteAgent(agent);
+		const startSession = mocks.terminalAttachRecovery?.startSession;
+		expect(startSession).toBeTypeOf("function");
+		expect(mocks.ensureRemote).not.toHaveBeenCalled();
+
+		mocks.ensureRemote.mockResolvedValueOnce({ agent });
+		await act(async () => {
+			await expect(startSession?.()).resolves.toBe(true);
+		});
+		expect(mocks.ensureRemote).toHaveBeenCalledExactlyOnceWith(agent, {
+			columns: 120,
+			rows: 30,
+		});
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
+	});
+
+	it("opens the Host sign-in when that start finds no credential there", async () => {
+		const created = mountedAgent(1);
+		const agent = {
+			...created, provider: "codex" as const, credentialId: "account-remote",
+		};
+		const account = renderRemoteAgent(agent);
+		const required = new Error(
+			"remote_credential_unavailable: remote profile has no credential",
+		);
+		mocks.ensureRemote.mockRejectedValueOnce(required);
+
+		await act(async () => {
+			await expect(
+				mocks.terminalAttachRecovery?.startSession?.(),
+			).rejects.toBe(required);
+		});
+		expect(mocks.openRemoteLogin).toHaveBeenCalledExactlyOnceWith(account);
+	});
+
+	it.each([
+		["a local Agent", mountedAgent(0)],
+		[
+			"an SSH Agent whose session was created",
+			(() => {
+				const agent = mountedAgent(1);
+				return agent.runtimeBinding?.source === "ssh"
+					? { ...agent, runtimeBinding: { ...agent.runtimeBinding, stopFence: stopFenceFixture() } }
+					: agent;
+			})(),
+		],
+	])("gives Reconnect no start for %s", (_name, agent) => {
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		expect(mocks.terminalAttachRecovery).toBeDefined();
+		expect(mocks.terminalAttachRecovery?.startSession).toBeUndefined();
 	});
 
 	it("direct-attaches 32 local and SSH panes without runtime preflight", () => {

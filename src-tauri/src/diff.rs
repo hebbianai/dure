@@ -12,7 +12,7 @@ use dure_source_control::{
     is_argv_safe_sha, log_arguments, parse_log, parse_raw_numstat, Budget, Commit, FileChange,
     GitReader,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::review_budget::{REVIEW_READ_OUTPUT_LIMIT, REVIEW_READ_TIMEOUT};
 
@@ -80,7 +80,10 @@ pub struct AgentDiffReview {
     pub diff: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a review's first read captured, here or on an SSH Host
+/// (`src/lib/scm/diff/remoteDiffReview.ts`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CapturedReviewTarget {
     pub worktree_path: String,
     pub worktree_git_dir: String,

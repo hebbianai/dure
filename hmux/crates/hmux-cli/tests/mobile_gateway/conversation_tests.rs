@@ -16,6 +16,9 @@ const CONVERSATION: &str = "0b9c3c8e-7a51-4d4f-9a3e-5f0c2f3b1d01";
 /// A synthetic PNG: its signature and the header of a 960 × 540 image.
 const PNG_960_540: &str = "iVBORw0KGgoAAAANSUhEUgAAA8AAAAIcCAYAAAA=";
 
+#[path = "conversation_follow_tests.rs"]
+mod follow;
+
 struct AgentFixture {
     state: tempfile::TempDir,
     discovery_root: PathBuf,
@@ -80,12 +83,28 @@ impl AgentFixture {
         self.write_records(&records);
     }
 
+    /// Where the provider keeps the conversation: a Dure account profile.
+    fn transcript_path(&self) -> PathBuf {
+        self.home()
+            .join(".dure/accounts/claude-work/projects/-srv-project")
+            .join(format!("{CONVERSATION}.jsonl"))
+    }
+
+    /// Append records to the transcript, as the provider writes them.
+    fn append_records(&self, records: &[serde_json::Value]) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.transcript_path())
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+        file.flush().unwrap();
+    }
+
     /// Write the transcript, one record a line, and say where each starts.
     fn write_records(&self, records: &[serde_json::Value]) -> Vec<u64> {
-        let path = self
-            .home()
-            .join(".dure/accounts/claude-work/projects/-srv-project")
-            .join(format!("{CONVERSATION}.jsonl"));
+        let path = self.transcript_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut lines = String::new();
         let mut offsets = Vec::new();
@@ -272,9 +291,12 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
         fixture.descriptor.terminal_epoch
     );
     assert_eq!(answer["cursor"]["conversation_id"], CONVERSATION);
-    // This box reads the transcript whole: the cursor names no position for
-    // the phone to ask what was appended after.
-    assert_eq!(answer["cursor"].get("transcript"), None, "{answer}");
+    // The cursor names where the read ended, so a working agent's next read
+    // takes only what was appended, and the phone may follow the transcript.
+    assert!(
+        answer["cursor"]["transcript"]["offset"].as_u64().unwrap() > 0,
+        "{answer}"
+    );
 
     // The shared native reader decodes the real gateway's bytes.
     let home = fixture.home();
