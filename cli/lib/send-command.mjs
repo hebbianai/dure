@@ -94,8 +94,10 @@ waits up to --draft-wait for the draft to clear; if it remains the send fails wi
 hmux_input_draft_pending and nothing written. The draft clears when the user submits it or
 erases every typed character with Backspace; input Dure cannot count (completion, history
 recall, a word erase) stays a draft until Enter. The guard also holds while the agent
-reports a question or approval prompt it has not moved past, or shows a dialog its program
-reports open, so a message never becomes the answer only the user should give. Retry
+reports a question or approval prompt it has not moved past, shows a dialog its program
+reports open or a first-run question it asks before it starts, or has not taken the brief
+it was started with, so a message never becomes the answer only the user should give and
+never goes before that brief. Retry
 later or use --track; --ignore-draft writes anyway and should be used only when the user
 asks. A session started before the guard existed receives ordinary input, with a warning
 on stderr; restart that session to guard it. A session started before the guard covered

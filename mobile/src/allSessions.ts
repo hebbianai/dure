@@ -342,29 +342,34 @@ export type PasteRoute =
 
 /**
  * The ways a picture pasted into a session's terminal can go, the first
- * first. A computer that lists the session and saves the paste itself
- * (`paste_images`) is the only way. Otherwise a screen that came over this
- * phone's SSH asks its server first, and the computer that lists the session
- * ([`hubKnowing`]'s), else the one the screen came from, stages it by the
- * session's id: a server whose Dure CLI predates pastes gives way to it.
- * Empty when nothing would take it.
+ * first. A screen that came over this phone's SSH asks its own server first.
+ * Then the computer that lists the session ([`hubKnowing`]'s), else the one
+ * the screen came from: it saves the paste itself where its row offers it
+ * (`paste_images`), at the attached terminal, and otherwise stages it by the
+ * session's id. Only a server whose Dure CLI predates pastes gives way to the
+ * next. A computer this phone cannot reach now takes none, unless the screen
+ * came from it. Empty when nothing would take it.
  */
 export function pasteRoutes(pasted: PastedTerminal): readonly PasteRoute[] {
   // A computer that lists the session first; else a full Host's own hub the
   // screen came from, with its own row of it.
   const sessionId = pasted.session.session_id;
   const screenHub = pasted.screen?.kind === "hub" ? pasted.screen.id : undefined;
+  // The computer the screen came from still carries it, whatever its last
+  // check said.
+  const reachable = pasted.hubs.filter((hub) => hub.reachable || hub.hubId === screenHub);
   const listed =
-    listingKnowing(computers(pasted.hubs), sessionId) ??
-    listingKnowing(pasted.hubs.filter((hub) => hub.hubId === screenHub), sessionId);
-  if (listed?.session.paste_images === true) {
-    const at = { boxId: listed.session.box_id, workspaceId: listed.session.workspace_id, terminalEpoch: pasted.terminalEpoch };
-    return [{ via: "hub", hubId: listed.hubId, at }];
-  }
+    listingKnowing(computers(reachable), sessionId) ??
+    listingKnowing(reachable.filter((hub) => hub.hubId === screenHub), sessionId);
   const routes: PasteRoute[] = [];
   if (pasted.screen?.kind === "ssh") routes.push({ via: "server", serverId: pasted.screen.id });
-  const hubId = listed?.hubId ?? screenHub;
-  if (hubId !== undefined) routes.push({ via: "hub", hubId });
+  if (listed?.session.paste_images === true) {
+    const at = { boxId: listed.session.box_id, workspaceId: listed.session.workspace_id, terminalEpoch: pasted.terminalEpoch };
+    routes.push({ via: "hub", hubId: listed.hubId, at });
+  } else {
+    const hubId = listed?.hubId ?? screenHub;
+    if (hubId !== undefined) routes.push({ via: "hub", hubId });
+  }
   return routes;
 }
 

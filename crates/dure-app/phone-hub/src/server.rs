@@ -969,6 +969,21 @@ pub trait CatalogSource: Send + Sync + 'static {
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
+
+    /// Paste `picture` into the session `target` names on a remote box this
+    /// source lists (`RemoteBoxes::paste`).
+    fn remote_paste(
+        &self,
+        host: &super::layout::RemoteHost,
+        target: &super::session_file::PasteTarget,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        let _ = (host, target, image, picture);
+        dure_hub_protocol::session_file::SessionFileResult::refused(
+            "This computer reaches no server's sessions",
+        )
+    }
 }
 
 /// 이 기계의 로컬 세션.
@@ -1063,6 +1078,8 @@ impl CatalogSource for LocalSessions {
         // fails does not take their rows away.
         let chats = self.chats.list(&layout, CHAT_LIST_BUDGET);
         let remote_hosts = layout.remote_hosts.clone();
+        // Offered on a remote box's rows only by a hub whose host pastes there.
+        let takes_pastes = self.remotes.takes_pastes();
         let within =
             REMOTE_LIST_BUDGET.min(until.saturating_duration_since(std::time::Instant::now()));
         std::thread::scope(|scope| {
@@ -1150,7 +1167,10 @@ impl CatalogSource for LocalSessions {
             for (host, task) in remote {
                 match task.join() {
                     Ok(Ok(mut rows)) => {
-                        rows.iter_mut().for_each(|row| shown.present(row));
+                        rows.iter_mut().for_each(|row| {
+                            shown.present(row);
+                            row.paste_images = takes_pastes;
+                        });
                         catalog.sessions.extend(rows);
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
@@ -1179,6 +1199,16 @@ impl CatalogSource for LocalSessions {
         writable: bool,
     ) -> Result<RemoteGateway, String> {
         self.remotes.gateway(host, writable)
+    }
+
+    fn remote_paste(
+        &self,
+        host: &super::layout::RemoteHost,
+        target: &super::session_file::PasteTarget,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        self.remotes.paste(host, target, image, picture)
     }
 }
 

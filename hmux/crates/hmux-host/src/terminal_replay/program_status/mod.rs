@@ -370,7 +370,8 @@ impl TerminalReplay {
     /// dialog: had the dialog already closed, it submitted an empty prompt.
     /// One the program goes on working from may have started a turn, and a
     /// cleared or unchanged record says nothing, so neither settles it; such
-    /// work also ends a confirmation of a sign-in the person answered.
+    /// work also ends a confirmation of a sign-in the person answered. Any
+    /// change moves the start of an agent whose brief is held (`held_brief`).
     /// Nothing the provider reported changes, so semantic idle age stays put,
     /// unless the program shows the provider's own question or approval or
     /// is past it (`follow_provider_prompt`).
@@ -383,6 +384,7 @@ impl TerminalReplay {
             self.program_works_past_sign_in_confirmation();
         }
         self.program_reported_past_first_run_prompt();
+        self.held_brief_start_moved(now);
         self.program_rest_ends_queue(now);
         // The fold that raises a prompt or ends its episode publishes the
         // program's records with it.

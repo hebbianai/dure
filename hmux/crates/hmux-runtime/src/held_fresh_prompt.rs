@@ -25,9 +25,10 @@ use crate::pty_input::{InputAdmission, PtyInput, apply_pty_input, host_exiting};
 
 use super::{ServerState, lock};
 
-/// How long one pass of the held brief's wait lasts before it reads the
-/// Host again. Every admission change wakes it sooner; this only bounds the
-/// deadline arithmetic of a wait that may last as long as the session.
+/// How long one pass of the held brief's wait lasts. Every admission change
+/// wakes it sooner, and it reads the Host again at least every
+/// `RECHECK_AFTER`; this only bounds the deadline arithmetic of a wait that
+/// may last as long as the session.
 const HELD_PROMPT_PASS: Duration = Duration::from_secs(10 * 60);
 
 /// Starts the writer of a brief the Host just started to hold. When the
@@ -53,10 +54,13 @@ pub(crate) fn start_writer(
     spawned.map(drop)
 }
 
+/// Lets the brief go, and wakes the writes that waited for it to go first
+/// (`TerminalReplay::input_reserved_for_person`).
 fn release(state: &ServerState) {
     if let Ok(mut host) = lock(&state.host) {
         host.release_fresh_prompt();
     }
+    state.agent_prompt_admission.notify();
 }
 
 /// Waits until the Host admits the held brief, then writes it. A write that

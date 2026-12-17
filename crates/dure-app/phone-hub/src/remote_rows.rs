@@ -139,7 +139,39 @@ impl Known {
     }
 }
 
+impl RemoteRows {
+    /// The exact session `target` names on the box `host_id`, from the rows
+    /// that box last answered, at the terminal the phone is attached to. A
+    /// paste names its session by the row it was pasted from, so this asks
+    /// nothing and waits for nothing.
+    pub fn listed_fence(
+        &self,
+        host_id: &str,
+        target: &crate::session_file::PasteTarget,
+    ) -> Option<hmux_client::SessionFence> {
+        let boxes = self.known.lock();
+        match &boxes.get(host_id)?.last {
+            Some(Answer { rows: Ok(rows), .. }) => crate::session_file::listed_fence(rows, target),
+            _ => None,
+        }
+    }
+}
+
 impl RemoteBoxes for RemoteRows {
+    fn takes_pastes(&self) -> bool {
+        self.boxes.takes_pastes()
+    }
+
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &crate::session_file::PasteTarget,
+        image: &dure_hub_protocol::prompt_image::PromptImageHeader,
+        picture: &[u8],
+    ) -> dure_hub_protocol::session_file::SessionFileResult {
+        self.boxes.paste(host, target, image, picture)
+    }
+
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
         let mut boxes = self.known.lock();
         let remembered = boxes

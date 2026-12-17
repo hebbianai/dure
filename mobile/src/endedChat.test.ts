@@ -45,6 +45,14 @@ describe("an ended agent's last conversation", () => {
     expect(endedRead(undefined, transcript([]))).toEqual({ kind: "none" });
   });
 
+  it("shows a conversation that holds only tool calls", () => {
+    const read = endedRead(undefined, {
+      ...transcript([]),
+      tools: [{ after_entries: 0, id: "call-1", name: "Bash", state: "completed" }],
+    } as ConversationTranscriptAnswer);
+    expect(read.kind).toBe("shown");
+  });
+
   it("says the computer no longer has a session it let go of", () => {
     expect(endedRead(undefined, refused("session_not_found"))).toEqual({ kind: "gone" });
   });

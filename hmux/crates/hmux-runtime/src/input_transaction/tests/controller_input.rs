@@ -965,7 +965,7 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
             SubmitWrite::Admitted,
         ),
         #[cfg(unix)]
-        (InputAdmission::BriefResubmit, SubmitWrite::Admitted),
+        (InputAdmission::BriefResubmit, SubmitWrite::BriefResubmit),
     ] {
         for text_before_submit in [false, true] {
             assert_eq!(

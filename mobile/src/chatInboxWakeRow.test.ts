@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { chatRows } from "./chat";
+import { chatLines } from "./chat";
 import { createChatImages } from "./chatImagesView";
 import { chatLogRow } from "./chatLogRow";
+import { isToolRun } from "./chatTools";
 import type { InboxMessage } from "./conversationEntryWire";
 
 const PROMPT = "Dure inbox message: 7c1e0a9b3d55\nThis wake stands for 5 unread messages.";
@@ -13,8 +14,8 @@ describe("an inbox wake's row", () => {
     const opened = new Set<string>();
     const options = { copyText: vi.fn(async () => true), images: createChatImages(), conversationId: "c", opened };
     const logRow = (told: InboxMessage[]) => {
-      const [row] = chatRows([{ role: "user", text: PROMPT, origin: { kind: "inbox_wake", messages: 5, told } }]);
-      if (!row) throw new Error("no row");
+      const [row] = chatLines({ entries: [{ role: "user", text: PROMPT, origin: { kind: "inbox_wake", messages: 5, told } }] });
+      if (!row || isToolRun(row)) throw new Error("no row");
       return chatLogRow(row, options);
     };
     const first = logRow([message("a")]);

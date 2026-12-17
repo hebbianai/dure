@@ -326,6 +326,7 @@ function duration(ms) {
 
 const CHECK_FAILURES = {
   codex_usage_not_signed_in: "not signed in",
+  codex_usage_login_expired: "login expired",
   claude_usage_not_signed_in: "not signed in",
   claude_usage_login_expired: "login expired",
   claude_usage_login_rejected: "login refused",

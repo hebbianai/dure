@@ -122,6 +122,8 @@ fn another_conversation_is_answered_once_and_ends_the_stream() {
             provider: "claude".into(),
             conversation_id: "conversation-2".into(),
             entries: Vec::new(),
+            tools: Vec::new(),
+            tool_results: Vec::new(),
             final_response: None,
             history_complete: true,
             cursor: cursor(0),

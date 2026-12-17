@@ -744,12 +744,14 @@ test("codex usage is the backend's reading for any of the login's account IDs", 
 test("codex usage explains a full weekly window that keeps working and a failed account check", async () => {
   const { home, environment } = localAccountsFixture({ profiles: {
     "codex-full": "credential-v2-full", "codex-fresh": "credential-v2-fresh",
-    "codex-signed-out": "credential-v2-signed-out", "codex-failing": "credential-v2-failing" } });
+    "codex-signed-out": "credential-v2-signed-out", "codex-failing": "credential-v2-failing",
+    "codex-expired": "credential-v2-expired" } });
   const read = NOW - 3 * MINUTE;
   const old = NOW - 3 * DAY;
   const result = { schemaVersion: 1, policy: null, profiles: [
     codexProfile("acc-full", "credential-v2-full"), codexProfile("acc-fresh", "credential-v2-fresh"),
     codexProfile("acc-signed-out", "credential-v2-signed-out"), codexProfile("acc-failing", "credential-v2-failing"),
+    codexProfile("acc-expired", "credential-v2-expired"),
   ], logins: [
     // Codex reports only a weekly window; purchased credits continue past it.
     { credentialGeneration: "credential-v2-full", signedIn: null, usage: servedUsage({
@@ -768,22 +770,31 @@ test("codex usage explains a full weekly window that keeps working and a failed 
     { credentialGeneration: "credential-v2-failing", signedIn: null, usage: servedUsage({
       capturedAtMs: old, weekly: served(0, NOW + 4 * DAY, old), credits: { unlimited: true, balance: null },
       usageResetsAvailable: 1, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_unavailable" } }) },
+    // A stored login Codex can no longer refresh (#2379): the backend reads
+    // that check as signed out, and serves no window of a reading older
+    // than the window.
+    { credentialGeneration: "credential-v2-expired", signedIn: false, usage: servedUsage({
+      capturedAtMs: NOW - 9 * DAY, lastCheck: { checkedAtMs: NOW - 6 * MINUTE, error: "codex_usage_login_expired" } }) },
   ] };
   const run = async (args) => {
     const command = accountsCommand({ result, home, environment, args, provider: "codex" });
     assert.equal(await command.run(), true);
     return command.output.join("\n");
   };
-  assert.deepEqual((await run([])).split("\n").slice(1, 7), [
+  assert.deepEqual((await run([])).split("\n").slice(1, 9), [
     "  acc-full        codex-full        weekly 100% (resets in 4d 14h) · credits 40,147.94 · usage resets 2 · observed 3m ago",
     "  acc-fresh       codex-fresh       weekly 1% (resets in 6d 23h) · observed 3m ago",
     "  acc-signed-out  codex-signed-out  signed out · usage unknown · check failed 2m ago (not signed in)",
     "  acc-failing     codex-failing     weekly 0% (resets in 4d) · unlimited credits · usage resets 1 · observed 3d ago · " +
       "check failed 2m ago (codex_usage_unavailable)",
+    "  acc-expired     codex-expired     signed out · usage unknown · observed 9d ago · check failed 6m ago (login expired)",
     "A signed-out login stops at the provider's sign-in screen. Sign it in on this computer first:",
     "  CODEX_HOME=~/.dure/accounts/codex-signed-out codex login",
+    "  CODEX_HOME=~/.dure/accounts/codex-expired codex login",
   ]);
-  const usage = JSON.parse(await run(["--json"])).registeredAccounts.map((account) => account.usage);
+  const accounts = JSON.parse(await run(["--json"])).registeredAccounts;
+  assert.deepEqual(accounts.map(({ signedIn }) => signedIn), [null, null, false, null, false]);
+  const usage = accounts.map((account) => account.usage);
   assert.deepEqual(usage[0], { fiveHour: null,
     weekly: { usedPercent: 100, resetsAtMs: NOW + 110 * HOUR, pace: null },
     modelWeekly: [], otherWindows: [], groupWindows: [], resetWindows: [],
@@ -793,6 +804,7 @@ test("codex usage explains a full weekly window that keeps working and a failed 
     groupWindows: [], resetWindows: [], observedAtMs: null, credits: null,
     usageResetsAvailable: null, lastCheck: { checkedAtMs: NOW - 2 * MINUTE, error: "codex_usage_not_signed_in" },
     lastRenewal: null });
+  assert.equal(usage[4].weekly, null);
 });
 
 test("an Antigravity account lists each quota by its group of models and window", async () => {

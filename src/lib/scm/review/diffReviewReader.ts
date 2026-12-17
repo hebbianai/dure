@@ -2,6 +2,7 @@ import {
 	createDiffReviewTarget,
 	diffReviewSnapshot,
 	diffReviewTarget,
+	probeGitWorktreeRoot,
 	recordDiffReviewTarget,
 	type ReviewSnapshotV1,
 	type ReviewTargetRecordV1,
@@ -15,9 +16,15 @@ import {
 	parseRemoteReviewTarget,
 	remoteReviewSnapshotCommand,
 	remoteReviewTargetCommand,
+	remoteWorktreeRootCommand,
 } from "@/lib/scm/diff/remoteDiffReview";
 import { unansweredFailure } from "@/lib/scm/desktopGit";
 import { GitHostUnreachable, sshHostRead } from "@/lib/scm/history/git";
+import {
+	type DiffReviewCapability,
+	diffReviewCapabilityFromGitProbe,
+	type StandaloneDiffSource,
+} from "@/lib/scm/review/diffReviewCapability";
 import { syncCurrentDiffReviewTargets } from "@/lib/scm/review/diffReviewRetention";
 
 /** What a Diff pane asks to review. */
@@ -118,6 +125,30 @@ export async function readDiffReview(
 	// active once both durable halves exist.
 	syncCurrentDiffReviewTargets();
 	return readTarget(target);
+}
+
+/**
+ * Whether a standalone session's folder can be reviewed: git finds a worktree
+ * holding it, on the SSH Host the source names through the route the review
+ * reads take, else on this computer. The answer is one line, so it asks
+ * within the route's own budget, not a review read's. On a Host, a folder git
+ * refuses or a Host that can't be reached rejects; the capability cache
+ * counts any rejection as not available. The review checks again when it
+ * opens.
+ */
+export async function probeDiffReviewSource(
+	source: StandaloneDiffSource,
+): Promise<DiffReviewCapability> {
+	if (source.hostId) {
+		const stdout = await sshHostRead(
+			source.hostId,
+			remoteWorktreeRootCommand(source.cwd),
+		);
+		return diffReviewCapabilityFromGitProbe({ code: 0, stdout });
+	}
+	return diffReviewCapabilityFromGitProbe(
+		await probeGitWorktreeRoot(source.cwd),
+	);
 }
 
 /** A failed read as the Diff pane shows it: an SSH Host that couldn't be

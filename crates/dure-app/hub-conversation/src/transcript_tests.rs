@@ -3,14 +3,16 @@
 
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
+use dure_hub_protocol::agent_chat::AgentChatToolState;
 use dure_hub_protocol::conversation::{
     ConversationImage, ConversationOrigin, ConversationRole, InboxMessage, InboxWake,
     MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, TranscriptOutcome,
 };
 use dure_provider_transcript::hub::InboxWakes;
 use dure_provider_transcript::{
-    ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImageReference,
+    ConversationTurnRole, ProviderConversationTranscript, ProviderToolCall, ProviderToolResult,
+    ProviderToolState, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+    TranscriptEntryOrigin, TranscriptImageReference,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, ProviderConversationIdentitySource,
@@ -401,12 +403,79 @@ fn an_appended_message_carries_its_images() {
     );
 }
 
-/// Tool calls and results are appended too, and stay on the desktop: no
-/// message is `unchanged`, at the new position.
+/// Records that hold neither a message nor a tool call (the provider's own
+/// bookkeeping) are `unchanged`, at the new position.
 #[test]
 fn appended_records_without_a_message_are_unchanged_at_their_end() {
     let result = read_on(|_, _, _| Ok(page(&[], Some(150))));
     assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(
+        result.cursor.and_then(|cursor| cursor.transcript),
+        Some(position(150))
+    );
+}
+
+fn tool_call(after_entries: usize, call_id: &str, state: ProviderToolState) -> ProviderToolCall {
+    ProviderToolCall {
+        after_entries,
+        call_id: call_id.into(),
+        name: "Bash".into(),
+        state,
+        input: serde_json::json!({"command": "cargo test"}),
+    }
+}
+
+/// A whole read carries the calls between its messages by name and state,
+/// never their input (#2015).
+#[test]
+fn a_transcript_carries_the_tool_calls_between_its_messages() {
+    let mut read = transcript();
+    read.tools = vec![tool_call(1, "call-1", ProviderToolState::Completed)];
+    let result = answer(&idle_agent(), None, |_, _, _| Ok(read.clone()));
+    assert_eq!(result.tools.len(), 1);
+    let tool = &result.tools[0];
+    assert_eq!(
+        (tool.after_entries, tool.id.as_str(), tool.name.as_str()),
+        (1, "call-1", "Bash")
+    );
+    assert_eq!(tool.state, AgentChatToolState::Completed);
+    assert!(
+        !serde_json::to_string(&result)
+            .unwrap()
+            .contains("cargo test")
+    );
+}
+
+/// While the agent works it often appends calls alone, or the results of
+/// calls the phone already shows: each is an appended answer, so the phone
+/// shows the call running and then how it ended.
+#[test]
+fn appended_calls_and_results_without_a_message_are_appended() {
+    let mut calls = page(&[], Some(150));
+    calls.tools = vec![tool_call(0, "call-2", ProviderToolState::Running)];
+    calls.results = vec![ProviderToolResult {
+        call_id: "call-1".into(),
+        state: ProviderToolState::Failed,
+    }];
+    let result = read_on(|_, _, _| Ok(calls.clone()));
+    assert_eq!(result.outcome, TranscriptOutcome::Appended);
+    assert!(result.entries.is_empty());
+    assert_eq!(
+        result
+            .tools
+            .iter()
+            .map(|tool| (tool.after_entries, tool.id.as_str(), tool.state))
+            .collect::<Vec<_>>(),
+        [(0, "call-2", AgentChatToolState::Running)]
+    );
+    assert_eq!(
+        result
+            .tool_results
+            .iter()
+            .map(|ended| (ended.id.as_str(), ended.state))
+            .collect::<Vec<_>>(),
+        [("call-1", AgentChatToolState::Failed)]
+    );
     assert_eq!(
         result.cursor.and_then(|cursor| cursor.transcript),
         Some(position(150))

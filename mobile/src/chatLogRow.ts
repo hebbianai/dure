@@ -1,11 +1,11 @@
 /**
- * One row of a session's chat log (`chat.chatRows`): a message bubble with
- * the pictures it names, a compaction's folded row (`chatSummaryRow.ts`), or
+ * One message of a session's chat log (`chat.chatLines`): a bubble with the
+ * pictures it names, a compaction's folded row (`chatSummaryRow.ts`), or
  * Dure's inbox wake (`chatInboxWakeRow.ts`); and the log of a transcript's
- * rows that every chat of a terminal agent draws ([`createTranscriptLog`]).
+ * lines that every chat of a terminal agent draws ([`createTranscriptLog`]).
  */
 
-import { type ChatRow, type ChatTranscript, chatRows } from "./chat";
+import { type ChatRow, type ChatTranscript, chatLines } from "./chat";
 import type { CopyText } from "./chatCodeBlock";
 import type { ChatFrame, LogRow } from "./chatFrame";
 import type { AskImage } from "./chatImages";
@@ -13,6 +13,8 @@ import { type ChatImages, createChatImages } from "./chatImagesView";
 import { inboxWakeRow } from "./chatInboxWakeRow";
 import { messageRow } from "./chatMessageRow";
 import { summaryRow } from "./chatSummaryRow";
+import { toolRunRow } from "./chatToolRun";
+import { isToolRun } from "./chatTools";
 import { messagePictures, picturesKey } from "./messagePictures";
 import { heldPictures } from "./sentPictures";
 
@@ -69,10 +71,12 @@ interface TranscriptLog {
  * A terminal agent's transcript in `frame`'s log, as its live chat
  * (`chatView.ts`) and its ended one (`endedChatView.ts`) both draw it: the
  * pictures the messages name read from the computer by `readImage`, the
- * summaries and wakes the person opened kept open, and `older` shown while
- * earlier messages are left out. An appended message adds its row and, with
- * the window full, takes the oldest off the front; every other row stays as
- * drawn, images and all.
+ * runs of tool calls between them (`chatToolRun.ts`), the summaries, wakes
+ * and runs the person opened kept open, and `older` shown while earlier
+ * messages are left out. An appended message adds its row and, with the
+ * window full, takes the oldest off the front; every other row stays as
+ * drawn, images and all. A run of tool calls that grew or changed is drawn
+ * again, with the rows after it.
  */
 export function createTranscriptLog(
   frame: ChatFrame,
@@ -91,8 +95,10 @@ export function createTranscriptLog(
         older.hidden = !transcript || transcript.historyComplete;
         const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
         frame.showRows(
-          chatRows(transcript?.entries ?? []).map((row) =>
-            chatLogRow(row, { copyText: options.copyText, images, conversationId, opened }),
+          chatLines(transcript ?? { entries: [] }).map((line) =>
+            isToolRun(line)
+              ? toolRunRow(line, opened)
+              : chatLogRow(line, { copyText: options.copyText, images, conversationId, opened }),
           ),
         );
         images.prune();

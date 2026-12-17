@@ -484,9 +484,53 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
     opts: super::ssh::SshOptions,
     files: Vec<DroppedFilePayload>,
 ) -> Result<Vec<String>, String> {
-    let decoded = decode_payloads(files)?;
-    validate_publish_file_names(&decoded)?;
-    let session = super::ssh::acquire(&opts)?;
+    upload_to_temp_directory(&opts, &decode_payloads(files)?)
+}
+
+/// A file pasted on the phone into a session on a remote box whose Hmux
+/// gateway predates pastes (#1779), handled as a paste into this app's own
+/// terminal for that session is: uploaded to a fresh private directory on the
+/// box, then routed to the session's process for `terminal_epoch`. A box
+/// whose `hmux` cannot route files keeps it unrouted, where it was uploaded,
+/// as before.
+pub(crate) fn paste_on_remote_box(
+    opts: super::ssh::SshOptions,
+    file_name: &str,
+    data: Vec<u8>,
+    session_id: &str,
+    workspace_id: &str,
+    terminal_epoch: &str,
+) -> Result<String, String> {
+    let file = DecodedDroppedFile {
+        data,
+        file_name: file_name.to_string(),
+    };
+    let uploaded = upload_to_temp_directory(&opts, std::slice::from_ref(&file))?;
+    let routed = route_session_files(
+        session_id.to_string(),
+        workspace_id.to_string(),
+        terminal_epoch.to_string(),
+        uploaded.clone(),
+        Some(opts),
+    );
+    let paths = match routed {
+        Err(error) if error.starts_with("session_file_remote_update_required") => uploaded,
+        routed => routed?,
+    };
+    paths
+        .into_iter()
+        .next()
+        .ok_or_else(|| "session_file_paths_invalid: the route gave no path".to_string())
+}
+
+/// Upload `decoded` to a fresh private directory on the remote host, over one
+/// connection, and answer their absolute paths there.
+fn upload_to_temp_directory(
+    opts: &super::ssh::SshOptions,
+    decoded: &[DecodedDroppedFile],
+) -> Result<Vec<String>, String> {
+    validate_publish_file_names(decoded)?;
+    let session = super::ssh::acquire(opts)?;
     let created = super::ssh::exec_on(&session, &remote_drop_directory_command())?;
     if created.code != 0 {
         return Err(format!(
@@ -501,7 +545,7 @@ pub(crate) fn ssh_upload_files_to_temp_directory(
         .map(|file| format!("{directory}/{}", file.file_name))
         .collect();
 
-    for (path, file) in paths.iter().zip(&decoded) {
+    for (path, file) in paths.iter().zip(decoded) {
         match super::ssh::upload_on(&session, path, &file.data) {
             Ok(uploaded) if uploaded == *path => {}
             Ok(_) => {

@@ -295,3 +295,32 @@ fn a_refresh_that_never_returns_is_given_up_on() {
     remote.asked(2);
     hung.send(()).unwrap();
 }
+
+/// A paste is named by the rows the box last answered, without asking it
+/// again; a box never listed, or a session it did not list, names none.
+#[test]
+fn a_paste_is_fenced_by_the_rows_the_box_last_answered() {
+    let remote = Arc::new(Scripted::default());
+    let remote_rows = remembering(&remote, TIMING);
+    let target = |session_id: &str| crate::session_file::PasteTarget {
+        workspace_id: "workspace".into(),
+        session_id: session_id.into(),
+        expected_terminal_epoch: "attached-terminal".into(),
+    };
+    assert_eq!(remote_rows.listed_fence(REMOTE_BOX, &target("first")), None);
+
+    remote.answers(rows("first"));
+    until_rows(&remote_rows, "first");
+    let asked = remote.asks();
+    let fence = remote_rows
+        .listed_fence(REMOTE_BOX, &target("first"))
+        .unwrap();
+    assert_eq!(fence.session_id, "first");
+    assert_eq!(fence.terminal_epoch, "attached-terminal");
+    assert_eq!(remote_rows.listed_fence(REMOTE_BOX, &target("other")), None);
+    assert_eq!(
+        remote_rows.listed_fence("elsewhere", &target("first")),
+        None
+    );
+    assert_eq!(remote.asks(), asked);
+}
