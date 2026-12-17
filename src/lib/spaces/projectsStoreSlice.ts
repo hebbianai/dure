@@ -29,16 +29,19 @@ export interface ProjectsStoreSlice {
 	/** projectId -> 디스크에서 발견한 워크트리 (이 앱이 안 만든 것 포함) */
 	detected: Record<string, DetectedWorktree[]>;
 
-	/** Resolve only after the shared registration writer commits the project. */
+	/** Add a folder a person chose, and prepare it for Codex, listed already or
+	 * not. Resolves only after the shared registration writer commits the
+	 * project. */
 	addLocalProject: (path: string) => Promise<Project>;
+	/** Register a folder a Run or a CLI names, without preparing it. */
+	registerLocalProject: (path: string) => Promise<Project>;
 	observeProjectRepository: (project: Project, isRepo: boolean) => Promise<void>;
 	addRemoteProject: (hostId: string, path: string) => Promise<Project>;
-	/** 같은 (path, host)의 프로젝트가 있으면 재사용, 없으면 등록해 돌려준다.
-	 *  디렉토리 기반 에이전트 생성이 중복 프로젝트를 만들지 않게 한다. */
+	/** The project for a folder a person works in: the listed one as it is, so
+	 * starting an agent by folder never makes a duplicate, or else added. */
 	ensureProjectForPath: (path: string, hostId?: string) => Promise<Project>;
-	/** The project a Run already works in, registered when the list lacks it.
-	 * Nobody chose the folder here, so unlike a folder a person adds, its
-	 * registration leaves Codex's settings as they are. */
+	/** The project for a folder no person picked in the app, such as the one a
+	 * Run works in: registered when the list lacks it, and never prepared. */
 	ensureProjectForRun: (path: string, hostId?: string) => Promise<Project>;
 	toggleProjectPin: (id: string) => void;
 	moveProject: (dragId: string, targetId: string) => void;
@@ -89,6 +92,9 @@ export function createProjectsStoreSlice(
 			return registerNew(await createLocalProject(path), "local");
 		},
 
+		registerLocalProject: async (path) =>
+			registerNew(await inspectLocalProject(path), "local"),
+
 		addRemoteProject: async (hostId, path) => {
 			const host = get().sshHosts.find((h) => h.id === hostId);
 			if (!host) throw new Error(t("common.sshHostNotFound"));
@@ -111,9 +117,7 @@ export function createProjectsStoreSlice(
 			ensureProject(path, hostId, get().addLocalProject),
 
 		ensureProjectForRun: (path, hostId) =>
-			ensureProject(path, hostId, async (folder) =>
-				registerNew(await inspectLocalProject(folder), "local"),
-			),
+			ensureProject(path, hostId, get().registerLocalProject),
 
 		toggleProjectPin: (id) =>
 			set((s) => ({

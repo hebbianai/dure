@@ -18,7 +18,7 @@ function harness() {
 			{ id: "active", name: "Active" },
 			{ id: "other", name: "Other" },
 		],
-		addLocalProject: vi.fn(async () => project),
+		registerLocalProject: vi.fn(async () => project),
 		addRemoteProject: vi.fn(async () => ({
 			...project,
 			kind: "ssh" as const,
@@ -51,7 +51,7 @@ describe("app project registration", () => {
 				persisted: true,
 			},
 		});
-		expect(state.addLocalProject).toHaveBeenCalledExactlyOnceWith(
+		expect(state.registerLocalProject).toHaveBeenCalledExactlyOnceWith(
 			"/linked/plain",
 		);
 		expect(state.addRemoteProject).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ describe("app project registration", () => {
 			"ssh-1",
 			"C:\\plain",
 		);
-		expect(state.addLocalProject).not.toHaveBeenCalled();
+		expect(state.registerLocalProject).not.toHaveBeenCalled();
 		expect(state.activeSpaceId).toBe("active");
 	});
 
@@ -92,7 +92,7 @@ describe("app project registration", () => {
 			expect(
 				await handleCliProjectRegistration(params, "invalid", deps),
 			).toMatchObject({ ok: false });
-			expect(state.addLocalProject).not.toHaveBeenCalled();
+			expect(state.registerLocalProject).not.toHaveBeenCalled();
 			expect(state.addRemoteProject).not.toHaveBeenCalled();
 		},
 	);
@@ -110,7 +110,7 @@ describe("app project registration", () => {
 		expect(
 			await handleCliProjectRegistration({ path: "/plain" }, "one", deps),
 		).toBeNull();
-		expect(state.addLocalProject).not.toHaveBeenCalled();
+		expect(state.registerLocalProject).not.toHaveBeenCalled();
 	});
 
 	it("waits for the GUI registration owner and preserves its persistence failure", async () => {
@@ -120,7 +120,7 @@ describe("app project registration", () => {
 		const reconciling = new Promise<void>((resolve) => {
 			started = resolve;
 		});
-		state.addLocalProject.mockImplementation(
+		state.registerLocalProject.mockImplementation(
 			() =>
 				new Promise((_resolve, rejectWrite) => {
 					reject = rejectWrite;
@@ -144,7 +144,7 @@ describe("app project registration", () => {
 				message: "disk unavailable",
 			},
 		});
-		expect(state.addLocalProject).toHaveBeenCalledOnce();
+		expect(state.registerLocalProject).toHaveBeenCalledOnce();
 	});
 
 	it("does not convert a remote inspection failure into a local registration", async () => {
@@ -164,6 +164,6 @@ describe("app project registration", () => {
 			ok: false,
 			error: { code: "ssh_auth_failed", message: "SSH authentication failed" },
 		});
-		expect(state.addLocalProject).not.toHaveBeenCalled();
+		expect(state.registerLocalProject).not.toHaveBeenCalled();
 	});
 });

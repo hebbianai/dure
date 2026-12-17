@@ -1153,7 +1153,9 @@ recipient, accepts edited/redacted text, and never submits the draft.
 
 `project add` registers a shared working location in the connected app and
 creates no pane, session or worktree; it is the client-side counterpart of the
-backend-only `dure projects register` above. A local folder uses the local
+backend-only `dure projects register` above. In a project added only from the
+command line, Codex ignores the repository's own `.codex` settings until someone
+adds the folder in the app. A local folder uses the local
 backend; an SSH folder uses the one backend profile that reaches its app host
 (same host, port and user). Its `backendProject` receipt reports the canonical backend
 project ID and schedule arguments when registered. Otherwise it prints a quoted

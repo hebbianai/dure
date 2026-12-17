@@ -160,13 +160,18 @@ it("registers a Run's project like any other, and leaves Codex's settings to the
 	expect(host.state.projects).toEqual([registered]);
 	expect(track).toHaveBeenCalledWith("project_added", { kind: "local" });
 	expect(await host.state.ensureProjectForRun("/repo/run")).toBe(registered);
+	expect(await host.state.registerLocalProject("/repo/run")).toBe(registered);
 	expect(codexTrustWorkspaceMock).not.toHaveBeenCalled();
 
-	// A person who adds the same folder later means it.
+	// Working in a listed project is no choice of its folder; adding it is.
+	expect(await host.state.ensureProjectForPath("/repo/run")).toBe(registered);
+	expect(codexTrustWorkspaceMock).not.toHaveBeenCalled();
 	expect(await host.state.addLocalProject("/repo/run")).toBe(registered);
-	expect(codexTrustWorkspaceMock.mock.calls).toEqual([["/repo/run"]]);
 	await host.state.ensureProjectForPath("/repo/chosen");
-	expect(codexTrustWorkspaceMock).toHaveBeenLastCalledWith("/repo/chosen");
+	expect(codexTrustWorkspaceMock.mock.calls).toEqual([
+		["/repo/run"],
+		["/repo/chosen"],
+	]);
 	expect(host.state.projects).toHaveLength(2);
 });
 
