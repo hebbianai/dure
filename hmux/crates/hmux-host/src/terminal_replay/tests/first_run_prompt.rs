@@ -1,5 +1,6 @@
 //! The Host's own wait for a first-run question the runtime expects from
 //! provider state, such as Claude Code's one-time Code Mode question.
+use super::super::brief_submit::BRIEF_ENTER_HOLD;
 use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
 use super::*;
 use crate::local_protocol::AgentInputReason;
@@ -441,4 +442,51 @@ fn where_a_report_ends_the_question_the_first_report_ends_it() {
         .apply_agent_state_report_at(idle_report(), Instant::now())
         .unwrap();
     assert!(!replay.input_reserved_for_person());
+}
+
+/// A provider that reports no program status and asks no first-run question
+/// (Codex, Antigravity) never enters the question's hold: the runtime arms it
+/// only for a provider whose launch declares a question it has not answered
+/// (`first_run_prompt::unanswered`). Its first report admits a guarded send,
+/// and a brief it took holds senders only until its turn report, 10 s at
+/// most (`brief_submit`).
+#[test]
+fn a_status_less_provider_without_a_first_run_question_is_never_held_by_one() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    replay
+        .apply_agent_state_report_at(idle_report(), Instant::now())
+        .unwrap();
+    assert!(
+        !replay.input_reserved_for_person(),
+        "its first report admits a guarded send"
+    );
+
+    replay.record_controller_key_input();
+    replay
+        .record_controller_submit(SubmitWrite::Brief, ProgramStatusRead::Settled)
+        .unwrap();
+    let written = Instant::now();
+    assert!(
+        replay.input_reserved_for_person_at(written),
+        "behind its brief"
+    );
+    assert!(
+        !replay.input_reserved_for_person_at(written + BRIEF_ENTER_HOLD),
+        "10 s at most"
+    );
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::working(
+            AgentRuntimeStateSource::ProviderEvent,
+        ))
+        .unwrap();
+    assert!(
+        !replay.input_reserved_for_person_at(written),
+        "its turn report frees it"
+    );
 }
