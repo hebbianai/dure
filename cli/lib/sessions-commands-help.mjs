@@ -86,6 +86,15 @@ error.`,
     },
     {
       about: ["list", "show"],
+      text: `ACTIVITY shows folder_question when Claude stands at its question whether to
+trust the folder, before it read anything. folderQuestion ({agentId, name}) names
+the agent, from the Run's record on the backend that owns the row; it is null on
+every other row and when that backend cannot say, and ACTIVITY then shows
+input_required. A person answers in the agent's pane; Dure never does. The brief
+goes in after that, so don't send it again.`,
+    },
+    {
+      about: ["list", "show"],
       text: `A Chat runtime's provider runs in a Session whose Host is never told when a
 turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
 the backend that runs it reads it and the app shows it: working during a turn,
