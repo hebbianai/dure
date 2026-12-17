@@ -1663,24 +1663,7 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
     let (context, _) = prepare_exact_session_run(&state).await;
     // The fixture's coordinator runs in its terminal Session.
-    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
-    state
-        .store
-        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-            schema_version: 1,
-            agent_id: coordinator.clone(),
-            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
-            interaction_profile: AgentInteractionProfileV1::NativeCli,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            permission_mode: ProviderPermissionModeV1::Default,
-            model: None,
-            effort: None,
-            revision: 1,
-            selected_by_operation_id: None,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
+    let coordinator = manage_coordinator(&state).await;
     let (child, _repository) = spawn_child_linked_to(
         &state,
         json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
@@ -1703,6 +1686,98 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
             agent_id: coordinator,
             session: None,
         },
+        &format!("turn_completed:{}:1", authority.terminal_epoch),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &id).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    let wakes = prompt_deliverer.requests();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].session.session_id, PARENT_SESSION);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+/// Gives the fixture's coordinator the runtime record of an Agent this
+/// backend manages.
+async fn manage_coordinator(state: &ServiceState) -> AgentIdV1 {
+    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: coordinator.clone(),
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    coordinator
+}
+
+/// The Session the fixture's coordinator ran in before it moved, by an
+/// account switch or a rehost, to [`PARENT_SESSION`].
+pub(super) const EARLIER_SESSION: &str = "coordinator-earlier-session";
+
+/// Records that the coordinator ran in [`EARLIER_SESSION`] and runs in
+/// [`PARENT_SESSION`] now, the way each committed runtime change does.
+pub(super) async fn coordinator_moved_session(state: &ServiceState) {
+    let coordinator = manage_coordinator(state).await;
+    let current = state
+        .store
+        .agent_checkpoint_binding_authority(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    for (step, session_id) in [(1, EARLIER_SESSION), (2, PARENT_SESSION)] {
+        let mut next = current.clone();
+        next.binding.session_id = session_id.into();
+        next.binding.binding_generation += step;
+        state
+            .store
+            .upsert_agent_checkpoint_binding_authority(&next)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_recorded_only_its_leads_session_reports_where_the_lead_runs_now() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let earlier = AgentSpawnParentV1 {
+        session_id: EARLIER_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    // The Message keeps the ID of the parent the Run recorded, so a backend
+    // that sent it before the lead moved doesn't send it again.
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(earlier),
         &format!("turn_completed:{}:1", authority.terminal_epoch),
     );
     assert_eq!(

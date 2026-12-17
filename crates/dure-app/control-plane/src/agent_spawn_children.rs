@@ -11,13 +11,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_spawn_api::{run_entry, run_page};
+use crate::agent_spawn_parents::session_lead;
 use crate::{
     BackendDispatchError, ServiceState, child_result_delivery, pull_requests, valid_token,
 };
 
 pub(crate) const OPERATION: &str = "agent_spawn.children";
 
-/// Names the parent as the Run records it: its exact Session, or its Agent.
+/// Names the parent as it knows itself: the Session it runs in now, or its
+/// Agent.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Body {
@@ -30,7 +32,9 @@ struct Body {
     parent_agent: Option<AgentSpawnParentAgentV1>,
 }
 
-/// One page of the parent's Runs, as `agent_spawn.list` shows them. A
+/// One page of the parent's Runs, as `agent_spawn.list` shows them, each with
+/// the parent as it was asked for: an account switch or a rehost gives a lead
+/// another Session, and its Runs recorded the one they were started from. A
 /// launched Run also carries its child's `settlement` and, while that is an
 /// outcome, its `outcomeId`. That sits beside `settlement` because older
 /// readers refuse a settlement with fields they don't know.
@@ -43,19 +47,32 @@ pub(crate) async fn list(
     if body.schema_version != 1 {
         return Err(invalid());
     }
-    let listing = match (&body.parent, &body.parent_agent) {
+    let lead;
+    let (listing, asked) = match (&body.parent, &body.parent_agent) {
         (Some(parent), None)
             if valid_token(&parent.session_id) && valid_token(&parent.workspace_id) =>
         {
-            AgentSpawnListing::ChildrenOfSession(parent)
+            lead = session_lead(&state.store, parent).await?;
+            (
+                match &lead {
+                    Some(agent_id) => AgentSpawnListing::ChildrenOfAgent(agent_id),
+                    None => AgentSpawnListing::ChildrenOfSession(parent),
+                },
+                ("parent", json!(parent)),
+            )
         }
-        (None, Some(parent)) => AgentSpawnListing::ChildrenOfAgent(&parent.agent_id),
+        (None, Some(parent)) => (
+            AgentSpawnListing::ChildrenOfAgent(&parent.agent_id),
+            ("parentAgent", json!(parent)),
+        ),
         _ => return Err(invalid()),
     };
+    let (field, parent) = &asked;
     let (receipts, next_cursor) = run_page(&state.store, body.after.as_ref(), listing).await?;
     // The children are read together, so a page takes as long as its slowest.
     let mut runs = join_all(receipts.iter().map(|receipt| async move {
         let mut run = run_entry(receipt);
+        run[*field] = parent.clone();
         if receipt.state == AgentSpawnJournalStateV1::Succeeded {
             let settlement = child_result_delivery::settlement(state, &receipt.plan.agent_id).await;
             run["settlement"] = settlement.reading;
