@@ -2,6 +2,8 @@
 // target selection.
 
 mod agent_state_report;
+#[cfg(feature = "terminal-state-stream")]
+mod brief_resubmit;
 mod broker;
 mod connection_accept;
 mod connection_shutdown;
@@ -5913,6 +5915,9 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             cpu_reading = Some((observation.load.cpu_percent, observation.current_until));
         }
         let inspection_failed = inspecting && identity.is_none();
+        // A brief's Enter the program never read, claimed on this tick.
+        #[cfg(feature = "terminal-state-stream")]
+        let resubmit_brief: bool;
         let changed = {
             let Ok(mut host) = state.host.lock() else {
                 return;
@@ -5925,6 +5930,12 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
                 .expire_agent_runtime_state(&state.fence, Instant::now())
                 .ok()
                 .flatten();
+            #[cfg(feature = "terminal-state-stream")]
+            {
+                resubmit_brief = host
+                    .claim_brief_resubmit(&state.fence, Instant::now())
+                    .unwrap_or(false);
+            }
             let mut metadata_changed = false;
             let mut agent_changed = false;
             let mut working_directory_changed = false;
@@ -6013,6 +6024,10 @@ fn runtime_identity_loop(provider_pid: u32, state: Arc<ServerState>) {
             }
             changed
         };
+        #[cfg(feature = "terminal-state-stream")]
+        if resubmit_brief {
+            brief_resubmit::start_writer(&state);
+        }
         if inspecting {
             let now = Instant::now();
             let cpu_percent = cpu_reading

@@ -505,9 +505,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
 
     let generation_lock = owner_file(&root.join(format!("service.{generation}.lock")))?;
     if unsafe { libc::flock(generation_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(ControlPlaneError::Invalid(
-            "control-plane generation is already running",
-        ));
+        return Err(ControlPlaneError::GenerationRunning);
     }
     let descriptor_target = if options.staged {
         DescriptorTarget::Staged(candidate_descriptor_path(&root, &generation))

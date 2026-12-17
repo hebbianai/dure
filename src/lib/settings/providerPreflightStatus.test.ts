@@ -1,57 +1,155 @@
 import { describe, expect, it } from "vitest";
-import { preflightDisplay } from "@/lib/settings/providerPreflightStatus";
+import { t } from "@/lib/i18n";
 import type { ProviderPreflight, ProviderPreflightStatus } from "@/lib/ipc";
+import { preflightDisplay } from "@/lib/settings/providerPreflightStatus";
 
-const make = (status: ProviderPreflightStatus, ready = false): ProviderPreflight =>
+const NATIVE = "kimi was not found in the login or interactive shell PATH";
+
+const make = (
+	status: ProviderPreflightStatus,
+	fields: Partial<ProviderPreflight> = {},
+): ProviderPreflight =>
 	({
-		provider: "claude",
-		command: "claude",
-		ready,
+		provider: "kimi",
+		command: "kimi",
+		ready: status === "ready",
 		status,
-		message: "m",
+		message: NATIVE,
 		shell: "/bin/zsh",
 		cwd: "/",
 		environmentSource: "login_shell",
 		symlinkChain: [],
-		executable: ready,
-		versionTimeoutMs: 3000,
+		executable: status === "ready",
+		versionTimeoutMs: 10_000,
 		recoveryRequiresUserApproval: true,
 		suggestedRecovery: [],
+		...fields,
 	}) as ProviderPreflight;
 
 describe("preflightDisplay", () => {
-	it("응답 전과 IPC 실패를 구분해서 단언하지 않는다", () => {
-		expect(preflightDisplay(undefined).key).toBe("checking");
-		expect(preflightDisplay(null).key).toBe("unknown");
+	it("tells a probe still running apart from one that could not be asked", () => {
+		expect(preflightDisplay(undefined)).toEqual({ key: "checking", label: t("common.checking"), tone: "ok" });
+		expect(preflightDisplay(null)).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.statusCheckFailed"),
+		});
 	});
 
-	it("준비된 CLI는 설치됨이다", () => {
-		expect(preflightDisplay(make("ready", true))).toMatchObject({ key: "installed", tone: "ok" });
+	it("calls a ready CLI installed, with no detail beside its path", () => {
+		expect(preflightDisplay(make("ready"))).toEqual({ key: "installed", label: t("common.installed"), tone: "ok" });
 	});
 
-	// 실측 회귀: 설치된 claude가 로그인 셸 환경 타임아웃 때문에 "설치 안 됨"으로
-	// 떴다. 확인 실패는 부재가 아니다 — 사용자를 재설치하러 보내면 안 된다.
-	it("환경을 못 읽은 것을 설치 안 됨이라고 말하지 않는다", () => {
-		for (const status of ["environment_timeout", "environment_failed"] as const) {
-			const display = preflightDisplay(make(status));
-			expect(display.key, status).toBe("unknown");
-			expect(display.showMessage, status).toBe(true);
+	// Regression (2026-08-11): an installed claude showed "Not installed" because
+	// the login shell's environment timed out. A failed check is not absence.
+	it("does not call a CLI missing when the shell environment could not be read", () => {
+		expect(preflightDisplay(make("environment_timeout"))).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.environmentTimeout", { command: "kimi" }),
+			message: NATIVE,
+		});
+		expect(preflightDisplay(make("environment_failed"))).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.environmentFailed", { command: "kimi" }),
+			message: NATIVE,
+		});
+	});
+
+	it("calls a CLI missing only when it was not found on the shell's PATH", () => {
+		expect(preflightDisplay(make("not_found"))).toEqual({
+			key: "missing",
+			label: t("common.notInstalled"),
+			tone: "warn",
+			detail: t("settings.providers.cli.notFound", { command: "kimi" }),
+			message: NATIVE,
+		});
+		expect(preflightDisplay(make("path_missing"))).toEqual({
+			key: "missing",
+			label: t("common.notInstalled"),
+			tone: "warn",
+			detail: t("settings.providers.cli.outsidePath", { command: "kimi" }),
+			message: NATIVE,
+		});
+	});
+
+	// The fix is the link or the permissions, not a reinstall from scratch.
+	it("names the path of a CLI that was found but cannot run", () => {
+		const link = "/opt/homebrew/bin/kimi";
+		expect(preflightDisplay(make("broken_symlink", { commandPath: link }))).toEqual({
+			key: "unusable",
+			label: t("settings.providers.cli.unusable"),
+			tone: "warn",
+			detail: t("settings.providers.cli.brokenLink", { path: link }),
+			message: NATIVE,
+		});
+		expect(preflightDisplay(make("not_executable", { commandPath: link }))).toEqual({
+			key: "unusable",
+			label: t("settings.providers.cli.unusable"),
+			tone: "warn",
+			detail: t("settings.providers.cli.notExecutable", { path: link }),
+			message: NATIVE,
+		});
+		expect(preflightDisplay(make("not_executable")).detail).toBe(
+			t("settings.providers.cli.notExecutable", { path: "kimi" }),
+		);
+	});
+
+	it("does not call a CLI whose --version failed missing, and says how long it waited", () => {
+		expect(preflightDisplay(make("version_timeout"))).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.versionTimeout", { command: "kimi", seconds: 10 }),
+			message: NATIVE,
+		});
+		expect(preflightDisplay(make("version_failed"))).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.versionFailed", { command: "kimi" }),
+			message: NATIVE,
+		});
+	});
+
+	// A status this build does not know still must not fall to "not installed".
+	it("reads a status it does not know as unchecked", () => {
+		expect(preflightDisplay(make("future_status" as ProviderPreflightStatus))).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.statusCheckFailed"),
+			message: NATIVE,
+		});
+	});
+
+	it("leads with the app's sentence, never the native side's English", () => {
+		const statuses: ProviderPreflightStatus[] = [
+			"environment_timeout",
+			"environment_failed",
+			"not_found",
+			"path_missing",
+			"broken_symlink",
+			"not_executable",
+			"version_timeout",
+			"version_failed",
+		];
+		for (const status of statuses) {
+			const { detail } = preflightDisplay(make(status));
+			expect(detail, status).toBeTruthy();
+			expect(detail, status).not.toContain(NATIVE);
 		}
 	});
 
-	it("정말 못 찾은 경우에만 설치 안 됨이라고 말한다", () => {
-		expect(preflightDisplay(make("not_found")).key).toBe("missing");
-		expect(preflightDisplay(make("path_missing")).key).toBe("missing");
-	});
-
-	// 재설치가 아니라 심링크·권한을 고쳐야 하는 상태다.
-	it("찾았지만 쓸 수 없는 상태는 따로 말한다", () => {
-		expect(preflightDisplay(make("broken_symlink")).key).toBe("unusable");
-		expect(preflightDisplay(make("not_executable")).key).toBe("unusable");
-	});
-
-	// 새 status가 늘어도 부재로 잘못 떨어지지 않아야 한다.
-	it("모르는 status는 부재가 아니라 모름으로 떨어진다", () => {
-		expect(preflightDisplay(make("version_timeout")).key).toBe("unknown");
+	// The native words name what a person fixes (a shell's failing line, the
+	// CLI's own error); the native side redacts credentials before they cross.
+	it("keeps the native words beneath the sentence, and drops a blank one", () => {
+		const message = "qwen --version exited with exit status: 1: Error: Cannot find module 'undici'";
+		expect(preflightDisplay(make("version_failed", { message })).message).toBe(message);
+		expect(preflightDisplay(make("not_found", { message: "  " }))).not.toHaveProperty("message");
 	});
 });
