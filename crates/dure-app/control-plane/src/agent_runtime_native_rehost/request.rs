@@ -155,7 +155,11 @@ pub(crate) async fn publish_completed_successor_locked(
         Some(observed_environment) => {
             let profile = state
                 .credential_profiles
-                .resolve_observed_native_environment(&selection.provider_id, observed_environment)
+                .resolve_observed_native_environment(
+                    &selection.provider_id,
+                    observed_environment,
+                    verified.receipt.launch_reference(),
+                )
                 .await
                 .map_err(credential_error)?;
             match profile {

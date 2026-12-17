@@ -1121,3 +1121,39 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         "the migrated partial index must admit one new active attempt, not two"
     );
 }
+
+#[tokio::test]
+async fn schema_eighty_migrates_for_admitted_superseded_transition() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = initialized_store(&path).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let plan = intent(
+        "transition-before-v81-migration",
+        "switch-before-v81-migration",
+    );
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    sqlx::query(
+        "UPDATE store_metadata SET schema_version = 80, min_reader_version = 80, min_writer_version = 80 WHERE singleton = 1",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        migrated
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap(),
+        Some(admitted)
+    );
+}

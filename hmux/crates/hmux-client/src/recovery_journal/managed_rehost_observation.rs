@@ -125,14 +125,15 @@ pub fn read_completed_managed_rehost_receipt(
 }
 
 /// Verified completion evidence for one `managed_replace_current_v1` edge.
-/// Unlike `ManagedRehostReceipt`, exact Resume replacements carry the prepared
-/// provider state environment rather than an opaque rehost launch reference.
+/// Exact Resume replacements carry the prepared provider state environment and,
+/// when present on the create request, its rehost launch reference.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompletedManagedReplacementReceipt {
     operation_id: String,
     source_stop_receipt: ManagedStopReceipt,
     replacement_receipt: ManagedCreateReceipt,
     conversation_id: Option<String>,
+    launch_reference: Option<String>,
     provider_state_environment: ProviderStateEnvironment,
 }
 
@@ -151,6 +152,10 @@ impl CompletedManagedReplacementReceipt {
 
     pub fn conversation_id(&self) -> Option<&str> {
         self.conversation_id.as_deref()
+    }
+
+    pub fn launch_reference(&self) -> Option<&str> {
+        self.launch_reference.as_deref()
     }
 
     pub fn provider_state_environment(&self) -> &ProviderStateEnvironment {
@@ -224,6 +229,11 @@ pub fn read_completed_managed_replacement_receipt(
                 .request
                 .conversation_identity()
                 .map(|identity| identity.conversation_id().to_owned()),
+            launch_reference: prepared
+                .request
+                .managed_rehost_recipe()
+                .and_then(|recipe| recipe.launch_reference())
+                .map(str::to_owned),
             provider_state_environment: prepared.request.provider_state_environment().clone(),
         }))
     })

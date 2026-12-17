@@ -151,7 +151,7 @@ impl VerifiedSuccessorEdge {
     fn launch_reference(&self) -> Option<&str> {
         match self {
             Self::Rehost(receipt) => receipt.launch_reference(),
-            Self::Replacement(_) => None,
+            Self::Replacement(receipt) => receipt.launch_reference(),
         }
     }
 
@@ -876,7 +876,11 @@ async fn publish_verified_locked(
         Some(observed_environment) => {
             let profile = state
                 .credential_profiles
-                .resolve_observed_native_environment(&body.provider_id, observed_environment)
+                .resolve_observed_native_environment(
+                    &body.provider_id,
+                    observed_environment,
+                    verified.receipt.launch_reference(),
+                )
                 .await
                 .map_err(credential_error)?;
             if !body.target_credential.matches_execution_profile(&profile) {

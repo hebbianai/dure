@@ -1836,19 +1836,33 @@ where
     }
 
     /// Resolve a `managed_replace_current_v1` launch environment back to the
-    /// unique registered credential profile (or `ProviderDefault`) that would
-    /// produce it. Never guesses when multiple profiles match or none does.
+    /// exact registered credential profile (or proven `ProviderDefault`) that
+    /// would produce it. Refuses empty environments for credential-scoped
+    /// providers, refuses partial/root-only matches, and refuses ambiguity.
     pub(crate) async fn resolve_observed_native_environment(
         &self,
         provider_id: &ProviderIdV1,
         observed_environment: &ProviderStateEnvironment,
+        launch_reference: Option<&str>,
     ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        if let Some(reference) = launch_reference {
+            let registered = self
+                .verified_native_launch_reference(provider_id, reference, observed_environment)
+                .await?;
+            return Ok(AgentExecutionProfileV1::CredentialReference {
+                reference_id: registered.profile().reference_id.clone(),
+                credential_generation: Some(registered.profile().credential_generation.clone()),
+            });
+        }
+        // For providers with a credential environment policy, `default_environment`
+        // explicitly strips every state-root variable, so an empty observed
+        // environment never matches `ProviderDefault`. Providers without profile
+        // selectors have an empty native default and no selectable accounts.
         let default_environment = native_provider_state_environment(provider_id, None)?;
-        if *observed_environment == default_environment || observed_environment.values().is_empty()
-        {
+        if *observed_environment == default_environment {
             return Ok(AgentExecutionProfileV1::ProviderDefault);
         }
-        let policy = provider_credential_environment_policy_v1(provider_id.as_str())
+        let _policy = provider_credential_environment_policy_v1(provider_id.as_str())
             .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
         let registrations = self
             .store
@@ -1856,7 +1870,6 @@ where
             .await
             .map_err(map_store_error)?;
         let mut exact_matches = Vec::new();
-        let mut root_matches = Vec::new();
         for profile in registrations {
             if profile.validate().is_err() || profile.provider_id != *provider_id {
                 continue;
@@ -1874,24 +1887,9 @@ where
             };
             if expected == *observed_environment {
                 exact_matches.push(execution_profile);
-            } else if policy
-                .state_roots()
-                .iter()
-                .all(|key| expected.values().get(*key) == observed_environment.values().get(*key))
-                && observed_environment
-                    .values()
-                    .keys()
-                    .all(|key| expected.values().contains_key(key))
-            {
-                root_matches.push(execution_profile);
             }
         }
-        let matches = if !exact_matches.is_empty() {
-            exact_matches
-        } else {
-            root_matches
-        };
-        match matches.as_slice() {
+        match exact_matches.as_slice() {
             [single] => Ok(single.clone()),
             [] => Err(ProviderCredentialProfileErrorV1::Unavailable),
             _ => Err(ProviderCredentialProfileErrorV1::Conflict),
@@ -3638,6 +3636,147 @@ mod tests {
             fs::read_to_string(profile_generation_path(&home.join("accounts/claude-work")))
                 .unwrap(),
             format!("{}\n", first.credential_generation)
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_observed_native_environment_refuses_empty_env_and_non_exact_matches() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path();
+        owner_directory_at(&home.join("accounts"));
+        owner_directory_at(&home.join("accounts/claude-a"));
+        owner_directory_at(&home.join("accounts/claude-b"));
+        let store = Arc::new(
+            SqliteDomainStore::open(home.join("application-state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let registry = ProviderCredentialProfileRegistry::new(home.to_path_buf(), store);
+        let claude = ProviderIdV1::new("claude").unwrap();
+        let profile_a = registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "acc-a".into(),
+                profile_directory_name: "claude-a".into(),
+            })
+            .await
+            .unwrap();
+        registry
+            .register(RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "acc-b".into(),
+                profile_directory_name: "claude-b".into(),
+            })
+            .await
+            .unwrap();
+        let exec_a = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-a".into(),
+            credential_generation: Some(profile_a.credential_generation.clone()),
+        };
+        let resolved_a = registry.resolve(&claude, &exec_a).await.unwrap().unwrap();
+        let exact_a_env = native_provider_state_environment(&claude, Some(&resolved_a)).unwrap();
+        let default_env = native_provider_state_environment(&claude, None).unwrap();
+
+        // An empty observed environment must never map to ProviderDefault for a
+        // credential-scoped provider.
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(
+                    &claude,
+                    &ProviderStateEnvironment::default(),
+                    None,
+                )
+                .await
+                .unwrap_err(),
+            ProviderCredentialProfileErrorV1::Unavailable
+        );
+
+        // Only the proven default launch environment (stripping all state roots)
+        // resolves to ProviderDefault.
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &default_env, None)
+                .await
+                .unwrap(),
+            AgentExecutionProfileV1::ProviderDefault
+        );
+
+        // An exact environment match resolves to the registered profile.
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &exact_a_env, None)
+                .await
+                .unwrap(),
+            exec_a
+        );
+
+        // Root-only matches (missing selected-environment removals or missing one
+        // of the provider's state roots) are refused.
+        let root_only_no_removals = ProviderStateEnvironment::from_mutations(
+            exact_a_env.values().clone(),
+            std::collections::BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &root_only_no_removals, None)
+                .await
+                .unwrap_err(),
+            ProviderCredentialProfileErrorV1::Unavailable
+        );
+        let partial_root = ProviderStateEnvironment::from_mutations(
+            BTreeMap::from([(
+                "CLAUDE_CONFIG_DIR".into(),
+                exact_a_env.values().get("CLAUDE_CONFIG_DIR").unwrap().clone(),
+            )]),
+            exact_a_env.removals().clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &partial_root, None)
+                .await
+                .unwrap_err(),
+            ProviderCredentialProfileErrorV1::Unavailable
+        );
+
+        // Explicit launch_reference must agree exactly with the observed environment.
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &exact_a_env, Some("acc-a"))
+                .await
+                .unwrap(),
+            exec_a
+        );
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &exact_a_env, Some("acc-b"))
+                .await
+                .unwrap_err(),
+            ProviderCredentialProfileErrorV1::Conflict
+        );
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &default_env, Some("acc-a"))
+                .await
+                .unwrap_err(),
+            ProviderCredentialProfileErrorV1::Conflict
+        );
+
+        // Providers with no credential profile policy only accept their empty default.
+        let opencode = ProviderIdV1::new("opencode").unwrap();
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(
+                    &opencode,
+                    &ProviderStateEnvironment::default(),
+                    None,
+                )
+                .await
+                .unwrap(),
+            AgentExecutionProfileV1::ProviderDefault
         );
     }
 }
