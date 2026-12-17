@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agent_spawn_api::{run_entry, run_page};
-use crate::agent_spawn_parents::session_lead;
+use crate::agent_spawn_parents::session_agent;
 use crate::{
     BackendDispatchError, ServiceState, child_result_delivery, pull_requests, valid_token,
 };
@@ -52,7 +52,7 @@ pub(crate) async fn list(
         (Some(parent), None)
             if valid_token(&parent.session_id) && valid_token(&parent.workspace_id) =>
         {
-            lead = session_lead(&state.store, parent).await?;
+            lead = session_agent(&state.store, parent).await?;
             (
                 match &lead {
                     Some(agent_id) => AgentSpawnListing::ChildrenOfAgent(agent_id),
