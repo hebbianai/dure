@@ -11,18 +11,27 @@ import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import type { SshHostConfig } from "@/types";
 
-const { createDiffReviewTarget, diffReviewSnapshot, sshExecOnce, deliverAgentPrompt } = vi.hoisted(
-  () => ({
-    createDiffReviewTarget: vi.fn(),
-    diffReviewSnapshot: vi.fn(),
-    sshExecOnce: vi.fn(),
-    deliverAgentPrompt: vi.fn(),
-  }),
-);
+const {
+  createDiffReviewTarget,
+  diffReviewTarget,
+  recordDiffReviewTarget,
+  diffReviewSnapshot,
+  sshExecOnce,
+  deliverAgentPrompt,
+} = vi.hoisted(() => ({
+  createDiffReviewTarget: vi.fn(),
+  diffReviewTarget: vi.fn(),
+  recordDiffReviewTarget: vi.fn(),
+  diffReviewSnapshot: vi.fn(),
+  sshExecOnce: vi.fn(),
+  deliverAgentPrompt: vi.fn(),
+}));
 
 vi.mock("@/lib/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ipc")>()),
   createDiffReviewTarget,
+  diffReviewTarget,
+  recordDiffReviewTarget,
   diffReviewSnapshot,
   sshExecOnce,
 }));
@@ -47,6 +56,7 @@ vi.mock("@/components/editor/LazyCodeEditor", () => ({
 
 const target: ReviewTargetRecordV1 = {
   reviewId: "review-fixed",
+  sshHostId: null,
   worktreePath: "/repo/.worktrees/feature",
   worktreeGitDir: "/repo/.git/worktrees/feature",
   baseRef: "origin/main",
@@ -73,7 +83,23 @@ function panelProps(
 beforeEach(() => {
   vi.clearAllMocks();
   useStore.setState({ agents: [], projects: [], diffComments: {} });
+  diffReviewTarget.mockResolvedValue(null);
   createDiffReviewTarget.mockResolvedValue(target);
+  // The app's store records the Host's capture as the review's target.
+  recordDiffReviewTarget.mockImplementation(
+    async ({
+      captured,
+      sourceSessionId,
+      feedbackAgentId,
+      ...input
+    }: Parameters<typeof import("@/lib/ipc").recordDiffReviewTarget>[0]) => ({
+      ...input,
+      ...captured,
+      sourceSessionId: sourceSessionId ?? null,
+      feedbackAgentId: feedbackAgentId ?? null,
+      createdAtMs: 10,
+    }),
+  );
   diffReviewSnapshot.mockResolvedValue({
     target,
     review: {

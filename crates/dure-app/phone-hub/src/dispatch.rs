@@ -430,7 +430,7 @@ pub(super) fn serve(
                 workspace_id,
                 session_id,
             },
-            conversation_watch::WATCH_PACE,
+            dure_hub_conversation::FOLLOW_PACE,
         ),
 
         // A chat-owned agent's conversation lives on this desktop's backend

@@ -26,7 +26,6 @@ use super::agent_chat_request::takes_phone_allow;
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::shown_text::{shown_provider_words, shown_token};
-use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
     AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
@@ -47,6 +46,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::watch::{self, Change, Changes, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
@@ -318,8 +318,11 @@ pub fn serve_watch(
     pace: WatchPace,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => watch::serve(out, &changes, pace, |signal| {
-            encode_watch_event(&HubAgentChatWatchEvent::signal(signal))
+        Ok(changes) => watch::serve(&changes, pace, |signal| {
+            watch::tell(
+                out,
+                encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
+            )
         }),
         Err((code, detail)) => {
             let _ = watch::tell(

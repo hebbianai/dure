@@ -9,14 +9,16 @@ publish = false
 description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat and terminal pastes by"
 
 # Deliberately lean: the phone's wire documents, the provider transcript
-# reader's types and the Hmux Host's observation. The desktop links this, and
+# reader's types and its follow registry, and the Hmux Host's observation. The desktop links this, and
 # `hmux mobile-gateway` links it on every server the phone reads a conversation
 # from, so anything added here ships there too.
 [dependencies]
 # Without `tls`: the gateway speaks the documents over SSH and links no TLS
 # stack.
 dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false }
-dure-provider-transcript = { path = "../provider-transcript", features = ["hub"] }
+# `follow`: a phone follows a working agent's transcript through the
+# process's one registry, on the desktop and on a server alike.
+dure-provider-transcript = { path = "../provider-transcript", features = ["hub", "follow"] }
 # Only the Host's descriptors and the inspection's health: no local runtime.
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false }
 # A picture a message attached as a file goes back to the phone in base64

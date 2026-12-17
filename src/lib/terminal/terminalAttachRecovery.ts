@@ -54,4 +54,19 @@ export interface TerminalAttachRecovery {
 	readonly signIn?: TerminalAttachSignInRecovery;
 	/** Offered instead of every way to resume while it is present. */
 	readonly continuation?: TerminalAttachContinuation;
+	/** Starts a session the pane's binding names but no create ever made.
+	 * Resolves true once the pane's binding names the started generation,
+	 * which attaches by itself; false when there was nothing to start. */
+	readonly startSession?: () => Promise<boolean>;
+}
+
+/** What a pane's Reconnect runs: a session that was never created is started
+ * (see `startSession`), and anything else attaches again. */
+export function terminalReconnectAction(
+	recovery: Pick<TerminalAttachRecovery, "startSession"> | undefined,
+	reattach: () => Promise<unknown>,
+): () => Promise<unknown> {
+	const start = recovery?.startSession;
+	if (!start) return reattach;
+	return async () => ((await start()) ? { state: "started" } : reattach());
 }

@@ -51,6 +51,12 @@
 //! whose catalog entry says the desktop answers
 //! (`HubCatalogEntry::conversation_watch`).
 //!
+//! A phone that reaches a server over SSH asks that server's gateway instead,
+//! where each read is a new exec channel. So its stream carries the answers
+//! themselves ([`ConversationFollowEvent`]): one exec channel for the turn,
+//! each document what was appended since the one before, paced as every
+//! watch is.
+//!
 //! # Why the prompt is short
 //!
 //! The prompt rides in the greeting, whose frame is `MAX_HELLO_BYTES`, so it is
@@ -732,6 +738,55 @@ impl HubConversationWatchEvent {
             signal: WatchSignal::Refused,
             code: Some(code),
             detail: Some(detail),
+        }
+    }
+}
+
+/// One document of a followed transcript: what `hmux mobile-gateway` writes
+/// on a `conversation_follow` stream, which a phone that reaches a server
+/// over SSH holds while the chat is shown and the agent works. It is the
+/// watch's signal, with the answer itself rather than a request to read: a
+/// read over SSH costs a new exec channel, so the stream carries what a
+/// transcript request would have answered. With every signal but `quiet`,
+/// `answer` is the answer for the cursor of the stream's previous answer
+/// (the first, `watching`, for the request's `after`): what was appended, the
+/// newest messages, `unchanged`, or the refusal that ends the stream.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConversationFollowEvent {
+    pub hub_conversation_version: u16,
+    pub signal: WatchSignal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<HubConversationTranscriptResult>,
+}
+
+impl ConversationFollowEvent {
+    /// The room the event's own fields take around its answer: an answer
+    /// fitted to a frame this much smaller fits the frame as an event.
+    pub const ENVELOPE_BYTES: usize = 256;
+
+    /// Nothing changed for a while: the stream is alive.
+    #[must_use]
+    pub fn quiet() -> Self {
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            signal: WatchSignal::Quiet,
+            answer: None,
+        }
+    }
+
+    /// `signal` with its answer. A refusal is always `refused`, whatever
+    /// moved the stream to answer.
+    #[must_use]
+    pub fn answered(signal: WatchSignal, answer: HubConversationTranscriptResult) -> Self {
+        let signal = if answer.outcome == TranscriptOutcome::Refused {
+            WatchSignal::Refused
+        } else {
+            signal
+        };
+        Self {
+            hub_conversation_version: HUB_CONVERSATION_VERSION,
+            signal,
+            answer: Some(answer),
         }
     }
 }
@@ -2291,5 +2346,45 @@ mod tests {
                 Some(ConversationError::UnsupportedVersion { .. })
             ));
         }
+    }
+
+    /// A followed transcript's document fits the frame its answer was fitted
+    /// to less [`ConversationFollowEvent::ENVELOPE_BYTES`], with the longest
+    /// signal around the largest answer.
+    #[test]
+    fn a_follow_event_fits_the_frame_its_answer_was_fitted_to() {
+        const FRAME: usize = 1024 * 1024;
+        let answer = HubConversationTranscriptResult::transcript_within(
+            sent_parts(5_000, &"x".repeat(400)),
+            None,
+            FRAME - ConversationFollowEvent::ENVELOPE_BYTES,
+        );
+        assert!(!answer.entries.is_empty());
+        let event = ConversationFollowEvent::answered(WatchSignal::Watching, answer);
+        let bytes = serde_json::to_vec(&event).expect("serializes");
+        assert!(bytes.len() <= FRAME, "{} bytes", bytes.len());
+        let round: ConversationFollowEvent = serde_json::from_slice(&bytes).expect("reads");
+        assert_eq!(round, event);
+    }
+
+    /// A quiet document carries no answer, and a refusal is always told as
+    /// `refused`, so the phone knows the stream ends there.
+    #[test]
+    fn a_follow_event_says_quiet_without_an_answer_and_refused_with_one() {
+        assert_eq!(
+            serde_json::to_value(ConversationFollowEvent::quiet()).unwrap(),
+            serde_json::json!({ "hub_conversation_version": 1, "signal": "quiet" })
+        );
+        let refused = ConversationFollowEvent::answered(
+            WatchSignal::Changed,
+            HubConversationTranscriptResult::refused(ConversationRefusal::IdentityChanged, "moved"),
+        );
+        assert_eq!(refused.signal, WatchSignal::Refused);
+        let appended = ConversationFollowEvent::answered(
+            WatchSignal::Changed,
+            HubConversationTranscriptResult::appended_within(sent_parts(1, "more"), None, 4_096)
+                .expect("fits"),
+        );
+        assert_eq!(appended.signal, WatchSignal::Changed);
     }
 }

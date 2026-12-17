@@ -374,16 +374,16 @@ fn a_transcript_renamed_over_is_followed_in_its_new_file() {
     unfollow("test-replaced", id);
 }
 
-/// The phone hub follows through the same registry: it is told of each
-/// append, and dropping its follow ends it.
+/// A phone follows through the same registry, from the hub or a server's
+/// gateway: it is told of each append, and dropping its follow ends it.
 #[test]
-fn a_hub_follow_is_told_of_appends_and_ends_when_dropped() {
-    let (_directory, path) = transcript("hub.jsonl");
-    let follow = follow_for_hub(path.clone(), conversation("hub")).unwrap();
+fn a_phone_follow_is_told_of_appends_and_ends_when_dropped() {
+    let (_directory, path) = transcript("phone.jsonl");
+    let follow = follow_for_phone(path.clone(), conversation("phone")).unwrap();
     assert_eq!(
-        followed_path(conversation("hub")).as_deref(),
+        followed_path(conversation("phone")).as_deref(),
         Some(path.as_path()),
-        "an appended read finds the file the hub follows"
+        "an appended read finds the file the phone follows"
     );
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -397,5 +397,5 @@ fn a_hub_follow_is_told_of_appends_and_ends_when_dropped() {
     );
 
     drop(follow);
-    assert_eq!(followed_path(conversation("hub")), None);
+    assert_eq!(followed_path(conversation("phone")), None);
 }

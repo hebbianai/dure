@@ -1437,10 +1437,13 @@
         return gitStatus(args?.path);
       case "agent_diff_stat":
         return diffStat(args?.path);
+      case "diff_review_target":
+        return reviewTargets.get(args?.reviewId)?.target ?? null;
       case "diff_review_target_create": {
         const { agent, review } = diffReview(args?.path);
         const target = {
           reviewId: args.reviewId,
+          sshHostId: null,
           worktreePath: agent.worktreePath,
           worktreeGitDir: `/workspace/dure/.git/worktrees/${agent.name}`,
           baseRef: review.baseRef,
