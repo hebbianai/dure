@@ -18,7 +18,7 @@ describe("dure doctor's provider lifecycle extensions", () => {
     try {
       const absent = providerLifecycleExtensionsDependency({ home, controlDirectory: path.join(home, "no-app") });
       expect(absent.ok).toBe(true);
-      expect(absent.details).toEqual(["dure-lifecycle-v2", "dure-orchestration-v1", "dure-lifecycle-v1"].map((name) => ({
+      expect(absent.details).toEqual(["dure-lifecycle-v2", "dure-inbox-v1", "dure-orchestration-v1", "dure-lifecycle-v1"].map((name) => ({
         provider: "antigravity",
         name,
         path: plugin(name),
@@ -29,7 +29,7 @@ describe("dure doctor's provider lifecycle extensions", () => {
 
       fs.mkdirSync(plugin("dure-lifecycle-v2"), { recursive: true });
       const installed = providerLifecycleExtensionsDependency({ home, controlDirectory: null });
-      expect(installed.details.map((detail) => detail.installed)).toEqual([true, false, false]);
+      expect(installed.details.map((detail) => detail.installed)).toEqual([true, false, false, false]);
       const odd = fs.mkdtempSync(path.join(os.tmpdir(), "dure-lifecycle-extensions-odd-"));
       fs.writeFileSync(path.join(odd, ".gemini"), "not a folder");
       expect(providerLifecycleExtensionsDependency({ home: odd, controlDirectory: null }).details.some((detail) => detail.installed)).toBe(false);
@@ -84,13 +84,14 @@ describe("dure doctor's provider lifecycle extensions", () => {
       }, "dure-lifecycle-v1");
 
       const dependency = providerLifecycleExtensionsDependency({ home, controlDirectory: control });
-      expect(dependency.details.map((detail) => detail.installed)).toEqual([true, true, true]);
+      // The server's first name is only ever retired, never installed.
+      expect(dependency.details.map((detail) => detail.installed)).toEqual([true, true, false, true]);
       const [command] = new Set(dependency.details.map((detail) => detail.removeCommand));
       expect(command).toBe(`node '${root}/channel '"'"'dev'"'"'/managed-antigravity-plugin.mjs' --remove`);
       const removed = spawnSync("/bin/sh", ["-c", command],
         { env: { HOME: home, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` }, encoding: "utf8" });
       expect([removed.status, removed.stdout])
-        .toEqual([0, "Removed dure-lifecycle-v2, dure-orchestration-v1, dure-lifecycle-v1\n"]);
+        .toEqual([0, "Removed dure-lifecycle-v2, dure-inbox-v1, dure-lifecycle-v1\n"]);
       expect(fs.readdirSync(path.join(home, ".gemini/config/plugins"))).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

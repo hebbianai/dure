@@ -50,8 +50,15 @@ const lifecycleFiles = {
 // channels install elsewhere, so every channel on this computer writes the
 // same files and agy finds the runtime from any PATH. Where that runtime is
 // missing the server is not installed, so agy never names one it can't start.
-const serverName = "dure-orchestration-v1";
+//
+// agy calls each tool `<plugin>_<server>_<tool>` and disables any whose name,
+// with agy's `mcp_` margin, passes the 64 characters a Gemini function name
+// may have. The longest inbox tool has 40, so the plugin and server names
+// stay this short; a test checks every tool the server lists.
+const serverName = "dure-inbox-v1";
+const serverKey = "dure";
 const serverFile = "orchestration-mcp.mjs";
+const serverDescription = "Gives an agy session Dure started the tools of its Dure inbox. Offers no tools outside Dure.";
 const serverSource = fs.readFileSync(new URL("./managed-antigravity-mcp.mjs", import.meta.url), "utf8");
 
 /** The stable channel's CLI install root, for the person whose home this is. */
@@ -109,19 +116,22 @@ function usableRuntime(environment) {
   }
 }
 
-/** The server plugin's files, published at `destination`, naming `runtime`. */
-function serverFiles(destination, runtime) {
+/** A server plugin's files, published at `destination` as `plugin`, with
+ * agy's server `key` naming `runtime`. */
+function serverFiles(destination, runtime, plugin = serverName, key = serverKey) {
   return {
-    "plugin.json": JSON.stringify({
-      name: serverName, version: "1.0.0",
-      description: "Gives an agy session Dure started the tools of its Dure inbox. Offers no tools outside Dure.",
-    }),
+    "plugin.json": JSON.stringify({ name: plugin, version: "1.0.0", description: serverDescription }),
     "mcp_config.json": JSON.stringify({
-      mcpServers: { "dure-orchestration": { command: runtime, args: [path.join(destination, serverFile)] } },
+      mcpServers: { [key]: { command: runtime, args: [path.join(destination, serverFile)] } },
     }),
     [serverFile]: serverSource,
   };
 }
+
+/** The server plugin under its first names, whose prefixed tool names were
+ * too long for agy to enable any inbox tool (#1925). No release carried it;
+ * only builds of #2222 wrote it, and only exactly that comes out. */
+const retiredServerName = "dure-orchestration-v1";
 
 /** The first version, exactly as Dure published it: only that is removed. */
 const firstVersionHandler = [{
@@ -154,6 +164,11 @@ function serverPlugin(environment, plugins) {
   return [serverName, serverFiles(path.join(plugins, serverName), dureRuntime(environment))];
 }
 
+function retiredServerPlugin(environment, plugins) {
+  return [retiredServerName, serverFiles(path.join(plugins, retiredServerName), dureRuntime(environment),
+    retiredServerName, "dure-orchestration")];
+}
+
 /** Install the plugins in agy's folder: the reporter this launch selects
  * (`hook`), and whether this launch has the inbox's server (`server`). A
  * first version there stays: it is inert in this launch. The server plugin
@@ -165,6 +180,14 @@ export function prepareAntigravityPlugin(directory, environment = process.env, f
   prepareHookExtension(directory, plugins, lifecycleFiles, name);
   const hook = path.join(directory, "managed-antigravity-hook.mjs");
   const server = serverPlugin(environment, plugins);
+  // Only in a Dure account's folder: the person's own stays theirs.
+  if (folder !== undefined) {
+    try {
+      removeHookExtension(plugins, ...retiredServerPlugin(environment, plugins));
+    } catch {
+      // A retired plugin that can't come out offers no tool agy enables.
+    }
+  }
   try {
     if (usableRuntime(environment)) {
       prepareHookExtension(directory, plugins, server[1], server[0]);
@@ -185,7 +208,7 @@ const HOOKS_ONLY = 80;
  * folder. A plugin that differs from what Dure wrote stays. */
 export function removeAntigravityPlugin(environment = process.env, folder = undefined) {
   const plugins = pluginsDirectory(environment, folder);
-  return [[name, lifecycleFiles], serverPlugin(environment, plugins), firstVersion]
+  return [[name, lifecycleFiles], serverPlugin(environment, plugins), retiredServerPlugin(environment, plugins), firstVersion]
     .filter(([version, files]) => removeHookExtension(plugins, version, files))
     .map(([version]) => version);
 }

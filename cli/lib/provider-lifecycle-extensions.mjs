@@ -11,7 +11,7 @@ import { appControlDirectory } from "./app-control-location.mjs";
  * installer the app keeps in its channel folder takes out every plugin Dure
  * wrote (`--remove`), and Dure's next launch of that provider adds its own
  * back. */
-const LIFECYCLE_EXTENSIONS = Object.freeze(["dure-lifecycle-v2", "dure-orchestration-v1", "dure-lifecycle-v1"].map((name) =>
+const LIFECYCLE_EXTENSIONS = Object.freeze(["dure-lifecycle-v2", "dure-inbox-v1", "dure-orchestration-v1", "dure-lifecycle-v1"].map((name) =>
   Object.freeze({
     provider: "antigravity",
     name,

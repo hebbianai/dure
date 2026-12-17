@@ -13,9 +13,11 @@ import {
   removeAntigravityPlugin,
 } from "../../crates/dure-app/resources/managed-antigravity-plugin.mjs";
 import {
+  enrollAntigravityLaunch,
   enrollAntigravitySession,
   normalizeAntigravityReport,
 } from "../../crates/dure-app/resources/managed-antigravity-hook.mjs";
+import { handleMcpRequest } from "../../cli/lib/orchestration-mcp-server.mjs";
 
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
@@ -81,7 +83,7 @@ function installRuntime(home, build) {
 }
 
 const lifecyclePlugin = (folder) => path.join(folder, "config/plugins/dure-lifecycle-v2");
-const serverPlugin = (folder) => path.join(folder, "config/plugins/dure-orchestration-v1");
+const serverPlugin = (folder) => path.join(folder, "config/plugins/dure-inbox-v1");
 
 /** Every file below `directory` with its bytes, to prove nothing was written. */
 function tree(directory) {
@@ -107,7 +109,7 @@ function hookCommands(plugin) {
 async function talkToServer(plugin, environment, messages,
   expected = messages.filter((message) => message.id !== undefined).length) {
   const { mcpServers } = JSON.parse(fs.readFileSync(path.join(plugin, "mcp_config.json"), "utf8"));
-  const { command, args } = mcpServers["dure-orchestration"];
+  const { command, args } = mcpServers.dure;
   assert.ok(path.isAbsolute(command), command);
   const child = spawn(command, args, { env: environment, stdio: ["pipe", "pipe", "pipe"] });
   let output = "";
@@ -147,7 +149,7 @@ const conversation = [
  * change: a change to any of them takes a new plugin name, and a new pin. */
 const PLUGIN_SHA256 = {
   "dure-lifecycle-v2": { "hooks.json": "4dbbb33eecd59b0e8d348ab9f6b2508cb333fd53ed7543d7e5b5e1e3e1f0e82b", "plugin.json": "6991d44269044b621520da0b04be07d5772374fc51dc9e9f940c424db32a275b" },
-  "dure-orchestration-v1": { "mcp_config.json": "02012fd6a0a61689d6113c7d1241f1d41e5799fc77faec088c5164f8bd8b67e2", "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc", "plugin.json": "6a1bfa12127c6126110c37b4f433417504fafcd62bb75ff20a9627e6c82bbdad" },
+  "dure-inbox-v1": { "mcp_config.json": "1206485cb10a5b8adbaf8cacb57a0fb3b71641e731b246e34896d73bc4e82254", "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc", "plugin.json": "7cd8c086edd8f4c5b472726490e5cc5275c16914f2f38ce5e9759559839db378" },
 };
 
 test("the plugins' files are pinned", (t) => {
@@ -179,16 +181,16 @@ test("the plugin agy loads stays inert outside a launch Dure made and is never s
   const plugin = lifecyclePlugin(path.join(home, ".gemini"));
   const server = serverPlugin(path.join(home, ".gemini"));
   assert.deepEqual(fs.readdirSync(path.join(home, ".gemini/config/plugins")).sort(),
-    ["dure-lifecycle-v2", "dure-orchestration-v1"]);
+    ["dure-inbox-v1", "dure-lifecycle-v2"]);
   assert.deepEqual(fs.readdirSync(plugin).sort(), ["hooks.json", "plugin.json"]);
   assert.deepEqual(fs.readdirSync(server).sort(), ["mcp_config.json", "orchestration-mcp.mjs", "plugin.json"]);
   assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, "plugin.json"))).name, "dure-lifecycle-v2");
-  assert.equal(JSON.parse(fs.readFileSync(path.join(server, "plugin.json"))).name, "dure-orchestration-v1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(server, "plugin.json"))).name, "dure-inbox-v1");
   assert.equal(fs.readFileSync(path.join(server, "orchestration-mcp.mjs"), "utf8"),
     fs.readFileSync(path.join(resources, "managed-antigravity-mcp.mjs"), "utf8"));
   // agy starts the server itself: Dure's runtime by absolute path, one file of the plugin, no shell.
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(server, "mcp_config.json"))), {
-    mcpServers: { "dure-orchestration": { command: path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"),
+    mcpServers: { dure: { command: path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"),
       args: [path.join(server, "orchestration-mcp.mjs")] } },
   });
   const group = JSON.parse(fs.readFileSync(path.join(plugin, "hooks.json")))["dure-lifecycle-v2"];
@@ -219,9 +221,107 @@ test("on a Dure account the plugin goes into the account's agy folder, never the
   prepareAntigravityPlugin(control, { HOME: home }, folder);
   assert.deepEqual(fs.readdirSync(lifecyclePlugin(folder)).sort(), ["hooks.json", "plugin.json"]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(serverPlugin(folder), "mcp_config.json")))
-    .mcpServers["dure-orchestration"].args, [path.join(serverPlugin(folder), "orchestration-mcp.mjs")]);
+    .mcpServers.dure.args, [path.join(serverPlugin(folder), "orchestration-mcp.mjs")]);
   assert.equal(fs.existsSync(path.join(home, ".gemini")), false);
   assert.throws(() => prepareAntigravityPlugin(control, { HOME: home }, "accounts/relative"), /absolute/u);
+});
+
+test("agy can enable every tool the inbox's server lists", async (t) => {
+  // agy calls a tool `<plugin>_<server>_<tool>`, with an `mcp_` margin, and
+  // disables any whose name passes the 64 characters of a Gemini function
+  // name: a long plugin or server name, or a new long tool, would silently
+  // take the inbox's tools away (#1925).
+  const { home, control } = scratch(t, "dure-agy-tool-names-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugins = path.join(home, ".gemini/config/plugins");
+  const [plugin] = fs.readdirSync(plugins).filter((name) =>
+    fs.existsSync(path.join(plugins, name, "mcp_config.json")));
+  const [server] = Object.keys(JSON.parse(fs.readFileSync(path.join(plugins, plugin, "mcp_config.json"))).mcpServers);
+  const { tools } = await handleMcpRequest({ jsonrpc: "2.0", method: "tools/list" });
+  assert.ok(tools.some((tool) => tool.name === "orchestration_message_open_exact_session"));
+  const tooLong = tools.map((tool) => `mcp_${plugin}_${server}_${tool.name}`).filter((name) => name.length > 64);
+  assert.deepEqual(tooLong, []);
+});
+
+test("on a Dure account the server plugin's first, too-long name comes out, only exactly as Dure wrote it", (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-retired-");
+  // The pair #2222's first builds wrote, before agy's name limit was known.
+  const retired = (plugins) => {
+    const destination = path.join(plugins, "dure-orchestration-v1");
+    return {
+      "plugin.json": JSON.stringify({ name: "dure-orchestration-v1", version: "1.0.0",
+        description: "Gives an agy session Dure started the tools of its Dure inbox. Offers no tools outside Dure." }),
+      "mcp_config.json": JSON.stringify({ mcpServers: { "dure-orchestration": {
+        command: path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"),
+        args: [path.join(destination, "orchestration-mcp.mjs")] } } }),
+      "orchestration-mcp.mjs": fs.readFileSync(path.join(resources, "managed-antigravity-mcp.mjs"), "utf8"),
+    };
+  };
+  const folder = path.join(root, "accounts/antigravity-work/.gemini");
+  const plugins = path.join(folder, "config/plugins");
+  prepareHookExtension(control, plugins, retired(plugins), "dure-orchestration-v1");
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-inbox-v1", "dure-lifecycle-v2"]);
+  // One that differs stays as it is.
+  prepareHookExtension(control, plugins, retired(plugins), "dure-orchestration-v1");
+  fs.writeFileSync(path.join(plugins, "dure-orchestration-v1/plugin.json"), "{}");
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-inbox-v1", "dure-lifecycle-v2", "dure-orchestration-v1"]);
+  // The person's own agy folder is never cleaned up by a launch.
+  const own = path.join(home, ".gemini/config/plugins");
+  prepareHookExtension(control, own, retired(own), "dure-orchestration-v1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  assert.deepEqual(fs.readdirSync(own).sort(), ["dure-inbox-v1", "dure-lifecycle-v2", "dure-orchestration-v1"]);
+  // Dure's removal takes it out from either, as it does every plugin Dure wrote.
+  assert.deepEqual(removeAntigravityPlugin({ HOME: home }), ["dure-lifecycle-v2", "dure-inbox-v1", "dure-orchestration-v1"]);
+});
+
+test("the launcher opens the inbox before agy starts, without input and without showing the Session's capabilities", async (t) => {
+  const { root, home } = scratch(t, "dure-agy-launch-enroll-");
+  const record = path.join(root, "opened.jsonl");
+  const lifecycle = path.join(root, "lifecycle.mjs");
+  fs.writeFileSync(lifecycle, `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2), session: process.env.HMUX_SESSION_ID }) + "\\n");
+process.stdout.write("Capability context: capability-secret");
+if (process.env.FIXTURE_FAIL) { process.stderr.write("refused\\n"); process.exit(3); }`);
+  const launch = orchestrationLaunchIntegration({ cliScriptPath, channel: "stable", provider: "antigravity" });
+  const selected = { ...launch, lifecycle: { command: process.execPath, args: [lifecycle, ...launch.lifecycle.args.slice(1)] } };
+  const hook = path.join(resources, "managed-antigravity-hook.mjs");
+  const environment = { HOME: home, PATH: process.env.PATH, ...fence,
+    DURE_ANTIGRAVITY_HOOK_V2_PATH: hook, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(selected) };
+  // Its input stays open, as a terminal's does: the launch must not wait on it.
+  const enroll = (env) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hook, "--enroll-launch"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill(); reject(new Error("the launch waited on its input")); }, 20_000);
+    child.on("exit", (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+  assert.deepEqual(await enroll(environment), { status: 0, stdout: "", stderr: "" });
+  const [opened] = fs.readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(opened.session, "fixture-SESSION_ID");
+  assert.deepEqual(opened.args, ["--event", "session_start", "--receipt-json", JSON.stringify(launch.receipt)]);
+  // One that did not open says so in a line, without what the lifecycle said.
+  assert.deepEqual(await enroll({ ...environment, FIXTURE_FAIL: "1" }),
+    { status: 1, stdout: "", stderr: "Dure Antigravity launch: this session's inbox did not open.\n" });
+  // A launch that selected no inbox opens nothing.
+  fs.rmSync(record);
+  assert.deepEqual(await enroll({ HOME: home, PATH: process.env.PATH, ...fence }), { status: 0, stdout: "", stderr: "" });
+  assert.equal(fs.existsSync(record), false);
+
+  // Every launch opens it, a resumed conversation's too, which fires no
+  // SessionStart; a new conversation's SessionStart opens the same again.
+  const runs = [];
+  const run = async (...call) => { runs.push(call); };
+  await enrollAntigravityLaunch({}, run);
+  assert.equal(runs.length, 0);
+  const env = { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(launch) };
+  await enrollAntigravityLaunch(env, run);
+  await enrollAntigravitySession(event("SessionStart"), env, run);
+  assert.deepEqual(runs.map(([command, args]) => [command, args]),
+    [[launch.lifecycle.command, launch.lifecycle.args], [launch.lifecycle.command, launch.lifecycle.args]]);
 });
 
 test("outside a Dure launch the plugin's server offers no tools, writes nothing and ends with its input", async (t) => {
@@ -320,7 +420,7 @@ test("the plugin's server passes signals to the channel's server and ends as it 
   const { root, home, control } = scratch(t, "dure-agy-mcp-signals-");
   prepareAntigravityPlugin(control, { HOME: home });
   const plugin = serverPlugin(path.join(home, ".gemini"));
-  const { command, args } = JSON.parse(fs.readFileSync(path.join(plugin, "mcp_config.json"), "utf8")).mcpServers["dure-orchestration"];
+  const { command, args } = JSON.parse(fs.readFileSync(path.join(plugin, "mcp_config.json"), "utf8")).mcpServers.dure;
   const record = path.join(root, "received");
   const fixture = path.join(root, "server.mjs");
   fs.writeFileSync(fixture, `import fs from "node:fs";
@@ -439,7 +539,7 @@ test("the server plugin names Dure's stable runtime from any channel's layout, t
   prepareAntigravityPlugin(control, { HOME: home });
   assert.deepEqual(tree(server), files);
   assert.equal(JSON.parse(fs.readFileSync(path.join(server, "mcp_config.json"), "utf8"))
-    .mcpServers["dure-orchestration"].command, runtime);
+    .mcpServers.dure.command, runtime);
   // Once the runtime is gone, the next launch takes the server out, and only it.
   fs.rmSync(path.join(home, ".local/share/hebbian-ide-cli/current"));
   prepareAntigravityPlugin(control, { HOME: home });
@@ -579,7 +679,7 @@ test("Dure removes the plugin it wrote, and only that", (t) => {
   prepareAntigravityPlugin(control, { HOME: home });
   fs.mkdirSync(path.join(plugins, "persons-plugin"), { mode: 0o700 });
   assert.deepEqual(removeAntigravityPlugin({ HOME: home }),
-    ["dure-lifecycle-v2", "dure-orchestration-v1", "dure-lifecycle-v1"]);
+    ["dure-lifecycle-v2", "dure-inbox-v1", "dure-lifecycle-v1"]);
   assert.deepEqual(fs.readdirSync(plugins), ["persons-plugin"]);
   // Nothing is left of the staging either.
   assert.deepEqual(fs.readdirSync(path.dirname(plugins)), ["plugins"]);
@@ -600,12 +700,12 @@ test("Dure removes the plugin it wrote, and only that", (t) => {
   const kept = spawnSync(process.execPath, [path.join(resources, "managed-antigravity-plugin.mjs"), "--remove", folder],
     { env: { HOME: home }, encoding: "utf8" });
   // The changed one stays; the server beside it was Dure's.
-  assert.deepEqual([kept.status, kept.stdout], [0, "Removed dure-orchestration-v1\n"]);
+  assert.deepEqual([kept.status, kept.stdout], [0, "Removed dure-inbox-v1\n"]);
   fs.rmSync(path.join(folder, "config/plugins/dure-lifecycle-v2"), { recursive: true });
   prepareAntigravityPlugin(control, { HOME: home }, folder);
   const removed = spawnSync(process.execPath, [path.join(resources, "managed-antigravity-plugin.mjs"), "--remove", folder],
     { env: { HOME: home }, encoding: "utf8" });
-  assert.deepEqual([removed.status, removed.stdout], [0, "Removed dure-lifecycle-v2, dure-orchestration-v1\n"]);
+  assert.deepEqual([removed.status, removed.stdout], [0, "Removed dure-lifecycle-v2, dure-inbox-v1\n"]);
   assert.deepEqual(fs.readdirSync(path.join(folder, "config/plugins")), []);
 });
 

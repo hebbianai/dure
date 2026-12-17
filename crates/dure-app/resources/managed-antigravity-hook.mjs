@@ -87,17 +87,39 @@ function runLifecycle(command, args, environment) {
   });
 }
 
-/** At the start of the agent's session, open its durable inbox the way
- * Claude Code's session-start hook does: the channel's orchestration
- * lifecycle enrolls the Session with an `antigravity` receipt. A subagent's
- * session is the agent's own and opens nothing. */
-export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
-  if (input?.hookEventName !== "SessionStart") return;
-  if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
+/** Open the Session's durable inbox the way Claude Code's session-start hook
+ * does: the channel's orchestration lifecycle enrolls the Session with an
+ * `antigravity` receipt, in a launch that selected one. Dure's launcher runs
+ * this before it starts agy, because agy (1.5.32) fires no `SessionStart`
+ * when it resumes a conversation, and a restarted agent must take tracked
+ * messages before anyone types to it. Enrolling is idempotent, so a new
+ * conversation's `SessionStart` opening it again changes nothing. */
+export async function enrollAntigravityLaunch(environment, run = runLifecycle) {
   const launch = antigravityOrchestrationLaunch(environment);
   if (launch) await run(launch.lifecycle.command, launch.lifecycle.args, environment);
 }
 
+/** At the start of a new conversation, open the inbox again: a conversation
+ * started inside a running agy has no launch of its own. A subagent's
+ * session is the agent's own and opens nothing. */
+export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
+  if (input?.hookEventName !== "SessionStart") return;
+  if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
+  await enrollAntigravityLaunch(environment, run);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  await reportManagedHook(runtime, normalizeAntigravityReport, "Antigravity", enrollAntigravitySession);
+  if (process.argv[2] === "--enroll-launch") {
+    // From the launcher: no hook input, and nothing on the terminal but one
+    // line when the inbox did not open; the lifecycle's own output carries
+    // the Session's capabilities and is never shown.
+    try {
+      await enrollAntigravityLaunch(process.env);
+    } catch {
+      process.stderr.write("Dure Antigravity launch: this session's inbox did not open.\n");
+      process.exitCode = 1;
+    }
+  } else {
+    await reportManagedHook(runtime, normalizeAntigravityReport, "Antigravity", enrollAntigravitySession);
+  }
 }
