@@ -5,18 +5,25 @@ import {
 	proveContinuation,
 	useContinuationProofs,
 } from "@/lib/sessions/recovery/conversationContinuationProof";
+import {
+	checkConversationWriter,
+	conversationWriterCheck,
+	conversationWriterSubject,
+	useConversationWriterChecks,
+} from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** Where an Agent's conversation goes on, for every surface that shows it:
- * - `none`: no other Agent runs it.
- * - `checking`: one does, and its Host has not said yet that it is this
- *   conversation. Offer nothing meanwhile.
+ * - `none`: nobody else runs it.
+ * - `checking`: whether another session does is not answered yet. Offer
+ *   nothing meanwhile.
+ * - `held`: another session does, and the app could not list its Agent.
  * - `certain`: the Agent's own session ended and exactly one Agent goes on
  *   with it, by its Host's own word. A surface switches to it by itself.
  * - `named`: anything less. A surface names the Agent and a person decides. */
 export type ConversationContinuation =
-	| { readonly state: "none" | "checking" }
+	| { readonly state: "none" | "checking" | "held" }
 	| {
 			readonly state: "certain" | "named";
 			readonly agentId: string;
@@ -25,9 +32,19 @@ export type ConversationContinuation =
 
 const NONE: ConversationContinuation = { state: "none" };
 const CHECKING: ConversationContinuation = { state: "checking" };
+const HELD: ConversationContinuation = { state: "held" };
 
+/** How often a surface in view asks again. A move to another account ends this
+ * session first and starts the next one after, and a session the app could not
+ * list may end or become listable. One ledger read. */
+const WRITER_RECHECK_MS = 15_000;
+
+/** `watching` is for the one follower of a surface, while a person can see it:
+ * it asks at once, and again from time to time. Everyone else reads the same
+ * answer, and one nobody sees waits. */
 export function useConversationContinuation(
 	agent: Agent | undefined,
+	watching = false,
 ): ConversationContinuation {
 	const peers = useRunningConversationPeers(agent);
 	const [peer] = peers;
@@ -44,7 +61,25 @@ export function useConversationContinuation(
 	const proof = useContinuationProofs(({ proofs }) =>
 		next ? continuationProof(proofs, next) : undefined,
 	);
-	if (!peer) return NONE;
+	const alone = agent && ended && !peer ? agent : undefined;
+	const check = useConversationWriterChecks(({ checks }) =>
+		alone ? conversationWriterCheck(checks, alone) : "clear",
+	);
+	const aloneId = alone?.id;
+	const subject = alone && conversationWriterSubject(alone);
+	useEffect(() => {
+		if (!watching || !subject) return;
+		const ask = () => {
+			const now = useStore.getState().agents.find(({ id }) => id === aloneId);
+			if (now) void checkConversationWriter(now, { again: true });
+		};
+		ask();
+		const recheck = setInterval(ask, WRITER_RECHECK_MS);
+		return () => clearInterval(recheck);
+	}, [watching, aloneId, subject]);
+	if (!peer) {
+		return check === "checking" ? CHECKING : check === "held" ? HELD : NONE;
+	}
 	if (proof === "checking") return CHECKING;
 	return { state: proof === "proven" ? "certain" : "named", ...peer };
 }

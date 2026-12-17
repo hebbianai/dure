@@ -307,6 +307,7 @@ mod tests {
         assert_eq!(
             local,
             [
+                "agent_runtime.native_session.resolve.v1",
                 "client_link.consent.ask",
                 "client_link.consent.put",
                 "client_link.consent.remove",
@@ -322,7 +323,11 @@ mod tests {
             assert!(!listed.screens.contains_key(*operation), "{operation}");
         }
         let asked: std::collections::BTreeSet<&str> = super::requestable_capabilities().collect();
-        for capability in ["client_link.v1", "client_link.relay.v1"] {
+        for capability in [
+            "agent_runtime.native_session.resolve.v1",
+            "client_link.v1",
+            "client_link.relay.v1",
+        ] {
             assert!(!asked.contains(capability), "{capability} {asked:?}");
         }
     }

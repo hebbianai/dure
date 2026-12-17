@@ -11,6 +11,7 @@ import {
 } from "./conversationContinuationProof";
 import { installConversationContinuationRuntime } from "./conversationContinuationRuntime";
 import { useContinuedConversations } from "./continuedConversations";
+import { useConversationWriterChecks } from "./conversationWriterCheck";
 
 const agentOn = (id: string, patch: Partial<Agent> = {}) =>
 	managedAgentFixture({
@@ -164,7 +165,10 @@ describe("installConversationContinuationRuntime", () => {
 			"lead-auth",
 		]);
 		expect(useContinuedConversations.getState().continued).toEqual({
-			lead: { nextAgentId: "claude-1" },
+			lead: {
+				nextAgentId: "claude-1",
+				passedOn: { title: "lead-auth", leftAs: "lead-auth (1)" },
+			},
 		});
 		// Any later change finds it done.
 		useStore.setState((state) => ({ agentActivity: { ...state.agentActivity } }));
@@ -172,6 +176,75 @@ describe("installConversationContinuationRuntime", () => {
 			"lead-auth (1)",
 			"lead-auth",
 		]);
+	});
+
+	it("shows the Agent in the view the conversation was read in", async () => {
+		useStore.setState({ agents: [{ ...lead, nativeView: "conversation" }] });
+		stop = installConversationContinuationRuntime(proves("conversation-1"));
+		continueIt();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useStore.getState().agents[1]?.nativeView).toBe("conversation");
+	});
+
+	describe("asking who holds an ended conversation", () => {
+		const asked = () => {
+			const order: string[] = [];
+			let running = 0;
+			const check = vi.fn(async (agent: Agent) => {
+				running += 1;
+				expect(running).toBe(1);
+				await Promise.resolve();
+				order.push(agent.id);
+				running -= 1;
+			});
+			return { order, check };
+		};
+		beforeEach(() => useConversationWriterChecks.setState({ checks: {} }));
+
+		it("asks for every Agent that had ended when the app started, one by one", async () => {
+			const other = agentOn("other", { conversationId: "conversation-2" });
+			const live = agentOn("live", { conversationId: "conversation-3" });
+			useStore.setState({
+				agents: [lead, other, live],
+				agentActivity: { lead: "exited", other: "exited", live: "waiting" },
+			});
+			const { order, check } = asked();
+			stop = installConversationContinuationRuntime(vi.fn(), check);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(order).toEqual(["lead", "other"]);
+		});
+
+		it("asks once about an old ending that is only observed after the start", async () => {
+			useStore.setState({ agentActivity: {} });
+			const { order, check } = asked();
+			stop = installConversationContinuationRuntime(vi.fn(), check);
+			useStore.setState({ agentActivity: { lead: "exited" } });
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(order).toEqual(["lead"]);
+		});
+
+		it("asks when a session ends, once, and not where an Agent goes on already", async () => {
+			useStore.setState({ agentActivity: { lead: "waiting" } });
+			const { order, check } = asked();
+			stop = installConversationContinuationRuntime(vi.fn(), check);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(order).toEqual([]);
+			useStore.setState({ agentActivity: { lead: "exited" } });
+			useStore.setState({ agentActivity: { lead: "exited" } });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(order).toEqual(["lead"]);
+			// An account move starts its session after this one ended.
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(order).toEqual(["lead", "lead"]);
+			expect(check).toHaveBeenLastCalledWith(lead, { again: true });
+
+			useStore.setState({
+				agents: [agentOn("again"), resumed],
+				agentActivity: { again: "exited", "claude-1": "waiting" },
+			});
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(order).toEqual(["lead", "lead"]);
+		});
 	});
 
 	it("moves nothing while the ended Agent's conversation is unproven", async () => {

@@ -6,6 +6,10 @@ import {
 } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
+import {
+	checkConversationWriter,
+	pauseConversationWriterChecks,
+} from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
 
 type RecoveryReceipt =
@@ -75,9 +79,17 @@ export async function recoverManagedConversationPane(
 		}
 	})();
 	inFlight.set(key, recovery);
+	const resumeChecks = pauseConversationWriterChecks(agentId);
+	let resumed = false;
 	try {
-		return await recovery;
+		const receipt = await recovery;
+		resumed = true;
+		return receipt;
 	} finally {
 		if (inFlight.get(key) === recovery) inFlight.delete(key);
+		resumeChecks();
+		// A refusal can be news about who holds the conversation: every surface
+		// of this Agent reads that answer.
+		if (agent && !resumed) void checkConversationWriter(agent, { again: true });
 	}
 }

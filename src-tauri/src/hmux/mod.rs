@@ -37,7 +37,8 @@ pub(crate) use standalone_creation::AppStandaloneCreateRequest;
 pub(crate) use managed_create::ManagedCreateLaunch;
 pub use conversion::{SessionConversionReceipt, SessionConversionRequest};
 pub use conversation::{
-    ExistingManagedWriterInspection, ExistingManagedWriterRequest, ManagedConversationIdentity,
+    ConversationWriter, ExistingManagedWriterInspection, ExistingManagedWriterRequest,
+    ManagedConversationIdentity,
 };
 pub(crate) use crate::hmux_exact_termination::ExactSessionTerminationReceipt;
 pub use managed_shell::{ManagedShellPromotionRequest, ManagedShellPromotionSummary};

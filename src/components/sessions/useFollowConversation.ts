@@ -1,9 +1,12 @@
 import type { IDockviewPanelProps } from "dockview-react";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { usePaneVisible } from "@/components/workspace/usePaneVisible";
+import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
-import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
+import { isKnownContinuation } from "@/lib/sessions/recovery/continuedConversations";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAgentPaneMounted } from "@/lib/workspace/layout/agentPaneLocations";
@@ -11,9 +14,17 @@ import { followConversationInPane } from "@/lib/workspace/pane/followConversatio
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** The Agent that certainly goes on with this one's conversation. */
-function useCertainSuccessor(agent: Agent | undefined): string | undefined {
-	const continuation = useConversationContinuation(agent);
+/** The Agent that certainly goes on with this one's conversation, watched for
+ * while the surface is in view: shown in its window, which is not hidden. */
+function useCertainSuccessor(
+	agent: Agent | undefined,
+	shown = true,
+): string | undefined {
+	const documentVisible = useDocumentVisible();
+	const continuation = useConversationContinuation(
+		agent,
+		shown && documentVisible,
+	);
 	return continuation.state === "certain" ? continuation.agentId : undefined;
 }
 
@@ -27,7 +38,10 @@ export function useFollowConversationInPane(
 	agent: Agent | undefined,
 	{ api, containerApi }: Pick<IDockviewPanelProps, "api" | "containerApi">,
 ): void {
-	const successor = useCertainSuccessor(agent);
+	const paneVisible = usePaneVisible(api);
+	// A pane of another Space, or behind the Work view, stays mounted.
+	const spaceActive = useWorkspaceRuntimeActive();
+	const successor = useCertainSuccessor(agent, paneVisible && spaceActive);
 	useEffect(() => {
 		const next = successor ? findAgent(successor) : undefined;
 		if (!agent || !next) return;
@@ -46,29 +60,47 @@ export function useFollowConversationInPane(
 	}, [agent, successor, api, containerApi]);
 }
 
-/** A Work column follows as a pane does, but only what is news: a person who
- * opens an ended record, or left one open, after the app moved on from it
- * wants to read that one. What happens after the Agent ran again in the column
- * is news. Mount it per Agent. */
-export function useFollowConversationInWork(agent: Agent): void {
+/** The same Agent, but only while that is news to a surface a person opened
+ * on this one: someone who opens an ended record, or left one open, after the
+ * app moved on from it wants to read that one. What happens after the Agent
+ * ran again there is news. Mount it per Agent. */
+function useNewSuccessor(agent: Agent): string | undefined {
 	const successor = useCertainSuccessor(agent);
-	const followColumn = useWorkViewStore((state) => state.followColumn);
-	const known = useRef<string | undefined>(
-		useContinuedConversations.getState().continued[agent.id]?.nextAgentId,
-	);
+	const [known, setKnown] = useState(() => isKnownContinuation(agent.id));
 	const running = useStore(
 		(state) =>
 			state.agentActivity[agent.id] !== "exited" &&
 			state.sessionAgentRuntimeState[agent.sessionId]?.lifecycle === "running",
 	);
 	useEffect(() => {
-		if (running) known.current = undefined;
+		if (running) setKnown(false);
 	}, [running]);
+	return known ? undefined : successor;
+}
+
+/** A Work column, or a large window, follows what is news. `show` switches it
+ * and returns whether it did. Unsent text goes along, as in a pane. */
+export function useFollowNewConversation(
+	agent: Agent,
+	show: (agentId: string) => boolean,
+): void {
+	const successor = useNewSuccessor(agent);
 	useEffect(() => {
 		const next = successor ? findAgent(successor) : undefined;
-		if (!next || known.current !== undefined) return;
-		followColumn(agent.id, next.id);
+		if (!next || !show(next.id)) return;
 		carryUnsentToContinuation(agent.id, next);
 		noteContinuedConversation(agent, next);
-	}, [agent, successor, followColumn]);
+	}, [agent, successor, show]);
+}
+
+export function useFollowConversationInWork(agent: Agent): void {
+	const followColumn = useWorkViewStore((state) => state.followColumn);
+	const show = useCallback(
+		(next: string) => {
+			followColumn(agent.id, next);
+			return true;
+		},
+		[agent.id, followColumn],
+	);
+	useFollowNewConversation(agent, show);
 }

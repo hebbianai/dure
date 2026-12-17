@@ -247,6 +247,81 @@ export function agentSessionSourceIsOpen(
 	}
 }
 
+/** Whether a large window presents this Agent now, whatever it was opened from. */
+export function agentSessionWindowIsOpen(agentId: string): boolean {
+	try {
+		return (
+			parseStoredSource(localStorage.getItem(sourceStorageKey(agentId)))
+				?.open === true
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Large windows that followed a conversation to another Agent than the one
+ * they were opened for, by window label. A label never changes. */
+const FOLLOWED_WINDOWS_KEY = "dure:agent-session-followed-windows";
+
+function followedSessionWindows(): Record<string, string> {
+	try {
+		const parsed: unknown = JSON.parse(
+			localStorage.getItem(FOLLOWED_WINDOWS_KEY) ?? "{}",
+		);
+		return Object.fromEntries(
+			Object.entries(parsed && typeof parsed === "object" ? parsed : {}).filter(
+				(entry): entry is [string, string] => validIdentifier(entry[1]),
+			),
+		);
+	} catch {
+		return {};
+	}
+}
+
+function writeFollowedSessionWindow(
+	windowLabel: string,
+	agentId: string | undefined,
+): void {
+	const { [windowLabel]: _previous, ...others } = followedSessionWindows();
+	try {
+		localStorage.setItem(
+			FOLLOWED_WINDOWS_KEY,
+			JSON.stringify(agentId ? { ...others, [windowLabel]: agentId } : others),
+		);
+	} catch {
+		// Opening the Agent again then opens a window of its own.
+	}
+}
+
+/** Records that a large window shows `agentId` now. Returns what forgets it. */
+export function followSessionWindow(
+	windowLabel: string,
+	agentId: string,
+): () => void {
+	writeFollowedSessionWindow(windowLabel, agentId);
+	return () => forgetFollowedSessionWindow(windowLabel);
+}
+
+/** A window that is gone, or new under this label, shows the Agent it is
+ * labelled for. */
+export function forgetFollowedSessionWindow(windowLabel: string): void {
+	writeFollowedSessionWindow(windowLabel, undefined);
+}
+
+/** Whom this large window shows, when it followed a conversation there. */
+export function followedSessionWindowAgent(
+	windowLabel: string,
+): string | undefined {
+	return followedSessionWindows()[windowLabel];
+}
+
+/** The label of the large window that followed a conversation to `agentId`. */
+export function followedSessionWindowLabel(agentId: string): string | undefined {
+	return Object.entries(followedSessionWindows()).find(
+		([, shown]) => shown === agentId,
+	)?.[0];
+}
+
 export function subscribeAgentSessionSourcePresence(
 	agentId: string,
 	listener: () => void,

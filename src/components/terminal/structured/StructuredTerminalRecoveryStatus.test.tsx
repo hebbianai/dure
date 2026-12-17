@@ -453,3 +453,31 @@ it("keeps Resume for a refusal that a retry can fix", async () => {
 	await act(async () => resumeButton()?.click());
 	expect(resume).toHaveBeenCalledTimes(2);
 });
+
+it("offers no Resume while a session the app could not list holds the conversation, then Resume", async () => {
+	const resume = vi.fn(async () => {});
+	const ended = (heldElsewhere: boolean) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:known-held"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:known-held",
+				heldElsewhere,
+				resume,
+				close: vi.fn(),
+			}}
+		/>
+	);
+	const view = render(ended(true));
+	await act(async () => {});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.heldElsewhere"),
+	);
+	expect(paneActionSnapshot("agent:known-held")?.actions).toEqual(["close"]);
+	expect(resumeButton()).toBeNull();
+	await act(async () => view.rerender(ended(false)));
+	expect(resumeButton()).toBeTruthy();
+	expect(resume).not.toHaveBeenCalled();
+});
