@@ -1041,6 +1041,8 @@ mod tests {
                     summary: None,
                     origin: None,
                 }],
+                tools: Vec::new(),
+                tool_results: Vec::new(),
                 final_response: None,
                 history_complete: true,
                 cursor: cursor(),

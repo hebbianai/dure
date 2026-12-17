@@ -54,7 +54,7 @@ import {
   type ChatFallback,
   type ChatTranscript,
   type ChatWait,
-  chatRows,
+  chatLines,
   completedTurns,
   promptAdmission,
   applyAnswerFrom,
@@ -89,6 +89,8 @@ import {
 } from "./chatQueue";
 import { chatLogRow } from "./chatLogRow";
 import { type ChatWatchSources, createChatSchedule } from "./chatSchedule";
+import { isToolRun } from "./chatTools";
+import { toolRunRow } from "./chatToolRun";
 import { messageRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
@@ -331,16 +333,20 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
 
-  const openedSummaries = new Set<string>();
+  const openedRows = new Set<string>();
   // An appended message adds its row and, with the window full, takes the
-  // oldest off the front; every other row stays as drawn, images and all.
+  // oldest off the front; every other row stays as drawn, images and all. A
+  // run of tool calls that grew or changed is drawn again, with the rows
+  // after it.
   const paintRows = () =>
     frame.keepPlace(() => {
       older.hidden = !transcript || transcript.historyComplete;
       const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
       frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) =>
-          chatLogRow(row, { copyText: options.copyText, images, conversationId, opened: openedSummaries }),
+        chatLines(transcript ?? { entries: [] }).map((line) =>
+          isToolRun(line)
+            ? toolRunRow(line, openedRows)
+            : chatLogRow(line, { copyText: options.copyText, images, conversationId, opened: openedRows }),
         ),
       );
       images.prune();

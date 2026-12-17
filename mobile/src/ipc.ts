@@ -11,7 +11,7 @@ import type { ServerEntry } from "./servers";
 import type { HostAccount } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
@@ -211,12 +211,12 @@ export interface ConversationCursor {
 }
 
 /** Rust `HubConversationTranscriptResult`. A refusal is an answer, not an error. */
-export interface ConversationTranscriptAnswer {
+export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   /** `appended`: the entries follow the ones the echoed cursor's answer held. */
   outcome: "transcript" | "unchanged" | "appended" | "refused";
   provider?: string | null;
   conversation_id?: string | null;
-  /** Oldest first. Empty unless `outcome` is `transcript`. */
+  /** Oldest first. Empty unless `outcome` is `transcript` or `appended`. */
   entries: ConversationEntry[];
   final_response?: string | null;
   /** Nothing older was left out. */
