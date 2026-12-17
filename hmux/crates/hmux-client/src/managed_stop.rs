@@ -99,6 +99,56 @@ impl LocalSessionCatalog {
         }
         Ok(completed)
     }
+
+    /// Whether the exact generation `request` fences has lost its provider and
+    /// every member of the provider's POSIX session, read without asking its
+    /// Host. A stop that cannot reach the Host may then go on without its idle
+    /// and conversation fences: nothing they protect runs, and the broker
+    /// proves the same before it retires the generation. `false` when the
+    /// generation changed, anything of its provider may still run, or any
+    /// reading failed: only a complete proof reads as gone.
+    #[must_use]
+    pub fn managed_stop_provider_gone(&self, request: &ManagedStopRequest) -> bool {
+        request.validate_complete_fence().is_ok()
+            && self
+                .find(&SessionSelector::new(
+                    request.session_id(),
+                    Some(request.workspace_id().to_string()),
+                ))
+                .is_ok_and(|descriptor| {
+                    stop_request_names_generation(request, &descriptor)
+                        && provider_session_gone(&descriptor).unwrap_or(false)
+                })
+    }
+}
+
+/// Whether `request`'s complete fence names exactly this managed generation.
+pub(crate) fn stop_request_names_generation(
+    request: &ManagedStopRequest,
+    descriptor: &SessionDescriptor,
+) -> bool {
+    descriptor.session_class == SessionClass::Managed
+        && descriptor.session_id == request.session_id()
+        && descriptor.workspace_id == request.workspace_id()
+        && request.expected_runner_principal() == Some(descriptor.runner_principal.as_str())
+        && request.expected_runner_instance() == Some(descriptor.runner_instance.as_str())
+        && request
+            .expected_channel_epoch()
+            .is_some_and(|epoch| epoch.to_string() == descriptor.channel_epoch)
+        && request.expected_host_instance_id() == Some(descriptor.host_instance_id.as_str())
+        && request.expected_terminal_epoch() == Some(descriptor.terminal_epoch.as_str())
+}
+
+#[cfg(unix)]
+fn provider_session_gone(descriptor: &SessionDescriptor) -> Result<bool, ClientError> {
+    crate::local_process_session_is_stably_empty(&descriptor.provider_process)
+}
+
+/// Without a POSIX session census the provider cannot be proven gone; such a
+/// stop waits for the Host's own exit.
+#[cfg(not(unix))]
+fn provider_session_gone(_descriptor: &SessionDescriptor) -> Result<bool, ClientError> {
+    Ok(false)
 }
 
 #[derive(Clone, Debug)]

@@ -459,5 +459,14 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(text).toContain("It runs again on its own account. It did not move to account Second.");
       expect(text).toContain("Retry: dure runtime switch lead terminal --account acc-2");
     });
+
+    it("says that the move waits, not that it did not happen, when Hmux cannot confirm the restored session stopped", async () => {
+      const f = fixture({ health: "stale_transport", switchErrors: ["agent_runtime_stop_outcome_unknown"] });
+      const report = await f.resume("--account", "acc-2", "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: false, state: "waiting" });
+      const text = formatRunsCommand(report);
+      expect(text).toContain("Hmux could not confirm that the old session stopped, so the switch waits for it.");
+      expect(text).not.toContain("It did not move to account Second.");
+    });
   });
 });

@@ -297,25 +297,8 @@ pub(crate) fn acquire(
         process_id: ready.common.host_process.process_id,
         start_marker: ready.common.host_process.start_marker.clone(),
     };
-    let provider_process = ProcessDescriptor {
-        process_id: ready.provider_process.process_id,
-        start_marker: ready.provider_process.start_marker.clone(),
-    };
     require_absent_process("Host", &host_process)?;
-    require_absent_process("provider", &provider_process)?;
-    match process_session::observe_process_session_presence(provider_process.process_id) {
-        Ok(process_session::ProcessSessionPresence::Absent) => {}
-        Ok(process_session::ProcessSessionPresence::Live) => {
-            return Err(AbandonedReadyError::SourceChanged(
-                "source provider session still has a live member".to_string(),
-            ));
-        }
-        Err(error) => {
-            return Err(AbandonedReadyError::Unavailable(format!(
-                "source provider session absence is unproven: {error}"
-            )));
-        }
-    }
+    require_provider_gone(ready)?;
 
     Ok(AbandonedReadyAcquisition::Acquired(Box::new(
         AbandonedReadyGeneration {
@@ -345,6 +328,28 @@ pub(crate) fn acquire_until(
             return Ok(acquisition);
         }
         thread::sleep(remaining.min(LIFETIME_HANDOFF_POLL_INTERVAL));
+    }
+}
+
+/// Proves that a Ready generation's provider and every member of its POSIX
+/// session are gone, whether or not its Host still runs. Nothing a stop's idle
+/// or conversation fence protects can run after that.
+pub(crate) fn require_provider_gone(ready: &ReadyManifest) -> AbandonedReadyResult<()> {
+    let provider_process = ProcessDescriptor {
+        process_id: ready.provider_process.process_id,
+        start_marker: ready.provider_process.start_marker.clone(),
+    };
+    require_absent_process("provider", &provider_process)?;
+    match process_session::observe_process_session_presence(provider_process.process_id) {
+        Ok(process_session::ProcessSessionPresence::Absent) => Ok(()),
+        Ok(process_session::ProcessSessionPresence::Live) => Err(
+            AbandonedReadyError::SourceChanged(
+                "source provider session still has a live member".to_string(),
+            ),
+        ),
+        Err(error) => Err(AbandonedReadyError::Unavailable(format!(
+            "source provider session absence is unproven: {error}"
+        ))),
     }
 }
 

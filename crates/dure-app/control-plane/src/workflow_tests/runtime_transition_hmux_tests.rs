@@ -10,6 +10,7 @@ mod native_deferred_tests;
 mod native_publication_tests;
 mod native_run_rehost_tests;
 mod native_stop_conversation_tests;
+mod native_unanswering_source_tests;
 mod phone_hub_native_tests;
 mod project_move_smoke;
 mod state_reporter;

@@ -1,6 +1,7 @@
-//! Explicit stop of a Host that cannot answer its protocol. The stop signals
-//! the exact Host generation only when the kernel names that Host as the
-//! process listening at its endpoint.
+//! Stop of a Host that cannot answer its protocol. The stop signals the exact
+//! Host generation only when the kernel names that Host as the process
+//! listening at its endpoint. A fenced stop does so only once its provider is
+//! provably gone.
 use super::*;
 use hmux_host::local_protocol::{FrameBody as HostFrameBody, FrameCodec, FrameLimits};
 use std::io::ErrorKind;
@@ -251,6 +252,131 @@ fn assert_stop_retires_an_unanswering_host<Guard>(
         ),
         DiscoveryManifest::Exited(_)
     ));
+}
+
+/// A fenced stop leaves a Host that cannot answer alone while its provider may
+/// still run: nothing shows that provider idle or on its conversation.
+#[test]
+fn fenced_stop_keeps_an_unanswering_host_whose_provider_runs() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let descriptor = create_stop_target(&discovery_root, &cwd, "fenced-live", sleeping_provider());
+    let paused = pause_exact_managed_test_host(&descriptor.host_process);
+
+    let request = fenced_stop_request("fenced-live-stop", &descriptor, true);
+    let provider_gone =
+        LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
+    let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root)
+        .stop(request);
+    let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+    let provider_status = probe_local_process_generation(&descriptor.provider_process).unwrap();
+
+    drop(paused);
+    terminate_owned_test_process_if_live(&descriptor.provider_process);
+    terminate_owned_test_process_if_live(&descriptor.host_process);
+    wait_for_process_absent(&descriptor.provider_process);
+    wait_for_process_absent(&descriptor.host_process);
+
+    assert!(!provider_gone);
+    let error = result.expect_err("a fenced stop must not end a provider it cannot see");
+    assert_eq!(error.code(), "hmux_managed_stop_outcome_unknown");
+    assert_eq!(host_status, LocalProcessGenerationStatus::Live);
+    assert_eq!(provider_status, LocalProcessGenerationStatus::Live);
+    assert!(matches!(
+        read_manifest(
+            &discovery_root,
+            &descriptor.workspace_id,
+            &descriptor.session_id,
+        ),
+        DiscoveryManifest::Ready(_)
+    ));
+}
+
+/// A Host that never noticed its provider exit cannot answer a stop. Once
+/// that provider and its session are gone, a fenced stop retires the Host
+/// like an explicit one, whether it carries an idle fence (a switch's first
+/// stop) or only its conversation (a later stop that sees no Host).
+#[test]
+fn fenced_stop_retires_an_unanswering_host_whose_provider_is_gone() {
+    for (name, quiescent) in [("gone-quiescent", true), ("gone-conversation", false)] {
+        let state = tempfile::tempdir().unwrap();
+        let discovery_root = state.path().join("discovery");
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let descriptor = create_stop_target(&discovery_root, &cwd, name, sleeping_provider());
+        let paused = pause_exact_managed_test_host(&descriptor.host_process);
+        // The paused Host cannot reap it, so the provider stays unreaped
+        // beside a Host that says it is ready.
+        terminate_owned_test_process(&descriptor.provider_process);
+        wait_for_process_absent(&descriptor.provider_process);
+
+        let request = fenced_stop_request(format!("{name}-stop"), &descriptor, quiescent);
+        let provider_gone =
+            LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
+        let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+            .with_discovery_root(&discovery_root)
+            .stop(request);
+        let host_status = probe_local_process_generation(&descriptor.host_process).unwrap();
+
+        drop(paused);
+        terminate_owned_test_process_if_live(&descriptor.host_process);
+        wait_for_process_absent(&descriptor.host_process);
+
+        assert!(provider_gone, "{name}");
+        let receipt = result.unwrap_or_else(|error| {
+            panic!("{name}: a fenced stop must retire a Host whose provider is gone: {error}")
+        });
+        assert_eq!(
+            receipt.outcome(),
+            ManagedStopOutcome::AlreadyExited,
+            "{name}"
+        );
+        assert_eq!(
+            receipt.exit_reason(),
+            "abandoned_ready_generation",
+            "{name}"
+        );
+        assert_eq!(
+            receipt.host_instance_id(),
+            descriptor.host_instance_id,
+            "{name}"
+        );
+        assert_eq!(host_status, LocalProcessGenerationStatus::Absent, "{name}");
+        assert!(
+            matches!(
+                read_manifest(
+                    &discovery_root,
+                    &descriptor.workspace_id,
+                    &descriptor.session_id,
+                ),
+                DiscoveryManifest::Exited(_)
+            ),
+            "{name}"
+        );
+    }
+}
+
+/// The stop a switch sends: its conversation, and with `quiescent` the idle
+/// observation it was admitted on.
+fn fenced_stop_request(
+    stop_id: impl Into<String>,
+    descriptor: &hmux_client::SessionDescriptor,
+    quiescent: bool,
+) -> ManagedStopRequest {
+    let request = exact_managed_stop_request(stop_id, descriptor)
+        .with_expected_conversation(
+            ManagedStopConversationFence::new("codex", Some("conversation-fenced".into())).unwrap(),
+        )
+        .unwrap();
+    if !quiescent {
+        return request;
+    }
+    request
+        .with_expected_quiescence(
+            ManagedStopQuiescenceFence::new(&descriptor.terminal_epoch, 1, 0).unwrap(),
+        )
+        .unwrap()
 }
 
 /// A provider that cannot stop until `HOLD` after a SIGSTOP reaches it, as on

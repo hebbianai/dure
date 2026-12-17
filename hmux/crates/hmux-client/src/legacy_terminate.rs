@@ -1125,16 +1125,30 @@ pub fn local_process_exit_finished(process_id: u32) -> io::Result<bool> {
 pub(crate) fn provider_process_session_is_stably_empty(
     provider: &ProcessDescriptor,
 ) -> Result<bool, ClientError> {
+    provider_process_session_is_stably_empty_with(
+        provider,
+        probe_local_process_generation,
+        session_members,
+        process_exit_finished,
+    )
+}
+
+fn provider_process_session_is_stably_empty_with(
+    provider: &ProcessDescriptor,
+    mut probe: impl FnMut(&ProcessDescriptor) -> Result<LocalProcessGenerationStatus, ClientError>,
+    mut session_members: impl FnMut(libc::pid_t) -> io::Result<Vec<libc::pid_t>>,
+    mut exit_finished: impl FnMut(libc::pid_t) -> io::Result<bool>,
+) -> Result<bool, ClientError> {
     let leader = checked_process_id(provider.process_id)?;
     for snapshot in 0..REQUIRED_EMPTY_SNAPSHOTS {
-        if probe_local_process_generation(provider)? != LocalProcessGenerationStatus::Absent {
+        if probe(provider)? != LocalProcessGenerationStatus::Absent {
             return Ok(false);
         }
         let members = session_members(leader)
             .map_err(|error| verification_refused("provider process session", error))?;
         if members
             .into_iter()
-            .any(|member| !process_exit_finished(member).unwrap_or(false))
+            .any(|member| !exit_finished(member).unwrap_or(false))
         {
             return Ok(false);
         }
@@ -1686,6 +1700,63 @@ fn process_exit_finished_or_absent(process: libc::pid_t) -> io::Result<bool> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", target_os = "ios")))]
 mod tests {
+
+    /// The census behind a stop that cannot reach its Host proves absence
+    /// only from complete readings. A session it cannot read, or a member that
+    /// vanishes before its exit state is read, never reads as gone.
+    #[test]
+    fn an_unreadable_provider_session_census_is_never_absence() {
+        let provider = ProcessDescriptor {
+            process_id: 4242,
+            start_marker: "unused-by-the-injected-probe".to_string(),
+        };
+        let absent = |_: &ProcessDescriptor| Ok(LocalProcessGenerationStatus::Absent);
+        for error in [libc::EPERM, libc::EIO] {
+            assert!(
+                provider_process_session_is_stably_empty_with(
+                    &provider,
+                    absent,
+                    |_| Err(io::Error::from_raw_os_error(error)),
+                    |_| Ok(true),
+                )
+                .is_err(),
+                "a census that fails with {error} proves nothing"
+            );
+        }
+        assert!(
+            !provider_process_session_is_stably_empty_with(
+                &provider,
+                absent,
+                |_| Ok(vec![4243]),
+                |_| Err(io::Error::from_raw_os_error(libc::ESRCH)),
+            )
+            .unwrap(),
+            "a member whose exit state vanished mid-read still counts"
+        );
+        assert!(
+            provider_process_session_is_stably_empty_with(
+                &provider,
+                |_| Err(ClientError::transport(
+                    "probe_failed",
+                    "fault-injected probe"
+                )),
+                |_| Ok(Vec::new()),
+                |_| Ok(true),
+            )
+            .is_err(),
+            "an unreadable provider generation proves nothing"
+        );
+        assert!(
+            provider_process_session_is_stably_empty_with(
+                &provider,
+                absent,
+                |_| Ok(vec![4243]),
+                |_| Ok(true),
+            )
+            .unwrap(),
+            "members that only wait to be reaped cannot act"
+        );
+    }
 
     /// A marker this build cannot read is refused, never read as absence.
     ///

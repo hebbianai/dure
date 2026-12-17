@@ -150,7 +150,8 @@ export async function collectConversationAgentResume({
   }
   const accountSwitch = await switchTo({ ...switching, confirmRestart });
   return { ...base, ...details, ok: accountSwitch.ok, accountSwitch, execution: accountSwitch.execution,
-    state: !accountSwitch.ok && restores ? "restored" : accountSwitch.state,
+    // A move that waits for the restored session to stop is not a refused one.
+    state: !accountSwitch.ok && restores && accountSwitch.state !== "waiting" ? "restored" : accountSwitch.state,
     ...(accountSwitch.ok ? {} : { error: accountSwitch.error }) };
 }
 
