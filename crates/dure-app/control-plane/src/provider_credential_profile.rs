@@ -1838,21 +1838,30 @@ where
     /// Resolve a `managed_replace_current_v1` launch environment back to the
     /// exact registered credential profile (or proven `ProviderDefault`) that
     /// would produce it. Refuses empty environments for credential-scoped
-    /// providers, refuses partial/root-only matches, and refuses ambiguity.
+    /// providers, refuses partial/root-only matches, refuses ambiguity, and
+    /// claims a credential generation only when `login_at_start` proves it was
+    /// in place before `host_created_unix_ms`.
     pub(crate) async fn resolve_observed_native_environment(
         &self,
         provider_id: &ProviderIdV1,
         observed_environment: &ProviderStateEnvironment,
         launch_reference: Option<&str>,
+        host_created_unix_ms: Option<u64>,
     ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
         if let Some(reference) = launch_reference {
             let registered = self
                 .verified_native_launch_reference(provider_id, reference, observed_environment)
                 .await?;
-            return Ok(AgentExecutionProfileV1::CredentialReference {
-                reference_id: registered.profile().reference_id.clone(),
-                credential_generation: Some(registered.profile().credential_generation.clone()),
-            });
+            return Ok(self
+                .login_at_start(
+                    provider_id,
+                    &AgentExecutionProfileV1::CredentialReference {
+                        reference_id: registered.profile().reference_id.clone(),
+                        credential_generation: None,
+                    },
+                    host_created_unix_ms,
+                )
+                .await);
         }
         // For providers with a credential environment policy, `default_environment`
         // explicitly strips every state-root variable, so an empty observed
@@ -1878,19 +1887,33 @@ where
                 reference_id: profile.reference_id.clone(),
                 credential_generation: Some(profile.credential_generation.clone()),
             };
-            let Ok(Some(resolved)) = self.resolve(provider_id, &execution_profile).await else {
-                continue;
+            let resolved = match self.resolve(provider_id, &execution_profile).await {
+                Ok(Some(resolved)) => resolved,
+                Ok(None) => continue,
+                Err(ProviderCredentialProfileErrorV1::StoreFailed) => {
+                    return Err(ProviderCredentialProfileErrorV1::StoreFailed);
+                }
+                Err(_) => continue,
             };
             let Ok(expected) = native_provider_state_environment(provider_id, Some(&resolved))
             else {
                 continue;
             };
             if expected == *observed_environment {
-                exact_matches.push(execution_profile);
+                exact_matches.push(profile.reference_id);
             }
         }
         match exact_matches.as_slice() {
-            [single] => Ok(single.clone()),
+            [reference_id] => Ok(self
+                .login_at_start(
+                    provider_id,
+                    &AgentExecutionProfileV1::CredentialReference {
+                        reference_id: reference_id.clone(),
+                        credential_generation: None,
+                    },
+                    host_created_unix_ms,
+                )
+                .await),
             [] => Err(ProviderCredentialProfileErrorV1::Unavailable),
             _ => Err(ProviderCredentialProfileErrorV1::Conflict),
         }
@@ -3679,6 +3702,21 @@ mod tests {
         let exact_a_env = native_provider_state_environment(&claude, Some(&resolved_a)).unwrap();
         let default_env = native_provider_state_environment(&claude, None).unwrap();
 
+        let after_registration_ms = Some(
+            u64::try_from(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis(),
+            )
+            .unwrap()
+                + 60_000,
+        );
+        let unclaimed_a = AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-a".into(),
+            credential_generation: None,
+        };
+
         // An empty observed environment must never map to ProviderDefault for a
         // credential-scoped provider.
         assert_eq!(
@@ -3687,6 +3725,7 @@ mod tests {
                     &claude,
                     &ProviderStateEnvironment::default(),
                     None,
+                    after_registration_ms,
                 )
                 .await
                 .unwrap_err(),
@@ -3697,19 +3736,46 @@ mod tests {
         // resolves to ProviderDefault.
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &default_env, None)
+                .resolve_observed_native_environment(
+                    &claude,
+                    &default_env,
+                    None,
+                    after_registration_ms,
+                )
                 .await
                 .unwrap(),
             AgentExecutionProfileV1::ProviderDefault
         );
 
-        // An exact environment match resolves to the registered profile.
+        // An exact environment match resolves to the registered profile with its
+        // generation only when the Host started after the generation was published.
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &exact_a_env, None)
+                .resolve_observed_native_environment(
+                    &claude,
+                    &exact_a_env,
+                    None,
+                    after_registration_ms,
+                )
                 .await
                 .unwrap(),
             exec_a
+        );
+        // Unknown or older Host creation timestamps must leave the generation
+        // unclaimed so rotated logins are never mistaken for the current one.
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &exact_a_env, None, None)
+                .await
+                .unwrap(),
+            unclaimed_a
+        );
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(&claude, &exact_a_env, None, Some(1))
+                .await
+                .unwrap(),
+            unclaimed_a
         );
 
         // Root-only matches (missing selected-environment removals or missing one
@@ -3721,7 +3787,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &root_only_no_removals, None)
+                .resolve_observed_native_environment(
+                    &claude,
+                    &root_only_no_removals,
+                    None,
+                    after_registration_ms,
+                )
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Unavailable
@@ -3740,30 +3811,58 @@ mod tests {
         .unwrap();
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &partial_root, None)
+                .resolve_observed_native_environment(
+                    &claude,
+                    &partial_root,
+                    None,
+                    after_registration_ms,
+                )
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Unavailable
         );
 
-        // Explicit launch_reference must agree exactly with the observed environment.
+        // Explicit launch_reference must agree exactly with the observed environment
+        // and likewise respects Host creation time for generation provenance.
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &exact_a_env, Some("acc-a"))
+                .resolve_observed_native_environment(
+                    &claude,
+                    &exact_a_env,
+                    Some("acc-a"),
+                    after_registration_ms,
+                )
                 .await
                 .unwrap(),
             exec_a
         );
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &exact_a_env, Some("acc-b"))
+                .resolve_observed_native_environment(&claude, &exact_a_env, Some("acc-a"), Some(1))
+                .await
+                .unwrap(),
+            unclaimed_a
+        );
+        assert_eq!(
+            registry
+                .resolve_observed_native_environment(
+                    &claude,
+                    &exact_a_env,
+                    Some("acc-b"),
+                    after_registration_ms,
+                )
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Conflict
         );
         assert_eq!(
             registry
-                .resolve_observed_native_environment(&claude, &default_env, Some("acc-a"))
+                .resolve_observed_native_environment(
+                    &claude,
+                    &default_env,
+                    Some("acc-a"),
+                    after_registration_ms,
+                )
                 .await
                 .unwrap_err(),
             ProviderCredentialProfileErrorV1::Conflict
@@ -3777,6 +3876,7 @@ mod tests {
                     &opencode,
                     &ProviderStateEnvironment::default(),
                     None,
+                    after_registration_ms,
                 )
                 .await
                 .unwrap(),

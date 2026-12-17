@@ -159,6 +159,7 @@ pub(crate) async fn publish_completed_successor_locked(
                     &selection.provider_id,
                     observed_environment,
                     verified.receipt.launch_reference(),
+                    verified.target_created_unix_ms,
                 )
                 .await
                 .map_err(credential_error)?;

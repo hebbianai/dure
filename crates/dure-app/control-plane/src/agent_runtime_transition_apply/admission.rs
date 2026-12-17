@@ -46,13 +46,14 @@ pub(super) async fn load_or_admit_with_activation(
     observed = match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
             transition,
-            ..
+            source_close,
         } if transition.state == AgentRuntimeTransitionStateV1::Admitted
             && transition.deferred_target.is_none()
             && activation == TargetActivation::Immediate =>
         {
-            let converged = if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
-                &transition.intent.source_authority
+            let converged = if source_close.is_none()
+                && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+                    &transition.intent.source_authority
             {
                 if body
                     .expected_source_revision
@@ -70,7 +71,8 @@ pub(super) async fn load_or_admit_with_activation(
                 false
             };
             if converged {
-                expected_source_revision_checked = true;
+                expected_source_revision_checked =
+                    body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve;
                 crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
             } else {
                 match_admitted_target(&transition, body)?;
@@ -95,11 +97,12 @@ pub(super) async fn load_or_admit_with_activation(
         }
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
             transition,
-            ..
+            source_close,
         } if transition.state == AgentRuntimeTransitionStateV1::RepairRequired
             && activation == TargetActivation::Immediate =>
         {
-            let writer_conflict_with_native_source = transition.replacement_authority.is_none()
+            let writer_conflict_with_native_source = source_close.is_none()
+                && transition.replacement_authority.is_none()
                 && transition.target_failure.as_ref().is_some_and(|failure| {
                     failure.provider_code == "hmux_managed_conversation_writer_conflict"
                 });
@@ -123,7 +126,8 @@ pub(super) async fn load_or_admit_with_activation(
                 false
             };
             if converged {
-                expected_source_revision_checked = true;
+                expected_source_revision_checked =
+                    body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve;
                 crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
             } else {
                 return replacement::admit_replacement(
@@ -251,7 +255,8 @@ pub(super) async fn load_or_admit_with_activation(
                     Ok(inspection) => inspection.is_exited_exact(),
                     Err(_) => false,
                 };
-                if !converged_stable_successor
+                if activation == TargetActivation::Immediate
+                    && !converged_stable_successor
                     && needs_publication
                     && crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
                         state, &source, &authority,
@@ -259,7 +264,8 @@ pub(super) async fn load_or_admit_with_activation(
                     .await?
                 {
                     converged_stable_successor = true;
-                    expected_source_revision_checked = true;
+                    expected_source_revision_checked =
+                        body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve;
                     observed =
                         crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
                     continue;
@@ -520,26 +526,23 @@ pub(super) async fn preflight_transition_target(
     Ok(())
 }
 
-pub(super) fn validate_replay(
+pub(super) async fn validate_replay(
+    state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     body: &AgentRuntimeTransitionApplyBodyV1,
     operation_id: &OperationIdV1,
 ) -> Result<(), String> {
     transition.validate().map_err(store_error)?;
-    if body
-        .expected_source_revision
-        .is_some_and(|revision| revision != transition.intent.source.revision)
-    {
+    let (revision_matches, operation_matches) =
+        validate_replay_source_fences(state, transition, body).await?;
+    if !revision_matches {
         return Err("agent_runtime_transition_conflict".into());
     }
     let execution_matches = body.target_execution_profile.as_ref().map_or_else(
         || transition.intent.target_execution_profile == transition.intent.source.execution_profile,
         |target| transition.intent.target_execution_profile == *target,
     );
-    if body
-        .expected_operation_id
-        .as_ref()
-        .is_some_and(|expected| transition.predecessor_operation_id.as_ref() != Some(expected))
+    if !operation_matches
         || transition.intent.operation_id != *operation_id
         || transition.intent.source.agent_id != body.agent_id
         || transition.intent.target_interaction_profile != body.target_interaction_profile
@@ -551,4 +554,83 @@ pub(super) fn validate_replay(
         return Err("agent_runtime_transition_idempotency_conflict".into());
     }
     Ok(())
+}
+
+async fn validate_replay_source_fences(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    body: &AgentRuntimeTransitionApplyBodyV1,
+) -> Result<(bool, bool), String> {
+    let direct_revision = body
+        .expected_source_revision
+        .is_none_or(|revision| revision == transition.intent.source.revision);
+    let direct_operation = body
+        .expected_operation_id
+        .as_ref()
+        .is_none_or(|expected| transition.predecessor_operation_id.as_ref() == Some(expected));
+    if direct_revision && direct_operation {
+        return Ok((true, true));
+    }
+    // A Preserve apply that converged a completed Hmux successor immediately
+    // before admitting `transition` carries the pre-convergence source
+    // revision (and, for RepairRequired recovery, the superseded operation ID).
+    if body.source_stop_policy != AgentRuntimeSourceStopPolicyV1::Preserve
+        || transition.predecessor_operation_id.is_some()
+    {
+        return Ok((direct_revision, direct_operation));
+    }
+    let Some(rehost_op) = transition.intent.source.selected_by_operation_id.as_ref() else {
+        return Ok((direct_revision, direct_operation));
+    };
+    if let Some(expected_op) = body.expected_operation_id.as_ref() {
+        let Some(prior) = state
+            .store
+            .agent_runtime_transition(expected_op)
+            .await
+            .map_err(store_error)?
+        else {
+            return Ok((direct_revision, false));
+        };
+        let superseded_by_rehost = prior.intent.source.agent_id == body.agent_id
+            && prior.state == AgentRuntimeTransitionStateV1::Superseded
+            && prior.superseded_by_operation_id.as_ref() == Some(rehost_op)
+            && prior.intent.source.revision.checked_add(1)
+                == Some(transition.intent.source.revision);
+        if superseded_by_rehost {
+            let revision_matches = body
+                .expected_source_revision
+                .is_none_or(|revision| revision == prior.intent.source.revision);
+            return Ok((revision_matches, true));
+        }
+        return Ok((direct_revision, false));
+    }
+    let converged_revision = body
+        .expected_source_revision
+        .is_some_and(|revision| revision.checked_add(1) == Some(transition.intent.source.revision));
+    if converged_revision
+        && transition.intent.source.interaction_profile == AgentInteractionProfileV1::NativeCli
+    {
+        let receipt = state
+            .store
+            .agent_runtime_native_rehost_receipt(&body.agent_id)
+            .await
+            .map_err(store_error)?;
+        let rehost_matches = receipt.as_ref().is_some_and(|receipt| {
+            receipt.operation_id == *rehost_op
+                && receipt.selection_revision == transition.intent.source.revision
+        });
+        let rehost_superseded_later = receipt
+            .as_ref()
+            .is_some_and(|receipt| receipt.selection_revision > transition.intent.source.revision)
+            && state
+                .store
+                .agent_runtime_transition(rehost_op)
+                .await
+                .map_err(store_error)?
+                .is_none();
+        if rehost_matches || rehost_superseded_later {
+            return Ok((true, true));
+        }
+    }
+    Ok((direct_revision, direct_operation))
 }

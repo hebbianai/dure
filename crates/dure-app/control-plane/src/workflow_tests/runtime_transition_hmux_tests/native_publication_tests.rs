@@ -211,9 +211,9 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
     write_fixture_executable(
         &provider,
         format!(
-            "#!/bin/sh\nprintf 'started\\n' >> '{}'\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" > '{}'\nexec sleep 120\n",
-            starts.display(),
+            "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" > '{}'\nprintf 'started\\n' >> '{}'\nexec sleep 120\n",
             config_log.display(),
+            starts.display(),
         ),
     );
     let settings_file = root.path().join("managed-claude-settings.json");
@@ -509,22 +509,31 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
     // Retrying the account switch to account-b must self-heal from the real
     // Host's managed_replace_current_v1 journal, stop resumed_live, and launch
     // account-b cleanly on the real Host.
+    let switch_body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: Some(stuck_operation.clone()),
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_execution_profile: Some(account_b_profile),
+        target_launch_selection: None,
+    };
     let switched = agent_runtime_transition_apply::apply(
         &state,
         "real-hmux-recover-and-switch-to-b",
-        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-            schema_version: 1,
-            agent_id: agent_id.clone(),
-            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
-            expected_source_revision: Some(1),
-            expected_operation_id: Some(stuck_operation.clone()),
-            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-            target_execution_profile: Some(account_b_profile),
-            target_launch_selection: None,
-        },
+        switch_body.clone(),
     )
     .await
     .expect("stuck writer-conflict switch must self-heal and switch to account-b on a real Host");
+    let replayed = agent_runtime_transition_apply::apply(
+        &state,
+        "real-hmux-recover-and-switch-to-b",
+        switch_body,
+    )
+    .await
+    .expect("replaying the exact converged switch attempt must succeed idempotently");
+    assert_eq!(replayed, switched);
     let switched_json = serde_json::to_value(&switched).unwrap();
     assert_eq!(switched_json["selectionRevision"], 3, "{switched_json}");
     assert_eq!(
@@ -532,6 +541,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         "{switched_json}"
     );
     wait_for_provider_starts(&starts, 3).await;
+    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 3);
     assert_eq!(
         hmux.session(&resumed_live).lifecycle,
         hmux_client::SessionLifecycle::Exited

@@ -216,9 +216,14 @@ pub fn read_completed_managed_replacement_receipt(
             operation_id,
         )
         .map_err(|error| format!("hmux_managed_rehost_resolution_invalid: {error}"))?;
-        if prepared.request.provider_id() != edge.replacement.provider_id() {
+        if prepared.request.session_id() != source_session_id
+            || prepared.request.workspace_id() != source_workspace_id
+            || edge.replacement.workspace_id() != source_workspace_id
+            || prepared.request.provider_id() != edge.replacement.provider_id()
+        {
             return Err(
-                "hmux_managed_rehost_resolution_invalid: replacement provider changed".into(),
+                "hmux_managed_rehost_resolution_invalid: replacement identity or provider changed"
+                    .into(),
             );
         }
         Ok(Some(CompletedManagedReplacementReceipt {

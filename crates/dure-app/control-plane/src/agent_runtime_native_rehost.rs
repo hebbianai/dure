@@ -168,6 +168,7 @@ struct VerifiedRehostLineage {
     receipt: VerifiedSuccessorEdge,
     provider_conversation_id: Option<String>,
     permission_mode: ProviderPermissionModeV1,
+    target_created_unix_ms: Option<u64>,
 }
 
 async fn retire_failed_structured_replacement(
@@ -632,6 +633,7 @@ async fn verify_resolved_hmux(
             .or(observed_conversation)
             .map(str::to_owned),
         permission_mode: provider_permission::from_hmux(resolution.permission_mode()),
+        target_created_unix_ms: target_inspection.created_unix_ms(),
         receipt: final_receipt,
     })
 }
@@ -880,6 +882,7 @@ async fn publish_verified_locked(
                     &body.provider_id,
                     observed_environment,
                     verified.receipt.launch_reference(),
+                    verified.target_created_unix_ms,
                 )
                 .await
                 .map_err(credential_error)?;

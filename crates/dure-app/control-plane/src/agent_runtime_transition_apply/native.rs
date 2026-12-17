@@ -96,18 +96,19 @@ pub(super) async fn stop_source(
     )
     .map_err(|_| SourceStopFailure::SourceRetained)?;
     if !transition.intent.source_stop_policy.requires_idle() {
-        let inspection = inspect_native_source(state, &transition.intent.source, authority)
-            .await
-            .map_err(source_inspection_failure)?;
+        let inspection = inspect_source_or_detect_replacement(
+            state,
+            &transition.intent.source,
+            authority,
+        )
+        .await?;
         validate_source_observation(
             &transition.intent.source,
             &transition.intent.provider_conversation_ref,
             &inspection,
         )
         .map_err(|_| SourceStopFailure::SourceRetained)?;
-        if inspection.is_exited_exact() {
-            ensure_exited_source_not_replaced(state, authority).await?;
-        } else {
+        if !inspection.is_exited_exact() {
             stop_exact(
                 state,
                 authority,
@@ -119,6 +120,10 @@ pub(super) async fn stop_source(
             .await
             .map_err(SourceStopFailure::from)?;
         }
+        // Re-check after `stop_exact` too: if Hmux replaced the source between
+        // inspection and stop, `stop_exact` returns `AlreadyExited` and must
+        // never advance to `SourceStopped` while the replacement still runs.
+        ensure_exited_source_not_replaced(state, authority).await?;
         return advance(
             state,
             transition,
@@ -128,9 +133,8 @@ pub(super) async fn stop_source(
         .map_err(SourceStopFailure::from);
     }
 
-    let mut inspection = inspect_native_source(state, &transition.intent.source, authority)
-        .await
-        .map_err(source_inspection_failure)?;
+    let mut inspection =
+        inspect_source_or_detect_replacement(state, &transition.intent.source, authority).await?;
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
     let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
@@ -142,7 +146,6 @@ pub(super) async fn stop_source(
         )
         .map_err(|_| SourceStopFailure::SourceRetained)?;
         if inspection.is_exited_exact() {
-            ensure_exited_source_not_replaced(state, authority).await?;
             break;
         }
         // Legacy stopped-only move plans cannot acquire permission to stop a
@@ -177,9 +180,12 @@ pub(super) async fn stop_source(
         {
             Ok(()) => break,
             Err(ExactStopFailure::Refused) if Instant::now() < deadline => {
-                let refreshed = inspect_native_source(state, &transition.intent.source, authority)
-                    .await
-                    .map_err(source_inspection_failure)?;
+                let refreshed = inspect_source_or_detect_replacement(
+                    state,
+                    &transition.intent.source,
+                    authority,
+                )
+                .await?;
                 validate_source_observation(
                     &transition.intent.source,
                     &transition.intent.provider_conversation_ref,
@@ -187,7 +193,6 @@ pub(super) async fn stop_source(
                 )
                 .map_err(|_| SourceStopFailure::SourceRetained)?;
                 if refreshed.is_exited_exact() {
-                    ensure_exited_source_not_replaced(state, authority).await?;
                     break;
                 }
                 let refreshed_quiescence = source_stop_fence(state, transition, &refreshed).await?;
@@ -199,6 +204,10 @@ pub(super) async fn stop_source(
             Err(error) => return Err(error.into()),
         }
     }
+    // Re-check unconditionally before advancing to `SourceStopped` so a
+    // concurrent Hmux replacement that caused `stop_exact` to observe
+    // `AlreadyExited` retains the source instead of double-writing or wedging.
+    ensure_exited_source_not_replaced(state, authority).await?;
     advance(
         state,
         transition,
@@ -206,6 +215,23 @@ pub(super) async fn stop_source(
     )
     .await
     .map_err(SourceStopFailure::from)
+}
+
+async fn inspect_source_or_detect_replacement(
+    state: &ServiceState,
+    selection: &AgentRuntimeSelectionV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<HmuxSessionInspection, SourceStopFailure> {
+    match inspect_native_source(state, selection, authority).await {
+        Ok(inspection) => Ok(inspection),
+        Err(HmuxSessionInspectionFailure::DescriptorUnavailable) => {
+            ensure_exited_source_not_replaced(state, authority).await?;
+            Err(source_inspection_failure(
+                HmuxSessionInspectionFailure::DescriptorUnavailable,
+            ))
+        }
+        Err(error) => Err(source_inspection_failure(error)),
+    }
 }
 
 /// An exited native source generation does not vacate its conversation when Hmux
