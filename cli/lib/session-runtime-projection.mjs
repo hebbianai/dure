@@ -88,6 +88,8 @@ export function isSignedOut(state) {
   return state?.startupGate === "login";
 }
 
+const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
+
 // Project the Host's observation; terminal output and client state never infer it.
 function agentRuntimeState(value, generation, outputSequence) {
   if (
@@ -114,6 +116,8 @@ function agentRuntimeState(value, generation, outputSequence) {
     attentionId: value.attention_id,
     source: value.source,
     turnCompletedCount: value.turn_completed_count,
+    // Why the Host itself says a person is needed, where no provider reported it.
+    ...(INPUT_REASONS.has(value.input_reason) ? { inputReason: value.input_reason } : {}),
     ...(agentProgress(value.progress) ? { progress: agentProgress(value.progress) } : {}),
     // The turn ended and the prompt accepts input; background work keeps it busy.
     ...(value.background_work === true && value.activity === "working" ? { backgroundWork: true } : {}),

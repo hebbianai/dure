@@ -22,6 +22,7 @@ import {
   writeRegistry,
 } from "./lib/dure-session-test-fixture.mjs";
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
+import { trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
 import { collectLiveFirstSessionQuery } from "../cli/lib/session-census.mjs";
@@ -1432,6 +1433,51 @@ describe("dure ls recovery waits", () => {
     // A backend that could not be resolved is unknown, not this machine's.
     expect(failed.sessions[0].recoveryWaits).toBeNull();
     expect(plain.sessions[0].recoveryWaits).toHaveLength(1);
+  });
+});
+
+describe("dure ls and dure inspect say that Claude stands at its folder question", () => {
+  it("takes it from the Run's record on this machine's backend", async () => {
+    const root = temporaryRoot();
+    const receipt = trustGatedNativeReceipt();
+    const launch = receipt.completed[1].evidence;
+    launch.startup_gate.launch_prompt_carried = false;
+    const { providerId: _provider, ...generation } = launch.session;
+    const { terminalEpoch } = generation;
+    // The Session that this Run launched, as its Host shows it.
+    const hmux = installHmuxStub(root, [hmuxSession(1, {
+      session_id: generation.sessionId, workspace_id: generation.workspaceId, runner_principal: generation.runnerPrincipal,
+      runner_instance: generation.runnerInstance, channel_epoch: generation.channelEpoch,
+      host_instance_id: generation.hostInstanceId, terminal_epoch: terminalEpoch,
+      workingDirectory: null, providerConversationIdentity: null,
+      agentRuntimeState: { terminal_epoch: terminalEpoch, revision: "1", observed_through_output_seq: "11",
+        lifecycle: "running", activity: "waiting", attention: "input_required", attention_id: "attention-1",
+        input_reason: "terminal_dialog", source: "process_lifecycle", turn_completed_count: "0" },
+    })], { capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    writeRegistry(root, [{ ...localAgent("agent-local"), sessionId: generation.sessionId,
+      runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...generation } }]);
+    const { profile, socketPath } = managedLocalCatalog(root, ["sessions.list", "agent_spawn.list", "agent_spawn.status"]);
+    const backend = localBackendServer(profile, ({ operation }) => ({
+      "agent_spawn.list": { schemaVersion: 1, nextCursor: null, runs: [{ agentId: "agent-local", operationId: receipt.operationId,
+        name: "worker", providerId: "codex", workspaceId: generation.workspaceId, projectId: "project-1", launchState: receipt.state,
+        createdAtMs: 1, updatedAtMs: 2 }] },
+      "agent_spawn.status": { schemaVersion: 1, receipt },
+    })[operation] ?? { schemaVersion: 1 });
+    await listen(backend.server, socketPath);
+    try {
+      const json = await runSessionCliAsync(root, hmux, ["ls", "--json"]);
+      expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(0);
+      const [row] = JSON.parse(json.stdout).sessions;
+      expect(row.runtime.agentRuntimeState.inputReason).toBe("terminal_dialog");
+      expect(row.folderQuestion).toEqual({ agentId: "agent-local", name: "agent-local", backendProfileId: "local" });
+      const table = await runSessionCliAsync(root, hmux, ["ls"]);
+      expect(rowOf(table.stdout, generation.sessionId)[8]).toBe("folder_question");
+      expect(table.stdout).toContain("dure runs open agent-local --space SPACE --backend local");
+      const shown = await runSessionCliAsync(root, hmux, ["inspect", generation.sessionId, "--workspace", generation.workspaceId, "--json"]);
+      expect(JSON.parse(shown.stdout).session.folderQuestion).toMatchObject({ agentId: "agent-local" });
+    } finally {
+      await new Promise((resolve) => backend.server.close(resolve));
+    }
   });
 });
 

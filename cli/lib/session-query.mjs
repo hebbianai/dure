@@ -1028,7 +1028,7 @@ export function formatSessionQuery(report) {
     ...sessions.map(sessionTableRow),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions, report.source.profileId));
+  lines.push(...folderQuestionNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

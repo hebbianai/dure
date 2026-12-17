@@ -86,12 +86,15 @@ error.`,
     },
     {
       about: ["list", "show"],
-      text: `ACTIVITY shows folder_question when Claude stands at its question whether to
-trust the folder, before it read anything. folderQuestion ({agentId, name}) names
-the agent, from the Run's record on the backend that owns the row; it is null on
-every other row and when that backend cannot say, and ACTIVITY then shows
+      text: `ACTIVITY shows folder_question when an agent that dure run started stands at
+Claude's question whether to trust the folder, before it read anything.
+folderQuestion ({agentId, name, backendProfileId}) names the agent, from its Run's
+record on this machine's backend; it is null on every other row, for a backend
+reached over SSH and when the backend cannot say, and ACTIVITY then shows
 input_required. A person answers in the agent's pane; Dure never does. The brief
-goes in after that, so don't send it again.`,
+goes in after that, so don't send it again.
+runtime.agentRuntimeState.inputReason says why a Host that heard nothing from the
+provider needs a person: terminal_dialog, first_run_prompt or held_prompts.`,
     },
     {
       about: ["list", "show"],

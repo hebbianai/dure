@@ -6,20 +6,29 @@ import { succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agen
 
 const ACTIVITY = 8;
 
+/** The record of a Run whose brief the Host holds behind the question. */
+function gatedReceipt() {
+  const receipt = trustGatedNativeReceipt();
+  receipt.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+  return receipt;
+}
+const LAUNCHED = gatedReceipt().completed[1].evidence.session;
+
 /** The row of a real Claude 2.1.347 at its folder question (observed with
- * Hmux 0.2.136): only the process spoke for it so far. */
+ * Hmux 0.2.136), in the Session that record launched. */
 function waitingRow(overrides = {}) {
-  const { state = {}, ...row } = overrides;
+  const { state = {}, generation = {}, ...row } = overrides;
   return {
-    sessionId: "session-1", workspaceId: "workspace-1", cwd: "/repo",
+    sessionId: LAUNCHED.sessionId, workspaceId: LAUNCHED.workspaceId, cwd: "/repo",
     provider: { id: "claude", pid: 202 },
     liveness: { state: "alive", observedAtMs: 1 },
     heldPrompts: null, failure: null, recoveryWaits: [],
     clientProjection: { state: "current", agents: [{ id: "agent-1", name: "worker-1", accountReference: null }] },
     runtime: {
+      generation: { ...LAUNCHED, ...generation },
       conversationIdentity: null,
       agentRuntimeState: { lifecycle: "running", activity: "waiting", attention: "input_required",
-        turnCompletedCount: "0", source: "process_lifecycle", ...state },
+        turnCompletedCount: "0", source: "process_lifecycle", inputReason: "terminal_dialog", ...state },
     },
     ...row,
   };
@@ -29,7 +38,7 @@ const listing = (sessions, source = { kind: "local_hmux" }) => ({
   kind: "dure.sessions.list", sessions, source, truncation: { items: false, omittedCount: 0 }, aliveComplete: true,
 });
 
-function backend(receipt = trustGatedNativeReceipt()) {
+function backend(receipt = gatedReceipt()) {
   const operations = [];
   return {
     operations,
@@ -59,22 +68,45 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     const fixture = backend();
     const report = await list([waitingRow()], fixture);
 
-    expect(report.sessions[0].folderQuestion).toEqual({ agentId: "agent-1", name: "worker-1" });
+    expect(report.sessions[0].folderQuestion).toEqual({ agentId: "agent-1", name: "worker-1", backendProfileId: "local" });
     expect(activities(report)).toEqual(["folder_question"]);
     expect(formatSessionQuery(report).split("\n").slice(2)).toEqual([
       "worker-1 is waiting at the folder question. A person answers it in the agent's pane " +
-        "(dure runs open agent-1 --space SPACE).",
+        "(dure runs open agent-1 --space SPACE --backend local).",
     ]);
   });
 
-  it("names the backend it read", async () => {
-    const report = await list([waitingRow()], backend(), { kind: "backend", profileId: "devbox" });
-    expect(formatSessionQuery(report).split("\n").at(-1)).toContain("dure runs open agent-1 --space SPACE --backend devbox");
+  it("names it on one shown Session, and among several backends' rows", async () => {
+    const fixture = backend();
+    const shown = await withFolderQuestions(async () => ({ ...listing([]), kind: "dure.sessions.show", session: waitingRow() }))(fixture);
+    expect(shown.session.folderQuestion).toMatchObject({ agentId: "agent-1" });
 
-    const merged = formatAllBackendsSessionQuery({ backends: [],
-      sessions: report.sessions.map((session) => ({ ...session, backendProfileId: "other" })) });
+    const merged = formatAllBackendsSessionQuery({ backends: [], sessions: [{ ...shown.session, backendProfileId: "local" }] });
     expect(merged).toContain("folder_question");
-    expect(merged).toContain("--backend other");
+    expect(merged).toContain("--backend local");
+  });
+
+  it("takes no question from a record of another Session of the same Agent", async () => {
+    // After an account switch or a restart, the Run's record still has the gate
+    // of the Session it launched.
+    for (const row of [{ sessionId: "session-after-switch" }, { generation: { terminalEpoch: "terminal-later" } }]) {
+      const fixture = backend();
+      const report = await list([waitingRow(row)], fixture);
+      expect(fixture.operations).toEqual(["agent_spawn.list", "agent_spawn.status"]);
+      expect(report.sessions[0].folderQuestion).toBeNull();
+      expect(activities(report)).toEqual(["input_required"]);
+    }
+  });
+
+  it("asks at most 16 rows, and no backend over SSH", async () => {
+    const fixture = backend();
+    const report = await list(Array.from({ length: 20 }, () => waitingRow()), fixture);
+    expect(fixture.operations).toHaveLength(32);
+    expect(report.sessions.filter((session) => session.folderQuestion)).toHaveLength(16);
+
+    const remote = { ...backend(), backend: { profile: { id: "devbox", transport: { kind: "ssh" } } } };
+    expect(activities(await list([waitingRow()], remote))).toEqual(["input_required"]);
+    expect(remote.operations).toEqual([]);
   });
 
   it("names the question of a Run without a brief, which succeeded at its launch", async () => {
@@ -89,9 +121,12 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     const rows = [
       waitingRow({ state: { attention: "none" } }),
       waitingRow({ state: { attention: "approval_required" } }),
-      waitingRow({ state: { startupGate: "login" } }),
+      waitingRow({ state: { startupGate: "login", source: "provider_event" } }),
       // It asks a person something in its first turn, after the folder question.
       waitingRow({ state: { source: "provider_event" } }),
+      // The Host waits for a person itself, for another reason.
+      waitingRow({ state: { inputReason: "first_run_prompt" } }),
+      waitingRow({ state: { inputReason: "held_prompts" } }),
       waitingRow({ liveness: { state: "exited", observedAtMs: 1 } }),
       waitingRow({ clientProjection: { state: "absent", agents: [] } }),
     ];
@@ -101,10 +136,10 @@ describe("dure ls says that an Agent stands at its folder question", () => {
   });
 
   it("stays input_required at another first-run question and when the backend cannot say", async () => {
-    const codeMode = trustGatedNativeReceipt();
+    const codeMode = gatedReceipt();
     codeMode.completed[1].evidence.startup_gate.kind = "code_mode";
     codeMode.recovery.error_code = "agent_spawn_prompt_behind_code_mode";
-    const plain = trustGatedNativeReceipt();
+    const plain = gatedReceipt();
     delete plain.completed[1].evidence.startup_gate;
     plain.recovery.error_code = "agent_spawn_prompt_held";
     for (const query of [

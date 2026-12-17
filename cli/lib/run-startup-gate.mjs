@@ -36,12 +36,7 @@ export function recordedStartupGate(receipt) {
 }
 
 /** What a person does about each listed Session whose Agent stands at its
- * provider's folder question. `backendId` is the backend the listing was read
- * through, if one was; a row that names its own backend uses that. */
-export function folderQuestionNotices(sessions, backendId) {
-  return sessions.flatMap(({ folderQuestion: question, backendProfileId = backendId }) => {
-    if (!question) return [];
-    const open = `dure runs open ${question.agentId} --space SPACE${backendProfileId ? ` --backend ${backendProfileId}` : ""}`;
-    return [`${question.name} is waiting at the folder question. A person answers it in the agent's pane (${open}).`];
-  });
-}
+ * provider's folder question. */
+export const folderQuestionNotices = (sessions) => sessions.flatMap(({ folderQuestion: question }) => question ? [
+  `${question.name} is waiting at the folder question. A person answers it in the agent's pane ` +
+    `(dure runs open ${question.agentId} --space SPACE --backend ${question.backendProfileId}).`] : []);

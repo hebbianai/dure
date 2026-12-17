@@ -57,12 +57,12 @@ dure run --project PROJECT_ID --provider claude --name lead-onboarding \
 ## 自分で見守る
 
 ```sh
-dure ls                         # ACTIVITY: working, waiting, input_required
+dure ls                         # ACTIVITY: working, waiting, input_required, folder_question
 dure read work-118 -n 60        # クライアントが登録した後は名前でワーカーの画面を読む
 dure runs list --json           # 画面なしワーカーを含む永続的な Run 記録
 ```
 
-開始直後に ACTIVITY が `input_required` のワーカーは初回起動時のプロンプトで待っています。Claude のフォルダー信頼プロンプトか、ワーカーの Codex アカウントのログインが有効でなくなったときに表示される Codex のサインイン画面です。その `dure run` レシートは `startup_gate`（`workspace_trust` または `login`）を伴って `prompt_delivery_uncertain` で終わります。ブリーフはエージェントの中で待機しているので、再送してはいけません。上記のとおりフォルダーを信頼するか、そのワーカーのペインでプロンプトに答えるかサインインすれば、ワーカーは自分で続行します。リードはワーカーが開始したと仮定せず、この状態を報告します。
+開始直後に ACTIVITY が `folder_question` または `signed_out` のワーカーは初回起動時のプロンプトで待っています。Claude のフォルダー信頼プロンプトか、ワーカーの Codex アカウントのログインが有効でなくなったときに表示される Codex のサインイン画面です。その `dure run` レシートは `startup_gate`（`workspace_trust` または `login`）を伴って `prompt_delivery_uncertain` で終わります。ブリーフはエージェントの中で待機しているので、再送してはいけません。上記のとおりフォルダーを信頼するか、そのワーカーのペインでプロンプトに答えるかサインインすれば、ワーカーは自分で続行します。リードはワーカーが開始したと仮定せず、この状態を報告します。
 
 ## 報告を読む
 
