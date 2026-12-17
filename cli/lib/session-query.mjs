@@ -6,7 +6,9 @@ import { runBoundedCommand } from "./bounded-command.mjs";
 import { exactKeys, record } from "./contracts/wire-validation.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
+import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
+import { activityColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
 import { bindingProjection, namingProjection } from "./session-naming.mjs";
 import {
@@ -19,11 +21,9 @@ import {
   accountReference,
   boundedString,
   decimal,
-  isSignedOut,
   projectSession,
   projectedGeneration,
   sameGeneration,
-  sessionAgentState,
 } from "./session-runtime-projection.mjs";
 
 export { SESSION_QUERY_SCHEMA_VERSION } from "./session-runtime-projection.mjs";
@@ -945,20 +945,6 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
-// A provider that needs input or approval is not merely waiting: the Host's
-// attention is what the person has to act on, so it takes the column. One
-// stopped at its sign-in says so, because signing in is what it waits for. A
-// failed turn names why it failed when the Host knows, such as
-// error:rate_limit.
-function activityColumn(state) {
-  if (!state) return "-";
-  if (isSignedOut(state)) return "signed_out";
-  if (state.attention !== "none") {
-    return state.turnFailure ? `${state.attention}:${state.turnFailure}` : state.attention;
-  }
-  return state.backgroundWork ? "waiting+background" : state.activity;
-}
-
 // Messages unsent input holds back, and for how long, measured against the
 // same observation as IDLE. An agent with held messages is not idle.
 function heldColumn(session) {
@@ -996,7 +982,7 @@ export function sessionTableRow(session) {
     session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
     session.processLoad?.processCount ?? "-",
     session.cwd ?? "-",
-    activityColumn(sessionAgentState(session)),
+    activityColumn(session),
     // The age the Host measured, so the column does not grow while it is read.
     session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
     heldColumn(session),
@@ -1042,6 +1028,7 @@ export function formatSessionQuery(report) {
     ...sessions.map(sessionTableRow),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
+  lines.push(...folderQuestionNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

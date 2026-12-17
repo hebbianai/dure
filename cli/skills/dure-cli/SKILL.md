@@ -117,7 +117,8 @@ the session's Host instead of typing it into that prompt. The receipt ends
 `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust`, its `runtime_launch` evidence
 carries `startup_gate`, `summary.startupGate` is `workspace_trust`, and
-`dure ls` shows `input_required`. Someone has to answer the prompt in the
+`dure ls` shows `folder_question` (`input_required` on a backend reached over
+SSH). Someone has to answer the prompt in the
 session: the person, or you with `dure send-keys … Enter --ignore-draft` once
 the user asks you to (`dure read` shows the choice; a guarded Enter waits while
 the prompt is open). Once the folder is trusted Dure types the held brief, so

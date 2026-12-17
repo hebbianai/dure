@@ -1,5 +1,6 @@
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
+import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import {
   SESSION_QUERY_SCHEMA_VERSION,
   SESSION_TABLE_HEADER,
@@ -137,5 +138,5 @@ export function formatAllBackendsSessionQuery(report) {
         ),
       ]
     : unavailable ? [] : ["No Dure sessions."];
-  return [...table, ...report.backends.flatMap(backendNotices)].join("\n");
+  return [...table, ...folderQuestionNotices(report.sessions), ...report.backends.flatMap(backendNotices)].join("\n");
 }

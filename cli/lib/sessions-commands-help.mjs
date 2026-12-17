@@ -86,6 +86,19 @@ error.`,
     },
     {
       about: ["list", "show"],
+      text: `ACTIVITY shows folder_question when an agent that dure run started stands at
+Claude's question whether to trust the folder, before it read anything.
+folderQuestion ({agentId, name, backendProfileId}) names the agent, from its Run's
+record on this machine's backend; it is null on every other row, for a backend
+reached over SSH and when the backend cannot say, and ACTIVITY then shows
+input_required. A person answers in the agent's pane; Dure never does. The brief
+goes in after that, so don't send it again.
+runtime.agentRuntimeState.inputReason says why the Host itself reports
+input_required when the provider did not ask: terminal_dialog, first_run_prompt or
+held_prompts.`,
+    },
+    {
+      about: ["list", "show"],
       text: `A Chat runtime's provider runs in a Session whose Host is never told when a
 turn starts. On such a row, ACTIVITY is what the Agent's conversation says, as
 the backend that runs it reads it and the app shows it: working during a turn,

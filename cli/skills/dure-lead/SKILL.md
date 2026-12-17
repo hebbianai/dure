@@ -146,7 +146,8 @@ error `agent_spawn_prompt_behind_workspace_trust` and a `runtime_launch` stage
 whose evidence carries `startup_gate: { kind: "workspace_trust" }`; the
 `--json` head carries `summary.startupGate: "workspace_trust"` and the text
 form prints `startup_gate\tworkspace_trust`. `dure ls` shows that session's
-ACTIVITY as `input_required`, and
+ACTIVITY as `folder_question` and says below the table what a person does (on a
+backend reached over SSH it shows only `input_required`), and
 `dure inspect SESSION_ID --workspace WORKSPACE_ID --json` shows
 `session.runtime.agentRuntimeState.attention: "input_required"` with
 `activity: "waiting"`. Dure holds the brief in the session's Host and types it
