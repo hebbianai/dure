@@ -1,4 +1,7 @@
-import { isManagedCreateStoreBusy } from "@/lib/hmux/managed/managedCreateResolution";
+import {
+	isConversationHeldElsewhere,
+	isManagedCreateStoreBusy,
+} from "@/lib/hmux/managed/managedCreateResolution";
 
 export type TerminalRecoveryOperation = "resume" | "recreate";
 
@@ -9,6 +12,8 @@ export interface TerminalRecoveryFailure {
 	readonly detail: string;
 	/** The backend was too busy to start the session and changed nothing. */
 	readonly busy: boolean;
+	/** Another live session holds the conversation: no retry can work. */
+	readonly heldElsewhere: boolean;
 }
 
 export function terminalRecoveryFailure(
@@ -19,6 +24,7 @@ export function terminalRecoveryFailure(
 		operation,
 		detail: cause instanceof Error ? cause.message : String(cause),
 		busy: isManagedCreateStoreBusy(cause),
+		heldElsewhere: isConversationHeldElsewhere(cause),
 	};
 }
 
@@ -26,6 +32,7 @@ export function terminalRecoveryFailureMessageId(
 	failure: TerminalRecoveryFailure | undefined,
 	reconnects: boolean,
 ): string {
+	if (failure?.heldElsewhere) return "terminal.recovery.heldElsewhere";
 	if (failure?.operation === "recreate") {
 		return "terminal.recovery.worktreeRecreateFailed";
 	}

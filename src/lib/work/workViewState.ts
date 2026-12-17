@@ -213,6 +213,24 @@ export function withoutColumn(
 	};
 }
 
+/** The columns with `agentId`'s turned into `nextId`'s where it stands: the
+ * selection, and a pin in its place in the order. One already pinned is not
+ * pinned twice. */
+export function withColumnFollowed(
+	state: Pick<WorkViewState, "selected" | "pinned">,
+	agentId: string,
+	nextId: string,
+): Pick<WorkViewState, "selected" | "pinned"> {
+	return {
+		selected: state.selected === agentId ? nextId : state.selected,
+		pinned: state.pinned.includes(nextId)
+			? withoutKey(state.pinned, agentId)
+			: state.pinned.includes(agentId)
+				? state.pinned.map((key) => (key === agentId ? nextId : key))
+				: state.pinned,
+	};
+}
+
 /** One control in a column's action row. Every column ends with the one
  * that closes it: `unpin` on a pinned column, `close` on the selection's. */
 export type WorkColumnActionKind =

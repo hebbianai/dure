@@ -26,10 +26,8 @@ import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/termi
 import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import type { HmuxManagedPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
-import {
-	paneActionSnapshot,
-	registerPaneActions,
-} from "@/lib/workspace/pane/paneActionRegistry";
+import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
+import { ManagedCreateRejectedError } from "@/lib/hmux/managed/managedCreateResolution";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -809,6 +807,56 @@ describe("ManagedAgentRecoveryBar", () => {
 		expect(screen.getByRole("button", { name: t("common.refresh") })).toBeTruthy();
 		expect(mocks.recoverExitedManagedConversationPane).not.toHaveBeenCalled();
 		expect(mocks.startFreshManagedAgentPane).not.toHaveBeenCalled();
+	});
+
+	it("says in a sentence that another session holds the conversation, through Refresh too", async () => {
+		const key = hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId);
+		useStore.setState({
+			agentActivity: { [agent.id]: "working" },
+			hmuxSessionMetadata: {
+				[key]: {
+					...useStore.getState().hmuxSessionMetadata[key],
+					lifecycle: "unavailable",
+					health: "stale_transport",
+					inputAllowed: false,
+				},
+			},
+		});
+		const code = "hmux_managed_conversation_writer_conflict";
+		const unregister = registerPaneActions({
+			paneId: "agent:agent-1",
+			actions: {
+				refresh: async () => {
+					throw new ManagedCreateRejectedError(code, `${code}: held by w/s`);
+				},
+			},
+			owner: {},
+		});
+		try {
+			// The CLI reads the same refusal by its code and does not retry it.
+			expect(await invokePaneAction("agent:agent-1", "refresh")).toMatchObject({
+				ok: false,
+				error: { code, retryable: false },
+			});
+			render(
+				<ManagedAgentRecoveryBar
+					agentId={agent.id}
+					panelId="agent:agent-1"
+					binding={binding}
+					onAvailabilityChange={vi.fn()}
+				/>,
+			);
+			fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
+			const notice = await screen.findByText(
+				(_text, node) =>
+					node?.tagName === "P" &&
+					(node.textContent?.includes(t("terminal.recovery.heldElsewhere")) ??
+						false),
+			);
+			expect(notice.textContent).not.toContain(code);
+		} finally {
+			unregister();
+		}
 	});
 
 	it("keeps explicit conversation selection available while the Host is awaited", async () => {

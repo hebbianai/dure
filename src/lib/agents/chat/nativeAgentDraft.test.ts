@@ -5,6 +5,16 @@ import {
 } from "@/lib/agents/chat/nativeAgentDraft";
 
 describe("the draft after a native send", () => {
+	it("keeps only the text another Agent's composer handed over while it was sent", () => {
+		const sent = { text: "hello", attachments: [] };
+		expect(
+			nativeAgentDraftAfterSend(
+				{ text: "left unsent\n\nhello", attachments: [] },
+				sent,
+			).text,
+		).toBe("left unsent");
+	});
+
 	it("leaves in the draft only what was typed or attached since", () => {
 		const shot = { fileName: "shot.png", dataB64: "AQI=" };
 		const log = { fileName: "build.log", dataB64: "Aw==" };

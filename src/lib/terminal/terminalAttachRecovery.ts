@@ -54,6 +54,12 @@ export interface TerminalAttachRecovery {
 	readonly signIn?: TerminalAttachSignInRecovery;
 	/** Offered instead of every way to resume while it is present. */
 	readonly continuation?: TerminalAttachContinuation;
+	/** Another Agent may hold the conversation and its Host has not said yet.
+	 * Resuming could only be refused, so nothing is offered meanwhile. */
+	readonly checkingContinuation?: boolean;
+	/** Takes the ended Agent off this surface: the way on when there is no
+	 * session to resume or to show. */
+	readonly close?: () => void;
 	/** Starts a session the pane's binding names but no create ever made.
 	 * Resolves true once the pane's binding names the started generation,
 	 * which attaches by itself; false when there was nothing to start. */

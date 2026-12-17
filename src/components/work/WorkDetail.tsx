@@ -33,6 +33,7 @@ import {
 	useAgentRevealTargets,
 } from "@/components/agents/useNextUp";
 import { useEditFromMenu } from "@/components/common/InlineNameEdit";
+import { useFollowConversationInWork } from "@/components/sessions/useFollowConversation";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -197,6 +198,13 @@ function WorkAccountSwitch({
 	);
 }
 
+/** Keeps the column on the agent's conversation when another agent goes on
+ * with it. One per agent: what happened before the column opened stays. */
+function WorkConversationFollow({ agent }: { agent: Agent }) {
+	useFollowConversationInWork(agent);
+	return null;
+}
+
 function WorkAgentDetail({
 	agent,
 	column,
@@ -234,6 +242,7 @@ function WorkAgentDetail({
 		: undefined;
 	return (
 		<section aria-label={facts.title} className="flex min-h-0 flex-1 flex-col">
+			<WorkConversationFollow key={agent.id} agent={agent} />
 			<header className="flex shrink-0 flex-col gap-1.5 p-3">
 				<WorkBreadcrumb agentId={agent.id} onSelect={select} />
 				<WorkAgentCard

@@ -30,6 +30,17 @@ export function ambiguousAgentsMessage(query, matches) {
   ].join("\n");
 }
 
+/** The Agents that go by `name`: the app shows them under that name, or they
+ * are registered under it. An ended Agent whose conversation another one
+ * continues passed its name on (#2385): while that one is shown under it, the
+ * ended one's registered name no longer selects it. */
+function agentsCalled(agents, name) {
+  const shown = new Set(agents.filter((agent) => agentDisplayName(agent) === name));
+  const conversations = new Set([...shown].map((agent) => agent.conversationId).filter(Boolean));
+  return agents.filter((agent) =>
+    shown.has(agent) || (agent.name === name && !conversations.has(agent.conversationId)));
+}
+
 /** The registered Agents a query selects: an exact Agent ID, such as the
  * sender an inbox message names, before a name, project/name, Session ID and
  * then the ID of a saved pane that shows the Agent, mounted in a window or not.
@@ -43,17 +54,12 @@ export function matchingAgents(registry, query, { callerSessionId } = {}) {
   const byId = registry.agents.filter((agent) => agent.id === query);
   if (byId.length) return byId;
   // A display name can contain a slash; exact full-name matches come first.
-  let matches = registry.agents.filter(
-    (agent) => agent.name === query || agentDisplayName(agent) === query,
-  );
+  let matches = agentsCalled(registry.agents, query);
   if (matches.length === 0 && query.includes("/")) {
     const separator = query.indexOf("/");
     const project = query.slice(0, separator);
     const name = query.slice(separator + 1);
-    matches = registry.agents.filter(
-      (agent) => agent.project === project &&
-        (agent.name === name || agentDisplayName(agent) === name),
-    );
+    matches = agentsCalled(registry.agents.filter((agent) => agent.project === project), name);
   }
   if (matches.length === 0) {
     matches = registry.agents.filter((agent) => agent.sessionId === query);

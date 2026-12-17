@@ -59,6 +59,19 @@ export class ManagedCreateRejectedError extends Error {
 	}
 }
 
+/** Hmux's refusal of a second writer: a live session holds the conversation. */
+export const CONVERSATION_WRITER_CONFLICT_CODE =
+	"hmux_managed_conversation_writer_conflict";
+
+/** Whether a resume was refused because another live session holds the
+ * conversation. Nothing a retry can change. */
+export function isConversationHeldElsewhere(error: unknown): boolean {
+	return (
+		error instanceof ManagedCreateRejectedError &&
+		error.backendCode === CONVERSATION_WRITER_CONFLICT_CODE
+	);
+}
+
 /** A create transport can fail after the Host accepted the request. Keep the
  * exact idempotent identity so the durable authority can resolve that outcome. */
 export function managedCreateInvokeOutcomeUnknown(

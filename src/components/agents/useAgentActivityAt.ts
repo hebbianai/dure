@@ -31,17 +31,6 @@ function useConversationPresentationRevision(): number {
 	);
 }
 
-export function useAgentActivityAt(agent: Agent): number | undefined {
-	const promptActivity = useStore(
-		(state) => state.sessionActivity[agent.sessionId],
-	);
-	const presentationRevision = useConversationPresentationRevision();
-	return useMemo(
-		() => activityAt(agent, promptActivity),
-		[agent, promptActivity, presentationRevision],
-	);
-}
-
 /** When each of these agents was last active, by Agent id; an agent whose
  * activity was never seen has no entry. */
 export function useAgentsActivityAt(

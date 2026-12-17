@@ -187,3 +187,26 @@ it("takes files into a server Chat agent's draft, whose composer uploads them to
 		appendAgentChatDraft(prepareAgentChatDraftTarget(agent()), "Again", [image]),
 	).toThrow("capture_chat_attachments_unavailable");
 });
+
+it("hands an Agent's unsent text and files over above what the other composer holds", () => {
+	const to = {
+		agentId: "continuing",
+		backendProfileId: "local",
+		interactionSessionId: "native:continuing",
+	};
+	const from = { ...to, agentId: "ended", interactionSessionId: "native:ended" };
+	const held = () => useStore.getState().chatDrafts;
+	const { updateChatDraft, handOverChatDrafts } = useStore.getState();
+	updateChatDraft(from, () => ({ text: "first", attachments: [image] }));
+	updateChatDraft(to, () => ({ text: "second", attachments: [] }));
+	handOverChatDrafts("ended", to);
+	expect(held()).toEqual({
+		continuing: {
+			[agentChatDraftKey(to)]: { text: "first\n\nsecond", attachments: [image] },
+		},
+	});
+	// Nothing is left to hand over, so nothing is added twice.
+	const once = held();
+	handOverChatDrafts("ended", to);
+	expect(held()).toBe(once);
+});

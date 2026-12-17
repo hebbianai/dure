@@ -52,6 +52,42 @@ describe("name selection scoped to the caller's project", () => {
   });
 });
 
+describe("a name whose conversation another Agent continues (#2385)", () => {
+  // The app shows the conversation's name on the Agent that continues it. The
+  // ended record keeps its registered name, which its worktree is named by.
+  const conversationId = "conversation-1";
+  const ended = { ...agent("agent-ended", "lead-auth", "alpha"), conversationId, displayName: "lead-auth (1)" };
+
+  it.each([
+    ["under a name of its own", { ...agent("agent-next", "claude-1", "alpha"), conversationId, displayName: "lead-auth" }],
+    ["under the same --name", { ...agent("agent-next", "lead-auth", "alpha"), conversationId }],
+  ])("selects the Agent the app shows by it, started %s", (_how, next) => {
+    const continued = { agents: [ended, next, caller] };
+    expect(matchingAgents(continued, "lead-auth")).toEqual([next]);
+    expect(matchingAgents(continued, "alpha/lead-auth")).toEqual([next]);
+    expect(matchingAgents(continued, "lead-auth (1)")).toEqual([ended]);
+  });
+
+  it.each(["API reviewer", "reviewer (2)"])("keeps an Agent a person renamed '%s' in its own project", (displayName) => {
+    // The lead started it with --name reviewer, and another project has a
+    // reviewer of its own. Nobody continues its conversation.
+    const renamed = { ...agent("agent-renamed", "reviewer", "alpha"), conversationId, displayName };
+    const elsewhere = { agents: [renamed, stale, caller] };
+    expect(matchingAgents(elsewhere, "reviewer", { callerSessionId: "session-lead" })).toEqual([renamed]);
+    expect(matchingAgents(elsewhere, "reviewer")).toEqual([renamed, stale]);
+    expect(matchingAgents({ agents: [renamed, caller] }, "reviewer")).toEqual([renamed]);
+  });
+
+  it("selects the ended Agent again once the one that went on is gone", () => {
+    expect(matchingAgents({ agents: [ended, caller] }, "lead-auth")).toEqual([ended]);
+  });
+
+  it("still selects by a registered name nobody is shown under", () => {
+    const renamed = { ...agent("agent-named", "claude-1", "alpha"), displayName: "ai quant lead" };
+    expect(matchingAgents({ agents: [renamed, caller] }, "claude-1")).toEqual([renamed]);
+  });
+});
+
 describe("the name that selects one Agent again", () => {
   it("is the name alone, or project/name when another Agent shares it", () => {
     expect(agentSelector(registry, caller)).toBe("lead");

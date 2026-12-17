@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	managedCreateInvokeOutcomeUnknown,
+	ManagedCreateRejectedError,
 	ManagedCreateRetrySameError,
 } from "@/lib/hmux/managed/managedCreateResolution";
 import {
@@ -21,10 +22,32 @@ describe("terminal recovery failure presentation", () => {
 			operation: "resume",
 			detail: "store is busy during prepare_session_checkout",
 			busy: true,
+			heldElsewhere: false,
 		});
 		expect(terminalRecoveryFailureMessageId(failure, false)).toBe(
 			"terminal.recovery.resumeBusy",
 		);
+	});
+
+	it("names a conversation another session holds, whichever step was refused", () => {
+		const held = new ManagedCreateRejectedError(
+			"hmux_managed_conversation_writer_conflict",
+			"already reserved by managed session w/s",
+		);
+		for (const operation of ["resume", "recreate"] as const) {
+			const failure = terminalRecoveryFailure(operation, held);
+			expect(failure.heldElsewhere).toBe(true);
+			expect(terminalRecoveryFailureMessageId(failure, false)).toBe(
+				"terminal.recovery.heldElsewhere",
+			);
+		}
+		// Another rejection is not that, whatever its words say.
+		expect(
+			terminalRecoveryFailure(
+				"resume",
+				new ManagedCreateRejectedError("hmux_managed_create_failed", held.message),
+			).heldElsewhere,
+		).toBe(false);
 	});
 
 	it.each([

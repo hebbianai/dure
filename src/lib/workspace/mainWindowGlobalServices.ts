@@ -29,6 +29,7 @@ import {
 	scanProjectWorktrees,
 	setLowDiskSpace,
 } from "@/lib/scm/worktrees/worktreeReclaimStore";
+import { installConversationContinuationRuntime } from "@/lib/sessions/recovery/conversationContinuationRuntime";
 import { reconcilePersistedLocalProjects } from "@/lib/spaces/localProjectReconciliation";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 import { useStore } from "@/store";
@@ -43,6 +44,7 @@ interface MainWindowGlobalServices {
 		refreshRuntimeProjection: ManagedAgentRuntimeProjectionRefresh,
 	): () => void;
 	installProviderConversationMetadata(): () => void;
+	installConversationContinuation(): () => void;
 	installManagerLinkSync(): () => void;
 	installDiscoveryStateGc(): () => void;
 	installLowDiskWorktrees(): () => void;
@@ -63,6 +65,8 @@ const defaultServices: MainWindowGlobalServices = {
 	installRuntimeChangeWatch: (refreshRuntimeProjection) =>
 		installAgentRuntimeChangeWatch(refreshRuntimeProjection),
 	installProviderConversationMetadata: installProviderConversationMetadataRuntime,
+	installConversationContinuation: () =>
+		installConversationContinuationRuntime(),
 	installManagerLinkSync: () => installAgentManagerLinkSync(),
 	installDiscoveryStateGc: () =>
 		installDiscoveryStateGcService({
@@ -105,6 +109,7 @@ export function startMainWindowGlobalServices(
 			services.installRuntimeChangeWatch(runtimeProjectionReconciler.request),
 		);
 		own(services.installProviderConversationMetadata());
+		own(services.installConversationContinuation());
 		own(services.installManagerLinkSync());
 		own(services.installDiscoveryStateGc());
 		own(services.installLowDiskWorktrees());

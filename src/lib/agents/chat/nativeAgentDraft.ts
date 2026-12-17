@@ -1,5 +1,8 @@
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import {
+	type AgentChatDraft,
+	CHAT_DRAFT_SEPARATOR,
+} from "@/lib/agents/chat/agentChatDraftStoreSlice";
 
 // What a native terminal Agent's composer sends for its draft, and what is
 // left of the draft once the send is done with.
@@ -24,8 +27,15 @@ export function nativeAgentDraftAfterSend(
 	current: AgentChatDraft,
 	sent: AgentChatDraft,
 ): AgentChatDraft {
+	// Text another Agent's composer handed over meanwhile stands above it.
+	const handedOver = CHAT_DRAFT_SEPARATOR + sent.text;
 	return {
-		text: current.text === sent.text ? "" : current.text,
+		text:
+			current.text === sent.text
+				? ""
+				: sent.text !== "" && current.text.endsWith(handedOver)
+					? current.text.slice(0, -handedOver.length)
+					: current.text,
 		attachments: current.attachments.filter(
 			(file) =>
 				!sent.attachments.some(

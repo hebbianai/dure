@@ -65,6 +65,8 @@ interface HiddenPanesStore {
 		anchor?: HiddenPaneRecord["anchor"],
 	) => void;
 	clearHidden: (agentId: string) => void;
+	/** The hidden pane of one Agent now shows another. */
+	followHidden: (agentId: string, nextAgentId: string) => void;
 }
 
 export function normalizeHiddenPanes(
@@ -114,6 +116,13 @@ export const useHiddenPanes = create<HiddenPanesStore>()(
 					if (!(agentId in state.hidden)) return {};
 					const { [agentId]: _removed, ...rest } = state.hidden;
 					return { hidden: rest };
+				}),
+			followHidden: (agentId, nextAgentId) =>
+				set((state) => {
+					const { [agentId]: record, ...rest } = state.hidden;
+					return record
+						? { hidden: { ...rest, [nextAgentId]: record } }
+						: {};
 				}),
 		}),
 		{
