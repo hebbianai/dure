@@ -33,14 +33,24 @@ pub enum PersistentConnection {
 const ENDED_STATUS_WAIT: Duration = Duration::from_secs(1);
 
 /// The error for an SSH child that stopped taking or giving frames, from how
-/// it ended once it says: the gateway's own status for a replaced backend, or
-/// a failed connection.
-async fn ssh_ended(child: &mut Child, gateway: bool, message: &str) -> DureBackendTransportError {
+/// it ended once it says: the route's own refusal, where `materials` still
+/// hold one; the gateway's own status for a replaced backend; or a failed
+/// connection.
+async fn ssh_ended(
+    child: &mut Child,
+    gateway: bool,
+    materials: Option<&ssh_references::PinnedSshReferences>,
+    message: &str,
+) -> DureBackendTransportError {
     let status: Option<ExitStatus> = tokio::time::timeout(ENDED_STATUS_WAIT, child.wait())
         .await
         .ok()
         .and_then(Result::ok);
-    if gateway
+    if let Some(refusal) =
+        materials.and_then(|materials| ssh_route::reported_refusal(&materials.route_report()))
+    {
+        refusal
+    } else if gateway
         && status.and_then(|status| status.code()) == Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
     {
         DureBackendTransportError::backend_replaced()
@@ -162,16 +172,21 @@ impl PersistentConnection {
                         "the backend SSH references are unavailable",
                     )
                 })?;
-                let destination =
-                    ssh_route::resolve_destination(selected, &config.ssh_command, deadline).await?;
                 let materials = ssh_references::pin_with_hook(references, after_material_open)?;
+                let proxy_command = ssh_route::proxy_command_for(
+                    selected,
+                    config.route_command.as_deref(),
+                    &materials.route_report(),
+                    deadline,
+                )
+                .await?;
                 let mut command = Command::new(&config.ssh_command);
                 command
                     .args(ssh_arguments(
                         selected,
-                        &destination,
                         materials.known_hosts_file(),
                         materials.identity_file(),
+                        proxy_command.as_deref(),
                     )?)
                     .kill_on_drop(true)
                     .stdin(Stdio::piped())
@@ -247,16 +262,25 @@ impl PersistentConnection {
                 child,
                 stdin,
                 gateway,
+                materials,
                 ..
             } => {
+                let materials = materials.as_ref();
                 if has_ended(child)? {
-                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
+                        materials,
+                        "the SSH backend process exited",
+                    )
+                    .await);
                 }
                 // A child that ends while the request goes out may say why.
                 if stdin.write_all(request).await.is_err() {
                     return Err(ssh_ended(
                         child,
                         *gateway,
+                        materials,
                         "the SSH backend request could not be written",
                     )
                     .await);
@@ -265,6 +289,7 @@ impl PersistentConnection {
                     return Err(ssh_ended(
                         child,
                         *gateway,
+                        materials,
                         "the SSH backend request could not be flushed",
                     )
                     .await);
@@ -282,10 +307,17 @@ impl PersistentConnection {
                 stdin: _,
                 stdout,
                 gateway,
-                ..
+                materials,
             } => {
+                let materials = materials.as_ref();
                 if has_ended(child)? {
-                    return Err(ssh_ended(child, *gateway, "the SSH backend process exited").await);
+                    return Err(ssh_ended(
+                        child,
+                        *gateway,
+                        materials,
+                        "the SSH backend process exited",
+                    )
+                    .await);
                 }
                 match read_bounded_line(stdout).await {
                     Err(error)
@@ -297,6 +329,7 @@ impl PersistentConnection {
                         Err(ssh_ended(
                             child,
                             *gateway,
+                            materials,
                             "the SSH backend connection ended unexpectedly",
                         )
                         .await)

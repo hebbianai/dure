@@ -1437,6 +1437,7 @@ async fn fixture_with_source_launch_authority(
             Arc::clone(&store),
         ),
     );
+    let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = ServiceState {
         scope_id: crate::backend_scope::load_or_create(
             ensure_backend_root(root.path()).unwrap().durable(),
@@ -1471,8 +1472,12 @@ async fn fixture_with_source_launch_authority(
             crate::client_link::LinkTiming::STANDARD,
             crate::client_link::Rates::STANDARD,
         )),
-        remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
-        remote_inboxes: Arc::new(crate::client_link::SshInboxes),
+        remote_outboxes: Arc::new(crate::client_link::SshOutboxes {
+            config: profile_dialing.clone(),
+        }),
+        remote_inboxes: Arc::new(crate::client_link::SshInboxes {
+            config: profile_dialing,
+        }),
         agent_providers: Arc::new(provider_extension::test_agent_provider_registry(
             provider.to_str().unwrap(),
         )),

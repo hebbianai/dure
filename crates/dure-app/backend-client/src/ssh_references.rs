@@ -51,12 +51,18 @@ pub struct Compatibility {
 }
 
 pub struct PinnedSshReferences {
-    _owner: TempDir,
+    owner: TempDir,
     known_hosts_file: PathBuf,
     identity_file: Option<PathBuf>,
 }
 
 impl PinnedSshReferences {
+    /// Where the route command of a profile that follows an SSH config alias
+    /// reports a refusal: in this call's own owner-only folder, gone with it.
+    pub fn route_report(&self) -> PathBuf {
+        self.owner.path().join(ssh_route::ROUTE_REPORT_FILE)
+    }
+
     pub fn known_hosts_file(&self) -> &Path {
         &self.known_hosts_file
     }
@@ -297,7 +303,7 @@ pub(crate) fn pin_with_hook(
         .map(|source| write_snapshot(owner.path(), "identity", source))
         .transpose()?;
     Ok(PinnedSshReferences {
-        _owner: owner,
+        owner,
         known_hosts_file,
         identity_file,
     })

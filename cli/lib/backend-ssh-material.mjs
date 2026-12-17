@@ -14,6 +14,7 @@ import {
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { pinsAKey } from "./backend-ssh-options.mjs";
+import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 
 const MAX_PATH_BYTES = 1024;
@@ -231,7 +232,9 @@ export function pinBackendSshMaterial(selected) {
       chmodSync(path, 0o600);
       paths[name] = path;
     }
-    return Object.freeze({ ...paths, dispose });
+    // Where the route command of a profile that follows an SSH config alias
+    // reports a refusal: in this call's own folder, gone with it.
+    return Object.freeze({ ...paths, routeReport: join(root, ROUTE_REPORT_FILE), dispose });
   } catch {
     dispose();
     unavailable();

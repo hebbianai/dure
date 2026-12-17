@@ -5,7 +5,7 @@ use crate::{
     managed_rehost_observation, runtime_status, semantic_input, semantic_keys,
 };
 #[cfg(unix)]
-use crate::{build_prune, standalone_create_operation};
+use crate::{build_prune, ssh_route_stdio, standalone_create_operation};
 
 /// Every published capability, once. An entry gated to a platform is
 /// published only on that platform.
@@ -19,6 +19,9 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     // `remote-managed-attach --host-key-alias`.
     #[cfg(unix)]
     "ssh_managed_interactive_attach_host_key_alias_v1",
+    // `ssh-route-stdio`, an SSH config alias's route as a ProxyCommand.
+    #[cfg(unix)]
+    ssh_route_stdio::CAPABILITY,
     "managed_screen_read_v1",
     "bounded_screen_read_v1",
     "session_liveness_v1",
@@ -158,6 +161,7 @@ mod tests {
             "managed_interactive_attach_v1",
             "ssh_managed_interactive_attach_v1",
             "ssh_managed_interactive_attach_host_key_alias_v1",
+            "ssh_route_stdio_v1",
             "local_state_gc_v1",
             "local_state_gc_all_eligible_v1",
             "local_state_doctor_v1",

@@ -658,6 +658,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         &options.home,
         structured_providers,
     ));
+    let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
         slack: crate::slack_connector::SlackConnectorService::new(
@@ -716,8 +717,12 @@ pub async fn prepare_with_agent_conversation_runtimes(
             crate::client_link::LinkTiming::STANDARD,
             crate::client_link::Rates::STANDARD,
         )),
-        remote_outboxes: Arc::new(crate::client_link::SshOutboxes),
-        remote_inboxes: Arc::new(crate::client_link::SshInboxes),
+        remote_outboxes: Arc::new(crate::client_link::SshOutboxes {
+            config: profile_dialing.clone(),
+        }),
+        remote_inboxes: Arc::new(crate::client_link::SshInboxes {
+            config: profile_dialing,
+        }),
         store,
         credential_profiles,
         structured_runtimes,

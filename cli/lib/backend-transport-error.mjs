@@ -30,6 +30,8 @@ const MESSAGES = Object.freeze({
   backend_transport_host_key_not_pinned:
     "this backend profile pins no host key, so Dure won't connect to it",
   backend_transport_invalid_request: "the backend request is invalid",
+  backend_transport_jump_host_untrusted:
+    "a jump host on the route this backend profile follows isn't trusted yet",
   backend_transport_malformed_response: "the backend response is malformed",
   backend_transport_output_limit:
     "the backend response exceeded its byte bound",
@@ -42,8 +44,14 @@ const MESSAGES = Object.freeze({
     "the backend transport reference could not be resolved",
   backend_transport_remote_error: "the backend rejected the request",
   backend_transport_ssh_failed: "the SSH backend transport failed",
+  backend_transport_ssh_route_failed:
+    "the route of the SSH config alias this backend profile follows didn't reach the server",
+  backend_transport_ssh_route_refused:
+    "the SSH config alias this backend profile follows no longer leads where its Host was saved",
   backend_transport_ssh_route_unresolved:
-    "the SSH config alias this backend profile follows names no host to connect to",
+    "the route of the SSH config alias this backend profile follows can't be resolved",
+  backend_transport_ssh_route_unsupported:
+    "this Dure's Hmux can't follow the SSH config route this backend profile takes; update Dure",
   backend_transport_ssh_unavailable: "the SSH executable is unavailable",
   backend_transport_timeout: "the backend request exceeded its deadline",
   backend_transport_unavailable: "the backend endpoint is unavailable",

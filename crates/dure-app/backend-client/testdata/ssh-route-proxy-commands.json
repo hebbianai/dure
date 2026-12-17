@@ -1,0 +1,194 @@
+{
+  "_comment": "The ProxyCommand an SSH backend profile that follows an SSH config alias runs (hmux ssh-route-stdio), and how the route's report codes read. The app's backend client and the CLI build and map them alike; hmux's route lab runs the commands through real OpenSSH, with /{root} replaced by its own folder.",
+  "commands": [
+    {
+      "name": "plain",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json",
+      "proxyCommand": "'/usr/local/bin/hmux' ssh-route-stdio --alias 'build-box' --host '10.0.0.5' --port 2222 --user 'dev' --connect-timeout-ms 10000 --report '/tmp/dure-ssh-material-a1/route-report.json'"
+    },
+    {
+      "name": "a bare command found on PATH",
+      "hmux": "hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json",
+      "proxyCommand": "'hmux' ssh-route-stdio --alias 'build-box' --host '10.0.0.5' --port 2222 --user 'dev' --connect-timeout-ms 10000 --report '/tmp/dure-ssh-material-a1/route-report.json'"
+    },
+    {
+      "name": "paths with spaces, quotes, percent signs, a dollar and non-ASCII",
+      "hmux": "/{root}/Dure's \"app\" 100% $HOME é/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/{root}/material 'x' %h $(id)/route-report.json",
+      "proxyCommand": "'/{root}/Dure'\\''s \"app\" 100%% $HOME é/hmux' ssh-route-stdio --alias 'build-box' --host '10.0.0.5' --port 2222 --user 'dev' --connect-timeout-ms 10000 --report '/{root}/material '\\''x'\\'' %%h $(id)/route-report.json'"
+    },
+    {
+      "name": "a backslash stays itself",
+      "hmux": "/{root}/a\\b/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/{root}/a\\b/route-report.json",
+      "proxyCommand": "'/{root}/a\\b/hmux' ssh-route-stdio --alias 'build-box' --host '10.0.0.5' --port 2222 --user 'dev' --connect-timeout-ms 10000 --report '/{root}/a\\b/route-report.json'"
+    },
+    {
+      "name": "an IPv6 zone and a dollar in the account",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build.example.test",
+      "host": "fe80::1%en0",
+      "port": 22,
+      "user": "dev$admin",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json",
+      "proxyCommand": "'/usr/local/bin/hmux' ssh-route-stdio --alias 'build.example.test' --host 'fe80::1%%en0' --port 22 --user 'dev$admin' --connect-timeout-ms 10000 --report '/tmp/dure-ssh-material-a1/route-report.json'"
+    },
+    {
+      "name": "a connect timeout past what the route takes is bounded",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 120000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json",
+      "proxyCommand": "'/usr/local/bin/hmux' ssh-route-stdio --alias 'build-box' --host '10.0.0.5' --port 2222 --user 'dev' --connect-timeout-ms 45000 --report '/tmp/dure-ssh-material-a1/route-report.json'"
+    }
+  ],
+  "refused": [
+    {
+      "name": "a command with a line break",
+      "hmux": "/usr/local/bin/hm\nux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "a report path with a tab",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route\treport.json"
+    },
+    {
+      "name": "a relative report path",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "route-report.json"
+    },
+    {
+      "name": "an empty command",
+      "hmux": "",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "an alias that reads as an option",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "-oProxyCommand=touch",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "an alias with a control character",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build\u0007box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "a host that reads as an option",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "-x",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "a host with a line break",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5\nHost *",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "an account that reads as an option",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "-l",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "an account with a control character",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev\u0000",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "port 0",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 0,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    }
+  ],
+  "reportCodes": {
+    "hmux_ssh_alias_lost": "backend_transport_ssh_route_refused",
+    "hmux_ssh_alias_moved": "backend_transport_ssh_route_refused",
+    "hmux_ssh_alias_rerouted": "backend_transport_ssh_route_refused",
+    "hmux_ssh_jump_host_untrusted": "backend_transport_jump_host_untrusted",
+    "hmux_ssh_route_unavailable": "backend_transport_ssh_route_unresolved",
+    "hmux_ssh_host_trust_unavailable": "backend_transport_ssh_route_unresolved",
+    "hmux_ssh_unreachable": "backend_transport_ssh_route_failed",
+    "hmux_ssh_runtime_unavailable": "backend_transport_ssh_route_failed",
+    "anything else": "backend_transport_ssh_route_failed"
+  }
+}

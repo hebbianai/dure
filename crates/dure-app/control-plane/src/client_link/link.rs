@@ -43,8 +43,8 @@ use dure_app::{
 };
 use dure_backend_client::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
-    WireResponse, effective_connect_timeout_ms, parse_response, request_id, required_capabilities,
-    selected_profile, serialize_request, validate_wire_backend,
+    WireResponse, effective_connect_timeout_ms, parse_response, request_id, require_ssh_agent,
+    required_capabilities, selected_profile, serialize_request, validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -1013,8 +1013,10 @@ pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClie
 }
 
 /// The remote backends' outboxes over each profile's SSH, through
-/// `dure-backend-client`.
-pub(crate) struct SshOutboxes;
+/// `dure-backend-client`, with this computer's Hmux in `config`.
+pub(crate) struct SshOutboxes {
+    pub(crate) config: RuntimeConfig,
+}
 
 impl RemoteOutboxes for SshOutboxes {
     fn open<'a>(
@@ -1025,6 +1027,7 @@ impl RemoteOutboxes for SshOutboxes {
         Box::pin(async move {
             let link = ProfileLink::open(
                 home,
+                &self.config,
                 &consent.profile_id,
                 |destination, pin| consent.holds_for(destination, pin),
                 CLIENT_OUTBOX_CAPABILITY_V1,
@@ -1054,15 +1057,22 @@ const READ_SLACK: Duration = Duration::from_secs(15);
 impl ProfileLink {
     /// Connects to the backend `profile_id` reaches, reading the profile
     /// again: only while it points where `holds` says, and lists
-    /// `capability`.
+    /// `capability`. `config` names this computer's Hmux, which carries a
+    /// profile that follows an SSH config alias along its route.
+    ///
+    /// A profile that logs in with the SSH agent needs one here. This
+    /// computer's backend links with no person present, often while the app
+    /// is closed, so without an agent socket nothing is dialled and the link
+    /// parks as this computer's own failure, until something changes, rather
+    /// than trying a login that can't succeed again and again.
     pub(crate) async fn open(
         home: &Path,
+        config: &RuntimeConfig,
         profile_id: &str,
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let config = RuntimeConfig::default();
-        let selected = selected_profile(home, &config, Some(profile_id))
+        let selected = selected_profile(home, config, Some(profile_id))
             .map_err(|_| LinkFailure::Unreachable)?;
         // Only where the consent was given for: the host, port and user, the
         // endpoint dialed there, the backend expected, the key pinned.
@@ -1071,9 +1081,10 @@ impl ProfileLink {
         }
         let required =
             required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
+        require_ssh_agent(&selected).map_err(|_| LinkFailure::Local)?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
-        let connection = PersistentConnection::connect(&selected, &config, deadline)
+        let connection = PersistentConnection::connect(&selected, config, deadline)
             .await
             .map_err(|_| LinkFailure::Unreachable)?;
         Ok(Self {

@@ -1,12 +1,15 @@
 //! A backend profile's SSH link, end to end through real OpenSSH: it follows
-//! its SSH config alias (#1906), and it ends when the link goes quiet (#1947).
+//! its SSH config alias (#1906) along the alias's route (#2232), and it ends
+//! when the link goes quiet (#1947).
 //!
 //! Two private `sshd`s on loopback play two machines with their own host
-//! keys, and a TCP listener behind `ssh -W` plays the backend. The lab's
-//! client config stands in for the person's own: the `ssh` this crate runs is
-//! a wrapper that hands `ssh -G` that config and runs every connection as it
-//! was asked. Profiles are saved at 192.0.2.x (TEST-NET-1, which answers
-//! nobody), so a profile connects only where its alias leads.
+//! keys, and a TCP listener behind `ssh -W` plays the backend. A profile that
+//! follows an alias takes its route from Hmux's `ssh-route-stdio` as its
+//! `ProxyCommand`; here a script stands in for Hmux, which carries the
+//! connection to where the lab's client config sends the alias, or reports a
+//! lost alias as Hmux does. Hmux's own lab runs the real route command through
+//! jump hosts. Profiles are saved at 192.0.2.x (TEST-NET-1, which answers
+//! nobody), so a profile connects only where its route leads.
 #![cfg(unix)]
 
 #[path = "support/sshd.rs"]
@@ -164,7 +167,7 @@ impl Lab {
             directory,
         };
         lab.write_client_config();
-        lab.write_ssh_wrapper();
+        lab.write_route_command(&lab.path("hmux"));
         lab
     }
 
@@ -172,8 +175,8 @@ impl Lab {
         self.directory.path().join(name)
     }
 
-    /// What the person's own SSH configuration would say. `proxied` adds
-    /// everything a profile must never take from it.
+    /// What the person's own SSH configuration would say. `odd` adds what a
+    /// profile must never take from it.
     fn write_client_config(&self) {
         let marker = |name: &str| self.path(name).display().to_string();
         std::fs::write(
@@ -181,9 +184,8 @@ impl Lab {
             format!(
                 "Host moved\n  HostName 127.0.0.1\n  Port {port}\n\
                  Host stranger\n  HostName 127.0.0.1\n  Port {other_port}\n\
-                 Host proxied\n  HostName 127.0.0.1\n  Port {port}\n\
+                 Host odd\n  HostName 127.0.0.1\n  Port {port}\n\
                  \x20 User someone-else\n\
-                 \x20 ProxyCommand /bin/sh -c 'touch {proxy_ran}; exit 1'\n\
                  \x20 PermitLocalCommand yes\n\
                  \x20 LocalCommand touch {local_ran}\n\
                  \x20 IdentityAgent {no_agent}\n\
@@ -191,7 +193,6 @@ impl Lab {
                  \x20 StrictHostKeyChecking no\n",
                 port = self.machine.port,
                 other_port = self.other_machine.port,
-                proxy_ran = marker("proxy-ran"),
                 local_ran = marker("local-ran"),
                 no_agent = marker("no-agent"),
             ),
@@ -199,19 +200,38 @@ impl Lab {
         .unwrap();
     }
 
-    /// `ssh -G` reads the lab config instead of the person's, and records the
-    /// alias it was asked about; every connection runs as it was asked.
-    fn write_ssh_wrapper(&self) {
+    /// Writes the stand-in for Hmux at `path`: it publishes
+    /// `ssh-route-stdio`, records each alias it is asked about, and carries
+    /// the connection to the address the lab config gives the alias. An alias
+    /// the config doesn't define is reported lost, as Hmux reports it.
+    fn write_route_command(&self, path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         write_private(
-            &self.path("ssh"),
+            path,
             &format!(
-                "#!/bin/sh\n\
-                 unset SSH_AUTH_SOCK\n\
-                 if [ \"$1\" = \"-G\" ]; then\n\
-                 \x20 printf '%s\\n' \"$3\" >> '{lookups}'\n\
-                 \x20 exec ssh -F '{config}' \"$@\"\n\
+                "#!/bin/bash\n\
+                 if [ \"$1\" = capabilities ]; then\n\
+                 \x20 printf '%s' '{{\"schemaVersion\":2,\"capabilities\":[\"ssh_route_stdio_v1\"]}}'\n\
+                 \x20 exit 0\n\
                  fi\n\
-                 exec ssh \"$@\"\n",
+                 [ \"$1\" = ssh-route-stdio ] || exit 2\n\
+                 shift\n\
+                 while [ $# -gt 1 ]; do\n\
+                 \x20 case \"$1\" in --alias) alias=$2 ;; --report) report=$2 ;; esac\n\
+                 \x20 shift 2\n\
+                 done\n\
+                 printf '%s\\n' \"$alias\" >> '{lookups}'\n\
+                 answer=$(ssh -G -F '{config}' -- \"$alias\") || exit 1\n\
+                 host=$(printf '%s\\n' \"$answer\" | awk '$1 == \"hostname\" {{ print $2 }}')\n\
+                 port=$(printf '%s\\n' \"$answer\" | awk '$1 == \"port\" {{ print $2 }}')\n\
+                 if [ \"$host\" = \"$alias\" ]; then\n\
+                 \x20 umask 077\n\
+                 \x20 printf '%s' '{{\"schemaVersion\":1,\"code\":\"hmux_ssh_alias_lost\",\"message\":\"the SSH config lost the alias\"}}' > \"$report\"\n\
+                 \x20 exit 1\n\
+                 fi\n\
+                 exec 3<>\"/dev/tcp/$host/$port\" || exit 1\n\
+                 cat <&3 &\n\
+                 cat >&3\n",
                 lookups = self.path("lookups").display(),
                 config = self.path("ssh_config").display(),
             ),
@@ -330,8 +350,19 @@ impl Lab {
         id: &str,
         work: impl AsyncFnOnce(&mut PersistentConnection) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.on_connection_through(root, id, Some(&self.path("hmux")), work)
+    }
+
+    /// [`Self::on_connection`], with `route_command` standing for Hmux.
+    fn on_connection_through<T>(
+        &self,
+        root: &Path,
+        id: &str,
+        route_command: Option<&Path>,
+        work: impl AsyncFnOnce(&mut PersistentConnection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let config = RuntimeConfig {
-            ssh_command: self.path("ssh"),
+            route_command: route_command.map(Path::to_path_buf),
             ..RuntimeConfig::default()
         };
         let selected = selected_profile(root, &config, Some(id)).map_err(|error| error.code)?;
@@ -353,6 +384,16 @@ impl Lab {
     /// One request over profile `id`, and what came back.
     fn exchange(&self, root: &Path, id: &str) -> Result<Vec<u8>, String> {
         self.on_connection(root, id, request)
+    }
+
+    /// [`Self::exchange`], with `route_command` standing for Hmux.
+    fn exchange_through(
+        &self,
+        root: &Path,
+        id: &str,
+        route_command: Option<&Path>,
+    ) -> Result<Vec<u8>, String> {
+        self.on_connection_through(root, id, route_command, request)
     }
 }
 
@@ -418,27 +459,91 @@ fn an_alias_that_leads_to_a_machine_with_another_key_is_refused() {
 }
 
 #[test]
-fn a_config_that_adds_proxy_command_and_other_options_has_no_effect() {
+fn only_the_route_comes_from_the_config_the_login_and_the_pins_stay_the_profiles() {
     let lab = Lab::start();
     let key = lab.machine.host_key.clone();
     let root = lab.dure_home(&[Saved {
-        id: "proxied",
+        id: "odd",
         host: "192.0.2.1",
         port: lab.machine.port,
         pinned_key: &key,
-        alias: Some("proxied"),
+        alias: Some("odd"),
     }]);
-    assert_eq!(
-        lab.exchange(&root, "proxied").as_deref(),
-        Ok(BACKEND_ANSWER)
-    );
-    assert!(!lab.path("proxy-ran").exists(), "ProxyCommand ran");
+    assert_eq!(lab.exchange(&root, "odd").as_deref(), Ok(BACKEND_ANSWER));
     assert!(!lab.path("local-ran").exists(), "LocalCommand ran");
     let logins = lab.machine.logins();
     assert!(
         logins.contains(&format!("Accepted publickey for {} ", lab.user)),
         "logged in as the saved user: {logins}"
     );
+}
+
+#[test]
+fn a_route_refusal_is_read_from_its_report_and_nothing_is_dialled() {
+    let lab = Lab::start();
+    let key = lab.machine.host_key.clone();
+    let root = lab.dure_home(&[Saved {
+        id: "lost",
+        host: "192.0.2.1",
+        port: lab.machine.port,
+        pinned_key: &key,
+        alias: Some("lost-alias"),
+    }]);
+    assert_eq!(
+        lab.exchange(&root, "lost"),
+        Err("backend_transport_ssh_route_refused".to_string())
+    );
+    assert_eq!(lab.lookups(), ["lost-alias"]);
+    assert_eq!(lab.machine.logins(), "", "nothing logs in");
+}
+
+#[test]
+fn a_profile_that_follows_an_alias_needs_an_hmux_that_follows_routes() {
+    let lab = Lab::start();
+    let key = lab.machine.host_key.clone();
+    let root = lab.dure_home(&[Saved {
+        id: "moved",
+        host: "192.0.2.1",
+        port: lab.machine.port,
+        pinned_key: &key,
+        alias: Some("moved"),
+    }]);
+    let older = lab.path("older-hmux");
+    write_private(
+        &older,
+        "#!/bin/sh\nprintf '%s' '{\"schemaVersion\":2,\"capabilities\":[\"pairing_v1\"]}'\n",
+        0o700,
+    );
+    for route_command in [None, Some(older.as_path())] {
+        assert_eq!(
+            lab.exchange_through(&root, "moved", route_command),
+            Err("backend_transport_ssh_route_unsupported".to_string())
+        );
+    }
+    assert!(lab.lookups().is_empty(), "no route was asked for");
+    assert_eq!(lab.backend.connections.load(Ordering::SeqCst), 0);
+}
+
+/// The `ProxyCommand` reaches the person's shell whole, wherever Hmux lives:
+/// spaces, quotes, `%`, `$` and non-ASCII characters in its path.
+#[test]
+fn an_hmux_at_an_odd_path_is_run_as_written() {
+    let lab = Lab::start();
+    let key = lab.machine.host_key.clone();
+    let root = lab.dure_home(&[Saved {
+        id: "moved",
+        host: "192.0.2.1",
+        port: lab.machine.port,
+        pinned_key: &key,
+        alias: Some("moved"),
+    }]);
+    let odd = lab.path("Dure's \"app\" 100% $HOME é/hmux");
+    lab.write_route_command(&odd);
+    assert_eq!(
+        lab.exchange_through(&root, "moved", Some(&odd)).as_deref(),
+        Ok(BACKEND_ANSWER)
+    );
+    assert_eq!(lab.lookups(), ["moved"]);
 }
 
 #[test]
@@ -468,6 +573,89 @@ fn a_profile_without_an_alias_is_unchanged() {
         Err("backend_transport_ssh_failed".to_string())
     );
     assert!(lab.lookups().is_empty(), "no alias was looked up");
+}
+
+/// The real Hmux, when the hmux workspace was built into this target folder
+/// (`cargo build -p hmux-cli --bin hmux`).
+fn built_hmux() -> PathBuf {
+    let tests = std::env::current_exe().unwrap();
+    let profile = tests.parent().and_then(Path::parent).unwrap();
+    let hmux = profile.join("hmux");
+    assert!(hmux.is_file(), "build hmux first: {}", hmux.display());
+    hmux
+}
+
+/// Through the real `hmux ssh-route-stdio`, a profile whose Host sits behind
+/// a jump host reaches its backend: `other_machine` is the jump host, trusted
+/// in the person's own known_hosts, and the backend's machine is pinned by the
+/// profile alone. Both log the client in, the jump host first.
+#[test]
+#[ignore = "needs the hmux binary built into the same target folder"]
+fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
+    let lab = Lab::start();
+    let home = lab.path("home");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let jump_known_hosts = lab.path("jump_known_hosts");
+    write_private(
+        &jump_known_hosts,
+        &format!("jump-trust {}\n", lab.other_machine.host_key),
+        0o600,
+    );
+    write_private(
+        &home.join(".ssh/config"),
+        &format!(
+            "Host jumpbox\n  HostName 127.0.0.1\n  Port {jump_port}\n  User {user}\n\
+             \x20 IdentityFile {key}\n  IdentitiesOnly yes\n  HostKeyAlias jump-trust\n\
+             \x20 UserKnownHostsFile {jump_known_hosts}\n\
+             Host behind\n  HostName 127.0.0.1\n  Port {port}\n  ProxyJump jumpbox\n",
+            jump_port = lab.other_machine.port,
+            user = lab.user,
+            key = lab.path("client_key").display(),
+            jump_known_hosts = jump_known_hosts.display(),
+            port = lab.machine.port,
+        ),
+        0o600,
+    );
+    // The route command reads the lab's config as the person's own.
+    let hmux = lab.path("hmux-with-lab-home");
+    write_private(
+        &hmux,
+        &format!(
+            "#!/bin/sh\nHOME='{home}' exec '{hmux}' \"$@\"\n",
+            home = home.display(),
+            hmux = built_hmux().display(),
+        ),
+        0o700,
+    );
+    let key = lab.machine.host_key.clone();
+    let root = lab.dure_home(&[Saved {
+        id: "behind",
+        host: "192.0.2.1",
+        port: lab.machine.port,
+        pinned_key: &key,
+        alias: Some("behind"),
+    }]);
+    assert_eq!(
+        lab.exchange_through(&root, "behind", Some(&hmux))
+            .as_deref(),
+        Ok(BACKEND_ANSWER)
+    );
+    assert_eq!(lab.backend.connections.load(Ordering::SeqCst), 1);
+    for machine in [&lab.other_machine, &lab.machine] {
+        let logins = machine.logins();
+        assert!(
+            logins.contains(&format!("Accepted publickey for {} ", lab.user)),
+            "{logins}"
+        );
+    }
+
+    // A jump host nobody trusts stops the route before it starts, and says so.
+    std::fs::write(&jump_known_hosts, "").unwrap();
+    assert_eq!(
+        lab.exchange_through(&root, "behind", Some(&hmux)),
+        Err("backend_transport_jump_host_untrusted".to_string())
+    );
+    assert_eq!(lab.backend.connections.load(Ordering::SeqCst), 1);
 }
 
 /// Longer than ssh takes to give up on a server that stopped answering its

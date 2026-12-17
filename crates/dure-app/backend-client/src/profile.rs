@@ -221,6 +221,10 @@ impl SelectedProfile {
 #[derive(Clone, Debug)]
 pub struct RuntimeConfig {
     pub ssh_command: PathBuf,
+    /// The Hmux whose `ssh-route-stdio` carries a profile that follows an SSH
+    /// config alias over that alias's route. Without one, such a profile is
+    /// refused.
+    pub route_command: Option<PathBuf>,
     pub profile_selector_override: Option<String>,
     pub ssh_reference_profile_override: Option<String>,
     pub known_hosts_override: Option<PathBuf>,
@@ -231,6 +235,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             ssh_command: PathBuf::from("ssh"),
+            route_command: None,
             profile_selector_override: None,
             ssh_reference_profile_override: None,
             known_hosts_override: None,

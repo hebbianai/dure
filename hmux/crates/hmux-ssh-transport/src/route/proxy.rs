@@ -45,6 +45,9 @@ const SYSTEM_CONFIG: &str = "/etc/ssh/ssh_config";
 /// come ahead of the user's configuration and hold on every hop: a key must
 /// already be known, nothing prompts, no hop learns new keys into known_hosts
 /// (`UpdateHostKeys`), and no hop starts a shared master that outlives it.
+/// A hop only carries the next connection (`ssh -W`), so nothing it forwards
+/// or runs locally is wanted: no agent, no X11, no port or tunnel forwarding
+/// and no local command, whatever the configuration says for that host.
 /// Everything else is the user's own. `-F` skips the system file, so it is
 /// included next, where OpenSSH would otherwise read it.
 ///
@@ -90,6 +93,13 @@ fn profile_text(user_config: &Path, system_config: &Path) -> Result<String, Stri
          BatchMode yes\n\
          UpdateHostKeys no\n\
          ControlMaster no\n\
+         # A hop only carries the next connection: it forwards nothing and\n\
+         # runs no local command.\n\
+         ForwardAgent no\n\
+         ForwardX11 no\n\
+         ClearAllForwardings yes\n\
+         Tunnel no\n\
+         PermitLocalCommand no\n\
          {user_config}\n\
          {system_config}\n\
          # Unless a configuration above says otherwise, a hop whose server\n\
@@ -256,6 +266,12 @@ impl ProxyStream {
         self.process.clone()
     }
 
+    /// The socket to the proxy, and the process to keep running while it
+    /// is used.
+    pub(super) fn into_parts(self) -> (UnixStream, RouteProcess) {
+        (self.socket, self.process)
+    }
+
     pub(crate) fn into_async(self) -> io::Result<AsyncProxyStream> {
         self.socket.set_nonblocking(true)?;
         Ok(AsyncProxyStream {
@@ -285,6 +301,14 @@ struct Running {
 }
 
 impl RouteProcess {
+    /// The process group the proxy and everything it starts run in, which
+    /// [`process::end`] ends whole.
+    #[must_use]
+    pub fn process_group(&self) -> Option<i32> {
+        let child = self.0.child.lock().unwrap_or_else(PoisonError::into_inner);
+        i32::try_from(child.id()).ok()
+    }
+
     /// `failure`, with what the proxy wrote to its standard error. Why a route
     /// ended is only ever there: the SSH client over it can only see that its
     /// stream closed.
@@ -350,6 +374,15 @@ fn spawn(mut command: Command, description: String, profile: Profile) -> io::Res
     })
 }
 
+/// A proxy running `script` under `/bin/sh`, for tests of what uses one.
+#[cfg(test)]
+pub(super) fn started(script: &str) -> ProxyStream {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
+    spawn(command, "ProxyCommand".into(), profile).unwrap()
+}
+
 /// A [`ProxyStream`] registered with the Tokio reactor, for russh.
 pub(crate) struct AsyncProxyStream {
     socket: tokio::net::UnixStream,
@@ -405,13 +438,6 @@ mod tests {
             .collect()
     }
 
-    fn proxy(script: &str) -> ProxyStream {
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]);
-        let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
-        spawn(command, "ProxyCommand".into(), profile).unwrap()
-    }
-
     /// Whether every process holding the proxy's end of the pair is gone by
     /// `deadline`, read as end-of-stream on a copy of the SSH client's end.
     /// The copy's read timeout is set while the peer is alive: macOS refuses
@@ -442,6 +468,11 @@ mod tests {
                 "BatchMode yes",
                 "UpdateHostKeys no",
                 "ControlMaster no",
+                "ForwardAgent no",
+                "ForwardX11 no",
+                "ClearAllForwardings yes",
+                "Tunnel no",
+                "PermitLocalCommand no",
                 "Include \"/home/dev one/.ssh/config\"",
                 "Include \"/etc/ssh/ssh_config\"",
                 "ServerAliveInterval 15",
@@ -605,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_stream_is_the_proxys_standard_input_and_output() {
-        let mut stream = proxy("printf 'SSH-2.0-banner\\n'; exec cat");
+        let mut stream = started("printf 'SSH-2.0-banner\\n'; exec cat");
         let mut banner = [0_u8; 15];
         stream.socket.read_exact(&mut banner).unwrap();
         assert_eq!(&banner, b"SSH-2.0-banner\n");
@@ -619,7 +650,7 @@ mod tests {
     fn ending_the_stream_ends_the_proxy_and_what_it_started() {
         // The background sleep holds the proxy's end of the pair too, so the
         // stream only ends if the whole group does.
-        let stream = proxy("sleep 60 & exec sleep 60");
+        let stream = started("sleep 60 & exec sleep 60");
         let watch = stream.socket.try_clone().unwrap();
         watch
             .set_read_timeout(Some(Duration::from_millis(50)))
@@ -639,7 +670,7 @@ mod tests {
 
     #[test]
     fn a_failure_is_explained_by_what_the_proxy_said() {
-        let stream = proxy(
+        let stream = started(
             "echo 'early noise' >&2; echo >&2; echo 'Connecting to bastion' >&2; \
              echo 'No ED25519 host key is known for bastion.' >&2; \
              echo 'Host key verification failed.' >&2; exit 255",
@@ -650,7 +681,7 @@ mod tests {
             "handshake: connection closed (ProxyCommand: Connecting to bastion \
              No ED25519 host key is known for bastion. Host key verification failed.)"
         );
-        let quiet = proxy("exit 1");
+        let quiet = started("exit 1");
         assert_eq!(quiet.process().explain("closed"), "closed");
     }
 }

@@ -158,20 +158,14 @@ impl Local {
 
     /// The first jump host on the way to `destination` that `ssh` would not
     /// pass, and why: neither Dure nor the endpoint's own command gets past it.
+    /// The route owner checks every hop, as it does for a backend profile.
     pub(super) fn untrusted_jump_host(
         &self,
         destination: &Destination,
     ) -> Result<Option<(KnownHost, Untrusted)>, String> {
-        for hop in destination.jump_hosts() {
-            let jump_host = self
-                .openssh
-                .locate_jump_host(hop, CONNECT_TIMEOUT)
-                .map_err(|error| error.to_string())?;
-            if let Some(why) = known_hosts::jump_host_untrusted(&jump_host) {
-                return Ok(Some((jump_host, why)));
-            }
-        }
-        Ok(None)
+        self.openssh
+            .untrusted_jump_host(destination, CONNECT_TIMEOUT)
+            .map_err(|error| error.to_string())
     }
 
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump

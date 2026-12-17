@@ -47,6 +47,8 @@ mod process;
 mod proxy;
 mod rejected;
 mod resolve;
+#[cfg(unix)]
+mod stdio;
 mod trusted;
 #[cfg(not(unix))]
 mod unsupported;
@@ -71,6 +73,8 @@ pub use proxy::{ProxyStream, RouteProcess};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
+#[cfg(unix)]
+pub use stdio::{Joined, Joint};
 pub use trusted::{
     HostKey, Untrusted, forget_known_host_lookups, keys_of_one_machine, trusted_fingerprints,
     trusted_keys, types_of,
@@ -206,6 +210,16 @@ impl SavedHost<'_> {
         )
     }
 
+    /// Refuses a saved address or account that `ssh` would read as an option
+    /// or a shell would act on, for a Host that follows `alias`, before
+    /// either is put in a command.
+    pub fn require_words(&self, alias: &str) -> Result<(), SshTransportError> {
+        validate_word(&self.endpoint.host)
+            .map_err(|reason| format!("the saved address {reason}"))
+            .and_then(|()| validate_user(self.user))
+            .map_err(|detail| route_error(alias, detail))
+    }
+
     /// Where `alias` led when the Host was saved.
     #[must_use]
     pub fn place(&self, alias: &str) -> Place {
@@ -302,6 +316,26 @@ impl OpenSsh {
         resolve::jump_host(self, hop, limit).map_err(|detail| SshTransportError::KnownHosts {
             detail: format!("{}: {detail}", hop.destination),
         })
+    }
+
+    /// The first of `destination`'s jump hosts whose key `ssh` would refuse,
+    /// and why, each looked up within `limit`. Every hop is checked, the last
+    /// as much as the first: neither Dure nor the endpoint's own command gets
+    /// past any of them. A hop only a certificate authority or a
+    /// `KnownHostsCommand` vouches for is left to `ssh`, which checks it.
+    pub fn untrusted_jump_host(
+        &self,
+        destination: &Destination,
+        limit: Duration,
+    ) -> Result<Option<(KnownHost, Untrusted)>, SshTransportError> {
+        for hop in destination.jump_hosts() {
+            let jump_host = self.locate_jump_host(hop, limit)?;
+            match trusted_fingerprints(&jump_host) {
+                Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => {}
+                Err(why) => return Ok(Some((jump_host, why))),
+            }
+        }
+        Ok(None)
     }
 }
 

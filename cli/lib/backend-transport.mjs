@@ -474,22 +474,25 @@ function sshForwardTarget(endpoint) {
   return `${host}:${endpoint.port}`;
 }
 
-function sshDestinationOf(profile, destination) {
-  const to = destination ?? savedSshDestination(profile);
-  if (!isSshDestination(to)) fail("backend_transport_invalid_request");
-  return to;
-}
-
+/** The argv that reaches `profile`'s host at the address, port and account
+ * it was saved with, through `proxyCommand` where its profile follows an SSH
+ * config alias (`backend-ssh-route-command.mjs`). The saved name is what its
+ * pinned keys are filed under, wherever the route goes. */
 function buildSshTransportArgv(
   profile,
   resolvedReferences,
-  { destination, sshCommand = "ssh" } = {},
+  { proxyCommand, sshCommand = "ssh" } = {},
 ) {
   validateProfile(profile);
-  if (profile.transport.kind !== "ssh" || !validMessage(sshCommand)) {
+  if (
+    profile.transport.kind !== "ssh" ||
+    !validMessage(sshCommand) ||
+    (proxyCommand !== undefined && typeof proxyCommand !== "string")
+  ) {
     fail("backend_transport_invalid_request");
   }
-  const to = sshDestinationOf(profile, destination);
+  const to = savedSshDestination(profile);
+  if (!isSshDestination(to)) fail("backend_transport_invalid_request");
   assertRecord(resolvedReferences, "backend_transport_reference_unavailable");
   const knownHostsFile = resolvedReferences.knownHostsFile;
   if (!boundedPath(knownHostsFile)) {
@@ -509,9 +512,7 @@ function buildSshTransportArgv(
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
   ];
-  if (to.hostKeyAlias !== undefined) {
-    argv.push("-o", `HostKeyAlias=${to.hostKeyAlias}`);
-  }
+  if (proxyCommand !== undefined) argv.push("-o", `ProxyCommand=${proxyCommand}`);
   if (profile.auth.kind === "identity_file") {
     if (!boundedPath(resolvedReferences.identityFile)) {
       fail("backend_transport_reference_unavailable");
@@ -532,8 +533,8 @@ function buildSshTransportArgv(
 }
 
 /** SSH argv that runs one fixed remote command; the caller owns its quoting.
- * `options.destination` is where the connection goes (`exchangeOverSshProfile`),
- * the profile's saved address when it is left out. */
+ * `options.proxyCommand` is the route of a profile that follows an SSH config
+ * alias (`exchangeOverSshProfile`). */
 export function buildSshCommandArgv(
   profile,
   resolvedReferences,
@@ -750,6 +751,7 @@ export async function performBackendProfileRequest(
     signal,
     sshCommand = "ssh",
     sshExchange = exchangeSshBackendRequest,
+    hmuxCommand,
   } = {},
 ) {
   let effectiveRequestOptions = requestOptions;
@@ -814,7 +816,7 @@ export async function performBackendProfileRequest(
       references,
       (material, options) => buildBackendSshArgv(profile, material, options),
       bytes,
-      { deadlineMs, maxResponseBytes, signal, sshCommand, sshExchange },
+      { deadlineMs, maxResponseBytes, signal, sshCommand, sshExchange, hmuxCommand },
     );
   } else {
     fail("backend_transport_endpoint_unsupported");
