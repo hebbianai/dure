@@ -4,7 +4,7 @@ import { INVALID_STRUCTURED_PROJECTION, listedChatConversation } from "./client-
 import {
   OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, sendFailureOf, sendTargetUnavailable,
 } from "./send-failure.mjs";
-import { sessionExitedError } from "./send-target-exited.mjs";
+import { sessionExitedError } from "./send-target-session.mjs";
 
 /** The app's refusal of chat input to a provider that exited, and that no
  * Resume relaunched, before any input intent exists. The app reports it as

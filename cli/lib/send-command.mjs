@@ -8,7 +8,7 @@ import { MAX_TEXT_INPUT_BYTES, readUtf8Input, readUtf8Stdin } from "./text-input
 import { deferredWake } from "./deferred-wake.mjs";
 import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
-import { exitedTargetFailure, isSessionExited } from "./send-target-exited.mjs";
+import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { callerRunName } from "./run-agent-selection.mjs";
@@ -79,12 +79,14 @@ Agent is refused. A repeated send with the same --idempotency-key is not deliver
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
-When a local Agent's registered Session has exited after a restart or account switch,
-send asks the backend for the Agent's current Session and delivers there once; a note on
-stderr names both Sessions and --json reports the Session used in target.
-Without a current Session, or when a chat Agent's provider has exited, nothing is sent
-and the error names the registration and the exited Session the name matched; it does
-not show whether an Agent with that name runs elsewhere.
+When a local Agent's registered Session has exited after a restart or account switch, or
+its Hmux Host can't be reached, with nothing written, send asks the backend for the
+Agent's current Session and delivers there once; a note on stderr names both Sessions and
+--json reports the Session used in target. Without a current Session, or when a chat
+Agent's provider has exited, nothing is sent (dure_send_session_exited or
+dure_send_session_unreachable) and the error names the registration and the Session the
+name matched, then Agents the app's list records on the same conversation and Agents with
+similar names; it does not show whether any of them runs now.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
@@ -439,13 +441,14 @@ function listedSendTarget(listed) {
 }
 
 /** After a restart or account switch the app-written registry can still name
- * the exited predecessor until a running app re-projects it. Only a send that
- * the registered Session refused as exited, with nothing written, asks the
- * backend where the Agent runs now. Unregistered Session targets, remote
- * bindings and idempotent broker input never follow; a failed lookup keeps
- * the original error. */
-async function successorAfterExit(error, agent, opts, findSuccessor) {
-  if (!isSessionExited(error) || typeof agent === "string" ||
+ * the predecessor until a running app re-projects it. Only a send that the
+ * registered Session refused, with nothing written, because it exited or its
+ * Hmux Host can't be reached, asks the backend where the Agent runs now; the
+ * backend's binding, not the refusal, says the Agent moved. Unregistered
+ * Session targets, remote bindings and idempotent broker input never follow;
+ * a failed lookup keeps the original error. */
+async function successorAfterRefusal(error, agent, opts, findSuccessor) {
+  if (!isSessionUnavailable(error) || typeof agent === "string" ||
     opts.idempotencyKey !== undefined || !findSuccessor) {
     return null;
   }
@@ -465,18 +468,18 @@ async function successorAfterExit(error, agent, opts, findSuccessor) {
 }
 
 /** The input `first()` sends, or, when the registered Session refused it as
- * exited, the input `successor(found)` sends to the Session the backend binds
- * the Agent to now. Either refusal names the registration it matched. */
+ * unavailable, the input `successor(found)` sends to the Session the backend
+ * binds the Agent to now. Either refusal names the registration it matched. */
 async function followingSuccessor(agent, { first, successor }, { registry, opts, findSuccessor }) {
   try {
     return await first();
   } catch (error) {
-    const found = await successorAfterExit(error, agent, opts, findSuccessor);
-    if (!found) throw exitedTargetFailure(error, registry, agent);
+    const found = await successorAfterRefusal(error, agent, opts, findSuccessor);
+    if (!found) throw sessionUnavailableFailure(error, registry, agent);
     try {
       return await successor(found);
     } catch (successorError) {
-      throw exitedTargetFailure(successorError, registry, found.sessionId);
+      throw sessionUnavailableFailure(successorError, registry, found.sessionId);
     }
   }
 }
@@ -757,7 +760,7 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
     input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);
   } catch (error) {
     if (!(error instanceof SendFailure)) throw error;
-    return fail(exitedTargetFailure(error, registry, agent).message);
+    return fail(sessionUnavailableFailure(error, registry, agent).message);
   }
   warnUnguarded("dure enter", agent, input, guard.draftGuard);
   process.stdout.write(`\x1b[32m✓\x1b[0m Sent Enter to ${qualifiedAgentName(agent)}\n`);
