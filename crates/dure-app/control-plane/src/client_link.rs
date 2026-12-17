@@ -112,6 +112,16 @@ pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
 pub(crate) use relay::Relayed;
 pub(crate) use relay::{RELAY_DELIVER, RemoteInboxes, SshInboxes};
 
+/// How this computer's backend dials a remote backend's profile: with its
+/// own Hmux, which carries a profile that follows an SSH config alias along
+/// the alias's route.
+pub(crate) fn profile_dialing(hmux: &Path) -> dure_backend_client::RuntimeConfig {
+    dure_backend_client::RuntimeConfig {
+        route_command: Some(hmux.to_path_buf()),
+        ..dure_backend_client::RuntimeConfig::default()
+    }
+}
+
 pub(crate) const CONSENT_ASK: &str = "client_link.consent.ask";
 pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
 pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";

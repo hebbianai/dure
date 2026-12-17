@@ -1027,12 +1027,12 @@ fn strict_ssh_arguments_keep_forwarding_non_interactive() {
     let references = selected.ssh_references.as_ref().unwrap();
     let arguments = ssh_arguments(
         &selected,
-        &ssh_route::saved_destination(&selected).unwrap(),
         &references.known_hosts_file.path,
         references
             .identity_file
             .as_ref()
             .map(|identity| identity.path.as_path()),
+        None,
     )
     .unwrap();
     // The CLI's backend-ssh-options.mjs is held to the same options.
@@ -1067,12 +1067,12 @@ fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
     let references = selected.ssh_references.as_ref().unwrap();
     let arguments = ssh_arguments(
         &selected,
-        &ssh_route::saved_destination(&selected).unwrap(),
         &references.known_hosts_file.path,
         references
             .identity_file
             .as_ref()
             .map(|identity| identity.path.as_path()),
+        None,
     )
     .unwrap();
     assert!(!arguments.iter().any(|argument| argument == "-W"));
@@ -1091,51 +1091,66 @@ fn strict_ssh_arguments_use_the_fixed_unix_gateway() {
 }
 
 #[test]
-fn a_followed_alias_dials_its_address_and_checks_the_saved_name() {
+fn a_followed_alias_dials_the_saved_name_through_its_route_command() {
     let selected = ssh_selected(ProfileEndpoint::Tcp {
         host: "127.0.0.1".into(),
         port: 4681,
     });
     let references = selected.ssh_references.as_ref().unwrap();
-    let destination = ssh_route::SshDestination {
-        host: "100.64.0.5".into(),
-        port: 2222,
-        user: "dure_runner".into(),
-        host_key_alias: Some(ssh_route::profile_known_hosts_name(
-            "build.example.test",
-            22,
-        )),
-    };
+    let route = "'hmux' ssh-route-stdio --alias 'build-box'";
     let arguments = ssh_arguments(
         &selected,
-        &destination,
         &references.known_hosts_file.path,
         None,
+        Some(route),
     )
     .unwrap();
     assert!(arguments.windows(2).any(|pair| pair == ["-F", "/dev/null"]));
     assert!(arguments.contains(&"StrictHostKeyChecking=yes".into()));
-    assert!(arguments.contains(&"HostKeyAlias=build.example.test".into()));
-    assert!(arguments.windows(2).any(|pair| pair == ["-p", "2222"]));
+    assert!(arguments.contains(&format!("ProxyCommand={route}")));
+    // The pinned keys are filed under the saved name, which is dialled.
     assert!(
-        arguments
-            .windows(2)
-            .any(|pair| pair == ["-l", "dure_runner"])
-    );
-    assert_eq!(arguments.last().map(String::as_str), Some("100.64.0.5"));
-
-    let saved = ssh_arguments(
-        &selected,
-        &ssh_route::saved_destination(&selected).unwrap(),
-        &references.known_hosts_file.path,
-        None,
-    )
-    .unwrap();
-    assert!(
-        !saved
+        !arguments
             .iter()
             .any(|argument| argument.starts_with("HostKeyAlias="))
     );
+    assert!(arguments.windows(2).any(|pair| pair == ["-p", "22"]));
+    assert_eq!(
+        arguments.last().map(String::as_str),
+        Some("build.example.test")
+    );
+
+    let saved = ssh_arguments(&selected, &references.known_hosts_file.path, None, None).unwrap();
+    assert!(
+        !saved
+            .iter()
+            .any(|argument| argument.starts_with("ProxyCommand="))
+    );
+}
+
+#[test]
+fn a_profile_that_logs_in_with_the_agent_needs_an_agent_socket() {
+    let selected = ssh_selected(ProfileEndpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port: 4681,
+    });
+    assert!(matches!(selected.profile.auth, ProfileAuth::SshAgent));
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("agent.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    assert!(require_ssh_agent_at(&selected, Some(socket.as_os_str())).is_ok());
+    let file = directory.path().join("not-a-socket");
+    std::fs::write(&file, "").unwrap();
+    let gone = directory.path().join("gone.sock");
+    for missing in [
+        None,
+        Some(std::ffi::OsStr::new("")),
+        Some(file.as_os_str()),
+        Some(gone.as_os_str()),
+    ] {
+        let error = require_ssh_agent_at(&selected, missing).unwrap_err();
+        assert_eq!(error.code, SSH_AGENT_UNAVAILABLE_CODE);
+    }
 }
 
 #[tokio::test]

@@ -17,6 +17,8 @@ const cliPath = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
 const localAttachCapability = "managed_interactive_attach_v1";
 const remoteAttachCapability = "ssh_managed_interactive_attach_v1";
 const hostKeyAliasCapability = "ssh_managed_interactive_attach_host_key_alias_v1";
+// `hmux ssh-route-stdio`, which carries an alias profile's requests (#2232).
+const routeCapability = "ssh_route_stdio_v1";
 const roots = [];
 
 afterEach(() => {
@@ -369,7 +371,12 @@ describe("dure attach", () => {
   it("follows the alias a profile follows where Hmux pins its keys by the saved name", () => {
     const root = fixtureRoot();
     const hmux = installHmux(root, {
-      capabilities: [localAttachCapability, remoteAttachCapability, hostKeyAliasCapability],
+      capabilities: [
+        localAttachCapability,
+        remoteAttachCapability,
+        hostKeyAliasCapability,
+        routeCapability,
+      ],
     });
     const remote = installRemoteBackend(root, { alias: "box" });
     const attach = () =>
@@ -388,13 +395,17 @@ describe("dure attach", () => {
     const flag = (name) => argv[argv.indexOf(name) + 1];
     expect([flag("--host"), flag("--port"), flag("--user")]).toEqual(["100.64.0.5", "2201", "dure"]);
     expect(flag("--host-key-alias")).toBe("[remote.example.test]:2222");
-    // The session read and the attachment each looked the alias up.
-    expect(remote.lookedUp()).toEqual(["box", "box"]);
+    // The session read took the alias's route from Hmux; the attachment
+    // looked the alias up itself.
+    expect(calls).toContainEqual(["capabilities", "--json"]);
+    expect(remote.lookedUp()).toEqual(["box"]);
   });
 
   it("dials the saved address where Hmux can't pin keys by another name", () => {
     const root = fixtureRoot();
-    const hmux = installHmux(root);
+    const hmux = installHmux(root, {
+      capabilities: [localAttachCapability, remoteAttachCapability, routeCapability],
+    });
     const remote = installRemoteBackend(root, { alias: "box" });
 
     const result = run(
@@ -409,7 +420,24 @@ describe("dure attach", () => {
     expect(argv[argv.indexOf("--host") + 1]).toBe("remote.example.test");
     expect(argv[argv.indexOf("--port") + 1]).toBe("2222");
     expect(argv).not.toContain("--host-key-alias");
-    expect(remote.lookedUp()).toEqual(["box"]);
+    expect(remote.lookedUp()).toEqual([]);
+  });
+
+  it("reads no session over an alias profile with an Hmux that can't follow its route", () => {
+    const root = fixtureRoot();
+    const hmux = installHmux(root);
+    const remote = installRemoteBackend(root, { alias: "box" });
+
+    const result = run(
+      root,
+      hmux.executable,
+      ["attach", "session-1", "--workspace", "workspace-1", "--backend", "remote"],
+      { PATH: `${remote.bin}:${process.env.PATH}` },
+    );
+
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("backend_transport_ssh_route_unsupported");
+    expect(remote.lookedUp()).toEqual([]);
   });
 
   it("uses the same fenced SSH relay with an agent-backed profile", () => {

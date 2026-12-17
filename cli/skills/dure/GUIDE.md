@@ -941,14 +941,23 @@ for it too.
 `profiles add` and `backend install` pin exactly the keys the app trusts for
 the Host, looked up as its connections look them up, and stop with the same
 advice when there are none. A profile for a Host that follows its SSH config
-alias follows it too: each connection takes only the `HostName` and `Port` that
-`ssh -G <alias>` gives now, still logs in as the saved user with no other SSH
-config, and accepts only the pinned keys. So when the alias moves to another
-address of the same server, the profile keeps working, and a server with
-another key there is refused. A profile added before this follows nothing until
-`profiles add` runs again with the same ID and `--host`. A failed connection
-names the `user@host:port` it dialled, the alias it came from and how ssh
-exited.
+alias follows the alias's whole route too: each connection takes its
+`ProxyJump` or `ProxyCommand` from Hmux, as the Host's own connections do
+(`hmux ssh-route-stdio`, run as the connection's `ProxyCommand`), still logs
+in as the saved user with no other SSH config, and accepts only the pinned
+keys. So the profile reaches a server behind a jump host, keeps working when
+the alias moves to another address of the same server, and refuses a server
+with another key wherever the route leads. Each jump host must already be
+trusted in the person's own known_hosts, or the connection stops with
+`backend_transport_jump_host_untrusted` and the command that trusts it;
+nothing prompts, and no jump host forwards an agent or ports or runs a local
+command. An alias the SSH config lost, or one that now leads elsewhere for
+another account, is refused with `backend_transport_ssh_route_refused`, and an
+Hmux too old to follow routes with `backend_transport_ssh_route_unsupported`.
+A profile added before this follows nothing until `profiles add` runs again
+with the same ID and `--host`. A failed connection names the saved
+`user@host:port`, the alias it follows and how ssh exited. `dure attach` still
+dials the address the alias gives now, without its proxy.
 When the person stops trusting a key accepted in Dure, or removes or
 re-addresses its host, every profile pinned to that key loses it and stops
 connecting; the app's own connections to it close at once, and a terminal
@@ -1202,8 +1211,9 @@ stops if none answers. It connects with the keys the app trusts for that Host, f
 as the app's own connections find them. On a Linux host,
 `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
-starts the backend when the host boots, or says what to run there for that. An app host
-ID is not a backend profile ID. The app project ID is never a schedule project selector.
+starts the backend when the host boots, or says what to run there for that. A Host
+behind a jump host needs every hop trusted once with `ssh <hop>` before **Set up…** or
+`backend install` works. An app host ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and

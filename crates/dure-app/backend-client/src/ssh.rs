@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::{
     DureBackendTransportError, ProfileAuth, ProfileEndpoint, ProfileTransport, SelectedProfile,
-    effective_connect_timeout_ms, ssh_references, ssh_route::SshDestination,
+    effective_connect_timeout_ms, ssh_references,
 };
 
 pub const DURE_CONTROL_PLANE_GATEWAY: &str = "~/.local/bin/dure-control-plane";
@@ -44,15 +44,25 @@ pub(crate) const PROFILE_SSH_OPTIONS: &[&str] = &[
     "ServerAliveCountMax=3",
 ];
 
-/// The argv that reaches `selected`'s backend at `destination`
-/// ([`crate::ssh_route::resolve_destination`]).
+/// The argv that reaches `selected`'s backend at the address, port and
+/// account it was saved with, through `proxy_command` where its profile
+/// follows an SSH config alias ([`crate::ssh_route::RouteCommand`]). The
+/// saved name is what its pinned keys are filed under, wherever the route
+/// goes.
 pub fn ssh_arguments(
     selected: &SelectedProfile,
-    destination: &SshDestination,
     known_hosts_file: &Path,
     identity_file: Option<&Path>,
+    proxy_command: Option<&str>,
 ) -> Result<Vec<String>, DureBackendTransportError> {
-    let ProfileTransport::Ssh { endpoint, .. } = &selected.profile.transport else {
+    let ProfileTransport::Ssh {
+        host,
+        port,
+        user,
+        endpoint,
+        ..
+    } = &selected.profile.transport
+    else {
         return Err(DureBackendTransportError::new(
             "backend_transport_endpoint_unsupported",
             "the selected backend endpoint is unsupported",
@@ -73,8 +83,8 @@ pub fn ssh_arguments(
         "-o".into(),
         format!("UserKnownHostsFile={}", known_hosts_file.display()),
     ]);
-    if let Some(name) = &destination.host_key_alias {
-        arguments.extend(["-o".into(), format!("HostKeyAlias={name}")]);
+    if let Some(proxy_command) = proxy_command {
+        arguments.extend(["-o".into(), format!("ProxyCommand={proxy_command}")]);
     }
     match (&selected.profile.auth, identity_file) {
         (ProfileAuth::SshAgent, None) => arguments.extend([
@@ -91,9 +101,6 @@ pub fn ssh_arguments(
         ]),
         _ => return Err(ssh_references::unavailable()),
     }
-    let SshDestination {
-        host, port, user, ..
-    } = destination;
     arguments.extend(["-p".into(), port.to_string(), "-l".into(), user.clone()]);
     match endpoint {
         ProfileEndpoint::Tcp {
@@ -140,3 +147,33 @@ pub fn ssh_arguments(
     }
     Ok(arguments)
 }
+
+/// A profile that logs in with the SSH agent needs one to ask: `socket`, the
+/// `SSH_AUTH_SOCK` it would use, naming a socket. A caller that dials with no person present, such as this
+/// computer's backend while the app is closed, checks it first: without an
+/// agent nothing is dialled, and the refusal says why. `BatchMode` would only
+/// fail the login after connecting, which reads as a server that can't be
+/// reached and is tried again.
+/// [`require_ssh_agent`], with `socket` as `SSH_AUTH_SOCK`.
+pub fn require_ssh_agent_at(
+    selected: &SelectedProfile,
+    socket: Option<&std::ffi::OsStr>,
+) -> Result<(), DureBackendTransportError> {
+    use std::os::unix::fs::FileTypeExt as _;
+    if !matches!(selected.profile.auth, ProfileAuth::SshAgent) {
+        return Ok(());
+    }
+    match socket
+        .filter(|socket| !socket.is_empty())
+        .map(std::fs::metadata)
+    {
+        Some(Ok(metadata)) if metadata.file_type().is_socket() => Ok(()),
+        _ => Err(DureBackendTransportError::new(
+            SSH_AGENT_UNAVAILABLE_CODE,
+            "this backend profile logs in with the SSH agent, and no SSH agent is running here",
+        )),
+    }
+}
+
+/// The code of [`require_ssh_agent_at`]'s refusal.
+pub const SSH_AGENT_UNAVAILABLE_CODE: &str = "backend_transport_ssh_agent_unavailable";

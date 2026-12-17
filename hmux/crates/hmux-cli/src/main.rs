@@ -48,6 +48,8 @@ mod session_list;
 mod session_resolution;
 mod session_retirement;
 mod source_control;
+#[cfg(unix)]
+mod ssh_route_stdio;
 mod standalone_attach;
 mod standalone_create;
 #[cfg(unix)]
@@ -164,6 +166,12 @@ enum Command {
     /// Attach to one exact managed session through a no-PTY SSH frame relay.
     #[command(name = "remote-managed-attach")]
     RemoteManagedAttach(remote_managed_attach::RemoteManagedAttachArgs),
+
+    /// Carry one OpenSSH connection over an SSH config alias's route, as its
+    /// ProxyCommand.
+    #[cfg(unix)]
+    #[command(name = "ssh-route-stdio")]
+    SshRouteStdio(ssh_route_stdio::SshRouteStdioArgs),
 
     /// Print the current canonical screen.
     Screen(screen_read::ScreenArgs),
@@ -346,6 +354,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         )?),
         Command::ManagedAttach(args) => managed_attach::execute(args, discovery_root.as_deref()),
         Command::RemoteManagedAttach(args) => remote_managed_attach::execute(args),
+        #[cfg(unix)]
+        Command::SshRouteStdio(args) => ssh_route_stdio::execute(args),
         Command::Runtime { command } => runtime_status::execute(command, catalog(), json),
         Command::ExactDiscoveryLookup => Ok(serve_exact_discovery_lookup(
             &catalog()?,

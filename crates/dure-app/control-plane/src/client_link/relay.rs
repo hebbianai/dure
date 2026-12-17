@@ -181,7 +181,9 @@ pub(crate) trait RemoteInboxes: Send + Sync {
 }
 
 /// Relays over each profile's SSH, through `dure-backend-client`.
-pub(crate) struct SshInboxes;
+pub(crate) struct SshInboxes {
+    pub(crate) config: dure_backend_client::RuntimeConfig,
+}
 
 /// What B answers a relay with; only the outcome is read, so a newer B may
 /// say more.
@@ -200,6 +202,7 @@ impl RemoteInboxes for SshInboxes {
         Box::pin(async move {
             let link = ProfileLink::open(
                 home,
+                &self.config,
                 &to.profile_id,
                 |destination, pin| to.holds_for(destination, pin),
                 CLIENT_LINK_RELAY_CAPABILITY_V1,

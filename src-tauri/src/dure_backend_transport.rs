@@ -136,6 +136,13 @@ impl DureBackendTransportState {
     ) -> Self {
         Self {
             recovery,
+            // The Hmux of this very release carries a profile that follows
+            // an SSH config alias along the alias's route
+            // (`hmux ssh-route-stdio`).
+            config: RuntimeConfig {
+                route_command: crate::hmux::bundled_hmux_cli(),
+                ..RuntimeConfig::default()
+            },
             ..Self::default()
         }
     }
@@ -1878,6 +1885,7 @@ done
         let state = DureBackendTransportState {
             config: RuntimeConfig {
                 ssh_command: fake_ssh,
+                route_command: None,
                 profile_selector_override: Some("remote".into()),
                 ssh_reference_profile_override: Some("remote".into()),
                 known_hosts_override: Some(known_hosts),

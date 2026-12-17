@@ -23,6 +23,7 @@ fn through_gateway(root: &Path, profile: &mut Value, ssh_command: PathBuf) -> Ru
     write_owner_file(&known_hosts, b"disposable fixture\n", false);
     RuntimeConfig {
         ssh_command,
+        route_command: None,
         profile_selector_override: Some("local".into()),
         ssh_reference_profile_override: Some("local".into()),
         known_hosts_override: Some(known_hosts),

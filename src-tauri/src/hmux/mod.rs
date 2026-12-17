@@ -68,6 +68,10 @@ pub(crate) fn resolve_independent_hmux_cli() -> Result<Option<std::path::PathBuf
     runtime::resolve_independent_cli()
 }
 
+pub(crate) fn bundled_hmux_cli() -> Option<std::path::PathBuf> {
+    runtime::bundled_cli()
+}
+
 use base64::Engine;
 use hmux_client::{
     evaluate_recovery_policy,

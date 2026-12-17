@@ -43,8 +43,8 @@ use dure_app::{
 };
 use dure_backend_client::{
     BACKEND_ERROR_KIND, BACKEND_PROTOCOL_API, PersistentConnection, RuntimeConfig, SelectedProfile,
-    WireResponse, effective_connect_timeout_ms, parse_response, request_id, required_capabilities,
-    selected_profile, serialize_request, validate_wire_backend,
+    WireResponse, effective_connect_timeout_ms, parse_response, request_id, require_ssh_agent_at,
+    required_capabilities, selected_profile, serialize_request, validate_wire_backend,
 };
 use futures_util::FutureExt as _;
 use serde::Serialize;
@@ -1012,9 +1012,21 @@ pub(super) async fn this_client(state: &ServiceState) -> Result<ClientOutboxClie
         .map_err(|_| LinkFailure::Local)
 }
 
+/// Whether `selected` can log in from here, with `socket` as its
+/// `SSH_AUTH_SOCK`: one that logs in with the SSH agent needs one. Without it
+/// the link parks as this computer's own failure.
+fn agent_ready(
+    selected: &SelectedProfile,
+    socket: Option<&std::ffi::OsStr>,
+) -> Result<(), LinkFailure> {
+    require_ssh_agent_at(selected, socket).map_err(|_| LinkFailure::Local)
+}
+
 /// The remote backends' outboxes over each profile's SSH, through
-/// `dure-backend-client`.
-pub(crate) struct SshOutboxes;
+/// `dure-backend-client`, with this computer's Hmux in `config`.
+pub(crate) struct SshOutboxes {
+    pub(crate) config: RuntimeConfig,
+}
 
 impl RemoteOutboxes for SshOutboxes {
     fn open<'a>(
@@ -1025,6 +1037,7 @@ impl RemoteOutboxes for SshOutboxes {
         Box::pin(async move {
             let link = ProfileLink::open(
                 home,
+                &self.config,
                 &consent.profile_id,
                 |destination, pin| consent.holds_for(destination, pin),
                 CLIENT_OUTBOX_CAPABILITY_V1,
@@ -1054,15 +1067,22 @@ const READ_SLACK: Duration = Duration::from_secs(15);
 impl ProfileLink {
     /// Connects to the backend `profile_id` reaches, reading the profile
     /// again: only while it points where `holds` says, and lists
-    /// `capability`.
+    /// `capability`. `config` names this computer's Hmux, which carries a
+    /// profile that follows an SSH config alias along its route.
+    ///
+    /// A profile that logs in with the SSH agent needs one here. This
+    /// computer's backend links with no person present, often while the app
+    /// is closed, so without an agent socket nothing is dialled and the link
+    /// parks as this computer's own failure, until something changes, rather
+    /// than trying a login that can't succeed again and again.
     pub(crate) async fn open(
         home: &Path,
+        config: &RuntimeConfig,
         profile_id: &str,
         holds: impl FnOnce(&ClientLinkDestinationV1, &str) -> bool,
         capability: &'static str,
     ) -> Result<Self, LinkFailure> {
-        let config = RuntimeConfig::default();
-        let selected = selected_profile(home, &config, Some(profile_id))
+        let selected = selected_profile(home, config, Some(profile_id))
             .map_err(|_| LinkFailure::Unreachable)?;
         // Only where the consent was given for: the host, port and user, the
         // endpoint dialed there, the backend expected, the key pinned.
@@ -1071,9 +1091,10 @@ impl ProfileLink {
         }
         let required =
             required_capabilities(&selected, capability).map_err(|_| LinkFailure::Unsupported)?;
+        agent_ready(&selected, std::env::var_os("SSH_AUTH_SOCK").as_deref())?;
         let deadline =
             Instant::now() + Duration::from_millis(effective_connect_timeout_ms(&selected.profile));
-        let connection = PersistentConnection::connect(&selected, &config, deadline)
+        let connection = PersistentConnection::connect(&selected, config, deadline)
             .await
             .map_err(|_| LinkFailure::Unreachable)?;
         Ok(Self {
@@ -1217,6 +1238,31 @@ mod tests {
             "error": { "code": code, "message": "no" },
         }))
         .unwrap()
+    }
+
+    /// With no agent to log in with, a link to a profile that needs one
+    /// dials nothing and parks, rather than trying again and again; a profile
+    /// that logs in with a key file needs none.
+    #[test]
+    fn a_profile_that_needs_an_agent_parks_without_one() {
+        let mut selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let gone = directory.path().join("agent.sock");
+        for socket in [None, Some(gone.as_os_str())] {
+            let failure = agent_ready(&selected, socket).unwrap_err();
+            assert_eq!(failure, LinkFailure::Local);
+            assert!(failure.parks());
+        }
+        let listening = std::os::unix::net::UnixListener::bind(&gone).unwrap();
+        assert_eq!(agent_ready(&selected, Some(gone.as_os_str())), Ok(()));
+        drop(listening);
+        selected.profile.auth = dure_backend_client::ProfileAuth::IdentityFile {
+            reference: "credential-profile:remote-build".into(),
+        };
+        assert_eq!(agent_ready(&selected, None), Ok(()));
     }
 
     /// A refusal the backend sent is a refusal, even one that borrows this

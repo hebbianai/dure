@@ -87,9 +87,17 @@ function success(text) {
   return { kind: "success", stdout: Buffer.from(text, "utf8") };
 }
 
+/** Where a dial's route command reports a refusal: the `--report` word of
+ * its ProxyCommand. */
+function routeReportOf(argv) {
+  const proxy = argv.find((argument) => argument.startsWith("ProxyCommand="));
+  return proxy?.match(/--report '([^']+)'$/)?.[1];
+}
+
 /** One SSH host: its shell reads a descriptor, its gateway answers a ping.
- * `ssh -G` gives an alias `aliasAddress`; `shell` answers in place of the
- * shell when given. */
+ * Hmux follows routes; with `routeRefusal`, the route command of a profile
+ * that follows an alias refuses every dial and reports it. `shell` answers in
+ * place of the shell when given. */
 function remoteHost({
   descriptor = {
     backendId: "dure-local",
@@ -97,13 +105,23 @@ function remoteHost({
     socketPath: SOCKET_PATH,
   },
   answers = true,
-  aliasAddress = "hostname 100.64.0.5\nport 2201\n",
+  routeRefusal,
   shell,
 } = {}) {
   const calls = [];
   const sshExchange = async (argv, input) => {
     calls.push(argv);
-    if (argv[1] === "-G") return success(aliasAddress);
+    if (argv[1] === "capabilities") {
+      return success(JSON.stringify({ schemaVersion: 2, capabilities: ["ssh_route_stdio_v1"] }));
+    }
+    const report = routeReportOf(argv);
+    if (routeRefusal && report) {
+      writeFileSync(report, JSON.stringify({ schemaVersion: 1, ...routeRefusal }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      return { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) };
+    }
     if (argv.at(-1) === "/bin/sh -s") {
       if (shell) return shell;
       return success(descriptor === null ? "absent\n" : JSON.stringify(descriptor));
@@ -465,7 +483,8 @@ describe("dure profiles add", () => {
     await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
     // While vm-2 is pinned, someone saves a vm-2 that reaches another host.
     const remote = remoteHost();
-    const pinged = () => remote.calls.some((argv) => argv[1] !== "-G" && argv.at(-1) !== "/bin/sh -s");
+    const pinged = () =>
+      remote.calls.some((argv) => argv[1] !== "capabilities" && argv.at(-1) !== "/bin/sh -s");
     const catalogPath = join(root, "backend-profiles.json");
     const lookupHost = async () => {
       if (pinged()) {
@@ -551,14 +570,16 @@ describe("dure profiles add", () => {
     expect(readFileSync(join(root, "backend-ssh", "vm-1.known_hosts"), "utf8")).toBe(
       `vm.example.test ssh-ed25519 ${TRUSTED_KEY.blob}\n`,
     );
-    // Each connection asks ssh -G first, then dials that address with the pin.
-    const lookups = remote.calls.filter((argv) => argv[1] === "-G");
-    const dials = remote.calls.filter((argv) => argv[1] !== "-G");
-    expect(lookups).toEqual(dials.map(() => ["ssh", "-G", "--", "vm"]));
+    // Each connection takes the alias's route from Hmux and dials the saved
+    // name with the pin.
+    const dials = remote.calls.filter((argv) => argv[1] !== "capabilities");
+    expect(dials.length).toBeGreaterThan(0);
     for (const dial of dials) {
-      expect(dial).toContain("HostKeyAlias=vm.example.test");
-      expect(dial[dial.indexOf("--") + 1]).toBe("100.64.0.5");
-      expect(dial.join(" ")).toContain("-p 2201 -l dure");
+      const proxy = dial.find((argument) => argument.startsWith("ProxyCommand="));
+      expect(proxy).toMatch(/ssh-route-stdio --alias 'vm' --host 'vm\.example\.test' --port 22 /);
+      expect(dial.some((argument) => argument.startsWith("HostKeyAlias="))).toBe(false);
+      expect(dial[dial.indexOf("--") + 1]).toBe("vm.example.test");
+      expect(dial.join(" ")).toContain("-p 22 -l dure");
     }
     expect(JSON.parse(readFileSync(join(root, "backend-ssh-routes.json"), "utf8"))).toEqual({
       schemaVersion: 1,
@@ -599,18 +620,24 @@ describe("dure profiles add", () => {
 
     expect(error.code).toBe("backend_profiles_add_ssh_failed");
     expect(error.message).toBe(
-      "could not connect to that SSH host: dure@100.64.0.5:2201 (via alias vm): " +
+      "could not connect to that SSH host: dure@vm.example.test:22 (via alias vm): " +
         "ssh exited with status 255. Check its key, SSH agent and network, then retry",
     );
   });
 
-  it("reports an alias that names no address as that, and writes nothing", async () => {
+  it("reports a route Hmux refused as that, and writes nothing", async () => {
     const root = seededHome();
     const before = snapshot(root);
+    const routeRefusal = {
+      code: "hmux_ssh_jump_host_untrusted",
+      message:
+        "the jump host bastion has no enrolled known_hosts key. Connect once with " +
+        "`ssh bastion`, check and accept its host key, then try again",
+    };
     const error = await refusal(
       addSshBackendProfile(
         { profileId: "vm-1", hostId: HOST.id },
-        dependencies(root, remoteHost({ aliasAddress: "user dure\n" }), {
+        dependencies(root, remoteHost({ routeRefusal }), {
           lookupHost: async () => ({ ...REGISTERED, sshConfigAlias: "vm", followsSshConfig: true }),
         }),
       ),
@@ -618,10 +645,10 @@ describe("dure profiles add", () => {
 
     for (const report of [backendProfileAddErrorReport(error), backendInstallErrorReport(error)]) {
       expect(report.error).toEqual({
-        code: "backend_transport_ssh_route_unresolved",
+        code: "backend_transport_jump_host_untrusted",
         message:
-          "the SSH config alias this backend profile follows names no host to connect to: " +
-          "`ssh -G vm` named no host and port",
+          "a jump host on the route this backend profile follows isn't trusted yet: " +
+          routeRefusal.message,
       });
     }
     expect(snapshot(root)).toEqual(before);

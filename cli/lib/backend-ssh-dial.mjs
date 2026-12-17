@@ -1,5 +1,11 @@
 import { profileKnownHostsName } from "./backend-ssh-options.mjs";
+import {
+  readRouteRefusal,
+  requireRouteCommand,
+  routeProxyCommand,
+} from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
+import { hmuxCommand as defaultHmuxCommand } from "./hmux-command.mjs";
 import {
   MAX_SSH_CONFIG_ANSWER_BYTES,
   isSshHostWord,
@@ -7,9 +13,9 @@ import {
   sshConfigLookupArgv,
 } from "./ssh-config-address.mjs";
 
-// One ssh run over an SSH backend profile: where it goes, the run itself,
-// and how a failed one is described. Every command that reaches a profile's
-// host runs through `exchangeOverSshProfile`.
+// One ssh run over an SSH backend profile: its route, the run itself, and
+// how a failed one is described. Every command that reaches a profile's host
+// runs through `exchangeOverSshProfile`.
 
 /** Where an SSH profile's connections go when it follows no alias: the
  * address it was saved with. */
@@ -27,13 +33,14 @@ export function isSshDestination(destination) {
 }
 
 /**
- * Where one connection of an SSH profile goes. A profile that follows an SSH
- * config alias (`references.route`) dials the HostName and Port that
+ * Where `dure attach` connects for an SSH profile: a profile that follows an
+ * SSH config alias (`references.route`) dials the HostName and Port that
  * `ssh -G` gives that alias now, run by `sshExchange` like every other ssh,
  * within the profile's connect timeout and the request's own deadline. It
- * still logs in as its saved user, under `-F /dev/null` and with only its
- * own pinned keys, which `HostKeyAlias` looks up under the saved name:
- * another machine at that address is refused as before.
+ * still logs in as its saved user with only its own pinned keys, looked up
+ * under the saved name. Every other dial takes the alias's whole route from
+ * Hmux instead (`exchangeOverSshProfile`); attach follows in #2232's next
+ * slice.
  */
 export async function resolveSshDestination(
   profile,
@@ -96,26 +103,40 @@ export function describeSshFailure(exchange) {
 }
 
 /**
- * Runs `ssh` once over an SSH profile: finds where the profile's connection
- * goes now, pins its material for the call, and runs the argv
- * `build(material, { destination, sshCommand })` makes with `sshExchange`.
- * The lookup and the run share the one `deadlineMs`. The result carries
- * `destination`, so a failure can say where it went.
+ * Runs `ssh` once over an SSH profile: pins its material for the call and
+ * runs the argv `build(material, { proxyCommand, sshCommand })` makes with
+ * `sshExchange`. A profile that follows an SSH config alias takes the alias's
+ * route from Hmux (`hmuxCommand`) as its ProxyCommand, and a refusal of that
+ * route is thrown as its own error. The result carries `destination`, the
+ * saved address and the alias, so a failure can say where it went.
  */
 export async function exchangeOverSshProfile(
   profile,
   references,
   build,
   input,
-  { sshCommand = "ssh", sshExchange, now = () => performance.now(), ...exchangeOptions },
-) {
-  const started = now();
-  const destination = await resolveSshDestination(profile, references, {
-    deadlineMs: exchangeOptions.deadlineMs,
-    signal: exchangeOptions.signal,
-    sshCommand,
+  {
+    sshCommand = "ssh",
     sshExchange,
-  });
+    hmuxCommand = defaultHmuxCommand(),
+    now = () => performance.now(),
+    ...exchangeOptions
+  },
+) {
+  const alias = references?.route?.sshConfigAlias;
+  const destination = {
+    ...savedSshDestination(profile),
+    ...(alias === undefined ? {} : { alias }),
+  };
+  const started = now();
+  const hmux =
+    alias === undefined
+      ? undefined
+      : await requireRouteCommand(hmuxCommand, {
+          exchange: sshExchange,
+          deadlineMs: exchangeOptions.deadlineMs,
+          signal: exchangeOptions.signal,
+        });
   if (exchangeOptions.deadlineMs !== undefined) {
     const left = Math.floor(exchangeOptions.deadlineMs - (now() - started));
     if (left < 1) throw new BackendTransportError("backend_transport_timeout");
@@ -128,11 +149,27 @@ export async function exchangeOverSshProfile(
     throw new BackendTransportError("backend_transport_reference_unavailable", { cause });
   }
   try {
+    const proxyCommand =
+      hmux === undefined
+        ? undefined
+        : routeProxyCommand({
+            hmux,
+            alias,
+            host: profile.transport.host,
+            port: profile.transport.port,
+            user: profile.transport.user,
+            connectTimeoutMs: profile.transport.connectTimeoutMs,
+            report: material.routeReport,
+          });
     const exchange = await sshExchange(
-      build(material, { destination, sshCommand }),
+      build(material, { proxyCommand, sshCommand }),
       input,
       exchangeOptions,
     );
+    if (proxyCommand !== undefined && exchange?.kind !== "success") {
+      const refusal = readRouteRefusal(material.routeReport);
+      if (refusal !== undefined) throw refusal;
+    }
     return { ...(exchange ?? { kind: "unavailable" }), destination };
   } finally {
     material.dispose();

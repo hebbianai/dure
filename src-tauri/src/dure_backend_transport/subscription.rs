@@ -2297,6 +2297,7 @@ done
         let state = DureBackendTransportState {
             config: RuntimeConfig {
                 ssh_command: fake_ssh,
+                route_command: None,
                 profile_selector_override: Some("remote".into()),
                 ssh_reference_profile_override: Some("remote".into()),
                 known_hosts_override: Some(known_hosts),

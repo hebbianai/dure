@@ -48,6 +48,7 @@ import {
   supportsHmuxCapability,
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
+import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -302,24 +303,6 @@ async function cmdInternalSsh(argv) {
 
 let hmuxCompatibilityInspection;
 let hmuxManagedInputInspection;
-
-function hmuxCommand() {
-  const configured = process.env.DURE_HMUX_BIN?.trim();
-  if (configured) return configured;
-  if (APP_CHANNEL.startsWith("dev-")) {
-    return join(
-      homedir(),
-      ".local",
-      "share",
-      "hmux",
-      "channels",
-      APP_CHANNEL,
-      "bin",
-      process.platform === "win32" ? "hmux.exe" : "hmux",
-    );
-  }
-  return process.env.HEBBIAN_HMUX_BIN?.trim() || "hmux";
-}
 
 function commandSucceeded(result) {
   return result?.status === 0 || result?.kind === "success";

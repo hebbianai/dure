@@ -81,6 +81,8 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "command-help.mjs",
   "client-commands-help.mjs",
   "backend-host-links.mjs",
+  "backend-ssh-route-command.mjs",
+  "hmux-command.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.

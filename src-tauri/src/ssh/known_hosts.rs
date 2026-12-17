@@ -33,16 +33,6 @@ pub(super) fn fingerprints(known_host: &KnownHost) -> Result<Vec<String>, String
     trusted_fingerprints(known_host).map_err(|untrusted| refusal(known_host, false, &untrusted))
 }
 
-/// Why `ssh` would not pass a jump host, if it would not. OpenSSH connects to
-/// it by itself, so a certificate authority or a `KnownHostsCommand` is enough
-/// there.
-pub(super) fn jump_host_untrusted(known_host: &KnownHost) -> Option<Untrusted> {
-    match trusted_fingerprints(known_host) {
-        Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => None,
-        Err(untrusted) => Some(untrusted),
-    }
-}
-
 /// Why no key is trusted for `known_host`, with the way to trust one, as
 /// [`Untrusted::reason`] words it. The parts are kept for the app, which words
 /// the refusal itself.

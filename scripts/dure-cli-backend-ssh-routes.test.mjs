@@ -1,4 +1,11 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,20 +18,28 @@ import {
   parseBackendSshRoutes,
 } from "../cli/lib/backend-ssh-routes.mjs";
 import { exchangeOverSshProfile } from "../cli/lib/backend-ssh-dial.mjs";
+import {
+  readRouteRefusal,
+  routeProxyCommand,
+  routeRefusalCode,
+} from "../cli/lib/backend-ssh-route-command.mjs";
 import { performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
 import { sshConfigAddressOf } from "../cli/lib/ssh-config-address.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 // The cases the app's reader (crates/dure-app/backend-client ssh_route.rs) is
 // held to as well.
-const shared = JSON.parse(
-  readFileSync(
-    fileURLToPath(
-      new URL("../crates/dure-app/backend-client/testdata/ssh-routes.json", import.meta.url),
+const sharedData = (name) =>
+  JSON.parse(
+    readFileSync(
+      fileURLToPath(
+        new URL(`../crates/dure-app/backend-client/testdata/${name}`, import.meta.url),
+      ),
+      "utf8",
     ),
-    "utf8",
-  ),
-);
+  );
+const shared = sharedData("ssh-routes.json");
+const routeCommands = sharedData("ssh-route-proxy-commands.json");
 
 const roots = [];
 afterEach(() => {
@@ -60,7 +75,9 @@ describe("the backend SSH route catalog", () => {
     }
   });
 
-  it("reads the shared ssh -G answers as the app does", () => {
+  // Only `dure attach` still reads an answer itself, until it takes the route
+  // from Hmux too (#2232).
+  it("reads the ssh -G answers dure attach dials by", () => {
     for (const { name, answer, address } of shared.answers) {
       expect(sshConfigAddressOf(answer), name).toEqual(address);
     }
@@ -115,17 +132,89 @@ describe("the backend SSH route catalog", () => {
   });
 });
 
+describe("the route command a profile that follows an alias runs", () => {
+  const words = (fields) => ({
+    hmux: fields.hmux,
+    alias: fields.alias,
+    host: fields.host,
+    port: fields.port,
+    user: fields.user,
+    connectTimeoutMs: fields.connectTimeoutMs,
+    report: fields.report,
+  });
+
+  it("writes and refuses the shared ProxyCommands as the app does", () => {
+    for (const fields of routeCommands.commands) {
+      expect(routeProxyCommand(words(fields)), fields.name).toBe(fields.proxyCommand);
+    }
+    for (const fields of routeCommands.refused) {
+      expect(() => routeProxyCommand(words(fields)), fields.name).toThrow(
+        expect.objectContaining({ code: "backend_transport_ssh_route_unresolved" }),
+      );
+    }
+  });
+
+  it("reads the shared report codes as the app does", () => {
+    for (const [code, expected] of Object.entries(routeCommands.reportCodes)) {
+      expect(routeRefusalCode(code), code).toBe(expected);
+    }
+  });
+
+  it("reads a report once, owner-only, bounded and never through a link", () => {
+    const root = createRoot();
+    const report = join(root, "route-report.json");
+    const source = JSON.stringify({
+      schemaVersion: 1,
+      code: "hmux_ssh_jump_host_untrusted",
+      message: "the jump host bastion has no enrolled known_hosts key",
+    });
+    writeFileSync(report, source, { mode: 0o600 });
+    const refusal = readRouteRefusal(report);
+    expect(refusal.code).toBe("backend_transport_jump_host_untrusted");
+    expect(refusal.message).toContain("the jump host bastion");
+    expect(refusal.details.routeCode).toBe("hmux_ssh_jump_host_untrusted");
+
+    const link = join(root, "link.json");
+    symlinkSync(report, link);
+    expect(readRouteRefusal(link)).toBeUndefined();
+    const open = join(root, "open.json");
+    writeFileSync(open, source, { mode: 0o644 });
+    chmodSync(open, 0o644);
+    expect(readRouteRefusal(open)).toBeUndefined();
+    const long = join(root, "long.json");
+    writeFileSync(long, JSON.stringify({ schemaVersion: 1, code: "x", message: "x".repeat(9000) }), {
+      mode: 0o600,
+    });
+    expect(readRouteRefusal(long)).toBeUndefined();
+    expect(readRouteRefusal(join(root, "missing.json"))).toBeUndefined();
+  });
+});
+
 describe("an SSH backend profile that follows its alias", () => {
   const profile = { ...sshBackendProfile({ id: "remote-a", host: "192.0.2.1" }) };
   profile.transport = { ...profile.transport, port: 2222 };
-  const material = { knownHostsFile: "/tmp/dure-fixture-known-hosts", dispose() {} };
-  const references = (route) => ({ pin: () => material, ...(route ? { route } : {}) });
+  let hmuxCount = 0;
+  /** A Hmux path of its own for each test: what one answered is kept. */
+  const freshHmux = () => `/opt/dure-route-fixture-${(hmuxCount += 1)}/hmux`;
 
-  /** An ssh that answers `-G` with `answer` (or ends as `lookup` says) and
-   * fails or answers every dial. */
+  function material(root = "/tmp/dure-fixture-material") {
+    return {
+      knownHostsFile: join(root, "known_hosts"),
+      routeReport: join(root, "route-report.json"),
+      dispose() {},
+    };
+  }
+
+  const references = (route, pinned = material()) => ({
+    pin: () => pinned,
+    ...(route ? { route } : {}),
+  });
+
+  /** A runner that answers Hmux's capability probe with `capabilities` (or
+   * ends as `probe` says), and fails or answers every dial. */
   function ssh({
-    answer = "hostname 100.64.0.5\nport 2201\n",
-    lookup,
+    capabilities = ["pairing_v1", "ssh_route_stdio_v1"],
+    probe,
     dial = { kind: "nonzero", code: 255 },
   } = {}) {
     const calls = [];
@@ -133,53 +222,74 @@ describe("an SSH backend profile that follows its alias", () => {
     const sshExchange = async (argv, _input, exchangeOptions) => {
       calls.push(argv);
       options.push(exchangeOptions);
-      if (argv[1] === "-G") {
-        if (lookup) return { stdout: Buffer.alloc(0), ...lookup };
-        return answer === null
-          ? { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) }
-          : { kind: "success", stdout: Buffer.from(answer) };
+      if (argv[1] === "capabilities") {
+        if (probe) return { stdout: Buffer.alloc(0), ...probe };
+        return {
+          kind: "success",
+          stdout: Buffer.from(JSON.stringify({ schemaVersion: 2, capabilities })),
+        };
       }
-      return { stdout: Buffer.alloc(0), ...dial };
+      return typeof dial === "function" ? dial(argv) : { stdout: Buffer.alloc(0), ...dial };
     };
     return { calls, options, sshExchange };
   }
 
-  const request = (route, runner) =>
+  const request = (route, runner, { hmuxCommand = freshHmux(), pinned } = {}) =>
     performBackendProfileRequest(
       profile,
       { body: {}, operation: "sessions.list" },
-      { resolveSshReferences: () => references(route), sshExchange: runner.sshExchange },
+      {
+        hmuxCommand,
+        resolveSshReferences: () => references(route, pinned),
+        sshExchange: runner.sshExchange,
+      },
     );
 
-  it("dials the address ssh -G gives its alias and checks the key under the saved name", async () => {
+  it("takes its route from Hmux as its ProxyCommand and checks the key under the saved name", async () => {
+    const hmux = freshHmux();
     const runner = ssh();
-    const error = await rejection(request({ sshConfigAlias: "moved" }, runner));
+    const error = await rejection(request({ sshConfigAlias: "moved" }, runner, { hmuxCommand: hmux }));
 
-    expect(runner.calls[0]).toEqual(["ssh", "-G", "--", "moved"]);
+    expect(runner.calls[0]).toEqual([hmux, "capabilities", "--json"]);
     const dial = runner.calls[1];
     expect(dial.slice(0, 3)).toEqual(["ssh", "-F", "/dev/null"]);
     expect(dial).toContain("StrictHostKeyChecking=yes");
-    expect(dial).toContain(`UserKnownHostsFile=${material.knownHostsFile}`);
-    expect(dial).toContain("HostKeyAlias=[192.0.2.1]:2222");
-    expect(dial.join(" ")).toContain("-p 2201 -l dure");
-    expect(dial.slice(dial.indexOf("--") + 1, dial.indexOf("--") + 2)).toEqual(["100.64.0.5"]);
+    expect(dial).toContain(`UserKnownHostsFile=${material().knownHostsFile}`);
+    expect(dial).toContain(
+      `ProxyCommand=${routeProxyCommand({
+        hmux,
+        alias: "moved",
+        host: "192.0.2.1",
+        port: 2222,
+        user: "dure",
+        connectTimeoutMs: profile.transport.connectTimeoutMs,
+        report: material().routeReport,
+      })}`,
+    );
+    expect(dial.some((argument) => argument.startsWith("HostKeyAlias="))).toBe(false);
+    expect(dial.join(" ")).toContain("-p 2222 -l dure");
+    expect(dial[dial.indexOf("--") + 1]).toBe("192.0.2.1");
     expect(runner.calls).toHaveLength(2);
 
     // What it dialled and how ssh ended, never ssh's own output.
     expect(error.code).toBe("backend_transport_ssh_failed");
     expect(error.message).toBe(
-      "the SSH backend transport failed: dure@100.64.0.5:2201 (via alias moved): " +
+      "the SSH backend transport failed: dure@192.0.2.1:2222 (via alias moved): " +
         "ssh exited with status 255",
     );
+
+    // A Hmux that answered is asked once.
+    await rejection(request({ sshConfigAlias: "moved" }, runner, { hmuxCommand: hmux }));
+    expect(runner.calls.filter((argv) => argv[1] === "capabilities")).toHaveLength(1);
   });
 
-  it("dials its saved address, and asks ssh -G nothing, without an alias", async () => {
+  it("dials its saved address, and asks Hmux nothing, without an alias", async () => {
     const runner = ssh();
     const error = await rejection(request(undefined, runner));
 
     expect(runner.calls).toHaveLength(1);
     const [dial] = runner.calls;
-    expect(dial.some((argument) => argument.startsWith("HostKeyAlias="))).toBe(false);
+    expect(dial.some((argument) => argument.startsWith("ProxyCommand="))).toBe(false);
     expect(dial.join(" ")).toContain("-p 2222 -l dure");
     expect(dial[dial.indexOf("--") + 1]).toBe("192.0.2.1");
     expect(error.message).toBe(
@@ -187,37 +297,63 @@ describe("an SSH backend profile that follows its alias", () => {
     );
   });
 
-  it("reads the address lines of an answer whose other lines are not UTF-8", async () => {
-    const answer = Buffer.concat([
-      Buffer.from("setenv GREETING=caf"),
-      Buffer.from([0xe9]),
-      Buffer.from("\nhostname 100.64.0.5\nport 2201\n"),
-    ]);
-    const runner = ssh({ answer });
-    await rejection(request({ sshConfigAlias: "moved" }, runner));
-    expect(runner.calls[1][runner.calls[1].indexOf("--") + 1]).toBe("100.64.0.5");
+  it("says why the route refused, from the route command's report", async () => {
+    const root = createRoot();
+    const pinned = material(root);
+    const runner = ssh({
+      dial: () => {
+        writeFileSync(
+          pinned.routeReport,
+          JSON.stringify({
+            schemaVersion: 1,
+            code: "hmux_ssh_alias_lost",
+            message: "The SSH config no longer has an address for \u201cmoved\u201d",
+          }),
+          { mode: 0o600, flag: "wx" },
+        );
+        return { kind: "nonzero", code: 255, stdout: Buffer.alloc(0) };
+      },
+    });
+    const error = await rejection(request({ sshConfigAlias: "moved" }, runner, { pinned }));
+
+    expect(error.code).toBe("backend_transport_ssh_route_refused");
+    expect(error.message).toContain("no longer has an address for \u201cmoved\u201d");
+    expect(error.details.routeCode).toBe("hmux_ssh_alias_lost");
   });
 
-  it("reports a lookup that ran out of time or was stopped as any request would be", async () => {
-    for (const [kind, code] of [
-      ["timeout", "backend_transport_timeout"],
-      ["aborted", "backend_transport_aborted"],
-    ]) {
-      const runner = ssh({ lookup: { kind } });
+  it("refuses to dial a profile whose Hmux can't follow routes", async () => {
+    for (const runner of [ssh({ capabilities: ["pairing_v1"] }), ssh({ probe: { kind: "nonzero", code: 2 } })]) {
       const error = await rejection(request({ sshConfigAlias: "moved" }, runner));
 
-      expect(error.code).toBe(code);
+      expect(error.code).toBe("backend_transport_ssh_route_unsupported");
       expect(runner.calls).toHaveLength(1);
     }
   });
 
-  it("gives the lookup and the connection one deadline between them", async () => {
+  it("reports a probe that ran out of time or was stopped as any request would be, and asks again", async () => {
+    for (const [kind, code] of [
+      ["timeout", "backend_transport_timeout"],
+      ["aborted", "backend_transport_aborted"],
+    ]) {
+      const hmuxCommand = freshHmux();
+      const runner = ssh({ probe: { kind } });
+      const error = await rejection(request({ sshConfigAlias: "moved" }, runner, { hmuxCommand }));
+      expect(error.code).toBe(code);
+      expect(runner.calls).toHaveLength(1);
+      // Nothing was learned about that Hmux: it is asked again.
+      const answering = ssh();
+      await rejection(request({ sshConfigAlias: "moved" }, answering, { hmuxCommand }));
+      expect(answering.calls[0]).toEqual([hmuxCommand, "capabilities", "--json"]);
+    }
+  });
+
+  it("gives the probe and the connection one deadline between them", async () => {
     const runner = ssh({ dial: { kind: "success" } });
     let clock = 0;
     const now = () => clock;
-    const lookUpThenDial = async (argv, input, options) => {
+    const probeThenDial = async (argv, input, options) => {
       const result = await runner.sshExchange(argv, input, options);
-      if (argv[1] === "-G") clock += 1_500;
+      if (argv[1] === "capabilities") clock += 1_500;
       return result;
     };
     await exchangeOverSshProfile(
@@ -225,9 +361,9 @@ describe("an SSH backend profile that follows its alias", () => {
       references({ sshConfigAlias: "moved" }),
       () => ["ssh", "dial"],
       Buffer.alloc(0),
-      { deadlineMs: 4_000, now, sshExchange: lookUpThenDial },
+      { deadlineMs: 4_000, now, sshExchange: probeThenDial, hmuxCommand: freshHmux() },
     );
-    expect(runner.options.map((options) => options.deadlineMs)).toEqual([1_000, 2_500]);
+    expect(runner.options.map((options) => options.deadlineMs)).toEqual([2_500, 2_500]);
 
     clock = 0;
     const late = async (argv, input, options) => {
@@ -240,20 +376,9 @@ describe("an SSH backend profile that follows its alias", () => {
         references({ sshConfigAlias: "moved" }),
         () => ["ssh", "dial"],
         Buffer.alloc(0),
-        { deadlineMs: 4_000, now, sshExchange: late },
+        { deadlineMs: 4_000, now, sshExchange: late, hmuxCommand: freshHmux() },
       ),
     );
     expect(error.code).toBe("backend_transport_timeout");
-  });
-
-  it("dials nothing when ssh -G names no address for the alias", async () => {
-    for (const answer of [null, "hostname -oProxyCommand=x\nport 22\n", "user dure\n"]) {
-      const runner = ssh({ answer });
-      const error = await rejection(request({ sshConfigAlias: "moved" }, runner));
-
-      expect(error.code).toBe("backend_transport_ssh_route_unresolved");
-      expect(error.message).toContain("`ssh -G moved` named no host and port");
-      expect(runner.calls).toEqual([["ssh", "-G", "--", "moved"]]);
-    }
   });
 });

@@ -78,6 +78,10 @@ describe("observeDureBackendRelease", () => {
 			"backend_transport_unavailable",
 			"backend_transport_ssh_failed",
 			"backend_transport_ssh_route_unresolved",
+			"backend_transport_ssh_route_refused",
+			"backend_transport_ssh_route_failed",
+			"backend_transport_ssh_route_unsupported",
+			"backend_transport_jump_host_untrusted",
 			"backend_transport_timeout",
 			"backend_transport_reference_unavailable",
 		]) {

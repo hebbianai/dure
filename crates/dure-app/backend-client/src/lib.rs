@@ -3,8 +3,8 @@
 //! A profile in `backend-profiles.json` names a backend and how to reach it:
 //! its local socket, or an SSH host whose `dure-control-plane gateway`
 //! forwards to the socket there. This crate reads and validates the catalog,
-//! pins the SSH materials a profile references, follows the SSH config alias
-//! a profile may follow to its current address, builds the fixed SSH argv,
+//! pins the SSH materials a profile references, takes the route of the SSH
+//! config alias a profile may follow from Hmux, builds the fixed SSH argv,
 //! and holds one persistent connection that exchanges bounded requests and
 //! responses. Who sends what, and how often, stays with each caller.
 //!
