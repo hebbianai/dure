@@ -1,4 +1,4 @@
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { t } from "@/lib/i18n";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useStore } from "@/store";
@@ -10,12 +10,7 @@ export function useContinuedConversationNote(agent: Agent): string | undefined {
 	const noted = useContinuedConversationNotes(({ agentIds }) =>
 		agentIds.has(agent.id),
 	);
-	const accountId = agentCredentialReferenceId(agent);
-	const account = useStore((state) =>
-		accountId
-			? state.accounts.find(({ id }) => id === accountId)?.name
-			: undefined,
-	);
+	const account = useStore((state) => agentAccountName(agent, state.accounts));
 	if (!noted) return undefined;
 	return account
 		? t("sessions.continued.onAccount", { account })

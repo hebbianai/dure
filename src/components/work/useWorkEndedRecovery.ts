@@ -1,6 +1,6 @@
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
-import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
@@ -19,9 +19,8 @@ export function useWorkEndedRecovery(
 	paneId: string | undefined,
 ): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
 	const signInRequired = useExitedAtSignIn(agent);
-	const accountId = agentCredentialReferenceId(agent);
-	const accountName = useStore(
-		(state) => state.accounts.find(({ id }) => id === accountId)?.name,
+	const accountName = useStore((state) =>
+		agentAccountName(agent, state.accounts),
 	);
 	const continuation = useConversationContinuation(agent);
 	const select = useWorkViewStore((state) => state.select);

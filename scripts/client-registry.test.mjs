@@ -67,6 +67,15 @@ describe("a name whose conversation another Agent continues (#2385)", () => {
     expect(matchingAgents(continued, "lead-auth (1)")).toEqual([ended]);
   });
 
+  it("keeps a renamed Agent that did not pass its name on in its own project", () => {
+    // The lead started it with --name reviewer, a person renamed it, and
+    // another project has a reviewer of its own.
+    const renamed = { ...agent("agent-renamed", "reviewer", "alpha"), displayName: "API reviewer" };
+    const elsewhere = { agents: [renamed, stale, caller] };
+    expect(matchingAgents(elsewhere, "reviewer", { callerSessionId: "session-lead" })).toEqual([renamed]);
+    expect(matchingAgents(elsewhere, "reviewer")).toEqual([renamed, stale]);
+  });
+
   it("still selects by a registered name nobody is shown under", () => {
     const renamed = { ...agent("agent-named", "claude-1", "alpha"), displayName: "ai quant lead" };
     expect(matchingAgents({ agents: [renamed, caller] }, "claude-1")).toEqual([renamed]);

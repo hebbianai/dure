@@ -11,6 +11,9 @@ export type {
 	AgentChatDraftStoreSlice,
 } from "./agentChatDraftTypes";
 
+/** Between a draft that was handed over and what the composer already held. */
+export const CHAT_DRAFT_SEPARATOR = "\n\n";
+
 export const EMPTY_CHAT_DRAFT: AgentChatDraft = { text: "", attachments: [] };
 
 export function agentChatDraftKey(identity: AgentChatDraftIdentity): string {
@@ -99,8 +102,6 @@ export function createAgentChatDraftStoreSlice(
 					state.chatDrafts[to.agentId]?.[key] ?? EMPTY_CHAT_DRAFT,
 				];
 				const { [fromAgentId]: _handedOver, ...others } = state.chatDrafts;
-				const epoch = (agentId: string) =>
-					(state.chatDraftEpochs[agentId] ?? 0) + 1;
 				return {
 					chatDrafts: {
 						...others,
@@ -110,16 +111,16 @@ export function createAgentChatDraftStoreSlice(
 								text: drafts
 									.map(({ text }) => text)
 									.filter((text) => text.trim() !== "")
-									.join("\n\n"),
+									.join(CHAT_DRAFT_SEPARATOR),
 								attachments: drafts.flatMap(({ attachments }) => attachments),
 							},
 						},
 					},
-					// A composer that rendered before this must not write its draft back.
+					// The composer it came from must not write its copy back. The one it
+					// goes to may be sending: its own text still clears after that.
 					chatDraftEpochs: {
 						...state.chatDraftEpochs,
-						[fromAgentId]: epoch(fromAgentId),
-						[to.agentId]: epoch(to.agentId),
+						[fromAgentId]: (state.chatDraftEpochs[fromAgentId] ?? 0) + 1,
 					},
 				};
 			}),

@@ -39,7 +39,7 @@ let stop: (() => void) | undefined;
 beforeEach(() => {
 	vi.useFakeTimers();
 	useContinuationProofs.setState({ proofs: {} });
-	useContinuedConversations.setState({ nextAgentIds: {} });
+	useContinuedConversations.setState({ continued: {} });
 	useStore.setState({
 		agents: [lead],
 		agentActivity: { lead: "exited" },
@@ -150,6 +150,10 @@ describe("installConversationContinuationRuntime", () => {
 		});
 		await vi.advanceTimersByTimeAsync(0);
 		expect(names()).toEqual([undefined, undefined]);
+		// Acted on all the same: a backend may never say whether it was given.
+		expect(useContinuedConversations.getState().continued).toEqual({
+			lead: { nextAgentId: "claude-1", nameAwaited: true },
+		});
 		useStore.setState((state) => ({
 			agents: state.agents.map((agent) =>
 				agent.id === "lead" ? { ...agent, nameSupplied: true } : agent,
@@ -159,8 +163,8 @@ describe("installConversationContinuationRuntime", () => {
 			"lead-auth (1)",
 			"lead-auth",
 		]);
-		expect(useContinuedConversations.getState().nextAgentIds).toEqual({
-			lead: "claude-1",
+		expect(useContinuedConversations.getState().continued).toEqual({
+			lead: { nextAgentId: "claude-1" },
 		});
 		// Any later change finds it done.
 		useStore.setState((state) => ({ agentActivity: { ...state.agentActivity } }));

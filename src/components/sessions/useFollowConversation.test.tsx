@@ -129,7 +129,7 @@ beforeEach(() => {
 	});
 	useContinuationProofs.setState({ proofs: {} });
 	useContinuedConversationNotes.setState({ agentIds: new Set() });
-	useContinuedConversations.setState({ nextAgentIds: {} });
+	useContinuedConversations.setState({ continued: {} });
 	useHiddenPanes.setState({ hidden: {} });
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	registerDockview(SPACE, dock);
@@ -291,16 +291,48 @@ describe("a pane whose conversation moved to another account", () => {
 		expect(noted()).toBe(false);
 	});
 
-	it("does not show an Agent twice that is already open", async () => {
-		dock.addPanel({
-			id: "pane:resumed",
-			component: "agent",
-			params: { agentRef: { agentId: "claude-1" } },
-		});
+	it.each([
+		["in this window", true],
+		["in another window", false],
+	])("does not show an Agent twice that is already open %s", async (_where, here) => {
+		if (here) {
+			dock.addPanel({
+				id: "pane:resumed",
+				component: "agent",
+				params: { agentRef: { agentId: "claude-1" } },
+			});
+		} else {
+			useStore.setState({
+				layouts: {
+					other: {
+						grid: { root: { type: "branch", data: [] } },
+						panels: {
+							"pane:resumed": {
+								id: "pane:resumed",
+								contentComponent: "agent",
+								params: { agentRef: { agentId: "claude-1" } },
+							},
+						},
+					},
+				},
+			});
+		}
+		act(() =>
+			useStore
+				.getState()
+				.updateChatDraft(nativeAgentChatDraftIdentity(lead), () => ({
+					text: "not sent",
+					attachments: [],
+				})),
+		);
 		followPane();
 		continueIt();
 		await act(async () => {});
 		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+		// Unsent text only goes where a composer of this window shows it.
+		expect(Object.keys(useStore.getState().chatDrafts)).toEqual([
+			here ? "claude-1" : "lead",
+		]);
 	});
 });
 
@@ -319,7 +351,9 @@ describe("a Work column whose conversation moved", () => {
 	it("leaves a person with an ended record the app moved on from before", async () => {
 		// Opened from the Ended list, or restored as they left it at a relaunch:
 		// nothing has been observed yet when the column mounts.
-		useContinuedConversations.setState({ nextAgentIds: { lead: "claude-1" } });
+		useContinuedConversations.setState({
+			continued: { lead: { nextAgentId: "claude-1" } },
+		});
 		useWorkViewStore.setState({ selected: "lead", pinned: ["lead", "claude-1"] });
 		renderHook(() => useFollowConversationInWork(lead));
 		continueIt();
@@ -328,5 +362,24 @@ describe("a Work column whose conversation moved", () => {
 			selected: "lead",
 			pinned: ["lead", "claude-1"],
 		});
+	});
+
+	it("follows again once the Agent ran in the column", async () => {
+		useContinuedConversations.setState({
+			continued: { lead: { nextAgentId: "claude-0" } },
+		});
+		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		renderHook(() => useFollowConversationInWork(lead));
+		// A person resumed it there, and it ended and moved once more.
+		act(() =>
+			useStore.setState({
+				agentActivity: { lead: "waiting" },
+				sessionAgentRuntimeState: { "session-lead": runtime("waiting") },
+			}),
+		);
+		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
+		continueIt();
+		await act(async () => {});
+		expect(useWorkViewStore.getState().selected).toBe("claude-1");
 	});
 });

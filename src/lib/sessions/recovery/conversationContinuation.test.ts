@@ -52,6 +52,17 @@ describe("continuingAgents", () => {
 		}
 	});
 
+	it("takes an Agent the app launched itself for its own backend's", () => {
+		const byRun = onSession("by-run", {
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-by-run",
+				backendProfileId: "local",
+			}),
+		});
+		const state = observed([lead, byRun], { lead: "exited", "by-run": "waiting" });
+		expect(continuingAgents(state, "lead")).toEqual([byRun]);
+	});
+
 	it.each([
 		["another backend", { runtimeBinding: managedBindingFixture({ sessionId: "s", backendProfileId: "other" }) }],
 		["another provider", { provider: "codex" as const }],
@@ -90,7 +101,22 @@ describe("withConversationNameMoved", () => {
 		ended: string[],
 		continuing: string,
 		acted: Record<string, string> = {},
-	) => withConversationNameMoved(agents, new Set(ended), continuing, acted);
+		awaited: string[] = [],
+	) =>
+		withConversationNameMoved(
+			agents,
+			new Set(ended),
+			continuing,
+			Object.fromEntries(
+				Object.entries(acted).map(([id, nextAgentId]) => [
+					id,
+					{
+						nextAgentId,
+						...(awaited.includes(id) ? { nameAwaited: true as const } : {}),
+					},
+				]),
+			),
+		);
 
 	it("keeps the name a person gave, whatever --name a script passed", () => {
 		const moved = move([lead, resumed], ["lead"], "claude-1");
@@ -136,6 +162,46 @@ describe("withConversationNameMoved", () => {
 		const once = move([lead, resumed], ["lead"], "claude-1");
 		const back = move(once, ["claude-1"], "lead", { lead: "claude-1" });
 		expect(titles(back)).toEqual(["ai quant lead", "ai quant lead (1)"]);
+	});
+
+	it("keeps a person's own name on an Agent they go back to", () => {
+		const agents = [
+			{ ...lead, displayName: "first attempt" },
+			{ ...resumed, displayName: "ai quant lead" },
+		];
+		expect(move(agents, ["claude-1"], "lead", { lead: "claude-1" })).toBe(agents);
+	});
+
+	it("leaves an earlier Agent out while the next one's end is not observed yet", () => {
+		// After a relaunch the ends arrive one by one.
+		const chain = [
+			onSession("a", { name: "lead-auth", displayName: "lead-auth (1)" }),
+			onSession("b", { name: "lead-auth", displayName: "lead-auth (2)" }),
+			onSession("c", { name: "lead-auth", nameSupplied: true }),
+		];
+		const acted = { a: "b", b: "c" };
+		expect(move(chain, ["a"], "c", acted)).toBe(chain);
+		expect(move(chain, ["a", "b"], "c", acted)).toBe(chain);
+	});
+
+	it("finds the name with the Agent before one that was removed", () => {
+		const left = { ...lead, displayName: "ai quant lead (1)" };
+		expect(
+			titles(move([left, onSession("c")], ["lead"], "c", { lead: "gone" })),
+		).toEqual(["ai quant lead (1)", "ai quant lead"]);
+	});
+
+	it("moves a name that its backend reported after the continuation was recorded", () => {
+		const moved = move([lead, resumed], ["lead"], "claude-1", { lead: "claude-1" }, ["lead"]);
+		expect(titles(moved)).toEqual(["ai quant lead (1)", "ai quant lead"]);
+	});
+
+	it("numbers the ended one when a person gave both the same name", () => {
+		const agents = [lead, { ...resumed, displayName: "ai quant lead" }];
+		expect(titles(move(agents, ["lead"], "claude-1"))).toEqual([
+			"ai quant lead (1)",
+			"ai quant lead",
+		]);
 	});
 
 	it("keeps a name the continuing Agent was given since", () => {
