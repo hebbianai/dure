@@ -40,32 +40,39 @@ function asksForAnother({ name, projectId, projectPath, worktreePath, remote }, 
 /** The session a stable terminal Agent is bound to. */
 const boundSession = (observation) => observation?.receipt?.authority?.authority?.binding?.sessionId;
 
+/** The command that continues a conversation in exactly this Agent. It refuses
+ * one that still runs, so it is safe to print for any Agent. */
+export const conversationAgentArgs = ({ conversationId, providerId, agentId, account }) =>
+  ["runs", "resume", "--conversation", conversationId, "--provider", providerId, "--agent", agentId,
+    ...(account === undefined ? [] : ["--account", account])];
+
 /** Continue a conversation in the Agent that has it (#2385): the same Agent
  * gets a new session, on its own account or the one asked for, and keeps its
  * manager, children, inbox, goal and name. A session that still runs is never
  * stopped for it. This composes the owners of both steps: the restart that
  * `runs resume AGENT` runs, and the account switch, each only for a source
  * that has ended. `agent` is the Agent, with its `selector` when the app's
- * list names it; `asked` are the options only another Agent could follow. With
- * `retry` (the Apply that names this Agent) an Agent that already runs as
- * asked is the answer, not a refusal. */
+ * list names it; `asked` are the options only another Agent could follow.
+ * `runningElsewhere` are the sessions that run the conversation now and aren't
+ * this Agent's. With `retry` (the Apply that names this Agent) an Agent that
+ * already runs as asked is the answer, not a refusal. */
 export async function collectConversationAgentResume({
-  conversationId, providerId, agent, asked, account, retry = false, confirmRestart, backend, backendProfileId,
+  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, confirmRestart, backend, backendProfileId,
   requestBackend, native, wait = {},
 }) {
   const { agentId } = agent;
   const backendId = backend.profile.id;
   const base = { providerId, conversationId, agentId, ...(agent.selector ? { selector: agent.selector } : {}),
     ...(backendProfileId ? { backendProfileId } : {}), keepsAgent: true, execution: "not_requested", continuation: {
-      apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId, "--agent", agentId,
-        ...(account === undefined ? [] : ["--account", account]), "--confirm-restart", "--backend", backendId, "--json"],
+      apply: [...conversationAgentArgs({ conversationId, providerId, agentId, account }),
+        "--confirm-restart", "--backend", backendId, "--json"],
       status: ["runtime", "get", agentId, "--backend", backendId, "--json"],
     } };
   // `next` is what helps instead: a `runs` action on this Agent.
   const refuse = (error, next) =>
     ({ ...base, ok: false, state: "refused", execution: "refused", ...(next ? { next } : {}), error });
   const switchInstead = ["switch-account", "--account", account ?? "ACCOUNT"];
-  const restart = (collect) => collect({ opts: { rest: ["rehost", agentId], confirmRestart }, agentId, onlyIfEnded: true,
+  const restart = (collect) => collect({ opts: { rest: ["rehost", agentId], confirmRestart }, agentId, onlyIfEnded: true, conversationId,
     resolveBackend: async () => backend, requestBackend, ...native });
   const switchTo = (options) => collectRunAccountSwitch({ run: { agentId, providerId }, account, backend, requestBackend,
     native, ...options });
@@ -78,15 +85,14 @@ export async function collectConversationAgentResume({
       "its own name, in its own folder. Nothing was started. Leave out --name and the folder options, or add --new-agent " +
       "to start another Agent on the conversation." });
   }
-  // Its session's own record is newer than what the backend recorded.
-  if (planned.ranConversationId && planned.ranConversationId !== conversationId) {
-    return refuse({ code: "conversation_agent_changed", message: `${agentId} went on in another conversation before it ended ` +
-      `(${planned.ranConversationId}), so it doesn't have this one any more. Nothing was started. Add --new-agent to continue ` +
-      "this one in another Agent." });
+  // Hmux may still hold a restart of this Agent whose session isn't its yet.
+  if (runningElsewhere.length > 0 && !continuation?.retained) {
+    return refuse({ code: "conversation_session_running", message: `Another session still runs this conversation ` +
+      `(${runningElsewhere.join(", ")}), so nothing was started.` });
   }
-  // Only its session's record names this conversation: the restart on its own
-  // account tells the backend, which can then move it.
-  const unrecorded = observation.state === "stable" && !observation.receipt.providerConversationRef;
+  // The backend recorded no conversation of it, or an older one: the restart
+  // on its own account tells it this one, and it can then move the Agent.
+  const unrecorded = observation.state === "stable" && observation.receipt.providerConversationRef !== conversationId;
   const known = unrecorded ? { ...observation, receipt: { ...observation.receipt, providerConversationRef: conversationId } }
     : observation;
   // Whether another account was asked for, by the owner that compares them.

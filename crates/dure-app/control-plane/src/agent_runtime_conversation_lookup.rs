@@ -5,7 +5,10 @@
 //! phone or a linked client can't call it.
 use std::path::Path;
 
-use dure_app::{AgentIdV1, AgentRuntimeCloseStateV1, ProviderIdV1};
+use dure_app::{
+    AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseStateV1, AgentSpawnParentV1,
+    ProviderIdV1,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,7 +20,7 @@ pub(super) const OPERATION: &str = "agent_runtime.conversation.resolve.v1";
 /// One Agent has a conversation, unless others were started on it before
 /// continuing one kept its Agent. More than this are reported as incomplete.
 const MAX_AGENTS: usize = 8;
-/// How many Agents without a recorded conversation one answer looks at.
+/// How many Agents without a recorded conversation one answer names.
 const MAX_UNRECORDED: u32 = 512;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -27,7 +30,7 @@ struct BodyV1 {
     provider_id: ProviderIdV1,
     provider_conversation_ref: String,
     /// Where the conversation would go on. The answer then also names the
-    /// Agents that worked there and may have it.
+    /// Agents whose conversation the store doesn't know.
     #[serde(default)]
     folder: Option<FolderV1>,
 }
@@ -45,9 +48,10 @@ fn failed<E>(_error: E) -> BackendDispatchError {
     BackendDispatchError::from("agent_runtime_conversation_resolve_failed")
 }
 
-/// Each Agent that has the conversation now and wasn't removed, with whether
-/// its session was stopped. A session that exited by itself is not known here:
-/// only its Host says so, and the caller asks it before acting.
+/// Each Agent that has the conversation now and wasn't removed, with the
+/// terminal Session it is bound to and whether that was stopped. A session
+/// that exited by itself, or that went on in another conversation since, is
+/// not known here: only Hmux says so, and the caller asks it before acting.
 pub(super) async fn resolve(
     state: &ServiceState,
     body: &Value,
@@ -65,20 +69,45 @@ pub(super) async fn resolve(
         .await
         .map_err(failed)?
     {
-        match last_conversation(state, &agent_id).await? {
-            // It has a record of the conversation, though this backend can't
-            // restart it: the caller says so instead of starting another
-            // Agent unasked.
-            Last::Unknown => agents.push(json!({ "agentId": agent_id, "ended": false })),
-            // An Agent that moved between its terminal and Chat keeps a record
-            // of both; only the one it runs on now counts.
-            Last::Known {
-                conversation,
-                ended,
-            } if conversation.as_deref() == Some(body.provider_conversation_ref.as_str()) => {
-                agents.push(json!({ "agentId": agent_id, "ended": ended }));
-            }
-            Last::Known { .. } | Last::Removed => {}
+        let (conversation, session, ended) =
+            match read_from(&state.store, &agent_id).await.map_err(failed)? {
+                // An Agent that moved between its terminal and Chat keeps a
+                // record of both; only the one it runs on now counts.
+                AgentRuntimeObservedV1::Stable { authority, .. } => (
+                    authority.provider_conversation_ref().map(str::to_owned),
+                    terminal_session(&authority),
+                    false,
+                ),
+                AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => {
+                    continue;
+                }
+                AgentRuntimeObservedV1::Closed { close, .. } => (
+                    close
+                        .intent
+                        .source_authority
+                        .provider_conversation_ref()
+                        .map(str::to_owned),
+                    None,
+                    close.state == AgentRuntimeCloseStateV1::Stopped,
+                ),
+                AgentRuntimeObservedV1::Transitioning { transition, .. } => (
+                    transition
+                        .intent
+                        .provider_conversation_ref
+                        .as_option()
+                        .map(str::to_owned),
+                    None,
+                    false,
+                ),
+                // It has a record of the conversation, though this backend
+                // can't restart it: the caller says so instead of starting
+                // another Agent unasked.
+                AgentRuntimeObservedV1::Unmanaged => {
+                    (Some(body.provider_conversation_ref.clone()), None, false)
+                }
+            };
+        if conversation.as_deref() == Some(body.provider_conversation_ref.as_str()) {
+            agents.push(json!({ "agentId": agent_id, "session": session, "ended": ended }));
         }
     }
     let complete = agents.len() <= MAX_AGENTS;
@@ -90,55 +119,18 @@ pub(super) async fn resolve(
     Ok(answer)
 }
 
-/// What the store knows an Agent ran last.
-enum Last {
-    Removed,
-    /// This backend has no runtime of it.
-    Unknown,
-    Known {
-        conversation: Option<String>,
-        ended: bool,
-    },
+fn terminal_session(authority: &AgentRuntimeBindingAuthorityV1) -> Option<AgentSpawnParentV1> {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority else {
+        return None;
+    };
+    Some(AgentSpawnParentV1 {
+        session_id: authority.binding.session_id.clone(),
+        workspace_id: authority.runtime_workspace_id.clone(),
+    })
 }
 
-async fn last_conversation(
-    state: &ServiceState,
-    agent_id: &AgentIdV1,
-) -> Result<Last, BackendDispatchError> {
-    Ok(
-        match read_from(&state.store, agent_id).await.map_err(failed)? {
-            AgentRuntimeObservedV1::Stable { authority, .. } => Last::Known {
-                conversation: authority.provider_conversation_ref().map(str::to_owned),
-                ended: false,
-            },
-            AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => {
-                Last::Removed
-            }
-            AgentRuntimeObservedV1::Closed { close, .. } => Last::Known {
-                conversation: close
-                    .intent
-                    .source_authority
-                    .provider_conversation_ref()
-                    .map(str::to_owned),
-                ended: close.state == AgentRuntimeCloseStateV1::Stopped,
-            },
-            AgentRuntimeObservedV1::Transitioning { transition, .. } => Last::Known {
-                conversation: transition
-                    .intent
-                    .provider_conversation_ref
-                    .as_option()
-                    .map(str::to_owned),
-                ended: false,
-            },
-            AgentRuntimeObservedV1::Unmanaged => Last::Unknown,
-        },
-    )
-}
-
-/// The terminal Agents whose conversation was never recorded: those that
-/// worked in `folder`, by ID, and how many (up to the query's limit) worked
-/// elsewhere. Claude keeps a conversation per folder, so the first are the
-/// ones that may have it.
+/// The terminal Agents whose conversation was never recorded, with the Session
+/// each is bound to and whether it worked in `folder`.
 async fn unrecorded(
     state: &ServiceState,
     provider_id: &ProviderIdV1,
@@ -153,31 +145,23 @@ async fn unrecorded(
             .and_then(|project| project.root().to_str().map(str::to_owned))
             .ok_or_else(|| BackendDispatchError::terminal("backend_project_not_found"))?,
     };
-    let rows = state
+    let rows: Vec<(AgentIdV1, AgentSpawnParentV1, String)> = state
         .store
         .agents_without_recorded_conversation(provider_id, &folder, MAX_UNRECORDED)
         .await
         .map_err(failed)?;
-    let (mut here, mut elsewhere) = (Vec::new(), 0);
-    for (agent_id, root) in rows {
-        if same_folder(&root, &folder) {
-            here.push(agent_id);
-        } else {
-            elsewhere += 1;
-        }
-    }
-    let complete = here.len() <= MAX_AGENTS;
-    let mut agents = Vec::new();
-    for agent_id in here.into_iter().take(MAX_AGENTS) {
-        if let Last::Known {
-            conversation: None,
-            ended,
-        } = last_conversation(state, &agent_id).await?
-        {
-            agents.push(json!({ "agentId": agent_id, "ended": ended }));
-        }
-    }
-    Ok(json!({ "agents": agents, "complete": complete, "elsewhere": elsewhere }))
+    let complete = rows.len() < MAX_UNRECORDED as usize;
+    let agents: Vec<Value> = rows
+        .iter()
+        .map(|(agent_id, session, root)| {
+            json!({
+                "agentId": agent_id,
+                "session": session,
+                "inFolder": same_folder(root, &folder),
+            })
+        })
+        .collect();
+    Ok(json!({ "agents": agents, "complete": complete }))
 }
 
 /// Whether two recorded folders are one, also through a symbolic link such as

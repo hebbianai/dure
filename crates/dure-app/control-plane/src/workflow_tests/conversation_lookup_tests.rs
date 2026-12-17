@@ -1,4 +1,4 @@
-use super::child_result_delivery_tests::chat_coordinator;
+use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator};
 use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 
@@ -37,7 +37,7 @@ async fn a_conversation_names_every_agent_that_has_it_now() {
     assert!(control_plane_capabilities().contains(&OPERATION.to_string()));
     seed_native_owner(&state, "agent-a", "session-a", "workspace-a").await;
     let state = Arc::new(state);
-    let a = json!({ "agentId": "agent-a", "ended": false });
+    let a = json!({ "agentId": "agent-a", "session": null, "ended": false });
     assert_eq!(
         resolve(&state, "claude", "conversation-1").await,
         answer(json!([a]))
@@ -53,7 +53,7 @@ async fn a_conversation_names_every_agent_that_has_it_now() {
     seed_native_owner(&state, "agent-b", "session-b", "workspace-b").await;
     assert_eq!(
         resolve(&state, "claude", "conversation-1").await,
-        answer(json!([a, { "agentId": "agent-b", "ended": false }]))
+        answer(json!([a, { "agentId": "agent-b", "session": null, "ended": false }]))
     );
     // More than a caller can use are said to be more.
     for index in 0..8 {
@@ -73,7 +73,8 @@ async fn a_stopped_agent_still_has_its_conversation_and_a_removed_one_does_not()
     let conversation = "coordinator-conversation";
     let agent_id = chat.binding.agent_id.clone();
     let state = Arc::new(state);
-    let found = |ended: bool| answer(json!([{ "agentId": agent_id, "ended": ended }]));
+    let found =
+        |ended: bool| answer(json!([{ "agentId": agent_id, "session": null, "ended": ended }]));
     assert_eq!(resolve(&state, "codex", conversation).await, found(false));
     let close = chat.stop(&state).await;
     assert_eq!(resolve(&state, "codex", conversation).await, found(true));
@@ -130,44 +131,38 @@ async fn an_agent_whose_conversation_nobody_recorded_is_named_where_it_worked() 
     seed_native_owner(&state, "agent-known", "session-known", "workspace-known").await;
     seed_unrecorded(&state, "agent-unrecorded").await;
     let state = Arc::new(state);
-    let folder = |path: &str| json!({ "projectId": "lookup-project", "worktreePath": path });
-    let here = resolve_in(
-        &state,
-        "claude",
-        "conversation-2",
-        Some(folder("/work/lookup")),
-    )
-    .await;
-    assert_eq!(here["agents"], json!([]));
-    assert_eq!(
-        here["unrecorded"],
+    let ask = async |provider: &str, folder: &str| {
+        resolve_in(
+            &state,
+            provider,
+            "conversation-2",
+            Some(json!({ "projectId": "lookup-project", "worktreePath": folder })),
+        )
+        .await
+    };
+    let unrecorded = |in_folder: bool| {
         json!({
-            "agents": [{ "agentId": "agent-unrecorded", "ended": false }],
+            "agents": [{
+                "agentId": "agent-unrecorded",
+                "session": {
+                    "sessionId": "session-agent-unrecorded",
+                    "workspaceId": "agent-unrecorded",
+                },
+                "inFolder": in_folder,
+            }],
             "complete": true,
-            "elsewhere": 0,
         })
-    );
-    let elsewhere = resolve_in(
-        &state,
-        "claude",
-        "conversation-2",
-        Some(folder("/work/other")),
-    )
-    .await;
+    };
+    let here = ask("claude", "/work/lookup").await;
+    assert_eq!(here["agents"], json!([]));
+    assert_eq!(here["unrecorded"], unrecorded(true));
     assert_eq!(
-        elsewhere["unrecorded"],
-        json!({ "agents": [], "complete": true, "elsewhere": 1 })
+        ask("claude", "/work/other").await["unrecorded"],
+        unrecorded(false)
     );
-    let another_provider = resolve_in(
-        &state,
-        "codex",
-        "conversation-2",
-        Some(folder("/work/lookup")),
-    )
-    .await;
     assert_eq!(
-        another_provider["unrecorded"],
-        json!({ "agents": [], "complete": true, "elsewhere": 0 })
+        ask("codex", "/work/lookup").await["unrecorded"],
+        json!({ "agents": [], "complete": true })
     );
     // Without a folder the answer is the one asked for.
     assert!(
@@ -176,18 +171,6 @@ async fn an_agent_whose_conversation_nobody_recorded_is_named_where_it_worked() 
             .get("unrecorded")
             .is_none()
     );
-    for index in 0..8 {
-        seed_unrecorded(&state, &format!("agent-more-{index}")).await;
-    }
-    let many = resolve_in(
-        &state,
-        "claude",
-        "conversation-2",
-        Some(folder("/work/lookup")),
-    )
-    .await;
-    assert_eq!(many["unrecorded"]["agents"].as_array().unwrap().len(), 8);
-    assert_eq!(many["unrecorded"]["complete"], false);
 }
 
 /// The coordinator's recorded conversation.
@@ -271,6 +254,37 @@ async fn each_look_at_a_sessions_host_records_the_conversation_it_names() {
     // Claude's `/clear` goes on in another conversation.
     host_names(&state, "conversation-2");
     look("after-clear").await;
+    assert_eq!(recorded(&state).await.as_deref(), Some("conversation-2"));
+    // A stop that has not finished froze the conversation it read, and
+    // compares the binding with it later. The look still answers.
+    let coordinator = manage_coordinator(&state).await;
+    let source = state
+        .store
+        .agent_runtime_selection(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .store
+        .admit_agent_runtime_close(&AgentRuntimeCloseIntentV1 {
+            schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+            operation_id: OperationIdV1::new("unfinished-stop").unwrap(),
+            idempotency_key: "unfinished-stop-key".into(),
+            source,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+            stopped_transition: None,
+            requested_at_ms: 10,
+        })
+        .await
+        .unwrap();
+    host_names(&state, "conversation-3");
+    look("while-stopping").await;
     assert_eq!(recorded(&state).await.as_deref(), Some("conversation-2"));
 }
 

@@ -1710,7 +1710,7 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
 
 /// Gives the fixture's coordinator the runtime record of an Agent this
 /// backend manages.
-async fn manage_coordinator(state: &ServiceState) -> AgentIdV1 {
+pub(super) async fn manage_coordinator(state: &ServiceState) -> AgentIdV1 {
     let coordinator = AgentIdV1::new("coordinator-1").unwrap();
     state
         .store

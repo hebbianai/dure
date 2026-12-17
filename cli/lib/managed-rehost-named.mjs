@@ -72,13 +72,13 @@ async function completeManagedRehost({
 }
 
 /** Compose the existing owners once; publication failure never repeats native execution.
- * With `onlyIfEnded` a native source that is not shown to have ended is refused. */
+ * `onlyIfEnded` and `conversationId` are the preview's. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded, conversationId,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run, onlyIfEnded,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded, conversationId,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;
@@ -143,7 +143,7 @@ export async function collectManagedRehostNamed({
     action: retained ? "retry" : "start", agentId: prepared.agentId, operationId,
     sourceSessionId, sourceWorkspaceId, confirmRestart: opts.confirmRestart,
     // A gone Host cannot report its conversation; Hmux proves its absence first.
-    ...(sourceHost === "absent" ? { expectedConversationId, requireHostAbsent: true } : {}),
+    expectedConversationId, ...(sourceHost === "absent" ? { requireHostAbsent: true } : {}),
     command, run, settle, backend, requestBackend,
   });
   // Hmux holds this operation now: Finish waits on exactly it and publishes once.

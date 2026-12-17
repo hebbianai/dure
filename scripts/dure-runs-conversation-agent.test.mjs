@@ -2,7 +2,8 @@
 // (#2385): the same Agent gets a new session, never another Agent unasked.
 import { describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-agents.mjs";
+import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
+import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 
@@ -17,8 +18,11 @@ function fakeClock() {
 }
 
 /** A lead on its own account whose session is as `health` says, on a backend
- * that answers which Agents have the conversation with `holders`. */
-function fixture({ health = "exited", ran, holders = ["lead"], capabilities = [CONVERSATION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
+ * that recorded that the Agents `holders` have the conversation. `ran` is what
+ * Hmux says the lead's session runs or ran: `this` conversation, `another` or
+ * `unknown`. `sessions` adds other sessions, each with the Agent bound to it. */
+function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions = [], removed = [],
+  capabilities = [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
   transport = { kind: "local" }, replayed = false, held, lookupError, switchErrors = [], listed = [], current } = {}) {
   const receipt = succeededNativeReceipt();
   const session = receipt.completed.find((entry) => entry.stage === "runtime_launch").evidence.session;
@@ -42,8 +46,22 @@ function fixture({ health = "exited", ran, holders = ["lead"], capabilities = [C
     if (lookupError && request.operation === CONVERSATION_RESOLVE_CAPABILITY) throw lookupError;
     switch (request.operation) {
       case CONVERSATION_RESOLVE_CAPABILITY: return { result: { schemaVersion: 1, complete: holders.length <= 8,
-        agents: holders.slice(0, 8).map((agentId) => ({ agentId, ended: false })) } };
-      case "agent_runtime.projection.inspect": return { result: observed() };
+        agents: holders.slice(0, 8).map((agentId) => ({ agentId, ended: false,
+          session: agentId === "lead" ? { sessionId: "session-1", workspaceId: "workspace-1" } : null })) } };
+      case NATIVE_SESSION_RESOLVE_CAPABILITY: {
+        const { sessionId } = request.body;
+        const bound = runtime.receipt.authority.authority?.binding.sessionId;
+        const owners = [...(sessionId === bound ? ["lead"] : []), ...sessions.filter((session) =>
+          session.sessionId === sessionId && session.agentId).map(({ agentId }) => agentId)];
+        return { result: { schemaVersion: 1, sessionId, workspaceId: null, complete: true,
+          agents: owners.map((agentId) => ({ agentId, workspaceId: "workspace-1", bindingGeneration: 1 })) } };
+      }
+      case "agent_runtime.projection.inspect": {
+        if (removed.includes(request.body.agentId)) return { result: { schemaVersion: 1, state: "closed", stage: "stopped",
+          agentId: request.body.agentId, closedBy: "agent_removal", operationId: "close-1",
+          source: { selectionRevision: 1, interactionProfile: "native_cli" }, projectionContext: runtime.projectionContext } };
+        return { result: JSON.parse(JSON.stringify(observed()).replaceAll('"lead"', JSON.stringify(request.body.agentId))) };
+      }
       case "provider_recovery.get": return { result: { schemaVersion: 1, profiles: [account],
         policy: { accounts: [{ name: "Second", profile: account }] } } };
       case "agent_runtime.native_rehost.reconcile":
@@ -65,13 +83,20 @@ function fixture({ health = "exited", ran, holders = ["lead"], capabilities = [C
   const run = vi.fn(async (argv) => {
     native.push(argv);
     const value = (flag) => argv[argv.indexOf(flag) + 1];
+    if (argv[2] === "session" && argv[3] === "conversation") {
+      if (ran === null) return { kind: "nonzero", stderr: "error: unrecognized subcommand 'conversation'" };
+      const restarted = switched || native.some((line) => line[1] === "managed-rehost-start");
+      return { kind: "success", stdout: JSON.stringify({ schema: "hmux-conversation-sessions-v1", schemaVersion: 1, complete: true,
+        sessions: [...(health === "missing" ? [] : [{ sessionId: "session-1", workspaceId: "workspace-1",
+          health: restarted ? "exited" : health, conversation: ran }]),
+        ...sessions.map(({ agentId: _agentId, ...session }) => ({ workspaceId: "workspace-1", conversation: "this", ...session }))] }) };
+    }
     if (argv[2] === "session" && argv[3] === "show") {
       if (health === "missing") return { kind: "nonzero", stderr: `hmux: error: Hmux session "${argv[4]}" was not found` };
       // A restarted or switched Agent runs in another session, which answers.
       const now = switched || native.some((line) => line[1] === "managed-rehost-start") ? "healthy" : health;
       if (now === "unreadable") return { kind: "timeout" };
-      return { kind: "success", stdout: JSON.stringify({ health: now, ...HOST,
-        ...(ran ? { providerConversationIdentity: { conversation_id: ran } } : {}) }) };
+      return { kind: "success", stdout: JSON.stringify({ health: now, ...HOST }) };
     }
     if (argv[1] === "capabilities") return { kind: "success", stdout: JSON.stringify({ schemaVersion: 1,
       capabilities: ["managed_rehost_host_absent_start_v1"] }) };
@@ -209,7 +234,7 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     expect(formatRunsCommand(await f.resume("--account", "acc-2", "--backend", "devbox")))
       .toContain("dure runs switch-account lead --account acc-2 --backend devbox");
     const several = fixture({ holders: ["lead", "lead-2"] });
-    expect(formatRunsCommand(await several.resume("--backend", "devbox"))).toContain("dure runs resume lead-2 --backend devbox");
+    expect(formatRunsCommand(await several.resume("--backend", "devbox"))).toContain("--agent lead-2 --backend devbox");
   });
 
   it("names the Agent as the app lists it, and applies to its exact ID", async () => {
@@ -241,8 +266,23 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const report = await f.resume("--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agents_ambiguous" },
       candidates: [{ agentId: "lead" }, { agentId: "lead-2" }] });
-    expect(formatRunsCommand(report)).toContain("lead-2");
+    // The command it prints continues exactly that one, and leaves it alone if it runs.
+    expect(formatRunsCommand(report)).toContain(
+      `dure runs resume --conversation ${CONVERSATION} --provider claude --agent lead-2`);
     expect(f.changes()).toEqual([]);
+    expect(result(await f.resume("--agent", "lead", "--confirm-restart"))).toMatchObject({ ok: true, agentId: "lead" });
+  });
+
+  it("starts nothing beside a session that runs the conversation for another Agent or for none", async () => {
+    const other = fixture({ sessions: [{ sessionId: "session-9", health: "healthy", agentId: "lead-2" }] });
+    expect(result(await other.resume("--confirm-restart"))).toMatchObject({ error: { code: "conversation_agents_ambiguous" } });
+    const report = await other.resume("--agent", "lead", "--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_session_running" } });
+    expect(result(report).error.message).toContain("session-9");
+    const nobodys = fixture({ holders: [], ran: "another", sessions: [{ sessionId: "session-9", health: "healthy" }] });
+    expect(result(await nobodys.resume("--project", "project-1", "--confirm-restart")))
+      .toMatchObject({ ok: false, error: { code: "conversation_session_running" } });
+    expect([...other.changes(), ...nobodys.changes()]).toEqual([]);
   });
 
   it.each([["--name", "other"], ["--project", "project-2"], ["--worktree", "/repo/.worktrees/other"], ["--path", "/other"]])(
@@ -261,8 +301,8 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     expect(result(report)).toMatchObject({ ok: true, state: "preview", agentId: "lead" });
   });
 
-  it.each([[["lead-2"]], [["lead", "lead-2"]], [[]]])("refuses an Apply whose Agent is not the one any more (%j)", async (holders) => {
-    const f = fixture({ holders });
+  it.each([[["lead-2"]], [["lead"]], [[]]])("refuses an Apply whose Agent went on elsewhere (%j)", async (holders) => {
+    const f = fixture({ holders, ran: "another" });
     const report = await f.resume("--agent", "lead", "--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
     expect(f.changes()).toEqual([]);
@@ -278,31 +318,67 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     expect(odd.changes()).toEqual([]);
   });
 
-  it("refuses an Agent that went on in another conversation before it ended", async () => {
-    const f = fixture({ ran: "conversation-after-clear" });
+  /** The backend recorded no conversation of the lead, or an older one. */
+  const notRecorded = (recorded, options = {}) => ({ holders: [], current: (runtime) => {
+    const now = structuredClone(runtime);
+    if (now.receipt.selectionRevision === 1) now.receipt.providerConversationRef = recorded;
+    return now;
+  }, ...options });
+
+  it.each([[undefined], ["conversation-before-clear"]])("finds it by its own session when the backend recorded %s", async (recorded) => {
+    const same = fixture(notRecorded(recorded));
+    expect(result(await same.resume())).toMatchObject({ ok: true, state: "preview", agentId: "lead" });
+    expect(result(await same.resume("--confirm-restart"))).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
+    expect(same.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "rehost"]);
+    // The restart is fenced to this conversation.
+    const started = same.native.find((argv) => argv[1] === "managed-rehost-start");
+    expect(started.slice(started.indexOf("--expected-conversation")).slice(0, 2)).toEqual(["--expected-conversation", CONVERSATION]);
+    expect(started).not.toContain("--require-host-absent");
+    // The backend learns the conversation from the restart, and can then move it.
+    const moved = fixture(notRecorded(recorded));
+    expect(result(await moved.resume("--account", "acc-2", "--confirm-restart")))
+      .toMatchObject({ ok: true, state: "completed", agentId: "lead", account: "Second" });
+    expect(moved.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "agent_runtime.transition", "rehost"]);
+  });
+
+  it("leaves one alone that runs it, though the backend recorded nothing", async () => {
+    const f = fixture(notRecorded(undefined, { health: "healthy" }));
     const report = await f.resume("--confirm-restart");
-    expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
-    expect(result(report).error.message).toContain("conversation-after-clear");
+    expect(result(report)).toMatchObject({ ok: false, agentId: "lead", error: { code: "rehost_source_running" } });
     expect(f.changes()).toEqual([]);
   });
 
-  it("knows an Agent the backend recorded no conversation of by its exited session, and keeps it", async () => {
-    const unrecorded = { ran: CONVERSATION, holders: [], current: (runtime) => {
-      const now = structuredClone(runtime);
-      if (now.receipt.selectionRevision === 1) delete now.receipt.providerConversationRef;
-      return now;
-    } };
-    const same = fixture(unrecorded);
-    expect(result(await same.resume("--agent", "lead", "--confirm-restart"))).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
-    expect(same.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "rehost"]);
-    // The backend learns the conversation from the restart, and can then move it.
-    const moved = fixture(unrecorded);
-    const report = await moved.resume("--agent", "lead", "--account", "acc-2", "--confirm-restart");
-    expect(result(report)).toMatchObject({ ok: true, state: "completed", agentId: "lead", account: "Second" });
-    expect(moved.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "agent_runtime.transition", "rehost"]);
-    const other = fixture({ ...unrecorded, ran: "another" });
-    expect(result(await other.resume("--agent", "lead", "--confirm-restart")))
-      .toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+  it("does not take a removed Agent for its holder by the session it left", async () => {
+    const f = fixture({ holders: [], removed: ["lead"] });
+    const report = await f.resume("--agent", "lead", "--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(f.changes()).toEqual([]);
+  });
+
+  it("takes the person's word for an Agent lost in a reboot before anything recorded its conversation", async () => {
+    const f = fixture(notRecorded(undefined, { health: "stale_transport", ran: "unknown" }));
+    const report = await f.resume("--agent", "lead", "--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
+    const started = f.native.find((argv) => argv[1] === "managed-rehost-start");
+    expect(started).toEqual(expect.arrayContaining(["--require-host-absent", "--expected-conversation", CONVERSATION]));
+    // Not for one that is known to have run another conversation, or that another Agent has.
+    for (const options of [{ ran: "another" }, { holders: ["lead-2"] }]) {
+      const other = fixture(notRecorded(undefined, { health: "stale_transport", ran: "unknown", ...options }));
+      expect(result(await other.resume("--agent", "lead", "--confirm-restart")))
+        .toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+      expect(other.changes()).toEqual([]);
+    }
+  });
+
+  it("finishes a restart whose publication was lost, though nothing recorded the conversation", async () => {
+    const f = fixture(notRecorded(undefined, { held: true, sessions: [{ sessionId: "session-2", health: "healthy" }] }));
+    expect(result(await f.resume("--agent", "lead", "--confirm-restart"))).toMatchObject({ ok: true, state: "completed" });
+    expect(f.changes()).toEqual(["agent_runtime.native_rehost.reconcile"]);
+  });
+
+  it("goes by what the backend recorded when Hmux can't say", async () => {
+    const f = fixture({ ran: null });
+    expect(result(await f.resume("--confirm-restart"))).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
   });
 
   it("says when Hmux lost the session, instead of starting another Agent", async () => {

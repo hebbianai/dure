@@ -106,9 +106,8 @@ async function heldManagedRehost({ sessionId, workspaceId, command, run }) {
  * What Hmux observes of the selected source's exact generation: `absent` when
  * its Host no longer answers, `exited`, `missing` when Hmux has no record of
  * it, `running`, or `unobserved`. An absent or missing one carries the
- * conversation to continue, null when none was recorded; an exited one the
- * conversation its record says it ran, null when an older Hmux didn't say. For
- * the others the native rehost asks the Host itself.
+ * conversation to continue, null when none is known. For the others the
+ * native rehost asks the Host itself.
  */
 async function observeSourceHost({ source, sessionId, workspaceId, conversationId, command, run }) {
   const session = await readSourceSession({ command, run, sessionId, workspaceId });
@@ -117,8 +116,7 @@ async function observeSourceHost({ source, sessionId, workspaceId, conversationI
   const decision = classifySourceSession(session, { source, conversationId }, { includeExited: true });
   if (decision.outcome === "running") return { state: "running" };
   if (decision.outcome !== "restore" && decision.reason !== "no_conversation_id") return { state: "unobserved" };
-  return session.health === "exited"
-    ? { state: "exited", conversationId: session.providerConversationIdentity?.conversation_id ?? null }
+  return session.health === "exited" ? { state: "exited" }
     : { state: "absent", conversationId: decision.conversationId ?? null };
 }
 
@@ -131,9 +129,11 @@ function notEnded(state, agentId) {
 }
 
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
- * With `onlyIfEnded` a native source that is not shown to have ended is refused. */
+ * With `onlyIfEnded` a native source that is not shown to have ended is refused.
+ * `conversationId` is the conversation the caller continues: an ended source's
+ * restart is fenced to it, also when nobody recorded one. */
 export async function collectManagedRehostPreview({
-  opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false,
+  opts, registry, agentId: durableAgentId, resolveBackend, requestBackend, command, run, onlyIfEnded = false, conversationId,
 }) {
   const name = (opts.name || opts.rest[1]).trim();
   const base = { schemaVersion: 1, name, nativeExecution: "not_requested" };
@@ -265,7 +265,7 @@ export async function collectManagedRehostPreview({
   // carries the recorded one behind the native Host-absence fence.
   const sourceHost = held ? undefined : await observeSourceHost({
     source, sessionId: sourceSessionId, workspaceId: sourceWorkspaceId,
-    conversationId: binding.providerConversationId ?? observation.receipt?.providerConversationRef ?? null,
+    conversationId: conversationId ?? binding.providerConversationId ?? observation.receipt?.providerConversationRef ?? null,
     command, run,
   });
   if (sourceHost?.state === "missing") {
@@ -299,10 +299,10 @@ export async function collectManagedRehostPreview({
   const retry = ["hmux", "rehost", "retry", ...identity, "--confirm-restart", "--json"];
   return {
     ...base, ok: true, state: "preview", agentId, backend: report.backend, observation,
-    ...(sourceHost?.state === "exited" && sourceHost.conversationId ? { ranConversationId: sourceHost.conversationId } : {}),
     continuation: {
       operationId, sourceSessionId, sourceWorkspaceId,
-      ...(hostAbsent ? { sourceHost: "absent", expectedConversationId: hostAbsent.conversationId } : {}),
+      ...(hostAbsent ? { sourceHost: "absent", expectedConversationId: hostAbsent.conversationId }
+        : conversationId && sourceHost?.state === "exited" ? { expectedConversationId: conversationId } : {}),
       // Continuing a held operation never admits another one. The Host-absent
       // inputs are not hmux rehost start options; resume derives the same operation.
       start: held ? [...retry] : hostAbsent

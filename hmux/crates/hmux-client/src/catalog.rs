@@ -1698,7 +1698,7 @@ mod tests {
 
     #[cfg(feature = "local-runtime")]
     #[test]
-    fn inspecting_an_exited_session_says_which_conversation_it_ran() {
+    fn an_exited_sessions_record_says_which_conversation_it_ran() {
         let temp = TempDir::new().unwrap();
         let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
         publish_exited_on(
@@ -1711,18 +1711,34 @@ mod tests {
         // An older Host's record names none.
         publish_exited_for(&root, "workspace", "session-2", "token-2");
         let catalog = LocalSessionCatalog::new(temp.path().join("hmux"));
-        let conversation = |session_id: &str| {
-            let descriptor = catalog
-                .find(&SessionSelector::new(session_id, Some("workspace".into())))
-                .unwrap();
-            let inspection = crate::inspect_local_session(&catalog, descriptor);
-            assert_eq!(inspection.health, crate::SessionHealth::Exited);
-            inspection
-                .provider_conversation_identity
-                .map(|identity| identity.conversation_id)
+        let sessions = catalog.list().unwrap();
+        let provider = sessions[0].provider_id.clone();
+        let matches = |provider: &str, conversation: &str| {
+            crate::sessions_of_conversation(
+                &catalog,
+                sessions.clone(),
+                provider,
+                conversation,
+                1,
+                std::time::Duration::from_secs(1),
+            )
+            .into_iter()
+            .map(|session| {
+                assert_eq!(session.health, crate::SessionHealth::Exited);
+                (session.session_id, session.conversation)
+            })
+            .collect::<Vec<_>>()
         };
-        assert_eq!(conversation("session-1").as_deref(), Some("conversation-1"));
-        assert_eq!(conversation("session-2"), None);
+        use crate::SessionConversationMatch::{Another, This, Unknown};
+        assert_eq!(
+            matches(&provider, "conversation-1"),
+            [("session-1".into(), This), ("session-2".into(), Unknown)]
+        );
+        assert_eq!(
+            matches(&provider, "conversation-2"),
+            [("session-1".into(), Another), ("session-2".into(), Unknown)]
+        );
+        assert_eq!(matches("another-provider", "conversation-1"), []);
     }
 
     #[cfg(feature = "local-runtime")]

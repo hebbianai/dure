@@ -4,7 +4,7 @@ import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
+import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
@@ -37,14 +37,17 @@ export async function collectRunAccountSwitch({
   // What Apply restarts: a stable source's provider process, which takes the
   // background work it started with it, or a stopped close's retained source.
   const sourceState = closed ? "stopped" : observation.state === "stable" ? "running" : undefined;
+  // A backend that never asked this Agent's Host recorded no conversation. The
+  // switch asks it, and the running session says here which one that will be.
+  const recorded = source?.providerConversationRef ?? await runningConversation({ source, backend, native });
   const base = { agentId: run.agentId, providerId: run.providerId, account: requested,
-    conversationId: closed ? null : source?.providerConversationRef, execution: "not_requested",
+    conversationId: closed ? null : recorded, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
   if (closed ? observation.projectionContext?.agent?.providerId !== run.providerId
     : observation.state !== "stable" || source.providerId !== run.providerId ||
       !["native_cli", "structured_protocol"].includes(mode) ||
-      typeof source.providerConversationRef !== "string" || !source.providerConversationRef.trim()) {
+      typeof recorded !== "string" || !recorded.trim()) {
     return failure("account_switch_source_unavailable", observation.state === "stable"
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
@@ -105,7 +108,7 @@ export async function collectRunAccountSwitch({
   // /clear), which a refused try records on its binding, and something else
   // may change its runtime. So before each later try the runtime is read
   // again, and the try goes only to the selection it shows.
-  let conversation = source?.providerConversationRef;
+  let conversation = recorded;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
     expectedRevision: sourceRevision, requestId, onlyIfEnded,
@@ -192,6 +195,15 @@ export async function collectRunAccountSwitch({
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
+}
+
+/** The conversation a running terminal session on this computer names. */
+async function runningConversation({ source, backend, native }) {
+  const terminal = source?.authority?.interactionProfile === "native_cli" ? source.authority.authority : undefined;
+  if (!terminal || !native.command || backend.profile.transport?.kind !== "local") return undefined;
+  const session = await readSourceSession({ ...native, sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
+  return session?.health === "healthy" && session.host_instance_id === terminal.hostInstanceId &&
+    session.terminal_epoch === terminal.terminalEpoch ? session.providerConversationIdentity?.conversation_id : undefined;
 }
 
 const resumeCommand = (agentId, backend) =>

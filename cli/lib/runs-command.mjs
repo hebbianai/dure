@@ -15,8 +15,9 @@ import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, for
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
 import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, withSelector } from "./run-agent-selection.mjs";
-import { collectConversationAgentResume, formatConversationAgentResume } from "./conversation-agent-resume.mjs";
-import { conversationAgents } from "./conversation-agents.mjs";
+import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
+  from "./conversation-agent-resume.mjs";
+import { conversationHolders } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, UNKNOWN_HOLDER } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -30,7 +31,7 @@ export const RUNS_HELP = `Usage:
   dure runs show <agent> [--backend ID] [--json]
   dure runs open <agent> --space ID|NAME [--backend ID] [--json]
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
-  dure runs resume --conversation ID --provider ID [--account ACCOUNT_ID|default]
+  dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
                    [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID --new-agent [--project ID | --path PATH]
                    [--worktree PATH] [--name NAME] [--account ACCOUNT_ID|default]
@@ -107,19 +108,22 @@ For live Session observations use dure ls. Use the Session/workspace from show
 with dure read <session-id> --workspace ID or dure send <session-id> --workspace ID.
 
 Resume --conversation continues an exact provider conversation in the Agent that has
-it. When that Agent's session has ended, the same Agent gets a new session, on its own
+it: the one the backend recorded, or whose session on this computer runs or last ran it.
+When that Agent's session has ended, the same Agent gets a new session, on its own
 account or the --account given, and keeps its manager, children, inbox, goal and name.
 A session that still runs is refused and left running: to change its account, use
 switch-account, and don't stop the Agent first. Several Agents on one conversation are
-refused and listed. The preview says which Agent goes on; its Apply names that Agent
-with --agent (--agent none when it found none) and is refused if another one has the
-conversation by then; run it again after an uncertain response.
+refused and listed, each with the command that continues it; --agent chooses one.
+The preview says which Agent goes on; its Apply names that Agent with --agent (--agent
+none when it found none) and is refused if it no longer has the conversation; run it
+again after an uncertain response.
 A new Agent is started when no Agent has the conversation, for example after the Agent
-was removed, or with --new-agent. If an Agent in the same folder ended without
-anyone recording its conversation, as in a reboot, it may be that one, so it is named and
-nothing starts without --new-agent. A backend that can't say which Agent has it starts a new one, and the
-preview and stderr say so. --name, or a --project, --path or --worktree that
-isn't the Agent's own, needs --new-agent while an Agent has the conversation.
+was removed, or with --new-agent. If an Agent in the same folder ended without anyone
+recording its conversation, as in a reboot, it may be that one, so it is named and
+nothing starts without --new-agent; --agent says that it is that one. A backend that
+can't say which Agent has it starts a new one, and the preview and stderr say so.
+--name, or a --project, --path or --worktree that isn't the Agent's own, needs
+--new-agent while an Agent has the conversation.
 --provider names the provider that owns the conversation. For a new Agent --project or --path
 selects the registered project; without either the current directory selects it.
 It runs as a terminal session in the project's root folder, or with --worktree in
@@ -419,82 +423,81 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (conversationResume) => ({ ...base, ok: conversationResume.ok, conversationResume,
       ...(!conversationResume.ok ? { error: conversationResume.error } : {}) });
-    const refuse = (code, message, details = {}) => report({ ...asked, ...chosenBackend, ok: false, state: "refused", execution: "refused",
-      ...details, error: { code, message } });
-    let found;
+    // Every refusal that names Agents prints the command that continues exactly
+    // that one, and that leaves it alone if it still runs.
+    const candidates = (agentIds) => agentIds.map((agentId) =>
+      ({ agentId, retry: conversationAgentArgs({ ...asked, agentId, account: opts.account }) }));
+    const refuse = (code, message, agentIds = []) => report({ ...asked, ...chosenBackend, ok: false, state: "refused",
+      execution: "refused", candidates: candidates(agentIds), error: { code, message } });
+    let holders;
     // An ID no backend would take is refused below, as for a new Agent.
     if (!opts.newAgent && isDureProviderConversationRefV1(opts.conversation)) {
       try {
-        found = await conversationAgents({ ...asked, backend, requestBackend });
+        holders = await conversationHolders({ ...asked, backend, requestBackend, native });
       } catch (error) {
         return failure(isBackendRequestError(error) ? backendRequestFailure(error, backend.profile)
           : { code: error.code, message: error.message });
       }
     }
-    // The plan of one Agent's restart: whether it runs, and which conversation
-    // its exited session ran.
-    const planOf = (agentId) => collectManagedRehostPreview({ opts: { rest: ["rehost", agentId] }, agentId, onlyIfEnded: true,
-      resolveBackend: async () => backend, requestBackend, ...native });
-    const holds = (plan) => plan.ranConversationId === opts.conversation;
-    let holder = found?.complete && found.agents.length === 1 ? found.agents[0] : undefined;
-    if (found?.agents.length === 0 && ![undefined, NO_AGENT].includes(opts.agent) && holds(await planOf(opts.agent))) {
-      holder = { agentId: opts.agent };
-    }
     // The Apply of a preview that found none, and any request with a retry key,
     // is for one new Agent. It starts only while no other Agent has the
     // conversation, so a retry never continues or starts something else.
-    const oneNewAgent = Boolean(found) && (opts.agent === NO_AGENT || opts.idempotencyKey !== undefined);
-    if (opts.agent !== undefined && !oneNewAgent && holder?.agentId !== opts.agent) {
-      return refuse("conversation_agent_changed", `${found ? `${opts.agent} is not the one Agent with this conversation any more`
-        : "This backend can't say which Agent has this conversation"}. Nothing was started. Preview again.`,
-      { candidates: found?.agents ?? [] });
-    }
-    if (found && !oneNewAgent && !holder && (found.agents.length > 0 || !found.complete)) {
-      return refuse("conversation_agents_ambiguous", "Several Agents have this conversation, so none was chosen and " +
-        "nothing was started. Continue one of them by its Agent ID, with dure runs switch-account AGENT_ID to change its " +
-        "account, or add --new-agent.", { candidates: found.agents });
+    const oneNewAgent = Boolean(holders) && (opts.agent === NO_AGENT || opts.idempotencyKey !== undefined);
+    // An older backend can't say who has it, but the app's Agent list may.
+    const listed = holders !== null ? [] : loadRegistry().agents.filter((agent) =>
+      agent.conversationId === opts.conversation && agent.provider === opts.provider).map((agent) => agent.id);
+    let holder;
+    if (opts.agent !== undefined && !oneNewAgent) {
+      if (!holders && !listed.includes(opts.agent)) return refuse("conversation_agent_changed", "This backend can't say " +
+        "which Agent has this conversation. Nothing was started. Preview again.");
+      // Naming an Agent chooses among several, and says whose conversation it
+      // is when nothing else can.
+      if (holders && !holders.agents.includes(opts.agent) && (holders.agents.length > 0 || !await holders.mayBe(opts.agent))) {
+        return refuse("conversation_agent_changed", `${opts.agent} doesn't have this conversation any more. Nothing was ` +
+          "started. Preview again.", holders.agents);
+      }
+      holder = opts.agent;
+    } else if (holders && !oneNewAgent) {
+      if (holders.agents.length > 1 || !holders.complete) {
+        return refuse("conversation_agents_ambiguous", "Several Agents have this conversation, so none was chosen and " +
+          "nothing was started. Continue one of them, or add --new-agent.", holders.agents);
+      }
+      [holder] = holders.agents;
     }
     // Local paths resolve from here; an SSH backend resolves its own absolute paths.
     const folder = (path) => path === undefined || remote ? path : resolvePath(currentDirectory(), path);
-    const continueIn = async (agentId) => report(await collectConversationAgentResume({ ...asked, ...chosenBackend,
-      retry: opts.agent !== undefined, agent: withSelector(loadRegistry(), { agentId }),
-      asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
-      account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend, native, wait }));
-    if (holder && !oneNewAgent) return continueIn(holder.agentId);
+    if (holder) {
+      return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined,
+        agent: withSelector(loadRegistry(), { agentId: holder }),
+        runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder))
+          .map(({ sessionId }) => sessionId),
+        asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
+        account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend, native, wait }));
+    }
+    if (holders?.agents.length === 0 && holders.running.length > 0) {
+      return refuse("conversation_session_running", "A session here still runs this conversation " +
+        `(${holders.running.map(({ sessionId }) => sessionId).join(", ")}) and no Agent here has it, so nothing was started. ` +
+        "See dure ls, or run this again after it exits.");
+    }
     if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",
         message: "Select the project on this SSH backend with --project ID, an absolute --path or an absolute --worktree." });
     }
     const worktreePath = folder(opts.worktree);
     const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");
-    // An older backend can't say who has it. The app's list may, and the
-    // person hears it on stderr too, as a script reads no preview.
-    if (found === null) errorOutput(UNKNOWN_HOLDER);
-    const heldBy = found === null
-      ? loadRegistry().agents.filter((agent) => agent.conversationId === opts.conversation && agent.provider === opts.provider)
-        .map((agent) => agent.id)
-      : oneNewAgent ? found.agents.map(({ agentId }) => agentId) : [];
-    // An Agent whose conversation was never recorded may have it, if it worked
-    // in the same folder and doesn't run any more. Its exited session's record
-    // says which one it ran, unless its Host died with it.
-    const mayHaveIt = async (folder) => {
-      const { unrecorded } = await conversationAgents({ ...asked, folder, backend, requestBackend });
-      const plans = await Promise.all(unrecorded.agents.map(({ agentId }) => planOf(agentId)));
-      return { ...unrecorded, holder: unrecorded.agents.find((_agent, index) => holds(plans[index])),
-        agents: unrecorded.agents.filter((_agent, index) =>
-          plans[index].error?.code !== "rehost_source_running" && !plans[index].ranConversationId) };
-    };
-    const started = await collectRunConversationResume({
-      ...asked, ...chosenBackend, agentLookup: found === null ? "unsupported" : opts.newAgent ? "not_asked" : "none", heldBy,
-      mayHaveIt,
+    // Said on stderr too, as a script reads no preview.
+    if (holders === null) errorOutput(UNKNOWN_HOLDER);
+    return report(await collectRunConversationResume({
+      ...asked, ...chosenBackend, agentLookup: holders === null ? "unsupported" : holders ? "none" : "not_asked",
+      heldBy: candidates(holders?.agents ?? listed), mayHaveIt: holders && (async (place) => {
+        const { here, elsewhere } = await holders.mayHaveIt(place);
+        return { here: candidates(here), elsewhere };
+      }),
       projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
-    });
-    if (!started.holder) return report(started);
-    return oneNewAgent ? refuse("conversation_agent_changed", "Another Agent has this conversation, so no new one was " +
-      "started. Continue it there, or add --new-agent.", { candidates: [started.holder] }) : continueIn(started.holder.agentId);
+    }));
   } catch (error) {
     return failure(error?.code ? { code: error.code, message: error.message } : backendRequestFailure(error, backend?.profile));
   }

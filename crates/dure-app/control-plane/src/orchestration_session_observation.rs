@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 
 pub(super) async fn verify_exact_orchestration_session(
     state: &ServiceState,
@@ -41,8 +42,8 @@ pub(super) async fn verify_exact_orchestration_session(
 /// or a runtime change asks, which never happens for a Run no app shows, and
 /// once its session ended nothing can say it any more. Enrolling a Session and
 /// every Message to it look at the Host anyway, so they record what it says.
-/// Neither depends on it: an Agent another operation is changing, or a write
-/// that fails, is left for the next look.
+/// Neither depends on it: an Agent another operation is changing or stopped,
+/// or a write that fails, is left for the next look.
 async fn record_named_conversation(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
@@ -69,14 +70,22 @@ async fn record_named_conversation(
         if bound != *session {
             continue;
         }
-        // The write compares with the authority read above, so one that moved
-        // before the lock was taken is refused there.
         let Some(_guard) = state
             .agent_operations
             .try_acquire(&authority.binding.agent_id)
         else {
             continue;
         };
+        // A close or a transition froze the source it read, conversation
+        // included, and compares the binding with it later.
+        if !matches!(
+            agent_runtime_projection::read_locked(state, &authority.binding.agent_id).await,
+            Ok(AgentRuntimeObservedV1::Stable { .. } | AgentRuntimeObservedV1::Unmanaged)
+        ) {
+            continue;
+        }
+        // The write compares with the authority read above, so one that moved
+        // before the lock was taken is refused there.
         let _ = agent_runtime_transition_apply::record_native_provider_conversation(
             state, authority, hmux,
         )

@@ -1,0 +1,114 @@
+import { randomUUID } from "node:crypto";
+import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { runBoundedCommand } from "./bounded-command.mjs";
+import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { validSpawnParent } from "./contracts/spawn-parent.mjs";
+import { exactKeys } from "./contracts/wire-validation.mjs";
+import { sessionAgentIds } from "./run-agent-selection.mjs";
+
+export const CONVERSATION_RESOLVE_CAPABILITY = "agent_runtime.conversation.resolve.v1";
+const SESSIONS_SCHEMA = "hmux-conversation-sessions-v1";
+const NATIVE_QUERY_TIMEOUT_MS = 15_000;
+
+const sessionKey = ({ sessionId, workspaceId }) => `${workspaceId}\0${sessionId}`;
+const agentList = ({ agents, complete } = {}, keys, valid) => typeof complete === "boolean" && Array.isArray(agents) &&
+  agents.every((agent) => exactKeys(agent, keys) && isDureDomainIdV1(agent.agentId) && valid(agent));
+
+/** What the backend recorded: the Agents whose conversation is exactly this
+ * one, or null when it cannot say. With `folder`, a project ID and optionally a
+ * worktree of it, also the `unrecorded` Agents, whose conversation it never
+ * learned, each with its session and whether it worked there. */
+async function recordedAgents({ providerId, conversationId, folder, backend, requestBackend }) {
+  if (!backend.profile.expected?.capabilities?.includes(CONVERSATION_RESOLVE_CAPABILITY)) return null;
+  let response;
+  try {
+    response = await requestBackend(backend.profile, {
+      requestId: randomUUID(), operation: CONVERSATION_RESOLVE_CAPABILITY,
+      requiredCapabilities: [CONVERSATION_RESOLVE_CAPABILITY],
+      body: { schemaVersion: 1, providerId, providerConversationRef: conversationId, ...(folder ? { folder } : {}) },
+    }, backend.transportOptions);
+  } catch (error) {
+    if (error?.code === "backend_transport_capability_missing") return null;
+    throw error;
+  }
+  const found = response.result ?? {};
+  if (found.schemaVersion !== 1 ||
+      !agentList(found, ["agentId", "session", "ended"], (agent) => typeof agent.ended === "boolean" &&
+        (agent.session === null || validSpawnParent(agent.session))) ||
+      (folder && !agentList(found.unrecorded, ["agentId", "session", "inFolder"], (agent) =>
+        typeof agent.inFolder === "boolean" && validSpawnParent(agent.session)))) {
+    throw Object.assign(new Error("The backend returned an invalid conversation lookup."), { code: "runs_response_invalid" });
+  }
+  return found;
+}
+
+/** Each session of the provider on this computer, with its `health` and
+ * whether it runs, or last ran, `this` conversation, `another` one or an
+ * `unknown` one. Null when Hmux here cannot say, or the backend is elsewhere. */
+async function localSessions({ providerId, conversationId, backend, native: { command, run = runBoundedCommand } }) {
+  if (!command || backend.profile.transport?.kind !== "local") return null;
+  const response = await run([command, "--json", "session", "conversation", conversationId, "--provider", providerId],
+    { timeoutMs: NATIVE_QUERY_TIMEOUT_MS, maxCaptureBytes: 8 * 1024 * 1024 });
+  if (response?.kind !== "success") return null;
+  try {
+    const answer = JSON.parse(response.stdout);
+    return answer?.schema === SESSIONS_SCHEMA && answer.complete === true && Array.isArray(answer.sessions)
+      ? new Map(answer.sessions.map((session) => [sessionKey(session), session])) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Who has a conversation, or null when the backend cannot say. The backend
+ * records it when something asks an Agent's Host, so it may know none or an
+ * older one; a session's own word, from Hmux on this computer, goes first.
+ * `agents` are the Agents that have it and weren't removed, `complete` whether
+ * that is all of them. `running` are the sessions that run it now, each with
+ * the Agents bound to it. Nobody can answer for an Agent that ended before
+ * anything recorded its conversation, such as one lost in a reboot:
+ * `mayHaveIt(folder)` names those that worked `here`, in that folder, and
+ * counts those `elsewhere`; `mayBe(agentId)` says whether one Agent is such. */
+export async function conversationHolders({ providerId, conversationId, backend, requestBackend, native }) {
+  const recorded = await recordedAgents({ providerId, conversationId, backend, requestBackend });
+  if (!recorded) return null;
+  const sessions = await localSessions({ providerId, conversationId, backend, native });
+  const said = (session) => session && sessions?.get(sessionKey(session));
+  const agents = new Set(recorded.agents.filter(({ session }) => said(session)?.conversation !== "another")
+    .map(({ agentId }) => agentId));
+  const observe = async (agentId) => {
+    const observed = await collectAgentRuntimeCommand({ args: ["get", agentId], resolveBackend: async () => backend, requestBackend });
+    if (!observed.ok) throw Object.assign(new Error(observed.error.message), { code: observed.error.code });
+    return observed.result;
+  };
+  const removed = async (agentId) => {
+    const { state, closedBy } = await observe(agentId);
+    return state === "closed" && closedBy === "agent_removal";
+  };
+  const running = [];
+  for (const session of sessions?.values() ?? []) {
+    if (session.conversation !== "this") continue;
+    const owners = [];
+    for (const agentId of await sessionAgentIds({ sessionId: session.sessionId, backend, requestBackend }) ?? []) {
+      if (agents.has(agentId) || !await removed(agentId)) owners.push(agentId);
+    }
+    for (const agentId of owners) agents.add(agentId);
+    if (session.health === "healthy") running.push({ sessionId: session.sessionId, agentIds: owners });
+  }
+  const unanswered = (session) => {
+    const answer = said(session);
+    return !answer || (answer.conversation === "unknown" && answer.health !== "healthy");
+  };
+  const mayHaveIt = async (folder) => {
+    const { unrecorded } = await recordedAgents({ providerId, conversationId, folder, backend, requestBackend });
+    const ended = unrecorded.agents.filter(({ session }) => unanswered(session));
+    return { here: ended.filter(({ inFolder }) => inFolder).map(({ agentId }) => agentId),
+      elsewhere: ended.filter(({ inFolder }) => !inFolder).length };
+  };
+  const mayBe = async (agentId) => {
+    const receipt = (await observe(agentId)).receipt;
+    const terminal = receipt?.authority?.interactionProfile === "native_cli" ? receipt.authority.authority : undefined;
+    return receipt?.providerId === providerId && terminal !== undefined && !receipt.providerConversationRef &&
+      unanswered({ sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
+  };
+  return { agents: [...agents], complete: recorded.complete, running, mayHaveIt, mayBe };
+}

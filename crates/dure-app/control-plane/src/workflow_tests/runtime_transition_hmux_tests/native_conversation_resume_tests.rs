@@ -308,6 +308,26 @@ impl UnseenLead {
         );
     }
 
+    /// Its Host and provider die at once, as in a reboot.
+    async fn is_lost(&self) {
+        let before = self.hmux.session(&self.session);
+        kill(&before.host_process);
+        kill(&before.provider_process);
+        RealHmux::assert_exited(&before).await;
+    }
+
+    /// It goes on as itself: the same Agent, in a new Session, on the
+    /// conversation, which the backend knows now.
+    async fn went_on(&self, resumed: &Value) {
+        let resumed = &resumed["conversationResume"];
+        assert_eq!(resumed["state"], "completed", "{resumed}");
+        assert_eq!(resumed["agentId"], self.lead.as_str());
+        assert_eq!(self.recorded().await.as_deref(), Some(CONVERSATION));
+        let current = current_generation(&self.state, &self.lead).await;
+        assert_ne!(current.session_id, self.session.session_id);
+        self.hmux.stop(&current);
+    }
+
     async fn recorded(&self) -> Option<String> {
         self.state
             .store
@@ -399,29 +419,30 @@ async fn a_lead_no_app_showed_is_known_once_it_heard_one_worker() {
     hmux.stop(&worker);
 }
 
-/// Nothing looked at its Host after it named the conversation, but the record
-/// of an exited session keeps what that Host verified.
+/// Nothing looked at its Host after it named the conversation. The Host says
+/// so while it runs, and its record once it exited.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
-async fn a_lead_that_exited_before_its_conversation_was_recorded_goes_on_as_itself() {
+async fn a_lead_whose_conversation_was_never_recorded_is_known_by_its_session() {
     let unseen = UnseenLead::start().await;
-    let UnseenLead {
-        hmux, state, lead, ..
-    } = &unseen;
     unseen.names_its_conversation();
-    unseen.exits().await;
+    let launched = unseen.hmux.requests().len();
+    let server = PublicationServer::start(Arc::clone(&unseen.state));
+    let (ok, refused) = unseen.resume(&[]).await;
+    assert!(!ok, "{refused}");
+    assert_eq!(refused["error"]["code"], "rehost_source_running");
+    assert_eq!(
+        refused["conversationResume"]["agentId"],
+        unseen.lead.as_str()
+    );
+    assert_eq!(unseen.hmux.requests().len(), launched);
     assert_eq!(unseen.recorded().await, None);
-    let server = PublicationServer::start(Arc::clone(state));
+
+    unseen.exits().await;
     let (ok, resumed) = unseen.resume(&[]).await;
     drop(server);
     assert!(ok, "{resumed}");
-    let resumed = &resumed["conversationResume"];
-    assert_eq!(resumed["state"], "completed", "{resumed}");
-    assert_eq!(resumed["agentId"], lead.as_str());
-    assert_eq!(unseen.recorded().await.as_deref(), Some(CONVERSATION));
-    let current = current_generation(state, lead).await;
-    assert_ne!(current.session_id, unseen.session.session_id);
-    hmux.stop(&current);
+    unseen.went_on(&resumed).await;
 }
 
 /// After a reboot nothing knows which conversation it ran.
@@ -429,36 +450,47 @@ async fn a_lead_that_exited_before_its_conversation_was_recorded_goes_on_as_itse
 #[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
 async fn a_lead_lost_in_a_reboot_before_its_conversation_was_recorded_is_named_not_replaced() {
     let unseen = UnseenLead::start().await;
-    let UnseenLead {
-        hmux, state, lead, ..
-    } = &unseen;
     unseen.names_its_conversation();
-    let before = hmux.session(&unseen.session);
-    kill(&before.host_process);
-    kill(&before.provider_process);
-    RealHmux::assert_exited(&before).await;
+    unseen.is_lost().await;
     assert_eq!(unseen.recorded().await, None);
-    let launched = hmux.requests().len();
-    let server = PublicationServer::start(Arc::clone(state));
+    let launched = unseen.hmux.requests().len();
+    let server = PublicationServer::start(Arc::clone(&unseen.state));
     let (ok, refused) = unseen.resume(&[]).await;
     assert!(!ok, "{refused}");
     assert_eq!(refused["error"]["code"], "conversation_agent_unrecorded");
-    assert_eq!(
-        refused["conversationResume"]["candidates"],
-        json!([{ "agentId": lead, "ended": false }])
-    );
-    assert_eq!(hmux.requests().len(), launched);
+    let candidates = refused["conversationResume"]["candidates"]
+        .as_array()
+        .unwrap();
+    assert_eq!(candidates.len(), 1, "{refused}");
+    assert_eq!(candidates[0]["agentId"], unseen.lead.as_str());
+    assert_eq!(unseen.hmux.requests().len(), launched);
 
-    // Someone who means another Agent gets one.
+    // The command it prints names the Agent, and that Agent goes on.
+    let (ok, resumed) = unseen.resume(&["--agent", unseen.lead.as_str()]).await;
+    drop(server);
+    assert!(ok, "{resumed}");
+    unseen.went_on(&resumed).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn someone_who_means_another_agent_gets_one_beside_a_lost_lead() {
+    let unseen = UnseenLead::start().await;
+    unseen.names_its_conversation();
+    unseen.is_lost().await;
+    let launched = unseen.hmux.requests().len();
+    let server = PublicationServer::start(Arc::clone(&unseen.state));
     let (ok, started) = unseen.resume(&["--new-agent"]).await;
     drop(server);
     assert!(ok, "{started}");
     let started = &started["conversationResume"];
     assert_eq!(started["state"], "completed", "{started}");
-    assert_ne!(started["agentId"], lead.as_str());
-    assert_eq!(hmux.requests().len(), launched + 1);
+    assert_ne!(started["agentId"], unseen.lead.as_str());
+    assert_eq!(unseen.hmux.requests().len(), launched + 1);
     let another = AgentIdV1::new(started["agentId"].as_str().unwrap()).unwrap();
-    hmux.stop(&current_generation(state, &another).await);
+    unseen
+        .hmux
+        .stop(&current_generation(&unseen.state, &another).await);
 }
 
 /// Ends one process this fixture's own Host recorded.

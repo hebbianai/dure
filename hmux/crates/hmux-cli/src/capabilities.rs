@@ -136,6 +136,7 @@ mod tests {
             "managed_rehost_operation_reconcile_v1",
             "managed_rehost_operation_start_v1",
             "managed_rehost_host_absent_start_v1",
+            "conversation_sessions_v1",
             "managed_rehost_replacement_start_v1",
             "managed_rehost_operation_source_lookup_v1",
             "semantic_command_input_v1",
