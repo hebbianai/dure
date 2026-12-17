@@ -247,6 +247,44 @@ describe("needsYou", () => {
 		expect(cardsOf([session("crashed", "exited", { ready: false, failure: exitOf("crashed") })])[0].server).toBeUndefined();
 	});
 
+	/** #2014: an agent on one of this phone's own servers, which no computer
+	 * lists, carries the server's exit record in the phone's own listing, and
+	 * a server whose `hmux` predates the record sends none. */
+	it("lists an agent on the phone's own server that exited on its own, from that server's listing", () => {
+		const own = (id: string, failure?: ReturnType<typeof exitOf>) => ({
+			serverId: "srv-1",
+			serverLabel: "Build box",
+			reachable: true,
+			session: {
+				session_id: id,
+				session_name: `Agent ${id}`,
+				workspace_id: "build",
+				session_class: "managed",
+				lifecycle: "exited",
+				provider_id: "claude",
+				runner_principal: "dev",
+				runner_instance: "runner",
+				channel_epoch: "1",
+				host_instance_id: "host",
+				terminal_epoch: `epoch-${id}`,
+				capabilities: [],
+				ready: false,
+				...(failure ? { failure } : {}),
+			},
+		});
+		const phoneOnly: CensusModel = {
+			...model([]),
+			hubs: [],
+			layout: { desktop_order: [], placements: {} },
+			census: [own("crashed", exitOf("crashed")), own("signed-out", exitOf("signed-out", "provider_exited_at_sign_in")), own("older")],
+		};
+		const cards = needsYou(homeRows(phoneOnly, now).rows);
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind, card.server])).toEqual([
+			["crashed", "unexpected_exit", "Build box"],
+			["signed-out", "sign_in_exit", "Build box"],
+		]);
+	});
+
 	it("leaves out agents that cannot be opened now", () => {
 		expect(cardsOf([session("gone", "blocked", { ready: false })])).toEqual([]);
 		expect(cardsOf([session("offline", "blocked")], false)).toEqual([]);

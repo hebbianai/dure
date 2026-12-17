@@ -627,6 +627,7 @@ mod tests {
             host_instance_id: "host-1".into(),
             terminal_epoch: "terminal-1".into(),
             capabilities: Vec::new(),
+            failure: None,
         }
     }
 

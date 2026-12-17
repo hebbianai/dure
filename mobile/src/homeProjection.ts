@@ -53,7 +53,7 @@ import { hostGroupId } from "./hostAccounts";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
-import type { HubProbeSession } from "./ipc";
+import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
 export interface HomeRow extends SpacesFacetSource {
@@ -340,9 +340,9 @@ export function recentlyFinished(
  * The Host's record of this session's unexpected exit, if it describes the
  * process running now. The shared authority makes that call
  * (`currentEpochFailure`); the session and workspace are the row's own, since
- * the computer copied the record from the same session.
+ * the server or the computer copied the record from the same session.
  */
-function currentFailure(session: HubProbeSession): NeedsPersonFailure | undefined {
+function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined {
 	const failure = session.failure;
 	if (!failure) return undefined;
 	return currentEpochFailure({
@@ -534,7 +534,9 @@ function homeViews(
 		// the limit resets needs no one, as on the desktop.
 		const need = needsPersonOf({
 			displayState: presentation?.displayState,
-			failure: failures.get(row.key),
+			// A computer's word first, as for the rest; else the server's own,
+			// for a row only this phone's SSH listing brings.
+			failure: failures.get(row.key) ?? currentFailure(source.session),
 			waitingSinceMs: presentation?.activityAt,
 			continuesAtMs: presentation?.continuesAtMs,
 		});
