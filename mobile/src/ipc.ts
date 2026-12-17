@@ -11,7 +11,7 @@ import type { ServerEntry } from "./servers";
 import type { HostAccount } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
@@ -211,12 +211,12 @@ export interface ConversationCursor {
 }
 
 /** Rust `HubConversationTranscriptResult`. A refusal is an answer, not an error. */
-export interface ConversationTranscriptAnswer {
+export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   /** `appended`: the entries follow the ones the echoed cursor's answer held. */
   outcome: "transcript" | "unchanged" | "appended" | "refused";
   provider?: string | null;
   conversation_id?: string | null;
-  /** Oldest first. Empty unless `outcome` is `transcript`. */
+  /** Oldest first. Empty unless `outcome` is `transcript` or `appended`. */
   entries: ConversationEntry[];
   final_response?: string | null;
   /** Nothing older was left out. */
@@ -637,13 +637,12 @@ export interface HubProbeSession extends RemoteSession {
    * Hosts that predate it and for agents that take input only when idle.
    */
   prompt_while_working?: boolean;
-  /**
-   * The computer takes pictures with a prompt for this session
-   * (`AgentPromptV2`). Missing from older computers.
-   */
+  /** The computer takes pictures with a prompt for this session (`AgentPromptV2`). Missing from older computers. */
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
+  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
+  last_conversation?: boolean;
   box_id: string;
   box_label: string;
 }

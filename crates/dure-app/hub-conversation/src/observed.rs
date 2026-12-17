@@ -114,6 +114,23 @@ impl ObservedAgent {
         }
     }
 
+    /// What a session whose Host ended is read from (#844): the conversation
+    /// the host recorded for its agent on that last Host generation, with no
+    /// runtime. Nothing moves in it, so every read of it is whole.
+    #[must_use]
+    pub fn ended(terminal_epoch: &str, provider_id: &str, conversation_id: String) -> Self {
+        Self {
+            terminal_epoch: terminal_epoch.to_string(),
+            conversation: Some(ObservedConversation {
+                provider_id: provider_id.to_string(),
+                conversation_id,
+                // No provider reports anything once its Host ended.
+                reported_by_provider: false,
+            }),
+            runtime: None,
+        }
+    }
+
     /// The provider and conversation the Host reports the agent on.
     #[must_use]
     pub fn conversation_ids(&self) -> Option<(&str, &str)> {

@@ -280,12 +280,125 @@ async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
     hosted.end().await;
 }
 
+/// With no app running, an agent whose session ended is still read on the
+/// phone (#844): the backend's hub offers its last conversation and answers
+/// it from the conversation the agent's binding records for that Host
+/// generation, once no Host reports one. It takes no prompt.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn phone_hub_reads_an_ended_agents_last_conversation_with_no_app() {
+    let agent = AgentIdV1::new("agent-ended").unwrap();
+    let hosted = hosted_with(
+        |root| {
+            format!(
+                "#!/bin/sh\nexec cat > '{}'\n",
+                root.join("typed-into-claude").display()
+            )
+        },
+        Some(&agent),
+    )
+    .await;
+    let running = hosted.entry().await;
+    assert!(running.conversation && !running.last_conversation);
+
+    hosted.hmux.stop(&hosted.source);
+    let ended = hosted.entry().await;
+    assert_eq!(ended.lifecycle, "exited");
+    assert!(ended.last_conversation && !ended.conversation);
+    let transcript: HubConversationTranscriptResult = hosted
+        .phone
+        .ask(HubRequest::ConversationTranscriptV1 {
+            box_id: ended.box_id.clone(),
+            workspace_id: ended.workspace_id.clone(),
+            session_id: ended.session_id.clone(),
+            limit: Some(50),
+            after: None,
+        })
+        .await;
+    assert_eq!(
+        transcript.outcome,
+        TranscriptOutcome::Transcript,
+        "{transcript:?}"
+    );
+    assert_eq!(transcript.conversation_id.as_deref(), Some(CONVERSATION));
+    assert_eq!(transcript.entries.len(), 2);
+    assert_eq!(
+        transcript.final_response.as_deref(),
+        Some("The menu is fixed.")
+    );
+
+    let prompt: HubAgentPromptResult = hosted
+        .phone
+        .ask(HubRequest::AgentPromptV1 {
+            box_id: ended.box_id.clone(),
+            workspace_id: ended.workspace_id.clone(),
+            session_id: ended.session_id.clone(),
+            text: "Are you still there?".into(),
+            expected_terminal_epoch: ended.terminal_epoch.clone(),
+            expected_conversation_id: Some(CONVERSATION.into()),
+        })
+        .await;
+    assert_eq!(prompt.state, AgentPromptState::Refused, "{prompt:?}");
+    hosted.end().await;
+}
+
+/// The hub reads an ended session's conversation from the binding of the one
+/// Agent on that exact Host generation (#844): another generation of the
+/// session, or a session no Agent is bound to, has none, and records that
+/// cannot be read say so rather than reading as none.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ended_sessions_record_is_the_binding_of_its_exact_generation() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let source = WorkflowSessionGenerationV1 {
+        session_id: "session-ended".into(),
+        workspace_id: "workspace-1".into(),
+        provider_id: ProviderIdV1::new("claude").unwrap(),
+        runner_principal: "local-user".into(),
+        runner_instance: "runner-1".into(),
+        channel_epoch: "3".into(),
+        host_instance_id: "host-1".into(),
+        terminal_epoch: "terminal-1".into(),
+    };
+    bind_source(&state, &AgentIdV1::new("agent-ended").unwrap(), &source).await;
+    let generation = |terminal_epoch: &str, session_id: &str| hmux_client::SessionFence {
+        workspace_id: source.workspace_id.clone(),
+        session_id: session_id.into(),
+        runner_principal: source.runner_principal.clone(),
+        runner_instance: source.runner_instance.clone(),
+        channel_epoch: 3,
+        host_instance_id: source.host_instance_id.clone(),
+        terminal_epoch: terminal_epoch.into(),
+    };
+    let state = Arc::new(state);
+    let records = crate::phone_hub::PhoneHubService::recorded_conversations(Arc::downgrade(&state));
+    let closing = crate::phone_hub::PhoneHubService::recorded_conversations(std::sync::Weak::new());
+    let [ended, other_generation, unbound] = [
+        generation("terminal-1", "session-ended"),
+        generation("terminal-2", "session-ended"),
+        generation("terminal-1", "session-other"),
+    ];
+    let (ended, other_generation, unbound, unread) = tokio::task::spawn_blocking(move || {
+        (
+            records.recorded(&ended),
+            records.recorded(&other_generation),
+            records.recorded(&unbound),
+            closing.recorded(&ended),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(ended, Ok(Some(CONVERSATION.to_string())));
+    assert_eq!(other_generation, Ok(None));
+    assert_eq!(unbound, Ok(None));
+    assert!(unread.is_err(), "{unread:?}");
+}
+
 /// A backend hosting the phone hub with no app, beside a real Hmux Host
 /// that runs the fixture `script` writes (given the test's root) as a Claude
 /// agent on [`CONVERSATION`], and a phone paired with that hub through a
 /// real relay.
 struct Hosted {
-    _state: ServiceState,
+    _state: Arc<ServiceState>,
     hmux: RealHmux,
     source: WorkflowSessionGenerationV1,
     hub: crate::phone_hub::PhoneHubService,
@@ -295,6 +408,12 @@ struct Hosted {
 }
 
 async fn hosted(script: impl FnOnce(&Path) -> String) -> Hosted {
+    hosted_with(script, None).await
+}
+
+/// [`hosted`], with `agent` bound to the session on [`CONVERSATION`] in the
+/// backend's records, which its hub then reads.
+async fn hosted_with(script: impl FnOnce(&Path) -> String, agent: Option<&AgentIdV1>) -> Hosted {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     write_fixture_executable(root.path().join("claude-fixture"), script(root.path()));
     let home = root.path().join("home");
@@ -320,6 +439,10 @@ async fn hosted(script: impl FnOnce(&Path) -> String) -> Hosted {
         false,
         Some(CONVERSATION),
     );
+    if let Some(agent) = agent {
+        bind_source(&state, agent, &source).await;
+    }
+    let state = Arc::new(state);
 
     // The backend's DURE_HOME, which holds its database, always exists.
     let dure_home = hmux.root.join("dure-home");
@@ -335,7 +458,11 @@ async fn hosted(script: impl FnOnce(&Path) -> String) -> Hosted {
         ensure_backend_root(&dure_home).unwrap(),
         "native-test",
     );
-    hub.host(std::sync::Weak::new()).await.unwrap();
+    let backend = match agent {
+        Some(_) => Arc::downgrade(&state),
+        None => std::sync::Weak::new(),
+    };
+    hub.host(backend).await.unwrap();
     turn_on(&hub, &relay()).await;
     let phone = Phone::pair(&hub).await;
     Hosted {

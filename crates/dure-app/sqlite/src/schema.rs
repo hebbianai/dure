@@ -2113,6 +2113,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_read_marks::CREATE_READ_MARKS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -3670,6 +3671,21 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     81,
                     &statements,
                     "migrate_v80_to_v81",
+                )
+                .await?;
+            }
+            81 => {
+                // How far the person has read each Agent's results, which
+                // the desktop and the phone share (#2056). An older host
+                // cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    81,
+                    82,
+                    &[crate::agent_read_marks::CREATE_READ_MARKS],
+                    "migrate_v81_to_v82",
                 )
                 .await?;
             }

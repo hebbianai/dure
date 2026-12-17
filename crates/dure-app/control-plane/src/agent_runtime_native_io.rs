@@ -193,7 +193,7 @@ pub(super) async fn dispatch(
     }
 }
 
-fn authority_fence(
+pub(crate) fn authority_fence(
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<SessionFence, BackendDispatchError> {
     Ok(SessionFence {

@@ -15,6 +15,7 @@ import {
   type AttentionBump,
   useAgentAttention,
 } from "@/lib/agents/agentAttentionStore";
+import type { AgentTurns } from "@/lib/agents/agentReadMarks";
 import {
   type AgentDisplayState,
   type AgentTierInputs,
@@ -72,6 +73,10 @@ export interface AttentionResolution {
   approvalSignatures: Map<string, string>;
   /** agentId → 마지막으로 관측한 host 완료 카운터 (다음 라운드 입력) */
   turnCompletedCounts: Map<string, string>;
+  /** agentId → the count its runtime numbers its finished turns in now and
+   *  how many it finished there, as this round reads them: what the person
+   *  reads through when they look at the agent. */
+  turns: Record<string, AgentTurns>;
   /** agentId → when this window saw the current wait for a human begin
    *  (next round's input). Absent when the wait began unobserved. Presentation
    *  only — ordering and an elapsed label; unread stays on the monotonic
@@ -128,12 +133,15 @@ export function deriveAttentionResolution(
     waitingSince?: ReadonlyMap<string, number>;
     /** The sign-out episodes this window watched up to the last round. */
     signOutsSeen?: ReadonlyMap<string, SignOutSighting>;
+    /** Each agent's turn count as the last round read it. */
+    turns?: Readonly<Record<string, AgentTurns>>;
     /** Wall-clock time of this round, stamped on episodes it sees happen. */
     nowMs?: number;
   },
 ): AttentionResolution {
   const displayStates: Record<string, AgentDisplayState> = {};
   const switchingAccount: Record<string, true> = {};
+  const turns: Record<string, AgentTurns> = {};
   const bumps: AttentionBump[] = [];
   const consumedArms: string[] = [];
   const heldSignOuts: string[] = [];
@@ -157,6 +165,10 @@ export function deriveAttentionResolution(
         : source.tiers;
     const next = resolveAgentState(tiers);
     displayStates[source.agentId] = next;
+    // A reading that drops out for a moment keeps the count it showed, as
+    // the completion counter does.
+    const counted = agentTurns(source) ?? options?.turns?.[source.agentId];
+    if (counted) turns[source.agentId] = counted;
     // The display state decides: an agent read as exited or unobserved says
     // nothing about a move.
     const recovery = next === "connecting" ? signOutRecovery(tiers) : undefined;
@@ -297,8 +309,34 @@ export function deriveAttentionResolution(
     ...(recheckAtMs === undefined ? {} : { recheckAtMs }),
     approvalSignatures,
     turnCompletedCounts,
+    turns,
     waitingSince,
   };
+}
+
+/** The count the agent's runtime numbers its finished turns in, and how many
+ *  it finished there, while its reading names both. */
+function agentTurns(source: AgentAttentionSource): AgentTurns | undefined {
+  const hmux = source.tiers.hmux;
+  const completed = Number(hmux?.turnCompletedCount);
+  return hmux?.terminalEpoch && Number.isSafeInteger(completed) && completed >= 0
+    ? { terminalEpoch: hmux.terminalEpoch, completed }
+    : undefined;
+}
+
+function sameTurns(
+  left: Readonly<Record<string, AgentTurns>>,
+  right: Readonly<Record<string, AgentTurns>>,
+): boolean {
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every(
+      (agentId) =>
+        left[agentId].terminalEpoch === right[agentId]?.terminalEpoch &&
+        left[agentId].completed === right[agentId]?.completed,
+    )
+  );
 }
 
 /** The sign-out episode the agent's running Host reports, kept from the
@@ -464,6 +502,7 @@ export function installAgentAttentionWatch(): () => void {
         turnCompletedCounts,
         waitingSince,
         signOutsSeen,
+        turns: attention.turns,
         nowMs,
       },
     );
@@ -494,9 +533,11 @@ export function installAgentAttentionWatch(): () => void {
       attention.switchingAccount,
       resolution.switchingAccount,
     );
+    const turnsChanged = !sameTurns(attention.turns, resolution.turns);
     const changed =
       waitsChanged ||
       switchingChanged ||
+      turnsChanged ||
       resolution.bumps.length > 0 ||
       resolution.consumedArms.length > 0 ||
       prevKeys.length !== Object.keys(resolution.displayStates).length ||
@@ -510,6 +551,7 @@ export function installAgentAttentionWatch(): () => void {
         ...(switchingChanged
           ? { switchingAccount: resolution.switchingAccount }
           : {}),
+        ...(turnsChanged ? { turns: resolution.turns } : {}),
       });
     }
   };

@@ -1,7 +1,7 @@
 /* The chat of a chat-owned agent (`agentChatView.ts`). It reuses the session
- * chat's surface (`chatView.css`) and adds what only a chat-owned agent has:
- * tool rows by name, status rows, failed turns, request cards and a stop
- * button. */
+ * chat's surface (`chatView.css`), its tool runs among them, and adds what
+ * only a chat-owned agent has: status rows, failed turns, request cards and a
+ * stop button. */
 
 .agent-chat__older {
   align-self: center;
@@ -12,27 +12,6 @@
   background: none;
   color: var(--muted-foreground);
   font: 500 calc(13 * var(--type))/1.385 var(--font-ui);
-}
-
-/* A tool call is one quiet line: what ran and how it went, never its input. */
-.agent-chat__tool {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  color: var(--muted-foreground);
-  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
-}
-
-.agent-chat__tool-name {
-  overflow: hidden;
-  font-family: var(--font-mono, ui-monospace, monospace);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agent-chat__tool--failed .agent-chat__tool-state {
-  color: var(--error);
 }
 
 .agent-chat__status-row,

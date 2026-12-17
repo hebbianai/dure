@@ -446,6 +446,7 @@ fn kept_presentation(presentation: &SessionPresentation) -> SessionPresentation 
         switching_account: _,
         terminal_dialog: _,
         held_prompts: _,
+        read: _,
     } = presentation.clone();
     SessionPresentation {
         pinned,

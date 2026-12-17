@@ -3,7 +3,9 @@
  * instead of one row per call. Categories are keyed by the same provider tool
  * vocabulary `presentToolRow` understands; the component owns localization.
  * File categories count DISTINCT files — repeated edits of one file are the
- * common agent pattern and must not overstate ("edited 3 files"). */
+ * common agent pattern and must not overstate ("edited 3 files"). A call
+ * without an input counts on its own: the phone, which never receives one,
+ * words its counts as calls (`mobile/src/chatToolRun.ts`). */
 export type ToolBurstCategory = "read" | "edit" | "run" | "search" | "other";
 
 interface ToolBurstPart {

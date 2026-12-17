@@ -43,7 +43,7 @@ import {
   shownItems,
   statusKey,
   timelineFailure,
-  toolStateKey,
+  toolRunCall,
   turnFailures,
 } from "./agentChat";
 import { parseAgentApprovalRequest } from "@/lib/agents/approvalRequest";
@@ -53,6 +53,8 @@ import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow } from "./chatMessageRow";
 import { noticeRow } from "./chatNoticeRow";
 import { summaryRow } from "./chatSummaryRow";
+import { gatherToolRuns, isToolRun } from "./chatTools";
+import { toolRunRow } from "./chatToolRun";
 import { element, glyph, loader, withMessageLang } from "./dom";
 import { createHubWatch } from "./hubWatch";
 import { t } from "./i18n";
@@ -176,16 +178,6 @@ function itemRow(item: AgentChatItem, context: ItemRowContext): LogRow | undefin
         return item.held ? queuedLook(message, t("agentChat.held")) : message;
       });
     }
-    case "tool":
-      return row(() => {
-        // By name and state only: the input stays on the computer.
-        const tool = element("div", `agent-chat__tool agent-chat__tool--${item.state}`);
-        tool.append(
-          element("span", "agent-chat__tool-name", item.name),
-          element("span", "agent-chat__tool-state", t(toolStateKey(item.state))),
-        );
-        return tool;
-      });
     case "status":
       return row(() =>
         failure ? failureRow(failure, recover) : element("p", "agent-chat__status-row", t(statusKey(item.state))),
@@ -263,8 +255,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
   send.setAttribute("aria-label", t("chat.composer.send"));
 
   let rowsDrawn = "";
-  // The summaries the person opened, by sequence.
-  const openedSummaries = new Set<string>();
+  // The rows the person opened (a summary, a run of tools), by key.
+  const openedRows = new Set<string>();
   const paintRows = () => {
     older.hidden = timeline?.older == null;
     older.disabled = loadingOlder;
@@ -282,7 +274,8 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     const failures = timeline ? turnFailures(timeline) : new Map<number, AgentChatTurnFailure>();
     frame.keepPlace(() =>
       frame.showRows(
-        shownItems(timeline?.items ?? []).flatMap((item) => {
+        gatherToolRuns(shownItems(timeline?.items ?? []), toolRunCall).flatMap((item) => {
+          if (isToolRun(item)) return [toolRunRow(item, openedRows)];
           const sequence = item.kind === "status" ? item.sequence : undefined;
           const failed = sequence === undefined ? undefined : failures.get(sequence);
           // Nothing to offer while a message is on its way, or once it was
@@ -290,7 +283,7 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
           const quiet = sending !== undefined || sequence === retried;
           const row = itemRow(item, {
             copyText: options.copyText,
-            opened: openedSummaries,
+            opened: openedRows,
             failure: failed && quiet ? { ...failed, recoveries: [] } : failed,
             recover: (recovery) => {
               if (sequence !== undefined) recover(sequence, recovery);
@@ -699,8 +692,9 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
 }
 
 /**
- * The screen of a chat-owned agent: a header and its chat, nothing else.
- * There is no terminal tab — the agent has no terminal.
+ * The screen of an agent that is its chat alone: a header and its chat,
+ * nothing else (`chatOnlyScreen.ts`). There is no terminal tab — a chat-owned
+ * agent has no terminal, and an ended agent's is gone.
  */
 export function renderAgentChatScreen(
   model: { readonly title: string; readonly machine: string },

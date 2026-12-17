@@ -1,7 +1,8 @@
 /**
  * The messages of an agent's conversation, as the paired computer or a
  * server's gateway sends them (Rust `ConversationEntry`,
- * `dure_hub_protocol::conversation`), oldest first.
+ * `dure_hub_protocol::conversation`), oldest first, and the tool calls
+ * between them (Rust `ConversationTool`).
  */
 
 /** One message. */
@@ -81,4 +82,31 @@ export interface ConversationImage {
   attached?: true;
   /** What the phone calls a picture attached as a file (`ChatFile.label`); never sent. */
   label?: string;
+}
+
+/**
+ * Rust `ConversationTool`: one tool call between the messages, by name and
+ * state only; its input and output stay on the computer (#2015). Checked
+ * where the chat reads it (`chatTools.ts`).
+ */
+interface ConversationTool {
+  /** How many of the answer's entries come before it. */
+  after_entries: number;
+  id: string;
+  name: string;
+  state: string;
+}
+
+/** Rust `ConversationToolResult`: how a call an earlier answer holds ended. */
+interface ConversationToolResult {
+  id: string;
+  state: string;
+}
+
+/** The tool calls a transcript answer carries beside its entries. */
+export interface ConversationToolsWire {
+  /** The tool calls between the entries; absent from older computers and servers. */
+  tools?: ConversationTool[];
+  /** In an `appended` answer: how calls the answers before it hold ended. */
+  tool_results?: ConversationToolResult[];
 }

@@ -357,3 +357,29 @@ fn one_place_of_a_record_answers_its_bytes_or_unavailable() {
         HubConversationImageResult::unavailable()
     );
 }
+
+/// A call reaches the phone by its place, id, name and state; its input
+/// stays on the computer.
+#[test]
+fn a_tool_call_reaches_the_phone_without_its_input() {
+    let call = ProviderToolCall {
+        after_entries: 3,
+        call_id: "toolu_1".into(),
+        name: "Bash".into(),
+        state: ProviderToolState::Failed,
+        input: json!({"command": "cat ~/.ssh/id_ed25519"}),
+    };
+    let tool = conversation_tool(call);
+    assert_eq!(tool.after_entries, 3);
+    assert_eq!(tool.id, "toolu_1");
+    assert_eq!(tool.name, "Bash");
+    assert_eq!(tool.state, AgentChatToolState::Failed);
+    assert!(!serde_json::to_string(&tool).unwrap().contains("ssh"));
+
+    let ended = conversation_tool_result(ProviderToolResult {
+        call_id: "toolu_0".into(),
+        state: ProviderToolState::Canceled,
+    });
+    assert_eq!(ended.id, "toolu_0");
+    assert_eq!(ended.state, AgentChatToolState::Canceled);
+}

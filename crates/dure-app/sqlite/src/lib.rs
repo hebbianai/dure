@@ -38,6 +38,7 @@ mod agent_goals;
 mod agent_manager_choices;
 mod agent_person_inputs;
 mod agent_queue;
+mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
 mod agent_runtime_checkout;

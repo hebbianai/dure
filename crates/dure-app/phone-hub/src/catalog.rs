@@ -17,6 +17,7 @@
 //! 만들어야 Host 가 받아들이고, Host 가 교체되면 값이 움직여 낡은 시도가
 //! 거부된다. 빼면 폰은 붙을 수 없다.
 
+use super::host::RecordedConversations;
 use hmux_client::SessionDescriptor;
 
 // 나가는 문서의 **모양**은 `dure-hub-protocol` 이 소유한다. 폰이 같은 모양을
@@ -33,11 +34,15 @@ pub use dure_hub_protocol::catalog::{
 /// `String` 으로 복사하는 이유: 이 문서는 여러 상자의 결과를 모아 만들어지고,
 /// 원본 서술자는 각 상자의 응답과 함께 사라진다. 빌림으로 두면 수명이 그 응답에
 /// 묶여 합치는 쪽이 복잡해진다.
+///
+/// `recorded` is what this box's host records of its agents' conversations:
+/// with it, an ended agent offers its last conversation.
 #[must_use]
 pub fn entry_from(
     descriptor: &SessionDescriptor,
     box_id: &str,
     box_label: &str,
+    recorded: Option<&dyn RecordedConversations>,
 ) -> HubCatalogEntry {
     HubCatalogEntry {
         session_id: descriptor.session_id.clone(),
@@ -82,6 +87,12 @@ pub fn entry_from(
             &descriptor.lifecycle,
         ),
         paste_images: super::session_file::offers_paste_images(&descriptor.lifecycle),
+        last_conversation: super::conversation::offers_last_conversation(
+            &descriptor.session_class,
+            &descriptor.provider_id,
+            &descriptor.lifecycle,
+            recorded,
+        ),
         // Only what the phone's needs-person authority reads: the summary
         // prose, the exit details and the correlation id stay here.
         failure: descriptor
@@ -122,21 +133,55 @@ mod tests {
     use crate::test_hub::descriptor;
 
     /// A chat is offered only for a running managed agent this desktop can
-    /// serve: an exited one would be refused, and a shell has no
+    /// serve: an exited one takes no prompt, and a shell has no
     /// conversation.
     #[test]
     fn only_a_running_managed_agent_offers_a_conversation() {
         let mut managed = descriptor();
         managed.session_class = hmux_client::SessionClass::Managed;
         managed.provider_id = "claude".into();
-        assert!(entry_from(&managed, "this-laptop", "이 노트북").conversation);
+        assert!(entry_from(&managed, "this-laptop", "이 노트북", None).conversation);
 
         let mut exited = managed.clone();
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").conversation);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).conversation);
 
         // The fixture is a standalone session.
-        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").conversation);
+        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북", None).conversation);
+    }
+
+    /// The records of a host that keeps none.
+    struct Records;
+
+    impl RecordedConversations for Records {
+        fn recorded(&self, _: &hmux_client::SessionFence) -> Result<Option<String>, String> {
+            unreachable!("the catalog never reads a record")
+        }
+    }
+
+    /// An ended agent offers its last conversation only on a box whose host
+    /// records the conversations its agents were on, and without reading the
+    /// record: the read itself says whether there is one. A running agent
+    /// offers its chat instead, and a shell never had a conversation.
+    #[test]
+    fn an_ended_agent_offers_its_last_conversation_where_the_host_records_it() {
+        let mut ended = descriptor();
+        ended.session_class = hmux_client::SessionClass::Managed;
+        ended.provider_id = "codex".into();
+        ended.lifecycle = hmux_client::SessionLifecycle::Exited;
+        let records: Option<&dyn RecordedConversations> = Some(&Records);
+        let offered = entry_from(&ended, "this-laptop", "이 노트북", records);
+        assert!(offered.last_conversation);
+        assert!(!offered.conversation);
+        assert!(!entry_from(&ended, "this-laptop", "이 노트북", None).last_conversation);
+
+        let mut running = ended.clone();
+        running.lifecycle = hmux_client::SessionLifecycle::Ready;
+        assert!(!entry_from(&running, "this-laptop", "이 노트북", records).last_conversation);
+
+        let mut shell = descriptor();
+        shell.lifecycle = hmux_client::SessionLifecycle::Exited;
+        assert!(!entry_from(&shell, "this-laptop", "이 노트북", records).last_conversation);
     }
 
     /// Background work is read from Claude Code's records only, so only a
@@ -146,17 +191,17 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        assert!(entry_from(&claude, "this-laptop", "이 노트북").background_work);
+        assert!(entry_from(&claude, "this-laptop", "이 노트북", None).background_work);
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        let codex = entry_from(&codex, "this-laptop", "이 노트북");
+        let codex = entry_from(&codex, "this-laptop", "이 노트북", None);
         assert!(codex.conversation);
         assert!(!codex.background_work);
 
         let mut exited = claude.clone();
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").background_work);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).background_work);
     }
 
     /// Every chat this desktop serves follows its transcript while the agent
@@ -167,16 +212,16 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        assert!(entry_from(&claude, "this-laptop", "이 노트북").conversation_watch);
+        assert!(entry_from(&claude, "this-laptop", "이 노트북", None).conversation_watch);
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        assert!(entry_from(&codex, "this-laptop", "이 노트북").conversation_watch);
+        assert!(entry_from(&codex, "this-laptop", "이 노트북", None).conversation_watch);
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").conversation_watch);
-        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").conversation_watch);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).conversation_watch);
+        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북", None).conversation_watch);
     }
 
     /// Every chat this desktop serves takes pictures with a prompt, where the
@@ -188,18 +233,18 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        let offered = entry_from(&claude, "this-laptop", "이 노트북").prompt_images;
+        let offered = entry_from(&claude, "this-laptop", "이 노트북", None).prompt_images;
         assert_eq!(offered, cfg!(unix));
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        let offered = entry_from(&codex, "this-laptop", "이 노트북").prompt_images;
+        let offered = entry_from(&codex, "this-laptop", "이 노트북", None).prompt_images;
         assert_eq!(offered, cfg!(unix));
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").prompt_images);
-        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북").prompt_images);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).prompt_images);
+        assert!(!entry_from(&descriptor(), "this-laptop", "이 노트북", None).prompt_images);
     }
 
     /// A picture pasted into any running session's terminal is saved here,
@@ -210,13 +255,13 @@ mod tests {
     fn a_running_session_offers_to_save_a_pasted_picture() {
         let shell = descriptor();
         assert_eq!(
-            entry_from(&shell, "this-laptop", "이 노트북").paste_images,
+            entry_from(&shell, "this-laptop", "이 노트북", None).paste_images,
             cfg!(unix)
         );
 
         let mut exited = shell;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").paste_images);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).paste_images);
     }
 
     /// Approvals are answered from the chat only where this desktop knows the
@@ -226,15 +271,15 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        assert!(entry_from(&claude, "this-laptop", "이 노트북").approval_answer);
+        assert!(entry_from(&claude, "this-laptop", "이 노트북", None).approval_answer);
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        assert!(!entry_from(&codex, "this-laptop", "이 노트북").approval_answer);
+        assert!(!entry_from(&codex, "this-laptop", "이 노트북", None).approval_answer);
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").approval_answer);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).approval_answer);
     }
 
     /// A prompt during a turn is offered only where the provider's prompt
@@ -246,22 +291,22 @@ mod tests {
         let mut claude = descriptor();
         claude.session_class = hmux_client::SessionClass::Managed;
         claude.provider_id = "claude".into();
-        let older_host = entry_from(&claude, "this-laptop", "이 노트북");
+        let older_host = entry_from(&claude, "this-laptop", "이 노트북", None);
         assert!(older_host.conversation);
         assert!(!older_host.prompt_while_working);
 
         claude
             .capabilities
             .push(hmux_client::AGENT_PROMPT_WHILE_WORKING_CAPABILITY.into());
-        assert!(entry_from(&claude, "this-laptop", "이 노트북").prompt_while_working);
+        assert!(entry_from(&claude, "this-laptop", "이 노트북", None).prompt_while_working);
 
         let mut codex = claude.clone();
         codex.provider_id = "codex".into();
-        assert!(!entry_from(&codex, "this-laptop", "이 노트북").prompt_while_working);
+        assert!(!entry_from(&codex, "this-laptop", "이 노트북", None).prompt_while_working);
 
         let mut exited = claude;
         exited.lifecycle = hmux_client::SessionLifecycle::Exited;
-        assert!(!entry_from(&exited, "this-laptop", "이 노트북").prompt_while_working);
+        assert!(!entry_from(&exited, "this-laptop", "이 노트북", None).prompt_while_working);
     }
 
     /// The Host's record of a provider that exited on its own reaches the
@@ -270,7 +315,7 @@ mod tests {
     #[test]
     fn an_exit_the_host_recorded_travels_as_its_summary() {
         assert_eq!(
-            entry_from(&descriptor(), "this-laptop", "이 노트북").failure,
+            entry_from(&descriptor(), "this-laptop", "이 노트북", None).failure,
             None
         );
 
@@ -290,7 +335,7 @@ mod tests {
             retry_posture: "manual".into(),
             provider_diagnostic: None,
         });
-        let entry = entry_from(&exited, "this-laptop", "이 노트북");
+        let entry = entry_from(&exited, "this-laptop", "이 노트북", None);
         assert_eq!(
             entry.failure,
             Some(SessionFailureSummary {
@@ -310,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_session_carries_the_coordinates_a_phone_needs_to_attach() {
-        let entry = entry_from(&descriptor(), "this-laptop", "이 노트북");
+        let entry = entry_from(&descriptor(), "this-laptop", "이 노트북", None);
 
         // fence 성분이 전부 있어야 폰이 expected_fence 를 만들 수 있다.
         assert_eq!(entry.runner_instance, "runner_1");
@@ -332,7 +377,7 @@ mod tests {
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
             push_registration: None,
-            sessions: vec![entry_from(&descriptor(), "this-laptop", "이 노트북")],
+            sessions: vec![entry_from(&descriptor(), "this-laptop", "이 노트북", None)],
             unreachable: Vec::new(),
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
@@ -370,7 +415,7 @@ mod tests {
         let mut source = descriptor();
         source.session_name = None;
 
-        let entry = entry_from(&source, "b", "B");
+        let entry = entry_from(&source, "b", "B", None);
 
         assert_eq!(entry.session_name, None);
         assert_eq!(entry.session_id, "standalone_abc");

@@ -6,6 +6,7 @@ import {
 	restingSince,
 } from "@/lib/agents/agentIdle";
 import { isRecoveryHold } from "@/lib/agents/accountRecoveryContract";
+import { resultRead } from "@/lib/agents/agentReadMarks";
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -87,6 +88,9 @@ export interface HomeRow extends SpacesFacetSource {
 	 * computer waits on the person for that: the text is sent or cleared in
 	 * the terminal, and a reply would be held too. */
 	readonly heldPrompts?: number;
+	/** How far the person has read the agent's turns, by its computer's
+	 * backend: what was read on the computer counts here too. */
+	readonly read?: SessionPresentation["read"];
 	/**
 	 * Why only a person can move it forward, from the shared needs-person
 	 * authority; `needsPerson` is its reason, for the list's facets.
@@ -171,9 +175,8 @@ export const RECENTLY_FINISHED_LIMIT = 3;
 
 /**
  * The phone's has-a-result window: a result from the last 24 hours, measured
- * from the agent's last activity, that the person is not done with yet
- * (`seenResults.ts`). The desktop's Next up uses "not looked at yet" alone;
- * what its windows looked at stays on the desktop.
+ * from the agent's last activity, that the person is not done with yet: not
+ * read on the computer (`HomeRow.read`), nor here (`seenResults.ts`).
  */
 export const RECENTLY_FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -300,8 +303,9 @@ function reportsToAgent(view: HomeRow): boolean {
  * Read across every group and filter, as Needs you is: a result in another
  * Space is still the result the person came for (`hasResultSince`). An
  * agent's result that another agent reads (`reportsToAgent`), or that the
- * person is done with (`seen`), has no card. An agent with no answer yet
- * shows none either. Only agents whose conversation the computer serves
+ * person is done with, has no card: read on the computer, by its backend's
+ * read mark (`resultRead`), or seen here (`seen`). An agent with no answer
+ * yet shows none either. Only agents whose conversation the computer serves
  * (`conversation`) are listed: the answer is read from there.
  */
 export function recentlyFinished(
@@ -324,7 +328,8 @@ export function recentlyFinished(
 			continue;
 		const session = source.session;
 		const key = queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id);
-		if (!seenResult(seen, key, view.activityAt)) cards.push({ view, source, key });
+		if (resultRead(view.read) !== true && !seenResult(seen, key, view.activityAt))
+			cards.push({ view, source, key });
 	}
 	return cards
 		.sort(newestFirst((card) => card.view.activityAt))

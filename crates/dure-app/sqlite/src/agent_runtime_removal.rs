@@ -106,20 +106,23 @@ impl crate::SqliteDomainStore {
     }
 
     /// Called only after all frozen runtime roots and checkout cleanup finish.
+    /// The Agent's read marks go with it.
     pub async fn finish_agent_runtime_removal(
         &self,
         operation: &OperationIdV1,
         completed_at_ms: i64,
     ) -> Result<(), DomainStoreErrorV1> {
+        let mut transaction = self
+            .begin_immediate_with_retry("finish_agent_runtime_removal")
+            .await?;
         let result = sqlx::query(
             "UPDATE agent_runtime_closes SET removal_json = json_set(removal_json, '$.completedAtMs', ?2) \
              WHERE operation_id = ?1 AND state = 'stopped' AND removal_json IS NOT NULL \
              AND json_extract(removal_json, '$.completedAtMs') IS NULL",
-        ).bind(operation.as_str()).bind(completed_at_ms).execute(&self.pool).await
+        ).bind(operation.as_str()).bind(completed_at_ms).execute(&mut *transaction).await
             .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))?;
         if result.rows_affected() == 0
-            && !self
-                .agent_runtime_removal(operation)
+            && !read_on(&mut transaction, operation)
                 .await?
                 .is_some_and(|record| record.completed_at_ms.is_some())
         {
@@ -129,7 +132,11 @@ impl crate::SqliteDomainStore {
                 "runtime removal is not stopped",
             ));
         }
-        Ok(())
+        crate::agent_read_marks::forget_removed_on(&mut transaction, operation.as_str()).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx("finish_agent_runtime_removal", error))
     }
 }
 

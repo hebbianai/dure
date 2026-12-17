@@ -15,6 +15,7 @@ mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
 mod agent_provider_registry;
 mod agent_queue;
+mod agent_read_mark;
 mod agent_recovery;
 mod agent_runtime_close;
 mod agent_runtime_rehost;
@@ -106,6 +107,7 @@ pub use agent_provider_registry::{
     agent_provider_launch_prompt_is_valid,
 };
 pub use agent_queue::*;
+pub use agent_read_mark::*;
 pub use agent_recovery::*;
 pub use agent_runtime_close::*;
 pub use agent_runtime_rehost::*;

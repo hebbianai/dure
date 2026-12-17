@@ -4,7 +4,7 @@ import { defaultAgentRunName, resolveAgentRunAccount } from "./agent-run.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { runReceiptSummary } from "./run-presentation.mjs";
+import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
 import { withAgentId } from "./run-reference.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
@@ -18,11 +18,14 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * holds is refused there and that session is never stopped. The terminal
  * surface is pinned because only the Hmux create takes that reservation.
  * It runs in the project's root folder, or in the existing linked worktree
- * rooted at `worktreePath`: the folder the conversation started in. */
+ * rooted at `worktreePath`: the folder the conversation started in. Like a
+ * `dure run`, the started Agent is registered with the local app, which then
+ * lists it, and the app's record of an earlier Agent on the same conversation
+ * points to it. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
   confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
-  resolveAccount = resolveAgentRunAccount,
+  resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
@@ -44,7 +47,7 @@ export async function collectRunConversationResume({
     agentNameSupplied: agentName !== undefined,
     worktree: worktreePath === undefined ? { kind: "project_root" } : { kind: "existing_checkout_path", path: worktreePath },
     executionProfile, interactionPreference: "native_cli", providerConversationRef: conversationId,
-    idempotencyKey: requestId,
+    idempotencyKey: requestId, includePresentationProject: appAdoptsBackgroundRuns(descriptor, backend.profile),
   });
   if (preview.kind === "dure.agent_spawn.error" || !preview.receipt) {
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });
@@ -85,7 +88,11 @@ export async function collectRunConversationResume({
   const receipt = report.receipt;
   const summary = runReceiptSummary(report);
   if (receipt.state === "succeeded") {
-    return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt };
+    // A replayed plan registers too: the app keeps one record of a Run.
+    const registration = await register({ report: { kind: "dure.agent_spawn.apply", receipt },
+      profile: backend.profile, projectPath: preview.presentationProject?.root, descriptor });
+    return { ...prepared, state: "completed", execution: "completed", sessionId: summary.sessionId, receipt,
+      ...(registration ? { registration } : {}) };
   }
   const code = receipt.terminalCode ?? receipt.recovery?.error_code ?? "agent_spawn_incomplete";
   if (code === CONVERSATION_WRITER_CONFLICT) {
@@ -109,6 +116,8 @@ export function formatRunConversationResume(report) {
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
     ] : []),
     ...(report.sessionId ? [`Session: ${report.sessionId}`, `Open: dure runs open ${report.agentId} --space <space-id>`] : []),
+    ...(report.registration?.state === "failed"
+      ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
     ...(report.continuation && report.state !== "completed" ? [
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,

@@ -79,6 +79,9 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 			recoveryKept: {},
 			displayStates: {},
 			switchingAccount: {},
+			turns: {},
+			readMarks: {},
+			readMarksKnown: {},
 		});
 	});
 
@@ -278,6 +281,37 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 				.setRecoveryFacts({ waits: {}, signedOutSwitches: {}, unknown: {} }),
 		);
 		expect(wait("hmux-1")).toBeUndefined();
+	});
+
+	/** #2056: a result read on the desktop leaves the phone's Has a result:
+	 * each Agent row carries its backend's read mark in the turn count its
+	 * runtime counts now, open or unopened, once that mark is known here. */
+	it("publishes how far the person read each Agent's turns once its backend's marks are known", () => {
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const read = (key: string) => lastSent(send).placements[key].presentation?.read;
+		act(() =>
+			useAgentAttention.setState({
+				turns: { [agent.id]: { terminalEpoch: "terminal-1", completed: 3 } },
+			}),
+		);
+		// Until the backend's marks are read, the phone keeps its own record.
+		expect(read("hmux-1")).toBeUndefined();
+		act(() =>
+			useAgentAttention
+				.getState()
+				.setReadMarks(new Map([[agent.id, { "terminal-1": 2 }]])),
+		);
+		expect(read("hmux-1")).toEqual({ terminalEpoch: "terminal-1", turns: 3, readThrough: 2 });
+		act(() => useAgentAttention.getState().ack(agent.id));
+		expect(read("hmux-1")).toEqual({ terminalEpoch: "terminal-1", turns: 3, readThrough: 3 });
+
+		mocks.spaces = [{
+			key: "agent:one", kind: "term", desktopId: "work", projectName: "Dure",
+			title: "Open agent", hmuxSessionId: "hmux-1", agentId: agent.id,
+		} as (typeof mocks.spaces)[number]];
+		act(() => useStore.setState({ desktops: [{ id: "work", name: "Work" }] }));
+		expect(read("hmux-1")).toEqual({ terminalEpoch: "terminal-1", turns: 3, readThrough: 3 });
 	});
 
 	/** #1329: a phone row names the account a held agent waits for and why,

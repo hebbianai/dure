@@ -274,6 +274,47 @@
   transform: rotate(90deg);
 }
 
+/* A run of tool calls between two messages (`chatToolRun.ts`), in both chats:
+   the summary's quiet line, naming the call that runs in the voice of the
+   text and a failure in the error ink. Opened, each call by name and how it
+   went, never its input. */
+.chat__tools-live {
+  color: var(--foreground);
+}
+
+.chat__tools-failed,
+.chat__tools-call--failed .chat__tools-state {
+  color: var(--error);
+}
+
+.chat__tools-failed .chat__summary-chevron {
+  color: var(--muted-foreground);
+}
+
+.chat__tools-calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat__tools-call {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat__tools-name {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat__tools-state {
+  flex-shrink: 0;
+}
+
 /* Dure's notice: a child that asks the lead to act rings in the attention
    colour; a remote message's first line sits under who it is from, in two
    lines at most, and gives way to the whole message when the row opens. */
@@ -564,6 +605,22 @@
 /* The keys already cover the home indicator. */
 html[data-keyboard="on"] .chat__composer {
   padding-bottom: 8px;
+}
+
+/* An ended agent's conversation takes no message (#844): one quiet line
+   stands where the composer stands, as on the desktop's Work view, with the
+   status line's type. */
+.chat__closed {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  text-align: center;
 }
 
 /* One field holds the text and, at its right end, the controls and Send.
