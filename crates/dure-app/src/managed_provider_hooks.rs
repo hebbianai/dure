@@ -160,7 +160,7 @@ const ANTIGRAVITY: ExtensionLaunch = ExtensionLaunch {
         "managed-antigravity-plugin.mjs",
         include_str!("../resources/managed-antigravity-plugin.mjs"),
     ),
-    // The plugin's dure-orchestration server, which agy starts with no shell.
+    // The inbox's MCP server plugin, which agy starts with no shell.
     extension_files: &[(
         "managed-antigravity-mcp.mjs",
         include_str!("../resources/managed-antigravity-mcp.mjs"),
@@ -269,13 +269,15 @@ pub fn managed_hook_integration_v1(
                 // in, so a Session never opens an inbox whose tools agy lacks.
                 // An older channel's CLI that lacks `integration launch`
                 // fails quietly: its usage text never reaches the terminal.
-                // The hook opens the inbox before the provider starts, since
-                // a resumed conversation fires no session-start hook: input
-                // from nowhere, and the lifecycle's output, which carries the
-                // Session's capabilities, never on the terminal. A launch
-                // whose inbox did not open still starts.
+                // The hook opens the inbox as the provider starts, since a
+                // resumed conversation fires no session-start hook. It runs
+                // apart from the provider, retrying for about a minute: a
+                // restart's Session is bound to its agent only after this
+                // launch has begun. It reads nothing typed for the provider,
+                // and the lifecycle's output, which carries the Session's
+                // capabilities, never reaches the terminal.
                 (false, Some(orchestration)) => format!(
-                    "#!/bin/sh\nset -u\n{account}unset {unset}\nstatus=0\nhook=$(node {install}) || status=$?\nif [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n  export {variable}=\"$hook\"\nfi\nif [ \"$status\" -eq 0 ] && command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\n  export {orchestration}=\"$orchestration\"\n  node \"$hook\" --enroll-launch </dev/null >/dev/null || :\nfi\nexec \"$@\"\n",
+                    "#!/bin/sh\nset -u\n{account}unset {unset}\nstatus=0\nhook=$(node {install}) || status=$?\nif [ \"$status\" -eq 0 ] || [ \"$status\" -eq {HOOKS_ONLY_EXIT} ]; then\n  export {variable}=\"$hook\"\nfi\nif [ \"$status\" -eq 0 ] && command -v dure >/dev/null 2>&1 && orchestration=$(dure integration launch --provider {provider} 2>/dev/null); then\n  export {orchestration}=\"$orchestration\"\n  ( node \"$hook\" --enroll-launch </dev/null >/dev/null 2>&1 & )\nfi\nexec \"$@\"\n",
                     variable = launch.variable,
                 ),
             };
@@ -512,27 +514,24 @@ mod tests {
         let provider = directory.path().join("agy");
         std::fs::write(
             &provider,
-            format!(
-                "#!/bin/sh\nn=0\nif [ -f {opened} ]; then\n  while IFS= read -r _; do n=$((n + 1)); done < {opened}\nfi\nprintf '%s|' \"${{DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}}\" \"${{DURE_ANTIGRAVITY_HOOK_PATH:-none}}\" \"${{DURE_ANTIGRAVITY_ORCHESTRATION:-none}}\" \"$n\"\n",
-                opened = quote(&directory.path().join("opened").to_string_lossy()),
-            ),
+            "#!/bin/sh\nprintf '%s|' \"${DURE_ANTIGRAVITY_HOOK_V2_PATH:-none}\" \"${DURE_ANTIGRAVITY_HOOK_PATH:-none}\" \"${DURE_ANTIGRAVITY_ORCHESTRATION:-none}\"\n",
         )
         .unwrap();
         let bin = directory.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let node = bin.join("node");
-        // The hook opens the inbox before agy starts: it records the call,
-        // prints what must never reach the terminal, and fails, which must
-        // not stop agy. agy prints how many openings came before it.
+        // Every installer stub also stands in for the hook opening the
+        // inbox: it records what it was given, including any input it could
+        // read, prints what must never reach the terminal, and fails, which
+        // must not stop agy.
         let opened = directory.path().join("opened");
-        std::fs::write(
-            &node,
+        let installer = |status: u8| {
             format!(
-                "#!/bin/sh\nif [ \"${{2:-}}\" = --enroll-launch ]; then\n  printf '%s %s %s\\n' \"$1\" \"$2\" \"${{DURE_ANTIGRAVITY_ORCHESTRATION:-none}}\" >> {log}\n  printf capabilities\n  exit 1\nfi\nprintf '/channel/hook.mjs'\n",
+                "#!/bin/sh\nif [ \"${{2:-}}\" = --enroll-launch ]; then\n  if IFS= read -r typed; then input=\"$typed\"; else input=none; fi\n  printf '%s %s %s %s\\n' \"$1\" \"$2\" \"${{DURE_ANTIGRAVITY_ORCHESTRATION:-none}}\" \"$input\" >> {log}\n  printf capabilities\n  exit 1\nfi\nprintf '/channel/hook.mjs'\nexit {status}\n",
                 log = quote(&opened.to_string_lossy()),
-            ),
-        )
-        .unwrap();
+            )
+        };
+        std::fs::write(&node, installer(0)).unwrap();
         // The channel's CLI prints the launch's integration, once asked for it.
         let dure = bin.join("dure");
         std::fs::write(
@@ -543,8 +542,11 @@ mod tests {
         for file in [&provider, &node, &dure] {
             std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+        // The launch's input is a terminal the person types into: a line
+        // waits there for the provider.
         let launch = |path: &Path| {
-            std::process::Command::new("/bin/sh")
+            use std::io::Write;
+            let mut child = std::process::Command::new("/bin/sh")
                 .arg(&script)
                 .arg(&provider)
                 .env_clear()
@@ -553,37 +555,65 @@ mod tests {
                 .env("DURE_ANTIGRAVITY_HOOK_PATH", "/outer/v1.mjs")
                 .env("DURE_ANTIGRAVITY_HOOK_V2_PATH", "/outer/v2.mjs")
                 .env("DURE_ANTIGRAVITY_ORCHESTRATION", "outer")
-                .output()
-                .unwrap()
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            input.write_all(b"typed for agy\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            drop(input);
+            output
         };
         let run = |path: &Path| String::from_utf8(launch(path).stdout).unwrap();
         let stderr = |path: &Path| String::from_utf8(launch(path).stderr).unwrap();
-        assert_eq!(run(&bin), "/channel/hook.mjs|none|{\"schemaVersion\":1}|1|");
+        // The opening runs beside agy, so it may finish after agy printed.
+        let openings = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let lines = std::fs::read_to_string(&opened).unwrap_or_default();
+                if !lines.is_empty() || std::time::Instant::now() > deadline {
+                    return lines;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let none_opened = || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            !opened.exists()
+        };
+        let output = launch(&bin);
         assert_eq!(
-            std::fs::read_to_string(&opened).unwrap(),
-            "/channel/hook.mjs --enroll-launch {\"schemaVersion\":1}\n"
+            String::from_utf8(output.stdout).unwrap(),
+            "/channel/hook.mjs|none|{\"schemaVersion\":1}|"
+        );
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+        assert_eq!(
+            openings(),
+            "/channel/hook.mjs --enroll-launch {\"schemaVersion\":1} none\n"
         );
         std::fs::remove_file(&opened).unwrap();
         // A CLI that cannot say leaves the launch without an inbox, and
         // without its usage text on the agent's terminal.
         std::fs::write(&dure, "#!/bin/sh\necho 'Usage: dure ...' >&2\nexit 1\n").unwrap();
-        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|0|");
+        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         std::fs::remove_file(&dure).unwrap();
-        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|0|");
+        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         // Without the plugin agy still starts, with neither.
-        assert_eq!(run(directory.path()), "none|none|none|0|");
+        assert_eq!(run(directory.path()), "none|none|none|");
         // Hooks without the inbox's server: the reporter, and no inbox. The
         // CLI is not even asked.
         std::fs::write(&dure, "#!/bin/sh\nprintf asked >&2\nprintf '{}'\n").unwrap();
         std::fs::set_permissions(&dure, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(&node, "#!/bin/sh\nprintf '/channel/hook.mjs'\nexit 80\n").unwrap();
-        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|0|");
+        std::fs::write(&node, installer(80)).unwrap();
+        assert_eq!(run(&bin), "/channel/hook.mjs|none|none|");
         assert_eq!(stderr(&bin), "");
         // Any other failure leaves the hooks out too.
-        std::fs::write(&node, "#!/bin/sh\nprintf '/channel/hook.mjs'\nexit 1\n").unwrap();
-        assert_eq!(run(&bin), "none|none|none|0|");
-        assert!(!opened.exists());
+        std::fs::write(&node, installer(1)).unwrap();
+        assert_eq!(run(&bin), "none|none|none|");
+        assert!(none_opened());
     }
 
     #[test]

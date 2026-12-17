@@ -87,32 +87,49 @@ function runLifecycle(command, args, environment) {
   });
 }
 
+/** The waits between a launch's attempts to open its inbox, about a minute
+ * in all: a restart's new Session is bound to its agent only after its launch
+ * has started, so the first attempts can come too early. */
+const LAUNCH_RETRY_MS = Object.freeze([500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]);
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
 /** Open the Session's durable inbox the way Claude Code's session-start hook
  * does: the channel's orchestration lifecycle enrolls the Session with an
- * `antigravity` receipt, in a launch that selected one. Dure's launcher runs
- * this before it starts agy, because agy (1.5.32) fires no `SessionStart`
+ * `antigravity` receipt, in a launch that selected one. Dure's launcher
+ * starts this as it starts agy, because agy (1.5.32) fires no `SessionStart`
  * when it resumes a conversation, and a restarted agent must take tracked
- * messages before anyone types to it. Enrolling is idempotent, so a new
- * conversation's `SessionStart` opening it again changes nothing. */
-export async function enrollAntigravityLaunch(environment, run = runLifecycle) {
+ * messages before anyone types to it. Enrolling is idempotent, so trying
+ * again, or a new conversation's `SessionStart` opening it too, changes
+ * nothing. */
+export async function enrollAntigravityLaunch(environment, run = runLifecycle,
+  waits = LAUNCH_RETRY_MS, sleep = wait) {
   const launch = antigravityOrchestrationLaunch(environment);
-  if (launch) await run(launch.lifecycle.command, launch.lifecycle.args, environment);
+  if (!launch) return;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await run(launch.lifecycle.command, launch.lifecycle.args, environment);
+      return;
+    } catch (error) {
+      if (attempt >= waits.length) throw error;
+      await sleep(waits[attempt]);
+    }
+  }
 }
 
-/** At the start of a new conversation, open the inbox again: a conversation
- * started inside a running agy has no launch of its own. A subagent's
- * session is the agent's own and opens nothing. */
+/** At the start of a new conversation, open the inbox again, once: a
+ * conversation started inside a running agy has no launch of its own. A
+ * subagent's session is the agent's own and opens nothing. */
 export async function enrollAntigravitySession(input, environment, run = runLifecycle) {
   if (input?.hookEventName !== "SessionStart") return;
   if (input.rootConversationId !== undefined && input.rootConversationId !== input.conversationId) return;
-  await enrollAntigravityLaunch(environment, run);
+  await enrollAntigravityLaunch(environment, run, []);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   if (process.argv[2] === "--enroll-launch") {
-    // From the launcher: no hook input, and nothing on the terminal but one
-    // line when the inbox did not open; the lifecycle's own output carries
-    // the Session's capabilities and is never shown.
+    // From the launcher, beside agy: no hook input, and none of the
+    // lifecycle's output, which carries the Session's capabilities. Run by
+    // hand, it says in one line when the inbox did not open.
     try {
       await enrollAntigravityLaunch(process.env);
     } catch {

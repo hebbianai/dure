@@ -118,9 +118,9 @@ function usableRuntime(environment) {
 
 /** A server plugin's files, published at `destination` as `plugin`, with
  * agy's server `key` naming `runtime`. */
-function serverFiles(destination, runtime, plugin = serverName, key = serverKey) {
+function serverFiles(destination, runtime, plugin = serverName, key = serverKey, description = serverDescription) {
   return {
-    "plugin.json": JSON.stringify({ name: plugin, version: "1.0.0", description: serverDescription }),
+    "plugin.json": JSON.stringify({ name: plugin, version: "1.0.0", description }),
     "mcp_config.json": JSON.stringify({
       mcpServers: { [key]: { command: runtime, args: [path.join(destination, serverFile)] } },
     }),
@@ -130,8 +130,10 @@ function serverFiles(destination, runtime, plugin = serverName, key = serverKey)
 
 /** The server plugin under its first names, whose prefixed tool names were
  * too long for agy to enable any inbox tool (#1925). No release carried it;
- * only builds of #2222 wrote it, and only exactly that comes out. */
+ * only builds of #2222 wrote it, and only exactly that comes out: these
+ * values are its own, and a test pins the bytes they make. */
 const retiredServerName = "dure-orchestration-v1";
+const retiredServerDescription = "Gives an agy session Dure started the tools of its Dure inbox. Offers no tools outside Dure.";
 
 /** The first version, exactly as Dure published it: only that is removed. */
 const firstVersionHandler = [{
@@ -166,7 +168,7 @@ function serverPlugin(environment, plugins) {
 
 function retiredServerPlugin(environment, plugins) {
   return [retiredServerName, serverFiles(path.join(plugins, retiredServerName), dureRuntime(environment),
-    retiredServerName, "dure-orchestration")];
+    retiredServerName, "dure-orchestration", retiredServerDescription)];
 }
 
 /** Install the plugins in agy's folder: the reporter this launch selects

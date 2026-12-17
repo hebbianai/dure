@@ -236,6 +236,7 @@ test("agy can enable every tool the inbox's server lists", async (t) => {
   const plugins = path.join(home, ".gemini/config/plugins");
   const [plugin] = fs.readdirSync(plugins).filter((name) =>
     fs.existsSync(path.join(plugins, name, "mcp_config.json")));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(plugins, plugin, "plugin.json"))).name, plugin);
   const [server] = Object.keys(JSON.parse(fs.readFileSync(path.join(plugins, plugin, "mcp_config.json"))).mcpServers);
   const { tools } = await handleMcpRequest({ jsonrpc: "2.0", method: "tools/list" });
   assert.ok(tools.some((tool) => tool.name === "orchestration_message_open_exact_session"));
@@ -260,6 +261,16 @@ test("on a Dure account the server plugin's first, too-long name comes out, only
   const folder = path.join(root, "accounts/antigravity-work/.gemini");
   const plugins = path.join(folder, "config/plugins");
   prepareHookExtension(control, plugins, retired(plugins), "dure-orchestration-v1");
+  // Exactly the bytes those builds wrote, so a later change to the server's
+  // source can't quietly stop the retirement from matching.
+  const old = path.join(plugins, "dure-orchestration-v1");
+  assert.deepEqual(Object.fromEntries(fs.readdirSync(old).sort().map((file) => [file,
+    createHash("sha256").update(fs.readFileSync(path.join(old, file), "utf8").replaceAll(old, "PLUGIN")
+      .replaceAll(path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"), "RUNTIME")).digest("hex")])), {
+    "mcp_config.json": "02012fd6a0a61689d6113c7d1241f1d41e5799fc77faec088c5164f8bd8b67e2",
+    "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc",
+    "plugin.json": "6a1bfa12127c6126110c37b4f433417504fafcd62bb75ff20a9627e6c82bbdad",
+  });
   prepareAntigravityPlugin(control, { HOME: home }, folder);
   assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-inbox-v1", "dure-lifecycle-v2"]);
   // One that differs stays as it is.
@@ -276,14 +287,15 @@ test("on a Dure account the server plugin's first, too-long name comes out, only
   assert.deepEqual(removeAntigravityPlugin({ HOME: home }), ["dure-lifecycle-v2", "dure-inbox-v1", "dure-orchestration-v1"]);
 });
 
-test("the launcher opens the inbox before agy starts, without input and without showing the Session's capabilities", async (t) => {
+test("the launcher opens the inbox beside agy, without input, without showing the Session's capabilities, and until it opens", async (t) => {
   const { root, home } = scratch(t, "dure-agy-launch-enroll-");
   const record = path.join(root, "opened.jsonl");
   const lifecycle = path.join(root, "lifecycle.mjs");
   fs.writeFileSync(lifecycle, `import fs from "node:fs";
 fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2), session: process.env.HMUX_SESSION_ID }) + "\\n");
 process.stdout.write("Capability context: capability-secret");
-if (process.env.FIXTURE_FAIL) { process.stderr.write("refused\\n"); process.exit(3); }`);
+const attempts = fs.readFileSync(${JSON.stringify(record)}, "utf8").trim().split("\\n").length;
+if (attempts <= Number(process.env.FIXTURE_FAILURES ?? 0)) { process.stderr.write("session_agent_binding_missing\\n"); process.exit(3); }`);
   const launch = orchestrationLaunchIntegration({ cliScriptPath, channel: "stable", provider: "antigravity" });
   const selected = { ...launch, lifecycle: { command: process.execPath, args: [lifecycle, ...launch.lifecycle.args.slice(1)] } };
   const hook = path.join(resources, "managed-antigravity-hook.mjs");
@@ -303,9 +315,11 @@ if (process.env.FIXTURE_FAIL) { process.stderr.write("refused\\n"); process.exit
   const [opened] = fs.readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(opened.session, "fixture-SESSION_ID");
   assert.deepEqual(opened.args, ["--event", "session_start", "--receipt-json", JSON.stringify(launch.receipt)]);
-  // One that did not open says so in a line, without what the lifecycle said.
-  assert.deepEqual(await enroll({ ...environment, FIXTURE_FAIL: "1" }),
-    { status: 1, stdout: "", stderr: "Dure Antigravity launch: this session's inbox did not open.\n" });
+  // A restart's Session is bound only after its launch began: the first
+  // attempts are refused, and it tries again until the inbox opens.
+  fs.rmSync(record);
+  assert.deepEqual(await enroll({ ...environment, FIXTURE_FAILURES: "2" }), { status: 0, stdout: "", stderr: "" });
+  assert.equal(fs.readFileSync(record, "utf8").trim().split("\n").length, 3);
   // A launch that selected no inbox opens nothing.
   fs.rmSync(record);
   assert.deepEqual(await enroll({ HOME: home, PATH: process.env.PATH, ...fence }), { status: 0, stdout: "", stderr: "" });
@@ -322,6 +336,16 @@ if (process.env.FIXTURE_FAIL) { process.stderr.write("refused\\n"); process.exit
   await enrollAntigravitySession(event("SessionStart"), env, run);
   assert.deepEqual(runs.map(([command, args]) => [command, args]),
     [[launch.lifecycle.command, launch.lifecycle.args], [launch.lifecycle.command, launch.lifecycle.args]]);
+  // A launch tries for a bounded time and then gives up with the last
+  // refusal; a SessionStart, which agy waits on, tries once.
+  const slept = [];
+  const refused = async () => { throw new Error("session_agent_binding_missing"); };
+  await assert.rejects(enrollAntigravityLaunch(env, refused, [5, 10, 20], async (ms) => { slept.push(ms); }),
+    /session_agent_binding_missing/u);
+  assert.deepEqual(slept, [5, 10, 20]);
+  let tries = 0;
+  await assert.rejects(enrollAntigravitySession(event("SessionStart"), env, async () => { tries += 1; throw new Error("no"); }));
+  assert.equal(tries, 1);
 });
 
 test("outside a Dure launch the plugin's server offers no tools, writes nothing and ends with its input", async (t) => {
