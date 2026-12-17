@@ -113,6 +113,34 @@ describe("an Agent's runtime change that did not start it", () => {
 		);
 	});
 
+	it("turns to signing in again when a Resume could not prepare the account's sign-in", async () => {
+		mocks.resume.mockRejectedValue(
+			new Error("provider_credential_profile_unavailable"),
+		);
+		const { result } = render();
+		act(() => result.current!.resume());
+		await vi.waitFor(() =>
+			expect(result.current!.presentation).toMatchObject({
+				cause: "sign_in",
+				resumeFailed: true,
+				steps: ["sign_in", "choose_account"],
+			}),
+		);
+		// A sign-in brings Resume back; one that fails on it again does not.
+		act(() => result.current!.noteSignIn());
+		expect(result.current!.presentation.steps).toEqual([
+			"resume",
+			"choose_account",
+		]);
+		act(() => result.current!.resume());
+		await vi.waitFor(() =>
+			expect(result.current!.presentation.steps).toEqual([
+				"sign_in",
+				"choose_account",
+			]),
+		);
+	});
+
 	it("offers Resume again once a new sign-in to that account started", () => {
 		park({ change: "restart" });
 		const { result } = render();

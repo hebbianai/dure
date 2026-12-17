@@ -39,6 +39,7 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: true,
+		resumeReason: "The backend did not answer.",
 		details:
 			"change: account\nfailure: credential_unavailable (codex_app_server_credential_unavailable)\noperation: switch-1",
 	},
@@ -117,6 +118,10 @@ describe("structured Agent pane presentation", () => {
 			{
 				...presentation,
 				runtimeRepair: { ...presentation.runtimeRepair, resuming: "no" },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, resumeReason: 7 },
 			},
 			{
 				...presentation,

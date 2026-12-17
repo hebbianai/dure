@@ -1550,6 +1550,7 @@ describe("AgentSessionWindowRoot", () => {
 			steps: ["sign_in", "choose_account"],
 			resuming: false,
 			resumeFailed: false,
+			resumeReason: null,
 			details: "failure: credential_unavailable",
 		};
 		act(() =>

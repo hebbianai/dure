@@ -158,6 +158,26 @@ describe("a runtime change parked for repair", () => {
 				canChooseAccount: false,
 			}),
 		).toEqual(["resume"]);
+		// A Resume that failed on preparing that account's sign-in lasts too;
+		// one that failed otherwise may clear.
+		expect(
+			agentRuntimeRepairSteps(
+				{ ...repair, change: "account" },
+				{
+					...surface,
+					resumeFailure: {
+						code: "provider_credential_profile_unavailable",
+						message: "",
+					},
+				},
+			),
+		).toEqual(["sign_in", "choose_account"]);
+		expect(
+			agentRuntimeRepairSteps(lasting, {
+				...surface,
+				resumeFailure: { code: "backend_transport_failed", message: "" },
+			}),
+		).toEqual(["resume"]);
 		// A change the backend could not name may clear.
 		expect(
 			agentRuntimeRepairSteps({ ...repair, change: "unknown" }, surface),
@@ -176,13 +196,26 @@ describe("a runtime change parked for repair", () => {
 				},
 			},
 		);
+		// The Resume's cause, not the change's, once a Resume failed; its words
+		// only when they are a sentence.
 		expect(shown).toMatchObject({
 			change: "account",
-			cause: "sign_in",
+			cause: null,
 			steps: ["resume"],
 			resuming: false,
 			resumeFailed: true,
+			resumeReason: "the backend rejected the request",
 		});
+		expect(
+			presentAgentRuntimeRepair(repair, {
+				steps: [],
+				resuming: false,
+				resumeFailure: {
+					code: "credential_reference_unavailable",
+					message: "credential_reference_unavailable",
+				},
+			}),
+		).toMatchObject({ cause: "sign_in", resumeReason: null });
 		expect(shown.details).toContain("codex_app_server_credential_unavailable");
 		expect(shown.details).toContain("credential_unavailable");
 		expect(shown.details).toContain("switch-1");

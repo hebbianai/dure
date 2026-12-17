@@ -46,12 +46,25 @@ export function ChatRuntimeRepairNotice({
 	disabled: boolean;
 }) {
 	const [detailsOpen, setDetailsOpen] = useState(false);
-	const { change, cause, steps, resuming, resumeFailed, details, run } = view;
+	const {
+		change,
+		cause,
+		steps,
+		resuming,
+		resumeFailed,
+		resumeReason,
+		details,
+		run,
+	} = view;
 	const restores =
 		steps.includes("resume") && change !== "restart" && !resumeFailed;
+	// Once a Resume failed, the cause is the Resume's, and its words follow.
 	const said = [
 		cause && t(CAUSE_SENTENCE[cause]),
-		resumeFailed && t("agents.chat.runtimeRepair.resumeFailed"),
+		resumeFailed &&
+			(resumeReason
+				? t("agents.chat.resumeFailed", { reason: resumeReason })
+				: t("agents.chat.runtimeRepair.resumeFailed")),
 		restores && t("agents.chat.runtimeRepair.restores"),
 	].filter(Boolean);
 	const label: Record<AgentRuntimeRepairStep, string> = {

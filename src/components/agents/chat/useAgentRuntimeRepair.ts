@@ -74,6 +74,8 @@ export function useAgentRuntimeRepair(
 			await resumeAgentRuntimeRepair(agentId, repair);
 			setAttempt({ operationId });
 		} catch (error) {
+			// A sign-in noted before this Resume did not make it start.
+			setSignedInFor(undefined);
 			setAttempt({
 				operationId,
 				failure:
@@ -96,6 +98,7 @@ export function useAgentRuntimeRepair(
 			steps: agentRuntimeRepairSteps(repair, {
 				signedIn: current(signedInFor),
 				...surface,
+				...(failure ? { resumeFailure: failure } : {}),
 			}),
 			resuming: current(resuming),
 			...(failure ? { resumeFailure: failure } : {}),

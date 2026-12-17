@@ -339,6 +339,7 @@ function parseRuntimeRepair(
 			"steps",
 			"resuming",
 			"resumeFailed",
+			"resumeReason",
 			"details",
 		]) ||
 		!(
@@ -354,6 +355,7 @@ function parseRuntimeRepair(
 		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
 		typeof candidate.resuming !== "boolean" ||
 		typeof candidate.resumeFailed !== "boolean" ||
+		!nullableText(candidate.resumeReason) ||
 		!boundedText(candidate.details)
 	)
 		return undefined;
@@ -363,6 +365,7 @@ function parseRuntimeRepair(
 		steps: [...candidate.steps],
 		resuming: candidate.resuming,
 		resumeFailed: candidate.resumeFailed,
+		resumeReason: candidate.resumeReason as string | null,
 		details: candidate.details,
 	};
 }

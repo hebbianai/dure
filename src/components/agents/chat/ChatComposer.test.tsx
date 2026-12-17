@@ -1269,6 +1269,7 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 		steps: ["resume"],
 		resuming: false,
 		resumeFailed: false,
+		resumeReason: null,
 		details,
 		run: vi.fn(),
 		...patch,
@@ -1369,12 +1370,32 @@ describe("ChatComposer while a runtime change did not start the session", () => 
 			<ChatComposer
 				session={session("codex")}
 				disabled={false}
-				runtimeRepair={repairView({ cause: "start", resumeFailed: true })}
+				runtimeRepair={repairView({ cause: null, resumeFailed: true })}
+			/>,
+		);
+		// The change's own cause gives way to the Resume's.
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.resumeFailed")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.signInCause")),
+		).toBeNull();
+		rerender(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					cause: null,
+					resumeFailed: true,
+					resumeReason: "The backend did not answer.",
+				})}
 			/>,
 		);
 		expect(
 			screen.getByText(
-				`${t("agents.chat.runtimeRepair.startCause")} ${t("agents.chat.runtimeRepair.resumeFailed")}`,
+				t("agents.chat.resumeFailed", {
+					reason: "The backend did not answer.",
+				}),
 			),
 		).toBeTruthy();
 		expect(

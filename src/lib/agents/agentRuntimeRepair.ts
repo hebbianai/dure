@@ -49,7 +49,15 @@ export interface AgentRuntimeRepairPresentationV1 {
 	readonly resuming: boolean;
 	/** The last Resume of this change did not restart the Agent. */
 	readonly resumeFailed: boolean;
+	/** Why, in the words the backend gave, when it gave any. */
+	readonly resumeReason: string | null;
 	readonly details: string;
+}
+
+/** How the last Resume of a change failed, as its error said. */
+export interface AgentRuntimeRepairResumeFailure {
+	readonly code: string;
+	readonly message: string;
 }
 
 /** Why the provider did not start, in the words a person can act on: the
@@ -121,26 +129,53 @@ export function agentRuntimeRepairChange(
 		: "restart";
 }
 
+/** Codes a Resume fails with when the sign-in of the account it restarts on
+ * cannot be prepared, before the backend takes it. */
+const SIGN_IN_FAILURE_CODES = new Set([
+	"credential_reference_unavailable",
+	"provider_credential_profile_unavailable",
+	"provider_credential_profile_stale_generation",
+]);
+
+/** Why a change or its last Resume did not start the Agent: the Resume's
+ * reason once one failed, since that is what the next step must answer. */
+function repairCause(
+	repair: Pick<AgentRuntimeRepair, "failureKind">,
+	resumeFailure: AgentRuntimeRepairResumeFailure | undefined,
+): AgentRuntimeRepairCause | null {
+	if (resumeFailure)
+		return SIGN_IN_FAILURE_CODES.has(resumeFailure.code) ? "sign_in" : null;
+	return CAUSES[repair.failureKind] ?? null;
+}
+
 /** The ways on from a parked change. A change that failed on the sign-in of
  * the account it already ran on fails the same way again on Resume, which
  * restarts it on that account; until a new sign-in, its ways on are signing
  * in again and another account. A surface that cannot sign in, as for an
  * Agent on an SSH host, cannot see one made elsewhere either, so it keeps
- * Resume after another account. Any other failure may clear, and Resume
- * restarts it as it was. */
+ * Resume after another account. A Resume that itself failed on that sign-in
+ * lasts the same way. Any other failure may clear, and Resume restarts it
+ * as it was. */
 export function agentRuntimeRepairSteps(
 	repair: Pick<AgentRuntimeRepair, "failureKind" | "change">,
 	{
 		signedIn,
 		canSignIn,
 		canChooseAccount,
-	}: { signedIn: boolean; canSignIn: boolean; canChooseAccount: boolean },
+		resumeFailure,
+	}: {
+		signedIn: boolean;
+		canSignIn: boolean;
+		canChooseAccount: boolean;
+		resumeFailure?: AgentRuntimeRepairResumeFailure;
+	},
 ): AgentRuntimeRepairStep[] {
-	const signInLasts =
-		CAUSES[repair.failureKind] === "sign_in" &&
-		repair.change !== undefined &&
-		repair.change !== "unknown" &&
-		repair.change !== "account";
+	const signInLasts = resumeFailure
+		? repairCause(repair, resumeFailure) === "sign_in"
+		: CAUSES[repair.failureKind] === "sign_in" &&
+			repair.change !== undefined &&
+			repair.change !== "unknown" &&
+			repair.change !== "account";
 	if (!signInLasts) return ["resume"];
 	const another: AgentRuntimeRepairStep[] = canChooseAccount
 		? ["choose_account"]
@@ -150,6 +185,7 @@ export function agentRuntimeRepairSteps(
 }
 
 const DETAILS_LIMIT = 4_096;
+const REASON_LIMIT = 1_024;
 
 /** The parked change as a Chat surface shows it. `resumeFailure` is the
  * code and message of this change's last Resume, if it failed. */
@@ -162,16 +198,24 @@ export function presentAgentRuntimeRepair(
 	}: {
 		steps: readonly AgentRuntimeRepairStep[];
 		resuming: boolean;
-		resumeFailure?: { code: string; message: string };
+		resumeFailure?: AgentRuntimeRepairResumeFailure;
 	},
 ): AgentRuntimeRepairPresentationV1 {
 	const change = repair.change ?? "unknown";
+	// A sentence, not a bare code: the code stays in the details.
+	const reason =
+		resumeFailure &&
+		resumeFailure.message !== resumeFailure.code &&
+		/\s/.test(resumeFailure.message.trim())
+			? resumeFailure.message.trim().slice(0, REASON_LIMIT)
+			: null;
 	return {
 		change: change === "unknown" ? null : change,
-		cause: CAUSES[repair.failureKind] ?? null,
+		cause: repairCause(repair, resumeFailure),
 		steps,
 		resuming,
 		resumeFailed: resumeFailure !== undefined,
+		resumeReason: reason,
 		// Bounded like the pane's other texts, so its large window can trust it.
 		details: [
 			`change: ${change}`,
