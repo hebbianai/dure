@@ -26,11 +26,16 @@
 //! reports its status a sender's guarded write waits for it
 //! (`input_reserved_for_person`), and a fresh brief waits as for a dialog
 //! (`agent_prompt_admission`): an Enter would answer the question for the
-//! person, and the Code Mode question asks for their consent. There is no
-//! time bound: a program that never reports its status keeps guarded writes
-//! out until it exits, and each refusal names the question.
+//! person, and the Code Mode question asks for their consent. An Enter the
+//! person presses there answers it, as for a dialog, and the program's rest
+//! settles it. There is no time bound: a program that never reports its
+//! status keeps guarded writes out until it exits, and the draft guard's
+//! refusal guidance names the question. A terminal that may drop the
+//! program's status (a Windows ConPTY) ends the hold on the provider's first
+//! report too (`FirstRunPromptEnd`), so there an early report still ends it
+//! early.
 use super::TerminalReplay;
-use crate::local_protocol::{AgentRuntimeLifecycle, ProgramStatusState};
+use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::time::{Duration, Instant};
 
 /// How long a started provider may stay silent before the Host raises the
@@ -38,6 +43,20 @@ use std::time::{Duration, Instant};
 /// program status about 0.2 s after it starts when nothing holds it, and
 /// draws the question just as fast; the margin covers a slow start under load.
 pub(super) const FIRST_RUN_PROMPT_GRACE: Duration = Duration::from_secs(8);
+
+/// What tells the Host that the program is past an expected first-run
+/// question, by what its terminal relays.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FirstRunPromptEnd {
+    /// The program's own status at rest or at work, which a Unix PTY relays.
+    #[default]
+    ProgramStatus,
+    /// That, or the provider's first report. A Windows ConPTY may drop the
+    /// program's status (OSC 7501), and the hold would then last until the
+    /// agent exits; a report that comes while the question still shows ends
+    /// it early there (#2398).
+    ProgramStatusOrReport,
+}
 
 /// Where an expected first-run question stands.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -59,9 +78,14 @@ impl FirstRunPrompt {
 
 impl TerminalReplay {
     /// The runtime read that the provider's first-run question is still
-    /// unanswered. A program that already reported its status is past it.
-    pub fn expect_first_run_prompt(&mut self, now: Instant) {
-        if self.first_run_prompt != FirstRunPrompt::Unexpected || self.past_first_run_prompt() {
+    /// unanswered, and what `ends` it in this terminal. A program already
+    /// past it, by that rule, shows none.
+    pub fn expect_first_run_prompt(&mut self, now: Instant, ends: FirstRunPromptEnd) {
+        if self.first_run_prompt != FirstRunPrompt::Unexpected {
+            return;
+        }
+        self.first_run_prompt_end = ends;
+        if self.past_first_run_prompt() {
             return;
         }
         let started = self
@@ -83,7 +107,7 @@ impl TerminalReplay {
     }
 
     /// The program is past the question.
-    fn end_first_run_prompt(&mut self) {
+    pub(super) fn end_first_run_prompt(&mut self) {
         self.first_run_prompt = FirstRunPrompt::Unexpected;
     }
 
@@ -119,11 +143,24 @@ impl TerminalReplay {
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
     }
 
-    /// Whether the program reported a status past its first-run questions:
-    /// at work or at rest.
+    /// Whether the program reported a status past its first-run questions,
+    /// at work or at rest, or, where a report ends the question
+    /// (`FirstRunPromptEnd::ProgramStatusOrReport`), the provider reported.
     fn past_first_run_prompt(&self) -> bool {
         self.program_state()
             .is_some_and(|state| state != ProgramStatusState::Blocked)
+            || (self.first_run_prompt_end == FirstRunPromptEnd::ProgramStatusOrReport
+                && self
+                    .agent_runtime_state
+                    .as_ref()
+                    .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent))
+    }
+
+    /// The provider reported: where that ends the question, it is behind.
+    pub(super) fn provider_reported_past_first_run_prompt(&mut self) {
+        if self.first_run_prompt_end == FirstRunPromptEnd::ProgramStatusOrReport {
+            self.end_first_run_prompt();
+        }
     }
 }
 

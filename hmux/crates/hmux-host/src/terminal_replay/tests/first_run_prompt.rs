@@ -1,6 +1,6 @@
 //! The Host's own wait for a first-run question the runtime expects from
 //! provider state, such as Claude Code's one-time Code Mode question.
-use super::super::first_run_prompt::FIRST_RUN_PROMPT_GRACE;
+use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
 use super::*;
 use crate::local_protocol::AgentInputReason;
 
@@ -9,7 +9,7 @@ use crate::local_protocol::AgentInputReason;
 fn expecting_provider() -> (TerminalReplay, Instant) {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now());
+    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
     let started = Instant::now();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -192,7 +192,7 @@ fn a_program_that_reports_first_is_never_raised() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
     replay.ingest_output(IDLE).unwrap();
-    replay.expect_first_run_prompt(Instant::now());
+    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
     let started = Instant::now();
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
@@ -315,7 +315,7 @@ fn a_fresh_brief_waits_through_the_question_until_the_program_comes_to_its_promp
 fn the_expected_question_reserves_the_terminal_until_the_program_reports() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now());
+    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatus);
     assert!(
         replay.input_reserved_for_person(),
         "before the agent starts"
@@ -391,4 +391,54 @@ fn the_terminal_stays_reserved_from_a_reported_dialog_into_the_question() {
     replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
     assert!(!replay.terminal_dialog_open());
     assert!(replay.input_reserved_for_person(), "the Code Mode question");
+}
+
+/// After an early start report, the person's Enter at the question is its
+/// answer, as at a dialog: the brief waits through it, and the program's
+/// rest settles it and lets the brief go.
+#[test]
+fn an_answer_after_an_early_report_is_settled_by_the_programs_rest() {
+    let fresh = fresh_agent_prompt_target();
+    let (mut replay, started) = expecting_provider();
+    replay
+        .apply_agent_state_report_at(idle_report(), started)
+        .unwrap();
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Pending,
+        "the answer is no prompt of the brief's"
+    );
+    replay.ingest_output(IDLE).unwrap();
+    assert!(
+        !replay.has_pending_controller_input(),
+        "the program's rest settles the answer"
+    );
+    assert!(!replay.input_reserved_for_person());
+    assert_eq!(
+        replay.agent_prompt_admission(&fresh),
+        AgentPromptAdmission::Eligible
+    );
+}
+
+/// Where the terminal may drop the program's status (a Windows ConPTY), the
+/// provider's first report ends the question too: the hold would otherwise
+/// last until the agent exits.
+#[test]
+fn where_a_report_ends_the_question_the_first_report_ends_it() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.expect_first_run_prompt(Instant::now(), FirstRunPromptEnd::ProgramStatusOrReport);
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert!(replay.input_reserved_for_person());
+    replay
+        .apply_agent_state_report_at(idle_report(), Instant::now())
+        .unwrap();
+    assert!(!replay.input_reserved_for_person());
 }

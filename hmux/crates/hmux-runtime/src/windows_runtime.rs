@@ -1537,7 +1537,12 @@ fn run_host(packet: WindowsHostLaunchPacket) -> Result<()> {
         &packet.first_run_prompts,
         &packet.provider_state_environment,
     ) {
-        session_host.expect_first_run_prompt(&fence)?;
+        // ConPTY may drop the program's own status (OSC 7501), so the
+        // provider's first report ends the question here too.
+        session_host.expect_first_run_prompt(
+            &fence,
+            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatusOrReport,
+        )?;
     }
     #[cfg(feature = "terminal-state-stream")]
     if let Some(agent) = launched_agent {

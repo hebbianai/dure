@@ -386,10 +386,12 @@ impl SessionHost {
     }
 
     /// The provider's own state says its launch's first-run question is
-    /// still unanswered; see `TerminalReplay::expect_first_run_prompt`.
+    /// still unanswered, and what `ends` it in this terminal; see
+    /// `TerminalReplay::expect_first_run_prompt`.
     pub fn expect_first_run_prompt(
         &mut self,
         expected_fence: &SessionFence,
+        ends: crate::terminal_replay::FirstRunPromptEnd,
     ) -> Result<(), SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &mut self.current else {
             return Err(SessionHostError::SessionExited);
@@ -397,7 +399,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        replay.expect_first_run_prompt(std::time::Instant::now());
+        replay.expect_first_run_prompt(std::time::Instant::now(), ends);
         Ok(())
     }
 

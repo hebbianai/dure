@@ -69,6 +69,7 @@ pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
 use first_run_prompt::FirstRunPrompt;
+pub use first_run_prompt::FirstRunPromptEnd;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
@@ -730,6 +731,7 @@ pub struct TerminalReplay {
     // wire: once due, the published projection raises it as the person's
     // wait. See `FirstRunPrompt`.
     first_run_prompt: FirstRunPrompt,
+    first_run_prompt_end: FirstRunPromptEnd,
     limits: TerminalReplayLimits,
 }
 
@@ -1068,6 +1070,7 @@ impl TerminalReplay {
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             first_run_prompt: FirstRunPrompt::Unexpected,
+            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
             limits,
         })
     }
@@ -1137,6 +1140,7 @@ impl TerminalReplay {
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             first_run_prompt: FirstRunPrompt::Unexpected,
+            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
             limits,
         })
     }
@@ -1750,6 +1754,7 @@ impl TerminalReplay {
         if report.turn_completion_id.is_some() && !report.turn_completed {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
+        self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work

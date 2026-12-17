@@ -1185,7 +1185,10 @@ impl TerminalReplay {
             }
             | ControllerDraft::Counted(_) => false,
         };
-        if write == SubmitWrite::OrdinaryEnter && line_answers && self.terminal_dialog_open() {
+        if write == SubmitWrite::OrdinaryEnter
+            && line_answers
+            && (self.terminal_dialog_open() || self.first_run_prompt_may_show())
+        {
             SubmittedInput::DialogAnswer
         } else {
             SubmittedInput::Prompt

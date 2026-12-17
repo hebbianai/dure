@@ -311,7 +311,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.stderr).toContain("hmux_input_draft_pending");
 			expect(result.stderr).toContain("deliveryState=not_written");
 			expect(result.stderr).toContain("presses Enter");
-			expect(result.stderr).toContain("question or approval");
+			expect(result.stderr).toContain("question or approval prompt");
 			// A first-run question is named with what clears it (#2398).
 			expect(result.stderr).toContain(
 				"a first-run question (such as Claude's Code Mode question)",

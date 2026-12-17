@@ -2544,7 +2544,10 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
         &packet.first_run_prompts,
         &packet.provider_state_environment,
     ) {
-        session_host.expect_first_run_prompt(&fence)?;
+        session_host.expect_first_run_prompt(
+            &fence,
+            hmux_host::terminal_replay::FirstRunPromptEnd::ProgramStatus,
+        )?;
     }
 
     let provider_wake = Arc::new(ProviderWake::default());
