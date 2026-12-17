@@ -8,8 +8,9 @@ import {
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** What a surface that switched to this Agent by itself says about it, until
- * a person dismisses it or the Agent takes its next turn. */
+/** What a surface that switched to this Agent by itself says about it: the
+ * account it goes on with. It stays until a person dismisses it or the Agent
+ * takes its next turn. */
 export function useContinuedConversationNote(agent: Agent): string | undefined {
 	const noted = useContinuedConversationNotes(({ agentIds }) =>
 		agentIds.has(agent.id),
@@ -36,5 +37,5 @@ export function useContinuedConversationNote(agent: Agent): string | undefined {
 	if (!noted) return undefined;
 	return account
 		? t("sessions.continued.onAccount", { account })
-		: t("sessions.continued.here");
+		: t("sessions.continued.onDefaultAccount");
 }

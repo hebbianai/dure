@@ -82,5 +82,46 @@ export function createAgentChatDraftStoreSlice(
 				else delete chatDrafts[identity.agentId];
 				return { chatDrafts };
 			}),
+		handOverChatDrafts: (fromAgentId, to) =>
+			set((state) => {
+				const held = Object.values(state.chatDrafts[fromAgentId] ?? {});
+				if (
+					held.length === 0 ||
+					fromAgentId === to.agentId ||
+					state.chatDraftMoves[fromAgentId] ||
+					state.chatDraftMoves[to.agentId]
+				) {
+					return {};
+				}
+				const key = agentChatDraftKey(to);
+				const drafts = [
+					...held,
+					state.chatDrafts[to.agentId]?.[key] ?? EMPTY_CHAT_DRAFT,
+				];
+				const { [fromAgentId]: _handedOver, ...others } = state.chatDrafts;
+				const epoch = (agentId: string) =>
+					(state.chatDraftEpochs[agentId] ?? 0) + 1;
+				return {
+					chatDrafts: {
+						...others,
+						[to.agentId]: {
+							...others[to.agentId],
+							[key]: {
+								text: drafts
+									.map(({ text }) => text)
+									.filter((text) => text.trim() !== "")
+									.join("\n\n"),
+								attachments: drafts.flatMap(({ attachments }) => attachments),
+							},
+						},
+					},
+					// A composer that rendered before this must not write its draft back.
+					chatDraftEpochs: {
+						...state.chatDraftEpochs,
+						[fromAgentId]: epoch(fromAgentId),
+						[to.agentId]: epoch(to.agentId),
+					},
+				};
+			}),
 	};
 }

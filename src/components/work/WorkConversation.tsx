@@ -17,7 +17,8 @@ import {
 } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
-import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
+import { DismissContinuedNote } from "@/components/sessions/ContinuedConversationNote";
+import { useContinuedConversationNote } from "@/components/sessions/useContinuedConversationNote";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { Button } from "@/components/ui/button";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
@@ -153,7 +154,7 @@ function WorkNativeConversation({
 	) : (
 		<>
 			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
-			<ContinuedConversationNote agent={agent} />
+			<WorkContinuedNote agent={agent} />
 			{held}
 		</>
 	);
@@ -227,7 +228,7 @@ function WorkNativeTranscript({
 					</span>
 				</ChatAlert>
 			)}
-			{live && <ContinuedConversationNote agent={agent} />}
+			{live && <WorkContinuedNote agent={agent} />}
 			{/* The terminal lives in the large window: what the composer cannot
 			    answer continues there. */}
 			{live && held ? (
@@ -248,8 +249,8 @@ function WorkNativeTranscript({
 	);
 }
 
-/** In place of the composer: one quiet line that says why the agent takes
- * no prompt here. */
+/** One quiet line level with the composer: in its place, why the agent takes
+ * no prompt here, or above it. */
 function WorkQuietLine({
 	slot,
 	children,
@@ -266,6 +267,21 @@ function WorkQuietLine({
 				{children}
 			</p>
 		</div>
+	);
+}
+
+/** Above the composer and level with it, once, after the column followed its
+ * conversation to another account. */
+function WorkContinuedNote({ agent }: { agent: Agent }) {
+	const text = useContinuedConversationNote(agent);
+	if (!text) return null;
+	return (
+		<WorkQuietLine slot="work-continued-note">
+			<span role="status" className="min-w-0">
+				{text}
+			</span>
+			<DismissContinuedNote agentId={agent.id} />
+		</WorkQuietLine>
 	);
 }
 

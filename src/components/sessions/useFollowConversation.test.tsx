@@ -7,6 +7,11 @@ import {
 	useFollowConversationInPane,
 	useFollowConversationInWork,
 } from "@/components/sessions/useFollowConversation";
+import {
+	agentChatDraftEditable,
+	agentChatDraftKey,
+} from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
@@ -116,6 +121,9 @@ beforeEach(() => {
 		agentActivity: { lead: "waiting" },
 		sessionAgentRuntimeState: {},
 		layouts: {},
+		chatDrafts: {},
+		chatDraftEpochs: {},
+		chatDraftMoves: {},
 	});
 	useContinuationProofs.setState({ proofs: {} });
 	useContinuedConversationNotes.setState({ agentIds: new Set() });
@@ -168,6 +176,7 @@ describe("a pane whose conversation moved to another account", () => {
 		expect(note.result.current).toBe(
 			t("sessions.continued.onAccount", { account: "Second" }),
 		);
+		expect(note.result.current).toBe("Continued on account Second");
 		// Its next turn is the conversation going on: the note has done its job.
 		act(() =>
 			useStore.setState({
@@ -175,6 +184,45 @@ describe("a pane whose conversation moved to another account", () => {
 			}),
 		);
 		expect(note.result.current).toBeUndefined();
+	});
+
+	it("says nothing when it goes on with the same account", async () => {
+		followPane();
+		continueIt([lead, agentOn("claude-1", "account-a")]);
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "claude-1"]);
+		expect(useContinuedConversationNotes.getState().agentIds.size).toBe(0);
+	});
+
+	it("takes along what was typed and attached and not sent", async () => {
+		const file = { fileName: "chart.png", dataB64: "Y2hhcnQ=" };
+		const composer = (agent: Agent) => {
+			const identity = nativeAgentChatDraftIdentity(agent);
+			return useStore.getState().chatDrafts[agent.id]?.[
+				agentChatDraftKey(identity)
+			];
+		};
+		act(() =>
+			useStore
+				.getState()
+				.updateChatDraft(nativeAgentChatDraftIdentity(lead), () => ({
+					text: "Compare it with last week",
+					attachments: [file],
+				})),
+		);
+		const epoch = useStore.getState().chatDraftEpochs.lead ?? 0;
+		followPane();
+		continueIt();
+		await act(async () => {});
+		expect(composer(resumed)).toEqual({
+			text: "Compare it with last week",
+			attachments: [file],
+		});
+		expect(composer(lead)).toBeUndefined();
+		// The ended composer's last render may not write its copy back.
+		expect(
+			agentChatDraftEditable(useStore.getState(), "lead", epoch),
+		).toBe(false);
 	});
 
 	it.each<[string, () => void, ContinuationProof[]]>([

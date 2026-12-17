@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -96,6 +97,24 @@ describe("installConversationContinuationRuntime", () => {
 		expect(names()).toEqual(["ai quant lead", undefined]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect(names()).toEqual(["ai quant lead (1)", "ai quant lead"]);
+	});
+
+	it("carries unsent text along with nothing open", async () => {
+		useStore.setState({ chatDrafts: {}, chatDraftMoves: {}, chatDraftEpochs: {} });
+		useStore
+			.getState()
+			.updateChatDraft(nativeAgentChatDraftIdentity(lead), () => ({
+				text: "not sent yet",
+				attachments: [],
+			}));
+		stop = installConversationContinuationRuntime(proves("conversation-1"));
+		continueIt();
+		expect(Object.keys(useStore.getState().chatDrafts)).toEqual(["lead"]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(
+			Object.values(useStore.getState().chatDrafts["claude-1"] ?? {}),
+		).toEqual([{ text: "not sent yet", attachments: [] }]);
+		expect(useStore.getState().chatDrafts.lead).toBeUndefined();
 	});
 
 	it("moves a name left behind before the app started", async () => {

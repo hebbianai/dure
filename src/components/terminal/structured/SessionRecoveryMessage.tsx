@@ -91,11 +91,11 @@ export function SessionRecoveryMessage({
 			text={instead ?? copy[placement]}
 			actions={
 				<>
-					{actions.map(({ name, label, run }, index) => (
+					{actions.map(({ name, label, run }) => (
 						<Button
 							key={name}
 							size="xs"
-							variant={index === 0 ? "default" : "outline"}
+							variant="outline"
 							wrap
 							onClick={() => void run().catch(() => {})}
 						>

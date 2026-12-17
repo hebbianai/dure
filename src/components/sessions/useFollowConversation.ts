@@ -1,15 +1,33 @@
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useState } from "react";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { followConversationInPane } from "@/lib/workspace/pane/followConversationInPane";
+import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** The Agent that certainly goes on with this one's conversation. */
+/** The Agent that certainly goes on with this one's conversation. What was
+ * typed here and not sent is in that Agent's composer from then on, whether
+ * this surface switches to it or not. */
 function useCertainSuccessor(agent: Agent | undefined): string | undefined {
 	const continuation = useConversationContinuation(agent);
-	return continuation.state === "certain" ? continuation.agentId : undefined;
+	const successor =
+		continuation.state === "certain" ? continuation.agentId : undefined;
+	useEffect(() => {
+		const next = findAgent(successor);
+		if (agent && next) carryUnsentToContinuation(agent.id, next);
+	}, [agent, successor]);
+	return successor;
+}
+
+const findAgent = (agentId: string | undefined) =>
+	useStore.getState().agents.find(({ id }) => id === agentId);
+
+function noteFollowed(ended: Agent, successor: string): void {
+	const next = findAgent(successor);
+	if (next) noteContinuedConversation(ended, next);
 }
 
 /** A pane whose Agent's conversation certainly went on elsewhere shows that
@@ -22,6 +40,7 @@ export function useFollowConversationInPane(
 	const successor = useCertainSuccessor(agent);
 	useEffect(() => {
 		if (
+			agent &&
 			successor &&
 			followConversationInPane({
 				api: containerApi,
@@ -29,9 +48,9 @@ export function useFollowConversationInPane(
 				agentId: successor,
 			})
 		) {
-			noteContinuedConversation(successor);
+			noteFollowed(agent, successor);
 		}
-	}, [successor, api, containerApi]);
+	}, [agent, successor, api, containerApi]);
 }
 
 /** A Work column follows as a pane does. It only follows what happens while
@@ -44,6 +63,6 @@ export function useFollowConversationInWork(agent: Agent): void {
 	useEffect(() => {
 		if (!successor || successor === openedOn) return;
 		followColumn(agent.id, successor);
-		noteContinuedConversation(successor);
-	}, [agent.id, successor, openedOn, followColumn]);
+		noteFollowed(agent, successor);
+	}, [agent, successor, openedOn, followColumn]);
 }

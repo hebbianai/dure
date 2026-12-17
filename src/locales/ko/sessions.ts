@@ -3,7 +3,7 @@ export const sessions: Record<string, string> = {
 	"sessions.duplicates.notice": "이 대화는 {names}에서도 실행 중입니다.",
 	"sessions.duplicates.runningIn": "{names}에서도 실행 중",
 	"sessions.continued.onAccount": "{account} 계정에서 이어집니다",
-	"sessions.continued.here": "이전 세션이 끝난 뒤 여기서 이어집니다",
+	"sessions.continued.onDefaultAccount": "기본 계정에서 이어집니다",
 	"sessions.duplicates.review": "대화 검토",
 	"sessions.duplicates.repairEffect": "정확한 대화를 선택하거나 이 pane에서 새 대화를 시작하세요. 두 작업 모두 이 pane의 현재 세션을 교체하며, 저장된 대화 기록은 유지됩니다.",
 	"sessions.actions.copyConversationId": "대화 ID 복사",
