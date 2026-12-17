@@ -16,6 +16,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
 mod agent_operation_lock;
+mod agent_read;
 mod agent_runtime_api;
 mod agent_runtime_changes;
 mod agent_runtime_checkout;
@@ -794,6 +795,7 @@ struct ServiceState {
     child_hosts: Arc<child_result_delivery::ChildHosts>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
+    agent_read_changes: agent_change_feed::AgentChangeTopic,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -4149,6 +4151,12 @@ async fn dispatch_authorized(
         agent_manager::CHOOSE_OPERATION => {
             boxed_operation(|| agent_manager::choose(state, &request.body)).await
         }
+        agent_read::MARKS_OPERATION => {
+            boxed_operation(|| agent_read::marks(state, &request.body)).await
+        }
+        agent_read::MARK_OPERATION => {
+            boxed_operation(|| agent_read::mark(state, &request.body)).await
+        }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
                 return Err(BackendDispatchError::terminal(
@@ -4722,6 +4730,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_read::SUBSCRIBE_OPERATION {
+            return agent_read::handle_subscription(state, reader, request).await;
         }
         // Off, it is an operation this backend does not know.
         if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION

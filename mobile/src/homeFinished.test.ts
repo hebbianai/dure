@@ -170,6 +170,24 @@ describe("recentlyFinished", () => {
 			"d",
 		]);
 	});
+
+	it("leaves out a result read on the computer, by its backend's turns, whatever the clocks say", () => {
+		const read = (turns: number, readThrough: number) =>
+			session("done", "waiting", {
+				presentation: { read: { terminalEpoch: "epoch-done", turns, readThrough } },
+			});
+		// Read through the newest finished turn on the computer: no card.
+		expect(ids(finishedOf([read(3, 3)]))).toEqual([]);
+		// The agent finished a turn since: its card comes back.
+		expect(ids(finishedOf([read(4, 3)]))).toEqual(["done"]);
+		// A computer whose agent finished no turn in its count says nothing,
+		// and neither does an older one: the phone's own record decides.
+		expect(ids(finishedOf([read(0, 0)]))).toEqual(["done"]);
+		expect(ids(finishedOf([session("done", "waiting")]))).toEqual(["done"]);
+		const key = JSON.stringify(["qa-hub", "this-laptop", "qa", "done"]);
+		const rows = homeRows(model([read(4, 3)]), now).rows;
+		expect(ids(recentlyFinished(rows, now, new Map([[key, now]])))).toEqual([]);
+	});
 });
 
 describe("answerLine", () => {

@@ -100,3 +100,78 @@ describe("attention store publication", () => {
 		});
 	});
 });
+
+describe("read marks", () => {
+	const turns = (terminalEpoch: string, completed: number) => ({
+		agent: { terminalEpoch, completed },
+	});
+
+	it("an acknowledgement reads the agent's turns through the newest the watcher read", () => {
+		const store = useAgentAttention.getState();
+		// Nothing counted yet: the acknowledgement reads no turn.
+		store.ack("agent");
+		expect(useAgentAttention.getState().readMarks).toEqual({});
+		store.applyAttentionResolution({
+			displayStates: { agent: "waiting" },
+			bumps: [],
+			consumedArms: [],
+			turns: turns("terminal-1", 3),
+		});
+		store.ack("agent");
+		expect(useAgentAttention.getState().readMarks).toEqual({
+			agent: { "terminal-1": 3 },
+		});
+		// Looking again at the same turn publishes nothing.
+		const snapshot = useAgentAttention.getState();
+		store.ack("agent");
+		expect(useAgentAttention.getState()).toBe(snapshot);
+		// A new Host counts from zero: its turns have their own mark.
+		store.applyAttentionResolution({
+			displayStates: { agent: "waiting" },
+			bumps: [],
+			consumedArms: [],
+			turns: turns("terminal-2", 1),
+		});
+		store.ack("agent");
+		expect(useAgentAttention.getState().readMarks).toEqual({
+			agent: { "terminal-1": 3, "terminal-2": 1 },
+		});
+	});
+
+	it("takes the backend's marks without lowering any, and knows whose it read", () => {
+		const store = useAgentAttention.getState();
+		store.applyAttentionResolution({
+			displayStates: { agent: "waiting" },
+			bumps: [],
+			consumedArms: [],
+			turns: turns("terminal-1", 5),
+		});
+		store.ack("agent");
+		store.setReadMarks(
+			new Map<string, Record<string, number>>([
+				["agent", { "terminal-1": 2, "terminal-0": 7 }],
+				["quiet", {}],
+			]),
+		);
+		expect(useAgentAttention.getState()).toMatchObject({
+			readMarks: { agent: { "terminal-1": 5, "terminal-0": 7 } },
+			readMarksKnown: { agent: true, quiet: true },
+		});
+		const snapshot = useAgentAttention.getState();
+		store.setReadMarks(new Map([["agent", { "terminal-1": 4 }]]));
+		expect(useAgentAttention.getState()).toBe(snapshot);
+		store.forgetReadMarks(["agent", "unknown"]);
+		expect(useAgentAttention.getState().readMarksKnown).toEqual({ quiet: true });
+		// What this window read stays, for its backend to be told.
+		expect(useAgentAttention.getState().readMarks.agent).toEqual({
+			"terminal-1": 5,
+			"terminal-0": 7,
+		});
+		store.prune(new Set(), new Set());
+		expect(useAgentAttention.getState()).toMatchObject({
+			turns: {},
+			readMarks: {},
+			readMarksKnown: {},
+		});
+	});
+});
