@@ -1837,62 +1837,162 @@ async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago(
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
-/// A lead hears of its child in its terminal, reads it there or not, moves
-/// into Chat, and a new control plane starts. Returns what its conversation
-/// was given.
-async fn heard_in_chat_after_the_terminal(read: bool) -> Vec<String> {
-    let (_root, state, _launcher, prompt_deliverer) =
-        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
-    let coordinator = manage_coordinator(&state).await;
-    let (context, _) = prepare_exact_session_run(&state).await;
-    // The Run recorded only the Session its lead ran in.
-    let (child, _repository) = spawn_linked_child(&state).await;
-    let authority = state
-        .store
-        .agent_checkpoint_binding_authority(&child.plan.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
-    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
-        .await
-        .unwrap();
-    assert_eq!(prompt_deliverer.requests().len(), 1);
-    if read {
-        parent_reads_inbox(&state, &context, "read-before-chat").await;
+#[tokio::test]
+async fn a_moved_lead_hears_an_old_run_that_still_works_or_waits_for_someone() {
+    // What the Run shows when the control plane first reads it, and then.
+    for (first, then) in [
+        (
+            ("working", ("none", None), "0"),
+            ("waiting", ("none", None), "1"),
+        ),
+        (
+            ("working", ("approval_required", Some("approval-1")), "1"),
+            ("working", ("approval_required", Some("approval-1")), "1"),
+        ),
+    ] {
+        let (_root, state, _launcher, prompt_deliverer) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed])
+                .await;
+        coordinator_moved_session(&state).await;
+        prepare_exact_session_run(&state).await;
+        let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+        let (child, _repository) =
+            spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut pass = HostPass::default();
+        let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+        for (revision, (activity, attention, turns)) in [("3", first), ("4", then)] {
+            report_child_at(
+                &state, &authority, revision, "ready", activity, attention, turns,
+            );
+            host_pass_reads_child(&state, &mut pass, &authority, true).await;
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+        }
+        assert_eq!(prompt_deliverer.requests().len(), 1, "{first:?}");
     }
+}
 
-    let binding = move_child_to_chat(&state, &coordinator).await;
-    let commands = Arc::new(RecordingCommands::default());
-    state
-        .agent_conversation_runtimes
-        .register(binding.clone(), commands.clone())
-        .unwrap();
-    let mut deliveries = ChildResultDeliveries::new(&state);
-    for _ in 0..2 {
-        child_result_delivery::tick(&state, &mut deliveries)
+/// A lead that heard of its child in its terminal, read it there or not, and
+/// moved into Chat before a new control plane started.
+struct MovedIntoChat {
+    _root: TempDir,
+    _repository: TempDir,
+    state: ServiceState,
+    child: AgentCheckpointBindingAuthorityV1,
+    binding: AgentInteractionBindingV1,
+    commands: Arc<RecordingCommands>,
+    deliveries: ChildResultDeliveries,
+}
+
+impl MovedIntoChat {
+    async fn after(read: bool) -> Self {
+        let (root, state, _launcher, prompt_deliverer) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed])
+                .await;
+        let coordinator = manage_coordinator(&state).await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        // The Run recorded only the Session its lead ran in.
+        let (child, repository) = spawn_linked_child(&state).await;
+        let child = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        report_child(&state, &child, "ready", "waiting", ("none", None), "1");
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
             .await
             .unwrap();
+        assert_eq!(prompt_deliverer.requests().len(), 1);
+        if read {
+            parent_reads_inbox(&state, &context, "read-before-chat").await;
+        }
+        let binding = move_child_to_chat(&state, &coordinator).await;
+        let commands = Arc::new(RecordingCommands::default());
+        state
+            .agent_conversation_runtimes
+            .register(binding.clone(), commands.clone())
+            .unwrap();
+        let deliveries = ChildResultDeliveries::new(&state);
+        Self {
+            _root: root,
+            _repository: repository,
+            state,
+            child,
+            binding,
+            commands,
+            deliveries,
+        }
     }
-    let queued = state
-        .store
-        .read_queued_agent_turns(&binding.interaction_session_id, 0)
-        .await
-        .unwrap()
-        .inputs;
-    commands
-        .inputs()
-        .into_iter()
-        .chain(queued.into_iter().map(|input| input.preview))
-        .collect()
+
+    /// What the conversation was given or holds, after another pass.
+    async fn hears(&mut self) -> Vec<String> {
+        child_result_delivery::tick(&self.state, &mut self.deliveries)
+            .await
+            .unwrap();
+        let queued = self
+            .state
+            .store
+            .read_queued_agent_turns(&self.binding.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs;
+        self.commands
+            .inputs()
+            .into_iter()
+            .chain(queued.into_iter().map(|input| input.preview))
+            .collect()
+    }
 }
 
 #[tokio::test]
 async fn a_lead_that_moved_into_chat_hears_again_only_what_it_had_not_read() {
-    assert_eq!(heard_in_chat_after_the_terminal(true).await, [""; 0]);
-    let unread = heard_in_chat_after_the_terminal(false).await;
-    assert_eq!(unread.len(), 1, "{unread:?}");
-    assert!(unread[0].contains("fix-12"), "{unread:?}");
+    let mut read = MovedIntoChat::after(true).await;
+    let mut unread = MovedIntoChat::after(false).await;
+    for _ in 0..3 {
+        assert_eq!(read.hears().await, [""; 0]);
+        let heard = unread.hears().await;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].contains("fix-12"), "{heard:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() {
+    let mut lead = MovedIntoChat::after(true).await;
+    assert_eq!(lead.hears().await, [""; 0]);
+    let path = lead
+        .state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", lead.child.binding.session_id));
+    report_child_at(
+        &lead.state,
+        &lead.child,
+        "4",
+        "ready",
+        "waiting",
+        ("input_required", Some("dialog-1")),
+        "1",
+    );
+    let mut report: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("terminal_dialog");
+    fs::write(&path, report.to_string()).unwrap();
+    let mut pass = HostPass::default();
+    host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+    let first = lead.hears().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    for _ in 0..6 {
+        host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+        assert_eq!(lead.hears().await, first);
+    }
 }
 
 #[tokio::test]

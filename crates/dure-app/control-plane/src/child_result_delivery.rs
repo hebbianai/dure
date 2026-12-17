@@ -84,8 +84,9 @@ const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How long a paused child waits before its lead is looked up again without
 /// an announced change, for a change this backend did not see commit.
 const PAUSE_RECHECK_MS: i64 = 30 * 60 * 1_000;
-/// A Run this old whose lead moved since is not caught up on: what it already
-/// reports when this control plane first reads it is news no more.
+/// A Run this old whose lead moved since is not caught up on: a turn it had
+/// finished, or its end, when this control plane first reads it is news no
+/// more. A request that still waits for someone always is.
 const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
 /// the rest with `dure runs response`.
@@ -242,7 +243,8 @@ struct LinkedChild {
     name: String,
     parent: LinkedParent,
     created_at_ms: i64,
-    /// Whether this control plane read an outcome of it yet.
+    /// Whether what it reports was read yet, by this control plane or, for a
+    /// Chat parent, by an earlier one.
     read: bool,
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
@@ -522,7 +524,7 @@ async fn refresh_children(
             name: link.name,
             parent: link.parent,
             created_at_ms: link.created_at_ms,
-            read: false,
+            read: part.is_some(),
             delivered: None,
             heard_turn: None,
             waiting_in: None,
@@ -598,10 +600,13 @@ async fn deliver_outcome(
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
-    let observed = match observe_child(state, child, turns_reported).await? {
-        Observation::Outcome(observed) => observed,
-        Observation::Working => return Ok(nothing(child)),
+    let observation = observe_child(state, child, turns_reported).await?;
+    let first_reading = match observation {
         Observation::Unknown => return Ok(None),
+        _ => !std::mem::replace(&mut child.read, true),
+    };
+    let Observation::Outcome(observed) = observation else {
+        return Ok(nothing(child));
     };
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
@@ -627,28 +632,33 @@ async fn deliver_outcome(
         }
     };
     let (recipient, moved) = recipient(state, child, &parent).await?;
-    let first_reading = !std::mem::replace(&mut child.read, true);
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-    if moved && first_reading && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS {
-        child.sent(&observed);
-        return Ok(None);
-    }
+    let old_news = moved
+        && first_reading
+        && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
+        && (observed.outcome == ChildOutcomeV1::TurnCompleted || observed.outcome.ends_run());
     let lead = match &recipient {
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
-        Ok(Some(inbox)) => inbox,
+    let reached = match AgentInbox::of(state, &recipient).await {
+        Ok(Some(inbox)) => Ok(inbox),
         // Removed, or a plain shell that exited.
-        Ok(None) => {
-            child.pause(lead, i64::MAX);
-            return Ok(None);
-        }
-        Err(error) if is_away(&error) => {
-            child.pause(lead, now.saturating_add(PAUSE_RECHECK_MS));
-            return Ok(None);
-        }
+        Ok(None) => Err(i64::MAX),
+        Err(error) if is_away(&error) => Err(now.saturating_add(PAUSE_RECHECK_MS)),
         Err(error) => return Err(error),
+    };
+    let inbox = match reached {
+        Ok(inbox) => inbox,
+        // It is not news when the lead is back, either.
+        Err(_) if old_news => {
+            child.sent(&observed);
+            return Ok(None);
+        }
+        Err(recheck_at) => {
+            child.pause(lead, recheck_at);
+            return Ok(None);
+        }
     };
     let final_response = answer.await;
     let (title, markdown) = result_message(
@@ -660,24 +670,11 @@ async fn deliver_outcome(
         final_response.as_deref(),
     );
     let binding = match inbox {
-        // A lead that moved into Chat has what it read in its terminal. What
-        // still waits in that inbox reaches it here.
-        AgentInbox::Conversation(_)
-            if state
-                .store
-                .orchestration_message_read(&interaction_id(
-                    operation_id,
-                    &parent,
-                    &observed.marker,
-                ))
-                .await
-                .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))? =>
-        {
-            let withdrawn = nothing(child);
-            child.sent(&observed);
-            return Ok(withdrawn);
-        }
         AgentInbox::Conversation(binding) => binding,
+        _ if old_news => {
+            child.sent(&observed);
+            return Ok(None);
+        }
         inbox => {
             send_message(
                 state,
@@ -699,6 +696,8 @@ async fn deliver_outcome(
             operation_id: operation_id.clone(),
             outcome: Some(NoticeOutcome {
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
+                terminal_message_id: interaction_id(operation_id, &parent, &observed.marker),
+                old_news,
                 marker: observed.marker,
                 outcome: observed.outcome,
                 agent_id: child.agent_id.clone(),
