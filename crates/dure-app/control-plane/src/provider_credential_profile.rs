@@ -3729,7 +3729,11 @@ mod tests {
         let partial_root = ProviderStateEnvironment::from_mutations(
             BTreeMap::from([(
                 "CLAUDE_CONFIG_DIR".into(),
-                exact_a_env.values().get("CLAUDE_CONFIG_DIR").unwrap().clone(),
+                exact_a_env
+                    .values()
+                    .get("CLAUDE_CONFIG_DIR")
+                    .unwrap()
+                    .clone(),
             )]),
             exact_a_env.removals().clone(),
         )

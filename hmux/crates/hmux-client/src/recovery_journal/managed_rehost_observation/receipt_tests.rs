@@ -738,7 +738,10 @@ fn completed_managed_replacement_receipt_reads_previous_release_v2_payload() {
     assert_eq!(read.conversation_id(), Some("conv-v2"));
     assert_eq!(read.launch_reference(), None);
     assert_eq!(
-        read.provider_state_environment().values().get("CLAUDE_CONFIG_DIR").map(String::as_str),
+        read.provider_state_environment()
+            .values()
+            .get("CLAUDE_CONFIG_DIR")
+            .map(String::as_str),
         Some("/profiles/claude-legacy")
     );
     assert!(read.provider_state_environment().removals().is_empty());

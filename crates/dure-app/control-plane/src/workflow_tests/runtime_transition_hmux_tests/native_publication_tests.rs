@@ -568,7 +568,8 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         .await
         .unwrap()
         .unwrap();
-    let final_gen = WorkflowSessionGenerationV1::from_checkpoint_authority(&final_authority, &claude);
+    let final_gen =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&final_authority, &claude);
     hmux.stop(&final_gen);
 }
 

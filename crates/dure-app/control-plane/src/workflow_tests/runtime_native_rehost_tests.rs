@@ -3817,11 +3817,12 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
             conversation_id: "conversation-1",
             provider_cwd: root.path(),
             permission_mode: HmuxPermissionMode::BypassApprovals,
-            provider_state_environment: provider_credential_profile::native_provider_state_environment(
-                &ProviderIdV1::new("codex").unwrap(),
-                None,
-            )
-            .unwrap(),
+            provider_state_environment:
+                provider_credential_profile::native_provider_state_environment(
+                    &ProviderIdV1::new("codex").unwrap(),
+                    None,
+                )
+                .unwrap(),
         },
     );
     // Hmux now reports the old source session as exited.
@@ -4226,7 +4227,13 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
         .unwrap();
 
     // Old Host did not write any managed_replace_current_v1 journal or .recovery directory.
-    assert!(!state.hmux_identity.discovery_root.join(".recovery").exists());
+    assert!(
+        !state
+            .hmux_identity
+            .discovery_root
+            .join(".recovery")
+            .exists()
+    );
     {
         let _guard = state.agent_operations.acquire(&agent_id).await;
         assert!(
@@ -4266,7 +4273,10 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still_admitted.state, AgentRuntimeTransitionStateV1::Admitted);
+    assert_eq!(
+        still_admitted.state,
+        AgentRuntimeTransitionStateV1::Admitted
+    );
     assert_eq!(still_admitted.journal_revision, 1);
     assert!(still_admitted.target_failure.is_none());
 
@@ -4469,7 +4479,10 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still_admitted.state, AgentRuntimeTransitionStateV1::Admitted);
+    assert_eq!(
+        still_admitted.state,
+        AgentRuntimeTransitionStateV1::Admitted
+    );
     assert_eq!(still_admitted.journal_revision, 1);
     assert!(still_admitted.target_failure.is_none());
 }
@@ -4589,7 +4602,9 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             target_interaction_profile: AgentInteractionProfileV1::NativeCli,
             target_execution_profile: account_a_profile.clone(),
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-4-6").unwrap()),
+                model: Some(
+                    dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-4-6").unwrap(),
+                ),
                 effort: None,
                 permission_mode: None,
             }),
@@ -4646,6 +4661,9 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(still_admitted.state, AgentRuntimeTransitionStateV1::Admitted);
+    assert_eq!(
+        still_admitted.state,
+        AgentRuntimeTransitionStateV1::Admitted
+    );
     assert_eq!(still_admitted.journal_revision, 1);
 }
