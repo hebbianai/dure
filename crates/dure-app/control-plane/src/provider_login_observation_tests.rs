@@ -9,6 +9,17 @@ fn write(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
 }
 
+/// Sets when the file at `path` was last written, in seconds.
+fn written_at(path: &Path, at_s: i64) {
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(at_s.try_into().unwrap());
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
 fn window(used_percent: f64, resets_at_s: Option<i64>, captured_at_s: i64) -> UsageWindowV1 {
     UsageWindowV1 {
         used_percent,
@@ -754,8 +765,17 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
-    // The check found no credential, so one stored now is a sign-in since.
+    // Codex keeps a login whose token it can no longer refresh, and a failed
+    // refresh leaves it as it was, so a credential written before the check
+    // is the login it found unusable (#2379).
     write(&out.join("auth.json"), &json!({"tokens": {}}));
+    written_at(&out.join("auth.json"), NOW_S - 3600);
+    assert_eq!(
+        observe_at(Some(out.as_path()), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    // A sign-in since the check writes it.
+    written_at(&out.join("auth.json"), NOW_S - 5);
     let signed_in_since = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_in_since.signed_in, None);
     assert_eq!(signed_in_since.usage, signed_out.usage);
@@ -779,6 +799,77 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     );
     assert_eq!(default.limit_resets_at_ms(), Some((NOW_S + 600) * 1000));
     assert_eq!(default.account.as_deref(), Some("chatgpt-default"));
+}
+
+/// A reading reports no reset for a window that had not started, as Claude
+/// does and a Codex window with no use may. Use after the reading starts it
+/// and it resets one length later, so a reading that old says nothing of the
+/// window's use now: it is left out, never served as current (#2379).
+#[test]
+fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
+    const HOUR_S: i64 = 60 * 60;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let application_home = home.join(".dure");
+    let codex = |captured: i64| {
+        json!({"credentialId": format!("acc-{captured}"), "capturedAt": NOW_S - captured,
+            "attemptedAt": NOW_S - captured, "error": null, "rateLimits": [
+            {"limitId": "codex", "usedPercent": 0.0, "resetsAt": null,
+                "usedPercentWeekly": 0.0, "weeklyResetsAt": null}]})
+    };
+    let claude_window = |kind: &str, model: Value| json!({"id": "w", "kind": kind, "model": model, "usedPercent": 0.0, "resetsAt": null});
+    let claude = |captured: i64| {
+        json!({"credentialId": format!("acc-{captured}"), "capturedAt": NOW_S - captured,
+            "attemptedAt": NOW_S - captured, "error": null, "windows": [
+            claude_window("fiveHour", Value::Null),
+            claude_window("weekly", Value::Null),
+            claude_window("modelWeekly", json!("Opus")),
+            {"id": "seven_day_lantern", "kind": "other", "usedPercent": 0.0, "resetsAt": null}]})
+    };
+    let ages = [HOUR_S, 6 * HOUR_S, 8 * 24 * HOUR_S];
+    write(
+        &application_home.join(CODEX_USAGE_CACHE),
+        &json!({"schemaVersion": 1, "snapshots": ages.map(codex)}),
+    );
+    write(
+        &application_home.join(CLAUDE_USAGE_CHECK),
+        &json!({"schemaVersion": 1, "snapshots": ages.map(claude)}),
+    );
+    let usage = |provider: &str, captured: i64| {
+        let profile = application_home.join(format!("accounts/{provider}-{captured}"));
+        observe(
+            provider,
+            &ProviderLoginLocationV1 {
+                application_home: &application_home,
+                platform_home: home,
+                profile_directory: Some(&profile),
+                reference_ids: &[format!("acc-{captured}")],
+            },
+            NOW_MS,
+        )
+        .usage
+    };
+    for provider in ["codex", "claude"] {
+        let recent = usage(provider, HOUR_S);
+        assert_eq!(recent.five_hour, Some(window(0.0, None, NOW_S - HOUR_S)));
+        assert_eq!(recent.weekly, Some(window(0.0, None, NOW_S - HOUR_S)));
+        let past_five_hours = usage(provider, 6 * HOUR_S);
+        assert_eq!(past_five_hours.five_hour, None, "{provider}");
+        assert_eq!(
+            past_five_hours.weekly,
+            Some(window(0.0, None, NOW_S - 6 * HOUR_S))
+        );
+        let past_a_week = usage(provider, 8 * 24 * HOUR_S);
+        assert_eq!((past_a_week.five_hour, past_a_week.weekly), (None, None));
+        assert_eq!(past_a_week.limiting_window(), None);
+    }
+    // A model's own weekly window lasts a week too; a window Dure does not
+    // know has no known length, so its reading stays.
+    let claude = usage("claude", 8 * 24 * HOUR_S);
+    assert!(claude.model_weekly.is_empty());
+    assert_eq!(claude.other_windows.len(), 1);
+    let recent = usage("claude", 6 * HOUR_S);
+    assert_eq!(recent.model_weekly.len(), 1);
 }
 
 /// Clients read this shape, pinned in a table `dure recovery get` reads too:

@@ -480,11 +480,17 @@ pub(crate) fn observe(
                     .join(".codex")
                     .join(CODEX_CREDENTIAL_FILE),
             };
-            // The check finds a login signed out when this file is missing,
-            // so a file here now is a sign-in since.
-            let signed_in = check
-                .signed_in
-                .filter(|_| !fs::metadata(&auth).is_ok_and(|auth| auth.is_file()));
+            // The check finds a login signed out when this file is missing or
+            // holds one App Server cannot use, and a failed refresh leaves it
+            // as it was, so a file written since the check is a sign-in since.
+            let checked_at_ms = check
+                .usage
+                .last_check
+                .as_ref()
+                .map(|check| check.checked_at_ms);
+            let signed_in = check.signed_in.filter(|_| {
+                file_written_at_ms(&auth).is_none_or(|written| Some(written) <= checked_at_ms)
+            });
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
             let workspace = tokens.and_then(|tokens| tokens.get("account_id"));
@@ -920,17 +926,37 @@ fn login_renewal(attempt: Option<CheckEntry<'_>>) -> Option<LoginRenewalV1> {
     })
 }
 
-/// One window of the check reading captured at `captured_at_ms`, while it
-/// has not reset.
+/// How long a window of `kind` (the check's kind, or agy's name for its
+/// window) lasts, when Dure knows.
+fn window_length_ms(kind: &str) -> Option<i64> {
+    const HOUR_MS: i64 = 60 * 60 * 1000;
+    match kind {
+        "fiveHour" | "5h" => Some(5 * HOUR_MS),
+        "weekly" | "modelWeekly" => Some(7 * 24 * HOUR_MS),
+        _ => None,
+    }
+}
+
+/// One window of `kind` of the check reading captured at `captured_at_ms`,
+/// while it has not reset. A window the reading reports no reset for had
+/// not started (#2379): use after the reading starts it and it resets one
+/// length later, so from then on its use is unknown and it is left out.
 fn check_window(
     window: &Value,
     used: &str,
     reset: &str,
+    kind: &str,
     captured_at_ms: i64,
     observed_at_ms: i64,
 ) -> Option<UsageWindowV1> {
     let resets_at_ms = match window.get(reset) {
-        None | Some(Value::Null) => None,
+        None | Some(Value::Null) => {
+            let length = window_length_ms(kind);
+            if length.is_some_and(|length| observed_at_ms.saturating_sub(captured_at_ms) > length) {
+                return None;
+            }
+            None
+        }
         reset => Some(seconds_ms(reset).filter(|reset| *reset > observed_at_ms)?),
     };
     Some(UsageWindowV1 {
@@ -1034,38 +1060,40 @@ fn claude_check(cache: &Value, reference_ids: &[String], observed_at_ms: i64) ->
             .map(Vec::as_slice)
             .unwrap_or_default(),
     );
-    let current = |window: &Value| {
-        check_window(
-            window,
-            "usedPercent",
-            "resetsAt",
-            captured_at_ms,
-            observed_at_ms,
-        )
-    };
+    // Each window of the kind, with the reading of it while it has not reset.
     let of_kind = |kind: &'static str| {
         windows
             .iter()
             .filter(move |(of, _)| *of == kind)
-            .map(|(_, window)| *window)
+            .map(move |(_, window)| {
+                let current = check_window(
+                    window,
+                    "usedPercent",
+                    "resetsAt",
+                    kind,
+                    captured_at_ms,
+                    observed_at_ms,
+                );
+                (*window, current)
+            })
     };
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
-        five_hour: fuller(of_kind("fiveHour").map(current)),
-        weekly: fuller(of_kind("weekly").map(current)),
+        five_hour: fuller(of_kind("fiveHour").map(|(_, current)| current)),
+        weekly: fuller(of_kind("weekly").map(|(_, current)| current)),
         model_weekly: of_kind("modelWeekly")
-            .filter_map(|window| {
+            .filter_map(|(window, current)| {
                 Some(ModelUsageWindowV1 {
                     model: text(window.get("model"))?,
-                    window: current(window)?,
+                    window: current?,
                 })
             })
             .collect(),
         other_windows: of_kind("other")
-            .filter_map(|window| {
+            .filter_map(|(window, current)| {
                 Some(OtherUsageWindowV1 {
                     name: text(window.get("id"))?,
-                    window: current(window)?,
+                    window: current?,
                 })
             })
             .collect(),
@@ -1119,9 +1147,9 @@ fn codex_check(
             .find(|limit| limit.get("limitId").and_then(Value::as_str) == Some("codex"))?;
         Some((captured_at_ms, general))
     });
-    let window = |used: &str, reset: &str| {
+    let window = |used: &str, reset: &str, kind: &str| {
         let (captured_at_ms, general) = general?;
-        check_window(general, used, reset, captured_at_ms, observed_at_ms)
+        check_window(general, used, reset, kind, captured_at_ms, observed_at_ms)
     };
     let credits = general
         .and_then(|(_, general)| general.get("credits"))
@@ -1134,8 +1162,8 @@ fn codex_check(
     ProviderLoginObservationV1 {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
-            five_hour: window("usedPercent", "resetsAt"),
-            weekly: window("usedPercentWeekly", "weeklyResetsAt"),
+            five_hour: window("usedPercent", "resetsAt", "fiveHour"),
+            weekly: window("usedPercentWeekly", "weeklyResetsAt", "weekly"),
             credits,
             usage_resets_available: snapshot
                 .and_then(|(_, snapshot)| snapshot.get("rateLimitResetsAvailable")?.as_u64()),
@@ -1181,16 +1209,18 @@ fn antigravity_check(
             buckets
                 .iter()
                 .filter_map(|bucket| {
+                    let window = text(bucket.get("window"))?;
                     Some(GroupUsageWindowV1 {
                         group: text(bucket.get("group"))?,
-                        window: text(bucket.get("window"))?,
                         usage: check_window(
                             bucket,
                             "usedPercent",
                             "resetsAt",
+                            &window,
                             captured_at_ms,
                             observed_at_ms,
                         )?,
+                        window,
                     })
                 })
                 .collect()

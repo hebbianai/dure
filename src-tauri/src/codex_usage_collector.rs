@@ -24,6 +24,11 @@ const MARKETPLACE_STAGING_ABANDONED_AFTER: Duration = Duration::from_secs(60 * 6
 const MAX_MARKETPLACE_STAGING_SWEEP: usize = 256;
 /// The login App Server signs in with, in the profile's CODEX_HOME.
 const CODEX_AUTH_FILE: &str = "auth.json";
+/// The profile holds no login App Server can use: none, or one whose token
+/// Codex can no longer refresh. The account listing marks it signed out.
+const NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+/// App Server could not read the limits, for no reason it named.
+const UNAVAILABLE: &str = "codex_usage_unavailable";
 const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
     "OPENAI_API_KEY",
     "CODEX_ACCESS_TOKEN",
@@ -117,7 +122,7 @@ async fn probe_profile(
 ) -> Result<CodexUsageReading, &'static str> {
     if !std::fs::metadata(codex_home.join(CODEX_AUTH_FILE)).is_ok_and(|metadata| metadata.is_file())
     {
-        return Err("codex_usage_not_signed_in");
+        return Err(NOT_SIGNED_IN);
     }
     let mut command = Command::new(&resolved.executable);
     command
@@ -188,9 +193,10 @@ async fn run_protocol(
         }),
     )
     .await?;
-    tokio::time::timeout(BOOT_TIMEOUT, read_response(stdout, 1))
+    tokio::time::timeout(BOOT_TIMEOUT, read_answer(stdout, 1))
         .await
-        .map_err(|_| "codex_usage_probe_boot_timeout")??;
+        .map_err(|_| "codex_usage_probe_boot_timeout")??
+        .ok_or(UNAVAILABLE)?;
 
     write_message(
         stdin,
@@ -202,10 +208,44 @@ async fn run_protocol(
         serde_json::json!({ "method": "account/rateLimits/read", "id": 2 }),
     )
     .await?;
-    let response = tokio::time::timeout(READ_TIMEOUT, read_response(stdout, 2))
+    let response = tokio::time::timeout(READ_TIMEOUT, read_answer(stdout, 2))
         .await
         .map_err(|_| "codex_usage_probe_read_timeout")??;
-    parse_rate_limits(&response)
+    match response {
+        Some(response) => parse_rate_limits(&response),
+        None => Err(failed_read(stdin, stdout).await),
+    }
+}
+
+/// Why App Server answered the limits read with an error, which does not say
+/// why. Its account answer, asked as a launch asks it, tells a login it can
+/// no longer use from a read that failed for another reason.
+async fn failed_read(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>) -> &'static str {
+    let signed_out = async {
+        write_message(
+            stdin,
+            serde_json::json!({
+                "method": "account/read",
+                "id": 3,
+                "params": { "refreshToken": false },
+            }),
+        )
+        .await
+        .ok()?;
+        let answer = tokio::time::timeout(READ_TIMEOUT, read_answer(stdout, 3))
+            .await
+            .ok()?
+            .ok()??;
+        Some(dure_provider_adapter::codex_account_signed_out(
+            answer.get("result")?,
+        ))
+    }
+    .await;
+    if signed_out == Some(true) {
+        NOT_SIGNED_IN
+    } else {
+        UNAVAILABLE
+    }
 }
 
 async fn write_message(
@@ -224,10 +264,11 @@ async fn write_message(
         .map_err(|_| "codex_usage_probe_write_failed")
 }
 
-async fn read_response(
+/// App Server's answer to one request; `None` when it answered with an error.
+async fn read_answer(
     reader: &mut BufReader<ChildStdout>,
     response_id: u64,
-) -> Result<serde_json::Value, &'static str> {
+) -> Result<Option<serde_json::Value>, &'static str> {
     loop {
         let mut line = Vec::new();
         let count = reader
@@ -247,9 +288,9 @@ async fn read_response(
             continue;
         }
         if message.get("error").is_some_and(|error| !error.is_null()) {
-            return Err("codex_usage_unavailable");
+            return Ok(None);
         }
-        return Ok(message);
+        return Ok(Some(message));
     }
 }
 
@@ -399,9 +440,11 @@ mod tests {
     use crate::usage::CodexUsageSnapshot;
     use std::io::Write as _;
 
+    /// A profile with a login, read by a stand-in `codex` whose App Server
+    /// answers the initialize, then runs `answers`, a shell script reading
+    /// the requests after it.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn profile_probe_uses_only_the_app_server_interface() {
+    async fn probe_with_app_server(answers: &str) -> Result<CodexUsageReading, &'static str> {
         use std::collections::BTreeMap;
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -415,14 +458,17 @@ mod tests {
         let mut script = options.open(&executable).unwrap();
         script
             .write_all(
-                br#"#!/bin/sh
+                format!(
+                    r#"#!/bin/sh
 [ "$#" -eq 3 ] && [ "$1" = "app-server" ] && [ "$2" = "-c" ] && [ "$3" = "features.plugins=false" ] || exit 64
 IFS= read -r initialize || exit 65
-printf '%s\n' '{"id":1,"result":{}}'
+printf '%s\n' '{{"id":1,"result":{{}}}}'
 IFS= read -r initialized || exit 66
 IFS= read -r request || exit 67
-printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"resetsAt":10},"secondary":{"usedPercent":34,"resetsAt":20}},"rateLimitResetCredits":{"availableCount":3,"credits":null}}}'
-"#,
+{answers}
+"#
+                )
+                .as_bytes(),
             )
             .unwrap();
         script.sync_all().unwrap();
@@ -433,12 +479,74 @@ printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"rese
             executable,
             environment: BTreeMap::new(),
         };
-        let limits = probe_profile(&resolved, directory.path(), directory.path(), &codex_home)
-            .await
-            .unwrap();
+        probe_profile(&resolved, directory.path(), directory.path(), &codex_home).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn profile_probe_uses_only_the_app_server_interface() {
+        let limits = probe_with_app_server(
+            r#"printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"resetsAt":10},"secondary":{"usedPercent":34,"resetsAt":20}},"rateLimitResetCredits":{"availableCount":3,"credits":null}}}'"#,
+        )
+        .await
+        .unwrap();
         assert_eq!(limits.rate_limits[0].used_percent, Some(21.0));
         assert_eq!(limits.rate_limits[0].used_percent_weekly, Some(34.0));
         assert_eq!(limits.rate_limit_resets_available, Some(3));
+    }
+
+    /// App Server answers a limits read with an error, then the account
+    /// read, asked without a refresh, with `account`.
+    #[cfg(unix)]
+    fn failed_read_then_account(account: &str) -> String {
+        format!(
+            r#"printf '%s\n' '{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits"}}}}'
+IFS= read -r account || exit 68
+case "$account" in *'"method":"account/read"'*) ;; *) exit 69 ;; esac
+case "$account" in *'"refreshToken":false'*) ;; *) exit 70 ;; esac
+printf '%s\n' '{account}'"#
+        )
+    }
+
+    /// Codex keeps a login whose refresh token is spent in auth.json, and
+    /// App Server then answers that it has no account (Codex 0.178.0), as a
+    /// launch finds it (#2379).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_login_app_server_cannot_use_is_not_signed_in() {
+        assert_eq!(
+            probe_with_app_server(&failed_read_then_account(
+                r#"{"id":3,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}}"#,
+            ))
+            .await,
+            Err(NOT_SIGNED_IN)
+        );
+    }
+
+    /// A refresh that failed for a passing reason leaves the account read an
+    /// error, and a signed-in account read says the limits read failed for
+    /// another reason: neither is a sign-out.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_read_of_a_usable_or_unknown_login_stays_unavailable() {
+        for account in [
+            r#"{"id":3,"error":{"code":-32603,"message":"workspace routing discovery unauthorized (401)"}}"#,
+            r#"{"id":3,"result":{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}}"#,
+        ] {
+            assert_eq!(
+                probe_with_app_server(&failed_read_then_account(account)).await,
+                Err(UNAVAILABLE),
+                "{account}"
+            );
+        }
+        // An App Server that does not answer the account read at all.
+        assert_eq!(
+            probe_with_app_server(
+                r#"printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"failed"}}'"#
+            )
+            .await,
+            Err(UNAVAILABLE)
+        );
     }
 
     #[test]
