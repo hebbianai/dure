@@ -1179,8 +1179,9 @@ stops if none answers. It connects with the keys the app trusts for that Host, f
 as the app's own connections find them. On a Linux host,
 `dure backend install ID --host APP_SSH_HOST_ID` installs this CLI's release
 there first, then pins the same profile and lists what the host still misses. It also
-starts the backend when the host boots, or says what to run there for that. An app host
-ID is not a backend profile ID. The app project ID is never a schedule project selector.
+starts the backend when the host boots, or says what to run there for that. A Host
+behind a jump host needs every hop trusted once with `ssh <hop>` before **Set up…** or
+`backend install` works. An app host ID is not a backend profile ID. The app project ID is never a schedule project selector.
 `split` creates the pane through the app's existing correlated transaction.
 
 `pane move` uses the same transaction as the pane menu’s **Move to Space** and
