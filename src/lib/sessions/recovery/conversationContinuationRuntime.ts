@@ -21,6 +21,8 @@ import {
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
+/** A Run's own name is read from its backend after it started. Until then it
+ * may still have one to move. */
 const awaitsRunName = (agent: Agent) =>
 	agent.canonicalSpawn !== undefined &&
 	agent.nameSupplied === undefined &&
@@ -81,18 +83,16 @@ export function installConversationContinuationRuntime(
 				before,
 				endedIds,
 				next.id,
-				useContinuedConversations.getState().nextAgentIds,
+				useContinuedConversations.getState().continued,
 			);
 			// Recorded before the names change, because that change runs this again:
-			// a continuation moves a name once. A Run's own name is read from its
-			// backend after it started; until then it may still have one to move.
-			if (named !== before || !ended.some(awaitsRunName)) {
-				recordContinuation(
-					endedIds,
-					next.id,
-					new Set(before.map(({ id }) => id)),
-				);
-			}
+			// a continuation moves a name once.
+			recordContinuation(
+				endedIds,
+				next.id,
+				new Set(before.map(({ id }) => id)),
+				(id) => ended.some((agent) => agent.id === id && awaitsRunName(agent)),
+			);
 			if (named !== before) useStore.setState({ agents: named as Agent[] });
 		}
 	};
