@@ -275,6 +275,74 @@ async fn each_look_at_a_sessions_host_records_the_conversation_it_names() {
 }
 
 #[tokio::test]
+async fn a_record_an_agent_left_behind_names_nobody() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    let (chat, _) = chat_coordinator(&state).await;
+    // The terminal it ran in before it moved to Chat keeps its binding.
+    let mut terminal = state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    terminal.binding.agent_id = chat.binding.agent_id.clone();
+    terminal.binding.session_id = "chat-coordinator-terminal".into();
+    terminal.binding.provider_conversation_id = Some("left-behind".into());
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&terminal)
+        .await
+        .unwrap();
+    let state = Arc::new(state);
+    assert_eq!(
+        resolve(&state, "codex", "left-behind").await,
+        answer(json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_chat_agent_that_was_not_stopped_is_not_switched_only_if_ended() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let selection = state
+        .store
+        .agent_runtime_selection(&chat.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let refused = agent_runtime_transition_apply::apply(
+        &state,
+        "chat-only-if-ended",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: chat.binding.agent_id.clone(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            expected_source_revision: Some(selection.revision),
+            expected_operation_id: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: true,
+            target_execution_profile: None,
+            target_launch_selection: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.code, "agent_runtime_source_not_ended",
+        "{refused:?}"
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&chat.binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap(),
+        selection
+    );
+}
+
+#[tokio::test]
 async fn a_request_that_is_not_exact_is_refused() {
     let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
     let state = Arc::new(state);
