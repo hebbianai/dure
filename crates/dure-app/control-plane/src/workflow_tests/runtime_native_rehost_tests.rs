@@ -5285,7 +5285,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
 async fn repair_required_writer_conflict_with_source_close_falls_through_to_replacement() {
     let agent_id = AgentIdV1::new("repair-with-source-close-agent").unwrap();
     let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
-        Vec::new(),
+        vec![LaunchOutcome::Succeed],
         vec![DeliveryOutcome::Succeed],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::BypassApprovals,
@@ -5399,7 +5399,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
     );
     write_ready_hmux_session(&state, &live_session, "conversation-1");
 
-    let error = agent_runtime_transition_apply::apply(
+    let receipt = agent_runtime_transition_apply::apply(
         &state,
         "reopen-replacement-attempt-1",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -5418,11 +5418,12 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
         },
     )
     .await
-    .unwrap_err();
-    assert_ne!(
-        error.code, "agent_runtime_native_rehost_conflict",
-        "stopped-source RepairRequired must not wedge on native rehost convergence: {error:?}"
-    );
+    .expect("stopped-source RepairRequired must fall through to replacement::admit_replacement");
+    let lineage = receipt
+        .transition_lineage
+        .expect("replacement transition receipt must carry transition_lineage");
+    assert_eq!(lineage.predecessor_operation_id, Some(repair_operation.clone()));
+    assert_eq!(receipt.selection_revision, 2);
     let prior = state
         .store
         .agent_runtime_transition(&repair_operation)
@@ -5430,16 +5431,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
         .unwrap()
         .unwrap();
     assert_eq!(prior.state, AgentRuntimeTransitionStateV1::Superseded);
-    let replacement = state
-        .store
-        .active_agent_runtime_transition(&agent_id)
-        .await
-        .unwrap()
-        .expect("replacement transition must have been admitted");
-    assert_eq!(
-        replacement.predecessor_operation_id.as_ref(),
-        Some(&repair_operation)
-    );
+    assert_eq!(prior.superseded_by_operation_id, Some(lineage.operation_id));
 }
 
 #[tokio::test]
