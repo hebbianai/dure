@@ -2116,8 +2116,8 @@ async fn hears_the_first_turn(
     prompt_deliverer.requests().len()
 }
 
-#[tokio::test]
-async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
+/// `gone` is what the Host reports of the lead's Session meanwhile.
+async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
     let (_root, state, _launcher, prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
     let coordinator = manage_coordinator(&state).await;
@@ -2127,7 +2127,7 @@ async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
         .discovery_root
         .join(format!("session-{PARENT_SESSION}.json"));
     // Without a report of its own, the fixture's Host says the Session runs.
-    fs::write(&parent, exited_parent_session().to_string()).unwrap();
+    fs::write(&parent, gone.to_string()).unwrap();
     let (child, _repository) = spawn_child_linked_to(
         &state,
         json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
@@ -2165,6 +2165,19 @@ async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
         prompt_deliverer.requests()[0].session.session_id,
         session["sessionId"]
     );
+}
+
+#[tokio::test]
+async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
+    a_lead_hears_its_children_once_it_runs_again(exited_parent_session()).await;
+}
+
+#[tokio::test]
+async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_runs_again() {
+    let mut rebooted = exited_parent_session();
+    rebooted["lifecycle"] = json!("ready");
+    rebooted["health"] = json!("stale_transport");
+    a_lead_hears_its_children_once_it_runs_again(rebooted).await;
 }
 
 #[tokio::test]
@@ -3184,4 +3197,34 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
         .unwrap();
     assert_eq!(lead.queue(&state).await, queue);
     assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        Vec::new(),
+    )
+    .await;
+    let busy = BusyLead::start(&state, &["fix-1", "fix-2"]).await;
+    busy.provider.lack_steering();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let approval = ("approval_required", Some("approval-1"));
+    busy.report(&state, 0, "working", approval, "0");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(busy.queue(&state).await.len(), 1);
+
+    // The person stops the lead, and answers the child. It finishes that
+    // turn and takes up the next.
+    busy.lead.stop(&state).await;
+    for (activity, turns) in [("waiting", "1"), ("working", "1")] {
+        busy.report(&state, 0, activity, ("none", None), turns);
+        deliveries.retry_now();
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    assert_eq!(busy.queue(&state).await, []);
 }

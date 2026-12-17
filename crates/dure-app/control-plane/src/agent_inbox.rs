@@ -30,9 +30,10 @@ use crate::{
 };
 use agent_orchestration::domain::InteractionSender;
 
-/// The recipient can't receive now: it is stopped, changing runtime, or its
-/// Session exited while the Agent lives on. It may receive again, so the
-/// sender backs off and tries again.
+/// The recipient can't receive now: it is stopped, changing runtime, its
+/// Session exited while the Agent lives on, or its Host does not answer, as
+/// after a reboot. It may receive again, so the sender keeps what it has and
+/// tries again, at the latest once the recipient's runtime changes.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 
 /// Whether [`AgentInbox::of`] found a recipient that can't receive now but
@@ -205,6 +206,10 @@ async fn current_session(
     }
     if inspection.lifecycle == "exited" {
         return Ok(None);
+    }
+    // The message path writes only to a Host that answers.
+    if inspection.health != "healthy" {
+        return Err(RECIPIENT_UNAVAILABLE.into());
     }
     // The message path verifies this exact generation again before writing.
     Ok(Some(WorkflowSessionGenerationV1 {

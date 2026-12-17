@@ -34,7 +34,9 @@
 //! A lead that can't receive now pauses its children's results: they are not
 //! observed or sent until its runtime changes, which the commit announces
 //! ([`crate::agent_runtime_changes`]). They are never given up for it. A
-//! person or another agent may bring the lead back at any time.
+//! person or another agent may bring the lead back at any time. A child with
+//! a notice that still waits in the lead's queue is read on, so one that is
+//! out of date is withdrawn before the lead takes it.
 //!
 //! A parent that asks where its children stand (`agent_spawn.children`) is
 //! answered from the same reading ([`settlement`]), so waiting for a child
@@ -67,6 +69,7 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, is_away};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
@@ -82,7 +85,7 @@ const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
 /// How long a paused child waits before its lead is looked up again without
-/// an announced change, for a change this backend did not see commit.
+/// an announced change, such as a Host that answers again.
 const PAUSE_RECHECK_MS: i64 = 30 * 60 * 1_000;
 /// A Run this old whose lead moved since is not caught up on: a turn it had
 /// finished, or its end, when this control plane first reads it is news no
@@ -142,13 +145,13 @@ impl ChildResultDeliveries {
         }
     }
 
-    /// Takes up the children of every lead whose runtime changed.
-    fn resume_paused(&mut self) {
+    /// Takes up every child that waits for a lead whose runtime changed.
+    fn resume_for_changed_leads(&mut self) {
         let Some(event) = self.lead_changes.queued() else {
             return;
         };
         for child in self.children.values_mut() {
-            let Some(Pause { lead: Some(lead) }) = &child.paused else {
+            let Some(lead) = &child.lead else {
                 continue;
             };
             if match &event {
@@ -236,7 +239,7 @@ impl ChildResultDeliveries {
         state.child_hosts.hold(
             self.children
                 .values()
-                .filter(|child| !child.finished && child.paused.is_none())
+                .filter(|child| !child.finished && !child.paused)
                 .filter_map(|child| {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
@@ -267,8 +270,11 @@ struct LinkedChild {
     waiting_in: Option<AgentInteractionSessionIdV1>,
     failures: u32,
     retry_at_ms: i64,
-    /// Its lead can't receive now.
-    paused: Option<Pause>,
+    /// The Agent it last reported to, whose runtime change is worth a try;
+    /// none for a plain shell.
+    lead: Option<AgentIdV1>,
+    /// That lead couldn't receive: the child isn't observed meanwhile.
+    paused: bool,
     /// The child ended and its parent heard: nothing more will be sent.
     finished: bool,
     /// The last reading of the child's chat conversation, kept until the
@@ -279,18 +285,11 @@ struct LinkedChild {
     terminal: Option<TerminalReading>,
 }
 
-/// Why a child's results wait for its lead, not for the child.
-struct Pause {
-    /// The Agent whose runtime has to change first; none for a plain shell
-    /// that exited, which nothing brings back.
-    lead: Option<AgentIdV1>,
-}
-
 impl LinkedChild {
     /// Leaves the child alone until its lead can receive again, or `until`.
     /// What it reports by then is read anew.
-    fn pause(&mut self, lead: Option<AgentIdV1>, until: i64) {
-        self.paused = Some(Pause { lead });
+    fn pause(&mut self, until: i64) {
+        self.paused = true;
         self.retry_at_ms = until;
         self.terminal = None;
     }
@@ -368,7 +367,7 @@ pub(crate) async fn tick(
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
     refresh_children(state, deliveries).await?;
-    deliveries.resume_paused();
+    deliveries.resume_for_changed_leads();
     deliveries.forget_changed_conversations();
     deliveries.forget_changed_terminals(state);
     let delivered = deliver_outcomes(state, deliveries).await;
@@ -384,9 +383,24 @@ async fn deliver_outcomes(
 ) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
+    // The leads found unable to receive in this pass, and until when.
+    let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
         if !child.finished && child.retry_at_ms <= now {
-            child.paused = None;
+            // A lead is looked at once for all its paused children, and while
+            // its runtime changes not at all: the change's end is announced.
+            if child.paused
+                && let Some(lead) = &child.lead
+            {
+                if !away.contains_key(lead) && changing(state, lead).await {
+                    away.insert(lead.clone(), now.saturating_add(PAUSE_RECHECK_MS));
+                }
+                if let Some(until) = away.get(lead) {
+                    child.retry_at_ms = *until;
+                    continue;
+                }
+            }
+            child.paused = false;
             match deliver_outcome(state, operation_id, child).await {
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
@@ -394,6 +408,11 @@ async fn deliver_outcomes(
                     .or_default()
                     .add(operation_id, notice),
                 Err(_) => child.back_off(now),
+            }
+            if child.paused
+                && let Some(lead) = &child.lead
+            {
+                away.insert(lead.clone(), child.retry_at_ms);
             }
         }
         // What the queue did with a waiting notice is taken in either way.
@@ -542,7 +561,8 @@ async fn refresh_children(
             waiting_in: None,
             failures: 0,
             retry_at_ms: 0,
-            paused: None,
+            lead: None,
+            paused: false,
             finished: false,
             conversation: None,
             terminal: None,
@@ -659,7 +679,7 @@ async fn deliver_outcome(
         child.old_news = Some(observed.marker.clone());
     }
     let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
-    let lead = match &recipient {
+    child.lead = match &recipient {
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
@@ -667,11 +687,11 @@ async fn deliver_outcome(
         Ok(Some(inbox)) => inbox,
         // Removed, or a plain shell that exited.
         Ok(None) => {
-            child.pause(lead, i64::MAX);
+            child.pause(i64::MAX);
             return Ok(None);
         }
-        Err(error) if is_away(&error) => {
-            child.pause(lead, now.saturating_add(PAUSE_RECHECK_MS));
+        Err(error) if is_away(&error) && child.waiting_in.is_none() => {
+            child.pause(now.saturating_add(PAUSE_RECHECK_MS));
             return Ok(None);
         }
         Err(error) => return Err(error),
@@ -722,6 +742,18 @@ async fn deliver_outcome(
             }),
         },
     }))
+}
+
+/// Whether the Agent's runtime is changing or stopped, by its records alone,
+/// so a switch in progress is not waited for.
+async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+    match read_from(&state.store, agent_id).await {
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            transition.dormant_conversation().is_none()
+        }
+        Ok(AgentRuntimeObservedV1::Closed { .. }) => true,
+        _ => false,
+    }
 }
 
 /// Who hears of the child: the parent its Run recorded, or for a Session that
@@ -2091,7 +2123,8 @@ mod tests {
             waiting_in: None,
             failures: 0,
             retry_at_ms: 0,
-            paused: None,
+            lead: None,
+            paused: false,
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),
