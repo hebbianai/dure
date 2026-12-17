@@ -150,6 +150,12 @@ impl AgentStateReportObservation {
         }
     }
 
+    /// The report ends the foreground's turn, whether or not background work
+    /// it started runs on (`work_left_by_turn`).
+    pub(super) fn ends_foreground_turn(&self) -> bool {
+        self.work_left_by_turn().is_some()
+    }
+
     /// The report describes background work alone: a subagent's tool call,
     /// or a stop that leaves tasks running. It says nothing of the
     /// foreground, so it never moves the provider past what the foreground
@@ -212,9 +218,15 @@ pub enum SubmitWrite {
     OrdinaryEnter,
     /// Ordinary input whose write also carried text before its Enter.
     OrdinaryText,
-    /// Input admitted for a sender: an agent prompt (a Work detail send, an
-    /// inbox wake, a brief) or a draft-guarded write.
+    /// Input admitted for a sender: an agent prompt to a conversation (a
+    /// Work detail send, an inbox wake), a draft-guarded write, or the Host's
+    /// own Enter for a brief whose Enter the program never read
+    /// (`brief_submit`).
     Admitted,
+    /// A fresh agent's brief, admitted for its sender. If the program came to
+    /// its prompt only after it, its Enter may never have been read
+    /// (`brief_submit`).
+    Brief,
 }
 
 /// Whether the Host applied the program's readable output before deciding on
@@ -498,8 +510,16 @@ impl TerminalReplay {
             observation.source,
             AgentRuntimeStateSource::ProviderEvent | AgentRuntimeStateSource::OrchestrationEvent
         );
-        let projection =
-            self.fold_agent_runtime_observation(observation, false, acknowledges_input, now)?;
+        let counts_held_turn = self.exit_counts_held_turn(&observation);
+        let projection = self.fold_agent_runtime_observation(
+            observation,
+            counts_held_turn,
+            acknowledges_input,
+            now,
+        )?;
+        if counts_held_turn {
+            self.pending_turn_completion = None;
+        }
         // A typed runtime observation supersedes an Escape the Host saw: the
         // provider, its process or a controller submit now says what the turn
         // did. A repeated process-inspection baseline returned above instead.
@@ -588,7 +608,12 @@ impl TerminalReplay {
         match self.key_the_dialog_takes(&edit, read) {
             Some(DialogKey::MayAnswer) => {
                 self.line_view.submitted_nothing(None);
-                return self.fold_controller_submit(SubmittedInput::DialogAnswer, None, read);
+                return self.fold_controller_submit(
+                    SubmittedInput::DialogAnswer,
+                    None,
+                    false,
+                    read,
+                );
             }
             Some(DialogKey::Chooses) => return Ok(None),
             None => {}
@@ -796,6 +821,7 @@ impl TerminalReplay {
                 && !state.background_work
         }) {
             self.interrupt_requested = true;
+            self.queued_turn_interrupted();
         }
         let now = Instant::now();
         self.person_answered_dialog(now);
@@ -805,8 +831,11 @@ impl TerminalReplay {
     /// Records that key input from a controller reached the PTY: typing, a
     /// submit, Escape or any other keypress, but not focus or pointer
     /// reports. While an attention is raised, that input may have answered
-    /// it, so no attention response is admitted for it any more.
+    /// it, so no attention response is admitted for it any more. Nor does
+    /// the Host write a brief's Enter the program never read once any key
+    /// reached the line after it (`brief_submit`).
     pub fn record_controller_key_input(&mut self) {
+        self.forget_brief_submit();
         if self
             .agent_runtime_state()
             .is_some_and(|state| state.attention_id.is_some())
@@ -1044,22 +1073,27 @@ impl TerminalReplay {
         // A sender's write through an admission check, a brief among them,
         // and text submitted with its Enter use the fresh attempt up,
         // whatever the provider reported.
-        if matches!(write, SubmitWrite::Admitted | SubmitWrite::OrdinaryText) {
+        if matches!(
+            write,
+            SubmitWrite::Admitted | SubmitWrite::Brief | SubmitWrite::OrdinaryText
+        ) {
             self.spend_fresh_prompt();
         }
         // What the Enter answered depends on the line it submits, so read it
         // before the submit empties it.
         let submitted = self.submitted_input(write);
         let pressed_at = self.enter_reached_line(write);
-        self.fold_controller_submit(submitted, pressed_at, read)
+        self.fold_controller_submit(submitted, pressed_at, write == SubmitWrite::Brief, read)
     }
 
     /// Folds input that answered a dialog or submitted the line, an Enter
-    /// among it having been `pressed_at` a prompt the Host could tell.
+    /// among it having been `pressed_at` a prompt the Host could tell, and a
+    /// fresh agent's `brief`.
     fn fold_controller_submit(
         &mut self,
         submitted: SubmittedInput,
         pressed_at: Option<PromptFrame>,
+        brief: bool,
         read: ProgramStatusRead,
     ) -> Result<Option<AgentRuntimeStateProjection>, TerminalReplayError> {
         let now = Instant::now();
@@ -1093,7 +1127,10 @@ impl TerminalReplay {
         self.interrupt_requested = false;
         if provider_reports_turns {
             self.remember_submit_over_turn(submitted);
-            self.note_program_at_submit(pressed_at);
+            if submitted == SubmittedInput::Prompt {
+                self.note_prompt_queued();
+            }
+            self.note_program_at_submit(pressed_at, brief);
             self.pending_controller_input = self.pending_controller_input.submitted(submitted);
             // Publishes the prompts it released or the dialog wait it ended.
             return self.republish_presentation(now);

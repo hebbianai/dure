@@ -140,19 +140,7 @@ async fn attach_inner<S: AgentTimelineStore + 'static>(
     // what Pi appends live.
     bridge.sync(&mut *bridge.projection.lock().await).await?;
     bridge.journal.settle_history().await?;
-    bridge
-        .journal
-        .append_once(vec![item(
-            "session-ready",
-            None,
-            None,
-            AgentTimelineItemBodyV1::Lifecycle {
-                state: AgentTimelineLifecycleStateV1::SessionReady,
-                detail: None,
-            },
-            binding.created_at_ms,
-        )?])
-        .await?;
+    bridge.journal.start_session().await?;
     let initialized = item(
         &format!("initialized:{}", binding.runtime.runtime_generation),
         None,

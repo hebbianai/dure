@@ -169,6 +169,13 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
         Ok(())
     }
 
+    /// Records that this journal's runtime has its provider session up
+    /// ([`session_start`]).
+    pub(crate) async fn start_session(&self) -> Result<(), Error> {
+        self.commit(vec![session_start(&self.binding.runtime)?])
+            .await
+    }
+
     /// Reports that the history read at attach is reconciled, so the store
     /// settles whether the timeline holds all of it.
     pub(crate) async fn settle_history(&self) -> Result<(), Error> {
@@ -217,6 +224,34 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
         position.sequence = sequence;
         Ok(())
     }
+}
+
+/// The start of `runtime`'s provider session, as each structured provider
+/// records it once it is up. The row is the runtime's own: a conversation
+/// never reuses a runtime generation, so a relaunch's start lands after the
+/// turn its replacement closed, while the store takes a replay from the same
+/// runtime as the start it already holds
+/// ([`AgentTimelineMutationV1::StartSession`]).
+pub(crate) fn session_start(
+    runtime: &AgentProviderRuntimeFenceV1,
+) -> Result<AgentTimelineMutationV1, Error> {
+    Ok(AgentTimelineMutationV1::StartSession {
+        item: AgentTimelineItemDraftV1 {
+            item_id: AgentTimelineItemIdV1::new(format!(
+                "session-ready-{}",
+                digest(&runtime.runtime_generation)
+            ))
+            .map_err(store_error)?,
+            turn_id: None,
+            client_message_id: None,
+            provider_message_id: None,
+            body: AgentTimelineItemBodyV1::Lifecycle {
+                state: AgentTimelineLifecycleStateV1::SessionReady,
+                detail: None,
+            },
+            created_at_ms: now_ms()?,
+        },
+    })
 }
 
 pub(crate) fn digest(value: &str) -> String {
