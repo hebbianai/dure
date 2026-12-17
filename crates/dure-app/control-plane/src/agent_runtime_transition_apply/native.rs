@@ -776,11 +776,8 @@ pub(super) async fn start_target(
             provider.resume_arguments,
             &transition.intent.target_execution_profile,
         ),
-        initial_prompt: transition
-            .intent
-            .pending_scheduled_prompts
-            .as_deref()
-            .map(super::scheduled_prompts_notice),
+        // Sent once the change commits (`successor_prompt`).
+        initial_prompt: None,
         working_directory,
         prelaunch_command: None,
         first_run_prompts: provider.first_run_prompts,

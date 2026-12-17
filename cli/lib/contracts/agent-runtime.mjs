@@ -161,6 +161,15 @@ export function agentRuntimeRepairTarget(value) {
     : undefined;
 }
 
+/** Why a parked change's target did not start, as `kind (code)`; undefined
+ * for any other observation, or one that does not say. */
+export function agentRuntimeTargetFailure(value) {
+  const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
+  return record(failure) && typeof failure.kind === "string"
+    ? `${failure.kind}${typeof failure.providerCode === "string" ? ` (${failure.providerCode})` : ""}`
+    : undefined;
+}
+
 /** The source a parked change stopped, from the backend's repair intent. Only
  * the fields a repair to that source needs; the backend owns the rest. */
 export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {
