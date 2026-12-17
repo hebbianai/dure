@@ -32,6 +32,8 @@ import { WebviewKeyboardFocusRecovery } from "@/lib/workspace/window/webviewKeyb
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { MANAGED_AGENT_REHOSTED_EVENT } from "@/lib/sessions/managed/managedAgentRehostSyncContract";
 import {
+	followedSessionWindowLabel,
+	forgetFollowedSessionWindow,
 	normalizeAgentSessionSourceWindowLabel,
 	normalizeAgentSessionSourcePaneOwnerId,
 	publishAgentSessionSource,
@@ -391,7 +393,7 @@ export async function openAgentSessionWindow(
 	title?: string,
 	sourcePaneOwnerId?: string,
 ) {
-  const label = agentSessionWindowLabel(agentId);
+  const ownLabel = agentSessionWindowLabel(agentId);
 	const source = {
 		windowLabel: normalizeAgentSessionSourceWindowLabel(
 			getCurrentWindow().label,
@@ -399,13 +401,22 @@ export async function openAgentSessionWindow(
 		paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
 	};
 	rememberAgentSessionSource(agentId, source);
-  if (openingSecondaryWindows.has(label)) return;
-  openingSecondaryWindows.add(label);
+  if (openingSecondaryWindows.has(ownLabel)) return;
+  openingSecondaryWindows.add(ownLabel);
   try {
     const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
-		const existing = await lookupSecondaryWindow(() =>
-			WebviewWindow.getByLabel(label),
-		);
+		// A large window that followed a conversation to this Agent keeps the
+		// label it was opened with.
+		const followedLabel = followedSessionWindowLabel(agentId);
+		const followed = followedLabel
+			? await lookupSecondaryWindow(() =>
+					WebviewWindow.getByLabel(followedLabel),
+				)
+			: null;
+		const label = followedLabel && followed ? followedLabel : ownLabel;
+		const existing =
+			followed ??
+			(await lookupSecondaryWindow(() => WebviewWindow.getByLabel(label)));
     if (existing) {
 			uncertainSessionWindows.delete(label);
 			void publishAgentSessionSource(
@@ -432,6 +443,7 @@ export async function openAgentSessionWindow(
 			return;
 		}
 		uncertainSessionWindows.delete(label);
+		forgetFollowedSessionWindow(label);
     const w = new WebviewWindow(label, {
       ...(await webviewStorageOptions()),
       url: windowRoleUrl({ kind: "sessionWindow", agentId, source }),
@@ -467,7 +479,7 @@ export async function openAgentSessionWindow(
   } catch (e) {
     console.error("Failed to open the session window:", e);
   } finally {
-    openingSecondaryWindows.delete(label);
+    openingSecondaryWindows.delete(ownLabel);
   }
 }
 
