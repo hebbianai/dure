@@ -92,6 +92,7 @@ export function StructuredTerminalRecoveryStatus({
 			!signInRequired &&
 			!continuation &&
 			!checking &&
+			!attachRecovery.heldElsewhere &&
 			resumeState === "idle" &&
 			(worktreePath === undefined ||
 				worktreeStatus === "present" ||
@@ -184,7 +185,8 @@ export function StructuredTerminalRecoveryStatus({
 	const signInAction = signInRecovery?.signIn;
 	const switchAccountAction = signInRecovery?.switchAccount;
 	const heldElsewhere =
-		resumeState === "failed" && actionFailure?.heldElsewhere === true;
+		attachRecovery?.heldElsewhere === true ||
+		(resumeState === "failed" && actionFailure?.heldElsewhere === true);
 	const close = attachRecovery?.close;
 	// Each button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
@@ -274,14 +276,15 @@ export function StructuredTerminalRecoveryStatus({
 		void recoveryAction().catch(() => {});
 	}, [error, automaticResumeReady, recoveryAction, replacing]);
 
-	// Who holds the conversation replaces what the last refusal said about it.
-	// When that Agent ends too, the pane can resume again.
-	const continues = continuation !== undefined;
+	// What is known about who holds the conversation replaces what the last
+	// refusal said. When that session ends, the pane can resume again.
+	const answered =
+		continuation !== undefined || attachRecovery?.heldElsewhere === true;
 	useEffect(() => {
-		if (!continues) return;
+		if (!answered) return;
 		setResumeState("idle");
 		setActionFailure(undefined);
-	}, [continues]);
+	}, [answered]);
 
 	const errorDetails = [
 		attachRecovery?.context,
@@ -349,6 +352,8 @@ export function StructuredTerminalRecoveryStatus({
 						name={continuation.agentName}
 						onShow={continuation.show}
 					/>
+				) : heldElsewhere ? (
+					t("terminal.recovery.heldElsewhere")
 				) : resumeState === "failed" ? (
 					t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
 				) : undefined

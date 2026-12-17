@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { createDockview, type DockviewApi } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useContinuedConversationNote } from "@/components/sessions/useContinuedConversationNote";
@@ -7,6 +7,7 @@ import {
 	useFollowConversationInPane,
 	useFollowConversationInWork,
 } from "@/components/sessions/useFollowConversation";
+import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
 	agentChatDraftEditable,
 	agentChatDraftKey,
@@ -20,6 +21,8 @@ import {
 	type ContinuationProof,
 	useContinuationProofs,
 } from "@/lib/sessions/recovery/conversationContinuationProof";
+import { useConversationWriterChecks } from "@/lib/sessions/recovery/conversationWriterCheck";
+import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import {
@@ -31,10 +34,10 @@ import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { AccountProfile, Agent } from "@/types";
 
-const inspect = vi.hoisted(() => vi.fn());
+const { inspect, writer } = vi.hoisted(() => ({ inspect: vi.fn(), writer: vi.fn() }));
 vi.mock("@/lib/ipc", async (original) => {
 	const ipc = await original<typeof import("@/lib/ipc")>();
-	return { ...ipc, hmux: { ...ipc.hmux, inspectManagedConversationIdentity: inspect } };
+	return { ...ipc, hmux: { ...ipc.hmux, inspectManagedConversationIdentity: inspect, conversationWriter: writer } };
 });
 
 const SPACE = "space-follow";
@@ -85,6 +88,16 @@ function continueIt(agents: Agent[] = [lead, resumed]) {
 		}),
 	);
 }
+/** The pane's own hook, for a tree around it. */
+function Following() {
+	const panel = dock.getPanel("pane:lead");
+	if (!panel) throw new Error("missing panel");
+	useFollowConversationInPane(lead, {
+		api: panel.api,
+		containerApi: dock,
+	} as Parameters<typeof useFollowConversationInPane>[1]);
+	return null;
+}
 const followPane = (panelId = "pane:lead") => {
 	const panel = dock.getPanel(panelId);
 	if (!panel) throw new Error("missing panel");
@@ -102,6 +115,7 @@ const followPane = (panelId = "pane:lead") => {
 
 beforeEach(() => {
 	setLang("en");
+	writer.mockReset().mockResolvedValue(null);
 	inspect.mockReset().mockResolvedValue({
 		sessionId: "session-claude-1",
 		workspaceId: "workspace-1",
@@ -348,6 +362,22 @@ describe("a Work column whose conversation moved", () => {
 		});
 	});
 
+	it("reads what another window wrote about it", async () => {
+		localStorage.setItem(
+			"agent-ide-continued-conversations",
+			JSON.stringify({
+				state: { continued: { lead: { nextAgentId: "claude-1" } } },
+				version: 1,
+			}),
+		);
+		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		renderHook(() => useFollowConversationInWork(lead));
+		continueIt();
+		await act(async () => {});
+		expect(useWorkViewStore.getState().selected).toBe("lead");
+		localStorage.clear();
+	});
+
 	it("leaves a person with an ended record the app moved on from before", async () => {
 		// Opened from the Ended list, or restored as they left it at a relaunch:
 		// nothing has been observed yet when the column mounts.
@@ -381,5 +411,82 @@ describe("a Work column whose conversation moved", () => {
 		continueIt();
 		await act(async () => {});
 		expect(useWorkViewStore.getState().selected).toBe("claude-1");
+	});
+
+	describe("asking again who holds the conversation", () => {
+		const setDocument = (state: DocumentVisibilityState) =>
+			act(() => {
+				Object.defineProperty(document, "visibilityState", {
+					configurable: true,
+					value: state,
+				});
+				document.dispatchEvent(new Event("visibilitychange"));
+			});
+		const wait = () => act(async () => vi.advanceTimersByTimeAsync(15_000));
+		beforeEach(() => {
+			vi.useFakeTimers();
+			writer.mockReset().mockResolvedValue(null);
+			useConversationWriterChecks.setState({ checks: {} });
+			useStore.setState({ agentActivity: { lead: "exited" } });
+		});
+		afterEach(() => {
+			setDocument("visible");
+			vi.useRealTimers();
+		});
+
+		it("waits while the window is hidden, and asks at once when it is back", async () => {
+			renderHook(() => useFollowConversationInWork(lead));
+			await act(async () => {});
+			expect(writer).toHaveBeenCalledTimes(1);
+			await wait();
+			expect(writer).toHaveBeenCalledTimes(2);
+			setDocument("hidden");
+			await wait();
+			await wait();
+			expect(writer).toHaveBeenCalledTimes(2);
+			setDocument("visible");
+			await act(async () => {});
+			expect(writer).toHaveBeenCalledTimes(3);
+		});
+
+		it("waits while the pane's tab is behind another", async () => {
+			followPane();
+			await act(async () => {});
+			expect(writer).toHaveBeenCalledTimes(1);
+			act(() => {
+				dock.addPanel({
+					id: "pane:other",
+					component: "agent",
+					params: { agentRef: { agentId: "other" } },
+					position: { referencePanel: "pane:lead", direction: "within" },
+				});
+			});
+			await wait();
+			await wait();
+			expect(writer).toHaveBeenCalledTimes(1);
+			act(() => dock.getPanel("pane:lead")?.api.setActive());
+			await act(async () => {});
+			expect(writer).toHaveBeenCalledTimes(2);
+		});
+
+		it("waits while the pane's Space is not the one on screen", async () => {
+			const roles = new TerminalPresentationRoleStore();
+			const inSpace = (active: boolean) => (
+				<WorkspaceRuntimeProvider
+					desktopId={SPACE}
+					active={active}
+					presentationRoleStore={roles}
+					commitLayout={() => true}
+				>
+					<Following />
+				</WorkspaceRuntimeProvider>
+			);
+			const view = render(inSpace(false));
+			await wait();
+			expect(writer).not.toHaveBeenCalled();
+			view.rerender(inSpace(true));
+			await act(async () => {});
+			expect(writer).toHaveBeenCalledTimes(1);
+		});
 	});
 });

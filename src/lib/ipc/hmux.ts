@@ -38,6 +38,7 @@ import type {
 	HmuxExactSessionTerminationReceipt,
 	HmuxExistingManagedWriterInspection,
 	HmuxInitialAgentPromptRequest,
+	HmuxConversationWriter,
 	HmuxManagedConversationIdentity,
 	HmuxManagedCreateAdvanceResolution,
 	HmuxManagedCreateChainStopReceipt,
@@ -322,6 +323,13 @@ export const hmux = {
 			"hmux_managed_conversation_identity",
 			request,
 		),
+	/** The live session on this computer that holds a conversation, listed by
+	 * this app or not, or null. Rejects where this build cannot say. */
+	conversationWriter: (request: {
+		providerId: Provider;
+		conversationId: string;
+	}) =>
+		invoke<HmuxConversationWriter | null>("hmux_conversation_writer", request),
 	/** The Tauri command retains its legacy `credentialId` wire member, but the
 	 * value is Hmux's opaque launch reference and is named accordingly here. */
 	inspectExistingManagedWriter: async (request: {

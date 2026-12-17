@@ -422,7 +422,7 @@ export function parseManagedRunProjectionInput(
 /** An Agent without a Run record, identified only by the backend's current
  * runtime. Its workspace is the project root or an existing checkout; the
  * backend carries no branch, so a new projection shows none. */
-function parseAgentRuntimeProjectionInput(
+export function parseAgentRuntimeProjectionInput(
 	value: unknown,
 ): Extract<ManagedRunProjectionInput, { identity: "agent_runtime" }> {
 	const { raw, ...common } = parseManagedRunProjectionCommon(

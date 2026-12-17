@@ -29,10 +29,19 @@ import {
 	AGENT_TOOLBAR_CONTROLS,
 	agentToolbarControlOffered,
 } from "@/lib/workspace/pane/agentToolbarControls";
+import { agentTitle } from "@/lib/agents/agentTitle";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
+import { useContinuationProofs } from "@/lib/sessions/recovery/conversationContinuationProof";
+import { useConversationWriterChecks } from "@/lib/sessions/recovery/conversationWriterCheck";
+import {
+	agentFixture,
+	managedAgentFixture,
+	managedBindingFixture,
+} from "@/test/agentFixtures";
 import { chooseSelectValue } from "@/test/select";
-import type { Agent } from "@/types";
+import type { AccountProfile, Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	setTitle: vi.fn(async () => {}),
@@ -67,10 +76,23 @@ const mocks = vi.hoisted(() => ({
 			fallback: { windowLabel: string; paneOwnerId?: string },
 		) => fallback,
 	),
-	subscribeAgentSessionSource: vi.fn(() => vi.fn()),
+	subscribeAgentSessionSource: vi.fn(
+		(
+			_agentId: string,
+			_onChanged: (source: { windowLabel: string; paneOwnerId?: string }) => void,
+		) => vi.fn(),
+	),
 	startWebviewKeyboardFocus: vi.fn(() => vi.fn()),
 	startWindowSync: vi.fn(() => vi.fn()),
 	setAgentSessionSourceOpen: vi.fn(),
+	agentSessionWindowIsOpen: vi.fn((_agentId: string) => false),
+	followedSessionWindowAgent: vi.fn((_label: string): string | undefined => undefined),
+	forgetFollowed: vi.fn(),
+	followSessionWindow: vi.fn((_label: string, _agentId: string) => mocks.forgetFollowed),
+	openAgentSessionWindow: vi.fn(async () => {}),
+	resolveMountedWorkspaceWindow: vi.fn(),
+	inspectConversation: vi.fn(),
+	conversationWriter: vi.fn(),
 	publishAgentSessionRuntimeState: vi.fn(async () => {}),
 	settleDurableAppState: vi.fn(async () => {}),
 	rehydrateDurableStore: vi.fn(async () => {}),
@@ -314,7 +336,22 @@ vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
 	cancelDeferredCredentialSwitch: vi.fn(() => true),
 	requestManagedCredentialSwitch: mocks.requestManagedCredentialSwitch,
 }));
+vi.mock("@/lib/ipc", async (original) => {
+	const ipc = await original<typeof import("@/lib/ipc")>();
+	return {
+		...ipc,
+		hmux: {
+			...ipc.hmux,
+			inspectManagedConversationIdentity: mocks.inspectConversation,
+			conversationWriter: mocks.conversationWriter,
+		},
+	};
+});
+vi.mock("@/lib/workspace/window/mountedWorkspaceWindow", () => ({
+	resolveMountedWorkspaceWindow: mocks.resolveMountedWorkspaceWindow,
+}));
 vi.mock("@/lib/workspace/window/windows", () => ({
+	openAgentSessionWindow: mocks.openAgentSessionWindow,
 	restoreWindowAfterSecondaryClose: mocks.restoreWindowAfterSecondaryClose,
 	startWebviewKeyboardFocus: mocks.startWebviewKeyboardFocus,
 	startWindowSync: mocks.startWindowSync,
@@ -333,6 +370,9 @@ vi.mock("@/lib/workspace/window/agentSessionWindowSource", () => ({
 	normalizeAgentSessionSourceWindowLabel: (value: unknown) =>
 		typeof value === "string" && value.length > 0 ? value : "main",
 	setAgentSessionSourceOpen: mocks.setAgentSessionSourceOpen,
+	agentSessionWindowIsOpen: mocks.agentSessionWindowIsOpen,
+	followSessionWindow: mocks.followSessionWindow,
+	followedSessionWindowAgent: mocks.followedSessionWindowAgent,
 	publishAgentSessionRuntimeState: mocks.publishAgentSessionRuntimeState,
 	subscribeAgentSessionSource: mocks.subscribeAgentSessionSource,
 }));
@@ -1578,6 +1618,213 @@ describe("AgentSessionWindowRoot", () => {
 				{ kind: "error" },
 			),
 		);
+	});
+
+	describe("when the Agent's session ended", () => {
+		const source = { windowLabel: "main", paneOwnerId: "space-1:pane-1" };
+		const on = (id: string, account: string, displayName?: string) =>
+			managedAgentFixture({
+				id,
+				name: id,
+				...(displayName ? { displayName } : {}),
+				provider: "claude",
+				conversationId: "conversation-1",
+				sessionId: `session-${id}`,
+				credentialId: account,
+				runtimeBinding: managedBindingFixture({
+					sessionId: `session-${id}`,
+					credentialId: account,
+				}),
+			});
+		const lead = on("lead", "account-a", "ai quant lead");
+		const resumed = on("claude-1", "account-b");
+		const shown = () => screen.getByTestId("terminal-view").dataset.sessionId;
+		const open = () =>
+			render(
+				<AgentSessionWindowRoot
+					agentId="lead"
+					sourceWindowLabel={source.windowLabel}
+					sourcePaneOwnerId={source.paneOwnerId}
+				/>,
+			);
+		const end = async (...next: Agent[]) =>
+			act(async () =>
+				useStore.setState({
+					agents: [lead, ...next],
+					agentActivity: {
+						lead: "exited",
+						...Object.fromEntries(next.map(({ id }) => [id, "waiting"])),
+					},
+				}),
+			);
+		const pane = (paneId: string, agentId: string) => ({
+			grid: { root: { type: "branch", data: [] } },
+			panels: {
+				[paneId]: {
+					id: paneId,
+					contentComponent: "agent",
+					params: { agentRef: { agentId } },
+				},
+			},
+		});
+
+		beforeEach(() => {
+			mocks.inspectConversation.mockReset().mockResolvedValue({
+				sessionId: "session-claude-1",
+				workspaceId: "workspace-1",
+				providerId: "claude",
+				conversationId: "conversation-1",
+			});
+			mocks.conversationWriter.mockReset().mockResolvedValue(null);
+			mocks.agentSessionWindowIsOpen.mockReset().mockReturnValue(false);
+			mocks.openAgentSessionWindow.mockClear();
+			mocks.resolveMountedWorkspaceWindow
+				.mockReset()
+				.mockRejectedValue(new Error("no window answered"));
+			mocks.followedSessionWindowAgent.mockReset().mockReturnValue(undefined);
+			useContinuationProofs.setState({ proofs: {} });
+			useContinuedConversations.setState({ continued: {} });
+			useContinuedConversationNotes.setState({ agentIds: new Set() });
+			useConversationWriterChecks.setState({ checks: {} });
+			useStore.setState({
+				agents: [lead],
+				agentActivity: { lead: "waiting" },
+				accounts: [
+					{ id: "account-b", name: "Second", provider: "claude" },
+				] as AccountProfile[],
+				layouts: {},
+			});
+		});
+
+		it("follows the conversation in place, with its pane, and says the account", async () => {
+			// The pane it was opened from follows by itself, before or after.
+			useStore.setState({ layouts: { "space-1": pane("pane-1", "claude-1") } });
+			open();
+			expect(shown()).toBe("session-lead");
+			await end(resumed);
+
+			expect(shown()).toBe("session-claude-1");
+			expect(
+				screen.getByText(t("sessions.continued.onAccount", { account: "Second" })),
+			).toBeTruthy();
+			// The pane stays this window's proxy, under the Agent both show now.
+			expect(mocks.setAgentSessionSourceOpen).toHaveBeenCalledWith("lead", source, false);
+			expect(mocks.setAgentSessionSourceOpen).toHaveBeenLastCalledWith(
+				"claude-1",
+				source,
+				true,
+			);
+			expect(mocks.followSessionWindow).toHaveBeenLastCalledWith(
+				mocks.windowLabel,
+				"claude-1",
+			);
+			expect(mocks.close).not.toHaveBeenCalled();
+		});
+
+		it("still shows whom it followed to after its page was loaded again", async () => {
+			useStore.setState({
+				agents: [lead, resumed],
+				agentActivity: { lead: "exited", "claude-1": "waiting" },
+			});
+			mocks.followedSessionWindowAgent.mockReturnValue("claude-1");
+			open();
+			await act(async () => {});
+			expect(shown()).toBe("session-claude-1");
+		});
+
+		it("shows its first Agent again when that one is asked for", async () => {
+			open();
+			await end(resumed);
+			useContinuedConversations.setState({
+				continued: { lead: { nextAgentId: "claude-1" } },
+			});
+			const asked = mocks.subscribeAgentSessionSource.mock.calls
+				.filter(([agentId]) => agentId === "lead")
+				.pop()?.[1];
+			await act(async () => asked?.(source));
+			expect(shown()).toBe("session-lead");
+			expect(mocks.forgetFollowed).toHaveBeenCalled();
+		});
+
+		it.each([
+			["a pane", () => useStore.setState({
+				spaces: [{ id: "space-2", name: "Other" }] as never,
+				layouts: { "space-2": pane("pane-9", "claude-1") },
+			})],
+			["a large window", () => mocks.agentSessionWindowIsOpen.mockReturnValue(true)],
+		])("names the Agent instead when %s shows it already", async (where, arrange) => {
+			arrange();
+			open();
+			await end(resumed);
+			expect(shown()).toBe("session-lead");
+			const name = agentTitle(resumed, useStore.getState());
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("terminal.recovery.showAgent", { name }),
+				}),
+			);
+			await waitFor(() =>
+				expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
+					"claude-1",
+					expect.any(String),
+					// An open large window keeps the source it was opened from.
+					where === "a pane" ? "space-2:pane-9" : source.paneOwnerId,
+					"main",
+				),
+			);
+		});
+
+		it("opens that Agent from the window that shows its pane", async () => {
+			mocks.resolveMountedWorkspaceWindow.mockResolvedValue({
+				windowLabel: "win-1-1",
+			});
+			useStore.setState({
+				spaces: [{ id: "space-2", name: "Other" }] as never,
+				layouts: { "space-2": pane("pane-9", "claude-1") },
+			});
+			open();
+			await end(resumed);
+			const name = agentTitle(resumed, useStore.getState());
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("terminal.recovery.showAgent", { name }),
+				}),
+			);
+			await waitFor(() =>
+				expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
+					"claude-1",
+					expect.any(String),
+					"space-2:pane-9",
+					"win-1-1",
+				),
+			);
+			expect(mocks.resolveMountedWorkspaceWindow).toHaveBeenCalledWith("space-2");
+		});
+
+		it("has the pane's end bar: Resume when nobody holds the conversation", async () => {
+			open();
+			await end();
+			expect(
+				screen.getByRole("button", { name: t("terminal.recovery.resume") }),
+			).toBeTruthy();
+		});
+
+		it("closes the window when a session the app cannot list holds it", async () => {
+			mocks.conversationWriter.mockResolvedValue({
+				sessionId: "session-elsewhere",
+				workspaceId: "workspace-1",
+			});
+			open();
+			await end();
+			expect(
+				screen.queryByRole("button", { name: t("terminal.recovery.resume") }),
+			).toBeNull();
+			expect(
+				screen.getByText(t("terminal.recovery.heldElsewhere")),
+			).toBeTruthy();
+			fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+			expect(mocks.close).toHaveBeenCalledOnce();
+		});
 	});
 
 	it("detaches the presentation safely when the Agent is deleted", () => {
