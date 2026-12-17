@@ -331,7 +331,8 @@ A Claude Run into a folder the selected account has not trusted stops at Claude
 Code's folder-trust prompt before it reads anything; Dure holds the brief in
 the session's Host. The receipt ends `prompt_delivery_uncertain` with
 `agent_spawn_prompt_behind_workspace_trust` and `dure ls` shows
-`folder_question`. Answer the prompt in the session; once the folder is trusted
+`folder_question` (`input_required` on a backend reached over SSH). Answer the
+prompt in the session; once the folder is trusted
 Dure types the held brief, so never send it again. Dure never answers trust
 prompts. On a Host that cannot hold the brief (Windows, or a remote Host older
 than the hold) the receipt ends `retry_required` instead: retry once trusted. A Codex Run whose account's login is missing or expired stops the

@@ -93,8 +93,9 @@ record on this machine's backend; it is null on every other row, for a backend
 reached over SSH and when the backend cannot say, and ACTIVITY then shows
 input_required. A person answers in the agent's pane; Dure never does. The brief
 goes in after that, so don't send it again.
-runtime.agentRuntimeState.inputReason says why a Host that heard nothing from the
-provider needs a person: terminal_dialog, first_run_prompt or held_prompts.`,
+runtime.agentRuntimeState.inputReason says why the Host itself reports
+input_required when the provider did not ask: terminal_dialog, first_run_prompt or
+held_prompts.`,
     },
     {
       about: ["list", "show"],
