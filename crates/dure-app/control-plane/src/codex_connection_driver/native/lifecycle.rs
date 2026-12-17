@@ -621,11 +621,9 @@ impl Lifecycle {
     /// screen leaves the Host a typed cause instead of a bare exit status.
     fn sign_in_report(&self, message: &Value, fence: &SessionFence) -> Option<AgentStateReport> {
         let signed_out = self.thread.is_none()
-            && message.pointer("/result/account") == Some(&Value::Null)
             && message
-                .pointer("/result/requiresOpenaiAuth")
-                .and_then(Value::as_bool)
-                == Some(true);
+                .get("result")
+                .is_some_and(dure_provider_adapter::codex_account_signed_out);
         signed_out.then(|| AgentStateReport {
             attention: AgentRuntimeAttention::InputRequired,
             startup_gate: Some(AgentStartupGate::Login),
