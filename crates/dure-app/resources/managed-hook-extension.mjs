@@ -35,10 +35,11 @@ function verifyExtension(directory, files) {
   if (listed.size > 0) throw new Error("Existing Dure provider extension differs; refusing to overwrite it");
 }
 
-/** Publish `files` as the provider extension `dure-lifecycle-v1` inside
- * `extensions`, the absolute directory the provider loads its extensions or
- * plugins from, once; afterwards only verify that it is still Dure's. */
-export function prepareHookExtension(directory, extensions, files) {
+/** Publish `files` as the provider extension `name` inside `extensions`, the
+ * absolute directory the provider loads its extensions or plugins from,
+ * once; afterwards only verify that it is still Dure's. A version's files
+ * never change: different files take a new name. */
+export function prepareHookExtension(directory, extensions, files, name = "dure-lifecycle-v1") {
   ownedDirectory(directory, true);
   if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
   const parent = path.dirname(extensions);
@@ -46,7 +47,7 @@ export function prepareHookExtension(directory, extensions, files) {
   ownedDirectory(parent);
   fs.mkdirSync(extensions, { recursive: true, mode: 0o700 });
   ownedDirectory(extensions);
-  const destination = path.join(extensions, "dure-lifecycle-v1");
+  const destination = path.join(extensions, name);
   if (!fs.lstatSync(destination, { throwIfNoEntry: false })) {
     // Build outside the scanned extensions directory and publish a complete tree.
     const pending = fs.mkdtempSync(path.join(parent, ".dure-lifecycle-"));
@@ -60,4 +61,33 @@ export function prepareHookExtension(directory, extensions, files) {
     } finally { fs.rmSync(pending, { recursive: true, force: true }); }
   }
   verifyExtension(destination, files);
+}
+
+/** Take the provider extension `name` out of `extensions` when it holds
+ * exactly `files`, as Dure published them, and say whether it did. An
+ * extension that differs, or one Dure cannot inspect, stays as it is. */
+export function removeHookExtension(extensions, name, files) {
+  if (!path.isAbsolute(extensions)) throw new Error("Provider extension directory must be absolute");
+  const destination = path.join(extensions, name);
+  if (!fs.lstatSync(destination, { throwIfNoEntry: false })) return false;
+  ownedDirectory(extensions);
+  // Move it out of the scanned directory first, into a folder only this user
+  // can open, so what is checked is exactly what is deleted.
+  const staging = fs.mkdtempSync(path.join(path.dirname(extensions), ".dure-lifecycle-removed-"));
+  const staged = path.join(staging, name);
+  let matches = false;
+  try {
+    fs.renameSync(destination, staged);
+    try {
+      verifyExtension(staged, files);
+      matches = true;
+    } catch {
+      // Not Dure's: it goes back where it was.
+      fs.renameSync(staged, destination);
+    }
+  } finally {
+    // Only an empty folder, or Dure's own files, are left to delete here.
+    if (matches || fs.readdirSync(staging).length === 0) fs.rmSync(staging, { recursive: true, force: true });
+  }
+  return matches;
 }

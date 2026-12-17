@@ -1461,9 +1461,11 @@
 .sidebar-scroll-region [data-sidebar-scrollbar] [data-slot="scroll-area-thumb"]:hover {
     background-color: var(--sb-thumb-hover);
 }
-/* Radix viewport의 측정용 wrapper는 기본 display:table이다. 사이드바 행의
-   min-width/truncate 계산을 깨뜨리므로 이 범위에서만 block으로 교정한다. */
-.sidebar-scroll-region [data-sidebar-scroll-area] [data-slot="scroll-area-viewport"] > div {
+/* Radix wraps a viewport's content in a display:table box, which grows to
+   its longest line, so a sidebar list's rows neither wrap nor truncate. The
+   list's own scroll area corrects it wherever it is mounted: the Work list
+   also stands in the main area (#2411). */
+[data-sidebar-scroll-area] [data-slot="scroll-area-viewport"] > div {
     display: block !important;
     min-width: 0 !important;
 }

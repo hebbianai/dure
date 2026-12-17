@@ -21,6 +21,7 @@ import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
+import { scrollMemory } from "@/lib/ui/scrollMemory";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	workFoldKey,
@@ -191,6 +192,25 @@ afterEach(() => {
 });
 
 describe("Work list", () => {
+	it("comes back where it was scrolled when it mounts again, though it had no rows at first", () => {
+		scrollMemory.clear();
+		const viewport = () =>
+			document.querySelector<HTMLElement>(
+				'[data-slot="work-list"] [data-slot="scroll-area-viewport"]',
+			) as HTMLElement;
+		useStore.setState({ agents: [] });
+		const first = render(<WorkPane />);
+		act(() => useStore.setState({ agents }));
+		act(() => {
+			viewport().scrollTop = 120;
+			viewport().dispatchEvent(new Event("scroll"));
+		});
+		// The side panel closes, and opens again.
+		first.unmount();
+		render(<WorkPane />);
+		expect(viewport().scrollTop).toBe(120);
+	});
+
 	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {
 		render(<WorkPane />);
 		const needsYou = screen.getByRole("region", {
@@ -1555,16 +1575,179 @@ describe("Work main area", () => {
 		expect(navigation.revealAgent).toHaveBeenCalledWith("solo");
 	});
 
-	it("carries the list itself while the sidebar is collapsed", () => {
-		useWindowSidebarStore.setState({ open: false });
-		try {
+	describe("with the side panel closed", () => {
+		beforeEach(() => useWindowSidebarStore.setState({ open: false }));
+		afterEach(() => useWindowSidebarStore.setState({ open: true }));
+		const list = () => document.querySelector('[data-slot="work-list"]');
+		const columnOf = (key: string) =>
+			document.querySelector<HTMLElement>(
+				`[data-work-column="${CSS.escape(key)}"]`,
+			);
+
+		it("closes the list, and the columns take the space", () => {
+			useWorkViewStore.setState({ pinned: ["worker"], selected: "solo" });
 			render(<WorkMain />);
+			expect(list()).toBeNull();
+			expect([columnOf("worker"), columnOf("solo")]).not.toContain(null);
+		});
+
+		it("shows the list when no column is open, its rows as their words", () => {
+			// What the agent was asked reads without Markdown's marks.
+			useStore.setState({
+				sessionActivity: {
+					"s-solo": { text: "Check **the API**", at: Date.now() },
+				},
+			});
+			render(<WorkMain />);
+			expect(list()).toBeTruthy();
 			expect(
-				screen.getByRole("heading", { name: t("work.title") }),
-			).toBeTruthy();
-		} finally {
-			useWindowSidebarStore.setState({ open: true });
-		}
+				screen.queryByRole("region", { name: t("work.detail.label") }),
+			).toBeNull();
+			expect(rowWords("solo")).toContain(
+				t("agents.row.asked", { prompt: "Check the API" }),
+			);
+		});
+
+		it("hands focus from a row picked there to its column, and back when it closes", () => {
+			render(<WorkMain />);
+			act(() => (rowOf("solo") as HTMLElement).click());
+			expect(list()).toBeNull();
+			const column = columnOf("solo") as HTMLElement;
+			expect(document.activeElement).toBe(column);
+
+			fireEvent.keyDown(column, { key: "Escape" });
+			expect(useWorkViewStore.getState().selected).toBeNull();
+			expect(document.activeElement).toBe(rowOf("solo"));
+		});
+
+		it("hands focus to the column beside a closed one", () => {
+			useWorkViewStore.setState({ pinned: ["worker"], selected: "solo" });
+			render(<WorkMain />);
+			fireEvent.keyDown(columnOf("solo") as HTMLElement, { key: "Escape" });
+			expect(document.activeElement).toBe(columnOf("worker"));
+		});
+	});
+
+	it("keeps the columns, and focus in them, when the side panel opens and closes", () => {
+		useWorkViewStore.getState().select("solo");
+		render(<WorkMain />);
+		const column = document.querySelector<HTMLElement>(
+			'[data-work-column="solo"]',
+		) as HTMLElement;
+		act(() => column.focus());
+		act(() => useWindowSidebarStore.getState().toggle());
+		act(() => useWindowSidebarStore.getState().toggle());
+		// The same column, so its composer's unsent draft stays.
+		expect(column.isConnected).toBe(true);
+		expect(document.activeElement).toBe(column);
+	});
+
+	describe("the selected column, as the side panel opens and closes", () => {
+		/** Columns 352px wide side by side, the detail `width` wide. */
+		const COLUMN_PX = 352;
+		let width = 0;
+		const watched: { target: Element; resized: () => void }[] = [];
+		const scroller = () =>
+			document.querySelector('[data-work-column="solo"]')
+				?.parentElement as HTMLElement;
+		const resize = (next: number) => {
+			width = next;
+			for (const { target, resized } of watched) {
+				if (target === scroller()) act(() => resized());
+			}
+		};
+		beforeEach(() => {
+			watched.length = 0;
+			vi.stubGlobal(
+				"ResizeObserver",
+				class {
+					readonly resized: () => void;
+					constructor(resized: () => void) {
+						this.resized = resized;
+					}
+					observe(target: Element) {
+						watched.push({ target, resized: this.resized });
+					}
+					unobserve() {}
+					disconnect() {}
+				},
+			);
+			vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+				() => width,
+			);
+			vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+				function (this: Element) {
+					const column = this.closest("[data-work-column]");
+					const parent = column?.parentElement;
+					const at = parent ? [...parent.children].indexOf(column) : 0;
+					const left =
+						column && parent ? at * COLUMN_PX - parent.scrollLeft : 0;
+					return {
+						left,
+						width: column ? COLUMN_PX : width,
+					} as DOMRect;
+				},
+			);
+		});
+		afterEach(() => {
+			vi.unstubAllGlobals();
+			vi.restoreAllMocks();
+		});
+
+		it("is whole after a toggle when it was whole before", () => {
+			// Three columns fit with the panel closed.
+			width = 1100;
+			useWindowSidebarStore.setState({ open: false });
+			useWorkViewStore.setState({
+				pinned: ["coordinator", "worker"],
+				selected: "solo",
+			});
+			render(<WorkMain />);
+			expect(scroller().scrollLeft).toBe(0);
+
+			// Opening the panel narrows the detail: the selection, last, comes
+			// whole into view, the pinned columns before it in their order.
+			act(() => useWindowSidebarStore.setState({ open: true }));
+			resize(800);
+			expect(scroller().scrollLeft).toBe(3 * COLUMN_PX - 800);
+
+			// A column the person scrolled partly away stays where they left it.
+			act(() => {
+				scroller().scrollLeft = 0;
+				scroller().dispatchEvent(new Event("scroll"));
+			});
+			resize(700);
+			expect(scroller().scrollLeft).toBe(0);
+		});
+
+		it("is whole after a toggle when moving a pin brought it whole into view", () => {
+			width = 704;
+			useWorkViewStore.setState({
+				pinned: ["coordinator", "worker", "solo"],
+				selected: "solo",
+			});
+			render(<WorkMain />);
+			// The person scrolls back to the start, which cuts it.
+			act(() => {
+				scroller().scrollLeft = 0;
+				scroller().dispatchEvent(new Event("scroll"));
+			});
+			// Moving a pin past it brings it whole into view, with no scroll.
+			act(() => useWorkViewStore.getState().movePin("worker", 1));
+			resize(500);
+			expect(scroller().scrollLeft).toBe(2 * COLUMN_PX - 500);
+		});
+
+		it("shows the only column from its start", () => {
+			width = 600;
+			useWorkViewStore.getState().select("solo");
+			render(<WorkMain />);
+			act(() => {
+				scroller().scrollLeft = 40;
+			});
+			resize(300);
+			expect(scroller().scrollLeft).toBe(0);
+		});
 	});
 
 	it("ends the window's boot when Work is what it opens on", async () => {

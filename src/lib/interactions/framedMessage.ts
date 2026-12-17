@@ -2,18 +2,14 @@
 // (#1799), and how its sender is named, in words of no app's own: the
 // desktop and the phone word the rest themselves.
 
-/** How Markdown opens a heading, a quote or a list item. */
-const LINE_MARKER = /^(?:#{1,6}|>|[-*+]|\d+[.)])\s+/u;
+import { markdownPlainText } from "@/lib/markdown/markdownPlainText";
 
 /** The first line of `text` that says something, without its Markdown, and
  * the text after it. */
 export function opening(text: string): { line: string; rest: string } {
 	const lines = text.split("\n");
 	for (const [index, line] of lines.entries()) {
-		const words = line
-			.trim()
-			.replace(LINE_MARKER, "")
-			.replace(/\*\*|`/gu, "");
+		const words = markdownPlainText(line);
 		if (/[\p{L}\p{N}]/u.test(words)) {
 			return {
 				line: words,

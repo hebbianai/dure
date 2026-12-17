@@ -4,7 +4,7 @@ import { matchingAgents } from "./client-registry.mjs";
 import { resolveLocalManagedInputBinding } from "./exact-session-input.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
+import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
 
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
@@ -26,7 +26,8 @@ Options:
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) before keys with Enter or
                          a digit for unsubmitted user input or an open prompt or dialog
                          to clear
-  --ignore-draft         Write those keys even then (they answer what is open)
+  --ignore-draft         Write those keys as typed even then: they answer the user's open
+                         question or dialog, so use it only when the user asked you to
   --workspace ID         Exact local managed Session scope, independent of the registry
   --json                 Print the delivery receipt as JSON
   -h, --help             Show this help
@@ -56,9 +57,11 @@ cannot go before Enter or a digit in one write (a program reads it with the next
 key, Escape then Enter as Alt+Enter): send it on its own first, as in
 'dure send-keys worker Escape', then 'dure send-keys worker Up Enter'.
 --ignore-draft writes every key as typed: Enter then submits what the user typed,
-and Enter or a digit answers an open prompt or dialog, so use it only when the user
-asks. A session whose Host predates guarded keys gets them as typed, with a warning
-on stderr; restart it to guard them.
+and Enter or a digit answers an open question, approval prompt or dialog meant for the
+user. It is the one way past such a dialog (dure send and dure enter --ignore-draft wait
+for it and never answer it), so use it only when the user asked you to answer it. A
+session whose Host predates guarded keys gets them as typed, with a warning on stderr;
+restart it to guard them.
 
 Requires a local managed terminal and a current Hmux CLI. Headless Runs do not
 need a pane or client registration: use their exact Session ID and --workspace.
@@ -168,7 +171,8 @@ function draftPendingHint(error, keys) {
     ? ` Written: ${keys.slice(0, index).join(" ")}. Once it clears, send only ${keys.slice(index).join(" ")}`
     : " Retry later";
   return `${resume} (raise --draft-wait to wait longer). --ignore-draft writes the keys anyway, and an` +
-    " Enter or a digit then answers what is open; use it only when the user asks for that.";
+    " Enter or a digit then answers what is open, the user's own question included; use it only when" +
+    " the user asked you to answer it.";
 }
 
 /** A key that encodes a lone ESC before an Enter or a digit in one guarded
@@ -185,7 +189,7 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
   let guard;
   let parsed;
   try {
-    guard = extractDraftGuard(args);
+    guard = extractKeysDraftGuard(args);
     parsed = parseArgs({ args: guard.remaining, allowPositionals: true,
       options: { json: { type: "boolean" }, workspace: { type: "string" } } });
   } catch (error) { return failure("invalid_arguments", error.message); }

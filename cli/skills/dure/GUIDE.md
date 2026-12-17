@@ -1406,6 +1406,16 @@ provider commands such as `/compact` are refused for it, a target without an
 inbox refuses, and nothing falls back to terminal input. The Run records the
 choice (`sendDelivery` in `dure runs list/show --json` and the receipt's
 summary); nothing changes it later, and the person still types in the terminal.
+Only a provider with Dure's durable inbox takes it (`claude`, `codex` and
+`antigravity`), and `antigravity` only from a macOS or Linux backend on Dure
+0.2.139 or later; `dure run` refuses anything else
+(`run_send_delivery_unsupported`) before anything starts. An agy agent's
+inbox also needs Dure's stable CLI on its host: without it the agent opens
+none, and `--track` is refused. After a restart, an agy agent takes tracked
+messages but isn't woken for them until it runs a turn: agy doesn't say when
+its prompt is ready, so the wake waits (`provider_wake_awaits_first_turn`)
+and the message is read on the agent's next turn, if that comes within 24
+hours of the message.
 Before a send without `--track`, and before any send to a Chat agent, the CLI
 reads the target's Run records from its backend. A backend that refuses the read
 because it is busy or switching to a new generation is asked again for about four
@@ -1426,8 +1436,12 @@ terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
 it has not taken the brief it was started with yet. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
-past it. Retry later or send a `--track` message; do not resend with
-`--ignore-draft` unless the user asks, since that text would answer the prompt.
+past it. Retry later or send a `--track` message. `--ignore-draft` writes over
+the person's draft, and its Enter sends that draft with your text, so use it
+only when the user asks. A current local session still holds it for a question,
+approval prompt, dialog or brief; through the Dure app (SSH agents,
+`--idempotency-key`, `--window-label`) or to an older session it goes as typed,
+with a stderr warning, and answers what is open.
 A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
@@ -1436,8 +1450,9 @@ submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same 
 and writes it with the keys before it as one guarded write. A digit picks a dialog's option without
 Enter, so after the last Enter the keys through the last digit are one more guarded write; keys after
 those, such as `C-c`, `Escape` or arrows, go as typed. Send `Escape` on its own
-(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`), and `--ignore-draft` writes
-everything as typed, where Enter or a digit answers what is open.
+(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`). `dure send-keys --ignore-draft`
+writes everything as typed, where Enter or a digit answers what is open, the person's own question
+included: it is the one way past such a dialog, so use it only when the person asked you to answer it.
 
 ## Tell the person something
 

@@ -7,6 +7,7 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
+use dure_hub_protocol::catalog::SessionFailureSummary;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
@@ -266,8 +267,17 @@ fn remote_entry_from(
         // The hub offers pastes on these rows by its own host (`takes_pastes`).
         paste_images: false,
         last_conversation: false,
-        // The remote catalog carries no failure capsule yet.
-        failure: None,
+        // The box's record of an unexpected exit, as `entry_from` copies this
+        // computer's. A box whose `hmux` predates the failure listing sends
+        // none, and the row is then what it was.
+        failure: descriptor
+            .failure
+            .as_ref()
+            .map(|failure| SessionFailureSummary {
+                code: failure.code.clone(),
+                terminal_epoch: failure.terminal_epoch.clone(),
+                occurred_unix_ms: failure.occurred_unix_ms.clone(),
+            }),
         box_id: box_id.to_string(),
         box_label: box_label.to_string(),
     }

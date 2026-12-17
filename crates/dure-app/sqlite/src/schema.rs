@@ -3689,6 +3689,23 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                 )
                 .await?;
             }
+            82 => {
+                // An Admitted non-deferred native transition can be superseded
+                // at journal revision 2 when an exact Resume replaces its
+                // source generation (#2381). The table keeps its shape; the
+                // version tells an older host, which would reject that record
+                // on load, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    82,
+                    83,
+                    &[],
+                    "migrate_v82_to_v83",
+                )
+                .await?;
+            }
             version => {
                 return Err(DomainStoreErrorV1::Compatibility {
                     code: "unsupported_migration_source",

@@ -180,7 +180,7 @@ function renderCard(
 	const ask = element("p", "needs-you__ask");
 	ask.textContent = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
-		: (terminalWaitText(card) ?? needsPersonText(card.status));
+		: (terminalWaitText(card) ?? needsPersonText(card.status, card.server));
 	const choices = CARD_CHOICES.filter((choice) =>
 		approval?.request.choices.includes(choice),
 	);

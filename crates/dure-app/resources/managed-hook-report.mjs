@@ -28,7 +28,9 @@ function failureName(error) {
   return error?.code ?? error?.name ?? "unknown";
 }
 
-export async function reportManagedHook(runtime, normalize, label) {
+/** Reports the hook event on stdin through `normalize`, and hands it to
+ * `observe` too when one is given; neither can change what the hook answers. */
+export async function reportManagedHook(runtime, normalize, label, observe = undefined) {
   try {
     process.stdin.setEncoding("utf8");
     let input = "";
@@ -36,15 +38,19 @@ export async function reportManagedHook(runtime, normalize, label) {
       input += bytes;
       if (Buffer.byteLength(input) > 1024 * 1024) throw new Error("Provider hook input exceeds the report limit");
     }
-    let parsed;
+    let event;
     try {
-      parsed = JSON.parse(input);
+      event = JSON.parse(input);
     } catch (error) {
       process.stderr.write(`Dure ${label} lifecycle: hook input is not JSON (${failureName(error)})\n`);
       return;
     }
-    const request = normalize(parsed, process.env);
-    if (request) await sendManagedReport(runtime, request);
+    try {
+      const request = normalize(event, process.env);
+      if (request) await sendManagedReport(runtime, request);
+    } finally {
+      if (observe) await observe(event, process.env);
+    }
   } catch (error) {
     process.stderr.write(`Dure ${label} lifecycle: lifecycle report failed (${failureName(error)})\n`);
   } finally {

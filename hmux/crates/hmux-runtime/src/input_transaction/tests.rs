@@ -1196,6 +1196,15 @@ fn draft_guarded(text: &[u8], submit: bool) -> InputIntent {
     draft_guarded_with_keys(text, &[], submit)
 }
 
+/// The same, over the person's unsubmitted draft (`--ignore-draft`).
+fn over_draft(text: &[u8], submit: bool) -> InputIntent {
+    let mut input = draft_guarded(text, submit);
+    if let Some(input_intent::Intent::DraftGuarded(guarded)) = input.intent.as_mut() {
+        guarded.over_draft = true;
+    }
+    input
+}
+
 fn draft_guarded_with_keys(text: &[u8], keys: &[&str], submit: bool) -> InputIntent {
     InputIntent {
         intent: Some(input_intent::Intent::DraftGuarded(
@@ -1212,6 +1221,7 @@ fn draft_guarded_with_keys(text: &[u8], keys: &[&str], submit: bool) -> InputInt
                         repeat: false,
                     })
                     .collect(),
+                over_draft: false,
             },
         )),
     }
@@ -1225,7 +1235,12 @@ fn guarded_admission(input: &InputIntent) -> InputAdmission {
         false,
         "codex",
         FencedInputGrants {
-            draft_guarded: DraftGuardedInput::TextAndKeys,
+            draft_guarded: DraftGuardedInput::Granted(
+                hmux_runtime_contract::DraftGuardExtensions {
+                    keys: true,
+                    over_draft: true,
+                },
+            ),
             ..FencedInputGrants::default()
         },
     )
@@ -1357,7 +1372,13 @@ fn draft_guarded_input_never_answers_an_open_question_or_approval() {
         host.apply_agent_state_report(&fence(), waiting_report(attention, false))
             .unwrap();
         assert!(!host.has_unsubmitted_controller_draft(&fence()).unwrap());
-        assert!(host.input_reserved_for_person(&fence()).unwrap());
+        assert!(
+            host.input_reserved_within(
+                &fence(),
+                hmux_host::terminal_replay::DraftGuardScope::Whole
+            )
+            .unwrap()
+        );
 
         let report = draft_guarded(b"lane report", true);
         assert_eq!(
@@ -1376,12 +1397,22 @@ fn draft_guarded_input_never_answers_an_open_question_or_approval() {
         // An idle notification without attention leaves the prompt open.
         host.apply_agent_state_report(&fence(), waiting_report(AgentRuntimeAttention::None, false))
             .unwrap();
-        assert!(host.input_reserved_for_person(&fence()).unwrap());
+        assert!(
+            host.input_reserved_within(
+                &fence(),
+                hmux_host::terminal_replay::DraftGuardScope::Whole
+            )
+            .unwrap()
+        );
 
         // Once the turn ends past its prompt, the same send is written.
         host.apply_agent_state_report(&fence(), waiting_report(AgentRuntimeAttention::None, true))
             .unwrap();
-        assert!(!host.input_reserved_for_person(&fence()).unwrap());
+        assert!(
+            !host
+                .input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
+                .unwrap()
+        );
         assert_eq!(
             apply_recorded(
                 &mut host,
@@ -1413,7 +1444,11 @@ fn draft_guarded_input_never_answers_a_dialog_the_program_reports_open() {
                 b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07",
             )
             .unwrap();
-        assert!(session.input_reserved_for_person(&fence()).unwrap());
+        assert!(
+            session
+                .input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
+                .unwrap()
+        );
 
         let report = draft_guarded(b"lane report", true);
         assert_eq!(
@@ -1722,6 +1757,55 @@ fn draft_guarded_text_without_submit_becomes_the_draft_that_guards_the_next_send
         1,
         "a refused guarded write never reaches the PTY"
     );
+
+    // A write over the draft joins it and sends both.
+    let report = over_draft(b"lane report", true);
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&report),
+            guarded_admission(&report),
+            &mut writes,
+        ),
+        InputTransactionOutcome::Written
+    );
+    assert!(writes.len() > 1, "the write over the draft reached the PTY");
+    assert!(
+        !host
+            .input_reserved_within(&fence(), hmux_host::terminal_replay::DraftGuardScope::Whole)
+            .unwrap(),
+        "its submit sent the draft with it"
+    );
+}
+
+/// A write over the draft still waits for a dialog the program reports, as
+/// every guarded write does: its Enter would answer it.
+#[test]
+fn a_write_over_the_draft_is_refused_while_the_program_reports_a_dialog() {
+    let mut host = ready_host(true);
+    let mut scanner = SubmitScanner::default();
+    let mut writes = Vec::new();
+    apply_recorded(
+        &mut host,
+        &mut scanner,
+        PtyInput::Bytes(b"half typed"),
+        InputAdmission::Ordinary,
+        &mut writes,
+    );
+    host.ingest_output(&fence(), PROGRAM_BLOCKED).unwrap();
+    let report = over_draft(b"lane report", true);
+    assert_eq!(
+        apply_recorded(
+            &mut host,
+            &mut scanner,
+            PtyInput::Structured(&report),
+            guarded_admission(&report),
+            &mut writes,
+        ),
+        InputTransactionOutcome::NotWritten(OperationReceiptReason::UnsubmittedDraft)
+    );
+    assert_eq!(writes.len(), 1, "nothing of it reached the PTY");
 }
 
 #[test]
@@ -1779,13 +1863,49 @@ fn draft_guarded_input_requires_its_negotiated_capability() {
             false,
             "codex",
             FencedInputGrants {
-                draft_guarded: DraftGuardedInput::Text,
+                draft_guarded: DraftGuardedInput::Granted(
+                    hmux_runtime_contract::DraftGuardExtensions::default()
+                ),
                 ..FencedInputGrants::default()
             },
         ),
         Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
         "keys need their own capability beside the guard"
     );
+    let over = over_draft(b"lane report", true);
+    let with = |over_draft| FencedInputGrants {
+        draft_guarded: DraftGuardedInput::Granted(hmux_runtime_contract::DraftGuardExtensions {
+            keys: true,
+            over_draft,
+        }),
+        ..FencedInputGrants::default()
+    };
+    assert_eq!(
+        InputAdmission::from_validated_structured(
+            over.intent.as_ref().unwrap(),
+            None,
+            false,
+            false,
+            "codex",
+            with(false),
+        ),
+        Err(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY),
+        "a write over the draft needs its own capability beside the guard"
+    );
+    assert!(matches!(
+        InputAdmission::from_validated_structured(
+            over.intent.as_ref().unwrap(),
+            None,
+            false,
+            false,
+            "codex",
+            with(true),
+        ),
+        Ok(InputAdmission::DraftGuarded {
+            scope: hmux_host::terminal_replay::DraftGuardScope::OverDraft,
+            ..
+        })
+    ));
 }
 
 const PROGRAM_BLOCKED: &[u8] = b"\x1b]7501;state=blocked:kind=question:app=claude-code\x07";
@@ -1908,6 +2028,7 @@ fn a_dialog_answer_that_started_a_turn_consumes_the_fresh_brief() {
 fn a_write_settles_before_it_decides_on_every_pass_that_wrote_nothing() {
     let guarded = InputAdmission::DraftGuarded {
         wait: Duration::from_secs(1),
+        scope: hmux_host::terminal_replay::DraftGuardScope::Whole,
     };
     let not_read = || -> bool { panic!("the Host is read only for a write it may settle") };
     assert!(guarded.settles_before_write(true, not_read));
@@ -1924,6 +2045,7 @@ fn a_write_settles_before_it_decides_on_every_pass_that_wrote_nothing() {
 fn a_held_back_write_waits_only_for_what_remains_of_its_budget() {
     let guarded = InputAdmission::DraftGuarded {
         wait: Duration::from_secs(1),
+        scope: hmux_host::terminal_replay::DraftGuardScope::Whole,
     };
     assert_eq!(
         guarded.remaining_host_wait(Duration::from_millis(400)),

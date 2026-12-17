@@ -15,6 +15,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentNameEdit } from "@/components/agents/AgentNameEdit";
 import { AgentRow } from "@/components/agents/AgentRow";
@@ -475,17 +476,27 @@ function WorkColumnActions({
 /** Close a column (the store's closeColumn) and hand focus back to the Work
  * list: to the closed entry's row (or the closed fold that holds it), or to
  * its nearest manager's while the list leaves it out at this depth, so focus
- * does not drop with the column. */
+ * does not drop with the column. With the side panel closed there is no list
+ * while other columns stand, and focus goes to the one beside it. */
 function useCloseWorkColumn(): (key: string, from: Element) => void {
 	const relations = useAgentRelations();
 	return useCallback(
 		(key, from) => {
-			useWorkViewStore.getState().closeColumn(key);
+			const closing = from.closest('[data-slot="work-column"]');
+			const beside =
+				closing?.nextElementSibling ?? closing?.previousElementSibling;
+			// Closing the last column with the side panel closed brings the list
+			// into the main area (WorkMain), which has to stand before it takes
+			// focus.
+			flushSync(() => useWorkViewStore.getState().closeColumn(key));
 			// The chain runs from the root down.
-			focusWorkListRow(workListIn(from.ownerDocument), [
+			const listed = focusWorkListRow(workListIn(from.ownerDocument), [
 				key,
 				...[...relations.chain(key)].reverse(),
 			]);
+			if (!listed && beside instanceof HTMLElement && beside.isConnected) {
+				beside.focus();
+			}
 		},
 		[relations],
 	);

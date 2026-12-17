@@ -2,7 +2,8 @@
 
 use super::*;
 use hmux_runtime_contract::{
-    ManagedRehostReceipt, ManagedRehostReconcileRequest, ManagedRehostRequest,
+    ManagedCreateReceipt, ManagedRehostReceipt, ManagedRehostReconcileRequest,
+    ManagedRehostRequest, ManagedStopReceipt, ProviderStateEnvironment,
 };
 
 #[cfg(test)]
@@ -119,6 +120,127 @@ pub fn read_completed_managed_rehost_receipt(
             .validate_against_reconcile(request)
             .map_err(|error| format!("hmux_managed_rehost_resolution_invalid: {error}"))?;
         Ok(Some(receipt))
+    })
+    .map(Option::flatten)
+}
+
+/// Verified completion evidence for one `managed_replace_current_v1` edge.
+/// Exact Resume replacements carry the prepared provider state environment and,
+/// when present on the create request, its rehost launch reference.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CompletedManagedReplacementReceipt {
+    operation_id: String,
+    source_stop_receipt: ManagedStopReceipt,
+    replacement_receipt: ManagedCreateReceipt,
+    conversation_id: Option<String>,
+    launch_reference: Option<String>,
+    provider_state_environment: ProviderStateEnvironment,
+}
+
+impl CompletedManagedReplacementReceipt {
+    pub fn operation_id(&self) -> &str {
+        &self.operation_id
+    }
+
+    pub fn source_stop_receipt(&self) -> &ManagedStopReceipt {
+        &self.source_stop_receipt
+    }
+
+    pub fn replacement_receipt(&self) -> &ManagedCreateReceipt {
+        &self.replacement_receipt
+    }
+
+    pub fn conversation_id(&self) -> Option<&str> {
+        self.conversation_id.as_deref()
+    }
+
+    pub fn launch_reference(&self) -> Option<&str> {
+        self.launch_reference.as_deref()
+    }
+
+    pub fn provider_state_environment(&self) -> &ProviderStateEnvironment {
+        &self.provider_state_environment
+    }
+}
+
+/// Read one completed `managed_replace_current_v1` journal record without
+/// replaying or mutating any recovery state.
+pub fn read_completed_managed_replacement_receipt(
+    discovery_root: &Path,
+    operation_id: &str,
+    source_session_id: &str,
+    source_workspace_id: &str,
+) -> Result<Option<CompletedManagedReplacementReceipt>, String> {
+    if !operation_id.starts_with("managed-replacement-")
+        || source_session_id.is_empty()
+        || source_workspace_id.is_empty()
+        || operation_id.chars().any(char::is_control)
+        || source_session_id.chars().any(char::is_control)
+        || source_workspace_id.chars().any(char::is_control)
+    {
+        return Err(
+            "hmux_managed_rehost_resolution_invalid: exact replacement identity is required".into(),
+        );
+    }
+    with_recovery_directory(discovery_root, |directory| {
+        let identity = PreparedRecoveryIdentity {
+            recovery_id: operation_id.to_owned(),
+            source_session_id: source_session_id.to_owned(),
+            source_workspace_id: source_workspace_id.to_owned(),
+            action: managed_replacement::ACTION,
+            legacy_request_fingerprint: None,
+        };
+        let path = directory.join(format!("operation_{}.json", digest(&identity.recovery_id)));
+        if !private_path_exists(&path)? {
+            return Ok(None);
+        }
+        let record = read_record(&path)?;
+        validate_prepared_record(&record, &identity, None)?;
+        let completion = completed_from_record(&record)?;
+        if completion.outcome != "replaced" {
+            return Err(
+                "hmux_managed_rehost_resolution_invalid: unsupported replacement outcome".into(),
+            );
+        }
+        let edge = completed_rehost_receipts(&record)?;
+        let checkpoint = completion.operation_checkpoint.ok_or_else(|| {
+            "hmux_managed_rehost_resolution_invalid: replacement lost its payload".to_string()
+        })?;
+        if record.request_fingerprint != request_fingerprint(&[&checkpoint.canonical_payload]) {
+            return Err(
+                "hmux_managed_rehost_resolution_invalid: replacement payload digest changed".into(),
+            );
+        }
+        let prepared = managed_replacement::PreparedReplacement::from_payload(
+            &checkpoint.canonical_payload,
+            operation_id,
+        )
+        .map_err(|error| format!("hmux_managed_rehost_resolution_invalid: {error}"))?;
+        if prepared.request.session_id() != source_session_id
+            || prepared.request.workspace_id() != source_workspace_id
+            || edge.replacement.workspace_id() != source_workspace_id
+            || prepared.request.provider_id() != edge.replacement.provider_id()
+        {
+            return Err(
+                "hmux_managed_rehost_resolution_invalid: replacement identity or provider changed"
+                    .into(),
+            );
+        }
+        Ok(Some(CompletedManagedReplacementReceipt {
+            operation_id: edge.operation_id,
+            source_stop_receipt: edge.source,
+            replacement_receipt: edge.replacement,
+            conversation_id: prepared
+                .request
+                .conversation_identity()
+                .map(|identity| identity.conversation_id().to_owned()),
+            launch_reference: prepared
+                .request
+                .managed_rehost_recipe()
+                .and_then(|recipe| recipe.launch_reference())
+                .map(str::to_owned),
+            provider_state_environment: prepared.request.provider_state_environment().clone(),
+        }))
     })
     .map(Option::flatten)
 }

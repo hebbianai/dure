@@ -265,6 +265,13 @@ pub const TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY: &str = "terminal_draft_guarde
 /// and grants nothing without it. Records use the base minor.
 pub const TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY: &str =
     "terminal_draft_guarded_keys_input_v1";
+/// Lets a draft-guarded intent go over the person's unsubmitted draft
+/// (`over_draft`): its text joins that draft and its submit sends both, while
+/// an open question or approval prompt, a dialog the program reports, a
+/// first-run question or a brief on its way still holds it. It extends the
+/// draft guard and grants nothing without it. Records use the base minor.
+pub const TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY: &str =
+    "terminal_draft_guarded_over_draft_input_v1";
 /// Lets a writable structured surface answer one pending agent attention
 /// with an attention-response intent: keys written as one PTY transaction and
 /// admitted only while that exact attention is current and no controller
@@ -370,6 +377,7 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
+        || requested(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
         || requested(TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY)
         || requested(TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY)
         || requested(TERMINAL_HISTORY_FIND_CAPABILITY);
@@ -439,10 +447,11 @@ pub fn terminal_default_colors_permitted(selected_capabilities: &[String]) -> bo
 
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 6] = [
     TERMINAL_DEFAULT_COLORS_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+    TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
     TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY,
     TERMINAL_DRAFT_RESOLUTION_INPUT_CAPABILITY,
 ];
@@ -517,41 +526,56 @@ pub fn terminal_draft_guarded_input_permitted(selected_capabilities: &[String]) 
 }
 
 /// What a draft-guarded write may carry on one writable attachment, as the
-/// capabilities it selected grant it. Keys extend the draft guard: they need
-/// it, and the complete writable surface it needs.
+/// capabilities it selected grant it. Keys and a write over the draft extend
+/// the draft guard: they need it, and the complete writable surface it needs.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DraftGuardedInput {
     #[default]
     Unavailable,
-    /// Text and a submit.
-    Text,
-    /// Named keys too, written between the text and the submit.
-    TextAndKeys,
+    /// Text and a submit, and what extends them here.
+    Granted(DraftGuardExtensions),
+}
+
+/// What extends a draft-guarded write beyond text and a submit: what an
+/// attachment selected, or what one write carries.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DraftGuardExtensions {
+    /// Named keys, written between the text and the submit.
+    pub keys: bool,
+    /// The write goes over the person's unsubmitted draft (`over_draft`).
+    pub over_draft: bool,
 }
 
 impl DraftGuardedInput {
     #[must_use]
     pub fn selected(selected_capabilities: &[String]) -> Self {
         if !terminal_draft_guarded_input_permitted(selected_capabilities) {
-            Self::Unavailable
-        } else if selected_capabilities
-            .iter()
-            .any(|selected| selected == TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
-        {
-            Self::TextAndKeys
-        } else {
-            Self::Text
+            return Self::Unavailable;
         }
+        let selected = |capability: &str| {
+            selected_capabilities
+                .iter()
+                .any(|selected| selected == capability)
+        };
+        Self::Granted(DraftGuardExtensions {
+            keys: selected(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
+            over_draft: selected(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY),
+        })
     }
 
     /// The capability a draft-guarded write still needs here: the guard
-    /// itself, or keys beside it when the write carries them.
+    /// itself, or what the write carries beyond it.
     #[must_use]
-    pub fn missing_capability(self, carries_keys: bool) -> Option<&'static str> {
+    pub fn missing_capability(self, write: DraftGuardExtensions) -> Option<&'static str> {
         match self {
             Self::Unavailable => Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY),
-            Self::Text if carries_keys => Some(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY),
-            Self::Text | Self::TextAndKeys => None,
+            Self::Granted(granted) if write.keys && !granted.keys => {
+                Some(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
+            }
+            Self::Granted(granted) if write.over_draft && !granted.over_draft => {
+                Some(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
+            }
+            Self::Granted(_) => None,
         }
     }
 }
@@ -6715,28 +6739,48 @@ mod tests {
     }
 
     #[test]
-    fn draft_guarded_keys_extend_a_complete_draft_guard() {
+    fn draft_guarded_keys_and_over_draft_extend_a_complete_draft_guard() {
         let complete = [
             TERMINAL_STATE_BINARY_CAPABILITY,
             TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
             TERMINAL_INPUT_INTENT_CAPABILITY,
             TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
             TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+            TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
         ]
         .map(str::to_string)
         .to_vec();
+        let both = DraftGuardExtensions {
+            keys: true,
+            over_draft: true,
+        };
+        let keys = DraftGuardExtensions {
+            keys: true,
+            over_draft: false,
+        };
+        let over_draft = DraftGuardExtensions {
+            keys: false,
+            over_draft: true,
+        };
+        let text = DraftGuardExtensions::default();
         assert!(terminal_capability_request_is_consistent(&complete));
         assert_eq!(
             DraftGuardedInput::selected(&complete),
-            DraftGuardedInput::TextAndKeys
+            DraftGuardedInput::Granted(both)
         );
         assert_eq!(
-            DraftGuardedInput::TextAndKeys.missing_capability(true),
+            DraftGuardedInput::Granted(both).missing_capability(both),
             None
         );
-        assert!(terminal_capability_requires_input(
-            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY
-        ));
+        for extension in [
+            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
+            TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
+        ] {
+            assert!(terminal_capability_requires_input(extension));
+            assert!(!terminal_capability_request_is_consistent(&[
+                extension.to_string()
+            ]));
+        }
         for excluded in &complete {
             let incomplete = complete
                 .iter()
@@ -6744,24 +6788,32 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>();
             let expected = if excluded == TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY {
-                DraftGuardedInput::Text
+                DraftGuardedInput::Granted(over_draft)
+            } else if excluded == TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY {
+                DraftGuardedInput::Granted(keys)
             } else {
                 DraftGuardedInput::Unavailable
             };
             assert_eq!(DraftGuardedInput::selected(&incomplete), expected);
         }
+        let granted_text = DraftGuardedInput::Granted(text);
         assert_eq!(
-            DraftGuardedInput::Text.missing_capability(true),
+            granted_text.missing_capability(keys),
             Some(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
         );
-        assert_eq!(DraftGuardedInput::Text.missing_capability(false), None);
         assert_eq!(
-            DraftGuardedInput::Unavailable.missing_capability(false),
+            granted_text.missing_capability(over_draft),
+            Some(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
+        );
+        assert_eq!(granted_text.missing_capability(text), None);
+        assert_eq!(
+            DraftGuardedInput::Granted(keys).missing_capability(over_draft),
+            Some(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY)
+        );
+        assert_eq!(
+            DraftGuardedInput::Unavailable.missing_capability(text),
             Some(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         );
-        assert!(!terminal_capability_request_is_consistent(&[
-            TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string(),
-        ]));
     }
 
     #[test]

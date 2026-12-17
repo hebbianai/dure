@@ -502,3 +502,248 @@ fn corrupt_or_uncorrelated_completion_is_never_repaired_by_a_read() {
         assert_eq!(before, snapshot(root.path()));
     }
 }
+
+#[test]
+fn completed_managed_replacement_receipt_reads_verified_environment_and_rejects_faults() {
+    use hmux_runtime_contract::{
+        ManagedCreateRequest, ManagedStopRequest, ProviderConversationIdentitySeed,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let provider_env = ProviderStateEnvironment::from_mutations(
+        BTreeMap::from([("CLAUDE_CONFIG_DIR".into(), "/profiles/claude-a".into())]),
+        std::collections::BTreeSet::from(["ANTHROPIC_API_KEY".into()]),
+    )
+    .unwrap();
+    let create_request = ManagedCreateRequest::new(
+        "create-source-1",
+        "source-session",
+        "workspace",
+        "claude",
+        PermissionMode::BypassApprovals,
+        root.path(),
+        vec!["claude".into(), "--resume".into(), "conv-1".into()],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_conversation_identity(ProviderConversationIdentitySeed::new("claude", "conv-1").unwrap())
+    .unwrap()
+    .with_provider_state_environment(provider_env.clone())
+    .unwrap();
+    let stop_request = ManagedStopRequest::new("stop-source-1", "source-session", "workspace")
+        .unwrap()
+        .with_expected_fence("principal", "runner-1", 1, "host-1", "terminal-1")
+        .unwrap();
+    let prepared = managed_replacement::PreparedReplacement {
+        request: create_request.clone(),
+        stop: stop_request.clone(),
+    };
+    let identity = managed_replacement::identity(&create_request);
+    let payload = serde_json::to_string(&prepared).unwrap();
+    let RecoveryReservationState::Pending(mut reservation) =
+        reserve_prepared(root.path(), identity.clone(), Some(payload)).unwrap()
+    else {
+        panic!("new replacement must be pending");
+    };
+    let source_stop = ManagedStopReceipt::from_request(
+        &stop_request,
+        ManagedStopOutcome::AlreadyExited,
+        "abandoned_ready_generation",
+    )
+    .unwrap();
+    let replacement = ManagedCreateReceipt::new(
+        "create-target-1",
+        "target-session",
+        "workspace",
+        "claude",
+        PermissionMode::BypassApprovals,
+        root.path(),
+        ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        ManagedCreateGenerationFence::new("principal", "runner-2", 1, "host-2", "terminal-2")
+            .unwrap(),
+    )
+    .unwrap();
+    reservation
+        .checkpoint_source_stop_receipt(serde_json::to_string(&source_stop).unwrap())
+        .unwrap();
+    reservation
+        .checkpoint_replacement_receipt(serde_json::to_string(&replacement).unwrap())
+        .unwrap();
+    reservation
+        .complete(RecoveryCompletion {
+            target_session_id: "target-session".into(),
+            target_workspace_id: "workspace".into(),
+            target_build_id: "0.2.136".into(),
+            action: managed_replacement::ACTION.into(),
+            outcome: "replaced".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: reservation.operation_checkpoint().cloned(),
+        })
+        .unwrap();
+
+    let read = read_completed_managed_replacement_receipt(
+        root.path(),
+        &identity.recovery_id,
+        "source-session",
+        "workspace",
+    )
+    .unwrap()
+    .expect("completed replacement receipt must be readable");
+    assert_eq!(read.operation_id(), identity.recovery_id);
+    assert_eq!(read.source_stop_receipt(), &source_stop);
+    assert_eq!(read.replacement_receipt(), &replacement);
+    assert_eq!(read.conversation_id(), Some("conv-1"));
+    assert_eq!(read.launch_reference(), None);
+    assert_eq!(read.provider_state_environment(), &provider_env);
+
+    // Non-replacement operation IDs are refused without touching disk.
+    assert!(
+        read_completed_managed_replacement_receipt(
+            root.path(),
+            "not-a-replacement-id",
+            "source-session",
+            "workspace",
+        )
+        .is_err()
+    );
+    // Tampering with the outcome fails closed.
+    let mut tampered: Value =
+        serde_json::from_slice(&fs::read(reservation.record_path.as_ref()).unwrap()).unwrap();
+    tampered["outcome"] = json!("rehosted");
+    fs::write(
+        reservation.record_path.as_ref(),
+        serde_json::to_vec(&tampered).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        read_completed_managed_replacement_receipt(
+            root.path(),
+            &identity.recovery_id,
+            "source-session",
+            "workspace",
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn completed_managed_replacement_receipt_reads_previous_release_v2_payload() {
+    use hmux_runtime_contract::{ManagedCreateRequest, ManagedStopRequest};
+
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let base_request = ManagedCreateRequest::new(
+        "create-v2-source-1",
+        "source-v2",
+        "workspace",
+        "claude",
+        PermissionMode::Default,
+        root.path(),
+        vec!["claude".into(), "--resume".into(), "conv-v2".into()],
+        24,
+        80,
+    )
+    .unwrap();
+    let stop_request = ManagedStopRequest::new("stop-v2-source-1", "source-v2", "workspace")
+        .unwrap()
+        .with_expected_fence("principal", "runner-1", 1, "host-1", "terminal-1")
+        .unwrap();
+    let identity = managed_replacement::identity(&base_request);
+    // Previous-release v2 ManagedCreateRequest payload: omits optional newer
+    // fields (remove, firstRunPrompts, terminalDefaultColors, managedRehostRecipe,
+    // requiredManagedStopRequestVersion, presentationPredecessor).
+    let legacy_payload = json!({
+        "request": {
+            "schema": "hmux-managed-create-v2",
+            "schemaVersion": 2,
+            "idempotencyKey": "create-v2-source-1",
+            "sessionId": "source-v2",
+            "workspaceId": "workspace",
+            "providerId": "claude",
+            "permissionMode": "default",
+            "providerCwd": root.path(),
+            "command": ["claude", "--resume", "conv-v2"],
+            "initialRows": 24,
+            "initialColumns": 80,
+            "providerStateEnvironment": {
+                "CLAUDE_CONFIG_DIR": "/profiles/claude-legacy"
+            },
+            "conversationIdentity": {
+                "providerId": "claude",
+                "conversationId": "conv-v2"
+            }
+        },
+        "stop": stop_request,
+    })
+    .to_string();
+    let RecoveryReservationState::Pending(mut reservation) =
+        reserve_prepared(root.path(), identity.clone(), Some(legacy_payload)).unwrap()
+    else {
+        panic!("new v2 replacement must be pending");
+    };
+    let source_stop = ManagedStopReceipt::from_request(
+        &stop_request,
+        ManagedStopOutcome::AlreadyExited,
+        "abandoned_ready_generation",
+    )
+    .unwrap();
+    let replacement = ManagedCreateReceipt::new(
+        "create-v2-target-1",
+        "target-v2",
+        "workspace",
+        "claude",
+        PermissionMode::Default,
+        root.path(),
+        ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        ManagedCreateGenerationFence::new("principal", "runner-2", 1, "host-2", "terminal-2")
+            .unwrap(),
+    )
+    .unwrap();
+    reservation
+        .checkpoint_source_stop_receipt(serde_json::to_string(&source_stop).unwrap())
+        .unwrap();
+    reservation
+        .checkpoint_replacement_receipt(serde_json::to_string(&replacement).unwrap())
+        .unwrap();
+    reservation
+        .complete(RecoveryCompletion {
+            target_session_id: "target-v2".into(),
+            target_workspace_id: "workspace".into(),
+            target_build_id: "0.2.130".into(),
+            action: managed_replacement::ACTION.into(),
+            outcome: "replaced".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: reservation.operation_checkpoint().cloned(),
+        })
+        .unwrap();
+
+    let before = snapshot(root.path());
+    let read = read_completed_managed_replacement_receipt(
+        root.path(),
+        &identity.recovery_id,
+        "source-v2",
+        "workspace",
+    )
+    .unwrap()
+    .expect("previous-release v2 replacement record must remain readable");
+    assert_eq!(read.operation_id(), identity.recovery_id);
+    assert_eq!(read.conversation_id(), Some("conv-v2"));
+    assert_eq!(read.launch_reference(), None);
+    assert_eq!(
+        read.provider_state_environment()
+            .values()
+            .get("CLAUDE_CONFIG_DIR")
+            .map(String::as_str),
+        Some("/profiles/claude-legacy")
+    );
+    assert!(read.provider_state_environment().removals().is_empty());
+    assert_eq!(before, snapshot(root.path()));
+}

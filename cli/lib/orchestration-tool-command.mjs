@@ -7,6 +7,10 @@ import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationReceiptPaths,
 } from "./orchestration-integration.mjs";
+import {
+  LAUNCH_ORCHESTRATION_PROVIDERS,
+  launchOrchestrationReceipt,
+} from "./orchestration-launch-integration.mjs";
 import { handleMcpRequest } from "./orchestration-mcp-server.mjs";
 
 function parseToolArguments(source) {
@@ -26,9 +30,10 @@ function parseToolArguments(source) {
   return value;
 }
 
-/** The install receipt of the provider this shell runs under. A provider's own
- * MCP server reads the same receipt, so the session identity and enrollment
- * match what the MCP tool would have used. */
+/** The integration receipt of the provider this shell runs under: the one
+ * its launch delivered, or its install receipt. A provider's own MCP server
+ * reads the same receipt, so the session identity and enrollment match what
+ * the MCP tool would have used. */
 export function resolveOrchestrationToolReceipt({
   provider,
   environment,
@@ -42,12 +47,27 @@ export function resolveOrchestrationToolReceipt({
       `--provider must be one of ${ORCHESTRATION_INTEGRATION_PROVIDERS.join(", ")}`,
     );
   }
+  // A launch that delivered its integration names the provider it started.
+  const claude = provider === undefined && environment.CLAUDECODE === "1";
+  if (!claude) {
+    for (const name of provider === undefined ? LAUNCH_ORCHESTRATION_PROVIDERS : [provider]) {
+      const integrationReceipt = launchOrchestrationReceipt(name, environment);
+      if (integrationReceipt) return { provider: name, integrationReceipt };
+    }
+  }
+  if (LAUNCH_ORCHESTRATION_PROVIDERS.includes(provider)) {
+    throw new OrchestrationCommandError(
+      "orchestration_integration_missing",
+      `the ${provider} integration comes with each launch Dure makes, and this shell's launch carries none; ` +
+        "run the tool from the agent's own terminal",
+    );
+  }
   const candidates =
     provider !== undefined
       ? [provider]
-      : environment.CLAUDECODE === "1"
+      : claude
         ? ["claude"]
-        : ORCHESTRATION_INTEGRATION_PROVIDERS;
+        : ORCHESTRATION_INTEGRATION_PROVIDERS.filter((name) => !LAUNCH_ORCHESTRATION_PROVIDERS.includes(name));
   const installed = candidates.flatMap((name) => {
     const receiptPath = orchestrationIntegrationReceiptPaths({
       provider: name,
@@ -119,7 +139,7 @@ export async function runOrchestrationToolFromCli({
       `unknown tool ${name}; available tools: ${tools.map((tool) => tool.name).join(", ")}`,
     );
   }
-  const { receiptPath } = resolveOrchestrationToolReceipt({
+  const { receiptPath, integrationReceipt } = resolveOrchestrationToolReceipt({
     provider,
     environment,
     homeDirectory,
@@ -134,7 +154,7 @@ export async function runOrchestrationToolFromCli({
       params: { name, arguments: toolArguments },
     },
     environment,
-    { receiptPath },
+    integrationReceipt === undefined ? { receiptPath } : { integrationReceipt },
   );
   const { value, notices, isError } = toolOutput(result);
   for (const text of notices) notice(`${text}\n`);

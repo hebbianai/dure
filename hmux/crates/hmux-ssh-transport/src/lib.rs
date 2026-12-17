@@ -68,10 +68,11 @@ pub use attach::{
     describe_attestation, relay_output,
 };
 pub use catalog::{
-    CatalogError, FileDiffBody, FileDiffDocument, MAX_REMOTE_SESSION_INPUT_BYTES,
-    RemoteCatalogSession, RemoteCommandIntercept, RemoteHostLiveness, RemoteProtocolVersion,
-    RemoteSessionClass, RemoteSessionInputReceipt, RemoteSessionInputRequest,
-    RemoteSessionLifecycle, RemoteStandaloneCreateReceipt, RemoteStandaloneCreateRequest,
+    CatalogError, FAILURE_CATALOG_VERSION, FAILURE_LISTING_REQUEST_VERSION, FileDiffBody,
+    FileDiffDocument, MAX_REMOTE_SESSION_INPUT_BYTES, RemoteCatalogSession, RemoteCommandIntercept,
+    RemoteHostLiveness, RemoteProtocolVersion, RemoteSessionClass, RemoteSessionFailure,
+    RemoteSessionInputReceipt, RemoteSessionInputRequest, RemoteSessionLifecycle,
+    RemoteStandaloneCreateReceipt, RemoteStandaloneCreateRequest,
     RemoteUnpresentedCreationAbandonReceipt, RemoteUnpresentedCreationAbandonRequest,
     RemoteVersionRange, SourceControlBody, SourceControlCommit, SourceControlCommits,
     SourceControlDocument, SourceControlFile, SourceControlFileDiffRequest, SourceControlReview,

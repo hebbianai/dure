@@ -341,9 +341,16 @@ function argumentValue(argumentsList, name) {
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   await runEntryPoint(async () => {
-    const event = argumentValue(process.argv.slice(2), "--event") ?? "session_start";
+    const argumentsList = process.argv.slice(2);
+    const event = argumentValue(argumentsList, "--event") ?? "session_start";
+    // A launch that delivers its integration passes the receipt inline, as
+    // it does to the MCP server; an installed hook reads the one beside it.
+    const receiptJson = argumentValue(argumentsList, "--receipt-json");
+    const options = receiptJson === undefined
+      ? {}
+      : { integrationReceipt: parseOrchestrationIntegrationReceipt(JSON.parse(receiptJson)) };
     process.stdout.write(
-      `${JSON.stringify(await resolveLifecycleHookPayload(process.env, event))}\n`,
+      `${JSON.stringify(await resolveLifecycleHookPayload(process.env, event, options))}\n`,
     );
   });
 }
