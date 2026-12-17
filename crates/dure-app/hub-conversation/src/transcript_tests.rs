@@ -1,16 +1,18 @@
-//! The transcript answer: the hub's reads by page, a reader that reads only
-//! whole (the gateway's), and the frame each side fits its answer to.
+//! The transcript answer: reads by page, a reader that reads only whole, and
+//! the frame each side fits its answer to.
 
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
+use dure_hub_protocol::agent_chat::AgentChatToolState;
 use dure_hub_protocol::conversation::{
     ConversationImage, ConversationOrigin, ConversationRole, InboxMessage, InboxWake,
     MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, TranscriptOutcome,
 };
 use dure_provider_transcript::hub::InboxWakes;
 use dure_provider_transcript::{
-    ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImageReference,
+    ConversationTurnRole, ProviderConversationTranscript, ProviderToolCall, ProviderToolResult,
+    ProviderToolState, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+    TranscriptEntryOrigin, TranscriptImageReference,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, ProviderConversationIdentitySource,
@@ -401,12 +403,79 @@ fn an_appended_message_carries_its_images() {
     );
 }
 
-/// Tool calls and results are appended too, and stay on the desktop: no
-/// message is `unchanged`, at the new position.
+/// Records that hold neither a message nor a tool call (the provider's own
+/// bookkeeping) are `unchanged`, at the new position.
 #[test]
 fn appended_records_without_a_message_are_unchanged_at_their_end() {
     let result = read_on(|_, _, _| Ok(page(&[], Some(150))));
     assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(
+        result.cursor.and_then(|cursor| cursor.transcript),
+        Some(position(150))
+    );
+}
+
+fn tool_call(after_entries: usize, call_id: &str, state: ProviderToolState) -> ProviderToolCall {
+    ProviderToolCall {
+        after_entries,
+        call_id: call_id.into(),
+        name: "Bash".into(),
+        state,
+        input: serde_json::json!({"command": "cargo test"}),
+    }
+}
+
+/// A whole read carries the calls between its messages by name and state,
+/// never their input (#2015).
+#[test]
+fn a_transcript_carries_the_tool_calls_between_its_messages() {
+    let mut read = transcript();
+    read.tools = vec![tool_call(1, "call-1", ProviderToolState::Completed)];
+    let result = answer(&idle_agent(), None, |_, _, _| Ok(read.clone()));
+    assert_eq!(result.tools.len(), 1);
+    let tool = &result.tools[0];
+    assert_eq!(
+        (tool.after_entries, tool.id.as_str(), tool.name.as_str()),
+        (1, "call-1", "Bash")
+    );
+    assert_eq!(tool.state, AgentChatToolState::Completed);
+    assert!(
+        !serde_json::to_string(&result)
+            .unwrap()
+            .contains("cargo test")
+    );
+}
+
+/// While the agent works it often appends calls alone, or the results of
+/// calls the phone already shows: each is an appended answer, so the phone
+/// shows the call running and then how it ended.
+#[test]
+fn appended_calls_and_results_without_a_message_are_appended() {
+    let mut calls = page(&[], Some(150));
+    calls.tools = vec![tool_call(0, "call-2", ProviderToolState::Running)];
+    calls.results = vec![ProviderToolResult {
+        call_id: "call-1".into(),
+        state: ProviderToolState::Failed,
+    }];
+    let result = read_on(|_, _, _| Ok(calls.clone()));
+    assert_eq!(result.outcome, TranscriptOutcome::Appended);
+    assert!(result.entries.is_empty());
+    assert_eq!(
+        result
+            .tools
+            .iter()
+            .map(|tool| (tool.after_entries, tool.id.as_str(), tool.state))
+            .collect::<Vec<_>>(),
+        [(0, "call-2", AgentChatToolState::Running)]
+    );
+    assert_eq!(
+        result
+            .tool_results
+            .iter()
+            .map(|ended| (ended.id.as_str(), ended.state))
+            .collect::<Vec<_>>(),
+        [("call-1", AgentChatToolState::Failed)]
+    );
     assert_eq!(
         result.cursor.and_then(|cursor| cursor.transcript),
         Some(position(150))
@@ -511,6 +580,39 @@ fn without_runtime_state_the_cursor_never_vouches_for_unchanged() {
     assert_eq!(result.outcome, TranscriptOutcome::Transcript);
 }
 
+/// An ended session is read from the conversation its host recorded: the
+/// whole transcript every time, with its last answer, and a cursor that
+/// names the ended generation and vouches for nothing.
+#[test]
+fn an_ended_session_reads_its_recorded_conversation_whole() {
+    let observed = ObservedAgent::ended("terminal-1", "codex", "conversation-9".into());
+    let first = answer(&observed, None, |provider, conversation, page| {
+        assert_eq!((provider, conversation), ("codex", "conversation-9"));
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(first.outcome, TranscriptOutcome::Transcript);
+    assert_eq!(first.provider.as_deref(), Some("codex"));
+    assert_eq!(first.conversation_id.as_deref(), Some("conversation-9"));
+    assert_eq!(first.final_response.as_deref(), Some("All green."));
+    assert_eq!(first.entries.len(), 2);
+    let cursor = first.cursor.clone().unwrap();
+    assert_eq!(cursor.terminal_epoch, "terminal-1");
+    assert_eq!(
+        (
+            cursor.turn_completed_count,
+            cursor.turn_open,
+            cursor.runtime_revision
+        ),
+        (0, false, 0)
+    );
+    let again = answer(&observed, first.cursor, |_, _, page| {
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(again.outcome, TranscriptOutcome::Transcript);
+}
+
 #[test]
 fn an_agent_without_a_conversation_has_nothing_to_read() {
     let observed = ObservedAgent::from_host("terminal-1", None, None);
@@ -531,10 +633,9 @@ fn a_transcript_the_reader_cannot_open_is_a_typed_refusal() {
     assert!(result.detail.unwrap().contains("not found"));
 }
 
-/// A reader that reads only whole (`hmux mobile-gateway`'s): its pages name
-/// no position, so the answers carry none, and the cursor the phone echoes
-/// back is answered `unchanged` without a read while the turns are the same,
-/// idle or working.
+/// A reader that reads only whole: its pages name no position, so the
+/// answers carry none, and the cursor the phone echoes back is answered
+/// `unchanged` without a read while the turns are the same, idle or working.
 #[test]
 fn a_whole_reads_answers_name_no_position() {
     let whole = |_: &str, _: &str, page: ActivityPage| {

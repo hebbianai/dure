@@ -1,8 +1,9 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use hmux_host::local_protocol::OperationReceiptReason;
-use hmux_host::terminal_replay::AgentPromptAdmission;
+use hmux_host::local_protocol::{OperationReceiptReason, SessionFence};
+use hmux_host::session_host::SessionHost;
+use hmux_host::terminal_replay::{AgentPromptAdmission, AgentPromptTarget};
 
 use crate::Result;
 
@@ -26,6 +27,12 @@ impl AgentPromptWaitOutcome {
     }
 }
 
+/// How long a waiter goes at most before it looks at the Host again with
+/// no wake. Some of the Host's readiness lapses with time alone, such as how
+/// long a brief on its way goes before a sender's write (`held_brief`,
+/// `brief_submit`), and no event wakes a waiter then.
+const RECHECK_AFTER: Duration = Duration::from_millis(500);
+
 /// Wake coordination for Host-owned agent-prompt readiness. The revision is
 /// deliberately not readiness state; every observation is re-derived from the
 /// authoritative SessionHost while holding its own lock.
@@ -46,6 +53,24 @@ pub(crate) struct AgentPromptPublicationPermit<'a> {
     signal: &'a AgentPromptAdmissionSignal,
 }
 
+/// A sender's write of a fresh brief, which the Host counts while it lasts
+/// (`SessionHost::fresh_prompt_write_began`): a sender's guarded write waits
+/// for the brief to go first. Its end wakes the writes that wait.
+pub(crate) struct FreshPromptWrite<'a> {
+    signal: &'a AgentPromptAdmissionSignal,
+    host: &'a Mutex<SessionHost>,
+    fence: &'a SessionFence,
+}
+
+impl Drop for FreshPromptWrite<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut host) = self.host.lock() {
+            host.fresh_prompt_write_ended(self.fence);
+        }
+        self.signal.notify();
+    }
+}
+
 impl Drop for AgentPromptPublicationPermit<'_> {
     fn drop(&mut self) {
         let Ok(mut state) = self.signal.state.lock() else {
@@ -64,6 +89,26 @@ impl AgentPromptAdmissionSignal {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.revision = state.revision.wrapping_add(1);
         self.changed.notify_all();
+    }
+
+    /// Counts a write to `target` in the Host while the returned guard
+    /// lives, when it is a fresh brief; see `FreshPromptWrite`. A Host that
+    /// cannot count it refuses the write itself, under its own checks.
+    pub(crate) fn fresh_prompt_write<'a>(
+        &'a self,
+        host: &'a Mutex<SessionHost>,
+        fence: &'a SessionFence,
+        target: &AgentPromptTarget,
+    ) -> Option<FreshPromptWrite<'a>> {
+        if !target.is_fresh() {
+            return None;
+        }
+        host.lock().ok()?.fresh_prompt_write_began(fence).ok()?;
+        Some(FreshPromptWrite {
+            signal: self,
+            host,
+            fence,
+        })
     }
 
     pub(crate) fn begin_publication(&self) -> Result<AgentPromptPublicationPermit<'_>> {
@@ -142,13 +187,14 @@ impl AgentPromptAdmissionSignal {
                 .changed
                 .wait_timeout_while(
                     revision,
-                    deadline.saturating_duration_since(now),
+                    deadline.saturating_duration_since(now).min(RECHECK_AFTER),
                     |current| current.revision == observed_revision,
                 )
                 .map_err(|_| "agent prompt admission signal wait poisoned")?;
             if timed_out.timed_out() && next.revision == observed_revision {
-                // Re-enter once so a transition racing the timeout is decided
-                // by the authoritative Host observation, not this wake token.
+                // Look again: readiness that lapsed with time, or a transition
+                // racing the deadline, is decided by the authoritative Host
+                // observation, not this wake token.
                 continue;
             }
         }
@@ -220,6 +266,28 @@ mod tests {
             AgentPromptWaitOutcome::Ready
         );
         assert_eq!(observations.load(Ordering::Acquire), 2);
+    }
+
+    /// Readiness that comes with time alone, and no wake, is seen well
+    /// before the deadline.
+    #[test]
+    fn readiness_that_lapses_with_no_wake_is_seen_before_the_deadline() {
+        let signal = AgentPromptAdmissionSignal::default();
+        let started = Instant::now();
+        let ready_at = started + RECHECK_AFTER;
+        assert_eq!(
+            signal
+                .wait(Duration::from_secs(60), || {
+                    Ok(if Instant::now() >= ready_at {
+                        AgentPromptAdmission::Eligible
+                    } else {
+                        AgentPromptAdmission::Pending
+                    })
+                })
+                .unwrap(),
+            AgentPromptWaitOutcome::Ready
+        );
+        assert!(started.elapsed() < RECHECK_AFTER * 4);
     }
 
     #[test]

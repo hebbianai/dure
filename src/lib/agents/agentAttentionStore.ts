@@ -3,6 +3,13 @@ import type {
   RecoveryHold,
   SignedOutSwitch,
 } from "@/lib/agents/accountRecoveryContract";
+import {
+  type AgentReadMarks,
+  type AgentTurns,
+  withCarriedReadMark,
+  withReadMarks,
+  withReadThrough,
+} from "@/lib/agents/agentReadMarks";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** attention 에피소드의 알림 분류 — 표시 상태(blocked)만으로는 승인과 단순
@@ -51,6 +58,15 @@ interface AgentAttentionStore {
   episodes: Record<string, number>;
   /** agentId → 사용자가 확인(ack)한 마지막 에피소드 시퀀스 */
   acks: Record<string, number>;
+  /** agentId → the count its runtime numbers its finished turns in now and
+   *  how many it finished there, as the watcher last read them. */
+  turns: Record<string, AgentTurns>;
+  /** agentId → how far the person has read each of its turn counts: its
+   *  backend's marks (#2056), raised by what this window acknowledged. */
+  readMarks: Record<string, AgentReadMarks>;
+  /** The Agents whose backend's marks this window has read. Only theirs say
+   *  what is read; another's say nothing yet. */
+  readMarksKnown: Record<string, true>;
   /** agentId → 마지막 에피소드의 알림 분류 */
   episodeKinds: Record<string, AttentionEpisodeKind>;
   /** agentId → 마지막 에피소드의 정확 dedupe id */
@@ -96,8 +112,16 @@ interface AgentAttentionStore {
     consumedArms: readonly string[];
     waitingSince?: Record<string, number>;
     switchingAccount?: Record<string, true>;
+    turns?: Record<string, AgentTurns>;
   }) => void;
+  /** The person saw the Agent: its episodes are acknowledged, and its turns
+   *  are read through the newest one the watcher read. */
   ack: (agentId: string) => void;
+  /** Read mark runtime only — what the Agents' backends hold, each Agent's
+   *  marks whole. A mark never reads less than before. */
+  setReadMarks: (reported: ReadonlyMap<string, AgentReadMarks>) => void;
+  /** Read mark runtime only — these Agents' backends no longer say. */
+  forgetReadMarks: (agentIds: readonly string[]) => void;
   /** 사용자 키 입력·위임 입력이 세션에 들어감 — 완료 알림 1회를 arm */
   armCompletion: (sessionId: string) => void;
   prune: (aliveSessionIds: ReadonlySet<string>, aliveAgentIds: ReadonlySet<string>) => void;
@@ -141,6 +165,9 @@ function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
 export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodes: {},
   acks: {},
+  turns: {},
+  readMarks: {},
+  readMarksKnown: {},
   episodeKinds: {},
   episodeIds: {},
   episodeAt: {},
@@ -182,11 +209,29 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     consumedArms,
     waitingSince,
     switchingAccount,
+    turns,
   }) =>
     set((s) => {
       const next: Partial<AgentAttentionStore> = { displayStates };
       if (waitingSince) next.waitingSince = waitingSince;
       if (switchingAccount) next.switchingAccount = switchingAccount;
+      if (turns) {
+        next.turns = turns;
+        // A new Host shows the result its Agent last finished: read through
+        // the end of the count before, it is read here too.
+        let readMarks = s.readMarks;
+        for (const [agentId, counted] of Object.entries(turns)) {
+          const marks = withCarriedReadMark(
+            readMarks[agentId],
+            s.turns[agentId],
+            counted,
+          );
+          if (marks && marks !== readMarks[agentId]) {
+            readMarks = { ...readMarks, [agentId]: marks };
+          }
+        }
+        if (readMarks !== s.readMarks) next.readMarks = readMarks;
+      }
       if (bumps.length > 0) {
         const episodes = { ...s.episodes };
         const episodeKinds = { ...s.episodeKinds };
@@ -215,9 +260,44 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     }),
   ack: (agentId) =>
     set((s) => {
+      const next: Partial<AgentAttentionStore> = {};
       const episode = s.episodes[agentId] ?? 0;
-      if ((s.acks[agentId] ?? 0) >= episode) return s;
-      return { acks: { ...s.acks, [agentId]: episode } };
+      if ((s.acks[agentId] ?? 0) < episode) {
+        next.acks = { ...s.acks, [agentId]: episode };
+      }
+      const turns = s.turns[agentId];
+      const marks =
+        turns &&
+        withReadThrough(s.readMarks[agentId], turns.terminalEpoch, turns.completed);
+      if (marks && marks !== s.readMarks[agentId]) {
+        next.readMarks = { ...s.readMarks, [agentId]: marks };
+      }
+      return Object.keys(next).length === 0 ? s : next;
+    }),
+  setReadMarks: (reported) =>
+    set((s) => {
+      let readMarks = s.readMarks;
+      let readMarksKnown = s.readMarksKnown;
+      for (const [agentId, marks] of reported) {
+        const merged = withReadMarks(readMarks[agentId], marks);
+        if (merged && merged !== readMarks[agentId]) {
+          readMarks = { ...readMarks, [agentId]: merged };
+        }
+        if (!readMarksKnown[agentId]) {
+          readMarksKnown = { ...readMarksKnown, [agentId]: true };
+        }
+      }
+      return readMarks === s.readMarks && readMarksKnown === s.readMarksKnown
+        ? s
+        : { readMarks, readMarksKnown };
+    }),
+  forgetReadMarks: (agentIds) =>
+    set((s) => {
+      const known = agentIds.filter((agentId) => s.readMarksKnown[agentId]);
+      if (known.length === 0) return s;
+      const readMarksKnown = { ...s.readMarksKnown };
+      for (const agentId of known) delete readMarksKnown[agentId];
+      return { readMarksKnown };
     }),
   armCompletion: (sessionId) =>
     set((s) =>
@@ -231,6 +311,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         armedCompletions: filterKeys(s.armedCompletions, aliveSessionIds),
         episodes: filterKeys(s.episodes, aliveAgentIds),
         acks: filterKeys(s.acks, aliveAgentIds),
+        turns: filterKeys(s.turns, aliveAgentIds),
+        readMarks: filterKeys(s.readMarks, aliveAgentIds),
+        readMarksKnown: filterKeys(s.readMarksKnown, aliveAgentIds),
         episodeKinds: filterKeys(s.episodeKinds, aliveAgentIds),
         episodeIds: filterKeys(s.episodeIds, aliveAgentIds),
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),

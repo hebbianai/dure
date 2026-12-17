@@ -9,12 +9,14 @@ import {
   approvalAnswerProblem,
   approvalButtons,
   CHAT_TRANSCRIPT_LIMIT,
+  type ChatRow,
   type ChatTranscript,
-  chatRows,
+  chatLines,
   completedTurns,
   CONVERSATION_DEFAULT_VIEW,
   defaultSessionView,
   offersServerChat,
+  opensChatOnly,
   promptAdmission,
   refreshMark,
   sendsNow,
@@ -26,6 +28,8 @@ import {
   SILENT_CLOSES_BEFORE_UPDATE,
   transcriptFailure,
 } from "./chat";
+import { isToolRun } from "./chatTools";
+import type { ConversationEntry } from "./conversationEntryWire";
 import type { ConversationCursor, ConversationTranscriptAnswer } from "./ipc";
 import type { RemoteSession } from "./sessions";
 import { t } from "./i18n";
@@ -67,6 +71,11 @@ function transcriptAnswer(
     cursor: cursor(),
     ...overrides,
   };
+}
+
+/** The chat's message rows, without the runs of calls between them. */
+function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
+  return chatLines({ entries }).filter((line): line is ChatRow => !isToolRun(line));
 }
 
 function shown(answer: ConversationTranscriptAnswer, previous?: ChatTranscript): ChatTranscript {
@@ -126,6 +135,19 @@ describe("offersServerChat", () => {
       const capabilities = agent().capabilities.filter((capability) => capability !== missing);
       expect(offersServerChat(agent({ capabilities }))).toBe(false);
     }
+  });
+});
+
+describe("opensChatOnly", () => {
+  it("opens a chat-owned agent and an ended agent whose computer reads its last conversation", () => {
+    expect(opensChatOnly({ ready: true, agent_chat: true })).toBe(true);
+    expect(opensChatOnly({ ready: false, last_conversation: true })).toBe(true);
+  });
+
+  it("attaches everything else: a running session, and an ended one on a computer that reads none", () => {
+    expect(opensChatOnly({ ready: true })).toBe(false);
+    expect(opensChatOnly({ ready: true, last_conversation: true })).toBe(false);
+    expect(opensChatOnly({ ready: false })).toBe(false);
   });
 });
 
@@ -678,7 +700,7 @@ describe("a sent prompt", () => {
   });
 });
 
-describe("chatRows", () => {
+describe("chatLines", () => {
   it("maps each entry to a row and leaves empty messages out", () => {
     expect(
       chatRows([
@@ -758,6 +780,118 @@ describe("chatRows", () => {
     ]);
     // A computer that names none: every file by name, as before.
     expect(chatRows([{ role: "user", text }])[0]?.files.every((file) => file.picture === undefined)).toBe(true);
+  });
+});
+
+describe("tool calls between the messages", () => {
+  const call = (after_entries: number, id: string, name: string, state: string) => ({ after_entries, id, name, state });
+
+  /** Each line as the chat draws it: a message's text, or a run's calls as `name:state`. */
+  function lines(transcript: ChatTranscript): (string | string[])[] {
+    return chatLines(transcript).map((line) =>
+      isToolRun(line) ? line.calls.map(({ name, state }) => `${name}:${state}`) : line.text,
+    );
+  }
+
+  const turns = transcriptAnswer({
+    cursor: cursor({ turn_open: true }),
+    entries: [
+      { role: "user", text: "Fix the build" },
+      { role: "agent", text: "Looking." },
+      { role: "agent", text: "  " },
+      { role: "agent", text: "Fixed." },
+      { role: "user", text: "Now lint" },
+    ],
+    tools: [
+      call(2, "toolu_1", "Read", "completed"),
+      call(3, "toolu_2", "Bash", "failed"),
+      call(3, "toolu_3", "Edit", "running"),
+      call(5, "toolu_4", "Bash", "running"),
+    ],
+  });
+
+  it("places each run of calls between the messages it was made between", () => {
+    // A run goes on across a message the chat leaves out; a call left
+    // running in an earlier turn was cut off.
+    expect(lines(shown(turns))).toEqual([
+      "Fix the build",
+      "Looking.",
+      ["Read:completed", "Bash:failed", "Edit:canceled"],
+      "Fixed.",
+      "Now lint",
+      ["Bash:running"],
+    ]);
+  });
+
+  it("reads the newest turn's call as running while it waits on an approval", () => {
+    // The Host reports no open turn while the agent waits for the person;
+    // the call it asks about still runs, as the desktop shows it.
+    const asking = shown(transcriptAnswer({ ...turns, cursor: cursor({ turn_open: false }) }));
+    expect(lines(asking).slice(-1)).toEqual([["Bash:running"]]);
+  });
+
+  it("shows the messages only from a computer that sends no calls", () => {
+    const older = shown(transcriptAnswer());
+    expect(older.tools).toBeUndefined();
+    expect(lines(older)).toEqual(["Run the tests", "All **12** tests pass."]);
+  });
+
+  it("leaves out a call it cannot read, and keeps the rest", () => {
+    const odd = shown(
+      transcriptAnswer({
+        tools: [call(1, "toolu_1", "Bash", "paused"), call(9, "toolu_2", "Bash", "completed"), call(2, "toolu_3", "Read", "completed")],
+      }),
+    );
+    expect(lines(odd)).toEqual(["Run the tests", "All **12** tests pass.", ["Read:completed"]]);
+  });
+
+  it("repaints when a call's state moves, though the messages did not", () => {
+    const previous = shown(turns);
+    const settled = transcriptAnswer({
+      ...turns,
+      tools: turns.tools?.map((each) => (each.id === "toolu_4" ? { ...each, state: "completed" } : each)),
+    });
+    expect(applyTranscriptAnswer(previous, settled)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(settled), settled)).toMatchObject({ kind: "show", changed: false });
+  });
+
+  it("joins calls appended without a message, and ends earlier calls by their results", () => {
+    const previous = shown(turns);
+    const step = applyTranscriptAnswer(previous, {
+      outcome: "appended",
+      entries: [],
+      tools: [call(0, "toolu_5", "Grep", "running")],
+      tool_results: [{ id: "toolu_4", state: "failed" }],
+      history_complete: false,
+      cursor: cursor({ runtime_revision: 14, turn_open: true }),
+    });
+    expect(step).toMatchObject({ kind: "show", changed: true });
+    if (step.kind !== "show") return;
+    expect(lines(step.transcript).slice(-1)).toEqual([["Bash:failed", "Grep:running"]]);
+    // An unchanged answer keeps the calls shown.
+    const kept = applyTranscriptAnswer(step.transcript, {
+      outcome: "unchanged",
+      entries: [],
+      history_complete: false,
+      cursor: cursor({ runtime_revision: 15, turn_open: true }),
+    });
+    expect(kept.kind === "show" && kept.transcript.tools).toEqual(step.transcript.tools);
+  });
+
+  it("drops the calls of the messages that leave the window", () => {
+    const previous = shown(turns);
+    const appended = Array.from({ length: CHAT_TRANSCRIPT_LIMIT - 2 }, (_, index) => ({
+      role: "agent" as const,
+      text: `step ${index}`,
+    }));
+    const joined = shown(
+      { outcome: "appended", entries: appended, history_complete: false, cursor: cursor({ turn_open: true }) },
+      previous,
+    );
+    // Three messages left: the calls after them went too; the one after
+    // "Now lint", which stays, now follows the window's second message.
+    expect(joined.entries[0]?.text).toBe("Fixed.");
+    expect(lines(joined).slice(0, 3)).toEqual(["Fixed.", "Now lint", ["Bash:running"]]);
   });
 });
 

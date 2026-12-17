@@ -375,6 +375,14 @@ describe("the chat view", () => {
     expect(rows[1].querySelector("pre.chat__code")?.textContent).toBe("ok 12");
   });
 
+  it("shows the messages only from a computer that sends no tool calls", async () => {
+    const { container } = open();
+    controller?.setVisible(true);
+    await flush();
+    expect(container.querySelectorAll(".chat__row")).toHaveLength(2);
+    expect(container.querySelector(".chat__tools")).toBeNull();
+  });
+
   it("draws a compaction as the folded summary row, the typed command inside it", async () => {
     const { container } = open({
       fetch: vi.fn(async () => ({
@@ -1493,6 +1501,61 @@ describe("following a working agent's transcript", () => {
       restore: () => layout.mockRestore(),
     };
   }
+
+  it("shows the calls between the messages as one run, and what was appended to it in place", async () => {
+    const { watch, notify } = watchable();
+    const withCalls: ConversationTranscriptAnswer = {
+      ...TRANSCRIPT,
+      tools: [
+        { after_entries: 1, id: "toolu_1", name: "Read", state: "completed" },
+        { after_entries: 2, id: "toolu_2", name: "Bash", state: "running" },
+      ],
+      cursor: { ...POSITIONED, turn_open: true },
+    };
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(withCalls)
+      .mockResolvedValueOnce({
+        ...appended("", 180),
+        entries: [],
+        cursor: { ...CURSOR, turn_open: true, transcript: { offset: 180, file: "file-1" } },
+        tools: [{ after_entries: 0, id: "toolu_3", name: "Edit", state: "running" }],
+        tool_results: [{ id: "toolu_2", state: "failed" }],
+      });
+    const { container } = open({ fetch, watch });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    const line = (run: Element | undefined) =>
+      (run?.querySelector(".chat__summary-line")?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const order = () =>
+      [...container.querySelectorAll(".chat__row, .chat__tools")].map((node) =>
+        node.classList.contains("chat__tools") ? line(node) : "message",
+      );
+    expect(order()).toEqual(["message", "Read", "message", `Bash · ${t("chat.tools.state.running")}`]);
+    const first = container.querySelector(".chat__tools");
+
+    notify("changed");
+    await flush();
+    expect(container.querySelector(".chat__tools")).toBe(first);
+    expect(order()).toEqual([
+      "message",
+      "Read",
+      "message",
+      `Edit · ${t("chat.tools.state.running")} · ${t("chat.tools.failed.one")}`,
+    ]);
+    const newest = [...container.querySelectorAll<HTMLDetailsElement>("details.chat__tools")].pop();
+    if (newest) {
+      newest.open = true;
+      newest.dispatchEvent(new Event("toggle"));
+    }
+    expect([...(newest?.querySelectorAll(".chat__tools-call") ?? [])].map((call) => call.textContent)).toEqual([
+      `Bash${t("chat.tools.state.failed")}`,
+      `Edit${t("chat.tools.state.running")}`,
+    ]);
+    // Never what a call ran or read.
+    expect(container.textContent).not.toContain("toolu_");
+  });
 
   it("adds an appended message without redrawing the others or moving a person reading back", async () => {
     const { watch, notify } = watchable();

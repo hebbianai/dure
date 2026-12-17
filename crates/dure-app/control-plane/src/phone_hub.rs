@@ -65,6 +65,7 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 pub(crate) mod notices;
+mod recorded_conversations;
 mod recovery;
 mod registrations;
 mod screen;
@@ -1192,11 +1193,12 @@ impl PhoneHubService {
 
     /// What a phone reaches through this backend.
     fn services(&self, hosting: &Hosting) -> HubServices {
+        let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
+            records: Arc::clone(&own_chats),
         });
         let screen = &hosting.screen;
-        let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
         let inbox = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
@@ -1293,6 +1295,15 @@ impl PhoneHubService {
     pub(crate) fn inbox_wakes(
         backend: Weak<ServiceState>,
     ) -> Arc<dyn dure_phone_hub::host::InboxWakes> {
+        Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// What this backend recorded of its ended sessions' conversations, as
+    /// the hub asks.
+    #[cfg(test)]
+    pub(crate) fn recorded_conversations(
+        backend: Weak<ServiceState>,
+    ) -> Arc<dyn dure_phone_hub::host::RecordedConversations> {
         Arc::new(chats::BackendChats::new(backend))
     }
 

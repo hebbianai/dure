@@ -14,6 +14,9 @@
  *   which failed, and a message from an agent on another backend (#2012,
  *   #1799). `&long`: the message is one long paragraph. `&open=children`
  *   or `&open=message`: that notice opened.
+ * - `tools`: the tool calls between the messages, one run of them between
+ *   two, a failed call among them, and a turn still running one (#2015).
+ *   `&open=tools`: the first run opened.
  */
 import "../src/styles.css";
 import { createAgentChatView, renderAgentChatScreen } from "../src/agentChatView";
@@ -97,6 +100,13 @@ function turn(prompt: string, text: string, failure?: Failure, answer?: string):
   return items;
 }
 
+/** The calls `names` made one after another, as `name` or `name:state`. */
+const ran = (...names: string[]): AgentChatItem[] =>
+  names.map((spec) => {
+    const [name = spec, state = "completed"] = spec.split(":");
+    return { kind: "tool", sequence: ++sequence, name, state: state as Extract<AgentChatItem, { kind: "tool" }>["state"] };
+  });
+
 /** A message from an agent on another backend that is one long paragraph. */
 const LONG_MESSAGE =
   "The release build is green on build-box: all 1,412 tests passed, the Linux package is 94 MB and the macOS one 118 MB, " +
@@ -159,6 +169,15 @@ if (shown === "notices") {
     ...turn("prompt-3", "Try it again on the default model.", FAILURES.connection),
     ...turn("prompt-4", "Run the login suite now.", FAILURES.overloaded),
   );
+} else if (shown === "tools") {
+  items.push(
+    ...ran("Read", "Grep", "Read", "Bash:failed", "Read"),
+    said("agent", "The test reads the cookie before the session writes it."),
+    ...ran("Edit", "Edit", "Bash"),
+    said("agent", "It waits for the cookie now. Running the suite once more."),
+    said("user", "Run the login suite now.", "prompt-2"),
+    ...ran("Bash:running"),
+  );
 } else if (shown === "none") {
   items.push(...turn("prompt-2", "Run the login suite now.", undefined, "All 42 login tests pass."));
 } else {
@@ -198,7 +217,10 @@ if (query.has("open")) {
   // Once the chat has drawn its rows, and a cut line made its row openable.
   const kind = query.get("open") === "message" ? "remote_message" : "child_results";
   setTimeout(() => {
-    const notice = document.querySelector<HTMLDetailsElement>(`.chat__notice[data-notice="${kind}"] details`);
-    if (notice) notice.open = true;
+    const row =
+      query.get("open") === "tools"
+        ? document.querySelector<HTMLDetailsElement>("details.chat__tools")
+        : document.querySelector<HTMLDetailsElement>(`.chat__notice[data-notice="${kind}"] details`);
+    if (row) row.open = true;
   }, 300);
 }

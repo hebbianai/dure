@@ -76,6 +76,16 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
     every_backend: true,
 };
 
+/// Which Agents' read mark another client raised, such as another window
+/// where the person looked at the Agent (#2056).
+const READ_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_read.changes.subscribe",
+    capability: "agent_read.v1",
+    topic: "agent_read.changes",
+    reconnect: FeedReconnect::Resync,
+    every_backend: true,
+};
+
 /// The notices (`dure notify`) this app's own backend admits, for the window
 /// that shows the app's alerts. Each event names the subscriber it is for,
 /// so a reconnect needs no snapshot: a notice missed while it was away is
@@ -89,10 +99,11 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 4] = [
+const BACKEND_FEEDS: [BackendFeed; 5] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
+    READ_CHANGES_FEED,
     NOTICES_FEED,
 ];
 
@@ -1287,6 +1298,15 @@ mod tests {
         assert_eq!(manager_changes.capability(), "agent_manager.v1");
         assert!(manager_changes.accepts(Some("agent_manager.changes")));
         assert!(!manager_changes.accepts(Some("agent_runtime.changes")));
+        let read_changes = SubscriptionKind::of(
+            "agent_read.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(read_changes, SubscriptionKind::Feed(READ_CHANGES_FEED));
+        assert_eq!(read_changes.capability(), "agent_read.v1");
+        assert!(read_changes.accepts(Some("agent_read.changes")));
+        assert!(!read_changes.accepts(Some("agent_manager.changes")));
         // The notices of a backend that hosts a phone hub: not asked of every
         // backend a profile names.
         let notices = SubscriptionKind::of(

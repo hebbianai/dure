@@ -265,6 +265,7 @@ fn remote_entry_from(
         prompt_images: false,
         // The hub offers pastes on these rows by its own host (`takes_pastes`).
         paste_images: false,
+        last_conversation: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),

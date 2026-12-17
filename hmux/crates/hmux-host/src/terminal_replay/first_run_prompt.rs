@@ -18,6 +18,11 @@
 //! the Code Mode question without a word. The person's keys end nothing by
 //! themselves, as they may answer that other question; the provider's own
 //! report after an answer to this one does.
+//!
+//! The question takes the terminal's keys from the moment it is drawn, well
+//! before its grace is up, so from the runtime's read until the provider
+//! speaks a sender's guarded write waits for it (`input_reserved_for_person`):
+//! its Enter would answer the question for the person.
 use super::TerminalReplay;
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::time::{Duration, Instant};
@@ -94,6 +99,18 @@ impl TerminalReplay {
         self.first_run_prompt.due(now)
             && !self.provider_has_spoken()
             && !self.program_reports_blocked()
+    }
+
+    /// Whether the expected question may be on screen: the runtime read it
+    /// unanswered, the provider has not spoken since, and the agent has not
+    /// exited. Its grace does not matter here; see the module.
+    pub(super) fn first_run_prompt_may_show(&self) -> bool {
+        self.first_run_prompt != FirstRunPrompt::Unexpected
+            && !self.provider_has_spoken()
+            && !self
+                .agent_runtime_state
+                .as_ref()
+                .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
     }
 
     /// Whether the provider said anything of its own in this terminal: a

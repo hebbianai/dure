@@ -361,7 +361,8 @@ mod tests {
         assert_eq!(appended.outcome, TranscriptOutcome::Appended);
         assert_eq!(texts(&appended), ["Reading the build log"]);
 
-        // A tool call is appended too, and stays on the desktop.
+        // A tool call is appended too: it crosses by name and state, its
+        // input stays on the desktop (#2015).
         write(
             serde_json::json!({"type": "assistant", "message": {"id": "m2", "content": [
                 {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "build.log"}}
@@ -372,7 +373,32 @@ mod tests {
             WatchSignal::Changed
         );
         let tool_only = read(appended.cursor.clone());
-        assert_eq!(tool_only.outcome, TranscriptOutcome::Unchanged);
+        assert_eq!(tool_only.outcome, TranscriptOutcome::Appended);
+        assert!(tool_only.entries.is_empty());
+        assert_eq!(
+            tool_only
+                .tools
+                .iter()
+                .map(|tool| (
+                    tool.after_entries,
+                    tool.id.as_str(),
+                    tool.name.as_str(),
+                    tool.state
+                ))
+                .collect::<Vec<_>>(),
+            [(
+                0,
+                "t1",
+                "Read",
+                dure_hub_protocol::agent_chat::AgentChatToolState::Running
+            )]
+        );
+        assert!(
+            !serde_json::to_string(&tool_only)
+                .unwrap()
+                .contains("build.log"),
+            "the call's input stays on the desktop"
+        );
         let moved = |answer: &HubConversationTranscriptResult| {
             answer
                 .cursor

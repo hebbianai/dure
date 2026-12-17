@@ -107,6 +107,17 @@ pub struct HubCatalogEntry {
     /// with `StageSessionFileV1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paste_images: bool,
+    /// This session's Host ended, and this desktop answers
+    /// `ConversationTranscriptV1`, and the image requests of its answers,
+    /// from the last conversation it recorded for the session's agent, read
+    /// only
+    /// (#844): it takes no prompt, and nothing in it moves. Whether a record
+    /// exists is answered by the request itself (`conversation_unknown`), as
+    /// for `conversation`. Its own flag, so a phone never opens an ended
+    /// session on a desktop that predates it, which answers `unavailable`;
+    /// absent there, and for remote sessions, an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_conversation: bool,
     /// What the Host recorded when this session's provider exited on its
     /// own, copied from the session descriptor in `entry_from`. It is an
     /// Hmux fact, so it reaches the phone whether or not the desktop's
@@ -263,6 +274,32 @@ pub struct SessionPresentation {
     /// older phone shows the plain input wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<u64>,
+    /// How far the person has read the agent's finished turns, by the
+    /// backend's read mark (#2056): read on the desktop counts on the phone.
+    /// The phone's Has a result leaves out a result the person has read.
+    /// Absent while the computer does not know the mark, where its backend
+    /// keeps none, and from older desktops: the phone then goes by its own
+    /// record. An older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<SessionRead>,
+}
+
+/// How far the person has read an agent's turns, in the count its runtime
+/// numbers them in now (`SessionPresentation::read`): turns, never times, so
+/// neither clock plays a part.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRead {
+    /// The count: the Host's terminal epoch, or `<interaction
+    /// session>:<timeline epoch>` for a chat agent.
+    pub terminal_epoch: String,
+    /// How many turns the agent has finished in it.
+    pub turns: u64,
+    /// How many of those the person has read: 0 for the result the agent
+    /// showed as the count began, before its first turn in it. Absent while
+    /// nothing in this count was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_through: Option<u64>,
 }
 
 /// What the Host recorded about a provider that exited on its own: only
@@ -543,6 +580,38 @@ mod tests {
         );
     }
 
+    /// The read mark is optional both ways: an older desktop sends none, and
+    /// an older phone reading a newer catalog ignores it.
+    #[test]
+    fn the_read_mark_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            read: Some(SessionRead {
+                terminal_epoch: "terminal-1".into(),
+                turns: 4,
+                read_through: Some(3),
+            }),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire["read"],
+            serde_json::json!({ "terminalEpoch": "terminal-1", "turns": 4, "readThrough": 3 })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
+        assert_eq!(older.read, None);
+        let unread: SessionRead =
+            serde_json::from_str(r#"{"terminalEpoch":"terminal-2","turns":1}"#).unwrap();
+        assert_eq!(unread.read_through, None);
+        assert_eq!(
+            serde_json::to_value(unread).unwrap(),
+            serde_json::json!({ "terminalEpoch": "terminal-2", "turns": 1 })
+        );
+    }
+
     /// The account line is a capability: absent from an older desktop, and an
     /// older phone reading a newer catalog ignores it without losing the row.
     #[test]
@@ -704,7 +773,7 @@ mod tests {
     #[test]
     fn the_request_flags_are_optional_both_ways() {
         type Flag = fn(&mut HubCatalogEntry) -> &mut bool;
-        let flags: [(&str, Flag); 6] = [
+        let flags: [(&str, Flag); 7] = [
             ("background_work", |entry| &mut entry.background_work),
             ("approval_answer", |entry| &mut entry.approval_answer),
             ("conversation_watch", |entry| &mut entry.conversation_watch),
@@ -713,6 +782,7 @@ mod tests {
             }),
             ("prompt_images", |entry| &mut entry.prompt_images),
             ("paste_images", |entry| &mut entry.paste_images),
+            ("last_conversation", |entry| &mut entry.last_conversation),
         ];
         for (name, flag) in flags {
             let mut served = catalog();
@@ -1026,6 +1096,7 @@ mod tests {
             prompt_while_working: false,
             prompt_images: false,
             paste_images: false,
+            last_conversation: false,
             failure: None,
             box_id: "box-1".to_string(),
             box_label: "노트북".to_string(),

@@ -95,6 +95,7 @@ const chatFixture = createChatFixture({
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
+	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
@@ -290,6 +291,16 @@ if (view === "chat" && query.has("inbox-open")) {
 		for (const row of rows) row.open = true;
 		rows[0]?.scrollIntoView({ block: "start" });
 	}, Number(query.get("step") ?? 2_500) * 8);
+}
+if (view === "chat" && query.has("tools-open")) {
+	// Once the turn's steps have run: the newest run of tool calls opened.
+	setTimeout(() => {
+		const runs = document.querySelectorAll<HTMLDetailsElement>("details.chat__tools");
+		const run = runs[runs.length - 1];
+		if (!run) return;
+		run.open = true;
+		run.scrollIntoView({ block: "center" });
+	}, Number(query.get("step") ?? 2_500) * 6);
 }
 const draft = query.get("draft");
 if (view === "chat" && draft !== null) {

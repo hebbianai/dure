@@ -66,11 +66,13 @@
 //!
 //! # What does not cross
 //!
-//! Message text only: tool calls, tool results, file paths of the transcript
-//! and anything about the provider account stay on the desktop. The agent's
-//! running background work crosses in its own answer as the model-written
-//! descriptions only (`background_work.rs`); commands and tool inputs and
-//! outputs never do.
+//! Message text, and the tool calls between the messages by name and state
+//! only ([`ConversationTool`], #2015): tool inputs and outputs, file paths of
+//! the transcript and anything about the provider account stay on the
+//! computer or server that answers. The agent's running background work
+//! crosses in its own answer as
+//! the model-written descriptions only (`background_work.rs`); commands and
+//! tool inputs and outputs never do.
 //!
 //! # Why images cross by reference
 //!
@@ -92,6 +94,10 @@ use crate::frame::{self, FrameError};
 use crate::watch::{MAX_WATCH_EVENT_BYTES, WatchSignal};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+
+mod tools;
+
+pub use tools::{ConversationTool, ConversationToolResult};
 
 /// The version this build speaks.
 pub const HUB_CONVERSATION_VERSION: u16 = 1;
@@ -316,6 +322,22 @@ where
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+/// A list each of whose items reads on its own: one of another shape is left
+/// out, and so is a list that is not one, rather than failing the answer.
+fn lenient_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
 /// One image a person attached to a message: the `index`th image of the
 /// transcript record that starts at byte `record`. A request for its bytes
 /// echoes both.
@@ -363,8 +385,9 @@ pub struct ConversationCursor {
     /// raised, for example) without asking for the transcript again.
     pub runtime_revision: u64,
     /// Where the answer's read of the transcript ended. Not compared by
-    /// [`Self::same_turns_as`]: while the agent works, the desktop reads what
-    /// was appended from here instead. Absent from older desktops, and from an
+    /// [`Self::same_turns_as`]: while the agent works, the side that answers
+    /// (the desktop hub or a server's gateway) reads what was appended from
+    /// here instead. Absent from older desktops and gateways, and from an
     /// answer that read no transcript to its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptPosition>,
@@ -372,14 +395,14 @@ pub struct ConversationCursor {
 
 /// Where one read of a provider transcript ended: just past its last whole
 /// record, in the file it read. The phone keeps it opaque and echoes it in
-/// `after`; the desktop reads what was appended from here.
+/// `after`; the side that answers reads what was appended from here.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranscriptPosition {
     /// A byte offset in the transcript's file.
     pub offset: u64,
-    /// The desktop's name for that file, which a file renamed over the
+    /// The answering side's name for that file, which a file renamed over the
     /// transcript does not share: what was appended to another file is never
-    /// read from this offset, and the desktop reads the transcript whole.
+    /// read from this offset, and the transcript is read whole instead.
     pub file: String,
 }
 
@@ -471,9 +494,27 @@ pub struct HubConversationTranscriptResult {
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
-    /// Oldest first. Empty unless the outcome is `transcript`.
+    /// Oldest first. Empty unless the outcome is `transcript` or
+    /// `appended`.
     #[serde(default)]
     pub entries: Vec<ConversationEntry>,
+    /// The tool calls between the entries, oldest first, each placed by
+    /// [`ConversationTool::after_entries`]. Absent from older desktops and
+    /// gateways and from a reader that reads the text only; an older phone
+    /// ignores them and shows the messages.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_items"
+    )]
+    pub tools: Vec<ConversationTool>,
+    /// How calls the answers before an `appended` one hold ended.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_items"
+    )]
+    pub tool_results: Vec<ConversationToolResult>,
     /// The agent's last answer when its latest turn is complete; absent while
     /// a turn is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,17 +539,23 @@ pub struct TranscriptParts {
     pub conversation_id: String,
     /// Oldest first, as the provider reader returns them.
     pub entries: Vec<ConversationEntry>,
+    /// The calls between `entries`, placed among them.
+    pub tools: Vec<ConversationTool>,
+    /// How calls the reads before this one hold ended.
+    pub tool_results: Vec<ConversationToolResult>,
     pub final_response: Option<String>,
     pub history_complete: bool,
     pub cursor: ConversationCursor,
 }
 
 impl HubConversationTranscriptResult {
-    /// The newest `limit` entries that fit in one frame.
+    /// The newest `limit` entries that fit in one frame, each with the calls
+    /// made after it: a call belongs to the entry before it, and the calls
+    /// before the first entry stay only while every entry does.
     ///
     /// Absent `limit` asks for [`MAX_TRANSCRIPT_ENTRIES`]; a larger one reads
     /// as that maximum, and zero returns the cursor and the final response
-    /// only. Leaving older entries out clears `history_complete`.
+    /// only. Leaving older entries or calls out clears `history_complete`.
     #[must_use]
     pub fn transcript(parts: TranscriptParts, limit: Option<u32>) -> Self {
         Self::transcript_within(parts, limit, MAX_TRANSCRIPT_BYTES)
@@ -522,15 +569,19 @@ impl HubConversationTranscriptResult {
             provider,
             conversation_id,
             entries,
+            tools,
+            tool_results,
             final_response,
             mut history_complete,
             cursor,
         } = parts;
         let limit = effective_limit(limit);
-        let skipped = entries.len().saturating_sub(limit);
+        let read = entries.len();
+        let skipped = read.saturating_sub(limit);
         history_complete &= skipped == 0;
         let mut entries: Vec<ConversationEntry> =
             entries.into_iter().skip(skipped).map(bounded).collect();
+        let tools = tools::calls_for_entries(tools, read, skipped, limit > 0);
         let final_response = final_response.map(|mut text| {
             truncate_on_char_boundary(&mut text, MAX_ENTRY_TEXT_BYTES);
             text
@@ -541,51 +592,62 @@ impl HubConversationTranscriptResult {
             provider: Some(provider),
             conversation_id: Some(conversation_id),
             entries: Vec::new(),
+            tools: Vec::new(),
+            tool_results,
             final_response,
             history_complete,
             cursor: Some(cursor),
             code: None,
             detail: None,
         };
-        // Fill from the newest entry backwards until the frame is full.
+        // Fill from the newest entry backwards, each with the calls after it,
+        // until the frame is full; the calls before the first entry last.
         let budget = max_bytes.saturating_sub(serialized_len(&result) + FRAME_SLACK_BYTES);
+        let call_bytes = tools::call_bytes_by_place(&tools, entries.len());
         let mut used = 0usize;
         let mut first_kept = entries.len();
         for (index, entry) in entries.iter().enumerate().rev() {
             // One more for the separating comma.
-            let size = entry_json_len(entry).saturating_add(1);
+            let size = entry_json_len(entry)
+                .saturating_add(1)
+                .saturating_add(call_bytes[index + 1]);
             if used.saturating_add(size) > budget {
                 break;
             }
             used += size;
             first_kept = index;
         }
-        if first_kept > 0 {
-            entries.drain(..first_kept);
+        let leading = first_kept == 0 && used.saturating_add(call_bytes[0]) <= budget;
+        if first_kept > 0 || (!leading && call_bytes[0] > 0) {
             result.history_complete = false;
         }
+        let count = entries.len();
+        entries.drain(..first_kept);
         result.entries = entries;
+        result.tools = tools::calls_for_entries(tools, count, first_kept, leading);
         result
     }
 
     /// What was appended since the request's `after`, when every appended
-    /// entry fits one answer of `limit` entries; `None` when some would be
-    /// left out, and only a newest-entries answer ([`Self::transcript`])
-    /// tells the phone where its messages stop joining.
+    /// entry and call fits one answer of `limit` entries; `None` when some
+    /// would be left out, and only a newest-entries answer
+    /// ([`Self::transcript`]) tells the phone where its messages stop
+    /// joining.
     #[must_use]
     pub fn appended(parts: TranscriptParts, limit: Option<u32>) -> Option<Self> {
         Self::appended_within(parts, limit, MAX_TRANSCRIPT_BYTES)
     }
 
     /// [`Self::appended`] for a carrier whose frame holds at most
-    /// `max_bytes`: `None` when the appended entries do not all fit it.
+    /// `max_bytes`: `None` when the appended entries and calls do not all fit
+    /// it.
     #[must_use]
     pub fn appended_within(
         parts: TranscriptParts,
         limit: Option<u32>,
         max_bytes: usize,
     ) -> Option<Self> {
-        let appended = parts.entries.len();
+        let appended = (parts.entries.len(), parts.tools.len());
         let mut result = Self::transcript_within(
             TranscriptParts {
                 final_response: None,
@@ -595,7 +657,7 @@ impl HubConversationTranscriptResult {
             limit,
             max_bytes,
         );
-        (result.entries.len() == appended).then(|| {
+        ((result.entries.len(), result.tools.len()) == appended).then(|| {
             result.outcome = TranscriptOutcome::Appended;
             result
         })
@@ -614,6 +676,8 @@ impl HubConversationTranscriptResult {
             provider: Some(provider),
             conversation_id: Some(conversation_id),
             entries: Vec::new(),
+            tools: Vec::new(),
+            tool_results: Vec::new(),
             final_response: None,
             history_complete: false,
             cursor: Some(cursor),
@@ -630,6 +694,8 @@ impl HubConversationTranscriptResult {
             provider: None,
             conversation_id: None,
             entries: Vec::new(),
+            tools: Vec::new(),
+            tool_results: Vec::new(),
             final_response: None,
             history_complete: false,
             cursor: None,
@@ -1255,6 +1321,8 @@ mod tests {
             provider: "claude".to_string(),
             conversation_id: "conversation-1".to_string(),
             entries,
+            tools: Vec::new(),
+            tool_results: Vec::new(),
             final_response: Some("Done.".to_string()),
             history_complete: true,
             cursor: cursor(),

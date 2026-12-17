@@ -9,7 +9,7 @@ import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-name
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, currentRunPresentationPlan,
-  presentAgentRuntime } from "../cli/lib/run-presentation.mjs";
+  presentAgentRuntime, registerAgentRunInBackground } from "../cli/lib/run-presentation.mjs";
 import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
@@ -2309,9 +2309,14 @@ describe("Resume from a provider conversation ID", () => {
     const refused = { ...structuredClone(planned), state: "retry_required", lastSequence: 4, completed: [worktree],
       recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs } };
     const receipts = { applying: planned, succeeded, refused };
+    // The project root, for a preview that asks for it as dure run's does.
+    const presentationProject = { projectId: plan.authority.projectId, rootId: plan.authority.rootId,
+      repositoryId: plan.authority.repositoryId, root: "/work/dure" };
     const requestBackend = vi.fn(async (_profile, request) => ({ result: { schemaVersion: 1,
-      receipt: request.operation === "agent_spawn.preview" ? receipts[previewState] : receipts[apply] } }));
-    const backend = { profile: { id: "local", transport: { kind: transport } } };
+      receipt: request.operation === "agent_spawn.preview" ? receipts[previewState] : receipts[apply],
+      ...(request.body.includePresentationProject ? { presentationProject } : {}) } }));
+    const backend = { profile: { id: "local", transport: { kind: transport },
+      expected: { capabilities: ["agent_spawn.presentation_project.v1"] } } };
     const opts = { rest: ["resume"], conversation: CONVERSATION, provider: "claude", project: "dure",
       name: "claude-resume", idempotencyKey: "resume-key-1" };
     return { planned, requestBackend, backend, resolveBackend: async () => backend, opts, currentDirectory: () => "/work/dure" };
@@ -2372,6 +2377,78 @@ describe("Resume from a provider conversation ID", () => {
     const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
     expect(report.conversationResume.state).toBe("completed");
     expect(f.requestBackend).toHaveBeenCalledOnce();
+  });
+
+  /** The running app, answering background Run registration as it does for dure run. */
+  const APP = { port: 42, token: "fixture", capabilities: ["agent.run_background_v1"] };
+  function appRegistration() {
+    const bodies = [];
+    const fetchImpl = vi.fn(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      return new Response(JSON.stringify({ ok: true, agent: { agentId: body.agentId, sessionId: body.sessionId } }));
+    });
+    return { bodies, register: (args) => registerAgentRunInBackground({ ...args, fetchImpl }) };
+  }
+
+  it("lists the new Agent in the running app on the conversation it resumed, as dure run does", async () => {
+    const f = conversationFixture();
+    const app = appRegistration();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true }, descriptor: APP,
+      register: app.register });
+    const { agentId, launch: { sessionId } } = f.planned.plan;
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed",
+      registration: { state: "registered", agentId, sessionId } } });
+    expect(f.requestBackend.mock.calls[0][1].body).toMatchObject({ includePresentationProject: true });
+    // Registered by the project's root and the conversation, the app's record
+    // of an exited Agent on it says where it continues (#1371).
+    expect(app.bodies).toEqual([expect.objectContaining({ agentId, sessionId, projectPath: "/work/dure",
+      providerConversationRef: CONVERSATION })]);
+    expect(app.bodies[0]).not.toHaveProperty("spaceId");
+    expect(formatRunsCommand(report)).not.toContain("Registration");
+    expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  it("lists a replayed successful plan too, so the Apply retry after a lost response reaches the app", async () => {
+    const f = conversationFixture({ previewState: "succeeded" });
+    const app = appRegistration();
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true }, descriptor: APP,
+      register: app.register });
+    expect(report.conversationResume.registration).toMatchObject({ state: "registered" });
+    expect(app.bodies).toHaveLength(1);
+    expect(f.requestBackend).toHaveBeenCalledOnce();
+  });
+
+  it("reports an app that did not list the started Agent, and still completes", async () => {
+    const f = conversationFixture();
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ ok: false,
+      error: { code: "run_background_registration_failed", message: "not ready" } })));
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true }, descriptor: APP,
+      register: (args) => registerAgentRunInBackground({ ...args, fetchImpl }) });
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed",
+      registration: { state: "failed", error: { code: "run_background_registration_failed" } } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Registration: failed (run_background_registration_failed)");
+    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  it("registers nothing for a preview, a refused start or an SSH backend", async () => {
+    const preview = conversationFixture();
+    const previewApp = appRegistration();
+    const previewed = await collectRunsCommand({ ...preview, descriptor: APP, register: previewApp.register });
+    expect(previewed.conversationResume).not.toHaveProperty("registration");
+    const refused = conversationFixture({ apply: "refused" });
+    const refusedApp = appRegistration();
+    await collectRunsCommand({ ...refused, opts: { ...refused.opts, confirmRestart: true }, descriptor: APP,
+      register: refusedApp.register });
+    const remote = conversationFixture({ transport: "ssh" });
+    const remoteApp = appRegistration();
+    const remoteReport = await collectRunsCommand({ ...remote, opts: { ...remote.opts, confirmRestart: true },
+      descriptor: APP, register: remoteApp.register });
+    expect(remoteReport.conversationResume.state).toBe("completed");
+    expect(remote.requestBackend.mock.calls[0][1].body).not.toHaveProperty("includePresentationProject");
+    expect([...previewApp.bodies, ...refusedApp.bodies, ...remoteApp.bodies]).toEqual([]);
   });
 
   it("refuses a conversation another session holds and keeps the same Apply as the retry", async () => {

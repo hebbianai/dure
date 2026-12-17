@@ -127,7 +127,7 @@ fn row(key: &str) -> HubCatalogEntry {
     session.session_id = key.into();
     session.workspace_id = WORKSPACE.into();
     session.terminal_epoch = EPOCH.into();
-    crate::catalog::entry_from(&session, BOX_ID, "Laptop")
+    crate::catalog::entry_from(&session, BOX_ID, "Laptop", None)
 }
 
 /// A layout that seats `keys`.

@@ -580,7 +580,9 @@ The new Agent runs as a terminal session in the project's root folder, or with
 folder must be where the conversation started; `dure runs resume <agent-id>`
 names it for a removed Agent. Pass `--account` for the account that owns it. A
 conversation another session still holds is refused and that session keeps
-running.
+running. A running local app lists the new Agent, as it does a `dure run`, and an
+earlier Agent's pane on the same conversation points to it; `dure runs open`
+places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
@@ -1421,7 +1423,8 @@ Native failures preserve their delivery state; a missing receipt is not proof
 that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
-agent shows a question, approval prompt or other dialog only they should answer. Only their
+agent shows a question, approval prompt or other dialog only they should answer, or
+it has not taken the brief it was started with yet. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
 past it. Retry later or send a `--track` message; do not resend with
 `--ignore-draft` unless the user asks, since that text would answer the prompt.
