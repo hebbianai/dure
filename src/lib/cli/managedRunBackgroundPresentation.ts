@@ -32,7 +32,7 @@ export interface BackgroundManagedRunPresentationDependencies {
 export const backgroundManagedRunPresentationDependencies: BackgroundManagedRunPresentationDependencies = {
 	inspectBinding: inspectManagedRunPresentationBinding,
 	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+		useStore.getState().ensureProjectForRun(path, hostId),
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 };

@@ -15,7 +15,11 @@ import {
 } from "@/lib/ipc";
 import { track } from "@/lib/ipc/telemetry";
 import { reorder } from "@/lib/persistence/storeCollections";
-import { createLocalProject, projectAtPath } from "@/lib/spaces/projectAdd";
+import {
+	createLocalProject,
+	inspectLocalProject,
+	projectAtPath,
+} from "@/lib/spaces/projectAdd";
 import { repositoryDisplayName } from "@/lib/spaces/repositoryDisplayName";
 import type { DetectedWorktree, Project, SshHostConfig } from "@/types";
 
@@ -32,6 +36,10 @@ export interface ProjectsStoreSlice {
 	/** 같은 (path, host)의 프로젝트가 있으면 재사용, 없으면 등록해 돌려준다.
 	 *  디렉토리 기반 에이전트 생성이 중복 프로젝트를 만들지 않게 한다. */
 	ensureProjectForPath: (path: string, hostId?: string) => Promise<Project>;
+	/** The project a Run already works in, registered when the list lacks it.
+	 * Nobody chose the folder here, so unlike a folder a person adds, its
+	 * registration leaves Codex's settings as they are. */
+	ensureProjectForRun: (path: string, hostId?: string) => Promise<Project>;
 	toggleProjectPin: (id: string) => void;
 	moveProject: (dragId: string, targetId: string) => void;
 	scanProject: (projectId: string) => Promise<void>;
@@ -64,6 +72,13 @@ export function createProjectsStoreSlice(
 		if (!known.has(registered.id)) track("project_added", { kind });
 		return registered;
 	};
+	const ensureProject = async (
+		path: string,
+		hostId: string | undefined,
+		addLocal: (path: string) => Promise<Project>,
+	): Promise<Project> =>
+		projectAtPath(get().projects, path, hostId) ??
+		(hostId ? get().addRemoteProject(hostId, path) : addLocal(path));
 	return {
 		projects: [],
 		pinnedProjects: [],
@@ -92,13 +107,13 @@ export function createProjectsStoreSlice(
 			return registerNew(p, "ssh");
 		},
 
-		ensureProjectForPath: async (path, hostId) => {
-			const existing = projectAtPath(get().projects, path, hostId);
-			if (existing) return existing;
-			return hostId
-				? get().addRemoteProject(hostId, path)
-				: get().addLocalProject(path);
-		},
+		ensureProjectForPath: (path, hostId) =>
+			ensureProject(path, hostId, get().addLocalProject),
+
+		ensureProjectForRun: (path, hostId) =>
+			ensureProject(path, hostId, async (folder) =>
+				registerNew(await inspectLocalProject(folder), "local"),
+			),
 
 		toggleProjectPin: (id) =>
 			set((s) => ({

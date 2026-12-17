@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
-import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
+import {
+	backgroundManagedRunPresentationDependencies,
+	presentManagedRunInBackground,
+} from "@/lib/cli/managedRunBackgroundPresentation";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
 import { conversationRegistrationPeers } from "@/lib/sessions/recovery/conversationRegistrationPeers";
 import {
 	hmuxManagedBinding,
 	remoteHmuxManagedBinding,
 } from "@/lib/terminal/terminalBinding";
+import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
@@ -452,4 +456,27 @@ describe("presentManagedRunInBackground", () => {
 		).resolves.toBe(agent);
 		expect(getState().agents).toEqual([agent]);
 	});
+});
+
+it("registers its project as a Run's, not as a folder a person added", async () => {
+	const ensureProjectForRun = vi.fn(async (path: string) => ({
+		id: "p",
+		name: "p",
+		path,
+		kind: "local" as const,
+		isRepo: true,
+	}));
+	const ensureProjectForPath = vi.fn();
+	const before = useStore.getState();
+	useStore.setState({ ensureProjectForRun, ensureProjectForPath });
+	try {
+		await backgroundManagedRunPresentationDependencies.ensureProject("/tmp/p");
+	} finally {
+		useStore.setState({
+			ensureProjectForRun: before.ensureProjectForRun,
+			ensureProjectForPath: before.ensureProjectForPath,
+		});
+	}
+	expect(ensureProjectForRun).toHaveBeenCalledWith("/tmp/p", undefined);
+	expect(ensureProjectForPath).not.toHaveBeenCalled();
 });

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, SshHostConfig } from "@/types";
 
 const remoteProjectDirectoryMock = vi.hoisted(() => vi.fn());
+const codexTrustWorkspaceMock = vi.hoisted(() => vi.fn(async (_path: string) => true));
 
 vi.mock("@/lib/ipc/telemetry", () => ({ track: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -11,6 +12,10 @@ vi.mock("@/lib/ipc", () => ({
 	scanWorktreesCommand: vi.fn(),
 	sshExecOnce: vi.fn(),
 	remoteProjectDirectory: remoteProjectDirectoryMock,
+	codexTrustWorkspace: codexTrustWorkspaceMock,
+	gitExecLocal: vi.fn(async () => ({ stdout: "", stderr: "", code: 1 })),
+	gitStatus: vi.fn(async () => ({ isRepo: true })),
+	inspectLocalDirectory: vi.fn(async (path: string) => path),
 }));
 
 import { track } from "@/lib/ipc/telemetry";
@@ -141,6 +146,28 @@ describe("projectsStoreSlice", () => {
 		await host.state.scanProject("ghost");
 		expect(host.state.detected).toEqual({ p1: [] });
 	});
+});
+
+it("registers a Run's project like any other, and leaves Codex's settings to the person who adds a folder", async () => {
+	const host = harness();
+	const registered = await host.state.ensureProjectForRun("/repo/run");
+	expect(registered).toMatchObject({
+		path: "/repo/run",
+		name: "run",
+		kind: "local",
+		isRepo: true,
+	});
+	expect(host.state.projects).toEqual([registered]);
+	expect(track).toHaveBeenCalledWith("project_added", { kind: "local" });
+	expect(await host.state.ensureProjectForRun("/repo/run")).toBe(registered);
+	expect(codexTrustWorkspaceMock).not.toHaveBeenCalled();
+
+	// A person who adds the same folder later means it.
+	expect(await host.state.addLocalProject("/repo/run")).toBe(registered);
+	expect(codexTrustWorkspaceMock.mock.calls).toEqual([["/repo/run"]]);
+	await host.state.ensureProjectForPath("/repo/chosen");
+	expect(codexTrustWorkspaceMock).toHaveBeenLastCalledWith("/repo/chosen");
+	expect(host.state.projects).toHaveLength(2);
 });
 
 it("reuses the canonical remote folder when Windows input spelling differs", async () => {

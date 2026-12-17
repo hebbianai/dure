@@ -135,7 +135,8 @@ export async function inspectLocalProject(path: string): Promise<Project> {
 }
 
 /**
- * Create a local project for a folder the user explicitly selected.
+ * Create a local project for a folder the user explicitly selected. A folder
+ * only a Run works in is registered through `inspectLocalProject` alone.
  *
  * Trusting the folder prevents the first Codex session from consuming input in
  * its trust modal. Trust remains best-effort because a failed trust write must

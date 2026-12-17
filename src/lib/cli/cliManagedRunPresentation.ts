@@ -242,7 +242,7 @@ const defaultDependencies: CliManagedRunPresentationDependencies = {
 	readState: () => useStore.getState(),
 	setState: (project) => useStore.setState((state) => project(state)),
 	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+		useStore.getState().ensureProjectForRun(path, hostId),
 	inspectBinding: inspectManagedRunPresentationBinding,
 	resolveReference: resolvePaneById,
 	requestSpaceMount: requestDesktopPrewarm,

@@ -64,7 +64,7 @@ const defaultDependencies: StructuredRunPresentationDependencies = {
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+		useStore.getState().ensureProjectForRun(path, hostId),
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	resolveReference: resolvePaneById,
