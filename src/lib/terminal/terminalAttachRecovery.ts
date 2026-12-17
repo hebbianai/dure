@@ -54,9 +54,11 @@ export interface TerminalAttachRecovery {
 	readonly signIn?: TerminalAttachSignInRecovery;
 	/** Offered instead of every way to resume while it is present. */
 	readonly continuation?: TerminalAttachContinuation;
-	/** Another Agent may hold the conversation and its Host has not said yet.
+	/** Whether another session holds the conversation is not known yet.
 	 * Resuming could only be refused, so nothing is offered meanwhile. */
 	readonly checkingContinuation?: boolean;
+	/** Another session does, and nothing here can show it. */
+	readonly heldElsewhere?: boolean;
 	/** Takes the ended Agent off this surface: the way on when there is no
 	 * session to resume or to show. */
 	readonly close?: () => void;

@@ -415,6 +415,7 @@ export function NativeAgentPanel({
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
     checkingContinuation: continuation.state === "checking",
+    heldElsewhere: continuation.state === "held",
     close: () => props.api.close(),
     ...("agentId" in continuation
       ? {

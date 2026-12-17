@@ -1,4 +1,5 @@
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
+import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
 import type { ManagedCreateDiagnostics } from "@/lib/hmux/managed/managedRefreshTiming";
 import {
 	isClosedManagedSourceLineage,
@@ -6,6 +7,7 @@ import {
 } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
+import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
 
 type RecoveryReceipt =
@@ -52,6 +54,11 @@ export async function recoverManagedConversationPane(
 				diagnostics,
 			);
 		} catch (cause) {
+			if (agent && isConversationHeldElsewhere(cause)) {
+				// The refusal is news about who holds the conversation: every
+				// surface of this Agent reads that answer instead of retrying.
+				void checkConversationWriter(agent, { again: true });
+			}
 			if (!isClosedManagedSourceLineage(cause)) {
 				recordManagedRecoveryFailure("exact_resume", agentId, cause);
 				throw cause;

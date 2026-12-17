@@ -48,6 +48,7 @@ export function useWorkEndedRecovery(
 			conversationId,
 		}),
 		checkingContinuation: continuation.state === "checking",
+		heldElsewhere: continuation.state === "held",
 		...("agentId" in continuation
 			? {
 					continuation: {

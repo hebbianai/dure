@@ -5,6 +5,11 @@ import {
 	withConversationNameMoved,
 } from "@/lib/sessions/recovery/conversationContinuation";
 import {
+	checkConversationWriter,
+	conversationWriterCheck,
+	useConversationWriterChecks,
+} from "@/lib/sessions/recovery/conversationWriterCheck";
+import {
 	continuationProof,
 	proveContinuation,
 	useContinuationProofs,
@@ -28,9 +33,30 @@ const awaitsRunName = (agent: Agent) =>
  * (useFollowConversation). */
 export function installConversationContinuationRuntime(
 	prove: (agent: Agent) => void = proveContinuation,
+	check: (agent: Agent) => Promise<void> = checkConversationWriter,
 ): () => void {
 	let agents: readonly Agent[] = [];
 	let shared: readonly (readonly Agent[])[] = [];
+	// One after another: after a restart every ended Agent is asked about, and
+	// what a person looks at asks for itself (useConversationContinuation).
+	let asked = Promise.resolve();
+	const queued = new Set<string>();
+	const checkWriters = (state: ReturnType<typeof useStore.getState>) => {
+		const { checks } = useConversationWriterChecks.getState();
+		for (const agent of state.agents) {
+			if (
+				state.agentActivity[agent.id] !== "exited" ||
+				conversationWriterCheck(checks, agent) !== "checking" ||
+				continuingAgents(state, agent.id).length > 0
+			) {
+				continue;
+			}
+			const ending = `${agent.id}\0${agent.sessionId}`;
+			if (queued.has(ending)) continue;
+			queued.add(ending);
+			asked = asked.then(() => check(agent));
+		}
+	};
 	const run = () => {
 		const state = useStore.getState();
 		if (state.agents !== agents) {
@@ -71,8 +97,12 @@ export function installConversationContinuationRuntime(
 		}
 	};
 	run();
+	checkWriters(useStore.getState());
 	const stops = [
 		useStore.subscribe((state, previous) => {
+			// A session that ends is when its conversation may have gone on in
+			// one this app does not list.
+			if (state.agentActivity !== previous.agentActivity) checkWriters(state);
 			if (
 				state.agents !== previous.agents ||
 				state.agentActivity !== previous.agentActivity ||

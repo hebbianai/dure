@@ -8,6 +8,7 @@ import { inspectManagedRunPresentationBinding } from "@/lib/cli/cliManagedRunPre
 import {
 	type CliManagedRunPresentationState,
 	failCliManagedRunPresentation,
+	type ManagedRunProjectionInput,
 	type ManagedRunSpawnProjectionInput,
 	projectManagedRunPresentationAgent,
 } from "@/lib/cli/managedRunPresentationModel";
@@ -38,10 +39,10 @@ const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
 
 function exactExistingProjection(
 	state: CliManagedRunPresentationState,
-	request: ManagedRunSpawnProjectionInput,
+	request: ManagedRunProjectionInput,
 	sshHostId: string | undefined,
 ): Agent | undefined {
-	if (!request.backendProfileId) return undefined;
+	if (!request.backendProfileId || !request.operationId) return undefined;
 	const agent = state.agents.find(
 		(candidate) => candidate.id === request.agentId,
 	);
@@ -130,7 +131,7 @@ export async function presentManagedRunInBackground(
 }
 
 export async function presentManagedRunProjectionInBackground(
-	request: ManagedRunSpawnProjectionInput,
+	request: ManagedRunProjectionInput,
 	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
 ): Promise<Agent> {
 	if (!request.projectPath)
