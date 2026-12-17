@@ -579,8 +579,13 @@ impl TerminalReplay {
     /// anything can only answer what it shows before its prompt (Claude
     /// Code's folder-trust question, its Code Mode offer) or type into a
     /// prompt it has not reported; its first report settles which
-    /// (`acknowledge_provider_report`).
+    /// (`acknowledge_provider_report`). Keys while an expected first-run
+    /// question may show answer that question, even after a report that came
+    /// before it (#2398): they take nothing from the brief.
     pub fn record_controller_write(&mut self) {
+        if self.first_run_prompt_may_show() {
+            return;
+        }
         if self.provider_reported {
             self.spend_fresh_prompt();
         } else {

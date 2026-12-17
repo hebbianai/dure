@@ -490,3 +490,32 @@ fn a_status_less_provider_without_a_first_run_question_is_never_held_by_one() {
         "its turn report frees it"
     );
 }
+
+/// Keys the person presses at the question after an early start report
+/// answer the question: they take nothing from the brief, however the Host
+/// read the program as they arrived, and the brief goes once the program
+/// comes to its prompt.
+#[test]
+fn keys_that_answer_the_question_after_an_early_report_keep_the_briefs_attempt() {
+    let fresh = fresh_agent_prompt_target();
+    for read in [ProgramStatusRead::Settled, ProgramStatusRead::Unsettled] {
+        let (mut replay, started) = expecting_provider();
+        replay
+            .apply_agent_state_report_at(idle_report(), started)
+            .unwrap();
+        // An arrow key to choose, then Enter.
+        replay.record_controller_key_input();
+        replay.record_controller_write();
+        replay.record_controller_key_input();
+        replay
+            .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
+            .unwrap();
+        assert!(!replay.fresh_prompt_attempt_over(&fresh), "{read:?}");
+        replay.ingest_output(IDLE).unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Eligible,
+            "{read:?}"
+        );
+    }
+}
