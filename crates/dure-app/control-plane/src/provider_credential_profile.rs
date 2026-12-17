@@ -1835,6 +1835,69 @@ where
         Ok(converged)
     }
 
+    /// Resolve a `managed_replace_current_v1` launch environment back to the
+    /// unique registered credential profile (or `ProviderDefault`) that would
+    /// produce it. Never guesses when multiple profiles match or none does.
+    pub(crate) async fn resolve_observed_native_environment(
+        &self,
+        provider_id: &ProviderIdV1,
+        observed_environment: &ProviderStateEnvironment,
+    ) -> Result<AgentExecutionProfileV1, ProviderCredentialProfileErrorV1> {
+        let default_environment = native_provider_state_environment(provider_id, None)?;
+        if *observed_environment == default_environment || observed_environment.values().is_empty()
+        {
+            return Ok(AgentExecutionProfileV1::ProviderDefault);
+        }
+        let policy = provider_credential_environment_policy_v1(provider_id.as_str())
+            .ok_or(ProviderCredentialProfileErrorV1::Unavailable)?;
+        let registrations = self
+            .store
+            .provider_credential_profiles(provider_id)
+            .await
+            .map_err(map_store_error)?;
+        let mut exact_matches = Vec::new();
+        let mut root_matches = Vec::new();
+        for profile in registrations {
+            if profile.validate().is_err() || profile.provider_id != *provider_id {
+                continue;
+            }
+            let execution_profile = AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id.clone(),
+                credential_generation: Some(profile.credential_generation.clone()),
+            };
+            let Ok(Some(resolved)) = self.resolve(provider_id, &execution_profile).await else {
+                continue;
+            };
+            let Ok(expected) = native_provider_state_environment(provider_id, Some(&resolved))
+            else {
+                continue;
+            };
+            if expected == *observed_environment {
+                exact_matches.push(execution_profile);
+            } else if policy
+                .state_roots()
+                .iter()
+                .all(|key| expected.values().get(*key) == observed_environment.values().get(*key))
+                && observed_environment
+                    .values()
+                    .keys()
+                    .all(|key| expected.values().contains_key(key))
+            {
+                root_matches.push(execution_profile);
+            }
+        }
+        let matches = if !exact_matches.is_empty() {
+            exact_matches
+        } else {
+            root_matches
+        };
+        match matches.as_slice() {
+            [single] => Ok(single.clone()),
+            [] => Err(ProviderCredentialProfileErrorV1::Unavailable),
+            _ => Err(ProviderCredentialProfileErrorV1::Conflict),
+        }
+    }
+
     /// Read one public execution-profile reference without accepting private
     /// legacy directory aliases from an external request.
     pub(crate) async fn registered_reference(

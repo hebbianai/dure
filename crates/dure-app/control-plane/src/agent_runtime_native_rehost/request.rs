@@ -98,13 +98,16 @@ async fn credential_from_launch(
 }
 
 /// The caller holds the Agent operation lock and has observed a retired or
-/// unavailable Stable native source. Publication consumes completed receipts;
-/// it must never execute a native operation or take over a pending transition.
+/// unavailable Stable native source, or a RepairRequired/Admitted transition
+/// whose native source was replaced in Hmux. Publication consumes completed
+/// receipts (`managed_rehost_exact_fence_v1` and `managed_replace_current_v1`);
+/// it must never execute a native operation or retire another repair target.
 pub(crate) async fn publish_completed_successor_locked(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
 ) -> Result<bool, BackendDispatchError> {
+    use dure_app::AgentRuntimeTransitionStateV1;
     use hmux_client::recovery_journal::{
         ManagedRehostResolutionLookup, resolve_managed_rehost_current,
     };
@@ -113,8 +116,13 @@ pub(crate) async fn publish_completed_successor_locked(
         source_projection::read(state, &selection.agent_id, &selection.provider_id).await?;
     if source.selection != *selection
         || source.authority != *authority
-        || source.repair_record.is_some()
         || source.source_stopped
+        || source.repair_record.as_ref().is_some_and(|transition| {
+            transition.replacement_authority.is_some()
+                || !(transition.state == AgentRuntimeTransitionStateV1::RepairRequired
+                    || (transition.state == AgentRuntimeTransitionStateV1::Admitted
+                        && transition.deferred_target.is_none()))
+        })
     {
         return Err(conflict());
     }
@@ -143,12 +151,31 @@ pub(crate) async fn publish_completed_successor_locked(
         return Err(conflict());
     }
     let verified = verify_resolved_hmux(state, &resolution).await?;
-    let target_credential = credential_from_launch(
-        state,
-        &selection.provider_id,
-        verified.receipt.launch_reference(),
-    )
-    .await?;
+    let target_credential = match verified.receipt.provider_state_environment() {
+        Some(observed_environment) => {
+            let profile = state
+                .credential_profiles
+                .resolve_observed_native_environment(&selection.provider_id, observed_environment)
+                .await
+                .map_err(credential_error)?;
+            match profile {
+                AgentExecutionProfileV1::ProviderDefault => {
+                    AgentRuntimeNativeRehostCredentialV1::ProviderDefault
+                }
+                AgentExecutionProfileV1::CredentialReference { reference_id, .. } => {
+                    AgentRuntimeNativeRehostCredentialV1::CredentialReference { reference_id }
+                }
+            }
+        }
+        None => {
+            credential_from_launch(
+                state,
+                &selection.provider_id,
+                verified.receipt.launch_reference(),
+            )
+            .await?
+        }
+    };
     if !state.is_mutation_authority() {
         return Err("runtime_idle_authority_unavailable".into());
     }

@@ -36,7 +36,8 @@ pub mod standalone_launch;
 #[cfg(feature = "local-runtime")]
 pub mod standalone_upgrade;
 pub use managed_rehost_observation::{
-    observe_managed_rehost_operation, read_completed_managed_rehost_receipt,
+    CompletedManagedReplacementReceipt, observe_managed_rehost_operation,
+    read_completed_managed_rehost_receipt, read_completed_managed_replacement_receipt,
     read_managed_rehost_predecessor, resolve_managed_rehost_operation_identity,
 };
 pub use managed_rehost_pending::{

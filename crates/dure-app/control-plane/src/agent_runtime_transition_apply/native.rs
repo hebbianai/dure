@@ -105,7 +105,9 @@ pub(super) async fn stop_source(
             &inspection,
         )
         .map_err(|_| SourceStopFailure::SourceRetained)?;
-        if !inspection.is_exited_exact() {
+        if inspection.is_exited_exact() {
+            ensure_exited_source_not_replaced(state, authority).await?;
+        } else {
             stop_exact(
                 state,
                 authority,
@@ -140,6 +142,7 @@ pub(super) async fn stop_source(
         )
         .map_err(|_| SourceStopFailure::SourceRetained)?;
         if inspection.is_exited_exact() {
+            ensure_exited_source_not_replaced(state, authority).await?;
             break;
         }
         // Legacy stopped-only move plans cannot acquire permission to stop a
@@ -184,6 +187,7 @@ pub(super) async fn stop_source(
                 )
                 .map_err(|_| SourceStopFailure::SourceRetained)?;
                 if refreshed.is_exited_exact() {
+                    ensure_exited_source_not_replaced(state, authority).await?;
                     break;
                 }
                 let refreshed_quiescence = source_stop_fence(state, transition, &refreshed).await?;
@@ -202,6 +206,39 @@ pub(super) async fn stop_source(
     )
     .await
     .map_err(SourceStopFailure::from)
+}
+
+/// An exited native source generation does not vacate its conversation when Hmux
+/// already replaced it (e.g. exact Resume via `managed_replace_current_v1`).
+/// Treating that retirement as `SourceStopped` would advance into a target
+/// launch that immediately hits `hmux_managed_conversation_writer_conflict`.
+async fn ensure_exited_source_not_replaced(
+    state: &ServiceState,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<(), SourceStopFailure> {
+    use hmux_client::recovery_journal::{
+        ManagedRehostResolutionLookup, resolve_managed_rehost_current,
+    };
+
+    let root = state.hmux_identity.discovery_root.clone();
+    let workspace = authority.runtime_workspace_id.clone();
+    let session = authority.binding.session_id.clone();
+    let lookup = tokio::task::spawn_blocking(move || {
+        resolve_managed_rehost_current(&root, &workspace, &session)
+    })
+    .await
+    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?
+    .map_err(|_| SourceStopFailure::Failed("agent_runtime_stop_outcome_unknown".into()))?;
+    match lookup {
+        ManagedRehostResolutionLookup::NotFound => Ok(()),
+        ManagedRehostResolutionLookup::Resolved(_) => Err(SourceStopFailure::SourceRetained),
+        ManagedRehostResolutionLookup::RetryRequired { .. } => {
+            state.managed_rehost_recovery_wake.notify_one();
+            Err(SourceStopFailure::Failed(
+                "hmux_managed_rehost_retry_required".into(),
+            ))
+        }
+    }
 }
 
 /// The fence this transition's stop takes at `inspection`: an idle boundary,

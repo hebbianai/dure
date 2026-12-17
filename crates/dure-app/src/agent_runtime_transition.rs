@@ -1091,7 +1091,13 @@ impl AgentRuntimeTransitionRecordV1 {
                 Ok(())
             }
             (AgentRuntimeTransitionStateV1::Superseded, None, None)
-                if self.target_is_deferred() =>
+                if self.target_is_deferred()
+                    || (self.deferred_target.is_none()
+                        && self.journal_revision == 2
+                        && self.predecessor_operation_id.is_none()
+                        && self.last_repair_operation_id.is_none()
+                        && self.replacement_authority.is_none()
+                        && self.post_start_rejections == 0) =>
             {
                 Ok(())
             }
@@ -2398,6 +2404,73 @@ mod tests {
         assert_eq!(
             equivalent.intent.target_execution_profile,
             parked.intent.target_execution_profile
+        );
+    }
+
+    #[test]
+    fn admitted_native_transition_supersedes_with_native_rehost_and_enforces_conversation() {
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
+        let AgentRuntimeBindingAuthorityV1::NativeCli {
+            authority: source_authority,
+        } = admitted.intent.source_authority.clone()
+        else {
+            unreachable!();
+        };
+        let mut target_authority = source_authority.clone();
+        target_authority.binding.session_id = "session-2".into();
+        target_authority.binding.binding_generation = 2;
+        target_authority.binding.bound_at_ms = 120;
+        target_authority.runner_instance = "runner-instance-2".into();
+        target_authority.host_instance_id = "host-instance-2".into();
+        target_authority.terminal_epoch = "terminal-epoch-2".into();
+        target_authority.updated_at_ms = 120;
+
+        let commit = crate::AgentRuntimeNativeRehostCommitV1 {
+            schema_version: crate::AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+            operation_id: OperationIdV1::new("native-resume-1").unwrap(),
+            request_source: crate::AgentRuntimeNativeRehostSourceV1::from_authority(
+                &source_authority,
+            ),
+            source_selection: admitted.intent.source.clone(),
+            source_authority: source_authority.clone(),
+            repair_transition: Some(crate::AgentRuntimeNativeRehostRepairTransitionV1 {
+                operation_id: admitted.intent.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                retain_replacement_authority: false,
+                retired_replacement_authority: None,
+            }),
+            target_authority: target_authority.clone(),
+            target_execution_profile: admitted.intent.source.execution_profile.clone(),
+            target_permission_mode: admitted.intent.source.permission_mode.clone(),
+            target_launch_idempotency_key: OperationIdV1::new("launch-resume-1").unwrap(),
+            target_provider_launch_reference: None,
+            committed_at_ms: 120,
+        };
+
+        let superseded =
+            crate::supersede_agent_runtime_transition_with_native_rehost_v1(&admitted, &commit)
+                .expect("admitted transition must supersede cleanly on native resume");
+        assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+        assert_eq!(superseded.journal_revision, 2);
+        assert_eq!(superseded.target_failure, None);
+        assert_eq!(
+            superseded.superseded_by_operation_id.as_ref(),
+            Some(&commit.operation_id)
+        );
+        superseded.validate().unwrap();
+
+        let mut wrong_conversation = commit.clone();
+        wrong_conversation
+            .target_authority
+            .binding
+            .provider_conversation_id = Some("different-conversation".into());
+        assert!(
+            crate::supersede_agent_runtime_transition_with_native_rehost_v1(
+                &admitted,
+                &wrong_conversation,
+            )
+            .is_err(),
+            "native resume superseding an admitted transition must preserve conversation identity"
         );
     }
 }

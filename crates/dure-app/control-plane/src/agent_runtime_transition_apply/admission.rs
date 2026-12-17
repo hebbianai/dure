@@ -32,7 +32,7 @@ pub(super) async fn load_or_admit_with_activation(
     fingerprint: &str,
     activation: TargetActivation,
 ) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+    let mut observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     if let Some(expected) = &body.expected_operation_id {
         if !matches!(&observed,
             crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning { transition, .. }
@@ -42,7 +42,8 @@ pub(super) async fn load_or_admit_with_activation(
             return Err("agent_runtime_transition_conflict".into());
         }
     }
-    let observed = match observed {
+    let mut expected_source_revision_checked = false;
+    observed = match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
             transition,
             ..
@@ -50,24 +51,47 @@ pub(super) async fn load_or_admit_with_activation(
             && transition.deferred_target.is_none()
             && activation == TargetActivation::Immediate =>
         {
-            match_admitted_target(&transition, body)?;
-            let authorization = state
-                .store
-                .resume_agent_runtime_transition(
-                    &transition.intent.operation_id,
-                    &idempotency_key,
-                    fingerprint,
+            let converged = if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+                &transition.intent.source_authority
+            {
+                if body
+                    .expected_source_revision
+                    .is_some_and(|revision| revision != transition.intent.source.revision)
+                {
+                    return Err("agent_runtime_transition_conflict".into());
+                }
+                crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
+                    state,
+                    &transition.intent.source,
+                    authority,
                 )
-                .await
-                .map_err(store_error)?;
-            return Ok(match authorization {
-                AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
-                    AdmissionOutcome::Transition(Box::new(record))
-                }
-                AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
-                    AdmissionOutcome::Replayed(Box::new(record))
-                }
-            });
+                .await?
+            } else {
+                false
+            };
+            if converged {
+                expected_source_revision_checked = true;
+                crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
+            } else {
+                match_admitted_target(&transition, body)?;
+                let authorization = state
+                    .store
+                    .resume_agent_runtime_transition(
+                        &transition.intent.operation_id,
+                        &idempotency_key,
+                        fingerprint,
+                    )
+                    .await
+                    .map_err(store_error)?;
+                return Ok(match authorization {
+                    AgentRuntimeTransitionEffectAuthorizationV1::Authorized(record) => {
+                        AdmissionOutcome::Transition(Box::new(record))
+                    }
+                    AgentRuntimeTransitionEffectAuthorizationV1::Replayed(record) => {
+                        AdmissionOutcome::Replayed(Box::new(record))
+                    }
+                });
+            }
         }
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
             transition,
@@ -75,188 +99,260 @@ pub(super) async fn load_or_admit_with_activation(
         } if transition.state == AgentRuntimeTransitionStateV1::RepairRequired
             && activation == TargetActivation::Immediate =>
         {
-            return replacement::admit_replacement(
-                state,
-                body,
-                &transition,
-                operation_id,
-                idempotency_key,
-            )
-            .await;
+            let writer_conflict_with_native_source = transition.replacement_authority.is_none()
+                && transition.target_failure.as_ref().is_some_and(|failure| {
+                    failure.provider_code == "hmux_managed_conversation_writer_conflict"
+                });
+            let converged = if writer_conflict_with_native_source
+                && let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+                    &transition.intent.source_authority
+            {
+                if body
+                    .expected_source_revision
+                    .is_some_and(|revision| revision != transition.intent.source.revision)
+                {
+                    return Err("agent_runtime_transition_conflict".into());
+                }
+                crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
+                    state,
+                    &transition.intent.source,
+                    authority,
+                )
+                .await?
+            } else {
+                false
+            };
+            if converged {
+                expected_source_revision_checked = true;
+                crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?
+            } else {
+                return replacement::admit_replacement(
+                    state,
+                    body,
+                    &transition,
+                    operation_id,
+                    idempotency_key,
+                )
+                .await;
+            }
         }
         observed => observed,
     };
-    let source_projection = match observed.into_explicit_successor_source() {
-        Ok(source) => source,
-        Err(crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged) => {
-            return Err("agent_runtime_selection_unavailable".into());
+    let mut converged_stable_successor = false;
+    let (
+        source,
+        source_authority,
+        source_already_stopped,
+        source_boundary_ms,
+        target_execution_profile,
+        target_launch_selection,
+        effective_launch,
+        kind,
+        provider_conversation_ref,
+        pending_scheduled_prompts,
+    ) = loop {
+        let source_projection = match observed.into_explicit_successor_source() {
+            Ok(source) => source,
+            Err(crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged) => {
+                return Err("agent_runtime_selection_unavailable".into());
+            }
+            // Agent removal, including a Dispatch stop, keeps its close as a
+            // permanent fence. Retrying cannot restart it in place.
+            Err(crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed {
+                owner, ..
+            }) if !owner.admits_successor() => {
+                return Err(crate::BackendDispatchError::terminal(
+                    "agent_runtime_source_removed",
+                ));
+            }
+            Err(_) => return Err("agent_runtime_transition_conflict".into()),
+        };
+        let source_already_stopped = source_projection.boundary.is_stopped();
+        if source_already_stopped && activation == TargetActivation::Deferred {
+            return Err("agent_runtime_hibernate_source_stopped".into());
         }
-        // Agent removal, including a Dispatch stop, keeps its close as a
-        // permanent fence. Retrying cannot restart it in place.
-        Err(crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed { owner, .. })
-            if !owner.admits_successor() =>
+        let source_boundary_ms = source_projection
+            .boundary
+            .updated_at_ms(source_projection.selection.updated_at_ms);
+        let source = source_projection.selection;
+        let source_authority = source_projection.authority;
+        source.validate().map_err(store_error)?;
+        source_authority
+            .validate_for_selection(&source)
+            .map_err(store_error)?;
+        if !expected_source_revision_checked
+            && body
+                .expected_source_revision
+                .is_some_and(|revision| revision != source.revision)
         {
-            return Err(crate::BackendDispatchError::terminal(
-                "agent_runtime_source_removed",
-            ));
+            return Err("agent_runtime_transition_conflict".into());
         }
-        Err(_) => return Err("agent_runtime_transition_conflict".into()),
-    };
-    let source_already_stopped = source_projection.boundary.is_stopped();
-    if source_already_stopped && activation == TargetActivation::Deferred {
-        return Err("agent_runtime_hibernate_source_stopped".into());
-    }
-    let source_boundary_ms = source_projection
-        .boundary
-        .updated_at_ms(source_projection.selection.updated_at_ms);
-    let source = source_projection.selection;
-    let source_authority = source_projection.authority;
-    source.validate().map_err(store_error)?;
-    source_authority
-        .validate_for_selection(&source)
-        .map_err(store_error)?;
-    if body
-        .expected_source_revision
-        .is_some_and(|revision| revision != source.revision)
-    {
-        return Err("agent_runtime_transition_conflict".into());
-    }
-    let target_execution_profile = body
-        .target_execution_profile
-        .clone()
-        .unwrap_or_else(|| source.execution_profile.clone());
-    target_execution_profile.validate().map_err(store_error)?;
-    if matches!(
-        &target_execution_profile,
-        AgentExecutionProfileV1::CredentialReference {
-            credential_generation: None,
-            ..
-        }
-    ) {
-        return Err("agent_runtime_transition_request_invalid".into());
-    }
-    let target_launch_selection = body.target_launch_selection.clone();
-    let effective_launch =
-        target_launch_selection
+        let target_execution_profile = body
+            .target_execution_profile
             .clone()
-            .unwrap_or(AgentRuntimeLaunchSelectionV1 {
-                model: source.model.clone(),
-                effort: source.effort.clone(),
-                permission_mode: None,
-            });
-    let effective_permission = effective_launch
-        .permission_mode
-        .clone()
-        .unwrap_or_else(|| source.permission_mode.clone());
-    let launch_selection_changed = effective_launch.model != source.model
-        || effective_launch.effort != source.effort
-        || effective_permission != source.permission_mode;
-    if !source_already_stopped
-        && activation == TargetActivation::Immediate
-        && source.interaction_profile == body.target_interaction_profile
-        && source.execution_profile == target_execution_profile
-        && !launch_selection_changed
-    {
-        return Ok(AdmissionOutcome::AlreadySelected(Box::new((
+            .unwrap_or_else(|| source.execution_profile.clone());
+        target_execution_profile.validate().map_err(store_error)?;
+        if matches!(
+            &target_execution_profile,
+            AgentExecutionProfileV1::CredentialReference {
+                credential_generation: None,
+                ..
+            }
+        ) {
+            return Err("agent_runtime_transition_request_invalid".into());
+        }
+        let target_launch_selection = body.target_launch_selection.clone();
+        let effective_launch =
+            target_launch_selection
+                .clone()
+                .unwrap_or(AgentRuntimeLaunchSelectionV1 {
+                    model: source.model.clone(),
+                    effort: source.effort.clone(),
+                    permission_mode: None,
+                });
+        let effective_permission = effective_launch
+            .permission_mode
+            .clone()
+            .unwrap_or_else(|| source.permission_mode.clone());
+        let launch_selection_changed = effective_launch.model != source.model
+            || effective_launch.effort != source.effort
+            || effective_permission != source.permission_mode;
+        if !source_already_stopped
+            && activation == TargetActivation::Immediate
+            && source.interaction_profile == body.target_interaction_profile
+            && source.execution_profile == target_execution_profile
+            && !launch_selection_changed
+        {
+            return Ok(AdmissionOutcome::AlreadySelected(Box::new((
+                source,
+                source_authority,
+            ))));
+        }
+        let kind = transition_kind(
+            &source,
+            body.target_interaction_profile,
+            &target_execution_profile,
+            launch_selection_changed,
+            source_already_stopped || activation == TargetActivation::Deferred,
+        )?;
+
+        // Only a restart someone asked for, into a terminal session its launch can
+        // tell, may end a provider that holds scheduled prompts; never hibernation.
+        let may_end_scheduled_prompts = body.source_stop_policy
+            == AgentRuntimeSourceStopPolicyV1::Preserve
+            && activation == TargetActivation::Immediate
+            && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
+        let mut pending_scheduled_prompts = None;
+        let (source_authority, provider_conversation_ref) = match source_authority {
+            AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
+                let inspected = inspect_native_source(state, &source, &authority).await;
+                let needs_publication = match &inspected {
+                    Err(crate::HmuxSessionInspectionFailure::DescriptorUnavailable) => true,
+                    Ok(inspection) => inspection.is_exited_exact(),
+                    Err(_) => false,
+                };
+                if !converged_stable_successor
+                    && needs_publication
+                    && crate::agent_runtime_native_rehost::request::publish_completed_successor_locked(
+                        state, &source, &authority,
+                    )
+                    .await?
+                {
+                    converged_stable_successor = true;
+                    expected_source_revision_checked = true;
+                    observed =
+                        crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
+                    continue;
+                }
+                let inspection = inspected.map_err(|failure| failure.code().to_string())?;
+                let (authority, provider_conversation_ref) =
+                    converge_native_provider_conversation(state, &source, authority, &inspection)
+                        .await?;
+                if provider_conversation_ref.as_option().is_none()
+                    && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
+                {
+                    return Err("agent_runtime_provider_conversation_unavailable".into());
+                }
+                // A turn that settled on a provider error (a usage limit, or one
+                // its reporter did not name) is a stop boundary too: nothing runs
+                // and the conversation resumes.
+                if body.source_stop_policy.requires_idle()
+                    && !inspection.is_exited_exact()
+                    && !inspection.is_stop_boundary()
+                {
+                    let scheduled = if may_end_scheduled_prompts {
+                        only_scheduled_prompts(
+                            state,
+                            &source,
+                            &inspection,
+                            provider_conversation_ref.as_option(),
+                        )
+                        .await
+                    } else {
+                        None
+                    };
+                    let Some((_, prompts)) = scheduled else {
+                        return Err(source_busy_refusal(
+                            state,
+                            &source,
+                            &inspection,
+                            provider_conversation_ref.as_option(),
+                        )
+                        .await);
+                    };
+                    pending_scheduled_prompts = Some(prompts);
+                }
+                if matches!(
+                    body.source_stop_policy,
+                    AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
+                ) {
+                    let Ok(observed) = inspection.managed_stop_quiescence_fence() else {
+                        return Err(source_busy_refusal(
+                            state,
+                            &source,
+                            &inspection,
+                            provider_conversation_ref.as_option(),
+                        )
+                        .await);
+                    };
+                    if !body.source_stop_policy.accepts_observation(
+                        observed.runtime_revision(),
+                        observed.observed_through_output_seq(),
+                    ) {
+                        return Err(source_busy(AgentBusyReason::ObservationChanged, None));
+                    }
+                }
+                (
+                    AgentRuntimeBindingAuthorityV1::NativeCli { authority },
+                    provider_conversation_ref,
+                )
+            }
+            authority => {
+                if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority
+                    && !source_already_stopped
+                    && body.source_stop_policy.requires_idle()
+                {
+                    refuse_busy_structured_source(state, &source, binding).await?;
+                }
+                let provider_conversation_ref = AgentProviderConversationPlanV1::from_option(
+                    authority.provider_conversation_ref().map(str::to_owned),
+                )
+                .map_err(store_error)?;
+                (authority, provider_conversation_ref)
+            }
+        };
+        break (
             source,
             source_authority,
-        ))));
-    }
-    let kind = transition_kind(
-        &source,
-        body.target_interaction_profile,
-        &target_execution_profile,
-        launch_selection_changed,
-        source_already_stopped || activation == TargetActivation::Deferred,
-    )?;
-
-    // Only a restart someone asked for, into a terminal session its launch can
-    // tell, may end a provider that holds scheduled prompts; never hibernation.
-    let may_end_scheduled_prompts = body.source_stop_policy
-        == AgentRuntimeSourceStopPolicyV1::Preserve
-        && activation == TargetActivation::Immediate
-        && body.target_interaction_profile == AgentInteractionProfileV1::NativeCli;
-    let mut pending_scheduled_prompts = None;
-    let (source_authority, provider_conversation_ref) = match source_authority {
-        AgentRuntimeBindingAuthorityV1::NativeCli { authority } if !source_already_stopped => {
-            let inspection = inspect_native_source(state, &source, &authority)
-                .await
-                .map_err(|failure| failure.code().to_string())?;
-            let (authority, provider_conversation_ref) =
-                converge_native_provider_conversation(state, &source, authority, &inspection)
-                    .await?;
-            if provider_conversation_ref.as_option().is_none()
-                && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
-            {
-                return Err("agent_runtime_provider_conversation_unavailable".into());
-            }
-            // A turn that settled on a provider error (a usage limit, or one
-            // its reporter did not name) is a stop boundary too: nothing runs
-            // and the conversation resumes.
-            if body.source_stop_policy.requires_idle()
-                && !inspection.is_exited_exact()
-                && !inspection.is_stop_boundary()
-            {
-                let scheduled = if may_end_scheduled_prompts {
-                    only_scheduled_prompts(
-                        state,
-                        &source,
-                        &inspection,
-                        provider_conversation_ref.as_option(),
-                    )
-                    .await
-                } else {
-                    None
-                };
-                let Some((_, prompts)) = scheduled else {
-                    return Err(source_busy_refusal(
-                        state,
-                        &source,
-                        &inspection,
-                        provider_conversation_ref.as_option(),
-                    )
-                    .await);
-                };
-                pending_scheduled_prompts = Some(prompts);
-            }
-            if matches!(
-                body.source_stop_policy,
-                AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. }
-            ) {
-                let Ok(observed) = inspection.managed_stop_quiescence_fence() else {
-                    return Err(source_busy_refusal(
-                        state,
-                        &source,
-                        &inspection,
-                        provider_conversation_ref.as_option(),
-                    )
-                    .await);
-                };
-                if !body.source_stop_policy.accepts_observation(
-                    observed.runtime_revision(),
-                    observed.observed_through_output_seq(),
-                ) {
-                    return Err(source_busy(AgentBusyReason::ObservationChanged, None));
-                }
-            }
-            (
-                AgentRuntimeBindingAuthorityV1::NativeCli { authority },
-                provider_conversation_ref,
-            )
-        }
-        authority => {
-            if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority
-                && !source_already_stopped
-                && body.source_stop_policy.requires_idle()
-            {
-                refuse_busy_structured_source(state, &source, binding).await?;
-            }
-            let provider_conversation_ref = AgentProviderConversationPlanV1::from_option(
-                authority.provider_conversation_ref().map(str::to_owned),
-            )
-            .map_err(store_error)?;
-            (authority, provider_conversation_ref)
-        }
+            source_already_stopped,
+            source_boundary_ms,
+            target_execution_profile,
+            target_launch_selection,
+            effective_launch,
+            kind,
+            provider_conversation_ref,
+            pending_scheduled_prompts,
+        );
     };
     // Hibernation can only wake the conversation it retained. A source that
     // never started one, such as a Run whose first turn never began, has
