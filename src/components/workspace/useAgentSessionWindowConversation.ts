@@ -4,7 +4,6 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useState } from "react";
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { agentTitle } from "@/lib/agents/agentTitle";
-import { readDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	type AgentSessionSource,
@@ -14,10 +13,8 @@ import {
 	followSessionWindow,
 	subscribeAgentSessionSource,
 } from "@/lib/workspace/window/agentSessionWindowSource";
-import {
-	spaceWindowAccepts,
-	spaceWindowLabel,
-} from "@/lib/workspace/window/windowLabel";
+import { resolveMountedWorkspaceWindow } from "@/lib/workspace/window/mountedWorkspaceWindow";
+import { spaceWindowLabel } from "@/lib/workspace/window/windowLabel";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -33,26 +30,26 @@ const panesOf = (agentId: string) =>
 /** The pane another Agent's large window opens from, and the window that shows
  * it. This window has no panes: the Agent's own window would answer to a pane
  * that is not there. `near` is where this one was opened from. */
-function sourceOf(agentId: string, near: AgentSessionSource): AgentSessionSource {
+async function sourceOf(
+	agentId: string,
+	near: AgentSessionSource,
+): Promise<AgentSessionSource> {
+	// A large window that is open already keeps the source it was opened from.
+	if (agentSessionWindowIsOpen(agentId)) {
+		return currentAgentSessionSource(agentId, near);
+	}
 	const [pane] = panesOf(agentId);
 	const space = useStore
 		.getState()
 		.spaces.find(({ id }) => id === pane?.desktopId);
-	const source =
-		pane && space
-			? {
-					windowLabel:
-						spaceWindowAccepts(space, near.windowLabel) &&
-						readDesktopVisibilityLease(near.windowLabel)?.desktopId === space.id
-							? near.windowLabel
-							: spaceWindowLabel(space),
-					paneOwnerId: pane.ownerId,
-				}
-			: { windowLabel: near.windowLabel };
-	// A large window that is open already keeps the source it was opened from.
-	return agentSessionWindowIsOpen(agentId)
-		? currentAgentSessionSource(agentId, source)
-		: source;
+	if (!pane || !space) return { windowLabel: near.windowLabel };
+	return {
+		windowLabel: await resolveMountedWorkspaceWindow(space.id).then(
+			({ windowLabel }) => windowLabel,
+			() => spaceWindowLabel(space),
+		),
+		paneOwnerId: pane.ownerId,
+	};
 }
 
 /** Whether an Agent is open besides this window and the pane it was opened
@@ -93,6 +90,14 @@ export function useShownAgentId(
 	return [shown, show];
 }
 
+async function openOwnWindow(agentId: string, near: AgentSessionSource) {
+	const { windowLabel, paneOwnerId } = await sourceOf(agentId, near);
+	const state = useStore.getState();
+	const agent = state.agents.find(({ id }) => id === agentId);
+	const title = agent && agentTitle(agent, state);
+	await openAgentSessionWindow(agentId, title, paneOwnerId, windowLabel);
+}
+
 /** The end bar of a large window, as the Agent's pane and its Work column have
  * it. Signing in needs the pane: closing the window goes back to it. */
 export function useAgentSessionWindowRecovery(
@@ -106,17 +111,7 @@ export function useAgentSessionWindowRecovery(
 			.catch(() => {});
 	}, []);
 	const recovery = useEndedSessionRecovery(agent, {
-		showAgent: (agentId) => {
-			const state = useStore.getState();
-			const next = state.agents.find(({ id }) => id === agentId);
-			const { windowLabel, paneOwnerId } = sourceOf(agentId, source);
-			void openAgentSessionWindow(
-				agentId,
-				next && agentTitle(next, state),
-				paneOwnerId,
-				windowLabel,
-			);
-		},
+		showAgent: (agentId) => void openOwnWindow(agentId, source),
 		...(source.paneOwnerId ? { signIn: close } : {}),
 		close,
 	});

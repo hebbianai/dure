@@ -21,7 +21,7 @@ import {
 	useContinuedConversations,
 } from "@/lib/sessions/recovery/continuedConversations";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
+import type { Agent, AgentActivity } from "@/types";
 
 /** A Run's own name is read from its backend after it started. Until then it
  * may still have one to move. */
@@ -68,7 +68,7 @@ export function installConversationContinuationRuntime(
 	};
 	const checkWriters = (
 		state: ReturnType<typeof useStore.getState>,
-		seenEnding: boolean,
+		before: Readonly<Record<string, AgentActivity>> = {},
 	) => {
 		const { checks } = useConversationWriterChecks.getState();
 		for (const agent of state.agents) {
@@ -83,7 +83,9 @@ export function installConversationContinuationRuntime(
 			if (queued.has(ending)) continue;
 			queued.add(ending);
 			asked = asked.then(() => check(agent));
-			if (seenEnding) askAgain(agent);
+			// After a restart old endings arrive as changes too. Only a session
+			// that was known to run has just ended.
+			if (before[agent.id] !== undefined) askAgain(agent);
 		}
 	};
 	const run = () => {
@@ -123,13 +125,13 @@ export function installConversationContinuationRuntime(
 		}
 	};
 	run();
-	checkWriters(useStore.getState(), false);
+	checkWriters(useStore.getState());
 	const stops = [
 		useStore.subscribe((state, previous) => {
 			// A session that ends is when its conversation may have gone on in
 			// one this app does not list.
 			if (state.agentActivity !== previous.agentActivity) {
-				checkWriters(state, true);
+				checkWriters(state, previous.agentActivity);
 			}
 			if (
 				state.agents !== previous.agents ||

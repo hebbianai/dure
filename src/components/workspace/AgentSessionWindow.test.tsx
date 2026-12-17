@@ -90,6 +90,7 @@ const mocks = vi.hoisted(() => ({
 	forgetFollowed: vi.fn(),
 	followSessionWindow: vi.fn((_label: string, _agentId: string) => mocks.forgetFollowed),
 	openAgentSessionWindow: vi.fn(async () => {}),
+	resolveMountedWorkspaceWindow: vi.fn(),
 	inspectConversation: vi.fn(),
 	conversationWriter: vi.fn(),
 	publishAgentSessionRuntimeState: vi.fn(async () => {}),
@@ -346,6 +347,9 @@ vi.mock("@/lib/ipc", async (original) => {
 		},
 	};
 });
+vi.mock("@/lib/workspace/window/mountedWorkspaceWindow", () => ({
+	resolveMountedWorkspaceWindow: mocks.resolveMountedWorkspaceWindow,
+}));
 vi.mock("@/lib/workspace/window/windows", () => ({
 	openAgentSessionWindow: mocks.openAgentSessionWindow,
 	restoreWindowAfterSecondaryClose: mocks.restoreWindowAfterSecondaryClose,
@@ -1673,6 +1677,10 @@ describe("AgentSessionWindowRoot", () => {
 			});
 			mocks.conversationWriter.mockReset().mockResolvedValue(null);
 			mocks.agentSessionWindowIsOpen.mockReset().mockReturnValue(false);
+			mocks.openAgentSessionWindow.mockClear();
+			mocks.resolveMountedWorkspaceWindow
+				.mockReset()
+				.mockRejectedValue(new Error("no window answered"));
 			mocks.followedSessionWindowAgent.mockReset().mockReturnValue(undefined);
 			useContinuationProofs.setState({ proofs: {} });
 			useContinuedConversations.setState({ continued: {} });
@@ -1755,13 +1763,42 @@ describe("AgentSessionWindowRoot", () => {
 					name: t("terminal.recovery.showAgent", { name }),
 				}),
 			);
-			expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
-				"claude-1",
-				expect.any(String),
-				where === "a pane" ? "space-2:pane-9" : undefined,
-				// The window that shows that pane, never this one.
-				"main",
+			await waitFor(() =>
+				expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
+					"claude-1",
+					expect.any(String),
+					// An open large window keeps the source it was opened from.
+					where === "a pane" ? "space-2:pane-9" : source.paneOwnerId,
+					"main",
+				),
 			);
+		});
+
+		it("opens that Agent from the window that shows its pane", async () => {
+			mocks.resolveMountedWorkspaceWindow.mockResolvedValue({
+				windowLabel: "win-1-1",
+			});
+			useStore.setState({
+				spaces: [{ id: "space-2", name: "Other" }] as never,
+				layouts: { "space-2": pane("pane-9", "claude-1") },
+			});
+			open();
+			await end(resumed);
+			const name = agentTitle(resumed, useStore.getState());
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("terminal.recovery.showAgent", { name }),
+				}),
+			);
+			await waitFor(() =>
+				expect(mocks.openAgentSessionWindow).toHaveBeenCalledWith(
+					"claude-1",
+					expect.any(String),
+					"space-2:pane-9",
+					"win-1-1",
+				),
+			);
+			expect(mocks.resolveMountedWorkspaceWindow).toHaveBeenCalledWith("space-2");
 		});
 
 		it("has the pane's end bar: Resume when nobody holds the conversation", async () => {

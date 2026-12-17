@@ -214,6 +214,15 @@ describe("installConversationContinuationRuntime", () => {
 			expect(order).toEqual(["lead", "other"]);
 		});
 
+		it("asks once about an old ending that is only observed after the start", async () => {
+			useStore.setState({ agentActivity: {} });
+			const { order, check } = asked();
+			stop = installConversationContinuationRuntime(vi.fn(), check);
+			useStore.setState({ agentActivity: { lead: "exited" } });
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(order).toEqual(["lead"]);
+		});
+
 		it("asks when a session ends, once, and not where an Agent goes on already", async () => {
 			useStore.setState({ agentActivity: { lead: "waiting" } });
 			const { order, check } = asked();
