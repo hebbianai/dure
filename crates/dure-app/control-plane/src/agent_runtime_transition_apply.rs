@@ -457,6 +457,9 @@ pub(crate) async fn repair(
         }
     };
 
+    // A repair or a superseding switch names a new target: its predecessor's
+    // handoff must not hold the conversation against it.
+    release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
     match authorization {
         AgentRuntimeTransitionEffectAuthorizationV1::Authorized(transition) => {
             state.agent_runtime_recovery_wake.notify_one();
@@ -948,8 +951,23 @@ async fn advance(
         })
         .await
         .map_err(store_error)?;
+    if !matches!(
+        advanced.state,
+        AgentRuntimeTransitionStateV1::Admitted | AgentRuntimeTransitionStateV1::SourceStopped
+    ) {
+        release_unused_handoffs(state, Some(&transition.intent.source.agent_id)).await;
+    }
     crate::agent_runtime_changes::announce(state, &transition.intent.source.agent_id).await;
     Ok(advanced)
+}
+
+/// End the conversation handoffs this backend's switches no longer need: one
+/// Agent's once its switch ends, or every Agent's at backend start. A failure
+/// leaves them for the next pass; the claim is never handed on by mistake.
+pub(crate) async fn release_unused_handoffs(state: &ServiceState, agent: Option<&AgentIdV1>) {
+    if let Err(error) = native::handoff::release_unused(state, agent).await {
+        tracing::warn!(error = %error, "agent runtime conversation handoffs were not released");
+    }
 }
 
 async fn inspect_native_source(

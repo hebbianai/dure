@@ -5,7 +5,7 @@ pub(super) struct RealHmux {
     pub discovery: PathBuf,
     runtime: PathBuf,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
-    refusals: Arc<StdMutex<VecDeque<&'static str>>>,
+    refusals: Arc<StdMutex<VecDeque<WorkflowSessionLaunchFailureV1>>>,
 }
 
 impl RealHmux {
@@ -64,7 +64,19 @@ impl RealHmux {
     /// The next launch is refused with `code` before Hmux starts anything,
     /// as the launcher refuses a request it cannot carry.
     pub fn refuse_next_launch(&self, code: &'static str) {
-        self.refusals.lock().unwrap().push_back(code);
+        self.refusals
+            .lock()
+            .unwrap()
+            .push_back(WorkflowSessionLaunchFailureV1::rejected(code).unwrap());
+    }
+
+    /// The next launch fails with `code` before Hmux starts anything, as a
+    /// launch fails that a later attempt may still make.
+    pub fn defer_next_launch(&self, code: &'static str) {
+        self.refusals
+            .lock()
+            .unwrap()
+            .push_back(WorkflowSessionLaunchFailureV1::new(code).unwrap());
     }
 
     pub fn session(&self, session: &WorkflowSessionGenerationV1) -> hmux_client::SessionDescriptor {
@@ -126,7 +138,7 @@ impl RealHmux {
 struct ObservedLauncher {
     inner: workflow_launch::HmuxWorkflowSessionLauncher,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
-    refusals: Arc<StdMutex<VecDeque<&'static str>>>,
+    refusals: Arc<StdMutex<VecDeque<WorkflowSessionLaunchFailureV1>>>,
 }
 
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLauncher {
@@ -137,10 +149,8 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
         predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         self.requests.lock().unwrap().push(request.clone());
-        if let Some(code) = self.refusals.lock().unwrap().pop_front() {
-            return Box::pin(async move {
-                Err(WorkflowSessionLaunchFailureV1::rejected(code).unwrap())
-            });
+        if let Some(failure) = self.refusals.lock().unwrap().pop_front() {
+            return Box::pin(async move { Err(failure) });
         }
         self.inner
             .launch_with_provider_state(request, environment, predecessor)

@@ -403,6 +403,7 @@ fn write_build_info() -> Result<()> {
                 MANAGED_CREATE_ADVANCE_CAPABILITY,
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY,
                 MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2,
+                hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY,
             ],
         }),
     )?;

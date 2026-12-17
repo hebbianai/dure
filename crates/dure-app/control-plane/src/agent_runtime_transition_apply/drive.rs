@@ -20,6 +20,9 @@ pub(crate) async fn drive_locked(
                         .await
                         .map_err(|error| error.code().to_string())?,
                 );
+                if let Some(prepared) = prepared_profile.as_ref() {
+                    native::hand_off_before_stop(state, &transition, prepared).await;
+                }
                 match stop_source(state, &transition).await {
                     Ok(stopped) => stopped,
                     Err(SourceStopFailure::SourceRetained) => {

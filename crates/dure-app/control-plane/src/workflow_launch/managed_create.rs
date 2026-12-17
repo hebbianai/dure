@@ -34,7 +34,9 @@ pub(super) fn managed_launch_command(
     Ok(command)
 }
 
-pub(super) fn managed_create_request(
+/// The exact Hmux create a launch sends. A switch builds it before its source
+/// stops too, to hand the conversation to it.
+pub(crate) fn managed_create_request(
     request: &WorkflowSessionLaunchRequestV1,
     provider_state_environment: ProviderStateEnvironment,
     presentation_predecessor: Option<PresentationCheckpointPredecessor>,

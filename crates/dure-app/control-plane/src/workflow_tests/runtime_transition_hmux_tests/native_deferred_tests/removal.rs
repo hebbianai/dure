@@ -30,6 +30,14 @@ async fn hibernated_native_removal_never_wakes_a_replacement() {
     .await
     .unwrap();
     assert_eq!(asleep["deferredTarget"]["state"], "waiting");
+    // A hibernation's target waits for a wake: it holds no conversation.
+    assert!(
+        hmux_client::recovery_journal::managed_create_ledger::pending_conversation_writer_handoffs(
+            &hmux.discovery
+        )
+        .unwrap()
+        .is_empty()
+    );
     RealHmux::assert_exited(&original).await;
     assert_eq!(
         hmux.session(&source).lifecycle,

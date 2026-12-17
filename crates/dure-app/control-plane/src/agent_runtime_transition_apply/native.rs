@@ -36,6 +36,7 @@ use crate::structured_provider_runtime::{
 const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_RECONCILE_INTERVAL: Duration = Duration::from_millis(25);
 
+pub(super) mod handoff;
 mod stop;
 use stop::{stop_exact, stop_unreachable};
 
@@ -727,11 +728,88 @@ fn wake_workspace_failure(error: RuntimeWorkspaceError) -> TargetStartFailure {
     }
 }
 
+/// The exact launch a switch's native target sends. The switch builds it the
+/// same way before its source stops, to hand the conversation to it, and when
+/// the target starts.
+struct NativeTargetLaunch {
+    launch: WorkflowSessionLaunchRequestV1,
+    workspace: std::path::PathBuf,
+    environment: hmux_client::ProviderStateEnvironment,
+    presentation_predecessor: Option<PresentationCheckpointPredecessor>,
+}
+
+/// Before the source stops, its conversation's Hmux writer claim is handed to
+/// the target's exact create, so nothing else can take the conversation in
+/// between. Only a switch that hands its conversation over describes its
+/// target this early; a target that can't be described yet leaves the switch
+/// as it was, and its start then meets the same failure.
+pub(crate) async fn hand_off_before_stop(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    prepared_profile: &PreparedProviderCredentialLaunchV1,
+) {
+    if !handoff::applies(state, transition).await {
+        return;
+    }
+    let Ok(target) = target_launch(state, transition, prepared_profile).await else {
+        return;
+    };
+    handoff::prepare(
+        state,
+        transition,
+        &target.launch,
+        &target.environment,
+        target.presentation_predecessor.as_ref(),
+    )
+    .await;
+}
+
 pub(super) async fn start_target(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     prepared_profile: PreparedProviderCredentialLaunchV1,
 ) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
+    let NativeTargetLaunch {
+        launch,
+        workspace,
+        environment,
+        presentation_predecessor,
+    } = target_launch(state, transition, &prepared_profile).await?;
+    // Again with the request as it now stands: the handoff names its exact
+    // digest, which a launch default changed since the stop also changes.
+    handoff::prepare(
+        state,
+        transition,
+        &launch,
+        &environment,
+        presentation_predecessor.as_ref(),
+    )
+    .await;
+    let replacement_authority = retire_structured_replacement_source(state, transition).await?;
+    let launch_receipt = state
+        .credential_aware_workflow_launcher
+        .launch_with_provider_state(launch.clone(), environment, presentation_predecessor)
+        .await
+        .map_err(native_launch_failure)
+        .map_err(|failure| {
+            preserve_prepared_replacement(failure, replacement_authority.as_ref())
+        })?;
+    finish_target_start(
+        state,
+        transition,
+        &launch,
+        &workspace,
+        launch_receipt,
+        replacement_authority.as_ref(),
+    )
+    .await
+}
+
+async fn target_launch(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    prepared_profile: &PreparedProviderCredentialLaunchV1,
+) -> Result<NativeTargetLaunch, TargetStartFailure> {
     let source = &transition.intent.source;
     let launch = super::session_settings::successor_launch_selection(
         &transition.intent,
@@ -844,32 +922,34 @@ pub(super) async fn start_target(
             "agent_runtime_native_launch_invalid",
         )
     })?;
-    let presentation_predecessor = presentation_predecessor(transition)?;
-    let replacement_authority = retire_structured_replacement_source(state, transition).await?;
-    let launch_receipt = state
-        .credential_aware_workflow_launcher
-        .launch_with_provider_state(
-            launch.clone(),
-            prepared_profile.environment(),
-            presentation_predecessor,
-        )
-        .await
-        .map_err(native_launch_failure)
-        .map_err(|failure| {
-            preserve_prepared_replacement(failure, replacement_authority.as_ref())
-        })?;
-    if launch_receipt.validate_for_request(&launch).is_err() {
+    Ok(NativeTargetLaunch {
+        launch,
+        workspace,
+        environment: prepared_profile.environment(),
+        presentation_predecessor: presentation_predecessor(transition)?,
+    })
+}
+
+async fn finish_target_start(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    launch: &WorkflowSessionLaunchRequestV1,
+    workspace: &std::path::Path,
+    launch_receipt: WorkflowSessionLaunchReceiptV1,
+    replacement_authority: Option<&AgentRuntimeReplacementAuthorityV1>,
+) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
+    if launch_receipt.validate_for_request(launch).is_err() {
         let session = &launch_receipt.session;
         return Err(cleanup_permanent_target_failure(
             state,
             transition,
-            &workspace,
+            workspace,
             session,
             native_repair(
                 AgentRuntimeTargetFailureKindV1::IdentityMismatch,
                 "agent_runtime_native_target_identity_mismatch",
             ),
-            replacement_authority.as_ref(),
+            replacement_authority,
         )
         .await);
     }
@@ -901,10 +981,10 @@ pub(super) async fn start_target(
             return Err(cleanup_permanent_target_failure(
                 state,
                 transition,
-                &workspace,
+                workspace,
                 &session,
                 failure,
-                replacement_authority.as_ref(),
+                replacement_authority,
             )
             .await);
         }
@@ -917,10 +997,10 @@ pub(super) async fn start_target(
                 return Err(cleanup_permanent_target_failure(
                     state,
                     transition,
-                    &workspace,
+                    workspace,
                     &session,
                     failure,
-                    replacement_authority.as_ref(),
+                    replacement_authority,
                 )
                 .await);
             }
@@ -935,18 +1015,18 @@ pub(super) async fn start_target(
         return Err(cleanup_permanent_target_failure(
             state,
             transition,
-            &workspace,
+            workspace,
             &session,
             native_repair(
                 AgentRuntimeTargetFailureKindV1::IdentityMismatch,
                 "agent_project_move_target_not_ready",
             ),
-            replacement_authority.as_ref(),
+            replacement_authority,
         )
         .await);
     }
     let provider_conversation_id = match validate_target_observation(
-        source,
+        &transition.intent.source,
         &transition.intent.provider_conversation_ref,
         &inspection,
     ) {
@@ -955,13 +1035,13 @@ pub(super) async fn start_target(
             return Err(cleanup_permanent_target_failure(
                 state,
                 transition,
-                &workspace,
+                workspace,
                 &session,
                 native_repair(
                     AgentRuntimeTargetFailureKindV1::IdentityMismatch,
                     "agent_runtime_native_target_identity_mismatch",
                 ),
-                replacement_authority.as_ref(),
+                replacement_authority,
             )
             .await);
         }
@@ -980,10 +1060,10 @@ pub(super) async fn start_target(
             return Err(cleanup_permanent_target_failure(
                 state,
                 transition,
-                &workspace,
+                workspace,
                 &session,
                 failure,
-                replacement_authority.as_ref(),
+                replacement_authority,
             )
             .await);
         }

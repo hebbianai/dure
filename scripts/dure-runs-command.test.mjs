@@ -2405,7 +2405,7 @@ describe("Resume from a provider conversation ID", () => {
 
   /** Receipts the backend returns for the exact resume request the CLI sends. */
   function conversationFixture({ apply = "succeeded", previewState = "applying", transport = "local",
-    plannedConversation = CONVERSATION, plannedWorktree = { kind: "project_root" } } = {}) {
+    plannedConversation = CONVERSATION, plannedWorktree = { kind: "project_root" }, refusalDetail } = {}) {
     const planned = canonicalNativeReceipt(spawnRequest({ idempotencyKey: "resume-key-1", agentName: "claude-resume",
       providerId: "claude", worktree: plannedWorktree, interactionPreference: "native_cli",
       providerConversationRef: plannedConversation, promptDigest: null }));
@@ -2423,7 +2423,8 @@ describe("Resume from a provider conversation ID", () => {
           runnerPrincipal: "runner-principal-1", runnerInstance: "runner-instance-1", channelEpoch: "1",
           hostInstanceId: "host-instance-1", terminalEpoch: "terminal-epoch-1" } } }] };
     const refused = { ...structuredClone(planned), state: "retry_required", lastSequence: 4, completed: [worktree],
-      recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs } };
+      recovery: { kind: "retry_required", stage: "runtime_launch", failed_attempt: 1, error_code: CONFLICT, inputs: launchInputs,
+        ...(refusalDetail ? { error_detail: refusalDetail } : {}) } };
     const receipts = { applying: planned, succeeded, refused };
     // The project root, for a preview that asks for it as dure run's does.
     const presentationProject = { projectId: plan.authority.projectId, rootId: plan.authority.rootId,
@@ -2744,6 +2745,26 @@ describe("Resume from a provider conversation ID", () => {
     expect(text).toContain("Retry: dure runs resume --conversation");
     expect(text).toContain("--idempotency-key resume-key-1");
     expect(runsCommandExitCode(report)).toBe(2);
+  });
+
+  it("names the Agent whose switch holds the conversation until its old session stops", async () => {
+    const f = conversationFixture({ apply: "refused", refusalDetail: "hmux_managed_launch_failed: " +
+      `${CONFLICT}: provider claude conversation is held for the runtime switch of agent-switching, which waits ` +
+      "for its old session workspace-a/session-a to stop before it starts workspace-b/runtime-native-b" });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, error: { code: CONFLICT },
+      conversationResume: { state: "refused", execution: "refused" } });
+    expect(report.conversationResume.error.message).toBe("Agent agent-switching is moving this conversation to " +
+      "a new session and waits for its old session to stop, so nothing started. Once its switch has finished " +
+      "(dure runtime get agent-switching), continue the conversation with that Agent.");
+    expect(runsCommandExitCode(report)).toBe(2);
+    const stopped = conversationFixture({ apply: "refused", refusalDetail: "hmux_managed_launch_failed: " +
+      `${CONFLICT}: provider claude conversation is held for the runtime switch of agent-switching, whose old ` +
+      "session workspace-a/session-a has stopped; it starts workspace-b/runtime-native-b next" });
+    const next = await collectRunsCommand({ ...stopped, opts: { ...stopped.opts, confirmRestart: true } });
+    expect(next.conversationResume.error.message).toBe("Agent agent-switching is moving this conversation to " +
+      "a new session, which starts next, so nothing started. Once its switch has finished " +
+      "(dure runtime get agent-switching), continue the conversation with that Agent.");
   });
 
   it("never applies a plan the backend did not bind to the requested conversation", async () => {

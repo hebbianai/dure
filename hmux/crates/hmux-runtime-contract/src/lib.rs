@@ -66,6 +66,11 @@ pub const MANAGED_CREATE_CHAIN_STOP_CAPABILITY: &str = "managed_create_chain_sto
 pub const MANAGED_CREATE_CHAIN_STOP_BROKER_SUBCOMMAND_V2: &str =
     "internal-hmux-managed-create-chain-stop-v2";
 pub const MANAGED_CREATE_CHAIN_STOP_CAPABILITY_V2: &str = "managed_create_chain_stop_v2";
+/// Create admission honours a conversation writer handoff: a claim whose owner
+/// names the one exact create it hands the conversation to. A caller prepares
+/// a handoff only for a runtime that lists this.
+pub const MANAGED_CONVERSATION_WRITER_HANDOFF_CAPABILITY: &str =
+    "managed_conversation_writer_handoff_v1";
 pub const MAX_MANAGED_CREATE_CHAIN_STOP_IDENTITIES: usize = 128;
 pub const MANAGED_ATTACH_BROKER_SUBCOMMAND: &str = "internal-hmux-managed-attach";
 pub const MANAGED_AGENT_STATE_REPORT_BROKER_SUBCOMMAND: &str =
