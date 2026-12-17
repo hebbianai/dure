@@ -709,6 +709,40 @@ export function activateStagedTarget({
   }
 }
 
+/** How long a source told to stop has to end. An attempt that waits longer
+ * leaves the replacement open, and the next attempt waits again. */
+const SOURCE_STOP_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether the process that served `generation` has ended, as `executable`, a
+ * control plane of this CLI's own bundle, proves by taking its generation
+ * lock. That it no longer answers proves nothing: one that acknowledged the
+ * stop and then hung holds its lock and keeps running beside its successor
+ * (#1995).
+ */
+export function sourceStopped({ executable, root, generation, environment }) {
+  const result = spawnSync(
+    executable,
+    [
+      "await-generation-stopped",
+      "--home",
+      root,
+      "--generation",
+      generation,
+      "--timeout-ms",
+      String(SOURCE_STOP_TIMEOUT_MS),
+    ],
+    {
+      encoding: "utf8",
+      env: environment,
+      maxBuffer: MAX_INTENT_BYTES,
+      timeout: SOURCE_STOP_TIMEOUT_MS + 5_000,
+      windowsHide: true,
+    },
+  );
+  return !result.error && result.status === 0;
+}
+
 export function removeLocalBackendReplacementIntent(
   root,
   sourceGeneration,

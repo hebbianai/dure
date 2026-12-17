@@ -1,10 +1,12 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
 use dure_control_plane::{
-    ActivateStagedOptions, ClaudeStructuredRuntimeOptions, GatewayOptions, HubLaunch,
-    LAUNCH_REASON_ENVIRONMENT, ServeOptions, activate_staged, codex_connection_driver,
-    control_plane_identity, decode_gateway_socket_hex, gateway, managed_rehost_preflight,
-    preflight, provider_runtime_integration_status, serve,
+    ActivateStagedOptions, AwaitGenerationStoppedOptions, ClaudeStructuredRuntimeOptions,
+    GatewayOptions, HubLaunch, LAUNCH_REASON_ENVIRONMENT, ServeOptions, activate_staged,
+    await_generation_stopped, codex_connection_driver, control_plane_identity,
+    decode_gateway_socket_hex, gateway, managed_rehost_preflight, preflight,
+    provider_runtime_integration_status, serve,
 };
 use hmux_local_platform::user_scope;
 
@@ -13,6 +15,7 @@ enum Command {
     McpStdioRelay(Vec<String>),
     McpMemoryRelay(Vec<String>),
     ActivateStaged(ActivateStagedOptions),
+    AwaitGenerationStopped(AwaitGenerationStoppedOptions),
     CodexConnectionDriver(Vec<String>),
     CodexNativeDriver(Vec<String>),
     OpenCodeConnectionDriver(Vec<String>),
@@ -34,7 +37,7 @@ enum Command {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -132,6 +135,29 @@ fn parse_args() -> Command {
             source_generation: source_generation.unwrap_or_else(|| usage()),
             target_generation: target_generation.unwrap_or_else(|| usage()),
             require_source_stopped,
+        });
+    }
+    if command == "await-generation-stopped" {
+        let mut home = None;
+        let mut generation = None;
+        let mut timeout = None;
+        while let Some(argument) = arguments.next() {
+            match argument.as_str() {
+                "--home" => home = arguments.next().map(PathBuf::from),
+                "--generation" => generation = arguments.next(),
+                "--timeout-ms" => {
+                    timeout = arguments
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .map(Duration::from_millis);
+                }
+                _ => usage(),
+            }
+        }
+        return Command::AwaitGenerationStopped(AwaitGenerationStoppedOptions {
+            home: home.unwrap_or_else(|| usage()),
+            generation: generation.unwrap_or_else(|| usage()),
+            timeout: timeout.unwrap_or_else(|| usage()),
         });
     }
     if command == "gateway" {
@@ -257,6 +283,7 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
             .await
             .map_err(|error| dure_control_plane::ControlPlaneError::Message(error.code().into())),
         Command::ActivateStaged(options) => activate_staged(options).map(|_| ()),
+        Command::AwaitGenerationStopped(options) => await_generation_stopped(options),
         Command::CodexConnectionDriver(arguments) => {
             codex_connection_driver::run_from_arguments(arguments.into_iter().map(Into::into))
                 .await

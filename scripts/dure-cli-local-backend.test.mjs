@@ -26,6 +26,7 @@ import {
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
   replacementIntentForVerifiedDescriptor,
+  sourceStopped,
 } from "../cli/lib/local-backend-replacement.mjs";
 import {
   identityFileAuth,
@@ -606,7 +607,7 @@ describe("backend profile selection", () => {
   });
 });
 
-describe("staged activation", () => {
+describe("replacement control plane commands", () => {
   const intent = {
     source: { generation: "local-v1-11111111111111111111111111111111" },
     target: { generation: "local-v1-22222222222222222222222222222222" },
@@ -653,18 +654,43 @@ describe("staged activation", () => {
     ]);
   });
 
+  // The status the control plane exits with while the source still runs.
+  const generationRunning = JSON.parse(
+    readFileSync(
+      new URL("../cli/lib/service-generation-running-status.json", import.meta.url),
+      "utf8",
+    ),
+  );
+
   it("leaves the source in place as recovering when the control plane refuses", () => {
     const root = temporaryRoot();
 
-    // The status the control plane exits with while the source still runs.
-    const generationRunning = JSON.parse(
-      readFileSync(
-        new URL("../cli/lib/service-generation-running-status.json", import.meta.url),
-        "utf8",
-      ),
-    );
     expect(() => activate(root, generationRunning, true)).toThrowError(
       expect.objectContaining({ code: "recovering" }),
     );
+  });
+
+  it("takes a source as stopped only when the control plane proves its generation lock free", () => {
+    const root = temporaryRoot();
+    const stopped = (status) =>
+      sourceStopped({
+        executable: controlPlane(root, status),
+        root,
+        generation: intent.source.generation,
+        environment: process.env,
+      });
+
+    expect(stopped(0)).toBe(true);
+    expect(readFileSync(join(root, "arguments"), "utf8").trim().split("\n")).toEqual([
+      "await-generation-stopped",
+      "--home",
+      root,
+      "--generation",
+      intent.source.generation,
+      "--timeout-ms",
+      "10000",
+    ]);
+    expect(stopped(generationRunning)).toBe(false);
+    expect(stopped(1)).toBe(false);
   });
 });
