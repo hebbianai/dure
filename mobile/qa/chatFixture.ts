@@ -93,7 +93,36 @@ function backgroundWork(work: "few" | "many"): BackgroundWorkAnswer {
 			shells: count("shell"),
 			monitors: count("monitor"),
 		},
+		now_unix_ms: now,
 	};
+}
+
+/** The calls the agent makes before each of its messages (`&tools=few|many`),
+ * one at a time, as `name` or `name:failed`; with `many`, each earlier
+ * exchange has some too. */
+const TOOLS: Record<"few" | "many", { readonly steps: string[][]; readonly history: string[] }> = {
+	few: {
+		steps: [["Read"], ["Bash:failed", "Read"], ["Edit", "Bash"], ["Bash"]],
+		history: [],
+	},
+	many: {
+		steps: [
+			["Bash", "Read", "Grep", "Read", "Read", "Glob", "Read", "WebFetch"],
+			["Bash:failed", "Read", "Read", "Grep", "Read", "Bash", "Bash", "Read", "Read", "Bash", "WebSearch"],
+			["Edit", "Edit", "Read", "Edit", "Write", "Bash", "Bash:failed", "Edit", "Bash", "TodoWrite", "Bash", "Bash"],
+			["Bash", "Bash", "Read", "mcp__github__create_pull_request"],
+		],
+		history: ["Read", "Bash", "Grep"],
+	},
+};
+
+/** A tool call as the computer sends it: where it was made, and how it went so far. */
+interface Call {
+	readonly at: number;
+	readonly after_entries: number;
+	readonly id: string;
+	readonly name: string;
+	state: string;
 }
 
 /** What a failed turn shows, as Claude Code writes it into its transcript. */
@@ -112,6 +141,9 @@ export interface ChatFixtureOptions {
 	readonly held?: number;
 	/** The agent's own work beside the turn, listed while it runs. */
 	readonly work?: "none" | "few" | "many";
+	/** The tool calls between the agent's messages (#2015); `none`, as an
+	 * older computer that sends none. */
+	readonly tools?: "none" | "few" | "many";
 	/** The computer takes a message during the turn (`prompt_while_working`);
 	 * without it a message sent then waits on the phone. */
 	readonly whileWorking?: boolean;
@@ -193,6 +225,7 @@ export function createChatFixture({
 	end = "done",
 	held = 0,
 	work = "none",
+	tools = "none",
 	whileWorking = true,
 	compacted = false,
 	historyPictures,
@@ -202,14 +235,48 @@ export function createChatFixture({
 		{ role: "user", text: `Check step ${index + 1} of the release checklist` },
 		{ role: "agent", text: `Step ${index + 1} is done: the checks pass and nothing needs a change.` },
 	]).flat();
+	/** Where each record was written, entries and calls and results alike: a
+	 * read's cursor names one, and what was appended starts there. */
+	let written = entries.length;
+	const entryAt: number[] = entries.map((_, index) => index);
+	const calls: Call[] = [];
+	const results: { readonly at: number; readonly id: string; readonly state: string }[] = [];
+	const say = (entry: ConversationEntry) => {
+		entries.push(entry);
+		entryAt.push(written++);
+	};
+	const call = (spec: string, settled = false) => {
+		const [name = spec, outcome] = spec.split(":");
+		const made: Call = {
+			at: written++,
+			after_entries: entries.length,
+			id: `toolu_${calls.length}`,
+			name,
+			state: settled ? (outcome ?? "completed") : "running",
+		};
+		calls.push(made);
+		return { made, outcome: outcome ?? "completed" };
+	};
+	if (tools === "many") {
+		// Each earlier exchange ran a few calls between the ask and the answer.
+		const told = [...entries];
+		entries.length = 0;
+		entryAt.length = 0;
+		written = 0;
+		told.forEach((entry, index) => {
+			say(entry);
+			if (index % 2 === 0) for (const spec of TOOLS.many.history) call(spec, true);
+		});
+	}
 	if (compacted) {
 		const minutesAgo = (minutes: number) => Date.now() - minutes * 60_000;
-		entries.push(
+		const compactions = [
 			{ role: "user", text: "", summary: { text: SUMMARIES[0], automatic: true, at_ms: minutesAgo(48) } },
 			{ role: "user", text: "Keep the release notes short" },
 			{ role: "agent", text: "Done: one line per change in `CHANGELOG.md`." },
 			{ role: "user", text: "/compact keep the release work", summary: { text: SUMMARIES[1], at_ms: minutesAgo(21) } },
-		);
+		] satisfies ConversationEntry[];
+		for (const entry of compactions) say(entry);
 	}
 	/** The pictures the computer shows, by record and line: a width and height each, or none. */
 	const shown = new Map<string, readonly [number, number] | undefined>();
@@ -222,22 +289,22 @@ export function createChatFixture({
 			const record = entries.length * 1_000;
 			const attachments = sizes.flatMap((size, index) => (size === null ? [] : [{ record, index }]));
 			for (const { index } of attachments) shown.set(`${record}:${index}`, sizes[index] ?? undefined);
-			entries.push({ role: "user", text: buildPromptWithAttachments(text, paths), ...(named ? { attachments } : {}) });
+			say({ role: "user", text: buildPromptWithAttachments(text, paths), ...(named ? { attachments } : {}) });
 		};
 		attaching("Is the sign-in screen right?", saved("phone-old", "0-image.png", "1-image.jpg"), [
 			[1600, 1200],
 			historyPictures === "missing" ? undefined : [900, 1200],
 		]);
-		entries.push({ role: "agent", text: "The button is cut off on the narrow one; the rest matches." });
+		say({ role: "agent", text: "The button is cut off on the narrow one; the rest matches." });
 		attaching("Compare with this", saved("native-1", "0-sign-in-spec.png", "1-notes.txt"), [[900, 1600], null]);
-		entries.push({ role: "agent", text: "The spec keeps the button full width. I'll match it." });
+		say({ role: "agent", text: "The spec keeps the button full width. I'll match it." });
 	}
 	if (inbox) {
 		const wake = (text: string, messages: number, told: InboxMessage[]): ConversationEntry =>
 			inbox === "older"
 				? { role: "user", text }
 				: { role: "user", text, origin: { kind: "inbox_wake", messages, ...(inbox === "named" ? { told } : {}) } };
-		entries.push(
+		const woken = [
 			{ role: "user", text: "Write the release notes once the checks pass" },
 			{ role: "agent", text: "Waiting on CI. I'll start when the lead says it's merged." },
 			wake(WAKE, 1, TOLD.lead),
@@ -246,9 +313,10 @@ export function createChatFixture({
 			{ role: "agent", text: "Noted: the GPU job is green." },
 			wake(DIGEST, 7, TOLD.digest),
 			{ role: "agent", text: "Read all seven. The nightly failure is the one to look at." },
-		);
+		] satisfies ConversationEntry[];
+		for (const entry of woken) say(entry);
 	}
-	entries.push({ role: "user", text: PROMPT });
+	say({ role: "user", text: PROMPT });
 	let turnOpen = true;
 	let completed = 0;
 	let failed = false;
@@ -265,21 +333,47 @@ export function createChatFixture({
 	// Typed during the turn, waiting for the agent's next step.
 	const typed: string[] = [];
 	let listener: ((notice: WatchNotice) => void) | undefined;
-	/** The agent writes one more message after `stepMs`, taking what was typed first. */
-	const write = (text: string, then: () => void) =>
+	/** The call running now, which ends as the next record is written. */
+	let open: { made: Call; outcome: string } | undefined;
+	const settle = () => {
+		if (!open) return;
+		open.made.state = open.outcome;
+		results.push({ at: written++, id: open.made.id, state: open.outcome });
+		open = undefined;
+	};
+	/** The agent writes one more message after `stepMs`, taking what was typed
+	 * first, and makes the step's tool calls one at a time before it. */
+	const write = (text: string, then: () => void, step = -1) => {
+		const specs = tools === "none" ? [] : (TOOLS[tools].steps[step] ?? []);
+		const tick = stepMs / (specs.length + 1);
+		specs.forEach((spec, index) => {
+			setTimeout(() => {
+				settle();
+				open = call(spec);
+				listener?.("changed");
+			}, tick * (index + 1));
+		});
 		setTimeout(() => {
-			for (const typedText of typed.splice(0)) entries.push({ role: "user", text: typedText });
-			entries.push({ role: "agent", text });
+			settle();
+			for (const typedText of typed.splice(0)) say({ role: "user", text: typedText });
+			say({ role: "agent", text });
 			listener?.("changed");
 			then();
 		}, stepMs);
+	};
 	const cursor = (): ConversationCursor => ({
 		terminal_epoch: "terminal-qa",
 		conversation_id: "conversation-qa",
 		turn_completed_count: completed,
 		turn_open: turnOpen,
-		runtime_revision: entries.length,
-		transcript: { offset: entries.length, file: "transcript-qa" },
+		runtime_revision: written,
+		transcript: { offset: written, file: "transcript-qa" },
+	});
+	const wire = ({ after_entries, id, name, state }: Call, before: number) => ({
+		after_entries: after_entries - before,
+		id,
+		name,
+		state,
 	});
 	const answer = { provider: "claude", conversation_id: "conversation-qa" };
 	return {
@@ -293,20 +387,28 @@ export function createChatFixture({
 			fetch: async (after) => {
 				const from = after?.transcript?.offset;
 				// A whole read holds the newest messages, as the computer serves the chat's limit.
+				// Each call goes with the message before it, as the computer fits its answers.
 				if (from === undefined || after?.turn_open !== turnOpen) {
+					const dropped = Math.max(0, entries.length - CHAT_TRANSCRIPT_LIMIT);
 					return {
 						...answer,
 						outcome: "transcript",
-						entries: entries.slice(-CHAT_TRANSCRIPT_LIMIT),
-						history_complete: entries.length <= CHAT_TRANSCRIPT_LIMIT,
+						entries: entries.slice(dropped),
+						tools: calls.filter((each) => each.after_entries > dropped || dropped === 0).map((each) => wire(each, dropped)),
+						history_complete: dropped === 0,
 						cursor: cursor(),
 					};
 				}
-				const appended = entries.slice(from);
+				const before = entryAt.filter((at) => at < from).length;
+				const appended = entries.slice(before);
+				const made = calls.filter((each) => each.at >= from);
+				const ended = results.filter((each) => each.at >= from && !made.some(({ id }) => id === each.id));
 				return {
 					...answer,
-					outcome: appended.length === 0 ? "unchanged" : "appended",
+					outcome: written === from ? "unchanged" : "appended",
 					entries: appended,
+					tools: made.map((each) => wire(each, before)),
+					tool_results: ended.map(({ id, state }) => ({ id, state })),
 					history_complete: false,
 					cursor: cursor(),
 				};
@@ -317,7 +419,7 @@ export function createChatFixture({
 				if (failed) {
 					failed = false;
 					turnOpen = true;
-					entries.push({ role: "user", text });
+					say({ role: "user", text });
 					observe(runtime("working"));
 					write(RETRIED, () => {
 						turnOpen = false;
@@ -368,12 +470,16 @@ export function createChatFixture({
 				);
 			};
 			const next = (index: number) =>
-				write(steps[index], () => {
-					if (index < steps.length - 1) next(index + 1);
-					// A failed turn ends at its error; a done one a step later.
-					else if (end === "failed") ended();
-					else setTimeout(ended, stepMs);
-				});
+				write(
+					steps[index],
+					() => {
+						if (index < steps.length - 1) next(index + 1);
+						// A failed turn ends at its error; a done one a step later.
+						else if (end === "failed") ended();
+						else setTimeout(ended, stepMs);
+					},
+					index,
+				);
 			next(0);
 		},
 	};

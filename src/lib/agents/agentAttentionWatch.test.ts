@@ -542,6 +542,30 @@ describe("deriveAttentionResolution — host 완료 카운터(turnCompletedCount
     expect(r.turnCompletedCounts.get("a")).toBe("3");
   });
 
+  it("reads each agent's turn count, which the person reads through when they look", () => {
+    const r = deriveAttentionResolution(
+      prev({}),
+      [
+        src("a", { hmux: { ...hmuxWaiting("3"), terminalEpoch: "terminal-7" } }),
+        // Without its generation a count says nothing to read through.
+        src("b", { hmux: hmuxWaiting("2") }),
+        src("c", { hmux: { ...hmuxWaiting(), terminalEpoch: "terminal-1" } }),
+        src("d", { heuristic: "waiting" }),
+      ],
+      {},
+      { baseline: true },
+    );
+    expect(r.turns).toEqual({ a: { terminalEpoch: "terminal-7", completed: 3 } });
+    // A reading that drops out for a moment keeps the count it showed.
+    const gap = deriveAttentionResolution(
+      prev({ a: "waiting" }),
+      [src("a", { heuristic: "waiting" })],
+      {},
+      { turns: r.turns },
+    );
+    expect(gap.turns).toEqual(r.turns);
+  });
+
   it("Host terminal epoch와 완료 카운터로 replay-safe event id를 만든다", () => {
     const r = deriveAttentionResolution(
       prev({ a: "waiting" }),

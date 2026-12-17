@@ -41,6 +41,8 @@ describe("useAgentPaneAttentionAck", () => {
 		useAgentAttention.setState({
 			episodes: { "agent-1": 3 },
 			acks: {},
+			turns: {},
+			readMarks: {},
 		});
 	});
 
@@ -65,6 +67,22 @@ describe("useAgentPaneAttentionAck", () => {
 		rendered.unmount();
 		expect(pane.activeDispose).toHaveBeenCalledOnce();
 		expect(pane.visibilityDispose).toHaveBeenCalledOnce();
+	});
+
+	it("reads the agent's turns through the newest one the pane shows, with or without an episode", () => {
+		vi.spyOn(document, "hasFocus").mockReturnValue(true);
+		const pane = paneApi();
+		renderHook(() => useAgentPaneAttentionAck("agent-1", pane.api));
+		expect(useAgentAttention.getState().readMarks).toEqual({});
+		// The watcher's first reading of a new Host opens no episode.
+		act(() =>
+			useAgentAttention.setState({
+				turns: { "agent-1": { terminalEpoch: "terminal-2", completed: 1 } },
+			}),
+		);
+		expect(useAgentAttention.getState().readMarks).toEqual({
+			"agent-1": { "terminal-2": 1 },
+		});
 	});
 
 	it("leaves the episode unread behind the Work view and acknowledges on returning to Spaces", () => {

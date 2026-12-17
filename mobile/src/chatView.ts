@@ -43,6 +43,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { type AllowShown, allowShown, approvalUnshownLine } from "./approvalUnshown";
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import { type BackgroundWorkAnswer, backgroundWorkView } from "./backgroundWork";
+import { type Clock, computerClock } from "./computerClock";
 import {
   type ApprovalAnswer,
   agentReadiness,
@@ -53,7 +54,7 @@ import {
   type ChatFallback,
   type ChatTranscript,
   type ChatWait,
-  chatRows,
+  chatLines,
   completedTurns,
   promptAdmission,
   applyAnswerFrom,
@@ -88,6 +89,8 @@ import {
 } from "./chatQueue";
 import { chatLogRow } from "./chatLogRow";
 import { type ChatWatchSources, createChatSchedule } from "./chatSchedule";
+import { isToolRun } from "./chatTools";
+import { toolRunRow } from "./chatToolRun";
 import { messageRow } from "./chatMessageRow";
 import { attentionNoticeText, type ComposerNote, FALLBACK_TEXT, noteText, WAIT_TEXT } from "./chatCopy";
 import { createComposerPictures, pictureStrip } from "./composerPictures";
@@ -330,16 +333,20 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const images = createChatImages({ ask: options.readImage, root: frame.scroll, holdBack: options.holdBack });
 
-  const openedSummaries = new Set<string>();
+  const openedRows = new Set<string>();
   // An appended message adds its row and, with the window full, takes the
-  // oldest off the front; every other row stays as drawn, images and all.
+  // oldest off the front; every other row stays as drawn, images and all. A
+  // run of tool calls that grew or changed is drawn again, with the rows
+  // after it.
   const paintRows = () =>
     frame.keepPlace(() => {
       older.hidden = !transcript || transcript.historyComplete;
       const conversationId = transcript?.conversationId ?? transcript?.cursor?.conversation_id;
       frame.showRows(
-        chatRows(transcript?.entries ?? []).map((row) =>
-          chatLogRow(row, { copyText: options.copyText, images, conversationId, opened: openedSummaries }),
+        chatLines(transcript ?? { entries: [] }).map((line) =>
+          isToolRun(line)
+            ? toolRunRow(line, openedRows)
+            : chatLogRow(line, { copyText: options.copyText, images, conversationId, opened: openedRows }),
         ),
       );
       images.prune();
@@ -560,7 +567,8 @@ export function createChatView(options: ChatViewOptions): ChatController {
     frame.showHint(waits ? t("chat.composer.waits") : undefined);
   };
 
-  let backgroundAnswer: BackgroundWorkAnswer | undefined;
+  /** The last answer, with the computer's clock its times are on. */
+  let backgroundAnswer: { answer: BackgroundWorkAnswer; clock: Clock } | undefined;
   let backgroundFetching = false;
   let backgroundDrawn = "";
   let lastWorking: boolean | undefined;
@@ -589,7 +597,9 @@ export function createChatView(options: ChatViewOptions): ChatController {
 
   const paintBackground = () => {
     const view =
-      backgroundAnswer && agentWorking() ? backgroundWorkView(backgroundAnswer, now()) : null;
+      backgroundAnswer && agentWorking()
+        ? backgroundWorkView(backgroundAnswer.answer, backgroundAnswer.clock())
+        : null;
     const drawn = JSON.stringify(view);
     if (drawn === backgroundDrawn) return;
     backgroundDrawn = drawn;
@@ -627,7 +637,7 @@ export function createChatView(options: ChatViewOptions): ChatController {
     backgroundFetching = true;
     try {
       const next = await options.backgroundWork();
-      if (!disposed) backgroundAnswer = next;
+      if (!disposed) backgroundAnswer = { answer: next, clock: computerClock(now, next.now_unix_ms) };
     } catch {
       // A failed ask hides the line; the next tick asks again.
       if (!disposed) backgroundAnswer = undefined;

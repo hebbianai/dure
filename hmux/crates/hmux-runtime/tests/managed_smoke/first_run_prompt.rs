@@ -4,7 +4,12 @@
 //! from the account folder the launch selects; the Host raises the person's
 //! wait while the provider stays silent past its grace, and only then.
 
+use hmux_client::FreshAgentPromptDelivery;
+
 use super::background_work::observe;
+use super::held_fresh_prompt::{
+    answer, assert_the_brief_then_the_send, reads_prompts, send_that_waits,
+};
 use super::*;
 
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
@@ -14,14 +19,13 @@ const YES: &str = r#"{"codeModeCaveatsAcceptedV1":true,"codeModeAutoModeCaveatAc
 
 /// Draws its question and says nothing else until `$1.answer` appears, then
 /// reports its program status at rest, as Claude does once it is past the
-/// question, and reads prompts.
+/// question, and reads prompts (`reads_prompts`).
 fn questioning_provider() -> String {
     format!(
         "stty -echo; printf 'TURN_ON_FEATURE?\\r\\n'; \
          while [ ! -e \"$1.answer\" ]; do sleep 0.02; done; \
-         printf '{IDLE}ANSWERED\\r\\n'; \
-         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+         printf '{IDLE}ANSWERED\\r\\n'; {}",
+        reads_prompts()
     )
 }
 
@@ -123,4 +127,69 @@ fn an_answered_account_or_a_provider_that_speaks_first_is_never_raised() {
     assert_ne!(wait_of(&speaking), RAISED, "a provider that spoke first");
     quiet.stop("first-run-answered");
     speaking.stop("first-run-speaking");
+}
+
+/// A `dure send` while the question shows: its draft-guarded write waits
+/// instead of answering the question, and nothing reaches the terminal. Once
+/// the person answered and the provider started, the brief the Host held is
+/// written first and the send after it, each once.
+#[test]
+fn a_send_during_the_question_waits_and_follows_the_held_brief() {
+    let account = tempfile::tempdir().unwrap();
+    let fixture = code_mode_launch("first-run-send", account.path());
+    wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
+
+    let mut surface = fixture.surface();
+    assert!(matches!(
+        surface
+            .send_or_hold_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(1))
+            .unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    let _ = surface.detach();
+
+    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+
+    // The provider reports its start once it is past the question, as
+    // Claude's session start does.
+    answer(&fixture, "answer", "ANSWERED");
+    fixture.report_waiting_with_identity(None);
+    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    fixture.stop("first-run-send");
+}
+
+/// The person answers while the brief's own sender still waits for the
+/// start: both writes wake on the provider's report, and the brief still
+/// goes first. The sender waits at most the client's cap
+/// (`MAX_AGENT_PROMPT_ADMISSION_WAIT_MS`); on a slow runner the brief may be
+/// held by then, which goes first as well.
+#[test]
+fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
+    let account = tempfile::tempdir().unwrap();
+    let fixture = code_mode_launch("first-run-send-waiting", account.path());
+    wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
+
+    let mut surface = fixture.surface();
+    let brief = thread::spawn(move || {
+        let delivery = surface
+            .send_or_hold_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(10))
+            .map(drop)
+            .map_err(|error| error.code().to_string());
+        let _ = surface.detach();
+        delivery
+    });
+    thread::sleep(Duration::from_millis(500));
+    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+
+    // The provider reports its start once it is past the question, as
+    // Claude's session start does.
+    answer(&fixture, "answer", "ANSWERED");
+    fixture.report_waiting_with_identity(None);
+    assert_eq!(
+        brief.join().unwrap(),
+        Ok(()),
+        "the brief is written or held"
+    );
+    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    fixture.stop("first-run-send-waiting");
 }

@@ -122,6 +122,12 @@ it("names why recovery holds a waiting Agent and the account it waits for", () =
 	expect(plain).not.toContain("heldReason");
 });
 
+it("carries how far the person read the Agent's turns only while it is known", () => {
+	const read = { terminalEpoch: "terminal-1", turns: 4, readThrough: 3 };
+	expect(sessionPresentation({ kind: "agent", read })).toMatchObject({ read });
+	expect(JSON.stringify(sessionPresentation({ kind: "agent" }))).not.toContain('"read"');
+});
+
 it("carries the backend's recovery wait only while one is known", () => {
 	expect(
 		sessionPresentation({ kind: "agent", displayState: "error", continuesAtMs: 1_700_000_600_000 }),

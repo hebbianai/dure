@@ -238,3 +238,88 @@ fn a_fresh_brief_waits_through_the_question_until_the_provider_starts() {
         AgentPromptAdmission::Eligible
     );
 }
+
+/// A sender's draft-guarded write (`dure send`, `dure enter`, `dure
+/// send-keys`) waits while the terminal's input is the person's. The
+/// question takes the keys before the provider says anything, so its Enter
+/// would answer it: the terminal stays reserved from the runtime's read,
+/// before the agent starts and through the grace, past the person's answer,
+/// until the provider's own report.
+#[test]
+fn the_expected_question_reserves_the_terminal_until_the_provider_speaks() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.expect_first_run_prompt(Instant::now());
+    assert!(
+        replay.input_reserved_for_person(),
+        "before the agent starts"
+    );
+    let started = Instant::now();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert!(
+        replay.input_reserved_for_person(),
+        "within the grace, the question may already show"
+    );
+    replay
+        .expire_agent_runtime_state(started + FIRST_RUN_PROMPT_GRACE + Duration::from_millis(50))
+        .unwrap();
+    assert_eq!(published(&replay), RAISED);
+    assert!(replay.input_reserved_for_person(), "once raised");
+
+    // The person answers; their key alone ends nothing.
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    assert!(replay.input_reserved_for_person(), "after the answer");
+
+    replay
+        .apply_agent_state_report_at(idle_report(), started + Duration::from_secs(20))
+        .unwrap();
+    assert!(
+        !replay.input_reserved_for_person(),
+        "the provider's report frees it"
+    );
+}
+
+/// A program status at rest frees the terminal as it ends the wait, and an
+/// agent that exited behind its question reserves nothing.
+#[test]
+fn the_programs_rest_or_the_agents_exit_frees_the_terminal() {
+    let (mut replay, _) = expecting_provider();
+    assert!(replay.input_reserved_for_person());
+    replay
+        .ingest_output(b"\x1b]7501;state=idle:app=claude-code\x07")
+        .unwrap();
+    assert!(!replay.input_reserved_for_person(), "at rest");
+
+    let (mut replay, _) = expecting_provider();
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::exited())
+        .unwrap();
+    assert!(!replay.input_reserved_for_person(), "exited");
+}
+
+/// The folder-trust question Claude Code reports `blocked` before this one
+/// reserves the terminal as a dialog, and the Code Mode question it shows
+/// silently once trust is answered keeps it reserved.
+#[test]
+fn the_terminal_stays_reserved_from_a_reported_dialog_into_the_question() {
+    let (mut replay, _) = expecting_provider();
+    replay
+        .ingest_output(
+            b"\x1b]7501;state=blocked:app=claude-code:kind=permission:msg=dHJ1c3QgdGhpcyBmb2xkZXI=\x07",
+        )
+        .unwrap();
+    assert!(replay.terminal_dialog_open());
+    assert!(replay.input_reserved_for_person(), "folder trust");
+    replay
+        .record_controller_submit(SubmitWrite::OrdinaryEnter, ProgramStatusRead::Settled)
+        .unwrap();
+    replay.ingest_output(b"\x1b]7501;state=clear\x07").unwrap();
+    assert!(!replay.terminal_dialog_open());
+    assert!(replay.input_reserved_for_person(), "the Code Mode question");
+}

@@ -42,6 +42,7 @@ import { hostWaitOf } from "@/lib/agents/inputReason";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentAccountName } from "@/lib/agents/agentLaunchCredential";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentResultRead } from "@/lib/agents/agentReadMarks";
 import { useDiffBadges } from "@/lib/scm/status/diffBadgesStore";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useRecentSessionHistory } from "@/components/sessions/useRecentSessionHistory";
@@ -127,6 +128,11 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 	// pin where its backend lists them: the phone's rows and switch.
 	const recoveryHeld = useAgentAttention((state) => state.recoveryHeld);
 	const recoveryKept = useAgentAttention((state) => state.recoveryKept);
+	// How far the person has read each agent's turns, as its backend keeps
+	// it: the phone's Has a result leaves out what was read here.
+	const turns = useAgentAttention((state) => state.turns);
+	const readMarks = useAgentAttention((state) => state.readMarks);
+	const readMarksKnown = useAgentAttention((state) => state.readMarksKnown);
 	const activity = useStore((state) => state.agentActivity);
 	// The Host's runtime state, for the approval a row waits on: the phone's
 	// home answers it beside the row's `displayState`.
@@ -182,6 +188,18 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		[recoveryWaits, switchingAccount, recoveryHeld, recoveryKept, accounts],
 	);
 
+	/** How far the person has read the agent's turns, once its backend's
+	 * marks are known here and its runtime names its turn count. */
+	const readOf = useMemo(
+		() => (agent: Agent) => {
+			const counted = turns[agent.id];
+			return readMarksKnown[agent.id] && counted
+				? { read: agentResultRead(counted, readMarks[agent.id]) }
+				: {};
+		},
+		[turns, readMarks, readMarksKnown],
+	);
+
 	const unopened = useMemo(() => {
 		// 숨긴 pane 도 `spaces` 에 있으므로(원래 자리를 남긴다) 여기서 "열려 있다"
 		// 로 세어진다. 사이드바가 같은 규칙을 쓴다 — 숨긴 에이전트는 데스크탑 그룹
@@ -215,6 +233,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
 					...recoveryOf(agent),
+					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
 				}, diffBadges[agent.id] ? normalizeDiffBadge(diffBadges[agent.id]) : undefined,
 				sessionAccountSummary(agent, accounts), agentRelation(relations, shells, agent.id)),
@@ -222,7 +241,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf, readOf]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -240,13 +259,14 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					...(agent && recoveryOf(agent)),
+					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
 				}, space.agentId && diffBadges[space.agentId] ? normalizeDiffBadge(diffBadges[space.agentId]) : undefined,
 				agent && sessionAccountSummary(agent, accounts),
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf],
+		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf],
 	);
 
 	useEffect(() => {

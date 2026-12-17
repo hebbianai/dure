@@ -602,6 +602,7 @@ const handlers: Record<string, Handler> = {
       outcome: "listed",
       items: [],
       counts: { subagents: 0, workflows: 0, shells: 0, monitors: 0 },
+      now_unix_ms: Date.now(),
     };
   },
   hub_agent_prompt: (args): AgentPromptAnswer => {

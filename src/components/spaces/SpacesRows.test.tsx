@@ -609,6 +609,37 @@ describe("OpenSpaceRow managed promotion", () => {
     ).toContain("@max-[220px]/space-open-rows:ml-auto");
   });
 
+  it("adds View changes to an open menu when its answer arrives, keeping keyboard focus where it is", async () => {
+    const menuHandlers = handlers();
+    const { container, rerender } = render(row(menuHandlers));
+    fireEvent.contextMenu(
+      container.querySelector(`[data-space-key="${space.key}"]`) as Element,
+    );
+    // An SSH Host's answer is asked for when the menu opens; until it comes,
+    // the menu holds its other items and nothing stands in for the entry.
+    const items = await screen.findAllByRole("menuitem");
+    expect(
+      screen.queryByRole("menuitem", { name: t("spaces.actions.viewDiff") }),
+    ).toBeNull();
+    const focused = items[items.length - 1];
+    const focusedLabel = focused.textContent;
+    focusByKeyboard(focused);
+
+    rerender(cloneElement(row(menuHandlers), { canViewDiff: true }));
+
+    const viewDiff = await screen.findByRole("menuitem", {
+      name: t("spaces.actions.viewDiff"),
+    });
+    expect(screen.getAllByRole("menuitem")).toHaveLength(items.length + 1);
+    expect(document.activeElement).toBe(focused);
+    expect(focused.isConnected).toBe(true);
+    expect(focused.textContent).toBe(focusedLabel);
+    fireEvent.click(viewDiff);
+    await waitFor(() =>
+      expect(menuHandlers.onViewDiff).toHaveBeenCalledWith(space.key),
+    );
+  });
+
   it("opens a move submenu listing target desktops and routes the move", async () => {
     const prevDesktops = useStore.getState().desktops;
     useStore.setState({

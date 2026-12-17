@@ -82,14 +82,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         .request("account/read", serde_json::json!({ "refreshToken": false }))
         .await
         .map_err(|_| launch_failed())?;
-    if account
-        .get("account")
-        .is_none_or(serde_json::Value::is_null)
-        && account
-            .get("requiresOpenaiAuth")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true)
-    {
+    if !dure_provider_adapter::codex_account_confirmed(&account) {
         return Err(error(
             ErrorKind::CredentialUnavailable,
             "codex_app_server_credential_unavailable",

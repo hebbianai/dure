@@ -1123,7 +1123,7 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
 }
 
 #[tokio::test]
-async fn schema_eighty_one_migrates_for_admitted_superseded_transition() {
+async fn schema_eighty_two_migrates_for_admitted_superseded_transition() {
     use dure_app::{
         AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
         AgentRuntimeNativeRehostSourceV1,
@@ -1137,12 +1137,12 @@ async fn schema_eighty_one_migrates_for_admitted_superseded_transition() {
         .await
         .unwrap();
     let plan = intent(
-        "transition-before-v82-migration",
-        "switch-before-v82-migration",
+        "transition-before-v83-migration",
+        "switch-before-v83-migration",
     );
     let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
     sqlx::query(
-        "UPDATE store_metadata SET schema_version = 81, min_reader_version = 81, min_writer_version = 81 WHERE singleton = 1",
+        "UPDATE store_metadata SET schema_version = 82, min_reader_version = 82, min_writer_version = 82 WHERE singleton = 1",
     )
     .execute(&store.pool)
     .await
@@ -1170,11 +1170,11 @@ async fn schema_eighty_one_migrates_for_admitted_superseded_transition() {
         unreachable!()
     };
     let mut target = source.clone();
-    target.binding.session_id = "session-after-v82-resume".into();
+    target.binding.session_id = "session-after-v83-resume".into();
     target.binding.binding_generation += 1;
     target.binding.bound_at_ms = 150;
-    target.host_instance_id = "host-after-v82-resume".into();
-    target.terminal_epoch = "terminal-after-v82-resume".into();
+    target.host_instance_id = "host-after-v83-resume".into();
+    target.terminal_epoch = "terminal-after-v83-resume".into();
     target.updated_at_ms = 150;
     let resume_op = OperationIdV1::new("native-resume-after-migration").unwrap();
     migrated

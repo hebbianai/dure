@@ -964,7 +964,7 @@ pub(crate) fn hub_remote_gateway_config(
     })
 }
 
-fn hub_remote_target(
+pub(crate) fn hub_remote_target(
     host: &dure_phone_hub::layout::RemoteHost,
 ) -> Result<RemoteHmuxTargetRequest, String> {
     let Some(ssh) = &host.ssh else {

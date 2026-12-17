@@ -938,6 +938,7 @@ mod tests {
                 ..Default::default()
             },
             false,
+            1_793_600_000_000,
         );
         let mut incoming = ack();
         incoming.extend(
@@ -1040,6 +1041,8 @@ mod tests {
                     summary: None,
                     origin: None,
                 }],
+                tools: Vec::new(),
+                tool_results: Vec::new(),
                 final_response: None,
                 history_complete: true,
                 cursor: cursor(),

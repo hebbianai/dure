@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   DiffReviewCapabilityCache,
-  diffReviewCapabilityFromGitProbe,
+  probesOnList,
+  standaloneDiffKey,
   type DiffReviewCapability,
+  type StandaloneDiffSource,
 } from "@/lib/scm/review/diffReviewCapability";
-import { probeGitWorktreeRoot } from "@/lib/ipc";
+import { probeDiffReviewSource } from "@/lib/scm/review/diffReviewReader";
 
 const capabilityCache = new DiffReviewCapabilityCache();
-
-async function probeLocalWorktree(cwd: string): Promise<DiffReviewCapability> {
-  const result = await probeGitWorktreeRoot(cwd);
-  return diffReviewCapabilityFromGitProbe(result);
-}
 
 function sameCapability(
   left: DiffReviewCapability | undefined,
@@ -24,74 +21,84 @@ function sameCapability(
   );
 }
 
-/** local standalone cwd들만 probe하고 exact-cwd 결과를 메뉴 wiring에 제공한다. */
-export function useDiffReviewCapabilities(cwds: readonly string[]) {
-  const signature = JSON.stringify([...new Set(cwds.filter((cwd) => cwd.trim()))]);
-  const paths = useMemo(() => JSON.parse(signature) as string[], [signature]);
-  const wantedRef = useRef<ReadonlySet<string>>(new Set(paths));
+/** Answers whether each standalone session's Diff source can be reviewed, by
+ *  its source's key (`standaloneDiffKey`). Sources `probesOnList` allows are
+ *  probed as soon as they are listed; the rest when the menu wiring calls
+ *  `probe`, whose answer lands in the same map. */
+export function useDiffReviewCapabilities(sources: readonly StandaloneDiffSource[]) {
+  const signature = JSON.stringify([
+    ...new Map(
+      sources
+        .filter((source) => source.cwd.trim())
+        .map((source) => [standaloneDiffKey(source), source]),
+    ).values(),
+  ]);
+  const wanted = useMemo(() => JSON.parse(signature) as StandaloneDiffSource[], [signature]);
+  const wantedRef = useRef<ReadonlySet<string>>(new Set(wanted.map(standaloneDiffKey)));
   const [capabilities, setCapabilities] = useState<
     ReadonlyMap<string, DiffReviewCapability>
   >(() => new Map());
 
-  const publish = useCallback((cwd: string, capability: DiffReviewCapability) => {
-    if (!wantedRef.current.has(cwd)) return;
+  const publish = useCallback((key: string, capability: DiffReviewCapability) => {
+    if (!wantedRef.current.has(key)) return;
     setCapabilities((current) => {
-      if (sameCapability(current.get(cwd), capability)) return current;
+      if (sameCapability(current.get(key), capability)) return current;
       const next = new Map(current);
-      next.set(cwd, capability);
+      next.set(key, capability);
       return next;
     });
   }, []);
 
   const probe = useCallback(
-    async (cwd: string) => {
-      if (!wantedRef.current.has(cwd)) return;
-      const cached = capabilityCache.read(cwd);
+    async (source: StandaloneDiffSource) => {
+      const key = standaloneDiffKey(source);
+      if (!wantedRef.current.has(key)) return;
+      const cached = capabilityCache.read(source);
       if (cached) {
-        publish(cwd, cached);
+        publish(key, cached);
       } else {
-        // TTL이 끝난 결과는 새 probe가 끝날 때까지 fail-closed 한다.
+        // An expired answer stays withdrawn until the new probe finishes.
         setCapabilities((current) => {
-          if (!current.has(cwd)) return current;
+          if (!current.has(key)) return current;
           const next = new Map(current);
-          next.delete(cwd);
+          next.delete(key);
           return next;
         });
       }
-      publish(cwd, await capabilityCache.probe(cwd, probeLocalWorktree));
+      publish(key, await capabilityCache.probe(source, probeDiffReviewSource));
     },
     [publish],
   );
 
   useLayoutEffect(() => {
-    wantedRef.current = new Set(paths);
+    wantedRef.current = new Set(wanted.map(standaloneDiffKey));
     setCapabilities((current) => {
       const next = new Map<string, DiffReviewCapability>();
-      for (const cwd of paths) {
-        const capability = capabilityCache.read(cwd);
-        if (capability) next.set(cwd, capability);
+      for (const source of wanted) {
+        const capability = capabilityCache.read(source);
+        if (capability) next.set(standaloneDiffKey(source), capability);
       }
       if (
         current.size === next.size &&
-        [...next].every(([cwd, value]) => sameCapability(current.get(cwd), value))
+        [...next].every(([key, value]) => sameCapability(current.get(key), value))
       ) {
         return current;
       }
       return next;
     });
-  }, [paths]);
+  }, [wanted]);
 
   useEffect(() => {
     let cancelled = false;
-    for (const cwd of paths) {
-      void capabilityCache.probe(cwd, probeLocalWorktree).then((capability) => {
-        if (!cancelled) publish(cwd, capability);
+    for (const source of wanted.filter(probesOnList)) {
+      void capabilityCache.probe(source, probeDiffReviewSource).then((capability) => {
+        if (!cancelled) publish(standaloneDiffKey(source), capability);
       });
     }
     return () => {
       cancelled = true;
     };
-  }, [paths, publish]);
+  }, [wanted, publish]);
 
   return { capabilities, probe };
 }

@@ -4,9 +4,9 @@
  * dismissed. Both are one fact for the section: the person is done with that
  * agent's results up to a moment.
  *
- * The desktop keeps what was looked at in each window's memory and sends none
- * of it in the catalog, so this phone keeps its own record, and opening the
- * agent on the desktop does not clear a card here.
+ * What the person read on the computer reaches this phone as its backend's
+ * read mark (`HomeRow.read`), which clears a card on its own. What they see
+ * here the computer is not told, so this phone keeps its own record of it.
  *
  * # Up to when
  *

@@ -66,8 +66,9 @@ pub const FRESH_MS: u64 = 32_000;
 /// A clock in Unix milliseconds.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// The wall clock, in Unix milliseconds: the store's, outside tests.
-fn wall_clock() -> u64 {
+/// The wall clock, in Unix milliseconds: the store's, outside tests, and
+/// the one the hub dates its answers by.
+pub(crate) fn wall_clock() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

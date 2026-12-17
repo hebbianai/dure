@@ -138,14 +138,21 @@ pub fn save_and_route(
         Ok(Err(_)) => {
             SessionFileResult::refused("The session's Host did not give one path for the picture")
         }
-        Err(error) => match NotRouted::from_route_error(&error) {
-            NotRouted::Changed => SessionFileResult::refused(
-                "The session's process changed since this terminal was opened. Open it again",
-            ),
-            NotRouted::Failed(code) => SessionFileResult::refused(format!(
-                "The picture could not be given to the session ({code})"
-            )),
-        },
+        Err(error) => route_refusal(&error),
+    }
+}
+
+/// The refusal of a pasted picture a session's route did not take: whether
+/// the session changed, or the route's code, never the detail after it.
+#[must_use]
+pub fn route_refusal(error: &str) -> SessionFileResult {
+    match NotRouted::from_route_error(error) {
+        NotRouted::Changed => SessionFileResult::refused(
+            "The session's process changed since this terminal was opened. Open it again",
+        ),
+        NotRouted::Failed(code) => SessionFileResult::refused(format!(
+            "The picture could not be given to the session ({code})"
+        )),
     }
 }
 

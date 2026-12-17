@@ -1,6 +1,6 @@
 /**
- * One row of a session's chat log (`chat.chatRows`): a message bubble with
- * the pictures it names, a compaction's folded row (`chatSummaryRow.ts`), or
+ * One message of a session's chat log (`chat.chatLines`): a bubble with the
+ * pictures it names, a compaction's folded row (`chatSummaryRow.ts`), or
  * Dure's inbox wake (`chatInboxWakeRow.ts`).
  */
 
