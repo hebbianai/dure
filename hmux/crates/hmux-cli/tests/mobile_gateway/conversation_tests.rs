@@ -540,12 +540,13 @@ fn a_server_agents_tool_calls_cross_by_name_and_state_only() {
         "{whole}"
     );
 
-    fixture.append_records(&[
-        serde_json::json!({ "type": "assistant", "message": { "content": [
-        { "type": "tool_use", "id": "toolu_2", "name": "Read",
-          "input": { "file_path": "/srv/project/build.log" } }
-    ] } }),
-    ]);
+    fixture.append_records(&[serde_json::json!({
+        "type": "assistant",
+        "message": { "content": [{
+            "type": "tool_use", "id": "toolu_2", "name": "Read",
+            "input": { "file_path": "/srv/project/build.log" }
+        }] }
+    })]);
     let appended = fixture.ask(Some(&whole["cursor"]));
     assert_eq!(appended["outcome"], "appended", "{appended}");
     assert!(appended["entries"].as_array().unwrap().is_empty());
@@ -557,9 +558,27 @@ fn a_server_agents_tool_calls_cross_by_name_and_state_only() {
         "{appended}"
     );
 
-    for answer in [&whole, &appended] {
+    // The call's result appended alone ends it, and its output stays here.
+    fixture.append_records(&[serde_json::json!({
+        "type": "user",
+        "message": { "content": [{
+            "type": "tool_result", "tool_use_id": "toolu_2",
+            "content": "linker: cannot find -lssl"
+        }] }
+    })]);
+    let ended = fixture.ask(Some(&appended["cursor"]));
+    assert_eq!(ended["outcome"], "appended", "{ended}");
+    assert!(ended["entries"].as_array().unwrap().is_empty());
+    assert!(ended.get("tools").is_none(), "{ended}");
+    assert_eq!(
+        ended["tool_results"],
+        serde_json::json!([{ "id": "toolu_2", "state": "completed" }]),
+        "{ended}"
+    );
+
+    for answer in [&whole, &appended, &ended] {
         let sent = answer.to_string();
-        for kept in [".env.secret", "no such file", "build.log"] {
+        for kept in [".env.secret", "no such file", "build.log", "-lssl"] {
             assert!(!sent.contains(kept), "{kept} crossed: {sent}");
         }
     }

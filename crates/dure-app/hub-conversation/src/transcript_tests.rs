@@ -1,5 +1,5 @@
-//! The transcript answer: the hub's reads by page, a reader that reads only
-//! whole (the gateway's), and the frame each side fits its answer to.
+//! The transcript answer: reads by page, a reader that reads only whole, and
+//! the frame each side fits its answer to.
 
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
