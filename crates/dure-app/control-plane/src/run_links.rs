@@ -29,6 +29,7 @@ pub(crate) struct RunLink {
     pub(crate) name: String,
     pub(crate) project_id: String,
     pub(crate) parent: LinkedParent,
+    pub(crate) created_at_ms: i64,
     /// The runtime the child was last found to have ended on. A resume or
     /// rehost gives it a new runtime, so the answer no longer applies.
     pub(crate) ended_on: Option<String>,
@@ -111,6 +112,7 @@ impl RunLinks {
                             name: request.agent_name.clone(),
                             project_id: request.project_id.as_str().to_owned(),
                             parent,
+                            created_at_ms: receipt.created_at_ms,
                             ended_on: None,
                         });
                     }

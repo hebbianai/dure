@@ -16,6 +16,36 @@ pub struct WokenInteractionV1 {
     pub recorded_at_ms: i64,
 }
 
+impl crate::SqliteDomainStore {
+    /// Whether a Session read the Message with this ID in its inbox. One that
+    /// was never sent, or still waits there, was not read.
+    pub async fn orchestration_message_read(
+        &self,
+        interaction_id: &str,
+    ) -> Result<bool, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS ( \
+                SELECT 1 \
+                FROM (SELECT DISTINCT authority_key FROM workflow_interaction_authorities) AS authority \
+                JOIN workflow_interactions AS interaction \
+                  ON interaction.authority_key = authority.authority_key \
+                 AND interaction.interaction_id = ?1 \
+                JOIN workflow_interaction_events AS event \
+                  ON event.authority_key = interaction.authority_key \
+                 AND json_extract(event.event_json, '$.kind.kind') = 'interaction_opened' \
+                 AND json_extract(event.event_json, '$.kind.interactionId') = ?1 \
+                JOIN workflow_interaction_deliveries AS delivery \
+                  ON delivery.authority_key = event.authority_key \
+                 AND delivery.event_cursor = event.cursor \
+                WHERE delivery.delivery_state <> 'queued')",
+        )
+        .bind(interaction_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_orchestration_message", error))
+    }
+}
+
 /// What a delivery's reference starts with in the store; a prompt names the
 /// characters after it, or in older builds the whole reference.
 const RECEIPT_PREFIX: &str = "delivery-";

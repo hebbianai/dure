@@ -10,6 +10,8 @@
 //!
 //! The parent link is the Run's recorded request: the exact Session that
 //! started it, or the Agent, which is reached on the runtime it runs on now.
+//! A Session stands for the one Agent recorded on it, since an account switch
+//! or a rehost moves that Agent to another one.
 //! A Run that records both reaches the Agent; the Session is where it reaches
 //! an Agent whose runtime this backend doesn't manage.
 //! A restarted control plane never sends an outcome again: a terminal
@@ -59,6 +61,8 @@ use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
+use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
@@ -71,6 +75,10 @@ use host_reads::Due;
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
+/// A Run this old whose lead moved since is not caught up on: a turn it had
+/// finished, or its end, when this control plane first reads it is news no
+/// more. A request that still waits for someone always is.
+const OLD_RUN_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// How much of an answer's first paragraph a Message quotes; the parent reads
 /// the rest with `dure runs response`.
 const SUMMARY_BYTES: usize = 512;
@@ -117,6 +125,26 @@ impl ChildResultDeliveries {
             children: BTreeMap::new(),
             seen_links: 0,
             changes: state.agent_conversations.notifications(),
+        }
+    }
+
+    /// A control plane that starts now, with every known Run started at
+    /// `created_at_ms`.
+    #[cfg(test)]
+    pub(crate) async fn with_runs_from(state: &ServiceState, created_at_ms: i64) -> Self {
+        let mut deliveries = Self::new(state);
+        refresh_children(state, &mut deliveries).await.unwrap();
+        for child in deliveries.children.values_mut() {
+            child.created_at_ms = created_at_ms;
+        }
+        deliveries
+    }
+
+    /// Lets every child that waits for its next try have it now.
+    #[cfg(test)]
+    pub(crate) fn retry_now(&mut self) {
+        for child in self.children.values_mut() {
+            child.retry_at_ms = 0;
         }
     }
 
@@ -190,6 +218,13 @@ struct LinkedChild {
     agent_id: AgentIdV1,
     name: String,
     parent: LinkedParent,
+    created_at_ms: i64,
+    /// Whether what it reports was read yet, by this control plane or, for a
+    /// Chat parent, by an earlier one.
+    read: bool,
+    /// The marker of what an old Run already showed then ([`OLD_RUN_MS`]),
+    /// which stays no news however long its lead takes to be reached.
+    old_news: Option<String>,
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
@@ -448,6 +483,9 @@ async fn refresh_children(
             agent_id: link.agent_id,
             name: link.name,
             parent: link.parent,
+            created_at_ms: link.created_at_ms,
+            read: part.is_some(),
+            old_news: None,
             delivered: None,
             heard_turn: None,
             waiting_in: None,
@@ -522,10 +560,13 @@ async fn deliver_outcome(
         return Ok(nothing(child));
     }
     let turns_reported = ChildOutcomeV1::TurnCompleted.reported_under(notify);
-    let observed = match observe_child(state, child, turns_reported).await? {
-        Observation::Outcome(observed) => observed,
-        Observation::Working => return Ok(nothing(child)),
+    let observation = observe_child(state, child, turns_reported).await?;
+    let first_reading = match observation {
         Observation::Unknown => return Ok(None),
+        _ => !std::mem::replace(&mut child.read, true),
+    };
+    let Observation::Outcome(observed) = observation else {
+        return Ok(nothing(child));
     };
     // An outcome held back is not recorded as delivered: a policy that
     // reports it still does while it is the child's current outcome.
@@ -550,7 +591,23 @@ async fn deliver_outcome(
             return Ok(None);
         }
     };
-    let Some(inbox) = AgentInbox::of(state, &parent).await? else {
+    let (recipient, moved) = recipient(state, child, &parent).await?;
+    let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
+    if moved
+        && first_reading
+        && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
+        && matches!(
+            observed.outcome,
+            ChildOutcomeV1::TurnCompleted
+                | ChildOutcomeV1::SessionEnded
+                | ChildOutcomeV1::Exited
+                | ChildOutcomeV1::Stopped
+        )
+    {
+        child.old_news = Some(observed.marker.clone());
+    }
+    let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
+    let Some(inbox) = AgentInbox::of(state, &recipient).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
         return Ok(None);
@@ -566,6 +623,10 @@ async fn deliver_outcome(
     );
     let binding = match inbox {
         AgentInbox::Conversation(binding) => binding,
+        _ if old_news => {
+            child.sent(&observed);
+            return Ok(None);
+        }
         inbox => {
             send_message(
                 state,
@@ -587,6 +648,8 @@ async fn deliver_outcome(
             operation_id: operation_id.clone(),
             outcome: Some(NoticeOutcome {
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
+                terminal_message_id: interaction_id(operation_id, &parent, &observed.marker),
+                old_news,
                 marker: observed.marker,
                 outcome: observed.outcome,
                 agent_id: child.agent_id.clone(),
@@ -595,6 +658,35 @@ async fn deliver_outcome(
             }),
         },
     }))
+}
+
+/// Who hears of the child: the parent its Run recorded, or for a Session that
+/// an Agent ran in, that Agent. Message IDs stay those of the recorded parent,
+/// so what it heard before it moved isn't sent again. Returns whether the
+/// Session alone would not have been reached.
+async fn recipient(
+    state: &ServiceState,
+    child: &LinkedChild,
+    parent: &ChildParent,
+) -> Result<(ChildParent, bool), BackendDispatchError> {
+    let ChildParent::Session(session) = parent else {
+        return Ok((parent.clone(), false));
+    };
+    let Some(agent_id) = session_lead(&state.store, session, &child.agent_id).await? else {
+        return Ok((parent.clone(), false));
+    };
+    let moved = match current_binding(state, &agent_id).await {
+        CurrentBinding::Terminal(current) => current != *session,
+        CurrentBinding::Chat => true,
+        CurrentBinding::Unbound | CurrentBinding::Unknown => false,
+    };
+    Ok((
+        ChildParent::Agent {
+            agent_id,
+            session: Some(session.clone()),
+        },
+        moved,
+    ))
 }
 
 /// Sends the outcome to a terminal parent's inbox as its own Message.
@@ -1927,6 +2019,9 @@ mod tests {
                 session_id: "parent-session".into(),
                 workspace_id: "parent-workspace".into(),
             })),
+            created_at_ms: 0,
+            read: false,
+            old_news: None,
             delivered: None,
             heard_turn: None,
             waiting_in: None,
