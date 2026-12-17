@@ -282,20 +282,27 @@ function WorkEndedSession({ agent }: { agent: Agent }) {
 	if (continuing) {
 		const name = conversationContinuationName(agent, continuing);
 		const [before, after] = tAround("terminal.recovery.continuesBody", "name");
-		// The name in the sentence is the action: said once, whole, wrapping
-		// with the sentence where it is long.
+		// The name in the sentence is the action: said once and whole. It is
+		// inline text, not a button box, so a long name breaks between words
+		// like the rest of the sentence and keeps its period.
 		return (
 			<WorkQuietLine slot="work-continued-session">
-				<span className="min-w-0">
+				<span className="min-w-0 [overflow-wrap:anywhere]">
 					{before}
-					<button
-						type="button"
+					<span
+						role="button"
+						tabIndex={0}
 						aria-label={t("terminal.recovery.showAgent", { name })}
-						className="cursor-pointer rounded-sm text-left text-foreground underline-offset-2 outline-none hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+						className="cursor-pointer rounded-sm text-foreground underline-offset-2 outline-none box-decoration-clone hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-ring/50"
 						onClick={() => select(continuing.id)}
+						onKeyDown={(event) => {
+							if (event.key !== "Enter" && event.key !== " ") return;
+							event.preventDefault();
+							select(continuing.id);
+						}}
 					>
 						{name}
-					</button>
+					</span>
 					{after}
 				</span>
 			</WorkQuietLine>

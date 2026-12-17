@@ -1283,7 +1283,30 @@ describe("Work detail", () => {
 			name: t("terminal.recovery.showAgent", { name: "Agent e" }),
 		});
 		expect(show.textContent).toBe("Agent e");
-		act(() => show.click());
+		// Inline text, not a <button>: a button lays out as one box, so a long
+		// name could not break between words with the sentence or keep its
+		// period at the end of its last line.
+		expect(show.tagName).toBe("SPAN");
+		expect(show.tabIndex).toBe(0);
+		// From the keyboard as well as the pointer.
+		act(() => {
+			show.focus();
+			show.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+			);
+		});
+		expect(useWorkViewStore.getState().selected).toBe("e");
+		act(() => useWorkViewStore.getState().select("d"));
+		await within(
+			screen.getByRole("region", { name: t("work.conversation.label") }),
+		).findByText("Fix the flaky test");
+		act(() =>
+			within(screen.getByRole("region", { name: t("work.conversation.label") }))
+				.getByRole("button", {
+					name: t("terminal.recovery.showAgent", { name: "Agent e" }),
+				})
+				.click(),
+		);
 		expect(useWorkViewStore.getState().selected).toBe("e");
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 
