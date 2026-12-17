@@ -269,15 +269,15 @@ async fn a_finished_removal_deletes_the_agents_marks_and_takes_none_after() {
 
 /// A store from before read marks gains their table and can mark an Agent.
 #[tokio::test]
-async fn schema_eighty_gains_read_marks() {
+async fn schema_eighty_one_gains_read_marks() {
     let root = TempDir::new().unwrap();
     let path = root.path().join("store.sqlite");
     let store = store(&root).await;
     let mut connection = store.pool.acquire().await.unwrap();
     for statement in [
         "DROP TABLE agent_read_marks",
-        "UPDATE store_metadata SET schema_version = 80, min_reader_version = 80, \
-        min_writer_version = 80",
+        "UPDATE store_metadata SET schema_version = 81, min_reader_version = 81, \
+        min_writer_version = 81",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)

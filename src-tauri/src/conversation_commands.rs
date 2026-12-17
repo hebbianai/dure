@@ -232,7 +232,7 @@ pub(crate) async fn follow_provider_conversation_transcript(
             provider,
             conversation_id,
         };
-        let path = follow::transcript_path(&conv::transcript_locations(), &conversation)?;
+        let path = conv::transcript_locations().file_to_follow(&conversation)?;
         follow::follow(path, conversation, page, WindowChannel(on_message))
     })
     .await

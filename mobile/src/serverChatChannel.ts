@@ -1,6 +1,7 @@
 /**
  * How the chat of a session on a server this phone reaches over SSH reads
- * and writes (#384): each read, image and prompt asked of the server itself.
+ * and writes (#384): each read, image and prompt asked of the server itself,
+ * and the transcript followed on one stream while the agent works (#2006).
  * During a turn it sends where the provider's prompt takes typed input and
  * the server's Host negotiates that (#2007, [`serverChatOffers`]).
  * `sessionNow` names the exact fence the server is asked by, read from the
@@ -17,9 +18,11 @@ import type { RemoteSession } from "./sessions";
 export function serverChatChannel(
   serverId: string,
   sessionNow: () => RemoteSession,
-): Pick<ChatViewOptions, "fetch" | "readImage" | "send" | "promptWhileWorking"> {
+): Pick<ChatViewOptions, "fetch" | "follow" | "readImage" | "send" | "promptWhileWorking"> {
   return {
     fetch: (after) => ipc.sshConversationTranscript(serverId, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
+    follow: (after, onNotice) =>
+      ipc.sshConversationFollow(serverId, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT, onNotice),
     readImage: askByRecord((conversationId, record, attached) =>
       ipc.sshConversationImages(serverId, sessionNow(), conversationId, record, attached),
     ),
