@@ -783,3 +783,29 @@ it.each([false, true])("restarts a stopped Agent through the backend transition 
   expect(nativeCalls()).toEqual([]);
   expect(existsSync(join(root, "server.json"))).toBe(false);
 });
+
+it("says why a restart whose provider did not start failed, and offers no replay of it", async () => {
+  const parked = { schemaVersion: 1, state: "transitioning", agentId: "agent-1", operationId: "restart-operation",
+    stage: "repair_required", journalRevision: 2, projectionContext: agentRuntimeProjectionContext(),
+    targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" },
+    targetFailure: { kind: "launch_failed", providerCode: "initial_prompt_launch_unsupported" } };
+  let restarted = false;
+  const { root, calls, runCommand } = await fixture((request) => {
+    if (request.operation === "agent_runtime.transition") {
+      restarted = true;
+      return { error: { code: "agent_runtime_repair_required", message: "agent_runtime_repair_required",
+        details: { disposition: "terminal" } } };
+    }
+    return { result: restarted ? parked : stoppedProjection() };
+  });
+  writeRegistry(root);
+  const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"), "--confirm-restart"]);
+  expect(output.code).toBe(1);
+  expect(output.stderr).toContain("The restart did not start the provider " +
+    "(launch_failed (initial_prompt_launch_unsupported)), so nothing is running now.");
+  expect(output.stderr).toContain("Backend execution: failed.");
+  expect(output.stderr).not.toContain("Retry the original request");
+  expect(output.stderr).not.toContain("Restart: dure runtime switch");
+  expect(calls.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect",
+    "agent_runtime.transition", "agent_runtime.projection.inspect"]);
+});

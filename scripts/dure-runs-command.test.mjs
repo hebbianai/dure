@@ -2206,7 +2206,7 @@ describe("Unfinished runtime changes", () => {
     expect(runsCommandExitCode(report)).toBe(2);
     expect(operations(f).slice(-2)).toEqual(["agent_runtime.transition", "agent_runtime.projection.inspect"]);
     const text = formatRunsCommand(report);
-    expect(text).toContain("The restart did not start the provider either " +
+    expect(text).toContain("The restart did not start the provider " +
       "(launch_failed (claude_conversation_host_attach_failed)), so nothing is running now.");
     expect(text).toContain(`Resume again: dure runs resume ${f.entry.name} --confirm-restart`);
     expect(text).not.toContain("the backend rejected the request");

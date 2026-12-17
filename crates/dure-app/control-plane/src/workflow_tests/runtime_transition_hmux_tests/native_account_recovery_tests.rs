@@ -1785,6 +1785,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         expected_source_revision: Some(2),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap()),

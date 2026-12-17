@@ -50,7 +50,7 @@ mod session_settings;
 mod source_background_work;
 mod successor_prompt;
 #[cfg(test)]
-pub(crate) use successor_prompt::{inbox_message_ids, send_successor_prompt};
+pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;

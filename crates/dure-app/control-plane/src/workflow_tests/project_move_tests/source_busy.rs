@@ -363,40 +363,88 @@ async fn a_restart_is_told_what_carried_over_through_the_host_never_its_command_
     }
 }
 
-/// A notice the Host neither wrote nor holds is left in the new session's
-/// inbox, which wakes it to read it, so it still learns what carried over.
+/// A notice the Host neither wrote nor holds is left as a Message in the
+/// inbox the commit moved to the new session, which wakes it to read it.
 #[tokio::test]
-async fn a_notice_the_host_could_not_take_is_left_in_the_sessions_inbox() {
-    let (_root, mut state, _launcher, deliverer) = fixture_with_delivery(
-        Vec::new(),
-        vec![
-            DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
-            DeliveryOutcome::Succeed,
-        ],
-    )
-    .await;
+async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
+    let (_root, _destination, mut state, launcher) = setup(vec![LaunchOutcome::Succeed]).await;
     make_fixture_mutation_authority(&mut state);
-    let (context, _) = prepare_exact_session_run(&state).await;
-    let session = WorkflowSessionGenerationV1 {
-        session_id: "coordinator-session".into(),
-        workspace_id: "coordinator-workspace".into(),
-        provider_id: ProviderIdV1::new("codex").unwrap(),
-        runner_principal: "coordinator-runner".into(),
-        runner_instance: "coordinator-instance".into(),
-        channel_epoch: "1".into(),
-        host_instance_id: "coordinator-host".into(),
-        terminal_epoch: "coordinator-terminal".into(),
-    };
-    let operation = OperationIdV1::new("runtime-transition-inbox-fallback").unwrap();
-    agent_runtime_transition_apply::send_successor_prompt(
+    let deliverer = FakePromptDeliverer::new([
+        DeliveryOutcome::Fail("hmux_agent_prompt_refused", false),
+        DeliveryOutcome::Succeed,
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+    write_runtime_inspection(&mut state, only_scheduled(), false);
+    // The Agent has an inbox on its source session.
+    prepare_exact_session_run(&state).await;
+    let _ = agent_runtime_transition_apply::apply(
         &state,
-        &[scheduled_prompt()],
-        &RuntimeKindIdV1::new("runtime.hmux").unwrap(),
-        &session,
-        &operation,
+        "scheduled-inbox",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            target_execution_profile: None,
+            target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                model: Some(dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap()),
+                effort: None,
+                permission_mode: None,
+            }),
+            ..switch_to(AgentInteractionProfileV1::NativeCli)
+        },
     )
     .await;
-    let ids = agent_runtime_transition_apply::inbox_message_ids(&operation);
+    let admitted = active_switch(&state).await.unwrap();
+    write_restart_inspection(
+        &mut state,
+        "codex",
+        only_scheduled(),
+        false,
+        Some(&admitted.intent.operation_id),
+    );
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: admitted.intent.operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: admitted.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&state, stopped)
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+    ));
+    let target = json!({"sessionId": launcher.requests()[0].session_id, "workspaceId": "workspace-1",
+        "providerId": "codex", "runnerPrincipal": "worker-runner", "runnerInstance": "worker-instance",
+        "channelEpoch": "2", "hostInstanceId": "worker-host", "terminalEpoch": "worker-terminal"});
+    let sent = deliverer.requests();
+    assert_eq!(
+        sent.len(),
+        2,
+        "the Host refused, and the session is woken to read it"
+    );
+    for request in &sent {
+        assert_eq!(request.session.session_id, target["sessionId"]);
+    }
+    assert_eq!(
+        sent[0].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    assert_ne!(
+        sent[1].intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    let context = invoke_orchestration(
+        &state,
+        "scheduled-inbox-context",
+        "dispatch.context.get.exact-session",
+        json!({"schemaVersion": 1, "session": target}),
+    )
+    .await["receipt"]
+        .clone();
+    let ids = agent_runtime_transition_apply::inbox_message_ids(&admitted.intent.operation_id);
     let message = super::super::child_result_delivery_tests::parent_message(
         &state,
         &context,
@@ -409,16 +457,9 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_sessions_inbox() {
         "Your cron jobs carried over to this session"
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
-    assert!(body.contains("e5a8992b (41 * * * *, recurring)"), "{body}");
-    let sent = deliverer.requests();
-    assert_eq!(sent.len(), 2, "the session is woken to read it");
-    assert_eq!(
-        sent[0].intent,
-        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
-    );
-    assert_ne!(
-        sent[1].intent,
-        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    assert!(
+        body.contains("Any cron job you had scheduled carried over."),
+        "{body}"
     );
 }
 
