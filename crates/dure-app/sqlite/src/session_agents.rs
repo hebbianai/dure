@@ -169,3 +169,33 @@ pub(crate) async fn recorded_agents(
         })
         .collect()
 }
+
+impl crate::SqliteDomainStore {
+    /// The Agents of this provider with a record of exactly this conversation
+    /// on their terminal binding or their Chat session, by ID. A record can be
+    /// one its Agent left behind, so the caller reads where each runs now.
+    pub async fn agents_recorded_on_conversation(
+        &self,
+        provider_id: &dure_app::ProviderIdV1,
+        conversation: &str,
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT agent_id FROM agents WHERE provider_id = ?1 AND agent_id IN ( \
+                SELECT agent_id FROM session_bindings WHERE provider_conversation_id = ?2 \
+                UNION \
+                SELECT agent_id FROM agent_interaction_sessions WHERE provider_conversation_ref = ?2 \
+             ) ORDER BY agent_id LIMIT 64",
+        )
+        .bind(provider_id.as_str())
+        .bind(conversation)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_conversation_agents", error))?
+        .into_iter()
+        .map(|agent_id| {
+            AgentIdV1::new(agent_id)
+                .map_err(|error| corrupt_identifier("conversation agent_id", error))
+        })
+        .collect()
+    }
+}

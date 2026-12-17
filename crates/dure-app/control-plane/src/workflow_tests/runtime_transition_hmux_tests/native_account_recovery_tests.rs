@@ -882,6 +882,7 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
     };
@@ -1634,6 +1635,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
@@ -1706,6 +1708,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),

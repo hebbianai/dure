@@ -83,6 +83,7 @@ mod managed_create_reconcile_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
+mod conversation_lookup_tests;
 mod native_session_lookup_tests;
 mod notice_tests;
 mod orchestration_completion_tests;
@@ -3310,6 +3311,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         expected_source_revision: None,
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: Some(AgentExecutionProfileV1::CredentialReference {
             reference_id: registered.reference_id.clone(),
             credential_generation: Some(registered.credential_generation.clone()),
@@ -3917,6 +3919,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             expected_source_revision: None,
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
             target_execution_profile: None,
             target_launch_selection: None,
         },

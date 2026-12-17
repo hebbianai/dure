@@ -19,6 +19,7 @@ mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
 mod agent_runtime_changes;
+mod agent_runtime_conversation_lookup;
 mod agent_runtime_checkout;
 mod agent_runtime_close_apply;
 mod agent_runtime_native_io;
@@ -4303,6 +4304,7 @@ async fn dispatch_authorized(
         | "agent_runtime.projection.inspect"
         | "agent_runtime.conversation_account.inspect"
         | "agent_runtime.native_session.resolve.v1"
+        | agent_runtime_conversation_lookup::OPERATION
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"
         | "agent_runtime.native.answer"
