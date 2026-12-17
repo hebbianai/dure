@@ -129,6 +129,7 @@ class DureAgentRunError extends Error {
 		readonly code: string,
 		message: string,
 		readonly details?: Record<string, unknown>,
+		readonly launchedRun?: DureAgentRunResultV1,
 	) {
 		const reason = details?.reasonCode;
 		const key =
@@ -138,6 +139,15 @@ class DureAgentRunError extends Error {
 		super(key ? t(key) : message);
 		this.name = "DureAgentRunError";
 	}
+}
+
+/** Returns the already-launched agent when a spawn stopped after starting the
+ * runtime (e.g. `prompt_delivery_uncertain` behind a folder-trust dialog), so
+ * callers can still open its terminal without treating prompt delivery as done. */
+export function launchedRunFromAgentRunError(
+	cause: unknown,
+): DureAgentRunResultV1 | undefined {
+	return cause instanceof DureAgentRunError ? cause.launchedRun : undefined;
 }
 
 interface ExpectedRun {
@@ -818,20 +828,23 @@ function stageEvidence(
 	return evidence;
 }
 
-function parseSucceededRun(
+function parseLaunchedRun(
 	result: Record<string, unknown>,
 	receipt: ParsedReceipt,
 	backend: DureBackendIdentity,
 	backendProfileId: string,
+	options: { requirePromptDelivery: boolean },
 ): DureAgentRunResultV1 {
 	const raw = record(result.receipt);
 	const completed = raw?.completed;
-	const expectedStageCount = receipt.plan.promptDigest === null ? 2 : 3;
+	const expectedStageCount =
+		options.requirePromptDelivery && receipt.plan.promptDigest !== null ? 3 : 2;
 	if (
 		!raw ||
-		receipt.state !== "succeeded" ||
 		!Array.isArray(completed) ||
-		completed.length !== expectedStageCount
+		(options.requirePromptDelivery
+			? completed.length !== expectedStageCount
+			: completed.length < expectedStageCount)
 	) {
 		throw invalidReceipt();
 	}
@@ -893,7 +906,7 @@ function parseSucceededRun(
 		) {
 			throw invalidReceipt();
 		}
-		if (receipt.plan.promptDigest !== null) {
+		if (options.requirePromptDelivery && receipt.plan.promptDigest !== null) {
 			const promptEvidence = stageEvidence(completed, 2, "prompt_delivery");
 			if (
 				promptEvidence.session_id !== session.sessionId ||
@@ -928,7 +941,7 @@ function parseSucceededRun(
 	) {
 		throw invalidReceipt();
 	}
-	if (receipt.plan.promptDigest !== null) {
+	if (options.requirePromptDelivery && receipt.plan.promptDigest !== null) {
 		const promptEvidence = stageEvidence(
 			completed,
 			2,
@@ -953,6 +966,20 @@ function parseSucceededRun(
 		backendProfileId,
 		interactionSessionId: binding.interactionSessionId,
 	};
+}
+
+function parseSucceededRun(
+	result: Record<string, unknown>,
+	receipt: ParsedReceipt,
+	backend: DureBackendIdentity,
+	backendProfileId: string,
+): DureAgentRunResultV1 {
+	if (receipt.state !== "succeeded") {
+		throw invalidReceipt();
+	}
+	return parseLaunchedRun(result, receipt, backend, backendProfileId, {
+		requirePromptDelivery: true,
+	});
 }
 
 function transportError(error: unknown): DureAgentRunError {
@@ -1009,7 +1036,9 @@ function canContinueRun(receipt: ParsedReceipt): boolean {
 function runReceiptError(
 	request: DureAgentRunRequestV1,
 	preview: ParsedReceipt,
+	call: DureBackendResponse,
 	receipt: ParsedReceipt,
+	backendProfileId: string,
 ): DureAgentRunError {
 	const state = {
 		state: receipt.state,
@@ -1027,17 +1056,33 @@ function runReceiptError(
 		// The agent exists; what is unknown is whether it took up the task. Say
 		// that, and say not to resend blindly — the prompt may already be in the
 		// terminal (2026-09-01: this state used to be reported as success).
+		// Do not mark retry: "same_intent" because recovery is do_not_replay_prompt.
 		const code = receipt.recovery.errorCode ?? "agent_spawn_prompt_uncertain";
 		const message = t("ipc.dureRun.promptUncertain", { code });
 		const detail = receipt.recovery.detail;
+		let launchedRun: DureAgentRunResultV1 | undefined;
+		try {
+			launchedRun = parseLaunchedRun(
+				call.result,
+				receipt,
+				call.backend,
+				backendProfileId,
+				{ requirePromptDelivery: false },
+			);
+		} catch {
+			launchedRun = undefined;
+		}
 		return new DureAgentRunError(
 			"agent_run_prompt_uncertain",
 			detail ? `${message} ${detail}` : message,
 			{
-				...sameIntentRetryDetails(request, preview, state),
+				idempotencyKey: request.idempotencyKey,
+				operationId: preview.operationId,
+				...state,
 				errorCode: code,
 				...(detail ? { detail } : {}),
 			},
+			launchedRun,
 		);
 	}
 	const code =
@@ -1272,16 +1317,34 @@ export function createDureAgentRunTransport(options?: {
 					return finish({ call: previewCall, receipt: preview });
 				}
 				if (!canContinueRun(preview)) {
-					throw runReceiptError(request, preview, preview);
+					throw runReceiptError(
+						request,
+						preview,
+						previewCall,
+						preview,
+						routeAuthority.profileId,
+					);
 				}
 				let current = await apply(preview);
 				if (current.receipt.state === "succeeded") return finish(current);
 				if (!canContinueRun(current.receipt)) {
-					throw runReceiptError(request, preview, current.receipt);
+					throw runReceiptError(
+						request,
+						preview,
+						current.call,
+						current.receipt,
+						routeAuthority.profileId,
+					);
 				}
 				current = await apply(current.receipt);
 				if (current.receipt.state === "succeeded") return finish(current);
-				throw runReceiptError(request, preview, current.receipt);
+				throw runReceiptError(
+					request,
+					preview,
+					current.call,
+					current.receipt,
+					routeAuthority.profileId,
+				);
 			} catch (error) {
 				throw transportError(error);
 			}
