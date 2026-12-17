@@ -2029,12 +2029,12 @@ describe("Closed Agents", () => {
     expect(f.requestBackend.mock.calls.at(-1)[1].body).toMatchObject({ expectedSourceRevision: 4, targetInteractionProfile: "native_cli" });
   });
 
-  it("never offers an in-place restart for an Agent that dure stop removed, and names the conversation to continue", async () => {
+  it("never offers an in-place restart for an Agent that dure remove removed, and names the conversation to continue", async () => {
     const f = closedFixture();
     Object.assign(f.closed, { closedBy: "agent_removal", providerConversationRef: "conversation-closed" });
     const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
-    expect(resume.error.message).toContain("stopped and removed, for example by dure stop, so it cannot restart in place");
+    expect(resume.error.message).toContain("stopped and removed, for example by dure remove, so it cannot restart in place");
     expect(resume.error.message).toContain(
       `dure runs resume --conversation conversation-closed --provider claude --project ${f.entry.projectId}`);
     expect(resume.error.message).not.toContain("--worktree");

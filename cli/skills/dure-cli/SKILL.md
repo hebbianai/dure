@@ -140,8 +140,8 @@ signed in Codex submits the carried prompt itself, so never send it again.
 A Claude Run on such an account ends the same way, but Claude has already read
 the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
-the session, send the prompt again, or stop the Run and dispatch it on another
-account.
+the session, send the prompt again, or remove the Agent (`dure remove`) and
+dispatch the Run on another account.
 
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
@@ -320,7 +320,7 @@ ended without anyone recording its conversation, because it may be this one.
 Each comes with the command that continues exactly that Agent.
 
 **To change an Agent's account, use `dure runs switch-account`, also for a lead,
-and don't stop the Agent first.** `dure stop` removes it, and a new Agent on its
+and don't stop the Agent first.** `dure remove` removes it, and a new Agent on its
 conversation has none of its children or Messages.
 
 A new Agent runs as a terminal session in the project's root folder, selected
@@ -358,19 +358,25 @@ Use `dure backend health --json`, `dure runs ls --json` and exact-session
 managed sessions run independently. Preserve drafts and existing message
 receipts; do not reset sessions or resend an uncertain message automatically.
 
-## Stop and clean up an Agent
+## Stop or remove an Agent
 
-To stop and clean up an Agent, use `dure stop <agent-name-or-id> --yes --json`.
-The selected running Dure app routes the stop to the Agent's owning backend,
-then removes its registration and panes while preserving its workspace and
-conversation history. To change an Agent's account, use `dure runs switch-account`
-instead and don't stop it. On a host without the app, or for a Run the app has not
-opened, the stop goes through the Run record by Agent ID, operation ID or Run
+To end an Agent's session and keep the Agent, with its manager, children, unread
+Messages and goal, use `dure stop <agent-name-or-id> --keep --json`;
+`dure runs resume AGENT --confirm-restart` starts it again. To stop an Agent and
+remove it for good, use `dure remove <agent-name-or-id> --yes --json`. Always say
+which you mean: a plain `dure stop` still removes until January 2027, when it
+starts to keep the Agent. To change an Agent's account, use `dure runs switch-account` and
+don't stop it.
+
+For a removal, the selected running Dure app routes the stop to the Agent's owning
+backend, then removes its registration and panes while preserving its workspace and
+conversation history. On a host without the app, or for a Run the app has not
+opened, it goes through the Run record by Agent ID, operation ID or Run
 name. For a headless Run on a remote backend, add `--backend ID` to select that
-backend's Run record. `dure hmux stop --name ... --yes --json` uses the same path.
+backend's Run record.
 Do not substitute `/exit`, Ctrl-C or PID killing for the lifecycle command.
 On uncertain results, retry the same Agent ID; success is `ok: true` and exit 0.
-See `dure stop --help`.
+See `dure remove --help` and `dure stop --help`.
 
 ## Read a pane and send to it
 

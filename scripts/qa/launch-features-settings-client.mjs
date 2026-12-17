@@ -110,7 +110,7 @@ fs.writeFileSync(path.join(home, `${PREFIX}-turn-off`), "");
 await waitForQaLogReceipt(`${PREFIX}-launch-off`, proof, { failedName: `${PREFIX}-failed` });
 const after = await launchedEnvironment("code-mode-off");
 verify("launch-off", () => assert.equal(after.environment[VARIABLE], undefined, JSON.stringify(after.environment)));
-for (const agent of [started, after]) cli("stop", agent.agentId, "--yes");
+for (const agent of [started, after]) cli("remove", agent.agentId, "--yes");
 
 const summary = {
   result: failures.length === 0 ? "passed" : "failed",

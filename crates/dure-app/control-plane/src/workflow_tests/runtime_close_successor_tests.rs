@@ -126,7 +126,7 @@ async fn stopped_close_successors_remain_visible_and_replay_without_launching_ag
     ));
 }
 
-/// `dure stop` retires a Run through Agent removal, whose close is a permanent
+/// `dure remove` retires a Run through Agent removal, whose close is a permanent
 /// fence. The observation says so before any restart is offered, and every
 /// restart is refused as terminal instead of as a conflict to retry.
 #[tokio::test]

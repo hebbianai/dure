@@ -101,11 +101,20 @@ export function listedChatConversation(agent) {
     ? { backendProfileId: profile.backendProfileId, interactionSessionId: profile.interactionSessionId } : null;
 }
 
-/** The backend profile ID the app's Agent list places an Agent on, if any. */
+/** The backend profile ID the app's Agent list places an Agent on, if any. A
+ * terminal Agent on a server names the backend that runs it beside the app's
+ * SSH Host; an entry without one, as an older app wrote it, has only the
+ * Host's ID, which may or may not name a profile. */
 export function agentPlacement(agent) {
-  return agent.interactionProfile?.kind === "structured_protocol"
-    ? agent.interactionProfile.backendProfileId : agent.runtimeBinding?.hostId;
+  if (agent.interactionProfile?.kind === "structured_protocol") return agent.interactionProfile.backendProfileId;
+  const binding = agent.runtimeBinding;
+  return binding?.source === "ssh" ? binding.backendProfileId ?? binding.hostId : binding?.hostId;
 }
+
+/** Whether the list places a terminal Agent on an SSH Host without saying
+ * that a backend runs it, so its ID from agentPlacement may name none. */
+export const placedOnHostOnly = (agent) => agent.interactionProfile?.kind !== "structured_protocol" &&
+  agent.runtimeBinding?.source === "ssh" && agent.runtimeBinding.backendProfileId === undefined;
 
 /** Whether the app's Agent list can mean an Agent on this backend. An Agent
  * it places on none stays possible, since the backend confirms it. */
