@@ -77,6 +77,22 @@ describe("checkConversationWriter", () => {
 		expect(answer()).toBe("clear");
 	});
 
+	it("keeps what it knew when a later read fails", async () => {
+		const readWriter = vi.fn().mockResolvedValue(other);
+		const list = vi.fn().mockResolvedValue(false);
+		const again = () =>
+			checkConversationWriter(ended, { again: true }, { readWriter, list });
+		await again();
+		expect(answer()).toBe("held");
+		readWriter.mockRejectedValue(new Error("ledger busy"));
+		await again();
+		// Resume would only be refused: nothing says the holder is gone.
+		expect(answer()).toBe("held");
+		readWriter.mockResolvedValue(null);
+		await again();
+		expect(answer()).toBe("clear");
+	});
+
 	it("asks once for an ending, and anew when told to", async () => {
 		const readWriter = vi.fn().mockResolvedValue(null);
 		const list = vi.fn().mockResolvedValue(false);

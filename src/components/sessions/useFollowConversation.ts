@@ -1,6 +1,9 @@
 import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useState } from "react";
+import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { usePaneVisible } from "@/components/workspace/usePaneVisible";
+import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
@@ -11,9 +14,17 @@ import { followConversationInPane } from "@/lib/workspace/pane/followConversatio
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** The Agent that certainly goes on with this one's conversation. */
-function useCertainSuccessor(agent: Agent | undefined): string | undefined {
-	const continuation = useConversationContinuation(agent);
+/** The Agent that certainly goes on with this one's conversation, watched for
+ * while the surface is in view: shown in its window, which is not hidden. */
+function useCertainSuccessor(
+	agent: Agent | undefined,
+	shown = true,
+): string | undefined {
+	const documentVisible = useDocumentVisible();
+	const continuation = useConversationContinuation(
+		agent,
+		shown && documentVisible,
+	);
 	return continuation.state === "certain" ? continuation.agentId : undefined;
 }
 
@@ -27,7 +38,10 @@ export function useFollowConversationInPane(
 	agent: Agent | undefined,
 	{ api, containerApi }: Pick<IDockviewPanelProps, "api" | "containerApi">,
 ): void {
-	const successor = useCertainSuccessor(agent);
+	const paneVisible = usePaneVisible(api);
+	// A pane of another Space, or behind the Work view, stays mounted.
+	const spaceActive = useWorkspaceRuntimeActive();
+	const successor = useCertainSuccessor(agent, paneVisible && spaceActive);
 	useEffect(() => {
 		const next = successor ? findAgent(successor) : undefined;
 		if (!agent || !next) return;

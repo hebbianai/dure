@@ -8,6 +8,7 @@ import {
 import {
 	checkConversationWriter,
 	conversationWriterCheck,
+	conversationWriterSubject,
 	useConversationWriterChecks,
 } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
@@ -33,13 +34,17 @@ const NONE: ConversationContinuation = { state: "none" };
 const CHECKING: ConversationContinuation = { state: "checking" };
 const HELD: ConversationContinuation = { state: "held" };
 
-/** How often a surface that shows an ended Agent asks again. A move to another
- * account ends this session first and starts the next one after, and a session
- * the app could not list may end or become listable. One ledger read. */
+/** How often a surface in view asks again. A move to another account ends this
+ * session first and starts the next one after, and a session the app could not
+ * list may end or become listable. One ledger read. */
 const WRITER_RECHECK_MS = 15_000;
 
+/** `watching` is for the one follower of a surface, while a person can see it:
+ * it asks at once, and again from time to time. Everyone else reads the same
+ * answer, and one nobody sees waits. */
 export function useConversationContinuation(
 	agent: Agent | undefined,
+	watching = false,
 ): ConversationContinuation {
 	const peers = useRunningConversationPeers(agent);
 	const [peer] = peers;
@@ -60,15 +65,18 @@ export function useConversationContinuation(
 	const check = useConversationWriterChecks(({ checks }) =>
 		alone ? conversationWriterCheck(checks, alone) : "clear",
 	);
+	const aloneId = alone?.id;
+	const subject = alone && conversationWriterSubject(alone);
 	useEffect(() => {
-		if (!alone) return;
-		void checkConversationWriter(alone);
-		const recheck = setInterval(
-			() => void checkConversationWriter(alone, { again: true }),
-			WRITER_RECHECK_MS,
-		);
+		if (!watching || !subject) return;
+		const ask = () => {
+			const now = useStore.getState().agents.find(({ id }) => id === aloneId);
+			if (now) void checkConversationWriter(now, { again: true });
+		};
+		ask();
+		const recheck = setInterval(ask, WRITER_RECHECK_MS);
 		return () => clearInterval(recheck);
-	}, [alone]);
+	}, [watching, aloneId, subject]);
 	if (!peer) {
 		return check === "checking" ? CHECKING : check === "held" ? HELD : NONE;
 	}

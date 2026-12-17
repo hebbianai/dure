@@ -7,8 +7,8 @@ import type { Agent } from "@/types";
 /** Whether another live session holds an ended Agent's conversation, from
  * Hmux's own ledger on this computer:
  * - `checking`: not answered yet. Offer nothing meanwhile.
- * - `clear`: no session this app does not list holds it, or nobody can say,
- *   as on Windows. A resume then finds out.
+ * - `clear`: no session this app does not list holds it, or nobody could say
+ *   from the start, as on Windows. A resume then finds out.
  * - `held`: one does, and the app could not list its Agent. */
 export type ConversationWriterCheck = "checking" | "clear" | "held";
 
@@ -50,10 +50,16 @@ export function conversationWriterCheck(
 	return subject ? (checks[subject.key] ?? "checking") : "clear";
 }
 
+/** Which ended session an answer is about, or undefined when this computer's
+ * Hmux cannot speak for the Agent. */
+export function conversationWriterSubject(agent: Agent): string | undefined {
+	return checkSubject(agent)?.key;
+}
+
 const inFlight = new Map<string, Promise<void>>();
 
 /** Asks once for each session that ended; `again` asks anew, after a refused
- * resume or while a session the app could not list still holds it. It reads
+ * resume or while a person looks at it (useConversationContinuation). It reads
  * one ledger entry and asks no Host. */
 export function checkConversationWriter(
 	agent: Agent,
@@ -68,24 +74,26 @@ export function checkConversationWriter(
 	if (!again && key in useConversationWriterChecks.getState().checks) {
 		return Promise.resolve();
 	}
-	const settle = (check: ConversationWriterCheck) =>
-		useConversationWriterChecks.setState(({ checks }) =>
-			checks[key] === check ? {} : { checks: { ...checks, [key]: check } },
-		);
+	const settle = (next: (last?: ConversationWriterCheck) => ConversationWriterCheck) =>
+		useConversationWriterChecks.setState(({ checks }) => {
+			const check = next(checks[key]);
+			return checks[key] === check ? {} : { checks: { ...checks, [key]: check } };
+		});
 	const check = (async () => {
-		let held = false;
+		let writer: Awaited<ReturnType<typeof readWriter>>;
 		try {
-			const writer = await readWriter({
-				providerId: agent.provider,
-				conversationId,
-			});
-			held = writer !== null && writer.sessionId !== sessionId;
-			if (held && writer) held = !(await list(agent, conversationId, writer));
+			writer = await readWriter({ providerId: agent.provider, conversationId });
 		} catch {
-			// The ledger could not be read: say nothing about a holder. Once it
-			// named one, a listing that fails leaves it held.
+			// A failed read is no news: what was known last still stands.
+			settle((last) => last ?? "clear");
+			return;
 		}
-		settle(held ? "held" : "clear");
+		// Once the ledger names a holder, a listing that fails leaves it held.
+		const held =
+			writer !== null &&
+			writer.sessionId !== sessionId &&
+			!(await list(agent, conversationId, writer).catch(() => false));
+		settle(() => (held ? "held" : "clear"));
 	})().finally(() => inFlight.delete(key));
 	inFlight.set(key, check);
 	return check;
