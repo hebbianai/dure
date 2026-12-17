@@ -21,6 +21,7 @@ import {
   parseLocalExecutableIdentity,
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
+import { SERVICE_POLL_MS, wait } from "./local-backend-service-wait.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
@@ -707,6 +708,51 @@ export function activateStagedTarget({
         ),
     });
   }
+}
+
+/** How long a source told to stop has to fall silent, and then to end. An
+ * attempt that waits longer leaves the replacement open, and the next
+ * attempt waits again. */
+const SOURCE_SILENCE_TIMEOUT_MS = 2_000;
+const SOURCE_STOP_TIMEOUT_MS = 10_000;
+
+/**
+ * Whether the source told to stop is gone. One that still `answers` has not
+ * stopped. One that went silent may still run: one that acknowledged the stop
+ * and then hung keeps running beside its successor (#1995). So `executable`,
+ * a control plane of this CLI's own bundle, must then prove its process ended
+ * by taking its generation lock.
+ */
+export async function sourceGone({ answers, ...proof }) {
+  const deadline = Date.now() + SOURCE_SILENCE_TIMEOUT_MS;
+  do {
+    if (Date.now() >= deadline) return false;
+    await wait(SERVICE_POLL_MS);
+  } while (await answers());
+  return sourceStopped(proof);
+}
+
+function sourceStopped({ executable, root, generation, environment }) {
+  const result = spawnSync(
+    executable,
+    [
+      "await-generation-stopped",
+      "--home",
+      root,
+      "--generation",
+      generation,
+      "--timeout-ms",
+      String(SOURCE_STOP_TIMEOUT_MS),
+    ],
+    {
+      encoding: "utf8",
+      env: environment,
+      maxBuffer: MAX_INTENT_BYTES,
+      timeout: SOURCE_STOP_TIMEOUT_MS + 5_000,
+      windowsHide: true,
+    },
+  );
+  return !result.error && result.status === 0;
 }
 
 export function removeLocalBackendReplacementIntent(

@@ -255,3 +255,104 @@ fn an_upgrade_replaces_a_source_that_does_not_answer_only_once_its_lock_is_free(
     stop_owned_service(root, &descriptor);
     assert_service_locks_stably_released(root);
 }
+
+// A source that answers is handed over: its successor takes its place, then
+// the source is told to stop. One that acknowledges the stop and then hangs
+// still runs, so the successor takes authority only once the source's
+// generation lock is free, never because the source stopped answering
+// (#1995). The fixture source acknowledges the stop and closes its socket;
+// the test keeps its generation lock, as the hung process would.
+#[test]
+fn a_successor_takes_authority_only_once_a_source_that_acknowledged_its_stop_is_gone() {
+    let _fixture = process_fixture_lock();
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-hung-source-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temporary.path();
+    let generation = "local-v1-11111111111111111111111111111111";
+    let capabilities = [
+        "agent_checkpoint.binding.ensure",
+        "agent_checkpoint.read",
+        "agent_checkpoint.write",
+    ];
+    let hmux = root.join("hmux");
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    let source = start_backend_fixture(
+        root,
+        generation,
+        Some("dure-control-plane/v28-schedule-retention"),
+        capabilities.to_vec(),
+        Some(&hmux),
+    );
+    write_local_backend_profile(root, generation, &capabilities);
+    let source_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(format!("backend/service.{generation}.lock")))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(source_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let intent = root
+        .join("backend/replacement-intents")
+        .join(format!("{generation}.json"));
+    let profile_generation = || {
+        let catalog: Value =
+            serde_json::from_slice(&fs::read(root.join("backend-profiles.json")).unwrap()).unwrap();
+        catalog["profiles"][0]["expected"]["generation"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
+        .output()
+        .unwrap();
+    let successor = read_descriptor(root);
+    if successor.generation == generation {
+        // Never switched, so the source was never told to stop: stop it here
+        // so the failure below is reported instead of a hang.
+        backend_request(
+            root,
+            &successor,
+            "backend.shutdown",
+            &[],
+            json!({ "schemaVersion": 1 }),
+        );
+    }
+    // The source acknowledged the stop and closed its socket.
+    source.join().unwrap();
+    assert!(
+        is_recovering_output(&refused),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_ne!(successor.generation, generation);
+    assert!(intent.exists());
+    assert_eq!(profile_generation(), generation);
+
+    drop(source_lock);
+    let upgraded = output_with_recovery(&mut cli_command(
+        root,
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(
+        upgraded.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&upgraded.stdout),
+        String::from_utf8_lossy(&upgraded.stderr)
+    );
+    assert!(!intent.exists());
+    assert_eq!(read_descriptor(root).generation, successor.generation);
+    assert_eq!(profile_generation(), successor.generation);
+    stop_owned_service(root, &successor);
+    assert_service_locks_stably_released(root);
+}

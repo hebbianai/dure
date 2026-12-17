@@ -58,12 +58,7 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import {
-  SERVICE_POLL_MS,
-  startedProcess,
-  untilServiceReady,
-  wait,
-} from "./local-backend-service-wait.mjs";
+import { startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
   controlPlaneBuildSequence,
@@ -73,6 +68,7 @@ import {
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
+  sourceGone,
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
@@ -756,7 +752,7 @@ function shutdownBody(descriptor, target) {
   };
 }
 
-async function shutdownOwnedService(descriptor, target) {
+async function shutdownOwnedService(descriptor, target, proof) {
   let deliveryError;
   try {
     const response = await performBackendProfileRequest(
@@ -773,12 +769,10 @@ async function shutdownOwnedService(descriptor, target) {
     if (error instanceof LocalBackendError) throw error;
     deliveryError = error;
   }
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    await wait(SERVICE_POLL_MS);
-    if (!(await pingObservation(descriptor))) return;
+  const answers = () => pingObservation(descriptor);
+  if (!(await sourceGone({ ...proof, generation: descriptor.generation, answers }))) {
+    fail("local_backend_upgrade_rejected", { cause: deliveryError });
   }
-  fail("local_backend_upgrade_rejected", { cause: deliveryError });
 }
 
 function sourceDescriptorFromIntent(intent, root) {
@@ -854,6 +848,7 @@ async function reconcileActivatedReplacement({
   }
   const activated = await confirmActivatedReplacement({
     confirmation,
+    controlPlaneIdentity,
     environment,
     root,
     sourceDescriptor: sourceDescriptorFromIntent(confirmation.intent, root),
@@ -1085,6 +1080,7 @@ async function activateStagedService(
 
 async function confirmActivatedReplacement({
   confirmation,
+  controlPlaneIdentity,
   environment,
   root,
   sourceDescriptor,
@@ -1099,7 +1095,8 @@ async function confirmActivatedReplacement({
     environment,
   );
   try {
-    await shutdownOwnedService(sourceDescriptor, intent.target);
+    const executable = validateControlPlaneIdentity(controlPlaneIdentity, environment).executablePath;
+    await shutdownOwnedService(sourceDescriptor, intent.target, { executable, root, environment });
   } catch (error) {
     if (await pingObservation(activated)) {
       fail("recovering", { cause: error });
@@ -1350,6 +1347,7 @@ async function ensureService(options) {
     }
     return confirmActivatedReplacement({
       confirmation,
+      controlPlaneIdentity,
       environment: options.environment,
       root,
       sourceDescriptor: existingDescriptor,

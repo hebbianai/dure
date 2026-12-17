@@ -26,6 +26,7 @@ import {
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
   replacementIntentForVerifiedDescriptor,
+  sourceGone,
 } from "../cli/lib/local-backend-replacement.mjs";
 import {
   identityFileAuth,
@@ -606,7 +607,7 @@ describe("backend profile selection", () => {
   });
 });
 
-describe("staged activation", () => {
+describe("replacement control plane commands", () => {
   const intent = {
     source: { generation: "local-v1-11111111111111111111111111111111" },
     target: { generation: "local-v1-22222222222222222222222222222222" },
@@ -653,18 +654,49 @@ describe("staged activation", () => {
     ]);
   });
 
+  // The status the control plane exits with while the source still runs.
+  const generationRunning = JSON.parse(
+    readFileSync(
+      new URL("../cli/lib/service-generation-running-status.json", import.meta.url),
+      "utf8",
+    ),
+  );
+
   it("leaves the source in place as recovering when the control plane refuses", () => {
     const root = temporaryRoot();
 
-    // The status the control plane exits with while the source still runs.
-    const generationRunning = JSON.parse(
-      readFileSync(
-        new URL("../cli/lib/service-generation-running-status.json", import.meta.url),
-        "utf8",
-      ),
-    );
     expect(() => activate(root, generationRunning, true)).toThrowError(
       expect.objectContaining({ code: "recovering" }),
     );
+  });
+
+  it("takes a source as gone only once it is silent and the control plane proves its generation lock free", async () => {
+    const root = temporaryRoot();
+    const gone = (status, answers = async () => false) =>
+      sourceGone({
+        answers,
+        executable: controlPlane(root, status),
+        root,
+        generation: intent.source.generation,
+        environment: process.env,
+      });
+
+    await expect(gone(0)).resolves.toBe(true);
+    expect(readFileSync(join(root, "arguments"), "utf8").trim().split("\n")).toEqual([
+      "await-generation-stopped",
+      "--home",
+      root,
+      "--generation",
+      intent.source.generation,
+      "--timeout-ms",
+      "10000",
+    ]);
+    await expect(gone(generationRunning)).resolves.toBe(false);
+    await expect(gone(1)).resolves.toBe(false);
+
+    // A source that keeps answering is never asked about: it has not stopped.
+    rmSync(join(root, "arguments"));
+    await expect(gone(0, async () => true)).resolves.toBe(false);
+    expect(existsSync(join(root, "arguments"))).toBe(false);
   });
 });

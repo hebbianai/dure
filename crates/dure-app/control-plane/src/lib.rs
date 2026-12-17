@@ -225,6 +225,7 @@ use control_plane_build_identity::{
     identity_api_version as control_plane_identity_api_version,
     identity_kind as control_plane_identity_kind, release_version as control_plane_release_version,
 };
+pub use generation_lock::{AwaitGenerationStoppedOptions, await_generation_stopped};
 use hmux_session_inspection::{
     ExpectedHmuxSession, HmuxSessionInspection, HmuxSessionInspectionFailure,
     parse_exact_hmux_session, parse_exact_hmux_session_for_transition,
