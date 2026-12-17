@@ -91,19 +91,47 @@ describe("readMarkTarget", () => {
 });
 
 describe("createReadMarkWriter", () => {
-	it("sends each mark once while it is on its way, and again after it settled", async () => {
-		let settle: () => void = () => undefined;
-		const send = vi.fn(() => new Promise<void>((resolve) => (settle = resolve)));
+	const target = { hubId: "qa-hub", agentId: "agent-a", terminalEpoch: "t", readThrough: 2 };
+	const flush = async () => {
+		for (let i = 0; i < 4; i += 1) await Promise.resolve();
+	};
+
+	it("sends a mark once, and again only past what the computer holds", async () => {
+		let settle: (outcome: { applied: boolean; readThrough: number | null; code: null }) => void =
+			() => undefined;
+		const send = vi.fn(
+			() =>
+				new Promise<{ applied: boolean; readThrough: number | null; code: null }>(
+					(resolve) => (settle = resolve),
+				),
+		);
 		const write = createReadMarkWriter(send);
-		const target = { hubId: "qa-hub", agentId: "agent-a", terminalEpoch: "t", readThrough: 2 };
 		write(target);
 		write(target);
 		write(undefined);
 		expect(send).toHaveBeenCalledTimes(1);
-		settle();
-		await Promise.resolve();
-		await Promise.resolve();
+		// The computer holds more than asked: another window read further.
+		settle({ applied: true, readThrough: 3, code: null });
+		await flush();
 		write(target);
+		write({ ...target, readThrough: 3 });
+		expect(send).toHaveBeenCalledTimes(1);
+		write({ ...target, readThrough: 4 });
+		expect(send).toHaveBeenCalledTimes(2);
+	});
+
+	it("sends again after a failure, and never for an agent the computer keeps no mark of", async () => {
+		const send = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ applied: false, readThrough: null, code: "agent_unknown" });
+		const write = createReadMarkWriter(send);
+		write(target);
+		await flush();
+		write(target);
+		await flush();
+		write({ ...target, readThrough: 5 });
+		write({ ...target, terminalEpoch: "u" });
 		expect(send).toHaveBeenCalledTimes(2);
 	});
 });

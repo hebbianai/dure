@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentResultRead,
+	carriedWatchedCount,
 	resultRead,
 	resultUnread,
 	unconfirmedReadMarks,
@@ -64,16 +65,18 @@ describe("agent read marks", () => {
 			terminalEpoch: "terminal-2",
 			turns: 3,
 		});
-		expect(resultRead(agentResultRead(turns, undefined))).toBe(false);
+		// No mark in this count: the mark says nothing.
+		expect(resultRead(agentResultRead(turns, undefined))).toBeUndefined();
 		expect(resultRead(agentResultRead(turns, { "terminal-2": 3 }))).toBe(true);
 		expect(resultRead(agentResultRead(turns, { "terminal-2": 2 }))).toBe(false);
-		// A mark from an earlier count reads none of this count's turns.
-		expect(resultRead(agentResultRead(turns, { "terminal-1": 9 }))).toBe(false);
+		// A mark from an earlier count says nothing of this count's turns.
+		expect(resultRead(agentResultRead(turns, { "terminal-1": 9 }))).toBeUndefined();
 	});
 
-	it("say nothing without a mark, or of a count with no finished turn nothing was read in", () => {
+	it("say nothing without a mark in the agent's count", () => {
 		expect(resultRead(undefined)).toBeUndefined();
 		expect(resultRead({ terminalEpoch: "terminal-3", turns: 0 })).toBeUndefined();
+		expect(resultRead({ terminalEpoch: "terminal-3", turns: 2 })).toBeUndefined();
 		// Its starting result read: the newest one is read.
 		expect(
 			resultRead({ terminalEpoch: "terminal-3", turns: 0, readThrough: 0 }),
@@ -114,7 +117,26 @@ describe("agent read marks", () => {
 		expect(resultUnread(turns, { "terminal-1": 9 }, undefined)).toBe(false);
 		expect(resultUnread(turns, undefined, "terminal-2")).toBe(true);
 		expect(resultUnread(turns, undefined, "terminal-1")).toBe(false);
-		expect(resultUnread({ ...turns, completed: 0 }, undefined, "terminal-2")).toBe(false);
+		// An unread result carried into a new count before its first turn.
+		expect(resultUnread({ ...turns, completed: 0 }, undefined, "terminal-2")).toBe(true);
 		expect(resultUnread(undefined, { "terminal-2": 0 }, "terminal-2")).toBe(false);
+	});
+
+	it("carry an unread result into a new Host's start, and nothing else", () => {
+		const before = { terminalEpoch: "terminal-1", completed: 3 };
+		const fresh = { terminalEpoch: "terminal-2", completed: 0 };
+		// Unread at the end of the count before: unread in the new one.
+		expect(carriedWatchedCount("terminal-1", undefined, before, fresh)).toBe("terminal-2");
+		expect(carriedWatchedCount(undefined, { "terminal-1": 2 }, before, fresh)).toBe("terminal-2");
+		// Read through its end, or never tracked: nothing carries.
+		expect(carriedWatchedCount("terminal-1", { "terminal-1": 3 }, before, fresh)).toBe("terminal-1");
+		expect(carriedWatchedCount(undefined, undefined, before, fresh)).toBeUndefined();
+		// The same count, or a count already past its start.
+		expect(carriedWatchedCount("terminal-1", undefined, before, { ...before, completed: 4 })).toBe(
+			"terminal-1",
+		);
+		expect(carriedWatchedCount("terminal-1", undefined, before, { ...fresh, completed: 1 })).toBe(
+			"terminal-1",
+		);
 	});
 });

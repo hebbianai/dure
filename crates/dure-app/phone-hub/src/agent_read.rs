@@ -5,8 +5,8 @@
 //!
 //! The mark is the backend's record (`agent_read.mark`), not a field of the
 //! desktop client's Agent record. The host whose backend keeps it raises it
-//! itself ([`AgentReads`]), so a phone's read counts with the app closed, and
-//! it lists the rows it does that for (`mark_read`).
+//! itself ([`AgentReads`]), with or without a screen, and it lists the rows
+//! it does that for (`mark_read`).
 //!
 //! # What is decided here
 //!
@@ -33,14 +33,17 @@ pub trait AgentReads: Send + Sync {
     ) -> HubAgentReadResult;
 }
 
-/// Offers a mark on each row of `catalog` whose box `local` says is this
-/// host's own: its backend keeps those agents' marks.
-pub fn offer(catalog: &mut HubCatalog, local: impl Fn(&str) -> bool) {
+/// Offers a mark, where this host raises marks (`raises`), on each row its
+/// own backend keeps the agent of: a session of the box `local` says is this
+/// host's, or a chat agent the list names as its own backend's (a chat agent
+/// another backend runs is listed on this box too, while a screen is
+/// attached). Every other row is offered none.
+pub fn offer(catalog: &mut HubCatalog, raises: bool, local: impl Fn(&str) -> bool) {
     for session in &mut catalog.sessions {
-        session.mark_read = local(&session.box_id);
+        session.mark_read = raises && local(&session.box_id);
     }
     for chat in &mut catalog.chat_sessions {
-        chat.mark_read = local(&chat.box_id);
+        chat.mark_read = raises && chat.mark_read && local(&chat.box_id);
     }
 }
 
@@ -93,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_offered_on_this_boxs_rows_only() {
+    fn a_mark_is_offered_only_on_the_rows_this_hosts_backend_keeps() {
         let row = |box_id: &str| {
             crate::catalog::entry_from(&crate::test_hub::descriptor(), box_id, "Box", None)
         };
@@ -108,9 +111,33 @@ mod tests {
             ssh_key_answer: false,
         };
         assert!(catalog.sessions.iter().all(|row| !row.mark_read));
-        offer(&mut catalog, |box_id| box_id == "this-laptop");
+        offer(&mut catalog, true, |box_id| box_id == "this-laptop");
         let offered: Vec<_> = catalog.sessions.iter().map(|row| row.mark_read).collect();
         assert_eq!(offered, [true, false]);
+        // A chat agent another backend runs is listed on this box too, as not
+        // this backend's own (`LayoutState::chat_sessions`).
+        let chat = |agent_id: &str, own: bool| dure_hub_protocol::agent_chat::HubChatSession {
+            agent_id: agent_id.into(),
+            provider_id: "claude".into(),
+            display_title: None,
+            presentation: None,
+            box_id: "this-laptop".into(),
+            box_label: "Box".into(),
+            watch: true,
+            mark_read: own,
+        };
+        catalog.chat_sessions = vec![chat("own", true), chat("elsewhere", false)];
+        offer(&mut catalog, true, |box_id| box_id == "this-laptop");
+        let chats: Vec<_> = catalog
+            .chat_sessions
+            .iter()
+            .map(|chat| chat.mark_read)
+            .collect();
+        assert_eq!(chats, [true, false]);
+        // A host that raises no marks offers none.
+        offer(&mut catalog, false, |_| true);
+        assert!(catalog.sessions.iter().all(|row| !row.mark_read));
+        assert!(catalog.chat_sessions.iter().all(|chat| !chat.mark_read));
     }
 
     #[test]

@@ -203,6 +203,27 @@ describe("read marks", () => {
 		);
 	});
 
+	it("keeps a result nobody read unread when a new Host takes over", () => {
+		const store = useAgentAttention.getState();
+		store.applyAttentionResolution({
+			displayStates: { agent: "waiting" },
+			bumps: [{ agentId: "agent", kind: "done" }],
+			consumedArms: [],
+			turns: turns("terminal-1", 2),
+		});
+		expect(isAgentUnread(useAgentAttention.getState(), "agent")).toBe(true);
+		store.applyAttentionResolution({
+			displayStates: { agent: "waiting" },
+			bumps: [],
+			consumedArms: [],
+			turns: turns("terminal-2", 0),
+		});
+		expect(isAgentUnread(useAgentAttention.getState(), "agent")).toBe(true);
+		// Looking at it reads the new Host's starting result.
+		store.ack("agent");
+		expect(isAgentUnread(useAgentAttention.getState(), "agent")).toBe(false);
+	});
+
 	it("takes the backend's marks without lowering any, and knows whose it read", () => {
 		const store = useAgentAttention.getState();
 		store.applyAttentionResolution({

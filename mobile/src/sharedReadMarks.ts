@@ -55,32 +55,60 @@ export function readMarkTargetOf(
 	return view && readMarkTarget(view);
 }
 
-/** Raise the mark on its computer (`MarkAgentReadV1`). Its answer says what
- * the computer holds now; this phone needs none of it. */
-function sendReadMark({ hubId, agentId, terminalEpoch, readThrough }: ReadMarkTarget) {
-	return invoke("hub_mark_agent_read", {
+/** The computer's answer to a mark (`hub_mark_agent_read`). */
+export interface ReadMarkOutcome {
+	readonly applied: boolean;
+	/** The count's mark as the computer holds it now. */
+	readonly readThrough: number | null;
+	/** Why it was not applied: `agent_unknown`, `invalid_request` or
+	 * `unavailable`, or a word a newer computer adds. */
+	readonly code: string | null;
+}
+
+/** Raise the mark on its computer (`MarkAgentReadV1`). */
+function sendReadMark({
+	hubId,
+	agentId,
+	terminalEpoch,
+	readThrough,
+}: ReadMarkTarget): Promise<ReadMarkOutcome> {
+	return invoke<ReadMarkOutcome>("hub_mark_agent_read", {
 		id: hubId,
 		input: { agentId, terminalEpoch, readThrough },
 	});
 }
 
-/** Sends each mark once while it is on its way. */
+/** Refusals asking again cannot change: the computer keeps no mark of the agent. */
+const FINAL_REFUSALS: ReadonlySet<string> = new Set(["agent_unknown", "invalid_request"]);
+
+/** Sends a mark only past what its computer said it holds, once while it is
+ * on its way, and never again for an agent the computer keeps no mark of. A
+ * failed send is sent again the next time the person sees the agent. */
 export function createReadMarkWriter(
-	send: (target: ReadMarkTarget) => Promise<unknown> = sendReadMark,
+	send: (target: ReadMarkTarget) => Promise<ReadMarkOutcome> = sendReadMark,
 ): (target: ReadMarkTarget | undefined) => void {
+	/** What each computer said it holds, by hub, agent and count. */
+	const held = new Map<string, number>();
+	/** The agents a computer keeps no mark of, by hub and agent. */
+	const refused = new Set<string>();
 	const sending = new Set<string>();
 	return (target) => {
 		if (!target) return;
-		const key = JSON.stringify([
-			target.hubId,
-			target.agentId,
-			target.terminalEpoch,
-			target.readThrough,
-		]);
-		if (sending.has(key)) return;
+		const agent = JSON.stringify([target.hubId, target.agentId]);
+		const count = JSON.stringify([target.hubId, target.agentId, target.terminalEpoch]);
+		const key = `${count}\u0000${target.readThrough}`;
+		if (refused.has(agent) || (held.get(count) ?? -1) >= target.readThrough || sending.has(key)) {
+			return;
+		}
 		sending.add(key);
-		// A failure stays this phone's own record; the next sight sends again.
 		void send(target)
+			.then((outcome) => {
+				if (outcome.applied) {
+					held.set(count, Math.max(held.get(count) ?? -1, outcome.readThrough ?? target.readThrough));
+				} else if (outcome.code && FINAL_REFUSALS.has(outcome.code)) {
+					refused.add(agent);
+				}
+			})
 			.catch(() => undefined)
 			.finally(() => sending.delete(key));
 	};

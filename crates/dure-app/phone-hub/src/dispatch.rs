@@ -79,11 +79,9 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
             }
-            if hub.agent_reads.is_some() {
-                agent_read::offer(&mut catalog, |box_id| {
-                    hub.box_route(box_id) == conversation::BoxRoute::Local
-                });
-            }
+            agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 

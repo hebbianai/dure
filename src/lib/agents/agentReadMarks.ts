@@ -101,29 +101,49 @@ export function agentResultRead(
 	};
 }
 
-/** Whether the Agent has a result nobody has read: its newest finished turn
- * is past its count's mark, by its backend or this window. A count nobody
- * has marked counts only once this window watched one of its turns finish
- * (`watchedCount`), so the results agents finished before anyone kept marks
- * never read as unread. */
+/** Whether the person has read the Agent's newest result, by the shared
+ * mark: the one rule the desktop and the phone read it by. Undefined when
+ * the mark says nothing: none was carried, or nobody has marked anything in
+ * the Agent's current count. Each surface then goes by what it saw itself:
+ * this window (`resultUnread`), or the phone's own record. */
+export function resultRead(
+	read: AgentResultRead | undefined,
+): boolean | undefined {
+	if (read?.readThrough === undefined) return undefined;
+	return read.readThrough >= read.turns;
+}
+
+/** Whether the Agent has a result nobody has read, on this desktop. By the
+ * shared mark (`resultRead`) where its count has one; in a count nobody has
+ * marked, only once this window watched one of its turns finish, or carried
+ * one unread into it (`watchedCount`). So the results agents finished before
+ * anyone kept marks never ring. */
 export function resultUnread(
 	turns: AgentTurns | undefined,
 	marks: AgentReadMarks | undefined,
 	watchedCount: string | undefined,
 ): boolean {
 	if (!turns) return false;
-	const readThrough = marks?.[turns.terminalEpoch];
-	if (readThrough !== undefined) return readThrough < turns.completed;
-	return watchedCount === turns.terminalEpoch && turns.completed > 0;
+	const read = resultRead(agentResultRead(turns, marks));
+	return read === undefined ? watchedCount === turns.terminalEpoch : !read;
 }
 
-/** Whether the person has read the Agent's newest result, by the shared
- * mark. Undefined when the mark says nothing: none was carried, or nothing
- * was read in a count with no finished turn, whose result predates it. */
-export function resultRead(
-	read: AgentResultRead | undefined,
-): boolean | undefined {
-	if (!read) return undefined;
-	if (read.readThrough !== undefined) return read.readThrough >= read.turns;
-	return read.turns === 0 ? undefined : false;
+/** The count this window watched a result in, once the Agent's runtime
+ * moved from `previous` to a new count, `next`: an unread result the new
+ * count shows before its first turn is still unread. Otherwise the same. */
+export function carriedWatchedCount(
+	watchedCount: string | undefined,
+	marks: AgentReadMarks | undefined,
+	previous: AgentTurns | undefined,
+	next: AgentTurns,
+): string | undefined {
+	if (
+		!previous ||
+		previous.terminalEpoch === next.terminalEpoch ||
+		next.completed !== 0 ||
+		!resultUnread(previous, marks, watchedCount)
+	) {
+		return watchedCount;
+	}
+	return next.terminalEpoch;
 }

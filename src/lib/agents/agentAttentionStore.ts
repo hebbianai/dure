@@ -6,6 +6,7 @@ import type {
 import {
   type AgentReadMarks,
   type AgentTurns,
+  carriedWatchedCount,
   resultUnread,
   withCarriedReadMark,
   withReadMarks,
@@ -227,27 +228,37 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       if (switchingAccount) next.switchingAccount = switchingAccount;
       if (turns) {
         next.turns = turns;
-        // A new Host shows the result its Agent last finished: read through
-        // the end of the count before, it is read here too.
+        // A new Host shows the result its Agent last finished: read or
+        // unread at the end of the count before, it stays so here.
         let readMarks = s.readMarks;
+        let watchedFinishes = s.watchedFinishes;
         for (const [agentId, counted] of Object.entries(turns)) {
-          const marks = withCarriedReadMark(
+          const before = s.turns[agentId];
+          const watched = carriedWatchedCount(
+            watchedFinishes[agentId],
             readMarks[agentId],
-            s.turns[agentId],
+            before,
             counted,
           );
+          if (watched && watched !== watchedFinishes[agentId]) {
+            watchedFinishes = { ...watchedFinishes, [agentId]: watched };
+          }
+          const marks = withCarriedReadMark(readMarks[agentId], before, counted);
           if (marks && marks !== readMarks[agentId]) {
             readMarks = { ...readMarks, [agentId]: marks };
           }
         }
         if (readMarks !== s.readMarks) next.readMarks = readMarks;
+        if (watchedFinishes !== s.watchedFinishes) {
+          next.watchedFinishes = watchedFinishes;
+        }
       }
       if (bumps.length > 0) {
         const episodes = { ...s.episodes };
         const episodeKinds = { ...s.episodeKinds };
         const episodeIds = { ...s.episodeIds };
         const episodeAt = { ...s.episodeAt };
-        let watchedFinishes = s.watchedFinishes;
+        let watchedFinishes = next.watchedFinishes ?? s.watchedFinishes;
         for (const bump of bumps) {
           // A turn this window watched finish counts as a result in its
           // count even before anyone marks the count.
@@ -270,7 +281,7 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         next.episodeKinds = episodeKinds;
         next.episodeIds = episodeIds;
         next.episodeAt = episodeAt;
-        if (watchedFinishes !== s.watchedFinishes) {
+        if (watchedFinishes !== (next.watchedFinishes ?? s.watchedFinishes)) {
           next.watchedFinishes = watchedFinishes;
         }
       }
