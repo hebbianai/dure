@@ -34,6 +34,7 @@ import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
+import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
@@ -3138,10 +3139,9 @@ async function cmdEnvironmentDoctor(opts) {
 
 async function cmdIntegration(sub, opts) {
   const action = sub || "status";
+  if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail(
-      "Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]",
-    );
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");

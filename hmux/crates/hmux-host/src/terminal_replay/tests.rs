@@ -12,6 +12,7 @@ mod emptied_line;
 mod first_run_prompt;
 mod held_brief;
 mod held_prompts;
+mod hooks_only_provider;
 mod input_while_working;
 mod interrupt_request;
 mod line_reading;

@@ -14,6 +14,7 @@ import {
   ORCHESTRATION_PAYLOAD_NAMES,
   readDureCliIdentity,
 } from "./orchestration-integration-bundle.mjs";
+import { LAUNCH_ORCHESTRATION_PROVIDERS, integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
 export {
   orchestrationPayloadIdentity,
   validateOrchestrationPayloadIdentity,
@@ -35,7 +36,8 @@ const PROVIDERS = Object.freeze({
     hookMatcher: "startup|resume|clear",
   },
 });
-export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze(Object.keys(PROVIDERS));
+/** The providers with Dure's durable inbox, installed or launch-delivered. */
+export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
 const RECEIPT = "install-receipt.json";
 const MCP_NAME = "dure-orchestration";
 const CODEX_BLOCK_BEGIN = "# BEGIN DURE ORCHESTRATION MCP";
@@ -72,6 +74,9 @@ const PUBLIC_RECEIPT_KEYS = new Set([
 
 function selectedProviders(provider) {
   if (provider === undefined) return Object.entries(PROVIDERS);
+  if (LAUNCH_ORCHESTRATION_PROVIDERS.includes(provider)) {
+    throw new Error(`${provider} gets its orchestration integration with each launch Dure makes; there is nothing to install`);
+  }
   if (!Object.hasOwn(PROVIDERS, provider)) throw new Error(`unsupported provider: ${provider}`);
   return [[provider, PROVIDERS[provider]]];
 }
@@ -218,7 +223,7 @@ export function isOrchestrationIntegrationReceipt(receipt) {
     !Array.isArray(receipt) &&
     Object.keys(receipt).length === PUBLIC_RECEIPT_KEYS.size &&
     Object.keys(receipt).every((key) => PUBLIC_RECEIPT_KEYS.has(key)) &&
-    new Set(["codex", "claude"]).has(receipt.provider) &&
+    Object.keys(PROVIDERS).includes(receipt.provider) &&
     new Set(["current", "outdated", "missing", "invalid", "removed"]).has(
       receipt.status,
     ) &&
@@ -700,24 +705,9 @@ function claudeMcpEntry(receipt) {
     ) {
       throw new Error("MCP idle worker receipt is invalid");
     }
-    const integrationReceipt = {
-      schemaVersion: 1,
-      provider: receipt.provider,
-      version: receipt.version,
-      digest: receipt.digest,
-      channel: receipt.channel,
-      capabilities: receipt.capabilities,
-    };
     return {
       type: "stdio",
-      command: worker.executable,
-      args: [
-        "mcp-stdio-relay",
-        "--node", receipt.runtimeExecutable,
-        "--worker", worker.worker,
-        "--catalogue", worker.catalogue,
-        "--receipt-json", JSON.stringify(integrationReceipt),
-      ],
+      ...mcpRelay(worker, receipt.runtimeExecutable, integrationReceiptOf(receipt)),
     };
   }
   return {
