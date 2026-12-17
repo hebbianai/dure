@@ -70,7 +70,10 @@ fn a_write_over_the_draft_waits_for_what_holds_the_keys() {
     // before it reports anything.
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
     replay.observe_direct_agent_launch();
-    replay.expect_first_run_prompt(Instant::now());
+    replay.expect_first_run_prompt(
+        Instant::now(),
+        super::super::first_run_prompt::FirstRunPromptEnd::ProgramStatus,
+    );
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
             AgentRuntimeStateSource::ProcessLifecycle,

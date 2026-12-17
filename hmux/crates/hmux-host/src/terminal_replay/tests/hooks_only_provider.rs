@@ -7,7 +7,7 @@
 //! report, and once it has reported, neither a wake nor guarded input may be
 //! held by the waits that exist for providers with a first-run question or a
 //! typed brief (#1925, #2222; #2364).
-use super::super::first_run_prompt::FIRST_RUN_PROMPT_GRACE;
+use super::super::first_run_prompt::{FIRST_RUN_PROMPT_GRACE, FirstRunPromptEnd};
 use super::*;
 use crate::local_protocol::AgentInputReason;
 
@@ -33,7 +33,7 @@ fn launched(first_run_question: bool) -> (TerminalReplay, Instant) {
     replay.observe_direct_agent_launch();
     let started = Instant::now();
     if first_run_question {
-        replay.expect_first_run_prompt(started);
+        replay.expect_first_run_prompt(started, FirstRunPromptEnd::ProgramStatus);
     }
     replay
         .observe_agent_runtime_state(AgentRuntimeObservation::waiting(

@@ -105,8 +105,8 @@ pub enum AgentInputReason {
     /// which it shows before it reports anything. The Host raises it when the
     /// provider's own state, read where it runs, says the question is still
     /// unanswered, and the provider stays silent through a grace after it
-    /// starts. Its first report or program status ends it. The person
-    /// answers it in the terminal.
+    /// starts. Its program's status at rest or at work ends it (on Windows,
+    /// also its first report). The person answers it in the terminal.
     FirstRunPrompt,
     /// A reason this build does not know yet: read it as a plain input wait.
     #[serde(other)]

@@ -224,7 +224,7 @@ pub const PROVIDER_STATE_ENVIRONMENT_CAPABILITY: &str = "provider_state_environm
 /// (`first_run_prompts`), the launch features its provider asks about once
 /// before it turns them on. The Host reads the provider's own answer where the
 /// provider runs and raises `input_required` with the reason
-/// `first_run_prompt` while the provider is silent behind the question.
+/// `first_run_prompt` while the question may still be on screen.
 /// Launchers send runtimes that predate it the create without the names.
 pub const MANAGED_CREATE_FIRST_RUN_PROMPTS_CAPABILITY: &str = "managed_create_first_run_prompts_v1";
 /// Provider-state mutations may explicitly remove inherited selectors before
