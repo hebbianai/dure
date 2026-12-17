@@ -22,8 +22,26 @@ export interface RemoteSession {
   host_instance_id: string;
   terminal_epoch: string;
   capabilities: string[];
+  /**
+   * The Host's record of an unexpected exit, from a server's own listing or a
+   * computer's hub. Missing from older servers, computers and phones' Rust
+   * halves, from chat-owned agents, and for a stop someone asked for.
+   */
+  failure?: SessionFailure | null;
   /** Rust 쪽에서 계산해 붙인다. `lifecycle`을 프런트에서 다시 해석하지 않는다. */
   ready: boolean;
+}
+
+/**
+ * What the Host recorded when a session's provider exited on its own: only
+ * what the shared needs-person authority reads.
+ */
+interface SessionFailure {
+  code: string;
+  /** The process it describes; an earlier epoch's record says nothing now. */
+  terminal_epoch: string;
+  /** Unix milliseconds, as the Host's decimal string. */
+  occurred_unix_ms: string;
 }
 
 /** Select within a freshly read, exact server/Hub-box catalog, never by display name. */

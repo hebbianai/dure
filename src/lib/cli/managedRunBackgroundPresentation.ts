@@ -3,6 +3,7 @@ import {
 	type AgentRunPresentationWorktree,
 	snapshotAgentRunPresentationWorktree,
 } from "@/lib/agents/agentRunWorkspacePresentation";
+import { ensureRunProject } from "@/lib/agents/runPresentationProject";
 import { presentationSshHostId } from "@/lib/cli/backendPresentationTarget";
 import { inspectManagedRunPresentationBinding } from "@/lib/cli/cliManagedRunPresentation";
 import {
@@ -31,8 +32,7 @@ export interface BackgroundManagedRunPresentationDependencies {
 
 export const backgroundManagedRunPresentationDependencies: BackgroundManagedRunPresentationDependencies = {
 	inspectBinding: inspectManagedRunPresentationBinding,
-	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+	ensureProject: ensureRunProject,
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 };

@@ -451,13 +451,50 @@ pub const DEFAULT_LIST_BUDGET: Duration = Duration::from_secs(12);
 /// I/O error the interrupt produced, because those two mean different things to
 /// the user: one is "this box is slow or wedged", the other is "the connection
 /// broke".
+///
+/// The newest listing is asked first ([`catalog::LISTING_REQUEST_VERSIONS`]).
+/// A gateway that refuses it by version is asked the next one, within what is
+/// left of the same budget; any other answer, another refusal included, is the
+/// listing's answer.
 pub fn list_sessions_within(
     config: SshExecConfig,
     budget: Duration,
 ) -> Result<catalog::CatalogListing, RelayError> {
     let started = Instant::now();
+    newest_served(&catalog::LISTING_REQUEST_VERSIONS, |version| {
+        list_sessions_at(config.clone(), version, started, budget)
+    })
+}
+
+/// Asks at each of `versions` in turn, newest first, until one is not refused
+/// by its version; the last one's answer stands whatever it is.
+fn newest_served<T>(
+    versions: &[u16],
+    mut ask: impl FnMut(u16) -> Result<T, RelayError>,
+) -> Result<T, RelayError> {
+    let (oldest, newer) = versions
+        .split_last()
+        .expect("a listing asks at least one request version");
+    for version in newer {
+        match ask(*version) {
+            Err(RelayError::Catalog(error)) if error.is_version_refusal() => {}
+            answered => return answered,
+        }
+    }
+    ask(*oldest)
+}
+
+/// One listing at `gateway_request_version`, inside what is left of `budget`
+/// since `started`.
+fn list_sessions_at(
+    config: SshExecConfig,
+    gateway_request_version: u16,
+    started: Instant,
+    budget: Duration,
+) -> Result<catalog::CatalogListing, RelayError> {
+    let left = budget.saturating_sub(started.elapsed());
     let mut config = config;
-    config.connect_timeout = config.connect_timeout.min(budget);
+    config.connect_timeout = config.connect_timeout.min(left);
 
     let mut halves = SshExecDialer::open_halves(config).map_err(RelayError::Ssh)?;
     let watchdog = Watchdog::arm(
@@ -476,7 +513,7 @@ pub fn list_sessions_within(
     // closing — and failing there would report a working server as broken. If
     // the read then produces nothing usable, this is the better explanation and
     // it is the one reported.
-    let request = catalog::list_request();
+    let request = catalog::list_request(gateway_request_version);
     let request_failure = halves.writer.write_frame(&request).err();
 
     let listing = read_catalog(&mut halves.reader).map_err(RelayError::Catalog);
@@ -897,7 +934,7 @@ mod tests {
         // bytes are asserted here rather than round-tripped through a
         // deserializer of ours, because the reader is a different codebase and
         // the wire shape is the contract between them.
-        let request = crate::catalog::list_request();
+        let request = crate::catalog::list_request(crate::catalog::LISTING_REQUEST_VERSIONS[0]);
         let (prefix, payload) = request.split_at(4);
         assert_eq!(
             u32::from_be_bytes(prefix.try_into().unwrap()) as usize,
@@ -906,8 +943,45 @@ mod tests {
         );
         assert_eq!(
             std::str::from_utf8(payload).unwrap(),
-            r#"{"gateway_request_version":4,"request":"list_sessions"}"#
+            r#"{"gateway_request_version":17,"request":"list_sessions"}"#
         );
+    }
+
+    /// A gateway that predates the newest listing refuses it by version, and
+    /// only then is the next one asked; any other answer is the listing's.
+    #[test]
+    fn a_listing_steps_down_only_past_a_version_refusal() {
+        fn refused<T>(code: &str) -> Result<T, RelayError> {
+            Err(RelayError::Catalog(crate::catalog::CatalogError::Refused {
+                code: code.into(),
+                message: "no".into(),
+            }))
+        }
+        let mut asked = Vec::new();
+        let answer = newest_served(&[17, 4], |version| {
+            asked.push(version);
+            if version == 17 {
+                refused("unsupported_protocol_version")
+            } else {
+                Ok(version)
+            }
+        });
+        assert_eq!((asked, answer.ok()), (vec![17, 4], Some(4)));
+
+        let mut asked = Vec::new();
+        let answer = newest_served(&[17, 4], |version| {
+            asked.push(version);
+            refused::<u16>("authorization_denied")
+        });
+        assert_eq!(asked, vec![17]);
+        assert_eq!(answer.unwrap_err().code(), "catalog_refused");
+
+        let mut asked = Vec::new();
+        let answer = newest_served(&[17, 4], |version| {
+            asked.push(version);
+            Ok(version)
+        });
+        assert_eq!((asked, answer.ok()), (vec![17], Some(17)));
     }
 
     /// The failure this prevents is a *late* one. A bare base64 body is

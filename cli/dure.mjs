@@ -30,7 +30,7 @@ import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDe
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
-import { sessionExitedError } from "./lib/send-target-exited.mjs";
+import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
@@ -780,10 +780,10 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
             result.error?.message ||
             `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
-    // Only Hmux's own exit verdict, before anything was written, lets a
-    // caller follow the Agent elsewhere; see failDirectInput.
-    const exited = code === "hmux_session_exited" && answer.error.deliveryState === "not_written";
-    return { kind: "failed", failure, ...(exited ? { sessionExited: true } : {}) };
+    // Only Hmux's own verdict, before anything was written, that the Session is
+    // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.
+    const unavailable = hmuxSessionUnavailable(binding.sessionId, answer?.error);
+    return { kind: "failed", failure, ...(unavailable ? { unavailable } : {}) };
   }
   const receiptInvalid = (message) => ({ kind: "failed",
     failure: new SendFailure("hmux_command_input_receipt_invalid", message, { deliveryState: OUTCOME_UNKNOWN }) });
@@ -906,13 +906,12 @@ function delay(milliseconds, signal) {
   });
 }
 
-/** Registry input that Hmux refused because the Session exited is thrown
- * as the shared exited-Session refusal, so `dure send` can follow the Agent
- * to its current Session or name the exited registration. Every other
- * failure is thrown as it is. */
-function failDirectInput(direct, binding) {
-  if (direct.sessionExited) throw sessionExitedError(binding.sessionId);
-  throw direct.failure;
+/** Registry input that Hmux refused, nothing written, because the Session
+ * exited or its Host can't be reached is thrown as the shared refusal of
+ * send-target-session.mjs, so `dure send` can follow the Agent to its current
+ * Session or name the registration it matched. Others are thrown as they are. */
+function failDirectInput(direct) {
+  throw direct.unavailable ?? direct.failure;
 }
 
 /** Terminal input to an exact Session; every failure is a SendFailure. */
@@ -984,7 +983,7 @@ async function sendText(
       if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
         const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
         if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
-        failDirectInput(direct, binding);
+        failDirectInput(direct);
       }
     }
     const srv = loadServer();
@@ -1015,7 +1014,7 @@ async function sendText(
         inspectManagedInputCompatibility().managedInputCompatible
       ) {
         const direct = sendManagedInputDirect(binding, text, enter, null);
-        if (direct.kind !== "success") failDirectInput(direct, binding);
+        if (direct.kind !== "success") failDirectInput(direct);
         return { ...direct.input, unguardedReason: "hmux" };
       }
       throw sendTargetUnavailable("The app server was not found. Reopen or migrate this legacy Hmux binding.");

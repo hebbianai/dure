@@ -16,7 +16,10 @@ import {
 	enterRunPresentationOrder,
 	type RunPresentationTurn,
 } from "@/lib/agents/runPresentationOrder";
-import { resolveRunPresentationProject } from "@/lib/agents/runPresentationProject";
+import {
+	ensureRunProject,
+	resolveRunPresentationProject,
+} from "@/lib/agents/runPresentationProject";
 import {
 	type BackendPresentationTarget,
 	presentationSshHostId,
@@ -59,12 +62,11 @@ export interface StructuredRunPresentationDependencies {
 	): string | WorkerPaneUnplaced | false;
 }
 
-const defaultDependencies: StructuredRunPresentationDependencies = {
+export const structuredRunPresentationDependencies: StructuredRunPresentationDependencies = {
 	windowLabel: () => getCurrentWebviewWindow().label,
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
-	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+	ensureProject: ensureRunProject,
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	resolveReference: resolvePaneById,
@@ -260,7 +262,7 @@ export async function presentStructuredRunInBackground(
 		presentationWorktree?: AgentRunPresentationWorktree;
 		parent?: AgentRunParentRefV1;
 	},
-	dependencies: StructuredRunPresentationDependencies = defaultDependencies,
+	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ): Promise<Agent> {
 	const initial = dependencies.readState();
 	const project = await resolvePresentationProject(
@@ -323,7 +325,7 @@ interface StructuredRunPaneTarget {
 export async function presentStructuredRun(
 	run: DureStructuredAgentRunResultV1,
 	target: StructuredRunPaneTarget,
-	dependencies: StructuredRunPresentationDependencies = defaultDependencies,
+	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ) {
 	const initial = dependencies.readState();
 	requireTargetWindow(target.spaceId, target.windowLabel, dependencies);

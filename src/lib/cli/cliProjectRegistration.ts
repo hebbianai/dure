@@ -10,7 +10,7 @@ export interface CliProjectRegistrationDependencies {
 	state(): {
 		activeSpaceId: string;
 		spaces: Space[];
-		addLocalProject(path: string): Promise<Project>;
+		registerLocalProject(path: string): Promise<Project>;
 		addRemoteProject(hostId: string, path: string): Promise<Project>;
 	};
 }
@@ -41,8 +41,9 @@ function requestText(value: unknown, field: string, maximum: number): string {
 	return value;
 }
 
-/** Project locations are app-wide. The main store uses the same GUI add
- * actions; Space is request context, never a new membership or pane action. */
+/** Project locations are app-wide. A local folder is registered as a Run's is,
+ * without what the app's own Add does for Codex; Space is request context,
+ * never a new membership or pane action. */
 export async function handleCliProjectRegistration(
 	params: Record<string, unknown>,
 	reqId: string,
@@ -61,7 +62,7 @@ export async function handleCliProjectRegistration(
 		}
 		const project =
 			hostId === "local"
-				? await state.addLocalProject(path)
+				? await state.registerLocalProject(path)
 				: await state.addRemoteProject(hostId, path);
 		return {
 			ok: true,

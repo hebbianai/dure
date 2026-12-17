@@ -247,6 +247,52 @@ describe("needsYou", () => {
 		expect(cardsOf([session("crashed", "exited", { ready: false, failure: exitOf("crashed") })])[0].server).toBeUndefined();
 	});
 
+	/** #2014: an agent on one of this phone's own servers, which no computer
+	 * lists, carries the server's exit record in the phone's own listing, and
+	 * a server whose `hmux` predates the record sends none. */
+	it("lists an agent on the phone's own server that exited on its own, from that server's listing", () => {
+		const own = (id: string, failure?: ReturnType<typeof exitOf>) => ({
+			serverId: "srv-1",
+			serverLabel: "Build box",
+			reachable: true,
+			session: {
+				session_id: id,
+				session_name: `Agent ${id}`,
+				workspace_id: "build",
+				session_class: "managed",
+				lifecycle: "exited",
+				provider_id: "claude",
+				runner_principal: "dev",
+				runner_instance: "runner",
+				channel_epoch: "1",
+				host_instance_id: "host",
+				terminal_epoch: `epoch-${id}`,
+				capabilities: [],
+				ready: false,
+				...(failure ? { failure } : {}),
+			},
+		});
+		const phoneOnly: CensusModel = {
+			...model([]),
+			hubs: [],
+			layout: { desktop_order: [], placements: {} },
+			census: [own("crashed", exitOf("crashed")), own("signed-out", exitOf("signed-out", "provider_exited_at_sign_in")), own("older")],
+		};
+		const cards = needsYou(homeRows(phoneOnly, now).rows);
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind, card.server])).toEqual([
+			["crashed", "unexpected_exit", "Build box"],
+			["signed-out", "sign_in_exit", "Build box"],
+		]);
+
+		// A server that stopped answering no longer vouches for what it said:
+		// its remembered row carries no need, as a quiet computer's does not.
+		const quiet = homeRows(
+			{ ...phoneOnly, census: [{ ...own("crashed", exitOf("crashed")), reachable: false }] },
+			now,
+		).rows;
+		expect(quiet.map((view) => [view.row.sessionId, view.need])).toEqual([["crashed", undefined]]);
+	});
+
 	it("leaves out agents that cannot be opened now", () => {
 		expect(cardsOf([session("gone", "blocked", { ready: false })])).toEqual([]);
 		expect(cardsOf([session("offline", "blocked")], false)).toEqual([]);
@@ -584,11 +630,13 @@ describe("the Needs you section on home", () => {
 
 	/** #2014: the person signs in again where the agent runs, so a server's
 	 * agent names the server; one on the computer keeps the computer's words,
-	 * and an exit that needs no sign-in reads the same on both. */
+	 * and an exit that needs no sign-in reads the same on both. The name is
+	 * kept whole with the letters joined to it, and nothing invisible rides
+	 * along in the text a person copies. */
 	it.each([
-		["en", "Exited at sign-in. Sign in again on Build box"],
-		["ko", "로그인 화면에서 종료됨. Build box에서 다시 로그인하세요"],
-	] as const)("names the server an agent signs in again on, in %s", (language, words) => {
+		["en", "Exited at sign-in. Sign in again on build-server-seoul-02", "build-server-seoul-02"],
+		["ko", "로그인 화면에서 종료됨. build-server-seoul-02에서 다시 로그인하세요", "build-server-seoul-02에서"],
+	] as const)("names the server an agent signs in again on, in %s", (language, words, whole) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
 		const onServer = (code: string): Partial<HubProbeSession> => ({
@@ -596,7 +644,7 @@ describe("the Needs you section on home", () => {
 			lifecycle: "exited",
 			terminal_epoch: "epoch-gone",
 			box_id: "build-box",
-			box_label: "Build box",
+			box_label: "build-server-seoul-02",
 			failure: exit(code),
 		});
 		try {
@@ -612,8 +660,17 @@ describe("the Needs you section on home", () => {
 			const ask = (id: string) =>
 				document.querySelector(`[data-needs-you="${id}"] .needs-you__ask`)?.textContent;
 			expect(ask("server-signed-out")).toBe(words);
+			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])
+				expect(ask("server-signed-out")).not.toContain(hidden);
+			const kept = (id: string) =>
+				[...document.querySelectorAll(`[data-needs-you="${id}"] .needs-you__whole`)].map(
+					(node) => node.textContent,
+				);
+			expect(kept("server-signed-out")).toEqual([whole]);
 			expect(ask("server-crashed")).toBe(t("home.needsYou.unexpectedExit"));
+			expect(kept("server-crashed")).toEqual([]);
 			expect(ask("signed-out")).toBe(t("home.needsYou.signInExit"));
+			expect(kept("signed-out")).toEqual([]);
 		} finally {
 			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
 		}

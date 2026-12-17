@@ -444,9 +444,10 @@ it still cannot read them, it sends nothing; retry, or pass `--track` to a targe
 with an inbox (a Chat agent's tracked send reads them too).
 
 After a restart or `runs switch-account`, the app's registry can still list the
-Agent's exited Session until the app re-projects it. `read` and `send` by Agent
-name then follow the Agent's current Session from its backend, with a stderr
-note naming both; `send --json` reports the Session used in `target`.
+Agent's exited Session, or one whose Hmux Host is gone, until the app re-projects
+it. `read` and `send` by Agent name then follow the Agent's current Session from
+its backend, with a stderr note naming both; `send --json` reports the Session
+used in `target`. Without one, the error lists Agents on the same conversation.
 
 Terminal `send` never merges into text a person has typed but not submitted, and
 never answers a question, approval prompt or other dialog the target agent shows
