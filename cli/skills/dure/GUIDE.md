@@ -134,9 +134,8 @@ Agent. Use the exact Agent ID for retries or `project/name` when names repeat.
 Always say which of the two you mean: a plain `dure stop` still removes. From
 January 2027, it keeps the Agent. Until then it refuses an Agent that manages
 others, has an open goal or has unread Messages, and says which. Both act on one
-exact Agent: a name that several Agents share, or `--backend` naming another
-backend than the app lists the Agent on, is refused. To change an Agent's account, use `dure runs switch-account` and don't
-stop it.
+exact Agent, and refuse a name that several Agents share. To change an Agent's
+account, use `dure runs switch-account` and don't stop it.
 The selected Dure app, chosen by `DURE_APP_CHANNEL`, routes each Agent it presents
 to its own backend. A Run the app has not opened, such as a schedule occurrence or
 a headless Run on a remote backend, or any Run on a host without the Dure app, is

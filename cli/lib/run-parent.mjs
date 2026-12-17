@@ -1,4 +1,4 @@
-import { backendProfileId, matchingAgents } from "./client-registry.mjs";
+import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import {
@@ -98,8 +98,7 @@ function registryParentClaim(selector, registry, backend) {
   if (!validSpawnParent(session)) {
     fail("run_parent_not_found", `${selector} has no terminal Session or chat runtime to link to.`);
   }
-  const source = backend?.profile?.transport?.kind === "ssh" ? "ssh" : "local";
-  if (binding.source !== source || binding.hostId !== backendProfileId(backend)) mismatch();
+  if (agentPlacement(agent) !== backendProfileId(backend)) mismatch();
   return validSpawnParentAgent(parentAgent) ? { ...parentAgent, session } : { session };
 }
 

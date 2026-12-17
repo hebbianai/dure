@@ -1264,7 +1264,7 @@ async function cmdRead(query, opts) {
 
 async function writeNativeTranscript(agent, opts) {
   if (opts.backendSpecified) {
-    fail("--backend does not apply to a local native CLI transcript.");
+    fail("--backend does not apply to a native CLI transcript.");
   }
   const {
     agentTranscriptFromProvider,

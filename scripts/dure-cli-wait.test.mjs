@@ -142,6 +142,18 @@ test("resolves a name once even if the registry changes during observation", asy
   expect(querySession.mock.calls.map(([request]) => request.sessionId)).toEqual(["session-1", "session-1"]);
 });
 
+test("waits for a listed Agent on a server through the backend that runs it, and no other", async () => {
+  const registry = { state: "available", agents: [{ id: "agent-1", name: "worker", runtimeBinding: { runtime: "hmux_managed_v1",
+    source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: "devbox", ...hostGeneration() } }] };
+  const wait = (id) => observe([], {
+    args: ["worker"], registry, querySession: sequence([snapshot(), snapshot({ count: "1", revision: "2" })]),
+    backend: { profile: { id, transport: { kind: id === "local" ? "local" : "ssh" } } },
+  }).result;
+  expect(await wait("devbox")).toMatchObject({ state: "completed", target: { sessionId: "session-1" } });
+  await expect(Promise.resolve().then(() => wait("vm-2")).then((report) => report.error?.message ?? ""))
+    .resolves.toContain("exact backend with --backend");
+});
+
 test("run waiting reuses status only and does not imply response or task completion", async () => {
   const completed = succeededNativeReceipt();
   const requestBackend = sequence([
