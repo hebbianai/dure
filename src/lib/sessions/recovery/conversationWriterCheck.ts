@@ -58,6 +58,21 @@ export function conversationWriterSubject(agent: Agent): string | undefined {
 
 const inFlight = new Map<string, Promise<void>>();
 
+/** Agents whose own Resume runs now. The session it starts is theirs, and the
+ * app learns its ID only at the end: an answer meanwhile would take it for
+ * another one's. */
+const resuming = new Map<string, number>();
+
+/** Leaves an Agent's answer alone until the returned function is called. */
+export function pauseConversationWriterChecks(agentId: string): () => void {
+	resuming.set(agentId, (resuming.get(agentId) ?? 0) + 1);
+	return () => {
+		const left = (resuming.get(agentId) ?? 1) - 1;
+		if (left > 0) resuming.set(agentId, left);
+		else resuming.delete(agentId);
+	};
+}
+
 /** Asks once for each session that ended; `again` asks anew, after a refused
  * resume or while a person looks at it (useConversationContinuation). It reads
  * one ledger entry and asks no Host. */
@@ -67,7 +82,7 @@ export function checkConversationWriter(
 	{ readWriter, list } = dependencies,
 ): Promise<void> {
 	const subject = checkSubject(agent);
-	if (!subject) return Promise.resolve();
+	if (!subject || resuming.has(agent.id)) return Promise.resolve();
 	const { key, conversationId, sessionId } = subject;
 	const running = inFlight.get(key);
 	if (running) return running;
@@ -76,6 +91,7 @@ export function checkConversationWriter(
 	}
 	const settle = (next: (last?: ConversationWriterCheck) => ConversationWriterCheck) =>
 		useConversationWriterChecks.setState(({ checks }) => {
+			if (resuming.has(agent.id)) return {};
 			const check = next(checks[key]);
 			return checks[key] === check ? {} : { checks: { ...checks, [key]: check } };
 		});

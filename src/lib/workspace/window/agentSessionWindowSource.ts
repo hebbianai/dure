@@ -308,6 +308,13 @@ export function forgetFollowedSessionWindow(windowLabel: string): void {
 	writeFollowedSessionWindow(windowLabel, undefined);
 }
 
+/** Whom this large window shows, when it followed a conversation there. */
+export function followedSessionWindowAgent(
+	windowLabel: string,
+): string | undefined {
+	return followedSessionWindows()[windowLabel];
+}
+
 /** The label of the large window that followed a conversation to `agentId`. */
 export function followedSessionWindowLabel(agentId: string): string | undefined {
 	return Object.entries(followedSessionWindows()).find(

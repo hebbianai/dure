@@ -29,10 +29,11 @@ pub struct ConversationWriter {
     pub workspace_id: String,
 }
 
-/// Who holds this exact conversation in the ledger under `discovery_root`:
-/// the same answer a second create would be refused with, before anything is
-/// started. It asks no Host. Like every admission, it records the exit of a
-/// holder that has ended.
+/// The running session that holds this exact conversation in the ledger under
+/// `discovery_root`. A create claims the conversation before its session runs,
+/// and a create that failed can leave the claim for its own retry, so a claim
+/// whose create never completed names nobody. It asks no Host. Like every
+/// admission, it records the exit of a holder that has ended.
 fn conversation_writer_in(
     discovery_root: &Path,
     provider_id: &str,
@@ -41,7 +42,16 @@ fn conversation_writer_in(
     let identity = ProviderConversationIdentitySeed::new(provider_id, conversation_id)
         .map_err(|error| error.to_string())?;
     let holder = managed_create_ledger::conversation_writer_holder(discovery_root, &identity, &[])?;
-    Ok(holder.map(|holder| ConversationWriter {
+    let Some(holder) = holder else {
+        return Ok(None);
+    };
+    let running = managed_create_ledger::completed_create_receipt(
+        discovery_root,
+        holder.workspace_id(),
+        holder.session_id(),
+    )?
+    .is_some();
+    Ok(running.then(|| ConversationWriter {
         session_id: holder.session_id().to_string(),
         workspace_id: holder.workspace_id().to_string(),
     }))
@@ -333,13 +343,18 @@ mod tests {
     };
     use hmux_client::ProviderConversationIdentitySeed;
     use hmux_client::{
+        ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, PermissionMode,
         EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion,
         ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
         SessionDescriptor, SessionLifecycle, VersionRange,
     };
 
+    #[cfg(unix)]
     #[test]
-    fn names_the_session_that_holds_a_conversation_before_anything_is_started() {
+    fn names_the_running_session_that_holds_a_conversation() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+
         let root = tempfile::tempdir().unwrap();
         // No ledger was ever written here, and asking writes none.
         assert_eq!(
@@ -350,7 +365,7 @@ mod tests {
 
         let conversation =
             ProviderConversationIdentitySeed::new("claude", "conversation-1").unwrap();
-        let ManagedCreateLedgerState::Prepared(_reservation) =
+        let ManagedCreateLedgerState::Prepared(mut reservation) =
             reserve_with_rehost_recipe_and_conversation(
                 root.path(),
                 "workspace-1",
@@ -364,6 +379,40 @@ mod tests {
         else {
             panic!("the conversation must be free to reserve")
         };
+        // A resume that has not started, or failed to, holds only its claim.
+        assert_eq!(
+            conversation_writer_in(root.path(), "claude", "conversation-1"),
+            Ok(None)
+        );
+
+        // Hmux keeps its discovery folder private, and checks that it is.
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        reservation.checkpoint_pre_spawn_absence().unwrap();
+        reservation
+            .mark_spawn_reserved(ProcessDescriptor {
+                process_id: 101,
+                start_marker: "host-start".into(),
+            })
+            .unwrap();
+        reservation.release_with_barrier_proof().unwrap();
+        let receipt = ManagedCreateReceipt::new(
+            "create-resumed",
+            "session-resumed",
+            "workspace-1",
+            "claude",
+            PermissionMode::Default,
+            root.path(),
+            ManagedCreateOutcome::Created,
+        )
+        .unwrap()
+        .with_generation_fence(
+            ManagedCreateGenerationFence::new("principal-1", "runner-1", 7, "host-1", "terminal-1")
+                .unwrap(),
+        )
+        .unwrap();
+        reservation
+            .complete(serde_json::to_string(&receipt).unwrap())
+            .unwrap();
         assert_eq!(
             conversation_writer_in(root.path(), "claude", "conversation-1"),
             Ok(Some(ConversationWriter {

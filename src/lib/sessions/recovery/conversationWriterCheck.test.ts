@@ -3,6 +3,7 @@ import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures
 import {
 	checkConversationWriter,
 	conversationWriterCheck,
+	pauseConversationWriterChecks,
 	useConversationWriterChecks,
 } from "./conversationWriterCheck";
 
@@ -90,6 +91,26 @@ describe("checkConversationWriter", () => {
 		expect(answer()).toBe("held");
 		readWriter.mockResolvedValue(null);
 		await again();
+		expect(answer()).toBe("clear");
+	});
+
+	it("leaves an Agent alone while its own Resume runs", async () => {
+		let answerRead: (writer: typeof other | null) => void = () => {};
+		const readWriter = vi.fn(
+			() => new Promise<typeof other | null>((resolve) => (answerRead = resolve)),
+		);
+		const list = vi.fn().mockResolvedValue(false);
+		// One read is under way when the person presses Resume.
+		const asked = checkConversationWriter(ended, {}, { readWriter, list });
+		const go = pauseConversationWriterChecks("lead");
+		answerRead(other);
+		await asked;
+		expect(answer()).toBe("checking");
+		await checkConversationWriter(ended, { again: true }, { readWriter, list });
+		expect(readWriter).toHaveBeenCalledOnce();
+		go();
+		readWriter.mockResolvedValue(null);
+		await checkConversationWriter(ended, { again: true }, { readWriter, list });
 		expect(answer()).toBe("clear");
 	});
 

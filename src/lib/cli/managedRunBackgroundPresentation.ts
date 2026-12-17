@@ -29,7 +29,7 @@ export interface BackgroundManagedRunPresentationDependencies {
 	): void;
 }
 
-const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
+export const backgroundManagedRunPresentationDependencies: BackgroundManagedRunPresentationDependencies = {
 	inspectBinding: inspectManagedRunPresentationBinding,
 	ensureProject: (path, hostId) =>
 		useStore.getState().ensureProjectForPath(path, hostId),
@@ -117,7 +117,7 @@ export async function presentManagedRunInBackground(
 		route: AgentRunRoute;
 		presentationWorktree?: AgentRunPresentationWorktree;
 	},
-	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
 ): Promise<Agent> {
 	return presentManagedRunProjectionInBackground(
 		{
@@ -132,7 +132,7 @@ export async function presentManagedRunInBackground(
 
 export async function presentManagedRunProjectionInBackground(
 	request: ManagedRunProjectionInput,
-	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
 ): Promise<Agent> {
 	if (!request.projectPath)
 		throw new Error(

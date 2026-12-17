@@ -167,6 +167,17 @@ describe("withConversationNameMoved", () => {
 		]);
 	});
 
+	it("gives it back by a record of the first version, which names no title", () => {
+		const once = move([lead, resumed], ["lead"], "claude-1");
+		useContinuedConversations.setState({
+			continued: { lead: { nextAgentId: "claude-1" } },
+		});
+		expect(titles(move(once, ["claude-1"], "lead"))).toEqual([
+			"ai quant lead",
+			"ai quant lead (1)",
+		]);
+	});
+
 	it("gives back the name a person gave meanwhile", () => {
 		const once = move([lead, resumed], ["lead"], "claude-1");
 		const boss = renamed(once, "claude-1", "boss");

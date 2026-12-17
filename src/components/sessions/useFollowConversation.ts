@@ -6,7 +6,7 @@ import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
-import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
+import { isKnownContinuation } from "@/lib/sessions/recovery/continuedConversations";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAgentPaneMounted } from "@/lib/workspace/layout/agentPaneLocations";
@@ -66,9 +66,7 @@ export function useFollowConversationInPane(
  * ran again there is news. Mount it per Agent. */
 function useNewSuccessor(agent: Agent): string | undefined {
 	const successor = useCertainSuccessor(agent);
-	const [known, setKnown] = useState(
-		() => agent.id in useContinuedConversations.getState().continued,
-	);
+	const [known, setKnown] = useState(() => isKnownContinuation(agent.id));
 	const running = useStore(
 		(state) =>
 			state.agentActivity[agent.id] !== "exited" &&

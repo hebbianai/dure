@@ -105,6 +105,19 @@ function nameToMove(
 	return undefined;
 }
 
+/** Whether `own` is what `record` says its Agent was left with. One the
+ * first version wrote does not say: there it is `title` with a number. */
+function wasLeftAs(
+	own: string,
+	title: string,
+	record: ContinuedConversationsByEndedAgent[string] | undefined,
+): boolean {
+	if (!record) return false;
+	if (record.passedOn) return own === record.passedOn.leftAs;
+	const number = / \((\d+)\)$/.exec(own)?.[1];
+	return number !== undefined && own === earlierName(title, Number(number));
+}
+
 /** Which name moves to `continuingId`, if any. A conversation keeps the name a
  * person gave it, whatever the Agent that continues it was started as
  * (`claude-1`), and the ended record is left with the next free "name (1)", so
@@ -124,11 +137,7 @@ export function conversationNameMove(
 	// A name a person gave the continuing Agent is its own. What it was left
 	// with when it ended before gives way (A, B, then A again).
 	const own = continuing.displayName?.trim();
-	if (
-		own &&
-		own !== title &&
-		own !== continued[continuingId]?.passedOn?.leftAs
-	) {
+	if (own && own !== title && !wasLeftAs(own, title, continued[continuingId])) {
 		return undefined;
 	}
 	const taken = new Set(

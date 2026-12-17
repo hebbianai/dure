@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { managedAgentFixture } from "@/test/agentFixtures";
+import type { Project } from "@/types";
 import { listContinuingAgent } from "./unlistedContinuation";
 
 const ended = managedAgentFixture({
@@ -8,6 +9,7 @@ const ended = managedAgentFixture({
 	provider: "claude",
 	conversationId: "conversation-1",
 	worktreePath: "/repo/.worktrees/lead",
+	branch: "agent/lead",
 });
 const writer = { sessionId: "session-moved", workspaceId: "workspace-1" };
 const generation = {
@@ -47,10 +49,12 @@ const run = {
 	sessionId: "session-moved",
 };
 
+const project = { id: "app-project", name: "repo", path: "/repo", kind: "local", isRepo: true } as Project;
 const deps = (patch: Partial<Parameters<typeof listContinuingAgent>[3]> = {}) => ({
 	readSessionAgentId: vi.fn().mockResolvedValue("agent-moved"),
 	readAgentRun: vi.fn().mockResolvedValue(run),
 	inspect: vi.fn().mockResolvedValue(runtime),
+	readProjects: () => [project],
 	present: vi.fn().mockResolvedValue(undefined),
 	...patch,
 });
@@ -74,12 +78,54 @@ describe("listContinuingAgent", () => {
 				sessionId: "session-moved",
 				generation,
 				worktree: {
-					kind: "existing_workspace",
-					sourceAgentId: "agent-lead",
+					kind: "existing_checkout",
+					branch: "agent/lead",
 					rootPath: "/repo/.worktrees/lead",
 				},
 			}),
+			project,
 		);
+	});
+
+	it("lists it in the ended Agent's project when the same folder belongs to that one", async () => {
+		const own = { ...project, id: "own", path: "/repo/.worktrees/lead" };
+		const using = deps({ readProjects: () => [own] });
+		expect(
+			await listContinuingAgent(
+				{ ...ended, projectId: "own" },
+				"conversation-1",
+				writer,
+				using as never,
+			),
+		).toBe(true);
+		expect(using.present).toHaveBeenCalledWith(
+			expect.objectContaining({ worktree: { kind: "project_root" } }),
+			own,
+		);
+	});
+
+	it("gives an Agent in another folder no branch of the ended one's", async () => {
+		const using = deps();
+		await listContinuingAgent(
+			{ ...ended, worktreePath: "/repo/.worktrees/other" },
+			"conversation-1",
+			writer,
+			using as never,
+		);
+		expect(using.present).toHaveBeenCalledWith(
+			expect.objectContaining({
+				worktree: expect.objectContaining({ branch: "" }),
+			}),
+			project,
+		);
+	});
+
+	it("takes the ended Agent's own new session for its own", async () => {
+		const using = deps({ readSessionAgentId: vi.fn().mockResolvedValue("agent-lead") });
+		expect(
+			await listContinuingAgent(ended, "conversation-1", writer, using as never),
+		).toBe(true);
+		expect(using.present).not.toHaveBeenCalled();
 	});
 
 	it("registers an Agent without a Run by its runtime", async () => {
@@ -87,12 +133,13 @@ describe("listContinuingAgent", () => {
 		await listContinuingAgent(ended, "conversation-1", writer, using as never);
 		expect(using.present).toHaveBeenCalledWith(
 			expect.objectContaining({ identity: "agent_runtime", agentId: "agent-moved" }),
+			project,
 		);
 	});
 
 	it.each<[string, Parameters<typeof deps>[0]]>([
 		["nobody knows whose session it is", { readSessionAgentId: vi.fn().mockResolvedValue(undefined) }],
-		["it is the ended Agent itself", { readSessionAgentId: vi.fn().mockResolvedValue("agent-lead") }],
+		["the app has no project for it, which only a person adds", { readProjects: () => [{ ...project, path: "/elsewhere" }] }],
 		["the backend records another conversation", { inspect: vi.fn().mockResolvedValue({ ...runtime, providerConversationRef: "conversation-9" }) }],
 		["the backend records another session", { inspect: vi.fn().mockResolvedValue({ ...runtime, sessionId: "session-9" }) }],
 		["its runtime is changing", { inspect: vi.fn().mockResolvedValue({ ...runtime, state: "transitioning" }) }],

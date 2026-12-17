@@ -224,13 +224,17 @@ describe("installConversationContinuationRuntime", () => {
 			useStore.setState({ agentActivity: { lead: "exited" } });
 			await vi.advanceTimersByTimeAsync(0);
 			expect(order).toEqual(["lead"]);
+			// An account move starts its session after this one ended.
+			await vi.advanceTimersByTimeAsync(15_000);
+			expect(order).toEqual(["lead", "lead"]);
+			expect(check).toHaveBeenLastCalledWith(lead, { again: true });
 
 			useStore.setState({
 				agents: [agentOn("again"), resumed],
 				agentActivity: { again: "exited", "claude-1": "waiting" },
 			});
-			await vi.advanceTimersByTimeAsync(0);
-			expect(order).toEqual(["lead"]);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(order).toEqual(["lead", "lead"]);
 		});
 	});
 

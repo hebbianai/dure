@@ -4,21 +4,56 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useState } from "react";
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import { readDesktopVisibilityLease } from "@/lib/workspace/desktop/desktopVisibilityLease";
 import { agentPaneLocations } from "@/lib/workspace/layout/agentPaneLocations";
 import {
 	type AgentSessionSource,
 	agentSessionWindowIsOpen,
+	currentAgentSessionSource,
+	followedSessionWindowAgent,
 	followSessionWindow,
 	subscribeAgentSessionSource,
 } from "@/lib/workspace/window/agentSessionWindowSource";
+import {
+	spaceWindowAccepts,
+	spaceWindowLabel,
+} from "@/lib/workspace/window/windowLabel";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-const paneOwnerIds = (agentId: string) =>
+const panesOf = (agentId: string) =>
 	agentPaneLocations(useStore.getState().layouts)
 		.filter((pane) => pane.agentId === agentId)
-		.map(({ desktopId, panelId }) => `${desktopId}:${panelId}`);
+		.map(({ desktopId, panelId }) => ({
+			desktopId,
+			ownerId: `${desktopId}:${panelId}`,
+		}));
+
+/** The pane another Agent's large window opens from, and the window that shows
+ * it. This window has no panes: the Agent's own window would answer to a pane
+ * that is not there. `near` is where this one was opened from. */
+function sourceOf(agentId: string, near: AgentSessionSource): AgentSessionSource {
+	const [pane] = panesOf(agentId);
+	const space = useStore
+		.getState()
+		.spaces.find(({ id }) => id === pane?.desktopId);
+	const source =
+		pane && space
+			? {
+					windowLabel:
+						spaceWindowAccepts(space, near.windowLabel) &&
+						readDesktopVisibilityLease(near.windowLabel)?.desktopId === space.id
+							? near.windowLabel
+							: spaceWindowLabel(space),
+					paneOwnerId: pane.ownerId,
+				}
+			: { windowLabel: near.windowLabel };
+	// A large window that is open already keeps the source it was opened from.
+	return agentSessionWindowIsOpen(agentId)
+		? currentAgentSessionSource(agentId, source)
+		: source;
+}
 
 /** Whether an Agent is open besides this window and the pane it was opened
  * from, which follows the conversation by itself. An Agent is shown once. */
@@ -28,7 +63,7 @@ export function isAgentOpenElsewhere(
 ): boolean {
 	return (
 		agentSessionWindowIsOpen(agentId) ||
-		paneOwnerIds(agentId).some((owner) => owner !== source.paneOwnerId)
+		panesOf(agentId).some(({ ownerId }) => ownerId !== source.paneOwnerId)
 	);
 }
 
@@ -39,7 +74,10 @@ export function useShownAgentId(
 	openedFor: string,
 	onSource: (source: AgentSessionSource) => void,
 ): readonly [string, (agentId: string) => void] {
-	const [shown, show] = useState(openedFor);
+	// A window whose page was loaded again still shows whom it had followed to.
+	const [shown, show] = useState(
+		() => followedSessionWindowAgent(getCurrentWindow().label) ?? openedFor,
+	);
 	useEffect(() => {
 		if (shown === openedFor) return;
 		const forget = followSessionWindow(getCurrentWindow().label, shown);
@@ -71,10 +109,12 @@ export function useAgentSessionWindowRecovery(
 		showAgent: (agentId) => {
 			const state = useStore.getState();
 			const next = state.agents.find(({ id }) => id === agentId);
+			const { windowLabel, paneOwnerId } = sourceOf(agentId, source);
 			void openAgentSessionWindow(
 				agentId,
 				next && agentTitle(next, state),
-				paneOwnerIds(agentId)[0],
+				paneOwnerId,
+				windowLabel,
 			);
 		},
 		...(source.paneOwnerId ? { signIn: close } : {}),

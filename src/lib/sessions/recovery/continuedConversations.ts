@@ -91,6 +91,19 @@ if (typeof window !== "undefined") {
 	});
 }
 
+/** Whether the app already acted on this Agent's continuation, as far as this
+ * window knows or storage says: a window may not have heard yet of what the
+ * main one wrote, and the main one's own last write may still be on its way. */
+export function isKnownContinuation(endedAgentId: string): boolean {
+	if (endedAgentId in useContinuedConversations.getState().continued) return true;
+	try {
+		const stored = asRecord(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null"));
+		return endedAgentId in normalizeContinued(asRecord(stored?.state)?.continued);
+	} catch {
+		return false;
+	}
+}
+
 /** Records that `nextId` goes on after each of `endedIds`. An Agent that goes
  * on is no longer one that ended, so going back to an earlier Agent leaves no
  * loop. Records of Agents that are gone are dropped, and one whose next Agent

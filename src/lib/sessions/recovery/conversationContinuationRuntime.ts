@@ -30,6 +30,10 @@ const awaitsRunName = (agent: Agent) =>
 	agent.nameSupplied === undefined &&
 	!agent.displayName?.trim();
 
+/** A move to another account ends this session first and starts the next one
+ * after, so an ending this app saw is asked about again with nothing open. */
+const ASK_AGAIN_AFTER_MS = [15_000, 60_000] as const;
+
 /** Moves a conversation's name, and what a person left unsent in it, to the
  * Agent that continues it, once its Host proves that it does. The main window
  * runs this for every Agent, shown or not: `dure ls` and messages read the
@@ -37,7 +41,7 @@ const awaitsRunName = (agent: Agent) =>
  * (useFollowConversation). */
 export function installConversationContinuationRuntime(
 	prove: (agent: Agent) => void = proveContinuation,
-	check: (agent: Agent) => Promise<void> = checkConversationWriter,
+	check: typeof checkConversationWriter = checkConversationWriter,
 ): () => void {
 	let agents: readonly Agent[] = [];
 	let shared: readonly (readonly Agent[])[] = [];
@@ -45,7 +49,27 @@ export function installConversationContinuationRuntime(
 	// what a person looks at asks for itself (useConversationContinuation).
 	let asked = Promise.resolve();
 	const queued = new Set<string>();
-	const checkWriters = (state: ReturnType<typeof useStore.getState>) => {
+	const timers = new Set<ReturnType<typeof setTimeout>>();
+	const askAgain = (ended: Agent) => {
+		for (const after of ASK_AGAIN_AFTER_MS) {
+			const timer = setTimeout(() => {
+				timers.delete(timer);
+				const state = useStore.getState();
+				const agent = state.agents.find(({ id }) => id === ended.id);
+				if (
+					agent?.sessionId === ended.sessionId &&
+					continuingAgents(state, agent.id).length === 0
+				) {
+					asked = asked.then(() => check(agent, { again: true }));
+				}
+			}, after);
+			timers.add(timer);
+		}
+	};
+	const checkWriters = (
+		state: ReturnType<typeof useStore.getState>,
+		seenEnding: boolean,
+	) => {
 		const { checks } = useConversationWriterChecks.getState();
 		for (const agent of state.agents) {
 			if (
@@ -59,6 +83,7 @@ export function installConversationContinuationRuntime(
 			if (queued.has(ending)) continue;
 			queued.add(ending);
 			asked = asked.then(() => check(agent));
+			if (seenEnding) askAgain(agent);
 		}
 	};
 	const run = () => {
@@ -98,12 +123,14 @@ export function installConversationContinuationRuntime(
 		}
 	};
 	run();
-	checkWriters(useStore.getState());
+	checkWriters(useStore.getState(), false);
 	const stops = [
 		useStore.subscribe((state, previous) => {
 			// A session that ends is when its conversation may have gone on in
 			// one this app does not list.
-			if (state.agentActivity !== previous.agentActivity) checkWriters(state);
+			if (state.agentActivity !== previous.agentActivity) {
+				checkWriters(state, true);
+			}
 			if (
 				state.agents !== previous.agents ||
 				state.agentActivity !== previous.agentActivity ||
@@ -118,5 +145,6 @@ export function installConversationContinuationRuntime(
 	];
 	return () => {
 		for (const stop of stops) stop();
+		for (const timer of timers) clearTimeout(timer);
 	};
 }

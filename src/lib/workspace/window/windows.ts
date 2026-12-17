@@ -392,11 +392,12 @@ export async function openAgentSessionWindow(
 	agentId: string,
 	title?: string,
 	sourcePaneOwnerId?: string,
+	sourceWindowLabel = getCurrentWindow().label,
 ) {
   const ownLabel = agentSessionWindowLabel(agentId);
 	const source = {
 		windowLabel: normalizeAgentSessionSourceWindowLabel(
-			getCurrentWindow().label,
+			sourceWindowLabel,
 		),
 		paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
 	};

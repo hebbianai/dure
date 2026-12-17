@@ -86,6 +86,7 @@ const mocks = vi.hoisted(() => ({
 	startWindowSync: vi.fn(() => vi.fn()),
 	setAgentSessionSourceOpen: vi.fn(),
 	agentSessionWindowIsOpen: vi.fn((_agentId: string) => false),
+	followedSessionWindowAgent: vi.fn((_label: string): string | undefined => undefined),
 	forgetFollowed: vi.fn(),
 	followSessionWindow: vi.fn((_label: string, _agentId: string) => mocks.forgetFollowed),
 	openAgentSessionWindow: vi.fn(async () => {}),
@@ -367,6 +368,7 @@ vi.mock("@/lib/workspace/window/agentSessionWindowSource", () => ({
 	setAgentSessionSourceOpen: mocks.setAgentSessionSourceOpen,
 	agentSessionWindowIsOpen: mocks.agentSessionWindowIsOpen,
 	followSessionWindow: mocks.followSessionWindow,
+	followedSessionWindowAgent: mocks.followedSessionWindowAgent,
 	publishAgentSessionRuntimeState: mocks.publishAgentSessionRuntimeState,
 	subscribeAgentSessionSource: mocks.subscribeAgentSessionSource,
 }));
@@ -1671,6 +1673,7 @@ describe("AgentSessionWindowRoot", () => {
 			});
 			mocks.conversationWriter.mockReset().mockResolvedValue(null);
 			mocks.agentSessionWindowIsOpen.mockReset().mockReturnValue(false);
+			mocks.followedSessionWindowAgent.mockReset().mockReturnValue(undefined);
 			useContinuationProofs.setState({ proofs: {} });
 			useContinuedConversations.setState({ continued: {} });
 			useContinuedConversationNotes.setState({ agentIds: new Set() });
@@ -1710,6 +1713,17 @@ describe("AgentSessionWindowRoot", () => {
 			expect(mocks.close).not.toHaveBeenCalled();
 		});
 
+		it("still shows whom it followed to after its page was loaded again", async () => {
+			useStore.setState({
+				agents: [lead, resumed],
+				agentActivity: { lead: "exited", "claude-1": "waiting" },
+			});
+			mocks.followedSessionWindowAgent.mockReturnValue("claude-1");
+			open();
+			await act(async () => {});
+			expect(shown()).toBe("session-claude-1");
+		});
+
 		it("shows its first Agent again when that one is asked for", async () => {
 			open();
 			await end(resumed);
@@ -1725,7 +1739,10 @@ describe("AgentSessionWindowRoot", () => {
 		});
 
 		it.each([
-			["a pane", () => useStore.setState({ layouts: { "space-2": pane("pane-9", "claude-1") } })],
+			["a pane", () => useStore.setState({
+				spaces: [{ id: "space-2", name: "Other" }] as never,
+				layouts: { "space-2": pane("pane-9", "claude-1") },
+			})],
 			["a large window", () => mocks.agentSessionWindowIsOpen.mockReturnValue(true)],
 		])("names the Agent instead when %s shows it already", async (where, arrange) => {
 			arrange();
@@ -1742,6 +1759,8 @@ describe("AgentSessionWindowRoot", () => {
 				"claude-1",
 				expect.any(String),
 				where === "a pane" ? "space-2:pane-9" : undefined,
+				// The window that shows that pane, never this one.
+				"main",
 			);
 		});
 

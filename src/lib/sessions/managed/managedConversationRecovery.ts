@@ -1,5 +1,4 @@
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
-import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
 import type { ManagedCreateDiagnostics } from "@/lib/hmux/managed/managedRefreshTiming";
 import {
 	isClosedManagedSourceLineage,
@@ -7,7 +6,10 @@ import {
 } from "@/lib/sessions/managed/managedClosedLineageWake";
 import { resumeExactManagedAgentPane } from "@/lib/sessions/managed/managedExactConversationResume";
 import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedRecoveryDiagnostics";
-import { checkConversationWriter } from "@/lib/sessions/recovery/conversationWriterCheck";
+import {
+	checkConversationWriter,
+	pauseConversationWriterChecks,
+} from "@/lib/sessions/recovery/conversationWriterCheck";
 import { useStore } from "@/store";
 
 type RecoveryReceipt =
@@ -54,11 +56,6 @@ export async function recoverManagedConversationPane(
 				diagnostics,
 			);
 		} catch (cause) {
-			if (agent && isConversationHeldElsewhere(cause)) {
-				// The refusal is news about who holds the conversation: every
-				// surface of this Agent reads that answer instead of retrying.
-				void checkConversationWriter(agent, { again: true });
-			}
 			if (!isClosedManagedSourceLineage(cause)) {
 				recordManagedRecoveryFailure("exact_resume", agentId, cause);
 				throw cause;
@@ -82,9 +79,17 @@ export async function recoverManagedConversationPane(
 		}
 	})();
 	inFlight.set(key, recovery);
+	const resumeChecks = pauseConversationWriterChecks(agentId);
+	let resumed = false;
 	try {
-		return await recovery;
+		const receipt = await recovery;
+		resumed = true;
+		return receipt;
 	} finally {
 		if (inFlight.get(key) === recovery) inFlight.delete(key);
+		resumeChecks();
+		// A refusal can be news about who holds the conversation: every surface
+		// of this Agent reads that answer.
+		if (agent && !resumed) void checkConversationWriter(agent, { again: true });
 	}
 }

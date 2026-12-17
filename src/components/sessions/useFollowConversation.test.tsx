@@ -362,6 +362,22 @@ describe("a Work column whose conversation moved", () => {
 		});
 	});
 
+	it("reads what another window wrote about it", async () => {
+		localStorage.setItem(
+			"agent-ide-continued-conversations",
+			JSON.stringify({
+				state: { continued: { lead: { nextAgentId: "claude-1" } } },
+				version: 1,
+			}),
+		);
+		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		renderHook(() => useFollowConversationInWork(lead));
+		continueIt();
+		await act(async () => {});
+		expect(useWorkViewStore.getState().selected).toBe("lead");
+		localStorage.clear();
+	});
+
 	it("leaves a person with an ended record the app moved on from before", async () => {
 		// Opened from the Ended list, or restored as they left it at a relaunch:
 		// nothing has been observed yet when the column mounts.
