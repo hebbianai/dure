@@ -65,6 +65,7 @@ export function useStructuredTerminalViewportTransport({
 	presentationRole,
 	hasRetainedInteraction,
 	recoveryAdmission,
+	ensureSession,
 	onAttachPhase,
 	onAttached,
 	onEvent,
@@ -143,6 +144,8 @@ export function useStructuredTerminalViewportTransport({
 	const onAttachmentRetiredRef = useRef(onAttachmentRetired);
 	const onSurfaceRetirementRef = useRef(onSurfaceRetirement);
 	const onAttachPhaseRef = useRef(onAttachPhase);
+	const ensureSessionRef = useRef(ensureSession);
+	ensureSessionRef.current = ensureSession;
 	onAttachedRef.current = onAttached;
 	onEventRef.current = onEvent;
 	onSessionMetadataRef.current = onSessionMetadata;
@@ -703,8 +706,10 @@ export function useStructuredTerminalViewportTransport({
 			}
 			return true;
 		};
-		const attach = () => {
+		const attach = async () => {
 			if (!attachmentLive || !isCurrentAttachment(attachment)) return;
+			// A start rebinds the pane to the generation it made; that attaches.
+			if (await ensureSessionRef.current?.()) return;
 			const attachStartedAt = performance.now();
 			reportAttachPhase?.({
 				phase: "invoke_started",

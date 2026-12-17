@@ -95,6 +95,7 @@ export function StructuredTerminalView({
 	onStructuredSurfaceRetirement,
 	onAttachRecoveryPresentationChange,
 	attachRecovery,
+	ensureSession,
 }: StructuredTerminalViewProps) {
 	const workspaceId =
 		"workspaceId" in binding ? binding.workspaceId : undefined;
@@ -254,6 +255,7 @@ export function StructuredTerminalView({
 		presentationRole,
 		hasRetainedInteraction,
 		recoveryAdmission,
+		ensureSession,
 		onAttachPhase: recordTerminalAttachPhase,
 		onAttached,
 		onEvent: onTerminalEvent,

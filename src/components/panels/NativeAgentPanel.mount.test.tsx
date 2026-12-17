@@ -27,7 +27,11 @@ import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecove
 import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { requestManagedRecovery } from "@/lib/workspace/pane/paneMenuSignals";
-import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import {
+	agentFixture,
+	managedBindingFixture,
+	stopFenceFixture,
+} from "@/test/agentFixtures";
 import type { Agent, SshHostConfig } from "@/types";
 import { publishConversationTitle } from "@/lib/agents/chat/conversationPresentationState";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
@@ -43,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 	providerInputInspect: vi.fn(),
 	terminalProviderHints: [] as Array<"codex" | "claude" | undefined>,
 	terminalInputDisabled: [] as boolean[],
+	terminalEnsureSessions: [] as Array<(() => Promise<boolean>) | undefined>,
 	terminalRecoveryVisible: false,
 	terminalError: undefined as string | undefined,
 	terminalRecoveryPresentationChange: undefined as
@@ -98,6 +103,7 @@ vi.mock("@/lib/hmux/identity/exactHmuxSessionInspection", () => ({
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	ensureManagedAgentRuntime: mocks.ensureLocal,
+	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
 }));
 vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
 	ensureRemoteManagedAgentRuntime: mocks.ensureRemote,
@@ -213,9 +219,11 @@ vi.mock("@/components/terminal/TerminalView", () => ({
 		inputDisabled?: boolean;
 		onAttachRecoveryPresentationChange?: (visible: boolean) => void;
 		providerHint?: "codex" | "claude";
+		ensureSession?: () => Promise<boolean>;
 	}) => {
 		mocks.splitHandler = props.onSplit;
 		mocks.terminalProviderHints.push(props.providerHint);
+		mocks.terminalEnsureSessions.push(props.ensureSession);
 		mocks.terminalInputDisabled.push(props.inputDisabled ?? false);
 		mocks.terminalRecoveryPresentationChange =
 			props.onAttachRecoveryPresentationChange;
@@ -392,6 +400,9 @@ function mountedAgent(index: number): Agent {
 						workspaceId,
 						createIdempotencyKey: `create-${index}`,
 						commandBridgeNonce: `bridge-${index}`,
+						// A mounted SSH session was created: its Host generation is
+						// committed.
+						stopFence: stopFenceFixture(),
 					},
 	});
 }
@@ -463,6 +474,7 @@ describe("NativeAgentPanel mount", () => {
 		}));
 		mocks.terminalProviderHints.length = 0;
 		mocks.terminalInputDisabled.length = 0;
+		mocks.terminalEnsureSessions.length = 0;
 		mocks.terminalRecoveryVisible = false;
 		mocks.terminalError = undefined;
 		mocks.terminalRecoveryPresentationChange = undefined;
@@ -777,12 +789,49 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.terminalProviderHints).toEqual(
 			agents.map((agent) => agent.provider),
 		);
+		expect(mocks.terminalEnsureSessions).toEqual(agents.map(() => undefined));
 		expect(mocks.inspectExact).not.toHaveBeenCalled();
 		expect(mocks.ensureLocal).not.toHaveBeenCalled();
 		expect(mocks.ensureRemote).not.toHaveBeenCalled();
 		expect(mocks.workflowInspect).not.toHaveBeenCalled();
 		expect(mocks.workflowRebind).not.toHaveBeenCalled();
 		expect(mocks.providerInputInspect).not.toHaveBeenCalled();
+	});
+
+	it("hands its terminal the start of an SSH session that was never created", async () => {
+		const created = mountedAgent(1);
+		if (created.runtimeBinding?.source !== "ssh") throw new Error("ssh fixture");
+		const { stopFence: _committed, ...neverCreatedBinding } =
+			created.runtimeBinding;
+		const agent = { ...created, runtimeBinding: neverCreatedBinding };
+		useStore.setState({ agents: [agent] });
+		mocks.ensureRemote.mockResolvedValueOnce({
+			agent,
+			sessionId: agent.sessionId,
+			workspaceId: neverCreatedBinding.workspaceId,
+			idempotencyKey: neverCreatedBinding.createIdempotencyKey,
+		});
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		const ensureSession =
+			mocks.terminalEnsureSessions[mocks.terminalEnsureSessions.length - 1];
+		expect(ensureSession).toBeTypeOf("function");
+		expect(mocks.ensureRemote).not.toHaveBeenCalled();
+
+		await expect(ensureSession?.()).resolves.toBe(true);
+		expect(mocks.ensureRemote).toHaveBeenCalledExactlyOnceWith(agent, {
+			columns: 120,
+			rows: 30,
+		});
+		expect(mocks.ensureLocal).not.toHaveBeenCalled();
 	});
 
 	it("uses the live terminal title as the native Agent Dockview title", () => {

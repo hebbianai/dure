@@ -45,6 +45,10 @@ import {
   cancelDeferredCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
+import {
+  managedAgentAwaitsFirstStart,
+  startManagedAgentFirstSession,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
@@ -626,6 +630,13 @@ export function NativeAgentPanel({
                 sessionId={agent.sessionId}
                 providerHint={agent.provider}
                 attachRecovery={attachRecovery}
+                // Opening the pane (Resume) or Reconnect starts a session that
+                // was never created, the way Add Agent's Try again does.
+                ensureSession={
+                  managedAgentAwaitsFirstStart(agent)
+                    ? () => startManagedAgentFirstSession(agent.id)
+                    : undefined
+                }
                 largeView={{
                   agentId: agent.id,
                   sourceWindowLabel: getCurrentWebviewWindow().label,
