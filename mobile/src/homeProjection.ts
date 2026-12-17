@@ -53,7 +53,7 @@ import { hostGroupId } from "./hostAccounts";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
-import type { HubProbeSession } from "./ipc";
+import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
 export interface HomeRow extends SpacesFacetSource {
@@ -340,9 +340,9 @@ export function recentlyFinished(
  * The Host's record of this session's unexpected exit, if it describes the
  * process running now. The shared authority makes that call
  * (`currentEpochFailure`); the session and workspace are the row's own, since
- * the computer copied the record from the same session.
+ * the server or the computer copied the record from the same session.
  */
-function currentFailure(session: HubProbeSession): NeedsPersonFailure | undefined {
+function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined {
 	const failure = session.failure;
 	if (!failure) return undefined;
 	return currentEpochFailure({
@@ -516,6 +516,13 @@ function homeViews(
 			const failure = failures.has(key) ? undefined : currentFailure(session);
 			if (failure) failures.set(key, failure);
 		}
+	}
+	// A server's own record, for a row this phone's SSH listing brings while
+	// that server answers; a computer's word above comes first.
+	for (const { key, source } of rows) {
+		if (source.kind !== "ssh" || !source.reachable || failures.has(key)) continue;
+		const failure = currentFailure(source.session);
+		if (failure) failures.set(key, failure);
 	}
 	const views = rows.map((row): HomeRow => {
 		const source = row.source;

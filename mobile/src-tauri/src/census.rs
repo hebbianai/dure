@@ -553,6 +553,7 @@ mod tests {
             host_instance_id: "host-1".to_string(),
             terminal_epoch: "term-1".to_string(),
             capabilities: Vec::new(),
+            failure: None,
         }
         .into()
     }
