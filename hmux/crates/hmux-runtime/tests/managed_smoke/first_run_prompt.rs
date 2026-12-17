@@ -110,23 +110,55 @@ fn a_silent_provider_on_an_unanswered_account_waits_on_the_person_until_it_speak
     fixture.stop("first-run-unanswered");
 }
 
-/// No false raise: an account that already said yes, or a provider that
-/// reports its start within the grace, never waits on the person.
+/// No false raise: an account that already said yes, or a program that
+/// comes to its prompt within the grace, never waits on the person.
 #[test]
-fn an_answered_account_or_a_provider_that_speaks_first_is_never_raised() {
+fn an_answered_account_or_a_program_at_its_prompt_is_never_raised() {
     let answered = tempfile::tempdir().unwrap();
     fs::write(answered.path().join(".claude.json"), YES).unwrap();
     let quiet = code_mode_launch("first-run-answered", answered.path());
 
     let unanswered = tempfile::tempdir().unwrap();
-    let speaking = code_mode_launch("first-run-speaking", unanswered.path());
-    speaking.report_waiting_with_identity(None);
+    let prompt = code_mode_launch("first-run-prompt", unanswered.path());
+    answer(&prompt, "answer", "ANSWERED");
 
     thread::sleep(GRACE + Duration::from_secs(3));
     assert_ne!(wait_of(&quiet), RAISED, "an answered account");
-    assert_ne!(wait_of(&speaking), RAISED, "a provider that spoke first");
+    assert_ne!(wait_of(&prompt), RAISED, "a program at its prompt");
     quiet.stop("first-run-answered");
-    speaking.stop("first-run-speaking");
+    prompt.stop("first-run-prompt");
+}
+
+/// A start report that comes while the question still shows, as an early
+/// session start would (#2398), is no proof the question is gone: the Host
+/// raises the wait after the grace, holds the brief and a `dure send` well
+/// past the grace and through the person's slow answer, and lets them go
+/// only once the program reports its status, the brief first.
+#[test]
+fn an_early_start_report_does_not_end_the_questions_hold() {
+    let account = tempfile::tempdir().unwrap();
+    let fixture = code_mode_launch("first-run-early-report", account.path());
+    wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
+    fixture.report_waiting_with_identity(None);
+
+    let mut surface = fixture.surface();
+    assert!(matches!(
+        surface
+            .send_or_hold_fresh_agent_prompt_confirmed("the brief".into(), Duration::from_secs(1))
+            .unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    let _ = surface.detach();
+    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+    wait_until_raised(&fixture, true, GRACE + Duration::from_secs(4));
+    assert!(
+        send_finished.try_recv().is_err(),
+        "the send still waits past the grace"
+    );
+
+    answer(&fixture, "answer", "ANSWERED");
+    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    fixture.stop("first-run-early-report");
 }
 
 /// A `dure send` while the question shows: its draft-guarded write waits
