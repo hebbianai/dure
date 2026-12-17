@@ -4,7 +4,7 @@ import { asRecord } from "@/lib/payloadGuards";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 
 /** One continuation this app has acted on. */
-export interface ContinuedConversation {
+interface ContinuedConversation {
 	/** The Agent that went on. */
 	readonly nextAgentId: string;
 	/** Its name had not been read from its backend yet, so none moved. */
