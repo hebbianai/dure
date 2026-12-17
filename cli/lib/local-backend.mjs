@@ -65,6 +65,7 @@ import {
   wait,
 } from "./local-backend-service-wait.mjs";
 import {
+  activateStagedTarget,
   controlPlaneBuildSequence,
   descriptorRecordsInstallation,
   descriptorRecordsPayload,
@@ -1037,6 +1038,10 @@ async function activateStagedService(
   ) {
     fail("recovering");
   }
+  // A source that answers is stopped after the switch; one that does not must
+  // already be gone (activateStagedTarget).
+  const requireSourceStopped =
+    !alreadyActivated && !(await pingObservation(sourceDescriptor));
   const candidate = alreadyActivated
     ? null
     : readCandidateDescriptor(root, targetDescriptor.generation);
@@ -1057,44 +1062,20 @@ async function activateStagedService(
   ) {
     fail("local_backend_descriptor_changed");
   }
-  const executable = validateControlPlaneIdentity(
-    replacementIntent.target.controlPlaneIdentity,
+  activateStagedTarget({
+    executable: validateControlPlaneIdentity(
+      replacementIntent.target.controlPlaneIdentity,
+      environment,
+    ).executablePath,
+    root,
+    intent: replacementIntent,
+    requireSourceStopped,
     environment,
-  ).executablePath;
-  const activation = spawnSync(
-    executable,
-    [
-      "activate-staged",
-      "--home",
-      root,
-      "--source-generation",
-      replacementIntent.source.generation,
-      "--target-generation",
-      replacementIntent.target.generation,
-    ],
-    {
-      encoding: "utf8",
-      env: environment,
-      maxBuffer: MAX_DESCRIPTOR_BYTES,
-      timeout: 5_000,
-      windowsHide: true,
-    },
-  );
+  });
   validateControlPlaneIdentity(
     replacementIntent.target.controlPlaneIdentity,
     environment,
   );
-  if (activation.error || activation.status !== 0) {
-    const detail = activation.stderr?.trim() ?? "";
-    fail("recovering", {
-      cause:
-        activation.error ??
-        new Error(
-          detail ||
-            `control-plane activation exited with status ${activation.status}`,
-        ),
-    });
-  }
   const activated = readDescriptor(root);
   if (!isDeepStrictEqual(activated, targetDescriptor)) {
     fail("local_backend_descriptor_changed");
@@ -1311,7 +1292,8 @@ async function ensureService(options) {
       return existingDescriptor;
     }
     // An owner of this build that does not answer restarts where it is
-    // installed; only an activation puts another installation in its place.
+    // installed; only an activation puts another installation in its place,
+    // and only once that owner's process is gone (activateStagedService).
     if (
       !observation &&
       (reuseCompatible ||

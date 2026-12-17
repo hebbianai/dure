@@ -34,7 +34,7 @@ enum Command {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -117,11 +117,13 @@ fn parse_args() -> Command {
         let mut home = None;
         let mut source_generation = None;
         let mut target_generation = None;
+        let mut require_source_stopped = false;
         while let Some(argument) = arguments.next() {
             match argument.as_str() {
                 "--home" => home = arguments.next().map(PathBuf::from),
                 "--source-generation" => source_generation = arguments.next(),
                 "--target-generation" => target_generation = arguments.next(),
+                "--require-source-stopped" => require_source_stopped = true,
                 _ => usage(),
             }
         }
@@ -129,6 +131,7 @@ fn parse_args() -> Command {
             home: home.unwrap_or_else(|| usage()),
             source_generation: source_generation.unwrap_or_else(|| usage()),
             target_generation: target_generation.unwrap_or_else(|| usage()),
+            require_source_stopped,
         });
     }
     if command == "gateway" {

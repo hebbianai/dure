@@ -94,3 +94,164 @@ fn an_owner_that_does_not_answer_keeps_its_place_against_another_installation() 
     );
     stop_owned_service(root, &owner);
 }
+
+// An activation from another installation puts its own backend in place of
+// the recorded owner. An owner that does not answer can't be handed over, so
+// the activation waits until its process is gone (#1995): its generation lock
+// is the proof. Before, it published the successor and left the owner running
+// beside it.
+#[test]
+fn an_activation_waits_until_an_owner_that_does_not_answer_is_gone() {
+    let _fixture = process_fixture_lock();
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unanswered-activation-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temporary.path();
+    let hmux = root.join("hmux");
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+    let boot = output_with_recovery(&mut cli_command(
+        root,
+        &hmux,
+        &["backend", "reconcile", "--json"],
+    ));
+    assert!(
+        boot.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&boot.stdout),
+        String::from_utf8_lossy(&boot.stderr)
+    );
+    let owner = read_descriptor(root);
+    let recorded = fs::read(root.join("backend/control-plane.json")).unwrap();
+    let other_release = root.join("other-release");
+    fs::create_dir(&other_release).unwrap();
+    let other_control_plane = other_release.join("dure-control-plane");
+    copy_fixture_executable(
+        env!("CARGO_BIN_EXE_dure-control-plane"),
+        &other_control_plane,
+    );
+    let hidden_socket = owner.socket_path.with_extension("hidden");
+    fs::rename(&owner.socket_path, &hidden_socket).unwrap();
+
+    let refused = command_with_control_plane(
+        root,
+        &hmux,
+        &other_control_plane,
+        &["backend", "activate", "--json"],
+    );
+    assert!(
+        is_recovering_output(&refused),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        fs::read(root.join("backend/control-plane.json")).unwrap(),
+        recorded
+    );
+    assert!(unsafe { libc::kill(owner.process_id, 0) } == 0);
+    assert!(locked_service_generations(root).contains(&owner.generation));
+
+    // Once the owner answers, the activation hands it over, and the staged
+    // backend the refused attempt left takes its place.
+    fs::rename(&hidden_socket, &owner.socket_path).unwrap();
+    let activated = command_with_control_plane(
+        root,
+        &hmux,
+        &other_control_plane,
+        &["backend", "activate", "--json"],
+    );
+    assert!(
+        activated.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&activated.stdout),
+        String::from_utf8_lossy(&activated.stderr)
+    );
+    let successor = read_descriptor(root);
+    assert_ne!(successor.generation, owner.generation);
+    wait_owned_service_exit(&owner);
+    assert_eq!(
+        locked_service_generations(root),
+        vec![successor.generation.clone()]
+    );
+    stop_owned_service(root, &successor);
+    assert_service_locks_stably_released(root);
+}
+
+// A CLI of a newer build replaces an older build's backend by itself. One
+// that does not answer is replaced only while nothing holds its generation
+// lock: a held lock means its process still runs (#1995).
+#[test]
+fn an_upgrade_replaces_a_source_that_does_not_answer_only_once_its_lock_is_free() {
+    let _fixture = process_fixture_lock();
+    let temporary = tempfile::Builder::new()
+        .prefix("dure-unanswered-upgrade-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    fs::set_permissions(temporary.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let root = temporary.path();
+    let generation = "local-v1-11111111111111111111111111111111";
+    let hmux = root.join("hmux");
+    write_fixture_executable(&hmux, b"#!/bin/sh\nexit 1\n");
+    copy_fixture_executable(&hmux, root.join("hmux-runtime"));
+    fs::create_dir(root.join("hmux-discovery")).unwrap();
+    fs::set_permissions(
+        root.join("hmux-discovery"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let manifest = repository_build_identity_manifest();
+    let source_build = manifest["previousBuildId"].as_str().unwrap();
+    let capabilities = control_plane_identity().capabilities;
+    let socket_path = write_schema_four_descriptor(root, generation, source_build);
+    write_local_backend_profile_at(root, generation, &capabilities, &socket_path);
+    let recorded = fs::read(root.join("backend/control-plane.json")).unwrap();
+    // The source's process, which still holds its generation.
+    let source_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(format!("backend/service.{generation}.lock")))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(source_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+
+    let refused = cli_command(root, &hmux, &["profiles", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        is_recovering_output(&refused),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert_eq!(
+        fs::read(root.join("backend/control-plane.json")).unwrap(),
+        recorded
+    );
+
+    drop(source_lock);
+    let upgraded = output_with_recovery(&mut cli_command(
+        root,
+        &hmux,
+        &["profiles", "list", "--json"],
+    ));
+    assert!(
+        upgraded.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&upgraded.stdout),
+        String::from_utf8_lossy(&upgraded.stderr)
+    );
+    let descriptor = read_descriptor(root);
+    assert_ne!(descriptor.generation, generation);
+    assert_eq!(
+        descriptor.build_id.as_deref(),
+        Some(control_plane_identity().build_id)
+    );
+    stop_owned_service(root, &descriptor);
+    assert_service_locks_stably_released(root);
+}

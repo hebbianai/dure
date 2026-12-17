@@ -234,55 +234,9 @@ fn start_schema_four_backend(
     build_id: &str,
     capabilities: Vec<&str>,
 ) -> thread::JoinHandle<()> {
-    let backend_root = root.join("backend");
-    fs::create_dir(&backend_root).unwrap();
-    fs::set_permissions(&backend_root, fs::Permissions::from_mode(0o700)).unwrap();
-    let socket_path = legacy_generation_socket_path(root, generation);
+    let socket_path = write_schema_four_descriptor(root, generation, build_id);
     let listener = UnixListener::bind(&socket_path).unwrap();
     fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600)).unwrap();
-    let executable_identity = |path: PathBuf, digest: char| {
-        json!({
-            "executablePath": path,
-            "executableDevice": "1",
-            "executableInode": "2",
-            "executableSize": "3",
-            "executableModified": "4:5",
-            "executableSha256": digest.to_string().repeat(64)
-        })
-    };
-    let control_plane_identity = executable_identity(root.join("previous-control-plane"), 'a');
-    let hmux_identity = executable_identity(root.join("hmux"), 'b');
-    let runtime_identity = executable_identity(root.join("hmux-runtime"), 'c');
-    let descriptor = json!({
-        "schemaVersion": 4,
-        "backendId": "dure-local",
-        "buildId": build_id,
-        "generation": generation,
-        "socketPath": socket_path,
-        "databasePath": backend_root.join("application-state.sqlite3"),
-        "controlPlaneIdentity": control_plane_identity,
-        "hmuxExecutablePath": hmux_identity["executablePath"],
-        "hmuxExecutableDevice": hmux_identity["executableDevice"],
-        "hmuxExecutableInode": hmux_identity["executableInode"],
-        "hmuxExecutableSize": hmux_identity["executableSize"],
-        "hmuxExecutableModified": hmux_identity["executableModified"],
-        "hmuxExecutableSha256": hmux_identity["executableSha256"],
-        "hmuxRuntimeExecutablePath": runtime_identity["executablePath"],
-        "hmuxRuntimeExecutableDevice": runtime_identity["executableDevice"],
-        "hmuxRuntimeExecutableInode": runtime_identity["executableInode"],
-        "hmuxRuntimeExecutableSize": runtime_identity["executableSize"],
-        "hmuxRuntimeExecutableModified": runtime_identity["executableModified"],
-        "hmuxRuntimeExecutableSha256": runtime_identity["executableSha256"],
-        "hmuxDiscoveryRoot": root.join("hmux-discovery"),
-        "hmuxDiscoveryDevice": "6",
-        "hmuxDiscoveryInode": "7",
-        "processId": std::process::id(),
-        "observedAtMs": 1
-    });
-    write_owner_file(
-        &backend_root.join("control-plane.json"),
-        format!("{descriptor}\n").as_bytes(),
-    );
     let generation = generation.to_string();
     let capabilities = capabilities
         .into_iter()
@@ -326,6 +280,59 @@ fn start_schema_four_backend(
         drop(listener);
         fs::remove_file(socket_path).unwrap();
     })
+}
+
+/// The descriptor of a schema-four backend of `build_id` at `generation`,
+/// with nothing listening at its socket path, which it returns.
+fn write_schema_four_descriptor(root: &Path, generation: &str, build_id: &str) -> PathBuf {
+    let backend_root = root.join("backend");
+    fs::create_dir(&backend_root).unwrap();
+    fs::set_permissions(&backend_root, fs::Permissions::from_mode(0o700)).unwrap();
+    let socket_path = legacy_generation_socket_path(root, generation);
+    let executable_identity = |path: PathBuf, digest: char| {
+        json!({
+            "executablePath": path,
+            "executableDevice": "1",
+            "executableInode": "2",
+            "executableSize": "3",
+            "executableModified": "4:5",
+            "executableSha256": digest.to_string().repeat(64)
+        })
+    };
+    let control_plane_identity = executable_identity(root.join("previous-control-plane"), 'a');
+    let hmux_identity = executable_identity(root.join("hmux"), 'b');
+    let runtime_identity = executable_identity(root.join("hmux-runtime"), 'c');
+    let descriptor = json!({
+        "schemaVersion": 4,
+        "backendId": "dure-local",
+        "buildId": build_id,
+        "generation": generation,
+        "socketPath": socket_path,
+        "databasePath": backend_root.join("application-state.sqlite3"),
+        "controlPlaneIdentity": control_plane_identity,
+        "hmuxExecutablePath": hmux_identity["executablePath"],
+        "hmuxExecutableDevice": hmux_identity["executableDevice"],
+        "hmuxExecutableInode": hmux_identity["executableInode"],
+        "hmuxExecutableSize": hmux_identity["executableSize"],
+        "hmuxExecutableModified": hmux_identity["executableModified"],
+        "hmuxExecutableSha256": hmux_identity["executableSha256"],
+        "hmuxRuntimeExecutablePath": runtime_identity["executablePath"],
+        "hmuxRuntimeExecutableDevice": runtime_identity["executableDevice"],
+        "hmuxRuntimeExecutableInode": runtime_identity["executableInode"],
+        "hmuxRuntimeExecutableSize": runtime_identity["executableSize"],
+        "hmuxRuntimeExecutableModified": runtime_identity["executableModified"],
+        "hmuxRuntimeExecutableSha256": runtime_identity["executableSha256"],
+        "hmuxDiscoveryRoot": root.join("hmux-discovery"),
+        "hmuxDiscoveryDevice": "6",
+        "hmuxDiscoveryInode": "7",
+        "processId": std::process::id(),
+        "observedAtMs": 1
+    });
+    write_owner_file(
+        &backend_root.join("control-plane.json"),
+        format!("{descriptor}\n").as_bytes(),
+    );
+    socket_path
 }
 
 fn repository_root() -> PathBuf {

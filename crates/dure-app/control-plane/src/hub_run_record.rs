@@ -13,8 +13,6 @@
 
 use std::fs;
 use std::io;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -24,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
 use crate::{
-    ControlPlaneError, ensure_owner_subdirectory, now_ms, private_record, valid_generation,
+    ControlPlaneError, ensure_owner_subdirectory, generation_lock, now_ms, private_record,
 };
 
 /// The variable a launcher sets to say why it started this hub.
@@ -304,7 +302,7 @@ fn run_has_ended(backend_root: &Path, record: &HubRunRecordV1, own_generation: &
     // This hub holds its own generation's lock, so a predecessor in the same
     // generation has released it.
     record.generation == own_generation
-        || generation_lock_released(backend_root, &record.generation)
+        || generation_lock::released(backend_root, &record.generation)
 }
 
 fn process_exists(process_id: u32) -> bool {
@@ -318,27 +316,6 @@ fn process_exists(process_id: u32) -> bool {
         return true;
     }
     io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-}
-
-fn generation_lock_released(backend_root: &Path, generation: &str) -> bool {
-    if !valid_generation(generation) {
-        return false;
-    }
-    let lock = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
-        .open(backend_root.join(format!("service.{generation}.lock")))
-    {
-        Ok(lock) => lock,
-        Err(error) => return error.kind() == io::ErrorKind::NotFound,
-    };
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return false;
-    }
-    unsafe {
-        libc::flock(lock.as_raw_fd(), libc::LOCK_UN);
-    }
-    true
 }
 
 fn record_file_name(started_at_ms: i64, process_id: u32) -> String {
@@ -696,14 +673,9 @@ mod tests {
         let live = write_predecessor(&directory, &predecessor(sleeper.id(), "local-v1-current"));
 
         let other_generation = "local-v1-other";
-        let lock = crate::owner_file(&home.path().join(format!("service.{other_generation}.lock")))
-            .unwrap();
         // flock conflicts between open file descriptions, so this handle
         // stands in for another hub holding that generation.
-        assert_eq!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        let lock = generation_lock::acquire(home.path(), other_generation).unwrap();
         let mut locked_record = predecessor(exited_process_id(), other_generation);
         locked_record.started_at_ms = 2_000;
         let locked = write_predecessor(&directory, &locked_record);
