@@ -160,9 +160,14 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
   const matches = registryAvailable
     ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
   if (matches.length > 1) {
-    // A wait that named its backend names it again in what it suggests.
+    // Each wait it suggests names the backend the list places its Agent on,
+    // as the binding check below requires, unless that is this wait's default.
+    const backendArgs = (agent) => {
+      const placed = agentPlacement(agent) ?? backendProfileId(backend);
+      return options.backendSpecified || placed !== backendProfileId(backend) ? ["--backend", placed] : [];
+    };
     invalid(ambiguousSelectionText(await listedAgentsAmbiguity({ selector: options.query, registry, agents: matches,
-      retry: (agentId) => ["wait", agentId, ...(options.backendSpecified ? ["--backend", options.backend] : [])] })));
+      retry: (agentId) => ["wait", agentId, ...backendArgs(matches.find((agent) => agent.id === agentId))] })));
   }
   const binding = matches[0]?.runtimeBinding;
   if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
