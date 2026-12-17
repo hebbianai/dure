@@ -241,6 +241,7 @@ impl SidebarLayout {
                     // `server.rs` serves `AgentChatWatchV1` for every agent
                     // it lists.
                     watch: true,
+                    mark_read: false,
                 }
             })
             .collect()

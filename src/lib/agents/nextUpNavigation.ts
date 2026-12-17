@@ -107,8 +107,9 @@ export function readNextUp(): NextUp {
 		agentIds: useStore.getState().agents.map((agent) => agent.id),
 		needsPerson: readNeedsPerson(),
 		displayStates: attention.displayStates,
-		episodes: attention.episodes,
-		acks: attention.acks,
+		turns: attention.turns,
+		readMarks: attention.readMarks,
+		watchedFinishes: attention.watchedFinishes,
 		episodeKinds: attention.episodeKinds,
 		episodeAt: attention.episodeAt,
 	});

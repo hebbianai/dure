@@ -101,6 +101,22 @@ export function agentResultRead(
 	};
 }
 
+/** Whether the Agent has a result nobody has read: its newest finished turn
+ * is past its count's mark, by its backend or this window. A count nobody
+ * has marked counts only once this window watched one of its turns finish
+ * (`watchedCount`), so the results agents finished before anyone kept marks
+ * never read as unread. */
+export function resultUnread(
+	turns: AgentTurns | undefined,
+	marks: AgentReadMarks | undefined,
+	watchedCount: string | undefined,
+): boolean {
+	if (!turns) return false;
+	const readThrough = marks?.[turns.terminalEpoch];
+	if (readThrough !== undefined) return readThrough < turns.completed;
+	return watchedCount === turns.terminalEpoch && turns.completed > 0;
+}
+
 /** Whether the person has read the Agent's newest result, by the shared
  * mark. Undefined when the mark says nothing: none was carried, or nothing
  * was read in a count with no finished turn, whose result predates it. */

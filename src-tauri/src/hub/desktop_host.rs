@@ -266,6 +266,7 @@ fn remote_entry_from(
         prompt_images: false,
         // The hub offers pastes on these rows by its own host (`takes_pastes`).
         paste_images: false,
+        mark_read: false,
         last_conversation: false,
         // The box's record of an unexpected exit, as `entry_from` copies this
         // computer's. A box whose `hmux` predates the failure listing sends

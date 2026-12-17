@@ -1918,6 +1918,74 @@ async fn hub_switch_session_account(
     .await
 }
 
+/// The computer's answer to a read mark. A refusal is a result, not an
+/// exception: `code` is what the phone branches on.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentReadOutcome {
+    pub applied: bool,
+    /// The count's mark as the computer holds it now.
+    pub read_through: Option<u64>,
+    pub code: Option<dure_hub_protocol::agent_read::AgentReadRefusal>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkAgentReadInput {
+    /// The row's agent.
+    agent_id: String,
+    /// The count the row's `presentation.read` names.
+    terminal_epoch: String,
+    read_through: u64,
+}
+
+/// Raise an agent's read mark on the paired computer, where its row says
+/// `mark_read`: the person read its results here (#2056).
+#[tauri::command]
+async fn hub_mark_agent_read(
+    app: AppHandle,
+    id: String,
+    input: MarkAgentReadInput,
+) -> Result<AgentReadOutcome, CommandError> {
+    let MarkAgentReadInput {
+        agent_id,
+        terminal_epoch,
+        read_through,
+    } = input;
+    let entry = hub_target(&app, &id)?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let relay = match (&entry.relay_endpoint, &entry.server_id) {
+            (Some(endpoint), Some(server_id)) => Some((endpoint.as_str(), server_id.as_str())),
+            _ => None,
+        };
+        hub_client::send_agent_read(
+            &entry.endpoint,
+            relay,
+            &entry.fingerprint,
+            &entry.token,
+            dure_hub_protocol::hello::HubRequest::MarkAgentReadV1 {
+                agent_id,
+                terminal_epoch,
+                read_through,
+            },
+        )
+    })
+    .await
+    .map_err(|error| CommandError {
+        code: "hub_join".to_string(),
+        message: error.to_string(),
+    })?
+    .map_err(|error| CommandError {
+        code: error.code().to_string(),
+        message: error.to_string(),
+    })?;
+    Ok(AgentReadOutcome {
+        applied: result.applied,
+        read_through: result.read_through,
+        code: result.code,
+    })
+}
+
 /// The computer's answer to a setting change. A refusal is a result, not an
 /// exception: `code` is what the phone branches on.
 #[derive(Debug, Serialize)]
@@ -2877,6 +2945,7 @@ fn describe(
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
                 last_conversation: entry.last_conversation,
+                mark_read: entry.mark_read,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2971,6 +3040,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         prompt_images: false,
         paste_images: false,
         last_conversation: false,
+        mark_read: entry.mark_read,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -3136,6 +3206,11 @@ pub struct HubProbeSession {
     /// row opens on that chat. False from an older computer, for a remote
     /// box's session and for a chat-owned agent.
     pub last_conversation: bool,
+    /// The computer raises the read mark of the row's agent
+    /// (`HubCatalogEntry::mark_read`, `HubChatSession::mark_read`,
+    /// `MarkAgentReadV1`, #2056). False from an older computer and for a
+    /// remote box's row.
+    pub mark_read: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3470,6 +3545,7 @@ pub fn run() {
             hub_session_accounts,
             hub_switch_session_account,
             hub_set_agent_setting,
+            hub_mark_agent_read,
             hub_create_pull_request,
             ssh_git_status,
             ssh_create_session,
@@ -3578,6 +3654,7 @@ mod tests {
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
                 watch: true,
+                mark_read: false,
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
@@ -3718,6 +3795,7 @@ mod tests {
                 prompt_while_working: true,
                 prompt_images: true,
                 paste_images: true,
+                mark_read: false,
                 last_conversation: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
@@ -3734,6 +3812,7 @@ mod tests {
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
                 watch: true,
+                mark_read: false,
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,

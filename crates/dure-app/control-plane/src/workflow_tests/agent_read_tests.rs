@@ -145,3 +145,57 @@ async fn an_unknown_agent_or_a_bad_request_is_refused() {
         json!({ "schemaVersion": 1, "marks": [] })
     );
 }
+
+/// Issue #2056: a phone raises the mark of this backend's own agent through
+/// its hub, with no app running. The hub offers it on the agent's row, the
+/// backend keeps it and announces it to the desktop, and a repeated lower
+/// mark leaves the higher one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_raises_a_mark_through_the_hub_with_no_app() {
+    use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
+    use dure_hub_protocol::hello::HubRequest;
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let _conversation = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
+    let mut changes = state.agent_read_changes.feed_with_coalesce(Duration::ZERO);
+
+    let listed = phone.catalog().await.chat_sessions;
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].mark_read,
+        "the hub offers a mark on its own agent"
+    );
+    let mark = |read_through: u64| HubRequest::MarkAgentReadV1 {
+        agent_id: listed[0].agent_id.clone(),
+        terminal_epoch: "session-1:timeline-1".into(),
+        read_through,
+    };
+
+    let raised: HubAgentReadResult = phone.ask(mark(2)).await;
+    assert_eq!(raised, HubAgentReadResult::applied(2));
+    assert_eq!(
+        changes.next().await.unwrap(),
+        AgentChangeEvent::Changed(vec![AgentIdV1::new(&listed[0].agent_id).unwrap()])
+    );
+    let replayed: HubAgentReadResult = phone.ask(mark(1)).await;
+    assert_eq!(replayed, HubAgentReadResult::applied(2));
+    assert_eq!(
+        state
+            .store
+            .agent_read_marks(&[AgentIdV1::new(&listed[0].agent_id).unwrap()])
+            .await
+            .unwrap()[0]
+            .read_through,
+        2
+    );
+
+    let unknown: HubAgentReadResult = phone
+        .ask(HubRequest::MarkAgentReadV1 {
+            agent_id: "agent-elsewhere".into(),
+            terminal_epoch: "terminal-1".into(),
+            read_through: 1,
+        })
+        .await;
+    assert_eq!(unknown.code, Some(AgentReadRefusal::AgentUnknown));
+}

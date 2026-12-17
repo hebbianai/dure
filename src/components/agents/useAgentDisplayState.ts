@@ -18,11 +18,10 @@ export function useAgentDisplayState(agent: Agent): {
   // presentedAgentDisplayState with every other surface.
   const activity = useStore((s) => s.agentActivity[agent.id]);
   const resolved = useAgentAttention((s) => s.displayStates[agent.id]);
-  const episode = useAgentAttention((s) => s.episodes[agent.id] ?? 0);
-  const acked = useAgentAttention((s) => s.acks[agent.id] ?? 0);
+  const unread = useAgentAttention((s) => isAgentUnread(s, agent.id));
   return {
     state: presentedAgentDisplayState(resolved, activity),
-    unread: isAgentUnread({ [agent.id]: episode }, { [agent.id]: acked }, agent.id),
+    unread,
   };
 }
 

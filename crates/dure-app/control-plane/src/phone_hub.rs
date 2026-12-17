@@ -65,6 +65,7 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 pub(crate) mod notices;
+mod reads;
 mod recorded_conversations;
 mod recovery;
 mod registrations;
@@ -1200,6 +1201,8 @@ impl PhoneHubService {
         });
         let screen = &hosting.screen;
         let inbox = Arc::clone(&own_chats);
+        // This backend keeps its agents' read marks: the hub raises them.
+        let reads = Arc::clone(&own_chats);
         let chats = Arc::new(ChatsByProfile::new(
             Arc::clone(&own_chats),
             Arc::clone(&screen.link),
@@ -1229,6 +1232,7 @@ impl PhoneHubService {
             Arc::new(LocalPastes::new(local.clone())),
             Arc::clone(&hosting.pastes),
         )
+        .marking_reads(reads)
         .serving_conversations(Arc::new(NudgedConversations {
             sink: LocalConversations::new(local, self.transcripts.clone())
                 .reading_attachments_in(self.attachments.clone())

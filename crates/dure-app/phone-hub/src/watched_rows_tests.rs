@@ -1250,6 +1250,7 @@ fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession
         box_id: BOX_ID.into(),
         box_label: "Laptop".into(),
         watch: true,
+        mark_read: false,
     }
 }
 

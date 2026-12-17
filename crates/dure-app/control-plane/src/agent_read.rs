@@ -10,13 +10,18 @@
 //!   client that did not write it (another window, the phone's computer)
 //!   reads them again.
 //!
-//! All three are gated by the one `agent_read.v1` capability. A mark carries
+//! A phone raises a mark through this backend's hub (`phone_hub/reads.rs`),
+//! on the same path. All three operations are gated by the one
+//! `agent_read.v1` capability. A mark carries
 //! no authority and changes nothing the Agent does.
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
-use dure_app::{AGENT_READ_MARK_SCHEMA_VERSION_V1, AgentIdV1, AgentReadMarkV1, DomainStoreErrorV1};
+use dure_app::{
+    AGENT_READ_MARK_SCHEMA_VERSION_V1, AgentIdV1, AgentReadMarkV1, AgentReadMarkWriteV1,
+    DomainStoreErrorV1,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::BufReader;
@@ -102,9 +107,43 @@ pub(crate) async fn marks(
     Ok(json!({ "schemaVersion": 1, "marks": marks }))
 }
 
+/// Why a mark was not raised.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum RaiseRefusal {
+    /// The mark names no count, or a turn past what a mark holds.
+    Invalid,
+    /// This backend does not know the Agent, or removed it.
+    AgentNotFound,
+    /// The store could not take it now.
+    Unavailable,
+}
+
 /// Raises one Agent's mark in one turn count, and names the Agent to the
-/// clients that show it when the mark rose. Answers with the mark as it
-/// stands, which a late or repeated write leaves higher than it asked.
+/// clients that show it when the mark rose. The one path every writer takes:
+/// the `agent_read.mark` operation, and a phone through this backend's hub.
+pub(crate) async fn raise(
+    state: &ServiceState,
+    mark: &AgentReadMarkV1,
+) -> Result<AgentReadMarkWriteV1, RaiseRefusal> {
+    mark.validate().map_err(|_| RaiseRefusal::Invalid)?;
+    let at_ms = now_ms().map_err(|_| RaiseRefusal::Unavailable)?;
+    let written = state
+        .store
+        .advance_agent_read_mark(mark, at_ms)
+        .await
+        .map_err(|error| match error {
+            DomainStoreErrorV1::NotFound { .. } => RaiseRefusal::AgentNotFound,
+            DomainStoreErrorV1::InvalidRecord { .. } => RaiseRefusal::Invalid,
+            _ => RaiseRefusal::Unavailable,
+        })?;
+    if written.changed {
+        state.agent_read_changes.announce(&written.mark.agent_id);
+    }
+    Ok(written)
+}
+
+/// `agent_read.mark`: answers with the mark as it stands, which a late or
+/// repeated write leaves higher than it asked.
 pub(crate) async fn mark(
     state: &ServiceState,
     body: &Value,
@@ -118,22 +157,11 @@ pub(crate) async fn mark(
         terminal_epoch: body.terminal_epoch,
         read_through: body.read_through,
     };
-    mark.validate().map_err(|_| request_invalid())?;
-    let at_ms = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-    let written = state
-        .store
-        .advance_agent_read_mark(&mark, at_ms)
-        .await
-        .map_err(|error| match error {
-            DomainStoreErrorV1::NotFound { .. } => {
-                BackendDispatchError::terminal("agent_read_agent_not_found")
-            }
-            DomainStoreErrorV1::InvalidRecord { .. } => request_invalid(),
-            _ => unavailable(),
-        })?;
-    if written.changed {
-        state.agent_read_changes.announce(&written.mark.agent_id);
-    }
+    let written = raise(state, &mark).await.map_err(|refusal| match refusal {
+        RaiseRefusal::Invalid => request_invalid(),
+        RaiseRefusal::AgentNotFound => BackendDispatchError::terminal("agent_read_agent_not_found"),
+        RaiseRefusal::Unavailable => unavailable(),
+    })?;
     Ok(json!({
         "schemaVersion": 1,
         "mark": written.mark,

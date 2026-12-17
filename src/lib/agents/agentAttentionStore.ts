@@ -6,6 +6,7 @@ import type {
 import {
   type AgentReadMarks,
   type AgentTurns,
+  resultUnread,
   withCarriedReadMark,
   withReadMarks,
   withReadThrough,
@@ -53,17 +54,26 @@ export interface AgentRecoveryFacts {
   readonly limitsReached?: Record<string, number>;
 }
 
-interface AgentAttentionStore {
-  /** agentId → attention 에피소드 단조 시퀀스 */
-  episodes: Record<string, number>;
-  /** agentId → 사용자가 확인(ack)한 마지막 에피소드 시퀀스 */
-  acks: Record<string, number>;
+/** What says whether an Agent has a result nobody has read (#2056): its
+ *  turn count now, how far the person read each count, and the count this
+ *  window watched it finish a turn in. */
+export interface AgentReadFacts {
   /** agentId → the count its runtime numbers its finished turns in now and
    *  how many it finished there, as the watcher last read them. */
-  turns: Record<string, AgentTurns>;
+  readonly turns: Readonly<Record<string, AgentTurns>>;
   /** agentId → how far the person has read each of its turn counts: its
-   *  backend's marks (#2056), raised by what this window acknowledged. */
+   *  backend's marks, raised by what this window acknowledged. */
+  readonly readMarks: Readonly<Record<string, AgentReadMarks>>;
+  /** agentId → the count in which this window watched it finish a turn. */
+  readonly watchedFinishes: Readonly<Record<string, string>>;
+}
+
+interface AgentAttentionStore extends AgentReadFacts {
+  /** agentId → attention 에피소드 단조 시퀀스 */
+  episodes: Record<string, number>;
+  turns: Record<string, AgentTurns>;
   readMarks: Record<string, AgentReadMarks>;
+  watchedFinishes: Record<string, string>;
   /** The Agents whose backend's marks this window has read. Only theirs say
    *  what is read; another's say nothing yet. */
   readMarksKnown: Record<string, true>;
@@ -114,8 +124,8 @@ interface AgentAttentionStore {
     switchingAccount?: Record<string, true>;
     turns?: Record<string, AgentTurns>;
   }) => void;
-  /** The person saw the Agent: its episodes are acknowledged, and its turns
-   *  are read through the newest one the watcher read. */
+  /** The person saw the Agent: its turns are read through the newest one
+   *  the watcher read. */
   ack: (agentId: string) => void;
   /** Read mark runtime only — what the Agents' backends hold, each Agent's
    *  marks whole. A mark never reads less than before. */
@@ -164,10 +174,10 @@ function filterKeys<T>(record: Record<string, T>, alive: ReadonlySet<string>) {
  *  같은 턴이 이중 알림되거나 tier별 에지 감지가 어긋난다. */
 export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
   episodes: {},
-  acks: {},
   turns: {},
   readMarks: {},
   readMarksKnown: {},
+  watchedFinishes: {},
   episodeKinds: {},
   episodeIds: {},
   episodeAt: {},
@@ -237,7 +247,17 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         const episodeKinds = { ...s.episodeKinds };
         const episodeIds = { ...s.episodeIds };
         const episodeAt = { ...s.episodeAt };
+        let watchedFinishes = s.watchedFinishes;
         for (const bump of bumps) {
+          // A turn this window watched finish counts as a result in its
+          // count even before anyone marks the count.
+          const finishedIn =
+            bump.kind === "done"
+              ? (turns ?? s.turns)[bump.agentId]?.terminalEpoch
+              : undefined;
+          if (finishedIn && watchedFinishes[bump.agentId] !== finishedIn) {
+            watchedFinishes = { ...watchedFinishes, [bump.agentId]: finishedIn };
+          }
           const episode = (episodes[bump.agentId] ?? 0) + 1;
           episodes[bump.agentId] = episode;
           episodeKinds[bump.agentId] = bump.kind;
@@ -250,6 +270,9 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
         next.episodeKinds = episodeKinds;
         next.episodeIds = episodeIds;
         next.episodeAt = episodeAt;
+        if (watchedFinishes !== s.watchedFinishes) {
+          next.watchedFinishes = watchedFinishes;
+        }
       }
       if (consumedArms.length > 0) {
         const armedCompletions = { ...s.armedCompletions };
@@ -260,19 +283,13 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     }),
   ack: (agentId) =>
     set((s) => {
-      const next: Partial<AgentAttentionStore> = {};
-      const episode = s.episodes[agentId] ?? 0;
-      if ((s.acks[agentId] ?? 0) < episode) {
-        next.acks = { ...s.acks, [agentId]: episode };
-      }
       const turns = s.turns[agentId];
       const marks =
         turns &&
         withReadThrough(s.readMarks[agentId], turns.terminalEpoch, turns.completed);
-      if (marks && marks !== s.readMarks[agentId]) {
-        next.readMarks = { ...s.readMarks, [agentId]: marks };
-      }
-      return Object.keys(next).length === 0 ? s : next;
+      return marks && marks !== s.readMarks[agentId]
+        ? { readMarks: { ...s.readMarks, [agentId]: marks } }
+        : s;
     }),
   setReadMarks: (reported) =>
     set((s) => {
@@ -310,10 +327,10 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       const next = {
         armedCompletions: filterKeys(s.armedCompletions, aliveSessionIds),
         episodes: filterKeys(s.episodes, aliveAgentIds),
-        acks: filterKeys(s.acks, aliveAgentIds),
         turns: filterKeys(s.turns, aliveAgentIds),
         readMarks: filterKeys(s.readMarks, aliveAgentIds),
         readMarksKnown: filterKeys(s.readMarksKnown, aliveAgentIds),
+        watchedFinishes: filterKeys(s.watchedFinishes, aliveAgentIds),
         episodeKinds: filterKeys(s.episodeKinds, aliveAgentIds),
         episodeIds: filterKeys(s.episodeIds, aliveAgentIds),
         episodeAt: filterKeys(s.episodeAt, aliveAgentIds),
@@ -334,11 +351,13 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
     }),
 }));
 
-/** agentId가 unread인가 — 에피소드 seq가 ack seq보다 크면 참. */
-export function isAgentUnread(
-  episodes: Record<string, number>,
-  acks: Record<string, number>,
-  agentId: string,
-): boolean {
-  return (episodes[agentId] ?? 0) > (acks[agentId] ?? 0);
+/** Whether the Agent has a result nobody has read (`resultUnread`). A wait
+ *  for a person is not one: it stays open until it is answered, and its own
+ *  state says so. */
+export function isAgentUnread(facts: AgentReadFacts, agentId: string): boolean {
+  return resultUnread(
+    facts.turns[agentId],
+    facts.readMarks[agentId],
+    facts.watchedFinishes[agentId],
+  );
 }

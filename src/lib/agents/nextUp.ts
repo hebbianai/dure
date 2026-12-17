@@ -4,6 +4,7 @@
 // persisted or answered, and a program's own status report never puts an
 // agent in the list.
 import {
+	type AgentReadFacts,
 	type AttentionEpisodeKind,
 	isAgentUnread,
 } from "@/lib/agents/agentAttentionStore";
@@ -40,13 +41,11 @@ export interface NextUp {
 	results: NextUpEntry[];
 }
 
-export interface NextUpFacts {
+export interface NextUpFacts extends AgentReadFacts {
 	/** Agents in store order; the tie-break between equal waits. */
 	agentIds: readonly string[];
 	needsPerson: NeedsPersonMap;
 	displayStates: Readonly<Record<string, AgentDisplayState>>;
-	episodes: Readonly<Record<string, number>>;
-	acks: Readonly<Record<string, number>>;
 	episodeKinds: Readonly<Record<string, AttentionEpisodeKind>>;
 	episodeAt: Readonly<Record<string, number>>;
 }
@@ -59,7 +58,7 @@ export interface NextUpAgentFacts {
 	/** The latest episode was a finished turn. */
 	readonly turnFinished: boolean;
 	readonly resultAtMs?: number;
-	/** The latest episode has not been looked at in this window. */
+	/** It has a result nobody has read (`isAgentUnread`). */
 	readonly unread: boolean;
 }
 
@@ -68,12 +67,15 @@ export function nextUpAgentFacts(
 	agentId: string,
 ): NextUpAgentFacts {
 	const resultAtMs = facts.episodeAt[agentId];
+	const unread = isAgentUnread(facts, agentId);
 	return {
 		needsPerson: facts.needsPerson.get(agentId),
 		state: facts.displayStates[agentId],
-		turnFinished: facts.episodeKinds[agentId] === "done",
+		// An unread result is a finished turn, also one this window did not
+		// watch finish.
+		turnFinished: facts.episodeKinds[agentId] === "done" || unread,
 		...(resultAtMs === undefined ? {} : { resultAtMs }),
-		unread: isAgentUnread(facts.episodes, facts.acks, agentId),
+		unread,
 	};
 }
 

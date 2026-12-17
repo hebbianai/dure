@@ -245,3 +245,20 @@ describe("createSeenResults", () => {
 		expect(held.current().get(keyOf("a"))).toBe(now);
 	});
 });
+
+describe("telling the computer what was seen", () => {
+	it("names each agent whose results the person saw or dismissed", () => {
+		const heard: string[] = [];
+		let clock = now;
+		const seen = createSeenResults(memory(), () => clock, fakePage(), (key) =>
+			heard.push(key),
+		);
+		seen.look(agent("a"));
+		seen.dismiss(card("b", now - 1_000));
+		seen.look(home);
+		clock += 1_000;
+		seen.look(home);
+		expect(heard).toEqual([keyOf("a"), keyOf("b"), keyOf("a")]);
+		seen.dispose();
+	});
+});

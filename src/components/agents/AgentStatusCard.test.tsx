@@ -126,7 +126,9 @@ describe("AgentStatusCard", () => {
 	it("shows a result nobody has looked at, and only that", () => {
 		seedAttention({
 			displayStates: { "agent-1": "waiting" },
-			episodes: { "agent-1": 1 },
+			// A turn this window watched finish, which nobody has read.
+			turns: { "agent-1": { terminalEpoch: "terminal-1", completed: 1 } },
+			watchedFinishes: { "agent-1": "terminal-1" },
 			episodeKinds: { "agent-1": "done" },
 		});
 		card();

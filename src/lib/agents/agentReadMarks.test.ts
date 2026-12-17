@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	agentResultRead,
 	resultRead,
+	resultUnread,
 	unconfirmedReadMarks,
 	withCarriedReadMark,
 	withReadMarks,
@@ -103,5 +104,17 @@ describe("agent read marks", () => {
 				completed: 0,
 			}),
 		).toEqual({ "terminal-2": 0, "terminal-3": 0 });
+	});
+
+	it("call a result unread past its count's mark, or one this window watched finish unmarked", () => {
+		const turns = { terminalEpoch: "terminal-2", completed: 3 };
+		expect(resultUnread(turns, { "terminal-2": 2 }, undefined)).toBe(true);
+		expect(resultUnread(turns, { "terminal-2": 3 }, "terminal-2")).toBe(false);
+		// A count nobody marked says nothing, unless this window watched it.
+		expect(resultUnread(turns, { "terminal-1": 9 }, undefined)).toBe(false);
+		expect(resultUnread(turns, undefined, "terminal-2")).toBe(true);
+		expect(resultUnread(turns, undefined, "terminal-1")).toBe(false);
+		expect(resultUnread({ ...turns, completed: 0 }, undefined, "terminal-2")).toBe(false);
+		expect(resultUnread(undefined, { "terminal-2": 0 }, "terminal-2")).toBe(false);
 	});
 });

@@ -16,13 +16,30 @@ type Overrides = Partial<Omit<NextUpFacts, "needsPerson">> & {
 	failures?: Record<string, NeedsPersonFailure>;
 };
 
+/** Each agent's finished turns in one count and how far a mark reads there.
+ * Without a mark, this window watched its last turn finish, unread. */
+function reads(
+	entries: Record<string, { turns: number; read?: number }>,
+): Pick<NextUpFacts, "turns" | "readMarks" | "watchedFinishes"> {
+	const turns: NextUpFacts["turns"] = {};
+	const readMarks: NextUpFacts["readMarks"] = {};
+	const watchedFinishes: NextUpFacts["watchedFinishes"] = {};
+	for (const [agentId, entry] of Object.entries(entries)) {
+		Object.assign(turns, { [agentId]: { terminalEpoch: "t", completed: entry.turns } });
+		if (entry.read === undefined) Object.assign(watchedFinishes, { [agentId]: "t" });
+		else Object.assign(readMarks, { [agentId]: { t: entry.read } });
+	}
+	return { turns, readMarks, watchedFinishes };
+}
+
 /** Next up over the needs-person map the window derives from the same facts. */
 function facts({ waitingSince = {}, failures = {}, ...overrides }: Overrides): NextUpFacts {
 	const base = {
 		agentIds: [],
 		displayStates: {},
-		episodes: {},
-		acks: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
 		episodeKinds: {},
 		episodeAt: {},
 		...overrides,
@@ -82,7 +99,7 @@ describe("deriveNextUp", () => {
 					stopped: "exited",
 				},
 				waitingSince: { approval: 2_000 },
-				episodes: { stopped: 1 },
+				...reads({ stopped: { turns: 1 } }),
 				episodeKinds: { stopped: "done" },
 				failures: {
 					crashed: exitCapsule(),
@@ -129,8 +146,12 @@ describe("deriveNextUp", () => {
 				yesterday: "waiting",
 				waiting: "blocked",
 			},
-			episodes: { read: 2, unread: 2, yesterday: 1, waiting: 1 },
-			acks: { read: 2 },
+			...reads({
+				read: { turns: 2, read: 2 },
+				unread: { turns: 2 },
+				yesterday: { turns: 1 },
+				waiting: { turns: 1 },
+			}),
 			episodeKinds: {
 				read: "done",
 				unread: "done",
@@ -173,15 +194,14 @@ describe("deriveNextUp", () => {
 			facts({
 				agentIds: Object.keys(states),
 				displayStates: states,
-				episodes: {
-					resting: 2,
-					unobserved: 1,
-					exited: 1,
-					read: 2,
-					resumed: 3,
-					approval: 1,
-				},
-				acks: { resting: 1, read: 2 },
+				// The approval agent finished no turn anyone could read.
+				...reads({
+					resting: { turns: 2, read: 1 },
+					unobserved: { turns: 1 },
+					exited: { turns: 1 },
+					read: { turns: 2, read: 2 },
+					resumed: { turns: 3 },
+				}),
 				episodeKinds: {
 					resting: "done",
 					unobserved: "done",
@@ -197,6 +217,26 @@ describe("deriveNextUp", () => {
 			{ agentId: "unobserved", reason: "result", state: "unknown" },
 			{ agentId: "resting", reason: "result", state: "waiting", sinceMs: 4_000 },
 			{ agentId: "exited", reason: "result", state: "exited", sinceMs: 5_000 },
+		]);
+	});
+
+	it("lists a result its backend's mark leaves unread, also one this window did not watch finish", () => {
+		const nextUp = deriveNextUp(
+			facts({
+				agentIds: ["before", "read", "untracked"],
+				displayStates: { before: "waiting", read: "waiting", untracked: "waiting" },
+				turns: {
+					before: { terminalEpoch: "t", completed: 3 },
+					read: { terminalEpoch: "t", completed: 3 },
+					untracked: { terminalEpoch: "t", completed: 3 },
+				},
+				readMarks: { before: { t: 2 }, read: { t: 3 } },
+			}),
+		);
+		// A count nobody marked and this window did not watch finish says
+		// nothing about its results.
+		expect(nextUp.results).toEqual([
+			{ agentId: "before", reason: "result", state: "waiting" },
 		]);
 	});
 
@@ -218,7 +258,7 @@ describe("nextUpEntry", () => {
 				idle: "waiting",
 				exited: "exited",
 			},
-			episodes: { finished: 1 },
+			...reads({ finished: { turns: 1 } }),
 			episodeKinds: { finished: "done" },
 			episodeAt: { finished: 40 },
 			failures: { exited: exitCapsule({ code: "provider_exited_at_sign_in" }) },
@@ -256,7 +296,7 @@ describe("nextUpTarget", () => {
 		facts({
 			agentIds: ["a", "b", "c"],
 			displayStates: { a: "blocked", b: "blocked", c: "waiting" },
-			episodes: { c: 1 },
+			...reads({ c: { turns: 1 } }),
 			episodeKinds: { c: "done" },
 		}),
 	);

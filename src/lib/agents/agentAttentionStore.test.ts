@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useAgentAttention } from "./agentAttentionStore";
+import { isAgentUnread, useAgentAttention } from "./agentAttentionStore";
 
 beforeEach(() => {
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -12,6 +12,7 @@ describe("attention store publication", () => {
 			displayStates: { agent: "waiting" },
 			bumps: [{ agentId: "agent", kind: "done", eventId: "turn-1" }],
 			consumedArms: [],
+			turns: { agent: { terminalEpoch: "terminal-1", completed: 1 } },
 		});
 		store.ack("agent");
 		store.armCompletion("session");
@@ -44,17 +45,25 @@ describe("attention store publication", () => {
 				displayStates: { agent: "waiting" },
 				bumps: [{ agentId: "agent", kind: "done", eventId: "turn-1" }],
 				consumedArms: ["session"],
+				turns: { agent: { terminalEpoch: "terminal-1", completed: 1 } },
 			});
 			expect(useAgentAttention.getState().armedCompletions).toEqual({});
 			expect(useAgentAttention.getState().episodes).toEqual({ agent: 1 });
+			// The finish this window watched is unread until the person looks.
+			expect(isAgentUnread(useAgentAttention.getState(), "agent")).toBe(true);
 			store.ack("agent");
-			expect(useAgentAttention.getState().acks).toEqual({ agent: 1 });
+			expect(useAgentAttention.getState().readMarks).toEqual({
+				agent: { "terminal-1": 1 },
+			});
+			expect(isAgentUnread(useAgentAttention.getState(), "agent")).toBe(false);
 			store.armCompletion("retired-session");
 			store.prune(new Set(), new Set());
 			expect(listener).toHaveBeenCalledTimes(5);
 			expect(useAgentAttention.getState()).toMatchObject({
 				episodes: {},
-				acks: {},
+				turns: {},
+				readMarks: {},
+				watchedFinishes: {},
 				episodeKinds: {},
 				episodeIds: {},
 				displayStates: {},
@@ -63,6 +72,39 @@ describe("attention store publication", () => {
 		} finally {
 			unsubscribe();
 		}
+	});
+
+	it("calls only a result nobody has read unread, never a wait", () => {
+		const store = useAgentAttention.getState();
+		store.applyAttentionResolution({
+			displayStates: { asks: "blocked", done: "waiting" },
+			bumps: [
+				{ agentId: "asks", kind: "approval" },
+				{ agentId: "done", kind: "done" },
+			],
+			consumedArms: [],
+			turns: {
+				asks: { terminalEpoch: "terminal-1", completed: 0 },
+				done: { terminalEpoch: "terminal-1", completed: 4 },
+			},
+		});
+		const state = useAgentAttention.getState();
+		expect(isAgentUnread(state, "asks")).toBe(false);
+		expect(isAgentUnread(state, "done")).toBe(true);
+		// A finish nobody marked and this window did not watch says nothing.
+		store.applyAttentionResolution({
+			displayStates: { asks: "blocked", done: "waiting" },
+			bumps: [],
+			consumedArms: [],
+			turns: {
+				asks: { terminalEpoch: "terminal-2", completed: 2 },
+				done: { terminalEpoch: "terminal-1", completed: 4 },
+			},
+		});
+		expect(isAgentUnread(useAgentAttention.getState(), "asks")).toBe(false);
+		// Its backend's mark says the newest one is unread: it is.
+		store.setReadMarks(new Map([["asks", { "terminal-2": 1 }]]));
+		expect(isAgentUnread(useAgentAttention.getState(), "asks")).toBe(true);
 	});
 
 	it("records when episodes and waits were observed, and prunes them with the agent", () => {

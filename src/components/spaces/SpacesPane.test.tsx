@@ -261,7 +261,13 @@ afterEach(() => {
 			spacesViewOptions: DEFAULT_SPACES_VIEW_OPTIONS,
 		},
 	}));
-	useAgentAttention.setState({ episodes: {}, acks: {}, displayStates: {} });
+	useAgentAttention.setState({
+		episodes: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
+		displayStates: {},
+	});
 	useSpacesPaneUi.setState({ query: "" });
 	useSpacesCollapsedGroups.setState({ collapsed: {} });
 	useHiddenFilePanes.setState({ hidden: {} });
@@ -1526,13 +1532,15 @@ describe("SpacesPane derivation cost", () => {
 		expect(
 			within(row()).getByRole("img", { name: activityLabel("connecting") }),
 		).toBeTruthy();
-		const bump = () =>
+		// agent-u2 finishes its turn `completed` in front of this window.
+		const bump = (completed: number) =>
 			useAgentAttention.getState().applyAttentionResolution({
 				displayStates: { "agent-u1": "blocked", "agent-u2": "blocked" },
 				bumps: [{ agentId: "agent-u2", kind: "done" }],
 				consumedArms: [],
+				turns: { "agent-u2": { terminalEpoch: "terminal-1", completed } },
 			});
-		act(bump);
+		act(() => bump(1));
 		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
 		expect(
 			within(row()).getByRole("img", { name: activityLabel("blocked") }),
@@ -1547,10 +1555,16 @@ describe("SpacesPane derivation cost", () => {
 		expect(row()).toBeNull();
 		act(() => useAgentAttention.getState().ack("agent-u2"));
 		expect(row()).toBeNull();
-		act(bump);
+		act(() => bump(2));
 		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
 		act(() =>
-			useAgentAttention.setState({ displayStates: {}, episodes: {}, acks: {} }),
+			useAgentAttention.setState({
+				displayStates: {},
+				episodes: {},
+				turns: {},
+				readMarks: {},
+				watchedFinishes: {},
+			}),
 		);
 		act(() => useUnopenedAgentVisibilityStore.getState().restoreAll());
 		expect(
@@ -1691,7 +1705,7 @@ describe("SpacesPane derivation cost", () => {
 
 		act(() => {
 			useAgentAttention.setState((state) => ({
-				acks: { ...state.acks, "agent-u1": 0 },
+				readMarks: { ...state.readMarks, "agent-u1": { "terminal-1": 0 } },
 			}));
 		});
 
