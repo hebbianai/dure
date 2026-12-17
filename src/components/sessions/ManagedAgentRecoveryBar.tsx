@@ -13,6 +13,7 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
 import { type Conversation, listConversations } from "@/lib/ipc";
 import { startFreshManagedAgentPane } from "@/lib/sessions/managed/managedAgentFreshStart";
@@ -35,6 +36,9 @@ interface RecoveryFailure {
 }
 
 function recoveryFailure(error: unknown): RecoveryFailure {
+	if (isConversationHeldElsewhere(error)) {
+		return { message: t("terminal.recovery.heldElsewhere") };
+	}
 	return { message: error instanceof Error ? error.message : String(error) };
 }
 

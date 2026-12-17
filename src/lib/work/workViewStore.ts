@@ -22,6 +22,7 @@ import {
 	parseWorkViewState,
 	serializeWorkViewState,
 	type WorkViewState,
+	withColumnFollowed,
 	withFoldOpen,
 	withManagerRowOpen,
 	withoutColumn,
@@ -68,6 +69,8 @@ export interface WorkViewStore extends WorkViewState {
 	/** Close `key`'s column (withoutColumn): unpin it, clear the selection,
 	 * or both. */
 	closeColumn: (key: string) => void;
+	/** Show `nextId` in `agentId`'s column (withColumnFollowed). */
+	followColumn: (agentId: string, nextId: string) => void;
 }
 
 export function createWorkViewStore(
@@ -129,6 +132,8 @@ export function createWorkViewStore(
 				pinned: withPinMoved(current.pinned, agentId, offset),
 			})),
 		closeColumn: (key) => set((current) => withoutColumn(current, key)),
+		followColumn: (agentId, nextId) =>
+			set((current) => withColumnFollowed(current, agentId, nextId)),
 	}));
 	if (save) {
 		store.subscribe((current, previous) => {

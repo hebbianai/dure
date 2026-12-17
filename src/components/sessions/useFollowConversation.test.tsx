@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { createDockview, type DockviewApi } from "dockview-react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useContinuedConversationNote } from "@/components/sessions/useContinuedConversationNote";
+import {
+	useFollowConversationInPane,
+	useFollowConversationInWork,
+} from "@/components/sessions/useFollowConversation";
+import { setLang, t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
+import {
+	type ContinuationProof,
+	useContinuationProofs,
+} from "@/lib/sessions/recovery/conversationContinuationProof";
+import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
+import {
+	registerDockview,
+	unregisterDockview,
+} from "@/lib/workspace/dock/dockRegistry";
+import { useStore } from "@/store";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { AccountProfile, Agent } from "@/types";
+
+const inspect = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/ipc", async (original) => {
+	const ipc = await original<typeof import("@/lib/ipc")>();
+	return { ...ipc, hmux: { ...ipc.hmux, inspectManagedConversationIdentity: inspect } };
+});
+
+const SPACE = "space-follow";
+const agentOn = (id: string, account: string, patch: Partial<Agent> = {}) =>
+	managedAgentFixture({
+		id,
+		name: id,
+		provider: "claude",
+		conversationId: "conversation-1",
+		sessionId: `session-${id}`,
+		credentialId: account,
+		accountId: account,
+		runtimeBinding: managedBindingFixture({
+			sessionId: `session-${id}`,
+			credentialId: account,
+		}),
+		...patch,
+	});
+// The founder's case: a lead moved from one Claude account to another.
+const lead = agentOn("lead", "account-a", { displayName: "ai quant lead" });
+const resumed = agentOn("claude-1", "account-b");
+const runtime = (
+	activity: HmuxAgentRuntimeState["activity"],
+): HmuxAgentRuntimeState => ({
+	terminalEpoch: "epoch",
+	revision: "1",
+	observedThroughOutputSeq: "1",
+	source: "provider_event",
+	lifecycle: "running",
+	activity,
+	attention: "none",
+	turnCompletedCount: "1",
+});
+
+let dock: DockviewApi;
+let container: HTMLElement;
+const shown = () =>
+	dock.panels.map(({ id, params }) => [id, params?.agentRef?.agentId]);
+const proofs = () => Object.values(useContinuationProofs.getState().proofs);
+
+function continueIt(agents: Agent[] = [lead, resumed]) {
+	act(() =>
+		useStore.setState({
+			agents,
+			agentActivity: Object.fromEntries(
+				agents.map(({ id }) => [id, id === "lead" ? "exited" : "waiting"]),
+			),
+		}),
+	);
+}
+const followPane = (panelId = "pane:lead") => {
+	const panel = dock.getPanel(panelId);
+	if (!panel) throw new Error("missing panel");
+	return renderHook(() =>
+		useFollowConversationInPane(
+			useStore((state) =>
+				state.agents.find(({ id }) => id === panel.params?.agentRef?.agentId),
+			),
+			{ api: panel.api, containerApi: dock } as Parameters<
+				typeof useFollowConversationInPane
+			>[1],
+		),
+	);
+};
+
+beforeEach(() => {
+	setLang("en");
+	inspect.mockReset().mockResolvedValue({
+		sessionId: "session-claude-1",
+		workspaceId: "workspace-1",
+		providerId: "claude",
+		conversationId: "conversation-1",
+	});
+	container = document.createElement("div");
+	document.body.append(container);
+	dock = createDockview(container, {
+		createComponent: () => ({ element: document.createElement("div"), init() {} }),
+	});
+	dock.layout(1200, 800);
+	useStore.setState({
+		agents: [lead],
+		accounts: [
+			{ id: "account-a", name: "Work", provider: "claude" },
+			{ id: "account-b", name: "Second", provider: "claude" },
+		] as AccountProfile[],
+		agentActivity: { lead: "waiting" },
+		sessionAgentRuntimeState: {},
+		layouts: {},
+	});
+	useContinuationProofs.setState({ proofs: {} });
+	useContinuedConversationNotes.setState({ agentIds: new Set() });
+	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
+	registerDockview(SPACE, dock);
+	dock.addPanel({
+		id: "pane:lead",
+		component: "agent",
+		params: { agentRef: { agentId: "lead" } },
+	});
+	dock.addPanel({
+		id: "pane:notes",
+		component: "files",
+		position: { referencePanel: "pane:lead", direction: "right" },
+	});
+});
+afterEach(() => {
+	cleanup();
+	setLang("ko");
+	unregisterDockview(SPACE, dock);
+	dock.dispose();
+	container.remove();
+	useStore.setState({ agents: [], accounts: [], agentActivity: {}, layouts: {} });
+});
+
+describe("a pane whose conversation moved to another account", () => {
+	it("follows it in place, keeps its size and the focus, and names the account once", async () => {
+		const panel = dock.getPanel("pane:lead");
+		const size = [panel?.api.width, panel?.api.height];
+		const { rerender } = followPane();
+		expect(dock.activePanel?.id).toBe("pane:notes");
+		continueIt();
+		// Not before the other session's Host says that it is this conversation.
+		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+		await act(async () => {});
+
+		expect(shown()).toEqual([
+			["pane:lead", "claude-1"],
+			["pane:notes", undefined],
+		]);
+		expect([panel?.api.width, panel?.api.height]).toEqual(size);
+		expect(dock.activePanel?.id).toBe("pane:notes");
+		// The Space reopens on the Agent it shows now.
+		expect(JSON.stringify(useStore.getState().layouts[SPACE])).toContain(
+			'"agentId":"claude-1"',
+		);
+		rerender();
+
+		const note = renderHook(() => useContinuedConversationNote(resumed));
+		expect(note.result.current).toBe(
+			t("sessions.continued.onAccount", { account: "Second" }),
+		);
+		// Its next turn is the conversation going on: the note has done its job.
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: { "session-claude-1": runtime("working") },
+			}),
+		);
+		expect(note.result.current).toBeUndefined();
+	});
+
+	it.each<[string, () => void, ContinuationProof[]]>([
+		[
+			"the Host names another conversation",
+			() => inspect.mockResolvedValue({ conversationId: "conversation-9" }),
+			["unproven"],
+		],
+		["the Host does not answer", () => inspect.mockRejectedValue(new Error("gone")), ["unproven"]],
+	])("stays where it is when %s", async (_name, arrange, expected) => {
+		arrange();
+		followPane();
+		continueIt();
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+		expect(proofs()).toEqual(expected);
+	});
+
+	it("stays where it is while its own session has not ended", async () => {
+		followPane();
+		act(() =>
+			useStore.setState({
+				agents: [lead, resumed],
+				agentActivity: { lead: "waiting", "claude-1": "waiting" },
+			}),
+		);
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+		expect(inspect).not.toHaveBeenCalled();
+	});
+
+	it("stays where it is when two Agents run the conversation", async () => {
+		followPane();
+		continueIt([lead, resumed, agentOn("claude-2", "account-a")]);
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+	});
+
+	it("does not show an Agent twice that is already open", async () => {
+		dock.addPanel({
+			id: "pane:resumed",
+			component: "agent",
+			params: { agentRef: { agentId: "claude-1" } },
+		});
+		followPane();
+		continueIt();
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
+	});
+});
+
+describe("a Work column whose conversation moved", () => {
+	it("follows it in the selection and in its place among the pins", async () => {
+		useWorkViewStore.setState({ selected: "lead", pinned: ["x", "lead", "y"] });
+		renderHook(() => useFollowConversationInWork(lead));
+		continueIt();
+		await act(async () => {});
+		expect(useWorkViewStore.getState()).toMatchObject({
+			selected: "claude-1",
+			pinned: ["x", "claude-1", "y"],
+		});
+	});
+
+	it("leaves a person with the ended record they opened", async () => {
+		continueIt();
+		const first = renderHook(() => useFollowConversationInWork(lead));
+		await act(async () => {});
+		first.unmount();
+		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		renderHook(() => useFollowConversationInWork(lead));
+		await act(async () => {});
+		expect(useWorkViewStore.getState().selected).toBe("lead");
+	});
+});

@@ -15,6 +15,7 @@ import { useStore } from "@/store";
 import type { ManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
 import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract";
 import { NativeAgentPanel as NativeAgentPanelImpl } from "@/components/panels/NativeAgentPanel";
+import type { ConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -70,7 +71,7 @@ const mocks = vi.hoisted(() => ({
 	resumeExactConversation: vi.fn(),
 	openRemoteLogin: vi.fn(),
 	sshHosts: [] as SshHostConfig[],
-	continuation: undefined as { agentId: string; name: string } | undefined,
+	continuation: { state: "none" } as ConversationContinuation,
 	revealAgent: vi.fn(),
 	activity: "running" as "running" | "exited",
 	terminalTitle: undefined as string | undefined,
@@ -486,7 +487,7 @@ describe("NativeAgentPanel mount", () => {
 		mocks.resumeExactConversation.mockReset().mockResolvedValue({});
 		mocks.openRemoteLogin.mockReset().mockResolvedValue(undefined);
 		mocks.sshHosts = [];
-		mocks.continuation = undefined;
+		mocks.continuation = { state: "none" };
 		mocks.activity = "running";
 		mocks.terminalTitle = undefined;
 		mocks.projectOverride = null;
@@ -678,7 +679,12 @@ describe("NativeAgentPanel mount", () => {
 		const view = render(panel());
 		expect(mocks.terminalAttachRecovery?.continuation).toBeUndefined();
 
-		mocks.continuation = { agentId: "agent-2", name: "Resumed" };
+		// Nothing to resume is offered before the other Host has answered.
+		mocks.continuation = { state: "checking" };
+		view.rerender(panel());
+		expect(mocks.terminalAttachRecovery?.checkingContinuation).toBe(true);
+
+		mocks.continuation = { state: "named", agentId: "agent-2", name: "Resumed" };
 		view.rerender(panel());
 		expect(mocks.terminalAttachRecovery?.continuation?.agentName).toBe("Resumed");
 		mocks.terminalAttachRecovery?.continuation?.show();

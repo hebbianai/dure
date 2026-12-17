@@ -43,6 +43,11 @@ const mocks = vi.hoisted(() => ({
 	switchCredential: vi.fn(),
 	backgroundWork: vi.fn(),
 	saveFiles: vi.fn(),
+	resume: vi.fn(),
+}));
+vi.mock("@/lib/sessions/managed/managedConversationRecovery", () => ({
+	recoverManagedConversationPane: (...args: unknown[]) =>
+		mocks.resume(...args),
 }));
 vi.mock("@/lib/files/sessionFileTransfer", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/files/sessionFileTransfer")>()),
@@ -1220,12 +1225,21 @@ describe("Work detail", () => {
 		expect(mocks.read).toHaveBeenCalledWith("codex", "conversation-d", {
 			includeTools: true,
 		});
-		// In place of the composer, one quiet line says the session ended.
+		// In place of the composer, the end bar its pane shows, with Resume.
 		expect(within(conversation).queryByRole("textbox")).toBeNull();
-		const line = conversation.querySelector<HTMLElement>(
-			'[data-slot="work-ended-session"]',
+		expect(within(conversation).getByRole("status").textContent).toBe(
+			t("sessions.recovery.ended"),
 		);
-		expect(line?.textContent).toBe(t("work.conversation.ended"));
+		act(() =>
+			within(conversation)
+				.getByRole("button", { name: t("terminal.recovery.resume") })
+				.click(),
+		);
+		expect(mocks.resume).toHaveBeenCalledWith(
+			"d",
+			"agent:d",
+			"conversation-d",
+		);
 		// Nothing moves an ended conversation's cursor: its own Host record
 		// changing, or anything around it, reads nothing new.
 		for (const revision of ["2", "3"]) {
@@ -1269,16 +1283,16 @@ describe("Work detail", () => {
 			name: t("work.conversation.label"),
 		});
 		await within(conversation).findByText("Fix the flaky test");
-		expect(
-			conversation.querySelector('[data-slot="work-ended-session"]'),
-		).toBeNull();
-		const line = conversation.querySelector<HTMLElement>(
-			'[data-slot="work-continued-session"]',
-		);
-		// One sentence, whose name is the way there.
-		expect(line?.textContent).toBe(
+		// One sentence, whose name is the way there, and no Resume that e's
+		// hold on the conversation would refuse.
+		expect(within(conversation).getByRole("status").textContent).toBe(
 			t("terminal.recovery.continuesBody", { name: "Agent e" }),
 		);
+		expect(
+			within(conversation).queryByRole("button", {
+				name: t("terminal.recovery.resume"),
+			}),
+		).toBeNull();
 		const show = within(conversation).getByRole("button", {
 			name: t("terminal.recovery.showAgent", { name: "Agent e" }),
 		});
@@ -1310,8 +1324,7 @@ describe("Work detail", () => {
 		expect(useWorkViewStore.getState().selected).toBe("e");
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 
-		// Once e ends too, nothing else writes the conversation: d's line says
-		// its session ended again.
+		// Once e ends too, nothing else writes the conversation: d can resume.
 		act(() => {
 			useStore.setState({
 				sessionAgentRuntimeState: {
@@ -1331,10 +1344,9 @@ describe("Work detail", () => {
 			name: t("work.conversation.label"),
 		});
 		await within(reread).findByText("Fix the flaky test");
-		expect(
-			reread.querySelector<HTMLElement>('[data-slot="work-ended-session"]')
-				?.textContent,
-		).toBe(t("work.conversation.ended"));
+		expect(within(reread).getByRole("status").textContent).toBe(
+			t("sessions.recovery.ended"),
+		);
 	});
 
 	it("says there is no conversation record only when an ended agent's history is gone", async () => {

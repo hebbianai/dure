@@ -51,19 +51,6 @@ describe("sessionRecoveryCopy", () => {
 		);
 	});
 
-	it("names the agent that goes on with the conversation", () => {
-		const continues = t("terminal.recovery.continuesBody", { name: "resumed" });
-		expect(
-			sessionRecoveryCopy(
-				{
-					intent: "resume",
-					continuation: { agentName: "resumed", show: () => {} },
-				},
-				nothingElse,
-			),
-		).toEqual({ pane: continues, card: continues });
-	});
-
 	it("speaks of the connection, not the session, when only that is lost", () => {
 		const connection = t("terminal.failure.connection");
 		expect(sessionRecoveryCopy({ intent: "reconnect" }, nothingElse)).toEqual({

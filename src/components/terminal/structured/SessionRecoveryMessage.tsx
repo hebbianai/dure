@@ -22,7 +22,7 @@ export function SessionMessage({
 	children,
 }: {
 	placement: SessionMessagePlacement;
-	text: string;
+	text: ReactNode;
 	actions?: ReactNode;
 	/** More about it, on request. */
 	children?: ReactNode;
@@ -69,7 +69,7 @@ export interface SessionRecoveryAction {
 export function SessionRecoveryMessage({
 	placement,
 	copy,
-	failure,
+	instead,
 	actions,
 	details,
 	detailsOpen,
@@ -77,8 +77,9 @@ export function SessionRecoveryMessage({
 }: {
 	placement: SessionMessagePlacement;
 	copy: SessionRecoveryCopy;
-	/** What became of the last attempt; it stands in for the reason. */
-	failure?: string;
+	/** Where the conversation goes on, or what became of the last attempt; it
+	 * stands in for the reason. */
+	instead?: ReactNode;
 	actions: readonly SessionRecoveryAction[];
 	details: string;
 	detailsOpen: boolean;
@@ -87,7 +88,7 @@ export function SessionRecoveryMessage({
 	return (
 		<SessionMessage
 			placement={placement}
-			text={failure ?? copy[placement]}
+			text={instead ?? copy[placement]}
 			actions={
 				<>
 					{actions.map(({ name, label, run }, index) => (
