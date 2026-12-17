@@ -146,13 +146,22 @@ describe("a runtime change parked for repair", () => {
 		expect(
 			agentRuntimeRepairSteps(lasting, { ...surface, signedIn: true }),
 		).toEqual(["resume", "choose_account"]);
+		// A surface that cannot sign in cannot see a sign-in made elsewhere,
+		// as on an SSH host: Resume stays, after another account.
+		expect(
+			agentRuntimeRepairSteps(lasting, { ...surface, canSignIn: false }),
+		).toEqual(["choose_account", "resume"]);
 		expect(
 			agentRuntimeRepairSteps(lasting, {
 				signedIn: false,
 				canSignIn: false,
 				canChooseAccount: false,
 			}),
-		).toEqual([]);
+		).toEqual(["resume"]);
+		// A change the backend could not name may clear.
+		expect(
+			agentRuntimeRepairSteps({ ...repair, change: "unknown" }, surface),
+		).toEqual(["resume"]);
 	});
 
 	it("presents the cause in words and keeps every code in the details", () => {
@@ -184,6 +193,16 @@ describe("a runtime change parked for repair", () => {
 				{ steps: ["resume"], resuming: false },
 			),
 		).toMatchObject({ change: null, cause: null, resumeFailed: false });
+		expect(
+			presentAgentRuntimeRepair(
+				{ ...repair, change: "unknown" },
+				{
+					steps: ["resume"],
+					resuming: false,
+					resumeFailure: { code: "x", message: "y".repeat(5_000) },
+				},
+			).details,
+		).toHaveLength(4_096);
 	});
 
 	it("tells one parked change from another", () => {

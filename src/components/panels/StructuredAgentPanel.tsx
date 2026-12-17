@@ -12,7 +12,10 @@ import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions"
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
-import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import {
+	refreshAgentRuntimeRepairOf,
+	useAgentRuntimeRepair,
+} from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
@@ -125,7 +128,20 @@ export function StructuredAgentPanel({
 		setAgentActivity,
 		getActiveSpaceId,
 	} = useStructuredAgentPanelState(agent);
-	const session = useAgentChatSession(agent.id, profile, onRuntimeInvalidated);
+	// A runtime the conversation lost may have been stopped for a change that
+	// did not start; the pane's snapshot of it cannot tell, so read it again.
+	const onSessionRuntimeInvalidated = useCallback(
+		(generation: StructuredAgentRuntimeProjectionGenerationV1) => {
+			refreshAgentRuntimeRepairOf(agent.id);
+			return onRuntimeInvalidated(generation);
+		},
+		[agent.id, onRuntimeInvalidated],
+	);
+	const session = useAgentChatSession(
+		agent.id,
+		profile,
+		onSessionRuntimeInvalidated,
+	);
 	// The pane owns the launch selection, so it follows an approved plan here
 	// even while the Agent's large window presents the conversation.
 	useApprovedPlanPermissionSelection(session, launchSelection);

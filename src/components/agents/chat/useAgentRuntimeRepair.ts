@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
 	type AgentRuntimeRepairPresentationV1,
 	agentRuntimeRepairSteps,
@@ -25,6 +25,30 @@ interface ResumeAttempt {
 	readonly failure?: { readonly code: string; readonly message: string };
 }
 
+/** Reads afresh whether a change is parked for the Agent: past the snapshot
+ * a pane holds, as when a send was refused for want of a runtime. Loaded on
+ * use, so a surface does not carry the runtime transition machinery. */
+export function refreshAgentRuntimeRepairOf(agentId: string): void {
+	void loadRuntimeActions()
+		.then(({ refreshAgentRuntimeRepair }) => refreshAgentRuntimeRepair(agentId))
+		.catch(() => {});
+}
+
+let runtimeActions:
+	| Promise<typeof import("@/lib/agents/agentRuntimeTransitionAction")>
+	| undefined;
+/** One load of the runtime actions for every surface's reads and Resumes. */
+const loadRuntimeActions = () => {
+	runtimeActions ??= import("@/lib/agents/agentRuntimeTransitionAction").catch(
+		(error: unknown) => {
+			// A load that failed is tried again next time.
+			runtimeActions = undefined;
+			throw error;
+		},
+	);
+	return runtimeActions;
+};
+
 /** The Agent's runtime change parked for repair, if one is, with the ways on
  * this surface offers. The Chat pane owns it and mirrors it to the Agent's
  * large window. Its last Resume and sign-in belong to the change they were
@@ -37,17 +61,16 @@ export function useAgentRuntimeRepair(
 	const [resuming, setResuming] = useState<string>();
 	const [attempt, setAttempt] = useState<ResumeAttempt>();
 	const [signedInFor, setSignedInFor] = useState<string>();
+	// Every surface that shows the change reads it when it opens, so one with
+	// no pane of the Agent beside it shows it too.
+	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
 	const resume = useCallback(async () => {
 		if (!repair) return;
 		const { operationId } = repair;
 		setResuming(operationId);
 		setAttempt(undefined);
 		try {
-			// Loaded on use, so a composer does not carry the runtime transition
-			// machinery until a person asks for it.
-			const { resumeAgentRuntimeRepair } = await import(
-				"@/lib/agents/agentRuntimeTransitionAction"
-			);
+			const { resumeAgentRuntimeRepair } = await loadRuntimeActions();
 			await resumeAgentRuntimeRepair(agentId, repair);
 			setAttempt({ operationId });
 		} catch (error) {

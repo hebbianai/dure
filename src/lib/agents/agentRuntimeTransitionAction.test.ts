@@ -32,6 +32,7 @@ import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { prepareAgentProjectMove } from "./agentProjectMove";
 import {
+	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
 	transitionAgentRuntime,
 } from "./agentRuntimeTransitionAction";
@@ -331,5 +332,84 @@ describe("Resume of a runtime change parked for repair", () => {
 			}),
 		).rejects.toThrow("conflict");
 		expect(mocks.transition).not.toHaveBeenCalled();
+	});
+});
+
+describe("reading a parked change afresh", () => {
+	const parked = {
+		...admitted,
+		state: "repair_required",
+		failureKind: "credential_unavailable",
+		providerCode: "codex_app_server_credential_unavailable",
+	} as const;
+	beforeEach(() => {
+		useStore.setState({
+			agents: [
+				agentFixture({
+					interactionProfile: {
+						schemaVersion: 1,
+						kind: "structured_protocol",
+						backendProfileId: "local",
+						interactionSessionId: "interaction-1",
+					},
+				}),
+			],
+			agentRuntimeRepair: {},
+		});
+		mocks.inspectTransitionIntent.mockResolvedValue({ ...intent, ...parked });
+	});
+
+	it("records a parked change only once its intent names it", async () => {
+		let name!: (value: unknown) => void;
+		mocks.inspect.mockResolvedValue(parked);
+		mocks.inspectTransitionIntent.mockImplementationOnce(
+			() => new Promise((resolve) => (name = resolve)),
+		);
+		await refreshAgentRuntimeRepair("agent-1");
+		// Not yet named: nothing is offered for it.
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toBeUndefined();
+		name({ ...intent, ...parked });
+		await vi.waitFor(() =>
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]).toEqual({
+				operationId: parked.operationId,
+				failureKind: parked.failureKind,
+				providerCode: parked.providerCode,
+				routeAuthority,
+				change: "view",
+			}),
+		);
+	});
+
+	it("keeps a change the backend could not name, and records nothing from an older read that answers later", async () => {
+		let answer!: (value: unknown) => void;
+		mocks.inspect.mockImplementationOnce(
+			() => new Promise((resolve) => (answer = resolve)),
+		);
+		const older = refreshAgentRuntimeRepair("agent-1");
+		// Meanwhile a Resume fails, and its own read finds the change parked;
+		// an older backend cannot name it.
+		mocks.inspect.mockResolvedValue(parked);
+		mocks.inspectTransitionIntent.mockRejectedValue(
+			new Error("agent_runtime_repair_intent_unavailable"),
+		);
+		await expect(
+			resumeAgentRuntimeRepair("agent-1", {
+				operationId: parked.operationId,
+				failureKind: parked.failureKind,
+				providerCode: parked.providerCode,
+				routeAuthority,
+			}),
+		).rejects.toThrow();
+		await vi.waitFor(() =>
+			expect(
+				useStore.getState().agentRuntimeRepair["agent-1"]?.change,
+			).toBe("unknown"),
+		);
+		// The older read answers that the runtime was stable.
+		answer({ ...result, state: "stable" });
+		await older;
+		expect(
+			useStore.getState().agentRuntimeRepair["agent-1"]?.change,
+		).toBe("unknown");
 	});
 });

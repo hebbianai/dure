@@ -8,9 +8,10 @@ import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
-const mocks = vi.hoisted(() => ({ resume: vi.fn() }));
+const mocks = vi.hoisted(() => ({ resume: vi.fn(), refresh: vi.fn() }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	resumeAgentRuntimeRepair: mocks.resume,
+	refreshAgentRuntimeRepair: mocks.refresh,
 }));
 
 const repair: AgentRuntimeRepair = {
@@ -29,14 +30,18 @@ const render = () => renderHook(() => useAgentRuntimeRepair("agent-1", pane));
 
 beforeEach(() => {
 	mocks.resume.mockReset();
+	mocks.refresh.mockReset();
 	park();
 });
 afterEach(() => useStore.setState({ agentRuntimeRepair: {} }));
 
 describe("an Agent's runtime change that did not start it", () => {
-	it("offers nothing while no change is parked", () => {
+	it("offers nothing while no change is parked, and reads the Agent's runtime when it opens", async () => {
 		useStore.setState({ agentRuntimeRepair: {} });
 		expect(render().result.current).toBeUndefined();
+		await vi.waitFor(() =>
+			expect(mocks.refresh).toHaveBeenCalledWith("agent-1"),
+		);
 	});
 
 	it("resumes exactly the parked change and shows it running until it settles", async () => {
@@ -52,8 +57,10 @@ describe("an Agent's runtime change that did not start it", () => {
 			resuming: false,
 			resumeFailed: false,
 		});
-		await act(async () => result.current!.resume());
-		expect(mocks.resume).toHaveBeenCalledWith("agent-1", repair);
+		act(() => result.current!.resume());
+		await vi.waitFor(() =>
+			expect(mocks.resume).toHaveBeenCalledWith("agent-1", repair),
+		);
 		expect(result.current!.presentation.resuming).toBe(true);
 		await act(async () => {
 			settle();
@@ -71,11 +78,13 @@ describe("an Agent's runtime change that did not start it", () => {
 			),
 		);
 		const { result } = render();
-		await act(async () => result.current!.resume());
-		expect(result.current!.presentation).toMatchObject({
-			resuming: false,
-			resumeFailed: true,
-		});
+		act(() => result.current!.resume());
+		await vi.waitFor(() =>
+			expect(result.current!.presentation).toMatchObject({
+				resuming: false,
+				resumeFailed: true,
+			}),
+		);
 		expect(result.current!.presentation.details).toContain(
 			"backend_transport_failed · The backend did not answer.",
 		);
@@ -92,12 +101,16 @@ describe("an Agent's runtime change that did not start it", () => {
 			);
 		});
 		const { result } = render();
-		await act(async () => result.current!.resume());
-		expect(result.current!.presentation).toMatchObject({
-			change: "restart",
-			resumeFailed: false,
-			steps: ["sign_in", "choose_account"],
-		});
+		act(() => result.current!.resume());
+		await vi.waitFor(() => expect(mocks.resume).toHaveBeenCalled());
+		await vi.waitFor(() =>
+			expect(result.current!.presentation).toMatchObject({
+				change: "restart",
+				resuming: false,
+				resumeFailed: false,
+				steps: ["sign_in", "choose_account"],
+			}),
+		);
 	});
 
 	it("offers Resume again once a new sign-in to that account started", () => {

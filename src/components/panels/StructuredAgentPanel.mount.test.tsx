@@ -107,6 +107,7 @@ vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	recoverStructuredAgentRuntimeProjection: vi.fn(),
 	resumeAgentRuntimeRepair: mocks.resumeRuntimeRepair,
+	refreshAgentRuntimeRepair: vi.fn(async () => {}),
 }));
 vi.mock("@/components/panels/useAgentPanelState", () => ({
 	useStructuredAgentPanelState: (agent: { worktreePath: string }) => ({
@@ -338,8 +339,19 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
+		// The session's invalidation reaches the pane's handler, and the pane
+		// reads its runtime's parked change again.
+		const generation = {
+			routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+			bindingRevision: 1,
+			runtimeGeneration: "runtime-1",
+			providerEpoch: "epoch-1",
+		};
+		const calls = mocks.chatHook.mock.calls;
+		calls[calls.length - 1]?.[2]?.(generation);
+		expect(onRuntimeInvalidated).toHaveBeenCalledWith(generation);
 		expect(mocks.historyProps).toMatchObject({
 			activeConversationId: "conversation-1",
 			activity: "waiting",
@@ -382,7 +394,7 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
 		expect(mocks.setAgentActivity).toHaveBeenCalledWith(agent.id, "waiting");
 		expect(workspacePerformance.beginPaneOpen).not.toHaveBeenCalled();
@@ -394,7 +406,7 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
 	});
@@ -501,7 +513,7 @@ describe("StructuredAgentPanel mount", () => {
 			expect(mocks.chatHook).toHaveBeenLastCalledWith(
 				agent.id,
 				profile,
-				onRuntimeInvalidated,
+				expect.any(Function),
 			);
 			expect(mocks.followApprovedPlan).toHaveBeenLastCalledWith(
 				expect.objectContaining({ phase: "ready" }),

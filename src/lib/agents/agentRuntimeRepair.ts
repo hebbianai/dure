@@ -34,8 +34,9 @@ export interface AgentRuntimeRepair {
 	/** Why its provider did not start, in the provider's diagnostic code. */
 	readonly providerCode: string;
 	readonly routeAuthority: DureBackendRouteAuthorityV1;
-	/** Which change it was, once the backend's intent for it is read. */
-	readonly change?: AgentRuntimeRepairChange;
+	/** Which change it was, from the backend's intent for it; `unknown` when
+	 * that could not be read, as from an older backend. */
+	readonly change?: AgentRuntimeRepairChange | "unknown";
 }
 
 /** What a Chat surface shows of a parked change, as plain JSON a large
@@ -123,7 +124,9 @@ export function agentRuntimeRepairChange(
 /** The ways on from a parked change. A change that failed on the sign-in of
  * the account it already ran on fails the same way again on Resume, which
  * restarts it on that account; until a new sign-in, its ways on are signing
- * in again and another account. Any other failure may clear, and Resume
+ * in again and another account. A surface that cannot sign in, as for an
+ * Agent on an SSH host, cannot see one made elsewhere either, so it keeps
+ * Resume after another account. Any other failure may clear, and Resume
  * restarts it as it was. */
 export function agentRuntimeRepairSteps(
 	repair: Pick<AgentRuntimeRepair, "failureKind" | "change">,
@@ -136,15 +139,17 @@ export function agentRuntimeRepairSteps(
 	const signInLasts =
 		CAUSES[repair.failureKind] === "sign_in" &&
 		repair.change !== undefined &&
+		repair.change !== "unknown" &&
 		repair.change !== "account";
 	if (!signInLasts) return ["resume"];
 	const another: AgentRuntimeRepairStep[] = canChooseAccount
 		? ["choose_account"]
 		: [];
-	return signedIn || !canSignIn
-		? [...(signedIn ? (["resume"] as const) : []), ...another]
-		: ["sign_in", ...another];
+	if (signedIn) return ["resume", ...another];
+	return canSignIn ? ["sign_in", ...another] : [...another, "resume"];
 }
+
+const DETAILS_LIMIT = 4_096;
 
 /** The parked change as a Chat surface shows it. `resumeFailure` is the
  * code and message of this change's last Resume, if it failed. */
@@ -160,14 +165,16 @@ export function presentAgentRuntimeRepair(
 		resumeFailure?: { code: string; message: string };
 	},
 ): AgentRuntimeRepairPresentationV1 {
+	const change = repair.change ?? "unknown";
 	return {
-		change: repair.change ?? null,
+		change: change === "unknown" ? null : change,
 		cause: CAUSES[repair.failureKind] ?? null,
 		steps,
 		resuming,
 		resumeFailed: resumeFailure !== undefined,
+		// Bounded like the pane's other texts, so its large window can trust it.
 		details: [
-			`change: ${repair.change ?? "unknown"}`,
+			`change: ${change}`,
 			`failure: ${repair.failureKind} (${repair.providerCode})`,
 			`operation: ${repair.operationId}`,
 			...(resumeFailure
@@ -180,7 +187,9 @@ export function presentAgentRuntimeRepair(
 						}`,
 					]
 				: []),
-		].join("\n"),
+		]
+			.join("\n")
+			.slice(0, DETAILS_LIMIT),
 	};
 }
 
