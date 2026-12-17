@@ -22,7 +22,7 @@ const dependencies = {
 	present: (request: ManagedRunProjectionInput, project: Project) =>
 		presentManagedRunProjectionInBackground(request, {
 			...backgroundManagedRunPresentationDependencies,
-			// Adding a project is a person's act: it also trusts the folder.
+			// Finding a conversation's holder never adds a project.
 			ensureProject: async () => project,
 		}),
 };
