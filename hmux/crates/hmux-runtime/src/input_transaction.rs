@@ -248,7 +248,8 @@ impl InputAdmission {
     /// The write an accepted Enter of this input arrived in, as far as the
     /// Host can tell. Ordinary input is unguarded: a person typing in an
     /// attached terminal, but also `hmux send-keys` and a `dure send` or
-    /// `dure enter` that skips or falls back from its draft guard. A draft
+    /// `dure enter` that falls back from its draft guard (an older Host or
+    /// `hmux`, or the app's route). A draft
     /// resolution is the person's own Enter on the line as it stands. Every
     /// other admitted kind writes for a sender, a fresh agent's brief among
     /// them, and the Host's own Enter for a brief writes for that sender, as
@@ -336,8 +337,9 @@ impl InputAdmission {
 
     /// Why this admission refuses before its first byte, read under the
     /// serialized PTY writer: a draft-guarded write finds a person's
-    /// unsubmitted draft, or an open question, approval prompt or dialog that
-    /// its text would answer, an attention response finds its attention
+    /// unsubmitted draft (unless it goes over the draft), or an open question,
+    /// approval prompt or dialog that its text would answer, a first-run
+    /// question or a brief on its way, an attention response finds its attention
     /// answered or replaced, or a draft resolution finds a different draft,
     /// one the Host can no longer count or read, or keys a dialog would
     /// take; an admitted draft resolution acts on the text the person saw

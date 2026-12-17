@@ -595,7 +595,8 @@ function inspectManagedInputCompatibility() {
     draftGuardCompatible:
       commandSucceeded(result) &&
       supportsHmuxCapability(payload, MANAGED_INPUT_DRAFT_GUARD_HMUX_CAPABILITY),
-    overDraftCompatible: commandSucceeded(result) && supportsHmuxCapability(payload, MANAGED_INPUT_OVER_DRAFT_HMUX_CAPABILITY),
+    overDraftCompatible:
+      commandSucceeded(result) && supportsHmuxCapability(payload, MANAGED_INPUT_OVER_DRAFT_HMUX_CAPABILITY),
     detail: commandDetail(result),
   };
   return hmuxManagedInputInspection;
@@ -3734,10 +3735,10 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Uncertain app-independent delivery is not retried automatically
   dure notify <message...> [--json] Send the person a message: desktop notification and phone
                                       Rate limited; exit 1 unless shown or queued for a phone
-  dure enter <name> [--draft-wait SECONDS | --ignore-draft]
+  dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
-  dure send-keys <name> <key...> [--draft-wait SECONDS | --ignore-draft] [--json]
+  dure send-keys <name> <key...> [--draft-wait SECONDS] [--ignore-draft] [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals;
                                       keys with Enter wait like dure enter

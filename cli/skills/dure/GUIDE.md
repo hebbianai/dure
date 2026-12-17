@@ -1426,8 +1426,10 @@ it has not taken the brief it was started with yet. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
 past it. Retry later or send a `--track` message. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text, so use it
-only when the user asks; it still waits for a question, approval prompt, dialog
-or brief, and never answers one.
+only when the user asks. A current local session still holds it for a question,
+approval prompt, dialog or brief; through the Dure app (SSH agents,
+`--idempotency-key`, `--window-label`) or to an older session it goes as typed,
+with a stderr warning, and answers what is open.
 A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft

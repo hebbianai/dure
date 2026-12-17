@@ -37,8 +37,8 @@ Options:
   --workspace ID         Exact local managed Session scope, independent of the app registry
   --no-enter             Insert text without submitting; edit the chat draft
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input to clear
-  --ignore-draft         Write over unsubmitted user input (Enter sends it with the text); still
-                         wait for an open question, approval prompt or dialog, never answering one
+  --ignore-draft         Write over unsubmitted user input (Enter sends it with the text); a current
+                         local session still holds it for an open question, prompt or dialog
   --track                Send through the durable inbox, or a Chat agent's conversation; retain
                          a private message tracking file
   --from NAME            Add a self-chosen label to the dure send header (up to 64 characters)
@@ -99,15 +99,19 @@ reports open or a first-run question it asks before it starts, or has not taken 
 it was started with, so a message never becomes the answer only the user should give and
 never goes before that brief. Retry later or use --track. --ignore-draft writes over the
 user's draft, and its Enter sends that draft with the text, so use it only when the user
-asks; it still waits up to --draft-wait for a question, approval prompt, dialog or brief, and
-never answers one. To answer a dialog for the user when they ask, use
-dure send-keys --ignore-draft. A session started before the guard existed receives
+asks. A current local session still holds it up to --draft-wait for a question, approval
+prompt, dialog or brief, and never takes it as their answer; through the Dure app (SSH
+agents, --idempotency-key, --window-label) or to a session started before guarded writes
+over a draft it goes as typed, with a warning, and answers what is open. To answer a dialog
+for the user when they ask, use dure send-keys --ignore-draft. A session started before
+the guard existed receives
 ordinary input, with a warning on stderr; restart that session to guard it. A session
 started before the guard covered program dialogs still writes into one, and one started
 before guarded writes over a draft takes --ignore-draft as ordinary input, with a warning;
 restart it after updating Dure. A program stopped while it reports a dialog can leave that
-report standing in a shell without prompt marks, which holds every guarded send until a
-program reports again or the terminal resets.
+report standing in a shell without prompt marks, which holds every guarded send, with
+--ignore-draft too, until a program reports again or the terminal resets; dure send-keys
+--ignore-draft still writes keys then.
 dure enter waits for the same guard before its Enter, and dure send-keys before each
 Enter or digit, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
@@ -214,8 +218,8 @@ Usage: dure enter <name> [options]
 Options:
   --draft-wait SECONDS   Wait up to SECONDS (0-60, default 30) for unsubmitted user input
                          or an open prompt or dialog to clear
-  --ignore-draft         Send Enter over unsubmitted input, which it submits; still wait for
-                         an open question, approval prompt or dialog, never answering one
+  --ignore-draft         Send Enter over unsubmitted input, which it submits; a current local
+                         session still holds it for an open question, prompt or dialog
   --window-label LABEL   Select the app window for input delivery
   --idempotency-key KEY  Reuse an input key through the running app broker
   -h, --help             Show this help
@@ -225,9 +229,10 @@ unsubmitted. The Enter is guarded as dure send is: while the user has typed text
 have not submitted, or the agent reports a question or approval prompt, or shows a dialog
 its program reports open, it waits up to --draft-wait and then fails with
 hmux_input_draft_pending and nothing written. --ignore-draft sends the Enter over the
-user's draft and submits whatever is typed, so use it only when the user asks; it still
-waits up to --draft-wait for a question, approval prompt or dialog, and never answers one
-(dure send-keys --ignore-draft does, when the user asks you to).
+user's draft and submits whatever is typed, so use it only when the user asks. A current
+local session still holds it up to --draft-wait for a question, approval prompt or dialog;
+through the Dure app or to an older session it goes as typed and answers what is open
+(dure send-keys --ignore-draft answers one on purpose, when the user asks you to).
 Text sent with dure send --no-enter is such a draft too: the Host cannot tell it from the
 user's, so no wait clears it. To submit it, check with dure read that only your text
 stands at the prompt, then use --ignore-draft.
@@ -237,7 +242,7 @@ session whose Host predates Dure 0.2.76 guards drafts and reported prompts but n
 dialog its program reports; restart it to guard dialogs too. One started before guarded
 writes over a draft takes --ignore-draft's Enter unguarded, with a warning. dure send-keys
 waits for the same guard before each Enter or digit and takes the same options, except
-that its --ignore-draft writes the keys as typed.
+that its --ignore-draft writes the keys as typed and takes no --draft-wait.
 `;
 
 function extractSource(args) {
@@ -731,8 +736,8 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
 
 /** `dure enter`: one Enter to a registered Agent's terminal, written through
  * the same Host draft guard as `dure send` (a guarded write with no text), so
- * it never submits a person's draft or answers a prompt or dialog meant for
- * them unless --ignore-draft says so. */
+ * it never submits a person's draft unless --ignore-draft says so, and never
+ * answers a prompt or dialog meant for them where the Host guards it. */
 export async function runEnterCommand(args, { parseOptions, loadRegistry, resolveAgent, send, fail }) {
   if (args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(ENTER_HELP);

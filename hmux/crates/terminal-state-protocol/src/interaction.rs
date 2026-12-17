@@ -185,6 +185,13 @@ pub fn validate_input_intent(intent: &InputIntent) -> Result<(), ProtocolError> 
                     "draft-guarded input carries too many keys",
                 ));
             }
+            // A write over the person's draft is text and a submit: keys such
+            // as Ctrl+U or Up would erase or replace their draft instead.
+            if value.over_draft && !value.keys.is_empty() {
+                return Err(ProtocolError::InvalidRecord(
+                    "draft-guarded input over the draft carries keys",
+                ));
+            }
             if value.admission_wait_ms > MAX_DRAFT_GUARD_ADMISSION_WAIT_MS {
                 return Err(ProtocolError::InvalidRecord(
                     "draft-guarded admission wait is oversized",

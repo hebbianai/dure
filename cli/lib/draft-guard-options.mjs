@@ -85,7 +85,9 @@ export function draftGuardGuidance(code, draftGuard, text) {
       " the brief it was started with yet. The guard clears when the user submits (presses Enter)" +
       " or erases every typed character with Backspace, and when the agent moves past its prompt" +
       ` or dialog or takes its brief; input Dure cannot count stays a draft until Enter.${retry}` +
-      " --ignore-draft writes over the user's draft, but never into a prompt or dialog;" +
+      " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt" +
+      " or dialog, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
+      " session started before guarded writes over a draft it goes as typed and answers what is open;" +
       (text
         ? " use it only when the user asks for that."
         : " use it only when the user asks for that, or to submit text you sent with" +
@@ -96,7 +98,7 @@ export function draftGuardGuidance(code, draftGuard, text) {
     return " The target's Hmux runtime predates draft-guarded input, so Dure cannot rule out" +
       " unsubmitted user input there and nothing was sent. Restart or rehost the target session" +
       " to update its runtime, or resend with --ignore-draft to accept that the text may merge" +
-      " with what the user is typing.";
+      " with what the user is typing, and answer an open prompt or dialog.";
   }
   return "";
 }

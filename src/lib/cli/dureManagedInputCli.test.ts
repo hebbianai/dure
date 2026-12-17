@@ -315,7 +315,7 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.stderr).toContain("question or approval prompt");
 			expect(result.stderr).toContain("--track");
 			expect(result.stderr).toContain(
-				"--ignore-draft writes over the user's draft, but never into a prompt or dialog",
+				"--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app",
 			);
 			expect(result.stderr).not.toContain("resend with --ignore-draft");
 			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);

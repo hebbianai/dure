@@ -430,9 +430,11 @@ or for the agent to move past its prompt; otherwise it fails with `hmux_input_dr
 and nothing written. Only their Enter clears the draft; erased text does not.
 Retry later or send a `--track` message instead. `--ignore-draft` writes over
 the person's draft, and its Enter sends that draft with your text: use it only
-when the user asks for it. It still waits for a question, approval prompt,
-dialog or brief, and never answers one; a session started before guarded writes
-over a draft takes it as ordinary input, with a stderr warning. A session
+when the user asks for it. A current local session still holds it for a
+question, approval prompt, dialog or brief; through the Dure app (SSH agents,
+`--idempotency-key`, `--window-label`) or to a session started before guarded
+writes over a draft it goes as typed, with a stderr warning, and answers what
+is open. A session
 started before the guard gets ordinary input and a stderr
 warning; restarting it enables the guard. A session started before the guard covered
 program dialogs still writes into one; restart it after updating Dure.
@@ -440,7 +442,8 @@ program dialogs still writes into one; restart it after updating Dure.
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal
 resets. Every guarded send then waits and fails with `hmux_input_draft_pending`
-although nothing is open, with `--ignore-draft` too.
+although nothing is open, with `--ignore-draft` too; `dure send-keys
+--ignore-draft` still writes keys then.
 
 `dure enter` waits for the same guard before its Enter and takes the same
 `--draft-wait` and `--ignore-draft`. Text you sent with `--no-enter` counts as a

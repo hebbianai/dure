@@ -208,7 +208,7 @@ pub(super) enum PendingControllerInput {
 ///
 /// Ordinary input is unguarded. It is what a person types in an attached
 /// terminal, but `hmux send-keys` and a `dure send` or `dure enter` that
-/// skips or falls back from its draft guard write it too; the Host cannot
+/// falls back from its draft guard write it too; the Host cannot
 /// tell them apart. Only input written through an admission check is known
 /// to be a sender's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -248,6 +248,18 @@ fn an_ignore_draft_send_goes_over_the_persons_draft() {
         .send_command_input_confirmed("half ".into(), false, Duration::from_secs(5))
         .unwrap();
     let _ = person.detach();
+    // A whole-guard send is held by that draft: it is the person's.
+    let mut guarded = fixture.writer();
+    let held = guarded
+        .send_draft_guarded_command_input_confirmed(
+            "the send".into(),
+            true,
+            Duration::from_millis(500),
+            Duration::from_secs(5),
+        )
+        .expect_err("a guarded send waits for the person's draft");
+    assert_eq!(held.code(), "hmux_input_draft_pending");
+    let _ = guarded.detach();
     let (sender, send_finished) = send_in_own_writer(&fixture, true);
     assert_eq!(
         send_finished.recv_timeout(Duration::from_secs(10)),
