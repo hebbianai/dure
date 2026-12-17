@@ -509,6 +509,62 @@ fn the_same_turns_are_answered_unchanged_until_a_turn_completes() {
     );
 }
 
+/// A server agent's tool calls reach the phone between the messages they
+/// were made between, by name and state only, as a paired computer's do
+/// (#2015): in a whole read and in what a working agent appends. What a call
+/// ran and what it gave back stay on the server.
+#[test]
+fn a_server_agents_tool_calls_cross_by_name_and_state_only() {
+    let fixture = AgentFixture::start();
+    fixture.write_records(&[
+        serde_json::json!({ "type": "user", "message": { "content": "Fix the build" } }),
+        serde_json::json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "toolu_1", "name": "Bash",
+              "input": { "command": "cat /srv/project/.env.secret" } }
+        ] } }),
+        serde_json::json!({ "type": "user", "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
+              "content": "cat: no such file or directory" }
+        ] } }),
+        agent_record("The env file is missing."),
+    ]);
+    fixture.report(AgentRuntimeActivity::Working, false);
+    let whole = fixture.ask(None);
+    assert_eq!(whole["outcome"], "transcript", "{whole}");
+    assert_eq!(texts(&whole), ["Fix the build", "The env file is missing."]);
+    assert_eq!(
+        whole["tools"],
+        serde_json::json!([
+            { "after_entries": 1, "id": "toolu_1", "name": "Bash", "state": "failed" }
+        ]),
+        "{whole}"
+    );
+
+    fixture.append_records(&[
+        serde_json::json!({ "type": "assistant", "message": { "content": [
+        { "type": "tool_use", "id": "toolu_2", "name": "Read",
+          "input": { "file_path": "/srv/project/build.log" } }
+    ] } }),
+    ]);
+    let appended = fixture.ask(Some(&whole["cursor"]));
+    assert_eq!(appended["outcome"], "appended", "{appended}");
+    assert!(appended["entries"].as_array().unwrap().is_empty());
+    assert_eq!(
+        appended["tools"],
+        serde_json::json!([
+            { "after_entries": 0, "id": "toolu_2", "name": "Read", "state": "running" }
+        ]),
+        "{appended}"
+    );
+
+    for answer in [&whole, &appended] {
+        let sent = answer.to_string();
+        for kept in [".env.secret", "no such file", "build.log"] {
+            assert!(!sent.contains(kept), "{kept} crossed: {sent}");
+        }
+    }
+}
+
 #[test]
 fn a_moved_process_an_unknown_session_and_a_shell_are_refused_by_name() {
     let fixture = AgentFixture::start();
