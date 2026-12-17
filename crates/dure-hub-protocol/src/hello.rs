@@ -31,7 +31,10 @@ pub const HUB_HELLO_VERSION: u16 = 2;
 /// per-feature flags still decide what a phone may ask.
 ///
 /// 1. The number itself.
-pub const NEWEST_PHONE_FEATURE: u16 = 1;
+/// 2. Phone 0.1.13: notice rows, inbox wakes and tool runs in Chat, an ended
+///    agent's last conversation, a server's exit summary, and background
+///    work timed on the computer's clock.
+pub const NEWEST_PHONE_FEATURE: u16 = 2;
 
 /// How long a paired phone waits on its socket for the hub's next bytes
 /// before it tells the person the computer is not answering.

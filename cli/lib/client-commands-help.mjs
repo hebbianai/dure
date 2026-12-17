@@ -95,7 +95,9 @@ const CLIENT_PROJECT_COMMANDS = Object.freeze({
       about: ["add"],
       text: `Project add registers a shared app location; Space is request context, not ownership.
 It creates no pane/session/worktree. Local PATH defaults to CLI cwd; SSH PATH is required.
-Existing GUI folder inspection, canonical repository identity and trust behavior apply.`,
+The folder is inspected and its repository identified as in the app. In a local project
+added only from the command line, Codex ignores the repository's own .codex settings until
+someone adds the folder in the app (Open local folder), even though it is listed already.`,
     },
     { about: ["add"], text: CLIENT_PROJECT_BACKEND_HELP },
     CLIENT_NOTE,

@@ -7,7 +7,10 @@ import {
 	enterRunPresentationOrder,
 	type RunPresentationTurn,
 } from "@/lib/agents/runPresentationOrder";
-import { resolveRunPresentationProject } from "@/lib/agents/runPresentationProject";
+import {
+	ensureRunProject,
+	resolveRunPresentationProject,
+} from "@/lib/agents/runPresentationProject";
 import {
 	presentationSshHostId,
 	resolveBackendPresentationSshHost,
@@ -235,14 +238,13 @@ async function resolveProject(
 	);
 }
 
-const defaultDependencies: CliManagedRunPresentationDependencies = {
+export const cliManagedRunPresentationDependencies: CliManagedRunPresentationDependencies = {
 	claim: claimCliRequest,
 	refreshRuntime: refreshManagedRunProjection,
 	windowLabel: () => getCurrentWebviewWindow().label,
 	readState: () => useStore.getState(),
 	setState: (project) => useStore.setState((state) => project(state)),
-	ensureProject: (path, hostId) =>
-		useStore.getState().ensureProjectForPath(path, hostId),
+	ensureProject: ensureRunProject,
 	inspectBinding: inspectManagedRunPresentationBinding,
 	resolveReference: resolvePaneById,
 	requestSpaceMount: requestDesktopPrewarm,
@@ -438,7 +440,7 @@ async function performManagedRunPresentation(
  * authoritative; this transaction only projects it into IDE state and a pane. */
 export async function presentManagedRun(
 	params: ManagedRunPanePresentationRequest,
-	dependencies: CliManagedRunPresentationDependencies = defaultDependencies,
+	dependencies: CliManagedRunPresentationDependencies = cliManagedRunPresentationDependencies,
 ) {
 	const result = await performManagedRunPresentation(
 		params,
@@ -457,7 +459,7 @@ export async function presentManagedRun(
 export async function handleCliManagedRunPresentation(
 	params: Record<string, unknown>,
 	reqId: string,
-	dependencies: CliManagedRunPresentationDependencies = defaultDependencies,
+	dependencies: CliManagedRunPresentationDependencies = cliManagedRunPresentationDependencies,
 ) {
 	let request: CliManagedRunPresentationRequest;
 	try {

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveRunPresentationProject } from "@/lib/agents/runPresentationProject";
+import { structuredRunPresentationDependencies } from "@/lib/agents/structuredRunPresentation";
+import { cliManagedRunPresentationDependencies } from "@/lib/cli/cliManagedRunPresentation";
+import { backgroundManagedRunPresentationDependencies } from "@/lib/cli/managedRunBackgroundPresentation";
+import { useStore } from "@/store";
 import type { Project } from "@/types";
 
 const project: Project = {
@@ -45,4 +49,29 @@ describe("Run presentation project resolution", () => {
 		).rejects.toMatchObject({ code: "client_project_ambiguous" });
 		expect(ensureProject).not.toHaveBeenCalled();
 	});
+});
+
+it("every view of a Run registers its project the same way, and as no person's choice", async () => {
+	const ensureProjectForRun = vi.fn(async () => project);
+	const ensureProjectForPath = vi.fn();
+	const before = useStore.getState();
+	useStore.setState({ ensureProjectForRun, ensureProjectForPath });
+	try {
+		for (const { ensureProject } of [
+			backgroundManagedRunPresentationDependencies,
+			cliManagedRunPresentationDependencies,
+			structuredRunPresentationDependencies,
+		]) {
+			await ensureProject("/repo/run", "host");
+		}
+	} finally {
+		useStore.setState({
+			ensureProjectForRun: before.ensureProjectForRun,
+			ensureProjectForPath: before.ensureProjectForPath,
+		});
+	}
+	expect(ensureProjectForRun.mock.calls).toEqual(
+		Array(3).fill(["/repo/run", "host"]),
+	);
+	expect(ensureProjectForPath).not.toHaveBeenCalled();
 });
