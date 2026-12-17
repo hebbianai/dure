@@ -23,6 +23,7 @@ import {
   type HomeRow,
   type NeedsYouCard,
   type SeenResults,
+  type SentReadMarks,
 } from "./homeProjection";
 import { renderHomeSessionRow, renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
@@ -85,6 +86,9 @@ export interface CensusModel {
   /** The results the person is done with (`seenResults.ts`): they have no
    * card. Without them every result for the person shows. */
   readonly seenResults?: SeenResults;
+  /** The read marks this phone sent its computers (`sharedReadMarks.ts`):
+   * a result read through them has no card, before the next catalog. */
+  readonly sentReadMarks?: SentReadMarks;
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];

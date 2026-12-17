@@ -14,7 +14,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { resultRead } from "@/lib/agents/agentReadMarks";
 import { queueKey } from "./chatQueue";
-import type { HomeRow } from "./homeProjection";
+import { type HomeRow, markedAgentId, readMarkKey, type SentReadMarks } from "./homeProjection";
 import { createSeenResults, type SeenResultsRecord } from "./seenResults";
 
 /** One mark to raise on one computer. */
@@ -31,8 +31,7 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	const source = view.row.source;
 	const read = view.read;
 	if (source.kind !== "hub" || source.session.mark_read !== true || !read) return undefined;
-	const agentId =
-		view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	const agentId = markedAgentId(view);
 	if (!agentId || resultRead(read) === true) return undefined;
 	return {
 		hubId: source.hubId,
@@ -81,21 +80,34 @@ function sendReadMark({
 /** Refusals asking again cannot change: the computer keeps no mark of the agent. */
 const FINAL_REFUSALS: ReadonlySet<string> = new Set(["agent_unknown", "invalid_request"]);
 
+/** The marks this phone writes, and what it sent. */
+export interface ReadMarkWriter {
+	/** Raise `target` on its computer. */
+	write(target: ReadMarkTarget | undefined): void;
+	/** Every mark this phone sent, by count (`readMarkKey`), as far as it or
+	 * its computer's answer reads. */
+	sent(): SentReadMarks;
+}
+
 /** Sends a mark only past what its computer said it holds, once while it is
  * on its way, and never again for an agent the computer keeps no mark of. A
  * failed send is sent again the next time the person sees the agent. */
 export function createReadMarkWriter(
 	send: (target: ReadMarkTarget) => Promise<ReadMarkOutcome> = sendReadMark,
-): (target: ReadMarkTarget | undefined) => void {
+): ReadMarkWriter {
 	/** What each computer said it holds, by hub, agent and count. */
 	const held = new Map<string, number>();
+	/** What the person read here, by count: the computer's next catalog
+	 * carries it, and until then it counts here. */
+	const sent = new Map<string, number>();
 	/** The agents a computer keeps no mark of, by hub and agent. */
 	const refused = new Set<string>();
 	const sending = new Set<string>();
-	return (target) => {
+	const write = (target: ReadMarkTarget | undefined) => {
 		if (!target) return;
 		const agent = JSON.stringify([target.hubId, target.agentId]);
-		const count = JSON.stringify([target.hubId, target.agentId, target.terminalEpoch]);
+		const count = readMarkKey(target.hubId, target.agentId, target.terminalEpoch);
+		sent.set(count, Math.max(sent.get(count) ?? -1, target.readThrough));
 		const key = `${count}\u0000${target.readThrough}`;
 		if (refused.has(agent) || (held.get(count) ?? -1) >= target.readThrough || sending.has(key)) {
 			return;
@@ -108,6 +120,7 @@ export function createReadMarkWriter(
 				if (outcome.applied) {
 					const answered = outcome.readThrough ?? -1;
 					held.set(count, Math.max(held.get(count) ?? -1, target.readThrough, answered));
+					sent.set(count, Math.max(sent.get(count) ?? -1, answered));
 				} else if (outcome.code && FINAL_REFUSALS.has(outcome.code)) {
 					refused.add(agent);
 				}
@@ -115,13 +128,18 @@ export function createReadMarkWriter(
 			.catch(() => undefined)
 			.finally(() => sending.delete(key));
 	};
+	return { write, sent: () => sent };
 }
 
 /** This phone's seen record (`seenResults.ts`), telling each agent's
- * computer what the person saw or dismissed, by the rows home lists now. */
-export function createSharedSeenResults(rows: () => readonly HomeRow[]): SeenResultsRecord {
-	const write = createReadMarkWriter();
-	return createSeenResults(localStorage, Date.now, document, (key) =>
-		write(readMarkTargetOf(rows(), key)),
+ * computer what the person saw or dismissed, by the rows home lists now,
+ * and the marks it sent. */
+export function createSharedSeenResults(
+	rows: () => readonly HomeRow[],
+): SeenResultsRecord & Pick<ReadMarkWriter, "sent"> {
+	const marks = createReadMarkWriter();
+	const record = createSeenResults(localStorage, Date.now, document, (key) =>
+		marks.write(readMarkTargetOf(rows(), key)),
 	);
+	return { ...record, sent: marks.sent };
 }

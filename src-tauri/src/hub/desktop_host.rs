@@ -313,6 +313,8 @@ pub fn local_sessions(
         rows: None,
         live_states: false,
         recovery: Arc::new(dure_phone_hub::host::NoAgentRecovery),
+        // The screen says how far the rows it holds were read.
+        reads: None,
     }
 }
 

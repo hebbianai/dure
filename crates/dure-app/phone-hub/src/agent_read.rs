@@ -12,13 +12,29 @@
 //!
 //! Only that the request names an agent and a turn count. Whether the
 //! backend knows the agent is its own to say.
+//!
+//! # Rows no screen holds
+//!
+//! A row the screen holds says how far it was read, as the desktop knows it.
+//! One the hub serves from its own readers (`watched_rows`) says so from
+//! the backend's marks ([`AgentReads::marks`], [`read_of`]), so a result read
+//! anywhere stays read on the phone while the app is closed.
 
+use crate::attention::Reading;
 use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
-use dure_hub_protocol::catalog::HubCatalog;
+use dure_hub_protocol::catalog::{HubCatalog, SessionRead};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// How long a mark waits for the backend's store.
 pub const MARK_BUDGET: Duration = Duration::from_secs(5);
+
+/// How long a list waits for the marks of the agents it serves.
+pub const MARKS_BUDGET: Duration = Duration::from_secs(2);
+
+/// This box's agents' read marks, as its backend keeps them: by agent id,
+/// then by turn count, the turn each is read through.
+pub type Marks = HashMap<String, HashMap<String, u64>>;
 
 /// The side that keeps this box's agents' read marks: its backend.
 pub trait AgentReads: Send + Sync {
@@ -31,6 +47,26 @@ pub trait AgentReads: Send + Sync {
         read_through: u64,
         within: Duration,
     ) -> HubAgentReadResult;
+
+    /// The marks of `agent_ids`, within `within`. `None` when the store did
+    /// not answer in time: then no row says how far it was read.
+    fn marks(&self, agent_ids: &[String], within: Duration) -> Option<Marks>;
+}
+
+/// How far a row no screen holds was read, by `reading` and the backend's
+/// `marks`: the count the reading is of, the turns finished in it, and the
+/// mark there, if any. The desktop says the same of the rows it holds
+/// (`agentResultRead`), and a mark in another count says nothing of this one.
+#[must_use]
+pub fn read_of(reading: &Reading, agent_id: &str, marks: &Marks) -> SessionRead {
+    SessionRead {
+        terminal_epoch: reading.terminal_epoch.clone(),
+        turns: reading.turn_completed_count,
+        read_through: marks
+            .get(agent_id)
+            .and_then(|counts| counts.get(&reading.terminal_epoch))
+            .copied(),
+    }
 }
 
 /// Offers a mark, where this host raises marks (`raises`), on each row its
@@ -92,6 +128,10 @@ mod tests {
                 .unwrap()
                 .push((agent_id.into(), terminal_epoch.into(), read_through));
             HubAgentReadResult::applied(read_through)
+        }
+
+        fn marks(&self, _: &[String], _: Duration) -> Option<Marks> {
+            None
         }
     }
 

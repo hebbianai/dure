@@ -1014,6 +1014,10 @@ pub struct LocalSessions {
     pub live_states: bool,
     /// What recovery does for the agents, said beside their state.
     pub recovery: Arc<dyn crate::host::AgentRecovery>,
+    /// The backend that keeps this box's agents' read marks, said beside
+    /// their state too (#2056). None where the host keeps none: the rows
+    /// then say nothing of how far they were read.
+    pub reads: Option<Arc<dyn super::agent_read::AgentReads>>,
 }
 
 /// How long a list waits for the chat agents' records.
@@ -1098,6 +1102,16 @@ impl CatalogSource for LocalSessions {
             // nothing beside an approval.
             let recovery = (self.live_states && self.rows.is_some())
                 .then(|| scope.spawn(|| self.recovery.read(RECOVERY_BUDGET)));
+            // The marks of the agents the hub serves rows of, beside their state.
+            let marks = self
+                .rows
+                .as_ref()
+                .zip(self.reads.as_ref())
+                .filter(|_| self.live_states)
+                .map(|(rows, reads)| {
+                    let agents = rows.agents();
+                    scope.spawn(move || reads.marks(&agents, super::agent_read::MARKS_BUDGET))
+                });
             let census = self.local.census(std::time::Duration::from_millis(1_500));
             let names = self.seat_unplaced(
                 &mut layout,
@@ -1120,12 +1134,14 @@ impl CatalogSource for LocalSessions {
             let recovery = recovery
                 .map(|task| task.join().unwrap_or_default())
                 .unwrap_or_default();
+            let marks = marks.and_then(|task| task.join().ok().flatten());
             if let Some(rows) = &self.rows {
                 rows.serve_chats(
                     &mut catalog.chat_sessions,
                     &screen,
                     self.live_states,
                     &recovery,
+                    marks.as_ref(),
                 );
             }
             match census {
@@ -1150,6 +1166,7 @@ impl CatalogSource for LocalSessions {
                             rows.now_ms(),
                             self.live_states,
                             &recovery,
+                            marks.as_ref(),
                         );
                     }
                 }
@@ -1671,6 +1688,7 @@ mod tests {
             rows: None,
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
+            reads: None,
         }
         .catalog()
     }
@@ -1845,6 +1863,7 @@ mod tests {
             rows: None,
             live_states: false,
             recovery: Arc::new(crate::host::NoAgentRecovery),
+            reads: None,
         }
         .catalog();
         (census, catalog)

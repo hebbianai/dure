@@ -791,15 +791,31 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
 impl Watched {
     /// The chat agent `name`'s row as a phone lists it.
     async fn chat_row(&self, name: &str) -> Option<SessionPresentation> {
+        self.chat_row_marked(name, false).await
+    }
+
+    /// The chat agent `name`'s row as a phone lists it, said beside its
+    /// state with the backend's read marks where `marked`, read as the hub
+    /// reads them (`reads::marks_of`): this hub hosts no backend of its own.
+    async fn chat_row_marked(&self, name: &str, marked: bool) -> Option<SessionPresentation> {
         let sessions = {
             let hosting = self.hosts.state.phone_hub.hosting.lock().await;
             let hosting = hosting.as_ref().expect("the hub hosts");
-            hosting.local_sessions(
-                Arc::new(Census(Vec::new())),
-                Arc::new(ChatList(vec![name.to_owned()])),
-                Arc::new(NoUnplacedAgents),
-                Arc::new(NoAgentRecovery),
-            )
+            let reads = marked.then(|| {
+                Arc::new(StoreMarks {
+                    store: crate::SqliteDomainStore::clone(&self.hosts.state.store),
+                    runtime: tokio::runtime::Handle::current(),
+                }) as Arc<dyn dure_phone_hub::agent_read::AgentReads>
+            });
+            dure_phone_hub::server::LocalSessions {
+                reads,
+                ..hosting.local_sessions(
+                    Arc::new(Census(Vec::new())),
+                    Arc::new(ChatList(vec![name.to_owned()])),
+                    Arc::new(NoUnplacedAgents),
+                    Arc::new(NoAgentRecovery),
+                )
+            }
         };
         let catalog: HubCatalog = tokio::task::spawn_blocking(move || sessions.catalog())
             .await
@@ -890,6 +906,108 @@ async fn a_chat_agents_row_shows_what_the_watchs_feed_tells() {
             .map(|mark| mark.created_at_ms)
             .collect::<Vec<_>>(),
         [900_000; 5]
+    );
+}
+
+/// A backend's read marks, from its store.
+struct StoreMarks {
+    store: crate::SqliteDomainStore,
+    runtime: tokio::runtime::Handle,
+}
+
+impl dure_phone_hub::agent_read::AgentReads for StoreMarks {
+    fn mark(
+        &self,
+        _: &str,
+        _: &str,
+        _: u64,
+        _: Duration,
+    ) -> dure_hub_protocol::agent_read::HubAgentReadResult {
+        unreachable!("a row's catalog raises no mark")
+    }
+
+    fn marks(
+        &self,
+        agent_ids: &[String],
+        _: Duration,
+    ) -> Option<dure_phone_hub::agent_read::Marks> {
+        self.runtime
+            .block_on(crate::phone_hub::reads::marks_of(&self.store, agent_ids))
+    }
+}
+
+/// Issue #2056: with the app closed, a chat agent's row says how far it was
+/// read by its backend's mark in the count its feed tells, so a result read
+/// on any screen stays read on the phone. A row with no mark in that count
+/// says so, and the phone goes by what it saw itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_agents_row_says_how_far_it_was_read_with_the_app_closed() {
+    let mut watched = Watched::with_chats().await;
+    let rows = Arc::clone(&watched.alerting().rows);
+    once("the watch's feed", || async {
+        rows.chats_written_by(Writer::Alerts).then_some(())
+    })
+    .await;
+    let mut live = crate::phone_hub::LiveStates::new();
+    watched
+        .pass
+        .read(
+            &watched.hosts.state,
+            &mut [&mut watched.watch as &mut dyn HostReader, &mut live],
+        )
+        .await
+        .unwrap();
+    let mut chat = Chat::join(&watched, "c").await;
+    chat.did_at(&watched, &[Did::Started("s-1")], 1_000_100)
+        .await;
+    chat.did_at(&watched, &[Did::Finished("f-1")], 1_000_200)
+        .await;
+    watched.chat_row_reads("c", "waiting").await;
+    let count = dure_phone_hub::row_state::chat_count(
+        chat.binding.interaction_session_id.as_str(),
+        chat.binding.timeline_epoch.as_str(),
+    );
+    let turns = watched
+        .hosts
+        .state
+        .store
+        .latest_agent_turn_completed(&chat.binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .sequence;
+    let turns = u64::try_from(turns).unwrap();
+    let unread = dure_hub_protocol::catalog::SessionRead {
+        terminal_epoch: count.clone(),
+        turns,
+        read_through: None,
+    };
+    let row = watched.chat_row_marked("c", true).await.unwrap();
+    assert_eq!(row.read, Some(unread.clone()));
+    assert_eq!(
+        watched.chat_row("c").await.unwrap().read,
+        None,
+        "a host that keeps no marks says nothing of them"
+    );
+
+    // Read on the desktop: the same row reads as read.
+    crate::agent_read::raise(
+        &watched.hosts.state,
+        &dure_app::AgentReadMarkV1 {
+            agent_id: chat.agent().clone(),
+            terminal_epoch: count.clone(),
+            read_through: turns,
+        },
+    )
+    .await
+    .unwrap();
+    let row = watched.chat_row_marked("c", true).await.unwrap();
+    assert_eq!(
+        row.read,
+        Some(dure_hub_protocol::catalog::SessionRead {
+            read_through: Some(turns),
+            ..unread
+        })
     );
 }
 

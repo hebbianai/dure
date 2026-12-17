@@ -85,6 +85,7 @@ use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_app::AgentIdV1;
 use dure_phone_hub::agent_chat::BackendAgentChats;
+use dure_phone_hub::agent_read::AgentReads;
 use dure_phone_hub::alerts::{AgentFacts, Alert, AlertRules, Producer, Raised};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::devices::DeviceRegistry;
@@ -472,6 +473,7 @@ impl Hosting {
             rows: Some(Arc::clone(&self.rows)),
             live_states: true,
             recovery,
+            reads: None,
         }
     }
 }
@@ -1210,12 +1212,16 @@ impl PhoneHubService {
         ));
         let check_identity = self.hmux.clone();
         let services = HubServices::with_gateway(
-            Arc::new(hosting.local_sessions(
-                local.clone(),
-                chats.clone(),
-                Arc::clone(&own_chats) as Arc<dyn UnplacedAgents>,
-                own_chats,
-            )),
+            Arc::new(LocalSessions {
+                // The rows no screen holds say how far they were read.
+                reads: Some(Arc::clone(&reads) as Arc<dyn AgentReads>),
+                ..hosting.local_sessions(
+                    local.clone(),
+                    chats.clone(),
+                    Arc::clone(&own_chats) as Arc<dyn UnplacedAgents>,
+                    own_chats,
+                )
+            }),
             GatewayProcess::new(
                 THIS_BOX_ID.to_string(),
                 self.hmux.executable_path.clone(),

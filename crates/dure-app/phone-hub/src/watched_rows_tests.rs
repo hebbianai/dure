@@ -7,7 +7,7 @@ use crate::host::{LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
 use crate::server::{CatalogSource as _, LocalSessions};
 use crate::test_hub::BOX_ID;
-use dure_hub_protocol::catalog::{HubCatalog, HubCatalogEntry};
+use dure_hub_protocol::catalog::{HubCatalog, HubCatalogEntry, SessionRead};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_session_protocol::AgentApprovalChoice;
 use serde_json::{Value, json};
@@ -111,6 +111,7 @@ impl Rows {
             now_ms,
             states,
             recovery,
+            None,
         );
         rows.remove(0).presentation
     }
@@ -408,6 +409,52 @@ fn when_recovery_continues_is_served_beside_the_state() {
     assert_eq!(rows.served_with("a", T0, &waits), None);
 }
 
+/// Issue #2056: beside its state, a row says how far its agent was read,
+/// by the backend's mark in the generation the reading is of: a mark in
+/// another generation says nothing of this one, and nor does a host that
+/// keeps no marks. A row the screen holds is the screen's.
+#[test]
+fn a_row_says_how_far_it_was_read_by_the_backends_marks() {
+    let rows = Rows::new();
+    rows.read("a", 1, idle(3), T0);
+    let read = |marks: Option<&crate::agent_read::Marks>| {
+        let mut served = vec![row("a")];
+        rows.rows.serve(
+            &mut served,
+            &rows.layout.get_with_screen().1,
+            T0,
+            true,
+            &Recovery::default(),
+            marks,
+        );
+        served.remove(0).presentation.and_then(|shown| shown.read)
+    };
+    let at = |count: &str, read_through: u64| -> crate::agent_read::Marks {
+        [(agent("a"), [(count.to_owned(), read_through)].into())].into()
+    };
+    assert_eq!(
+        read(Some(&at(EPOCH, 2))),
+        Some(SessionRead {
+            terminal_epoch: EPOCH.into(),
+            turns: 3,
+            read_through: Some(2),
+        })
+    );
+    assert_eq!(
+        read(Some(&at("terminal-before", 3))),
+        Some(SessionRead {
+            terminal_epoch: EPOCH.into(),
+            turns: 3,
+            read_through: None,
+        })
+    );
+    assert_eq!(read(None), None, "a host that keeps no marks");
+    assert_eq!(rows.served("a", T0).unwrap().read, None);
+
+    rows.layout.publish(seating(&["a"]));
+    assert_eq!(read(Some(&at(EPOCH, 2))), None, "the screen's row");
+}
+
 /// A turn dates the row once: a reading that shows nothing new keeps the
 /// time, and the turn's end dates it again.
 #[test]
@@ -454,6 +501,7 @@ fn a_new_generation_dates_nothing() {
         T0 + 2_000,
         true,
         &Recovery::default(),
+        None,
     );
     let served = served.remove(0).presentation.unwrap();
     assert_eq!(served.display_state.as_deref(), Some("working"));
@@ -697,6 +745,7 @@ fn a_new_generation_forgets_the_screens_time() {
         T0 + 2_000,
         true,
         &Recovery::default(),
+        None,
     );
     let served = served.remove(0).presentation.unwrap();
     assert_eq!(served.display_state.as_deref(), Some("waiting"));
@@ -732,7 +781,7 @@ fn a_catalog_serves_by_the_layout_it_read() {
     rows.layout.publish(seating(&["a"]));
     let mut served = vec![row("a")];
     rows.rows
-        .serve(&mut served, &before, T0, true, &Recovery::default());
+        .serve(&mut served, &before, T0, true, &Recovery::default(), None);
     assert_eq!(state(served[0].presentation.as_ref()), Some("working"));
     let mut served = vec![row("a")];
     rows.rows.serve(
@@ -741,6 +790,7 @@ fn a_catalog_serves_by_the_layout_it_read() {
         T0,
         true,
         &Recovery::default(),
+        None,
     );
     assert_eq!(served[0].presentation, None);
 }
@@ -1100,6 +1150,7 @@ fn listed_by(
         rows: rows.map(|rows| Arc::clone(&rows.rows)),
         live_states,
         recovery,
+        reads: None,
     }
     .catalog()
 }
@@ -1281,6 +1332,7 @@ impl Rows {
             &self.layout.get_with_screen().1,
             states,
             recovery,
+            None,
         );
         rows.remove(0).presentation
     }
@@ -1330,6 +1382,7 @@ fn a_chat_agents_row_shows_what_its_feed_told() {
         &rows.layout.get_with_screen().1,
         true,
         &Recovery::default(),
+        None,
     );
     let served = kept.remove(0).presentation.unwrap();
     assert_eq!(

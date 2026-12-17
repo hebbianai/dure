@@ -7,8 +7,9 @@
  * What the person read on the computer reaches this phone as its backend's
  * read mark (`HomeRow.read`), which clears a card on its own. What they see
  * here is told to a computer that takes marks (`sharedReadMarks.ts`), and
- * this phone keeps its own record of it as well, for the computers that
- * take none.
+ * there the mark alone decides, in turns, never by this record's times
+ * (#2056). This record decides for the computers that take none, and for a
+ * count nobody has marked yet.
  *
  * # Up to when
  *
