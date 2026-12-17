@@ -3,6 +3,7 @@ import { fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import { TERMINAL_CONNECTION_FAILURE_MESSAGE_ID } from "@/lib/terminal/state/terminalFailurePresentation";
+import type { TerminalAttachRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import { remoteHmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { stopFenceFixture } from "@/test/agentFixtures";
 import { StructuredTerminalView } from "./StructuredTerminalView";
@@ -115,6 +116,18 @@ async function startOnHost() {
 	return true;
 }
 
+function paneRecovery(
+	startSession?: () => Promise<boolean>,
+): TerminalAttachRecovery {
+	return {
+		ownerKey: "agent-a",
+		intent: "start_fresh",
+		resume: vi.fn(async () => undefined),
+		context: "agent=agent-a",
+		...(startSession ? { startSession } : {}),
+	};
+}
+
 /** The pane re-renders with the started generation's binding. */
 function rebindToStarted(view: ReturnType<typeof renderTerminalView>) {
 	view.rerender(
@@ -122,32 +135,41 @@ function rebindToStarted(view: ReturnType<typeof renderTerminalView>) {
 			sessionId="agent-session"
 			surfaceId="pane-a"
 			binding={started}
+			attachRecovery={paneRecovery()}
 		/>,
 	);
 }
 
-describe("a pane's session start before attach", () => {
+function pressReconnect(view: ReturnType<typeof renderTerminalView>) {
+	fireEvent.click(
+		view.getByRole("button", { name: t("terminal.recovery.reconnect") }),
+	);
+}
+
+describe("Reconnect of a pane whose session was never created", () => {
 	beforeEach(() => {
 		mocks.remoteCatalog.mockReset().mockResolvedValue(hostCatalog([]));
 	});
 
-	it("starts a session that was never created, then attaches to the started generation", async () => {
+	it("opens without starting it, then Reconnect starts it and the started generation attaches", async () => {
 		const onRecords = installAttachMock();
-		const ensureSession = vi.fn(startOnHost);
+		const startSession = vi.fn(startOnHost);
 		const view = renderTerminalView({
 			sessionId: "agent-session",
 			binding: neverCreated,
-			ensureSession,
+			attachRecovery: paneRecovery(startSession),
 		});
 
-		await waitFor(() => expect(ensureSession).toHaveBeenCalledOnce());
-		// The attach that waited for the start ends: its binding names no
-		// generation, and a managed attach needs one.
-		expect(mocks.remoteCatalog).not.toHaveBeenCalled();
+		// A mount only attaches: a spawn opens its pane before its own create.
+		await view.findByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID));
+		expect(startSession).not.toHaveBeenCalled();
+		expect(mocks.attach).not.toHaveBeenCalled();
+
+		pressReconnect(view);
+		await waitFor(() => expect(startSession).toHaveBeenCalledOnce());
 		rebindToStarted(view);
 
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		expect(ensureSession).toHaveBeenCalledOnce();
 		await deliverViewportFrame(onRecords[0], { texts: ["claude ready"] });
 		await waitFor(() =>
 			expect(visibleTerminalText(view.container)).toContain("claude ready"),
@@ -155,55 +177,60 @@ describe("a pane's session start before attach", () => {
 		expect(
 			view.queryByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID)),
 		).toBeNull();
+		expect(startSession).toHaveBeenCalledOnce();
 	});
 
-	it("starts it again on Reconnect after a start that failed", async () => {
-		const onRecords = installAttachMock();
+	it("keeps Reconnect after a start that failed, and starts it again", async () => {
+		installAttachMock();
 		const missingCli = new Error("claude is not installed on RTS");
-		const ensureSession = vi.fn(async (): Promise<boolean> => {
+		const startSession = vi.fn(async (): Promise<boolean> => {
 			throw missingCli;
 		});
 		const view = renderTerminalView({
 			sessionId: "agent-session",
 			binding: neverCreated,
-			ensureSession,
+			attachRecovery: paneRecovery(startSession),
 		});
-
 		await view.findByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID));
-		const failedStarts = ensureSession.mock.calls.length;
-		expect(failedStarts).toBeGreaterThan(0);
-		expect(mocks.remoteCatalog).not.toHaveBeenCalled();
 
-		// The person installs the CLI on the Host, then presses Reconnect.
-		ensureSession.mockImplementation(startOnHost);
+		pressReconnect(view);
+		await waitFor(() => expect(startSession).toHaveBeenCalledOnce());
+		const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
 		fireEvent.click(
-			view.getByRole("button", { name: t("terminal.recovery.reconnect") }),
+			await view.findByRole("button", { name: t("common.copyErrorDetails") }),
 		);
 		await waitFor(() =>
-			expect(ensureSession).toHaveBeenCalledTimes(failedStarts + 1),
+			expect(vi.mocked(writeText)).toHaveBeenLastCalledWith(
+				expect.stringContaining("claude is not installed on RTS"),
+			),
 		);
-		rebindToStarted(view);
 
+		// The person installs the CLI on the Host, then presses Reconnect again.
+		startSession.mockImplementation(startOnHost);
+		pressReconnect(view);
+		await waitFor(() => expect(startSession).toHaveBeenCalledTimes(2));
+		rebindToStarted(view);
 		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		await deliverViewportFrame(onRecords[0], { texts: ["claude ready"] });
-		await waitFor(() =>
-			expect(
-				view.queryByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID)),
-			).toBeNull(),
-		);
 	});
 
-	it("attaches at once when there was nothing to start", async () => {
-		mocks.remoteCatalog.mockResolvedValue(hostCatalog([createdSession]));
+	it("attaches again when there was nothing to start", async () => {
 		installAttachMock();
-		const ensureSession = vi.fn(async () => false);
-		renderTerminalView({
+		const startSession = vi.fn(async () => false);
+		const view = renderTerminalView({
 			sessionId: "agent-session",
-			binding: started,
-			ensureSession,
+			binding: neverCreated,
+			attachRecovery: paneRecovery(startSession),
 		});
+		await view.findByText(t(TERMINAL_CONNECTION_FAILURE_MESSAGE_ID));
+		const catalogReads = mocks.remoteCatalog.mock.calls.length;
+		mocks.remoteCatalog.mockResolvedValue(hostCatalog([createdSession]));
 
-		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		expect(ensureSession).toHaveBeenCalledOnce();
+		pressReconnect(view);
+		await waitFor(() =>
+			expect(mocks.remoteCatalog.mock.calls.length).toBeGreaterThan(
+				catalogReads,
+			),
+		);
+		expect(startSession).toHaveBeenCalledOnce();
 	});
 });

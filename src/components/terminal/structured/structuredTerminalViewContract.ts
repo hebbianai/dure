@@ -48,6 +48,4 @@ export interface StructuredTerminalViewProps extends TerminalKillActionProps {
 	 * exact-resume or fresh-start presentation, and `context` is identity text
 	 * prepended to the copyable error details. */
 	readonly attachRecovery?: TerminalAttachRecovery;
-	/** See `TerminalViewProps.ensureSession`. */
-	readonly ensureSession?: () => Promise<boolean>;
 }

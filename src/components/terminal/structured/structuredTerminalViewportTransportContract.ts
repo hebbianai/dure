@@ -164,8 +164,6 @@ export interface UseStructuredTerminalViewportTransportOptions {
 	readonly presentationRole: TerminalPresentationRole;
 	readonly hasRetainedInteraction: () => boolean;
 	readonly recoveryAdmission?: StructuredTerminalRecoveryAdmission;
-	/** See `TerminalViewProps.ensureSession`: awaited before each attach. */
-	readonly ensureSession?: () => Promise<boolean>;
 	readonly onAttachPhase?: (event: TerminalAttachTimingEvent) => void;
 	readonly onAttached: (attachmentId: string) => void;
 	readonly onEvent: (

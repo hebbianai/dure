@@ -3,6 +3,7 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
+	openAgentPanel: vi.fn(),
 }));
 
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
@@ -11,11 +12,17 @@ vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
 vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 	MANAGED_BOOTSTRAP_GEOMETRY: { columns: 120, rows: 30 },
 }));
+vi.mock("@/lib/workspace/dock", () => ({
+	openAgentPanel: mocks.openAgentPanel,
+}));
 
 import {
 	managedAgentAwaitsFirstStart,
+	resumeAgentPanel,
 	startManagedAgentFirstSession,
 } from "@/lib/sessions/launch/managedAgentFirstStart";
+import { getHmuxPaneHealth } from "@/lib/terminal/hmuxPaneHealthStore";
+import { hmuxPaneHealthId } from "@/lib/terminal/terminalHealth";
 import { useStore } from "@/store";
 import {
 	agentFixture,
@@ -123,6 +130,72 @@ describe("an Agent whose session was never created", () => {
 	])("starts nothing for %s", async (_name, agents) => {
 		useStore.setState({ agents });
 		await expect(startManagedAgentFirstSession("agent-1")).resolves.toBe(false);
+		expect(mocks.begin).not.toHaveBeenCalled();
+	});
+});
+
+describe("Resume from the Spaces list", () => {
+	beforeEach(() => {
+		mocks.begin.mockReset();
+		mocks.openAgentPanel.mockReset();
+		useStore.setState({ agents: [] });
+	});
+
+	it("opens the pane and starts a session that was never created, the pane showing it as brought back", async () => {
+		useStore.setState({ agents: [neverStarted] });
+		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
+		let commit!: () => void;
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: new Promise<void>((resolve) => {
+				commit = resolve;
+			}),
+		});
+		const health = hmuxPaneHealthId("desktop-1", "agent:agent-1");
+
+		const resumed = resumeAgentPanel("desktop-1", neverStarted);
+		expect(mocks.openAgentPanel).toHaveBeenCalledExactlyOnceWith(
+			"desktop-1",
+			neverStarted,
+		);
+		await vi.waitFor(() => expect(mocks.begin).toHaveBeenCalledOnce());
+		expect(getHmuxPaneHealth(health)).toMatchObject({
+			state: "recovering",
+			reason: "first_start",
+		});
+
+		commit();
+		await resumed;
+		expect(getHmuxPaneHealth(health)?.state).not.toBe("recovering");
+	});
+
+	it("leaves a failed start on the pane", async () => {
+		useStore.setState({ agents: [neverStarted] });
+		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: Promise.reject(new Error("claude is not installed")),
+		});
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await resumeAgentPanel("desktop-2", neverStarted);
+
+		expect(
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-2", "agent:agent-1")),
+		).toMatchObject({ state: "error", reason: "first_start_failed" });
+		warn.mockRestore();
+	});
+
+	it.each([
+		["a session that was already created", started, "agent:agent-1"],
+		["a pane that did not open", neverStarted, false],
+	])("only opens the pane for %s", async (_name, agent, opened) => {
+		useStore.setState({ agents: [agent] });
+		mocks.openAgentPanel.mockReturnValue(opened);
+
+		await resumeAgentPanel("desktop-3", agent);
+
+		expect(mocks.openAgentPanel).toHaveBeenCalledOnce();
 		expect(mocks.begin).not.toHaveBeenCalled();
 	});
 });

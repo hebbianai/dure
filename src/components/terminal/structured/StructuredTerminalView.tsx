@@ -1,4 +1,5 @@
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
+import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
 import {
 	useCallback,
 	useEffect,
@@ -95,7 +96,6 @@ export function StructuredTerminalView({
 	onStructuredSurfaceRetirement,
 	onAttachRecoveryPresentationChange,
 	attachRecovery,
-	ensureSession,
 }: StructuredTerminalViewProps) {
 	const workspaceId =
 		"workspaceId" in binding ? binding.workspaceId : undefined;
@@ -255,7 +255,6 @@ export function StructuredTerminalView({
 		presentationRole,
 		hasRetainedInteraction,
 		recoveryAdmission,
-		ensureSession,
 		onAttachPhase: recordTerminalAttachPhase,
 		onAttached,
 		onEvent: onTerminalEvent,
@@ -884,7 +883,7 @@ export function StructuredTerminalView({
 				attachRecovery={viewportTransport.reconnect ? {
 					intent: "reconnect",
 					ownerKey: structuredTerminalAttachmentKey(binding),
-					resume: viewportTransport.reconnect,
+					resume: terminalReconnectAction(attachRecovery, viewportTransport.reconnect),
 					context: attachRecovery?.context ?? `session=${binding.sessionId}`,
 					transitioning: attachRecovery?.transitioning,
 				} : terminalRecoveryAvailable ? attachRecovery : undefined}

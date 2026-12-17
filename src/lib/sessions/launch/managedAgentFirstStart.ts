@@ -1,15 +1,20 @@
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
+import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
+import { openAgentPanel } from "@/lib/workspace/dock";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
-/** True while no create of the Agent's managed session reached its Host. An
- * SSH binding takes its Host generation from the first create receipt; one
- * without it names a session that was never created: Add Agent registered the
- * Agent and its worktree, then the start failed (the CLI missing on the Host,
- * no credential there), or the record predates managed sessions. A local
- * create replays its own idempotent key on every attempt, so a local Agent
- * never waits here. */
+/** True while the Agent's managed session has no committed create: an SSH
+ * binding takes its Host generation from the first create receipt, and one
+ * without it names a session its pane can never attach to. Add Agent
+ * registered the Agent and its worktree, then the start failed (the CLI
+ * missing on the Host, no credential there), or the record predates managed
+ * sessions. Starting it is safe either way: a create that did reach the Host
+ * is replayed by its idempotent key. (Cleanup asks more of a never-created
+ * Agent, in remoteNeverCreatedManagedAgentCleanup, because it deletes.) A
+ * local create replays its key on every attempt, so a local Agent never waits
+ * here. */
 export function managedAgentAwaitsFirstStart(agent: Agent): boolean {
 	const binding = agent.runtimeBinding;
 	return (
@@ -21,8 +26,10 @@ export function managedAgentAwaitsFirstStart(agent: Agent): boolean {
 
 /** Starts the Agent's never-created session the way Add Agent's Try again
  * does: the same Agent, create key and worktree, through its binding's own
- * adapter. Resolves true once the create receipt is committed to the Agent's
- * binding, and false at once when there was nothing to start. */
+ * adapter. Only a person's action calls this, never a pane mount: a spawn
+ * opens its pane before its own create, which carries the first prompt.
+ * Resolves true once the create receipt is committed to the Agent's binding,
+ * and false at once when there was nothing to start. */
 export async function startManagedAgentFirstSession(
 	agentId: string,
 ): Promise<boolean> {
@@ -36,4 +43,29 @@ export async function startManagedAgentFirstSession(
 	);
 	await operation?.receipt;
 	return operation !== undefined;
+}
+
+/** Resume of an Agent from the Spaces list: opens its pane and, when its
+ * session was never created, starts it. The pane shows it as being brought
+ * back until the start ends; after a failed start its Reconnect starts it
+ * again. */
+export async function resumeAgentPanel(
+	desktopId: string,
+	agent: Agent,
+): Promise<void> {
+	const panelId = openAgentPanel(desktopId, agent);
+	if (!panelId || !managedAgentAwaitsFirstStart(agent)) return;
+	await recoverPanesInTurn(
+		[{ desktopId, panelId }],
+		"first_start",
+		async (_pane, fail) => {
+			try {
+				return await startManagedAgentFirstSession(agent.id);
+			} catch (error) {
+				fail("first_start_failed");
+				console.warn("[agent first start]", { error, agentId: agent.id });
+				return false;
+			}
+		},
+	);
 }

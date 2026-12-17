@@ -398,6 +398,15 @@ export function NativeAgentPanel({
       : undefined;
 
   const continuingAgent = conversationPeers[0];
+  // A start that finds no credential in the Host's account profile opens its
+  // sign-in. That is not a successful create: the same action starts the
+  // Agent once the person has signed in there.
+  const signInOnMissingCredential = async (cause: unknown): Promise<never> => {
+    if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
+      await openRemoteLogin(currentAccount);
+    }
+    throw cause;
+  };
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
@@ -439,16 +448,20 @@ export function NativeAgentPanel({
         setAgentActivity(agent.id, "connecting");
         return conversationId;
       } catch (cause) {
-        if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
-          await openRemoteLogin(currentAccount);
-        }
-        // Opening login is not a successful create; the same action remains
-        // available once the user authenticates in the selected remote profile.
-        throw cause;
+        return await signInOnMissingCredential(cause);
       } finally {
         setResuming(false);
       }
     },
+    // Reconnect of a session that was never created starts it (#2098).
+    ...(managedAgentAwaitsFirstStart(agent)
+      ? {
+          startSession: () =>
+            startManagedAgentFirstSession(agent.id).catch(
+              signInOnMissingCredential,
+            ),
+        }
+      : {}),
     context: paneContext,
   };
 
@@ -630,13 +643,6 @@ export function NativeAgentPanel({
                 sessionId={agent.sessionId}
                 providerHint={agent.provider}
                 attachRecovery={attachRecovery}
-                // Opening the pane (Resume) or Reconnect starts a session that
-                // was never created, the way Add Agent's Try again does.
-                ensureSession={
-                  managedAgentAwaitsFirstStart(agent)
-                    ? () => startManagedAgentFirstSession(agent.id)
-                    : undefined
-                }
                 largeView={{
                   agentId: agent.id,
                   sourceWindowLabel: getCurrentWebviewWindow().label,

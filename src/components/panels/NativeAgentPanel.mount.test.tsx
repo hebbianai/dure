@@ -47,7 +47,6 @@ const mocks = vi.hoisted(() => ({
 	providerInputInspect: vi.fn(),
 	terminalProviderHints: [] as Array<"codex" | "claude" | undefined>,
 	terminalInputDisabled: [] as boolean[],
-	terminalEnsureSessions: [] as Array<(() => Promise<boolean>) | undefined>,
 	terminalRecoveryVisible: false,
 	terminalError: undefined as string | undefined,
 	terminalRecoveryPresentationChange: undefined as
@@ -219,11 +218,9 @@ vi.mock("@/components/terminal/TerminalView", () => ({
 		inputDisabled?: boolean;
 		onAttachRecoveryPresentationChange?: (visible: boolean) => void;
 		providerHint?: "codex" | "claude";
-		ensureSession?: () => Promise<boolean>;
 	}) => {
 		mocks.splitHandler = props.onSplit;
 		mocks.terminalProviderHints.push(props.providerHint);
-		mocks.terminalEnsureSessions.push(props.ensureSession);
 		mocks.terminalInputDisabled.push(props.inputDisabled ?? false);
 		mocks.terminalRecoveryPresentationChange =
 			props.onAttachRecoveryPresentationChange;
@@ -400,9 +397,6 @@ function mountedAgent(index: number): Agent {
 						workspaceId,
 						createIdempotencyKey: `create-${index}`,
 						commandBridgeNonce: `bridge-${index}`,
-						// A mounted SSH session was created: its Host generation is
-						// committed.
-						stopFence: stopFenceFixture(),
 					},
 	});
 }
@@ -474,7 +468,6 @@ describe("NativeAgentPanel mount", () => {
 		}));
 		mocks.terminalProviderHints.length = 0;
 		mocks.terminalInputDisabled.length = 0;
-		mocks.terminalEnsureSessions.length = 0;
 		mocks.terminalRecoveryVisible = false;
 		mocks.terminalError = undefined;
 		mocks.terminalRecoveryPresentationChange = undefined;
@@ -767,6 +760,97 @@ describe("NativeAgentPanel mount", () => {
 		vi.unstubAllEnvs();
 	});
 
+	function renderRemoteAgent(agent: Agent) {
+		const account = {
+			id: "account-remote", provider: agent.provider as "codex",
+			name: "Remote account", dir: "/credentials/codex-remote",
+		};
+		mocks.accounts = [account];
+		mocks.sshHosts = [{
+			id: "host-1", name: "Remote", host: "remote.example.test",
+			port: 22, user: "dev", auth: "auto",
+		}];
+		mocks.projectOverride = {
+			id: agent.projectId, name: "Remote project", path: agent.worktreePath,
+			kind: "ssh", sshHostId: "host-1", isRepo: false,
+		};
+		useStore.setState({ agents: [agent] });
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		return account;
+	}
+
+	it("gives Reconnect the start of an SSH session that was never created, and starts nothing on mount", async () => {
+		const agent = { ...mountedAgent(1), provider: "codex" as const };
+		renderRemoteAgent(agent);
+		const startSession = mocks.terminalAttachRecovery?.startSession;
+		expect(startSession).toBeTypeOf("function");
+		expect(mocks.ensureRemote).not.toHaveBeenCalled();
+
+		mocks.ensureRemote.mockResolvedValueOnce({ agent });
+		await act(async () => {
+			await expect(startSession?.()).resolves.toBe(true);
+		});
+		expect(mocks.ensureRemote).toHaveBeenCalledExactlyOnceWith(agent, {
+			columns: 120,
+			rows: 30,
+		});
+		expect(mocks.openRemoteLogin).not.toHaveBeenCalled();
+	});
+
+	it("opens the Host sign-in when that start finds no credential there", async () => {
+		const created = mountedAgent(1);
+		const agent = {
+			...created, provider: "codex" as const, credentialId: "account-remote",
+		};
+		const account = renderRemoteAgent(agent);
+		const required = new Error(
+			"remote_credential_unavailable: remote profile has no credential",
+		);
+		mocks.ensureRemote.mockRejectedValueOnce(required);
+
+		await act(async () => {
+			await expect(
+				mocks.terminalAttachRecovery?.startSession?.(),
+			).rejects.toBe(required);
+		});
+		expect(mocks.openRemoteLogin).toHaveBeenCalledExactlyOnceWith(account);
+	});
+
+	it.each([
+		["a local Agent", mountedAgent(0)],
+		[
+			"an SSH Agent whose session was created",
+			(() => {
+				const agent = mountedAgent(1);
+				return agent.runtimeBinding?.source === "ssh"
+					? { ...agent, runtimeBinding: { ...agent.runtimeBinding, stopFence: stopFenceFixture() } }
+					: agent;
+			})(),
+		],
+	])("gives Reconnect no start for %s", (_name, agent) => {
+		render(
+			<NativeAgentPanel
+				agent={agent}
+				backendManaged={false}
+				panelProps={panelProps(agent.id)}
+				launchSelection={launchSelection()}
+				switchCredential={vi.fn()}
+				switchToStructuredChat={vi.fn()}
+			/>,
+		);
+		expect(mocks.terminalAttachRecovery).toBeDefined();
+		expect(mocks.terminalAttachRecovery?.startSession).toBeUndefined();
+	});
+
 	it("direct-attaches 32 local and SSH panes without runtime preflight", () => {
 		const agents = Array.from({ length: 32 }, (_, index) =>
 			mountedAgent(index),
@@ -789,49 +873,12 @@ describe("NativeAgentPanel mount", () => {
 		expect(mocks.terminalProviderHints).toEqual(
 			agents.map((agent) => agent.provider),
 		);
-		expect(mocks.terminalEnsureSessions).toEqual(agents.map(() => undefined));
 		expect(mocks.inspectExact).not.toHaveBeenCalled();
 		expect(mocks.ensureLocal).not.toHaveBeenCalled();
 		expect(mocks.ensureRemote).not.toHaveBeenCalled();
 		expect(mocks.workflowInspect).not.toHaveBeenCalled();
 		expect(mocks.workflowRebind).not.toHaveBeenCalled();
 		expect(mocks.providerInputInspect).not.toHaveBeenCalled();
-	});
-
-	it("hands its terminal the start of an SSH session that was never created", async () => {
-		const created = mountedAgent(1);
-		if (created.runtimeBinding?.source !== "ssh") throw new Error("ssh fixture");
-		const { stopFence: _committed, ...neverCreatedBinding } =
-			created.runtimeBinding;
-		const agent = { ...created, runtimeBinding: neverCreatedBinding };
-		useStore.setState({ agents: [agent] });
-		mocks.ensureRemote.mockResolvedValueOnce({
-			agent,
-			sessionId: agent.sessionId,
-			workspaceId: neverCreatedBinding.workspaceId,
-			idempotencyKey: neverCreatedBinding.createIdempotencyKey,
-		});
-		render(
-			<NativeAgentPanel
-				agent={agent}
-				backendManaged={false}
-				panelProps={panelProps(agent.id)}
-				launchSelection={launchSelection()}
-				switchCredential={vi.fn()}
-				switchToStructuredChat={vi.fn()}
-			/>,
-		);
-		const ensureSession =
-			mocks.terminalEnsureSessions[mocks.terminalEnsureSessions.length - 1];
-		expect(ensureSession).toBeTypeOf("function");
-		expect(mocks.ensureRemote).not.toHaveBeenCalled();
-
-		await expect(ensureSession?.()).resolves.toBe(true);
-		expect(mocks.ensureRemote).toHaveBeenCalledExactlyOnceWith(agent, {
-			columns: 120,
-			rows: 30,
-		});
-		expect(mocks.ensureLocal).not.toHaveBeenCalled();
 	});
 
 	it("uses the live terminal title as the native Agent Dockview title", () => {
