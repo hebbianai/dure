@@ -96,12 +96,9 @@ pub(super) async fn stop_source(
     )
     .map_err(|_| SourceStopFailure::SourceRetained)?;
     if !transition.intent.source_stop_policy.requires_idle() {
-        let inspection = inspect_source_or_detect_replacement(
-            state,
-            &transition.intent.source,
-            authority,
-        )
-        .await?;
+        let inspection =
+            inspect_source_or_detect_replacement(state, &transition.intent.source, authority)
+                .await?;
         validate_source_observation(
             &transition.intent.source,
             &transition.intent.provider_conversation_ref,

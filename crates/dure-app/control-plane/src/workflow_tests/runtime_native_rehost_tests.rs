@@ -4981,13 +4981,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         target_execution_profile: Some(account_b_profile.clone()),
         target_launch_selection: None,
     };
-    let first_error = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        body.clone(),
-    )
-    .await
-    .unwrap_err();
+    let first_error =
+        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", body.clone())
+            .await
+            .unwrap_err();
     assert_eq!(
         first_error.code, "agent_runtime_stop_outcome_unknown",
         "{first_error:?}"
@@ -5007,13 +5004,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // Replaying the exact same attempt_id + pre-convergence fences must pass
     // validate_replay and re-drive the admitted rev-2 transition (hitting stop
     // again, NOT failing with transition_conflict or idempotency_conflict).
-    let replay_error = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        body.clone(),
-    )
-    .await
-    .unwrap_err();
+    let replay_error =
+        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", body.clone())
+            .await
+            .unwrap_err();
     assert_eq!(
         replay_error.code, "agent_runtime_stop_outcome_unknown",
         "exact replay after convergence must re-drive, not conflict: {replay_error:?}"
@@ -5023,13 +5017,10 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // validates cleanly against the native rehost receipt at rev 2.
     let mut no_op_body = body.clone();
     no_op_body.expected_operation_id = None;
-    let no_op_replay = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        no_op_body,
-    )
-    .await
-    .unwrap_err();
+    let no_op_replay =
+        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", no_op_body)
+            .await
+            .unwrap_err();
     assert_eq!(
         no_op_replay.code, "agent_runtime_stop_outcome_unknown",
         "{no_op_replay:?}"
@@ -5038,20 +5029,18 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
     // Wrong source revision or wrong expected_operation_id must still fail.
     let mut wrong_rev = body.clone();
     wrong_rev.expected_source_revision = Some(99);
-    let wrong_rev_error = agent_runtime_transition_apply::apply(
-        &state,
-        "converged-switch-attempt-1",
-        wrong_rev,
-    )
-    .await
-    .unwrap_err();
+    let wrong_rev_error =
+        agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", wrong_rev)
+            .await
+            .unwrap_err();
     assert_eq!(
         wrong_rev_error.code, "agent_runtime_transition_conflict",
         "{wrong_rev_error:?}"
     );
 
     let mut wrong_op_old_rev = body.clone();
-    wrong_op_old_rev.expected_operation_id = Some(OperationIdV1::new("unrelated-operation").unwrap());
+    wrong_op_old_rev.expected_operation_id =
+        Some(OperationIdV1::new("unrelated-operation").unwrap());
     let wrong_op_old_rev_error = agent_runtime_transition_apply::apply(
         &state,
         "converged-switch-attempt-1",
@@ -5066,7 +5055,8 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
 
     let mut wrong_op_new_rev = body;
     wrong_op_new_rev.expected_source_revision = Some(2);
-    wrong_op_new_rev.expected_operation_id = Some(OperationIdV1::new("unrelated-operation").unwrap());
+    wrong_op_new_rev.expected_operation_id =
+        Some(OperationIdV1::new("unrelated-operation").unwrap());
     let wrong_op_new_rev_error = agent_runtime_transition_apply::apply(
         &state,
         "converged-switch-attempt-1",
@@ -5354,10 +5344,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
         .await
         .unwrap();
     // Reopening a stopped source admits directly in SourceStopped state.
-    assert_eq!(
-        admitted.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
+    assert_eq!(admitted.state, AgentRuntimeTransitionStateV1::SourceStopped);
     state
         .store
         .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
@@ -5456,7 +5443,8 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
 }
 
 #[tokio::test]
-async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not_already_selected() {
+async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not_already_selected()
+{
     let agent_id = AgentIdV1::new("rotated-cred-after-replace-agent").unwrap();
     let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
         Vec::new(),
