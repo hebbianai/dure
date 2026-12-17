@@ -25,6 +25,7 @@ import {
 } from "@/components/agents/useAgentRowFacts";
 import { useAgentAttentionPlacement } from "@/components/agents/useNextUp";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
+import { useSidebarScrollMemory } from "@/components/sidebar/useSidebarScrollMemory";
 import {
 	ContextMenu,
 	ContextMenuContent,
@@ -132,7 +133,11 @@ export function WorkList({ className }: { className?: string }) {
 	const setManagerRowOpen = useWorkViewStore((state) => state.setManagerRowOpen);
 	const grouping = useWorkViewStore((state) => state.grouping);
 	const scroller = useRef<HTMLDivElement>(null);
+	const root = useRef<HTMLDivElement>(null);
 	const empty = list.groups.length === 0;
+	// Closing the side panel closes the list, and opening it brings the list
+	// back where it was scrolled; a grouping is its own list, as in Spaces.
+	useSidebarScrollMemory(root, `work:${grouping}`, !empty);
 	const listed = useMemo<WorkListListed>(
 		() => ({ folds: workListFoldKeys(list), managers: workListManagers(list) }),
 		[list],
@@ -223,6 +228,7 @@ export function WorkList({ className }: { className?: string }) {
 
 	return (
 		<div
+			ref={root}
 			data-slot="work-list"
 			className={cn("flex min-h-0 min-w-0 flex-col", className)}
 		>
