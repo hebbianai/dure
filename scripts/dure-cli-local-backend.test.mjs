@@ -21,6 +21,7 @@ import {
   selectBackendProfileForRequest,
 } from "../cli/lib/local-backend.mjs";
 import {
+  activateStagedTarget,
   ensureLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
@@ -602,5 +603,68 @@ describe("backend profile selection", () => {
       intent,
       observedTargetBuildId: intent.target.buildId,
     });
+  });
+});
+
+describe("staged activation", () => {
+  const intent = {
+    source: { generation: "local-v1-11111111111111111111111111111111" },
+    target: { generation: "local-v1-22222222222222222222222222222222" },
+  };
+
+  /** A control plane that records its arguments and exits with `status`. */
+  function controlPlane(root, status) {
+    const executable = join(root, "dure-control-plane");
+    writeFileSync(
+      executable,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(root, "arguments")}'\nexit ${status}\n`,
+    );
+    chmodSync(executable, 0o700);
+    return executable;
+  }
+
+  function activate(root, status, requireSourceStopped) {
+    activateStagedTarget({
+      executable: controlPlane(root, status),
+      root,
+      intent,
+      requireSourceStopped,
+      environment: process.env,
+    });
+    return readFileSync(join(root, "arguments"), "utf8").trim().split("\n");
+  }
+
+  it("asks the control plane to switch only once a source that did not answer is gone", () => {
+    const root = temporaryRoot();
+    const handover = [
+      "activate-staged",
+      "--home",
+      root,
+      "--source-generation",
+      intent.source.generation,
+      "--target-generation",
+      intent.target.generation,
+    ];
+
+    expect(activate(root, 0, false)).toEqual(handover);
+    expect(activate(root, 0, true)).toEqual([
+      ...handover,
+      "--require-source-stopped",
+    ]);
+  });
+
+  it("leaves the source in place as recovering when the control plane refuses", () => {
+    const root = temporaryRoot();
+
+    // The status the control plane exits with while the source still runs.
+    const generationRunning = JSON.parse(
+      readFileSync(
+        new URL("../cli/lib/service-generation-running-status.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    expect(() => activate(root, generationRunning, true)).toThrowError(
+      expect.objectContaining({ code: "recovering" }),
+    );
   });
 });

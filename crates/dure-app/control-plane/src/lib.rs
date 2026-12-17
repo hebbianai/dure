@@ -67,6 +67,7 @@ mod codex_timeline_bridge;
 mod dispatch_deadlines;
 #[cfg(test)]
 mod fixture_executable;
+mod generation_lock;
 mod hmux_session_inspection;
 mod host_pass;
 mod hub_run_record;
@@ -342,8 +343,9 @@ pub enum ControlPlaneError {
     /// The gateway was sent to a backend generation that no longer runs
     /// there: another generation of that backend replaced it.
     BackendReplaced,
-    /// The serve's generation already runs under another process, which
-    /// holds its lock (#2119).
+    /// A generation runs under another process, which holds its lock: the
+    /// one a serve was started for (#2119), or the source of a staged
+    /// activation that has to have stopped (#1995).
     GenerationRunning,
 }
 

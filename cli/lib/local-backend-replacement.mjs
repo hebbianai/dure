@@ -22,6 +22,7 @@ import {
   sameInstallation,
 } from "./local-backend-executable-identity.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
+import { spawnSync } from "./program-launch.mjs";
 import { installedRelease } from "./runtime-diagnostics.mjs";
 
 const INTENT_DIRECTORY = "replacement-intents";
@@ -658,6 +659,54 @@ export function replacementConfirmationForDescriptor({
     intent: verifiedIntent,
     observedTargetBuildId: targetDescriptor.buildId,
   };
+}
+
+/**
+ * Puts the staged target of `intent` in its source's place: the target's
+ * control plane checks the intent and switches the descriptor under its
+ * transition lock. A source that did not answer can't be told to stop after
+ * the switch, so `requireSourceStopped` lets it switch only while the source's
+ * generation lock proves that no process serves it (#1995). Any failure leaves
+ * the source in place and reads as `recovering`.
+ */
+export function activateStagedTarget({
+  executable,
+  root,
+  intent,
+  requireSourceStopped,
+  environment,
+}) {
+  const activation = spawnSync(
+    executable,
+    [
+      "activate-staged",
+      "--home",
+      root,
+      "--source-generation",
+      intent.source.generation,
+      "--target-generation",
+      intent.target.generation,
+      ...(requireSourceStopped ? ["--require-source-stopped"] : []),
+    ],
+    {
+      encoding: "utf8",
+      env: environment,
+      maxBuffer: MAX_INTENT_BYTES,
+      timeout: 5_000,
+      windowsHide: true,
+    },
+  );
+  if (activation.error || activation.status !== 0) {
+    const detail = activation.stderr?.trim() ?? "";
+    fail("recovering", {
+      cause:
+        activation.error ??
+        new Error(
+          detail ||
+            `control-plane activation exited with status ${activation.status}`,
+        ),
+    });
+  }
 }
 
 export function removeLocalBackendReplacementIntent(

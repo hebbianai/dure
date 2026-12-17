@@ -13,6 +13,7 @@ use tokio::sync::{Mutex, Notify, Semaphore, oneshot};
 use tokio::task::JoinSet;
 
 use crate::agent_runtime_transition_apply::deferred::idle;
+use crate::generation_lock;
 use crate::hub_run_record::{HubLaunch, HubRun};
 use crate::installation_identity::descriptor_records_installation;
 
@@ -55,6 +56,10 @@ pub struct ActivateStagedOptions {
     pub home: PathBuf,
     pub source_generation: String,
     pub target_generation: String,
+    /// The source did not answer, so it can't be handed over once the staged
+    /// generation is in its place: the activation goes ahead only if the
+    /// source's process is gone (#1995).
+    pub require_source_stopped: bool,
 }
 
 pub(crate) fn with_descriptor_transition<T>(
@@ -128,6 +133,13 @@ pub fn activate_staged(
                 "staged control-plane descriptor is invalid",
             ));
         }
+        // Held across the rename: no process serves the source, and none can
+        // start serving it before the staged generation is in its place.
+        let _stopped_source = if options.require_source_stopped {
+            generation_lock::hold_stopped(&root, &options.source_generation)?
+        } else {
+            None
+        };
         fs::rename(&candidate_path, canonical_path)?;
         File::open(&root)?.sync_all()?;
         Ok(ControlPlaneEndpoint::from(&candidate))
@@ -503,10 +515,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         assert_owner_regular_file(&intent_directory.join(format!("{source}.json")))?;
     }
 
-    let generation_lock = owner_file(&root.join(format!("service.{generation}.lock")))?;
-    if unsafe { libc::flock(generation_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(ControlPlaneError::GenerationRunning);
-    }
+    let generation_lock = generation_lock::acquire(&root, &generation)?;
     let descriptor_target = if options.staged {
         DescriptorTarget::Staged(candidate_descriptor_path(&root, &generation))
     } else {
@@ -904,6 +913,7 @@ mod tests {
             home: home.path().into(),
             source_generation: source_generation.into(),
             target_generation: target_generation.into(),
+            require_source_stopped: false,
         };
         assert!(activate_staged(options.clone()).is_err());
         assert_eq!(
@@ -914,6 +924,50 @@ mod tests {
         activate_staged(options.clone()).unwrap();
         activate_staged(options).unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
+    }
+
+    #[test]
+    fn staged_activation_over_a_source_that_did_not_answer_waits_until_it_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let backend_root = ensure_backend_root(home.path()).unwrap();
+        let root = backend_root.durable().to_path_buf();
+        let canonical_path = root.join("control-plane.json");
+        let source_generation = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let target_generation = "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let source = descriptor(&root, source_generation, None, 1);
+        let target = descriptor(&root, target_generation, Some(source_generation), 2);
+        write_descriptor(&canonical_path, &source).unwrap();
+        write_descriptor(
+            &candidate_descriptor_path(&root, target_generation),
+            &target,
+        )
+        .unwrap();
+        write_replacement_intent(&root, &source, &target);
+        let options = ActivateStagedOptions {
+            home: home.path().into(),
+            source_generation: source_generation.into(),
+            target_generation: target_generation.into(),
+            require_source_stopped: true,
+        };
+
+        let source_process = generation_lock::acquire(&root, source_generation).unwrap();
+        assert!(matches!(
+            activate_staged(options.clone()),
+            Err(ControlPlaneError::GenerationRunning)
+        ));
+        assert_eq!(
+            read_descriptor(&canonical_path).unwrap(),
+            Some(source.clone())
+        );
+        assert_eq!(
+            read_descriptor(&candidate_descriptor_path(&root, target_generation)).unwrap(),
+            Some(target.clone())
+        );
+
+        drop(source_process);
+        activate_staged(options).unwrap();
+        assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
+        assert!(generation_lock::released(&root, source_generation));
     }
 
     #[test]
@@ -943,6 +997,7 @@ mod tests {
             home: home.path().into(),
             source_generation: source_generation.into(),
             target_generation: target_generation.into(),
+            require_source_stopped: false,
         })
         .unwrap();
         assert!(stale_restart.publish(&restarted_source).is_err());
@@ -962,6 +1017,7 @@ mod tests {
             home: home.path().into(),
             source_generation: source_generation.into(),
             target_generation: target_generation.into(),
+            require_source_stopped: false,
         })
         .unwrap();
         assert_eq!(read_descriptor(&canonical_path).unwrap(), Some(target));
