@@ -2620,7 +2620,7 @@ export function startApp(root: HTMLElement): () => void {
         viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
         finishedAnswers: finalResponses.lines(),
-        seenResults: seenResults.current(), sentReadMarks: seenResults.sent(),
+        seenResults: seenResults.current(), sentReadMarks: seenResults.readMarks(),
         foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
         selectedSessionId: selectedTerminal(state.screen)?.session.session_id,

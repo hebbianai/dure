@@ -620,6 +620,49 @@ describe("Recently finished in the app", () => {
 		expect(card()).not.toBeNull();
 	});
 
+	it("on a computer that takes marks, a result watched landing stays read and reaches the computer", async () => {
+		const chatAgent = (turns: number, readThrough: number, activityAt: number) =>
+			session("done", "waiting", {
+				agent_chat: true,
+				mark_read: true,
+				presentation: {
+					activityAt,
+					read: { terminalEpoch: "chat-done:timeline-1", turns, readThrough },
+				},
+			});
+		native.invoke.mockImplementation(async (command: string, args?: unknown) => {
+			if (command !== "hub_mark_agent_read") throw new Error("no native shell");
+			const { input } = args as { input: { readThrough: number } };
+			return { applied: true, readThrough: input.readThrough, code: null };
+		});
+		const marked = (readThrough: number) =>
+			expect(native.invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+				id: "qa-hub",
+				input: { agentId: "done", terminalEpoch: "chat-done:timeline-1", readThrough },
+			});
+		native.hubOpen.mockResolvedValue(probe([chatAgent(1, 0, finishedAt)]));
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__open')!.click();
+		await settle();
+		marked(1);
+		// The agent finishes another turn while the person watches it; the
+		// phone reads no catalog with the agent's screen up.
+		const openedAt = Date.now();
+		native.hubOpen.mockResolvedValue(probe([chatAgent(2, 1, openedAt + 5_000)]));
+		await vi.advanceTimersByTimeAsync(10_000);
+		await settle();
+		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)!.click();
+		await settle();
+		// Home reads the catalog: the turn they watched land is read, here and
+		// on the computer, though its mark still says one.
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+		marked(2);
+	});
+
 	it("on a computer that takes marks, a dismissed result leaves at once and stays read by its mark", async () => {
 		const marked = (turns: number, readThrough: number, activityAt = finishedAt) =>
 			session("done", "waiting", {

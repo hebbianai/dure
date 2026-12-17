@@ -14,7 +14,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { resultRead } from "@/lib/agents/agentReadMarks";
 import { queueKey } from "./chatQueue";
-import { type HomeRow, markedAgentId, readMarkKey, type SentReadMarks } from "./homeProjection";
+import {
+	type HomeRow,
+	markedAgentId,
+	readMarkKey,
+	type SentReadMarks,
+	seenResult,
+} from "./homeProjection";
 import { createSeenResults, type SeenResultsRecord } from "./seenResults";
 
 /** One mark to raise on one computer. */
@@ -41,16 +47,20 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	};
 }
 
+/** A row's card key (`FinishedCard.key`). */
+function cardKey(view: HomeRow): string | undefined {
+	const source = view.row.source;
+	if (source.kind !== "hub") return undefined;
+	const { box_id, workspace_id, session_id } = source.session;
+	return queueKey(source.hubId, box_id, workspace_id, session_id);
+}
+
 /** The mark for the row whose card key (`FinishedCard.key`) is `key`. */
 export function readMarkTargetOf(
 	rows: readonly HomeRow[],
 	key: string,
 ): ReadMarkTarget | undefined {
-	const view = rows.find(({ row: { source } }) => {
-		if (source.kind !== "hub") return false;
-		const { box_id, workspace_id, session_id } = source.session;
-		return queueKey(source.hubId, box_id, workspace_id, session_id) === key;
-	});
+	const view = rows.find((row) => cardKey(row) === key);
 	return view && readMarkTarget(view);
 }
 
@@ -131,15 +141,36 @@ export function createReadMarkWriter(
 	return { write, sent: () => sent };
 }
 
+/** This phone's seen record (`seenResults.ts`) and the marks it raises. */
+export interface SharedSeenResults extends SeenResultsRecord {
+	/**
+	 * The marks this phone sent (`ReadMarkWriter.sent`), after raising each
+	 * one its own record says the person saw here and the row's mark does not
+	 * read yet. That covers a result that landed while they watched its
+	 * agent, which no catalog showed then, and a result they saw before a
+	 * failed send or a relaunch.
+	 */
+	readMarks(): SentReadMarks;
+}
+
 /** This phone's seen record (`seenResults.ts`), telling each agent's
- * computer what the person saw or dismissed, by the rows home lists now,
- * and the marks it sent. */
-export function createSharedSeenResults(
-	rows: () => readonly HomeRow[],
-): SeenResultsRecord & Pick<ReadMarkWriter, "sent"> {
+ * computer what the person saw or dismissed, by the rows home lists now. */
+export function createSharedSeenResults(rows: () => readonly HomeRow[]): SharedSeenResults {
 	const marks = createReadMarkWriter();
 	const record = createSeenResults(localStorage, Date.now, document, (key) =>
 		marks.write(readMarkTargetOf(rows(), key)),
 	);
-	return { ...record, sent: marks.sent };
+	return {
+		...record,
+		readMarks() {
+			const seen = record.current();
+			for (const view of rows()) {
+				const key = cardKey(view);
+				const target = readMarkTarget(view);
+				if (key && target && view.activityAt !== undefined && seenResult(seen, key, view.activityAt))
+					marks.write(target);
+			}
+			return marks.sent();
+		},
+	};
 }

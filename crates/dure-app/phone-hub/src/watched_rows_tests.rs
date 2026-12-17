@@ -412,13 +412,19 @@ fn when_recovery_continues_is_served_beside_the_state() {
 /// Issue #2056: beside its state, a row says how far its agent was read,
 /// by the backend's mark in the generation the reading is of: a mark in
 /// another generation says nothing of this one, and nor does a host that
-/// keeps no marks. A row the screen holds is the screen's.
+/// keeps no marks. A row the screen holds is the screen's, and a row whose
+/// seat names another agent says nothing: the phone marks the one it names.
 #[test]
 fn a_row_says_how_far_it_was_read_by_the_backends_marks() {
     let rows = Rows::new();
     rows.read("a", 1, idle(3), T0);
-    let read = |marks: Option<&crate::agent_read::Marks>| {
-        let mut served = vec![row("a")];
+    let seated = |agent: Option<&str>, marks: Option<&crate::agent_read::Marks>| {
+        let mut served = row("a");
+        served.presentation = agent.map(|agent| SessionPresentation {
+            agent_id: Some(agent.to_owned()),
+            ..SessionPresentation::default()
+        });
+        let mut served = vec![served];
         rows.rows.serve(
             &mut served,
             &rows.layout.get_with_screen().1,
@@ -429,6 +435,7 @@ fn a_row_says_how_far_it_was_read_by_the_backends_marks() {
         );
         served.remove(0).presentation.and_then(|shown| shown.read)
     };
+    let read = |marks: Option<&crate::agent_read::Marks>| seated(None, marks);
     let at = |count: &str, read_through: u64| -> crate::agent_read::Marks {
         [(agent("a"), [(count.to_owned(), read_through)].into())].into()
     };
@@ -449,6 +456,13 @@ fn a_row_says_how_far_it_was_read_by_the_backends_marks() {
         })
     );
     assert_eq!(read(None), None, "a host that keeps no marks");
+    assert_eq!(
+        seated(Some(&agent("a")), Some(&at(EPOCH, 2)))
+            .unwrap()
+            .read_through,
+        Some(2)
+    );
+    assert_eq!(seated(Some("another-agent"), Some(&at(EPOCH, 2))), None);
     assert_eq!(rows.served("a", T0).unwrap().read, None);
 
     rows.layout.publish(seating(&["a"]));

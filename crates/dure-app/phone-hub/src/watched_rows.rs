@@ -645,8 +645,14 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
-            presentation.read =
-                marks.map(|marks| read_of(&watched.reading, &watched.agent_id, marks));
+            // Only of the agent the row names, which the phone marks by.
+            let same_agent = presentation
+                .agent_id
+                .as_ref()
+                .is_none_or(|agent| *agent == watched.agent_id);
+            presentation.read = marks
+                .filter(|_| same_agent)
+                .map(|marks| read_of(&watched.reading, &watched.agent_id, marks));
         }
     }
 }

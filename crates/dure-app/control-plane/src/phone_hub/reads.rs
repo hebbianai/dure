@@ -49,9 +49,11 @@ impl AgentReads for BackendChats {
     }
 
     fn marks(&self, agent_ids: &[String], within: Duration) -> Option<Marks> {
-        let backend = self.backend().ok()?;
-        self.wait(within, marks_of(&backend.store, agent_ids))
-            .flatten()
+        let read = self.backend().ok().and_then(|backend| {
+            self.wait(within, marks_of(&backend.store, agent_ids))
+                .flatten()
+        });
+        self.last_marks(read)
     }
 }
 
