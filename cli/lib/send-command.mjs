@@ -79,14 +79,15 @@ Agent is refused. A repeated send with the same --idempotency-key is not deliver
 A lookup that Hmux cannot finish, or whose Host does not answer in time, is tried up to
 three times; if it still fails nothing is written and the same command can be retried.
 Use --workspace to disambiguate. Remote input requires a registered Agent or --backend.
-When a local Agent's registered Session has exited after a restart or account switch, or
-its Hmux Host can't be reached, with nothing written, send asks the backend for the
-Agent's current Session and delivers there once; a note on stderr names both Sessions and
---json reports the Session used in target. Without a current Session, or when a chat
-Agent's provider has exited, nothing is sent (dure_send_session_exited or
-dure_send_session_unreachable) and the error names the registration and the Session the
-name matched, then Agents the app's list records on the same conversation and Agents with
-similar names; it does not show whether any of them runs now.
+When a local Agent's registered Session has exited after a restart or account switch, or,
+for terminal input, Hmux reports its Host unreachable (hmux_endpoint_unavailable) with
+nothing written, send asks the backend for the Agent's current Session and delivers there
+once; a note on stderr names both Sessions and --json reports the Session used in target.
+Without a current Session, or when a chat Agent's provider has exited, nothing is sent
+(dure_send_session_exited or dure_send_session_unreachable) and the error names the
+registration and the Session the name matched, then Agents the app's list records on the
+same conversation and Agents with similar names; it does not show whether any of them
+runs now.
 Messages after the recipient may include literal --help or -h text.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
