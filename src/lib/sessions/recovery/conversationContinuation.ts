@@ -79,9 +79,14 @@ function nameToMove(
 		const title = chosenAgentTitle(source);
 		if (title === undefined) continue;
 		const record = continued[source.id];
-		if (!record || (record.nextAgentId === continuingId && record.nameAwaited)) {
-			return { source, title };
-		}
+		// A name that was still awaited is the Run's own. One the app shows
+		// instead was left here by the move, or is what a person calls the
+		// record now.
+		const arrived =
+			record?.nameAwaited === true &&
+			record.nextAgentId === continuingId &&
+			!source.displayName?.trim();
+		if (!record || arrived) return { source, title };
 		if (!agents.some(({ id }) => id === record.nextAgentId)) {
 			return { source, title: withoutNumber(title) };
 		}
