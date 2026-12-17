@@ -4,6 +4,7 @@ import { AgentTeamLine } from "@/components/agents/AgentTeamLine";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
 import { AgentGoalBar } from "@/components/agents/chat/AgentGoalBar";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
 import type { ProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
@@ -25,6 +26,7 @@ export function AgentChatSurface({
 	onReady,
 	recovery,
 	onNewConversation,
+	runtimeRepair,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -45,6 +47,8 @@ export function AgentChatSurface({
 	recovery?: ChatTurnFailureRecovery;
 	/** The pane's "new conversation" control, run by `/clear`. */
 	onNewConversation?: () => void;
+	/** A runtime change did not start the session; its Resume. */
+	runtimeRepair?: ChatRuntimeRepairView;
 }) {
 	// One line shimmers per pane: the composer's while a launch switches,
 	// otherwise the active turn's.
@@ -75,6 +79,7 @@ export function AgentChatSurface({
 				attachmentTarget={attachmentTarget}
 				shimmer={switching}
 				onNewConversation={onNewConversation}
+				runtimeRepair={runtimeRepair}
 			/>
 		</AgentChatTranscript>
 	);

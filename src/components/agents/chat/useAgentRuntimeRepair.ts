@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
+import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import {
 	type ActionErrorPresentation,
 	presentActionError,
@@ -9,20 +9,12 @@ import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionErro
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 
-export interface AgentRuntimeRepairView {
-	readonly repair: AgentRuntimeRepair;
-	/** A Resume is running. */
-	readonly resuming: boolean;
-	/** Why the last Resume did not restart the Agent. */
-	readonly failure?: ActionErrorPresentation;
-	resume(): Promise<void>;
-}
-
 /** The Agent's runtime change parked for repair, if one is, and its Resume,
- * which restarts the Agent as it was before that change. */
+ * which restarts the Agent as it was before that change. The Chat pane owns
+ * it and mirrors it to the Agent's large window. */
 export function useAgentRuntimeRepair(
 	agentId: string,
-): AgentRuntimeRepairView | undefined {
+): ChatRuntimeRepairView | undefined {
 	const repair = useStore((state) => state.agentRuntimeRepair[agentId]);
 	const [resuming, setResuming] = useState(false);
 	const [failure, setFailure] = useState<ActionErrorPresentation>();
@@ -34,21 +26,31 @@ export function useAgentRuntimeRepair(
 		setResuming(true);
 		setFailure(undefined);
 		try {
-			// Loaded on use, so every surface's composer does not carry the
-			// runtime transition machinery the pane already holds.
+			// Loaded on use, so a composer does not carry the runtime transition
+			// machinery until a person asks for it.
 			const { resumeAgentRuntimeRepair } = await import(
 				"@/lib/agents/agentRuntimeTransitionAction"
 			);
 			await resumeAgentRuntimeRepair(agentId, repair);
 		} catch (error) {
-			setFailure(
-				error instanceof DureBackendRequestError
-					? presentBackendRefusal(error)
-					: presentActionError(agentChatErrorMessage(error)),
-			);
+			// A Resume that failed because the change is no longer parked, as
+			// when another surface resumed it first, leaves nothing to explain.
+			if (useStore.getState().agentRuntimeRepair[agentId])
+				setFailure(
+					error instanceof DureBackendRequestError
+						? presentBackendRefusal(error)
+						: presentActionError(agentChatErrorMessage(error)),
+				);
 		} finally {
 			setResuming(false);
 		}
 	}, [agentId, repair]);
-	return repair && { repair, resuming, failure, resume };
+	return (
+		repair && {
+			providerCode: repair.providerCode,
+			resuming,
+			...(failure ? { failure } : {}),
+			resume: () => void resume(),
+		}
+	);
 }

@@ -165,6 +165,24 @@ function StructuredAgentViewContent({
 		send({ kind: "dismiss_conversation_failure" }, "conversation");
 	};
 
+	const runtimeRepair = presentation.runtimeRepair
+		? {
+				providerCode: presentation.runtimeRepair.providerCode,
+				resuming: presentation.runtimeRepair.resuming,
+				...(presentation.runtimeRepair.failure
+					? {
+							failure: {
+								message: presentation.runtimeRepair.failure.message,
+								...(presentation.runtimeRepair.failure.detail
+									? { detail: presentation.runtimeRepair.failure.detail }
+									: {}),
+							},
+						}
+					: {}),
+				resume: () =>
+					send({ kind: "resume_runtime_repair" }, "conversation"),
+			}
+		: undefined;
 	const recovery: ChatTurnFailureRecovery | undefined = presentation.recovery
 		? {
 				// The pane's own switch to the account the handoff policy chose
@@ -338,6 +356,7 @@ function StructuredAgentViewContent({
 								: undefined
 						}
 						recovery={recovery}
+						runtimeRepair={runtimeRepair}
 					/>
 				)}
 				{conversationFailure && (

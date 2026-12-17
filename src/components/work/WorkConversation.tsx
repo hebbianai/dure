@@ -9,6 +9,7 @@ import { ChatComposer } from "@/components/agents/chat/ChatComposer";
 import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSession";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
+import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import { NativeAgentChatComposer } from "@/components/agents/NativeAgentChatComposer";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import {
@@ -87,9 +88,12 @@ function WorkChatConversation({
 	const attachmentTarget = useChatAttachmentTarget(agent);
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
-	// Like a shared conversation, the column runs no pane controls: it has no
-	// launch selection, recovery or new conversation, and its team is the
-	// managed list above, so there is no team line.
+	// A runtime change that did not start the Agent stops every surface's
+	// input alike, so the column offers its Resume too.
+	const runtimeRepair = useAgentRuntimeRepair(agent.id);
+	// Like a shared conversation, the column runs no other pane controls: it
+	// has no launch selection, recovery or new conversation, and its team is
+	// the managed list above, so there is no team line.
 	return (
 		<AgentChatTranscript
 			session={session}
@@ -107,6 +111,7 @@ function WorkChatConversation({
 				session={session}
 				disabled={false}
 				attachmentTarget={attachmentTarget}
+				runtimeRepair={runtimeRepair}
 			/>
 		</AgentChatTranscript>
 	);

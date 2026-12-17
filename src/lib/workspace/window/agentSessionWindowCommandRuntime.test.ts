@@ -426,6 +426,7 @@ describe("Agent session window command runtime", () => {
 						newConversation: true,
 						conversationFailure: null,
 						recovery: null,
+						runtimeRepair: null,
 					},
 					run,
 				},

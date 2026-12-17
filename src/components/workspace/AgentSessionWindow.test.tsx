@@ -521,6 +521,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 			held: null,
 			moves: [],
 		},
+		runtimeRepair: null,
 		...patch,
 	};
 }
@@ -1531,6 +1532,54 @@ describe("AgentSessionWindowRoot", () => {
 			"sign_in",
 			"resend_last_message",
 		]);
+	});
+
+	it("shows a runtime change that did not start the source Chat pane's session, and resumes it there", async () => {
+		useStore.setState({ agents: [chatTarget] });
+		render(
+			<AgentSessionWindowRoot
+				agentId="agent-1"
+				sourceWindowLabel="win-workspace-2"
+				sourcePaneOwnerId="desktop-2:agent:agent-1"
+			/>,
+		);
+		expect(mocks.chatProps?.runtimeRepair).toBeUndefined();
+		act(() =>
+			mocks.followChatPane?.(
+				chatPanePresentation({
+					runtimeRepair: {
+						providerCode: "codex_app_server_credential_unavailable",
+						resuming: false,
+						failure: {
+							message: "The provider did not start.",
+							detail: "agent_runtime_repair_required",
+						},
+					},
+				}),
+			),
+		);
+		const props = mocks.chatProps as {
+			runtimeRepair?: {
+				providerCode: string;
+				resuming: boolean;
+				failure?: { message: string; detail?: string };
+				resume: () => void;
+			};
+		};
+		expect(props.runtimeRepair).toMatchObject({
+			providerCode: "codex_app_server_credential_unavailable",
+			resuming: false,
+			failure: {
+				message: "The provider did not start.",
+				detail: "agent_runtime_repair_required",
+			},
+		});
+		props.runtimeRepair?.resume();
+		await waitFor(() =>
+			expect(mocks.requestAgentSessionChatPane).toHaveBeenLastCalledWith(
+				expect.objectContaining({ command: { kind: "resume_runtime_repair" } }),
+			),
+		);
 	});
 
 	it("follows the Chat pane's locks and offers nothing before it publishes", () => {

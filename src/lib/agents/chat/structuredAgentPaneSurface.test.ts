@@ -33,6 +33,14 @@ const presentation: StructuredAgentPanePresentationV1 = {
 			},
 		],
 	},
+	runtimeRepair: {
+		providerCode: "codex_app_server_credential_unavailable",
+		resuming: false,
+		failure: {
+			message: "The provider did not start on the account it used before.",
+			detail: "agent_runtime_repair_required",
+		},
+	},
 };
 
 describe("structured Agent pane presentation", () => {
@@ -44,6 +52,13 @@ describe("structured Agent pane presentation", () => {
 		expect(
 			parseStructuredAgentPanePresentation(STRUCTURED_AGENT_PANE_UNAVAILABLE),
 		).toEqual(STRUCTURED_AGENT_PANE_UNAVAILABLE);
+		const resuming = {
+			...presentation,
+			runtimeRepair: { ...presentation.runtimeRepair!, resuming: true, failure: null },
+		};
+		expect(
+			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
+		).toEqual(resuming);
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -81,6 +96,22 @@ describe("structured Agent pane presentation", () => {
 				recovery: {
 					...presentation.recovery,
 					moves: [{ failureItemId: "", from: {}, to: {} }],
+				},
+			},
+			{ ...presentation, runtimeRepair: undefined },
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, providerCode: "" },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, resuming: "no" },
+			},
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					failure: { message: "x", detail: null, stack: "y" },
 				},
 			},
 		]) {
@@ -176,6 +207,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "recovery_switch_account" },
 			{ kind: "resend_last_message" },
 			{ kind: "sign_in" },
+			{ kind: "resume_runtime_repair" },
 		]) {
 			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);
 		}
@@ -186,6 +218,7 @@ describe("structured Agent pane commands", () => {
 			undefined,
 			{ kind: "delete_agent" },
 			{ kind: "new_conversation", target: "fresh" },
+			{ kind: "resume_runtime_repair", operationId: "switch-1" },
 			{ kind: "switch_account" },
 			{ kind: "remote_login", accountId: "account-2" },
 			{ kind: "copy_to_host", accountId: "account-2" },

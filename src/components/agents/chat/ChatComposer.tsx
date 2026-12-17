@@ -4,7 +4,10 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
-import { ChatRuntimeRepairNotice } from "@/components/agents/chat/ChatRuntimeRepairNotice";
+import {
+	ChatRuntimeRepairNotice,
+	type ChatRuntimeRepairView,
+} from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
@@ -42,7 +45,6 @@ import { saveChatSessionAttachments } from "@/lib/files/sessionFileTransfer";
 import type { AgentQueuedInputV1 } from "@/lib/agents/chat/agentConversationTypes";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { useAgentChatDraft } from "@/components/agents/chat/useAgentChatDraft";
-import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import { latestTurnFailure } from "@/lib/agents/chat/turnFailureCause";
 import { presentTurnFailure } from "@/lib/agents/chat/turnFailureReason";
 import {
@@ -93,7 +95,8 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
  * without it (the large window, the Work view) offers no pickers and no
  * `/model`, since nothing there could apply a choice. Attached files are
  * saved at `attachmentTarget`, where the Agent runs, before the message that
- * references them is sent. */
+ * references them is sent. `runtimeRepair` comes from the surface that owns
+ * the Agent's runtime actions, as `launch` does. */
 export function ChatComposer({
 	session,
 	paneApi,
@@ -103,6 +106,7 @@ export function ChatComposer({
 	shimmer = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
+	runtimeRepair,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -113,6 +117,9 @@ export function ChatComposer({
 	attachmentTarget?: ChatAttachmentTarget;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
+	/** A runtime change, such as an account switch, did not start the
+	 * session; its Resume. */
+	runtimeRepair?: ChatRuntimeRepairView;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -193,9 +200,8 @@ export function ChatComposer({
 			}),
 		[rows, runtime, session.providerResume],
 	);
-	// A change to the runtime, such as an account switch, did not start it:
-	// nothing runs until its Resume, which replaces the exit's.
-	const runtimeRepair = useAgentRuntimeRepair(identity.agentId);
+	// While a runtime change did not start the session, nothing runs until
+	// its Resume, which replaces the exit's.
 	const queuedHint = t(
 		runtimeRepair ? "agents.chat.queuedUntilResumed" : "agents.chat.queuedHint",
 	);

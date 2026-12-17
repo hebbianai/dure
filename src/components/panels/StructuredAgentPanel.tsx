@@ -12,6 +12,7 @@ import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions"
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
+import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
@@ -460,6 +461,7 @@ export function StructuredAgentPanel({
 		runtimeOwnerKey,
 	);
 
+	const runtimeRepair = useAgentRuntimeRepair(agent.id);
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
 	const signInOffered = project?.kind !== "ssh";
 	// The pane's own state and actions as one surface: rendered here, and
@@ -497,6 +499,18 @@ export function StructuredAgentPanel({
 							handoffView.kind === "continues" ? handoffView.atMs : null,
 						held: handoffView.kind === "continues" && held ? held : null,
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
+					}
+				: null,
+			runtimeRepair: runtimeRepair
+				? {
+						providerCode: runtimeRepair.providerCode,
+						resuming: runtimeRepair.resuming,
+						failure: runtimeRepair.failure
+							? {
+									message: boundedPaneText(runtimeRepair.failure.message) ?? "",
+									detail: runtimeRepair.failure.detail?.slice(0, 512) ?? null,
+								}
+							: null,
 					}
 				: null,
 		},
@@ -541,6 +555,11 @@ export function StructuredAgentPanel({
 				case "resend_last_message":
 					if (!resendLastMessage) throw new StructuredAgentPaneRefusal();
 					await resendLastMessage.run();
+					return;
+				case "resume_runtime_repair":
+					if (!runtimeRepair || runtimeRepair.resuming)
+						throw new StructuredAgentPaneRefusal();
+					runtimeRepair.resume();
 					return;
 				case "sign_in":
 					if (!supportsAccounts(agent.provider) || !signInOffered)
