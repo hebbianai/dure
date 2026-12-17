@@ -175,11 +175,11 @@ impl ChildResultDeliveries {
         deliveries
     }
 
-    /// Lets every child that waits for its next try have it now.
+    /// Moves every child's next try `minutes` closer, as if they had passed.
     #[cfg(test)]
-    pub(crate) fn retry_now(&mut self) {
+    pub(crate) fn minutes_later(&mut self, minutes: i64) {
         for child in self.children.values_mut() {
-            child.retry_at_ms = 0;
+            child.retry_at_ms = child.retry_at_ms.saturating_sub(minutes * 60 * 1_000);
         }
     }
 

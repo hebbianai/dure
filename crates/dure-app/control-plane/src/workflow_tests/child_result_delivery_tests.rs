@@ -1862,7 +1862,7 @@ async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
     for back in [false, true, true] {
         if back {
             let _ = fs::remove_file(&lead);
-            deliveries.retry_now();
+            deliveries.minutes_later(31);
         }
         child_result_delivery::tick(&state, &mut deliveries)
             .await
@@ -3221,7 +3221,7 @@ async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
     busy.lead.stop(&state).await;
     for (activity, turns) in [("waiting", "1"), ("working", "1")] {
         busy.report(&state, 0, activity, ("none", None), turns);
-        deliveries.retry_now();
+        deliveries.minutes_later(6);
         child_result_delivery::tick(&state, &mut deliveries)
             .await
             .unwrap();
