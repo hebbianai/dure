@@ -29,8 +29,7 @@ fn at_stake(manages: usize, goal: Option<&str>, unread: u64) -> Value {
     json!({ "schemaVersion": 1, "manages": manages, "goal": goal, "unreadMessages": unread })
 }
 
-/// Stops the Agent for good, as removing it does.
-async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
+async fn terminal_close(state: &ServiceState, agent_id: &AgentIdV1) -> AgentRuntimeCloseIntentV1 {
     let source = state
         .store
         .agent_runtime_selection(agent_id)
@@ -43,7 +42,7 @@ async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
         .await
         .unwrap()
         .unwrap();
-    let intent = AgentRuntimeCloseIntentV1 {
+    AgentRuntimeCloseIntentV1 {
         schema_version: AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
         operation_id: OperationIdV1::new("stake-removal").unwrap(),
         idempotency_key: "stake-removal-key".into(),
@@ -51,6 +50,42 @@ async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
         source_authority: AgentRuntimeBindingAuthorityV1::NativeCli { authority },
         stopped_transition: None,
         requested_at_ms: now_ms().unwrap(),
+    }
+}
+
+/// Ends the terminal Agent's session and keeps the Agent, as
+/// `dure stop --keep` does.
+pub(super) async fn stop_and_keep(state: &ServiceState, agent_id: &AgentIdV1) {
+    let intent = terminal_close(state, agent_id).await;
+    let admitted = state
+        .store
+        .admit_agent_runtime_close(&intent)
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_close(&AgentRuntimeCloseAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: intent.operation_id,
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advanced_at_ms: now_ms().unwrap(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Stops the Agent for good, as removing it does.
+pub(super) async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
+    // One that was stopped and kept is removed by the close it has.
+    let intent = match state
+        .store
+        .effective_agent_runtime_close(agent_id)
+        .await
+        .unwrap()
+    {
+        Some(close) => close.intent,
+        None => terminal_close(state, agent_id).await,
     };
     state
         .store

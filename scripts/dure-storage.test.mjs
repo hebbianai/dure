@@ -19,13 +19,13 @@ function instance(name) {
 }
 
 /** A checkout as `storage.inspect` reports it (dure-git-checkout's wire shape). */
-function linked(name, buildOutputBytes, { hold = null, reason = null, sizeBytes = null, created = true } = {}) {
+function linked(name, buildOutputBytes, { hold = null, reason = null, sizeBytes = null, created = true, heldBy } = {}) {
   return {
     path: `/work/app/.worktrees/${name}`,
     branch: name,
     main: false,
     buildOutputBytes,
-    reclaim: created ? { instance: instance(name), branch: name, hold, sizeBytes } : null,
+    reclaim: created ? { instance: instance(name), branch: name, hold, sizeBytes, ...(heldBy ? { heldBy } : {}) } : null,
     reclaimReason: reason,
   };
 }
@@ -187,6 +187,33 @@ describe("dure storage", () => {
     const nested = structuredClone(inspected);
     nested.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "contains_checkout" });
     expect(formatStorage(nested)).toContain("     12.0 GiB  .worktrees/running  holds another checkout");
+  });
+
+  it.each([
+    [[["lead", true]], 0, "in use by lead (stopped); remove it with dure remove agent-lead --backend build"],
+    [[["lead", false]], 0, "in use by lead"],
+    [[["lead", true], ["worker", true]], 0, "in use by lead (stopped), worker (stopped); " +
+      "remove them with dure remove agent-lead --backend build, dure remove agent-worker --backend build"],
+    [[["lead", true], ["worker", false]], 0, "in use by lead (stopped), worker"],
+    // Another holder, such as a shell, would keep it in use.
+    [[["lead", true]], 3, "in use by lead (stopped), 3 more"],
+  ])("says who holds a worktree in use: %j and %i more", (agents, more, label) => {
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: agents.map(([name, stopped]) => ({ agentId: `agent-${name}`, name, stopped })), more } });
+    const line = formatStorage(held, { backendId: "build" }).split("\n").find((one) => one.includes(".worktrees/running"));
+    expect(line.slice(line.indexOf("in use"))).toBe(label);
+  });
+
+  it("names the backend that answered in the command", async () => {
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: [{ agentId: "agent-lead", name: "lead", stopped: true }], more: 0 } });
+    expect((await run([], backend(held))).text).toContain("remove it with dure remove agent-lead --backend local");
+    // A backend chosen another way than --backend, such as DURE_BACKEND_PROFILE.
+    const build = backend(held);
+    build.resolveBackend = vi.fn(async () => ({ profile: { id: "build" }, transportOptions: build.transportOptions }));
+    expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
   it("prints the backend's answer unchanged with --json", async () => {

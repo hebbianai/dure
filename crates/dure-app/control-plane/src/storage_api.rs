@@ -6,20 +6,26 @@
 //! asked; one inspection walks at a time, at background priority, and stops
 //! when its request is dropped. A removal re-checks every worktree, keeps one
 //! that holds another checkout or a registered project, and runs plain
-//! `git worktree remove`, so branches and commits are kept.
+//! `git worktree remove`, so branches and commits are kept. A worktree in use
+//! says which Agents hold it, so a person knows whom to remove (#2424).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
 use dure_git_checkout::{
-    GitCheckoutInstanceV1, git_repository_identity, inspect_checkout_storage, reclaim_checkout,
+    GitCheckoutInstanceError, GitCheckoutInstanceV1, git_repository_identity,
+    inspect_checkout_storage, read_git_checkout_claims, read_working_directory_claims,
+    reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
 
@@ -36,6 +42,9 @@ const MAX_RECLAIM_BATCH: usize = 4;
 /// slot behind a walk that may be stuck on a slow mount.
 static INSPECTION_WALKS: Semaphore = Semaphore::const_new(1);
 const WALK_WAIT: Duration = Duration::from_secs(2);
+
+/// Agents named for one worktree; `more` counts the other holders.
+const MAX_HOLDERS: usize = 8;
 
 /// Stops the walk once its request is dropped, as on its response deadline.
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -162,13 +171,105 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     // The permit goes with the walk, so a walk still stopping after its
     // request was dropped keeps the next one waiting.
-    let repositories = tokio::task::spawn_blocking(move || {
+    let mut repositories = tokio::task::spawn_blocking(move || {
         let _walk = walk;
         inspect_repositories(located, &protected, &cancel)
     })
     .await
     .map_err(|_| "storage_inspection_failed")?;
+    name_holders(state, &mut repositories).await;
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "repositories": repositories }))
+}
+
+/// Adds `heldBy` to each worktree in use that Agents hold: their IDs and names,
+/// and how many holders more there are. One whose holders can't be read, or that no
+/// Agent holds, stays without it.
+async fn name_holders(state: &ServiceState, repositories: &mut [Value]) {
+    for repository in repositories {
+        let Some(repository_path) = repository["storage"]["repositoryPath"]
+            .as_str()
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(checkouts) = repository["storage"]["checkouts"].as_array_mut() else {
+            continue;
+        };
+        for checkout in checkouts {
+            if checkout["reclaim"]["hold"] != "in_use" {
+                continue;
+            }
+            let Ok(instance) = serde_json::from_value(checkout["reclaim"]["instance"].clone())
+            else {
+                continue;
+            };
+            let registration = GitCheckoutRegistrationV1 {
+                repository_path: repository_path.clone(),
+                instance,
+            };
+            if let Ok((agents, more)) = holders(state, registration).await
+                && !agents.is_empty()
+            {
+                checkout["reclaim"]["heldBy"] = json!({ "agents": agents, "more": more });
+            }
+        }
+    }
+}
+
+/// The Agents whose claims hold this checkout, at most [`MAX_HOLDERS`], each
+/// with whether it was stopped and kept, and the number of other holders: more
+/// Agents, a shell, or an Agent whose removal has not let go of it yet.
+async fn holders(
+    state: &ServiceState,
+    registration: GitCheckoutRegistrationV1,
+) -> Result<(Vec<Value>, usize), String> {
+    let claims = tokio::task::spawn_blocking(move || {
+        let mut claims: BTreeSet<OperationIdV1> = read_git_checkout_claims(&registration)?
+            .into_iter()
+            .map(|claim| claim.claim_id)
+            .collect();
+        claims.extend(read_working_directory_claims(Path::new(
+            &registration.instance.canonical_path,
+        ))?);
+        Ok::<_, GitCheckoutInstanceError>(claims)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| error.message)?;
+    let mut agents = BTreeMap::new();
+    let mut more = 0;
+    for claim in &claims {
+        match state
+            .store
+            .agent_of_checkout_claim(claim)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            Some((agent_id, name)) => {
+                agents.insert(agent_id, name);
+            }
+            None => more += 1,
+        }
+    }
+    let mut named = Vec::new();
+    for (agent_id, name) in agents {
+        let stopped = match read_from(&state.store, &agent_id).await? {
+            AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => None,
+            AgentRuntimeObservedV1::Closed { close, .. } => {
+                Some(close.state == dure_app::AgentRuntimeCloseStateV1::Stopped)
+            }
+            AgentRuntimeObservedV1::Unmanaged
+            | AgentRuntimeObservedV1::Stable { .. }
+            | AgentRuntimeObservedV1::Transitioning { .. } => Some(false),
+        };
+        match stopped {
+            Some(stopped) if named.len() < MAX_HOLDERS => {
+                named.push(json!({ "agentId": agent_id, "name": name, "stopped": stopped }));
+            }
+            _ => more += 1,
+        }
+    }
+    Ok((named, more))
 }
 
 async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
