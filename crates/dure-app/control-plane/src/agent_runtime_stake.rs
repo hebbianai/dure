@@ -62,16 +62,19 @@ pub(super) async fn inspect(
 }
 
 /// How many Agents it manages now, by the rule the Work view follows
-/// ([`manager_of`]), without those that are gone. A worker whose brief waits
-/// behind a first-run question counts: its launch is not finished, but it runs.
+/// ([`manager_of`]), without those that are gone. An Agent a person put under
+/// it counts until it is removed. One it started counts from its start: a
+/// worker whose brief waits behind a first-run question runs, though its
+/// launch is not finished, and one whose launch failed first never did.
 async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, BackendDispatchError> {
-    let mut candidates: BTreeSet<AgentIdV1> = state
+    let put_under: BTreeSet<AgentIdV1> = state
         .store
         .agents_put_under(manager)
         .await
         .map_err(failed)?
         .into_iter()
         .collect();
+    let mut started = BTreeSet::new();
     let mut after = None;
     loop {
         let (receipts, next) = run_page(
@@ -80,32 +83,23 @@ async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, Bac
             AgentSpawnListing::ChildrenOfAgent(manager),
         )
         .await?;
-        candidates.extend(receipts.into_iter().map(|receipt| receipt.plan.agent_id));
+        started.extend(receipts.into_iter().map(|receipt| receipt.plan.agent_id));
         after = next;
         if after.is_none() {
             break;
         }
     }
     let mut managed = 0;
-    for agent_id in candidates {
-        if manager_of(&state.store, &agent_id).await?.as_ref() == Some(manager)
-            && !gone(state, &agent_id).await?
-        {
+    for agent_id in put_under.union(&started) {
+        let there = match read_from(&state.store, agent_id).await.map_err(failed)? {
+            AgentRuntimeObservedV1::Unmanaged => put_under.contains(agent_id),
+            AgentRuntimeObservedV1::Closed { owner, .. } => owner.admits_successor(),
+            AgentRuntimeObservedV1::Stable { .. }
+            | AgentRuntimeObservedV1::Transitioning { .. } => true,
+        };
+        if there && manager_of(&state.store, agent_id).await?.as_ref() == Some(manager) {
             managed += 1;
         }
     }
     Ok(managed)
-}
-
-/// Whether the Agent was removed or never got a runtime, as a launch that
-/// failed first leaves it.
-async fn gone(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, BackendDispatchError> {
-    Ok(
-        match read_from(&state.store, agent_id).await.map_err(failed)? {
-            AgentRuntimeObservedV1::Unmanaged => true,
-            AgentRuntimeObservedV1::Closed { owner, .. } => !owner.admits_successor(),
-            AgentRuntimeObservedV1::Stable { .. }
-            | AgentRuntimeObservedV1::Transitioning { .. } => false,
-        },
-    )
 }

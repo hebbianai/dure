@@ -4,17 +4,24 @@ import { describe, expect, it, vi } from "vitest";
 import { describeAgentStake } from "../cli/lib/agent-stake.mjs";
 import { AGENT_STOP_HELP, collectAgentStop, formatAgentStopReport, parseAgentStopCommand }
   from "../cli/lib/agent-stop-command.mjs";
+import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { savedClientPresentation, savedPane } from "./lib/dure-session-test-fixture.mjs";
 
 const STAKE = "agent_runtime.stake.inspect.v1";
 const run = { agentId: "agent-lead", operationId: "spawn-lead", name: "lead", providerId: "claude", workspaceId: "workspace-1",
   projectId: "dure", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
 const nothing = { schemaVersion: 1, manages: 0, goal: null, unreadMessages: 0 };
 
-/** An app that presents no Agent of its own unless told: it removes the one
- * a request names, by its exact ID or, as the app does, by its name. */
+const PROFILES = ["local", "devbox"];
+/** An Agent as the app lists it. On a server it names its SSH Host and, beside
+ * it, the backend that runs it. */
+const listed = (id, backend, name = "lead", binding = {}) => ({ id, name, project: "app", sessionId: `session-${id}`,
+  runtimeBinding: backend === "local" ? { source: "local", hostId: "local", ...binding }
+    : { source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: backend, ...binding } });
+
 function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersion: 1, stopped: true }, runs = [run],
-  agents = [], registryState = "available", observation = { state: "unmanaged" } } = {}) {
+  agents = [], panes = [], registryState = "available", observation = { state: "unmanaged" } } = {}) {
   const app = [];
   const placed = [];
   const requestBackend = vi.fn(async (_profile, request) => {
@@ -29,7 +36,7 @@ function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersi
     if (!answer) throw new Error(`Unexpected operation: ${request.operation}`);
     return { result: answer };
   });
-  const collect = (selector, options = {}) => collectAgentStop({ selector, registry: { state: registryState, agents },
+  const collect = (selector, options = {}) => collectAgentStop({ selector, registry: { state: registryState, agents, clientPresentation: savedClientPresentation(panes) },
     appServer: { port: 4321, token: "t" }, requestBackend,
     requestApp: async (_url, init) => {
       app.push(JSON.parse(init.body));
@@ -37,8 +44,10 @@ function fixture({ stake = nothing, capabilities = [STAKE], stop = { schemaVersi
         dispatchStop: { status: "workspace_preserved", workspaceDisposition: "preserve" } }));
     },
     resolveBackend: async (placement) => {
-      placed.push(placement);
-      return { profile: { id: options.backendId ?? placement ?? "local", transport: { kind: "local" }, expected: { capabilities } } };
+      const id = options.backendId ?? placement ?? "local";
+      placed.push(id);
+      if (!PROFILES.includes(id)) throw new BackendProfileError("backend_profiles_selector_invalid");
+      return { profile: { id, transport: { kind: id === "local" ? "local" : "ssh" }, expected: { capabilities } } };
     }, ...options });
   return { collect, app, placed, requestBackend, operations: () => requestBackend.mock.calls.map(([, { operation }]) => operation) };
 }
@@ -60,9 +69,9 @@ describe("dure stop --keep", () => {
   });
 
   it("goes to the backend the app's list places the Agent on", async () => {
-    const f = fixture({ agents: [{ id: "agent-lead", name: "lead", project: "app", sessionId: "session-1",
-      runtimeBinding: { source: "ssh", hostId: "devbox" } }] });
-    expect(await f.collect("lead", { keep: true })).toMatchObject({ ok: true });
+    const f = fixture({ agents: [listed("agent-lead", "devbox")] });
+    const report = await f.collect("lead", { keep: true });
+    expect(report).toMatchObject({ ok: true, next: { remove: ["remove", "agent-lead", "--backend", "devbox", "--yes"] } });
     expect(f.placed).toEqual(["devbox"]);
   });
 
@@ -126,28 +135,60 @@ describe("a plain dure stop", () => {
 
   it("refuses when its backend can't be reached", async () => {
     const f = fixture();
-    const report = await f.collect("lead", { resolveBackend: async () => { throw new BackendTransportError("backend_transport_unavailable"); } });
+    const resolveBackend = async () => { throw new BackendTransportError("backend_transport_unavailable"); };
+    const report = await f.collect("lead", { resolveBackend });
     expect(report).toMatchObject({ ok: false, error: { code: "agent_stop_unchecked", cause: "backend_transport_unavailable" } });
     expect(f.app).toEqual([]);
+
+    // The commands still name the Agent and the backend that the list gave.
+    const known = await fixture({ agents: [listed("agent-new", "devbox")] }).collect("lead", { resolveBackend });
+    expect(known.next).toEqual({ keep: ["stop", "agent-new", "--keep", "--backend", "devbox"],
+      remove: ["remove", "agent-new", "--backend", "devbox", "--yes"] });
   });
 
   it("removes on a backend older than the check, and says that it couldn't check", async () => {
     const f = fixture({ capabilities: [] });
     const report = await f.collect("lead");
-    expect(report).toMatchObject({ ok: true, stakeUnknown: true });
+    expect(report).toMatchObject({ ok: true, stakeUnknown: "backend_too_old" });
     expect(formatAgentStopReport(report, "lead")).toContain("This backend is too old to say whether the Agent managed others");
   });
 
-  it("leaves an Agent no backend knows to the app, which may still list it", async () => {
-    const f = fixture({ runs: [], agents: [{ id: "agent-old", name: "old-agent", project: "app", sessionId: "session-old" }] });
-    expect(await f.collect("app/old-agent")).toMatchObject({ ok: true });
-    expect(f.app).toEqual([{ name: "agent-old", confirm: true }]);
+  it("asks by its ID about a listed Agent whose runtime the backend no longer has", async () => {
+    const agents = [{ id: "agent-old", name: "old-agent", project: "app", sessionId: "session-old" }];
+    const lead = fixture({ runs: [], agents, stake: { ...nothing, manages: 2 } });
+    expect(await lead.collect("app/old-agent")).toMatchObject({ ok: false, error: { code: "agent_stop_would_lose" },
+      agent: { id: "agent-old", name: "old-agent" } });
+    expect(lead.app).toEqual([]);
+
+    // One the backend has no record of has nothing there to lose.
+    const unknown = fixture({ runs: [], agents, stake: new BackendTransportError("backend_transport_remote_error",
+      { details: { code: "agent_runtime_stake_agent_not_found" } }) });
+    const report = await unknown.collect("app/old-agent");
+    expect(report).toMatchObject({ ok: true });
+    expect(report).not.toHaveProperty("stakeUnknown");
+    expect(unknown.app).toEqual([{ name: "agent-old", confirm: true }]);
+    expect(unknown.placed).toEqual(["local"]);
+  });
+
+  it("hands the app no name that neither the list nor the backend knows", async () => {
+    const f = fixture({ runs: [] });
+    expect(await f.collect("ghost")).toMatchObject({ ok: false, error: { code: "run_not_found" } });
+    expect(f.app).toEqual([]);
+  });
+
+  it("removes an Agent on an SSH Host without a backend, and says that nothing could be checked", async () => {
+    const agents = [listed("agent-ssh", undefined, "remote")];
+    const f = fixture({ agents, runs: [] });
+    const report = await f.collect("remote");
+    expect(report).toMatchObject({ ok: true, stakeUnknown: "no_backend" });
+    expect(formatAgentStopReport(report, "remote")).toContain("No Dure backend ran this Agent");
+    expect(f.app).toEqual([{ name: "agent-ssh", confirm: true }]);
+    expect(await fixture({ agents, runs: [] }).collect("remote", { keep: true }))
+      .toMatchObject({ ok: false, error: { code: "agent_not_on_backend" } });
   });
 });
 
 describe("dure stop acts on the one Agent it checked", () => {
-  const listed = (id, hostId, name = "lead", more = {}) => ({ id, name, project: "app", sessionId: `session-${id}`,
-    runtimeBinding: { source: hostId === "local" ? "local" : "ssh", hostId }, ...more });
   const modes = [["plain", {}], ["--keep", { keep: true }]];
 
   it.each(modes)("refuses a %s stop of an Agent the list places on another backend than --backend", async (_mode, mode) => {
@@ -156,7 +197,8 @@ describe("dure stop acts on the one Agent it checked", () => {
       const report = await f.collect(selector, { ...mode, backendId: "local" });
       expect(report).toMatchObject({ ok: false, error: { code: "agent_on_other_backend" } });
       expect(report.error.message).toContain("--backend devbox");
-      expect([f.app, f.operations()]).toEqual([[], []]);
+      expect(f.app).toEqual([]);
+      expect(f.operations()).not.toContain("agent_runtime.stop");
     }
   });
 
@@ -173,6 +215,24 @@ describe("dure stop acts on the one Agent it checked", () => {
     expect(formatAgentStopReport(report, "lead")).toContain("dure stop agent-other");
 
     expect(await f.collect("lead", { ...mode, backendId: "local" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+    const shown = fixture({ agents, panes: [savedPane("pane-lead", { agentId: "agent-lead" })] });
+    expect(await shown.collect("lead", { ...mode, targetPanelId: "pane-lead" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+    expect(shown.placed).toEqual(["local"]);
+  });
+
+  it.each(modes)("refuses a %s stop when the pane shows another Agent or isn't listed", async (_mode, mode) => {
+    const f = fixture({ agents: [listed("agent-lead", "local"), listed("agent-other", "local", "other")],
+      panes: [savedPane("pane-other", { agentId: "agent-other" })] });
+    for (const targetPanelId of ["pane-other", "pane-unknown"]) {
+      expect(await f.collect("lead", { ...mode, targetPanelId })).toMatchObject({ ok: false, error: { code: "agent_not_in_pane" } });
+    }
+    expect([f.app, f.operations()]).toEqual([[], []]);
+  });
+
+  it.each(modes)("takes a %s stop of a Run on --backend that shares its name with an Agent listed elsewhere", async (_mode, mode) => {
+    const f = fixture({ agents: [listed("agent-here", "local")] });
+    expect(await f.collect("lead", { ...mode, backendId: "devbox" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+    expect(f.placed[0]).toBe("devbox");
   });
 
   it.each(modes)("refuses a %s stop by name while the app's list can't be read in full", async (_mode, mode) => {
@@ -181,7 +241,11 @@ describe("dure stop acts on the one Agent it checked", () => {
       expect(await f.collect("lead", mode)).toMatchObject({ ok: false, error: { code: "agent_list_incomplete" } });
       expect(f.app).toEqual([]);
       expect(f.operations()).not.toContain("agent_runtime.stop");
-      expect(await f.collect("agent-lead", mode)).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+      for (const exact of ["agent-lead", "spawn-lead"]) {
+        expect(await f.collect(exact, mode)).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+      }
+      expect(await fixture({ registryState, runs: [] }).collect("agent-gone", mode))
+        .toMatchObject({ ok: false, error: { code: "run_not_found" } });
     }
   });
 
@@ -200,6 +264,10 @@ describe("dure stop acts on the one Agent it checked", () => {
     expect(report).toMatchObject({ ok: false, error: { code: "agent_already_removed" } });
     expect(report.error.message).toContain("dure runs resume agent-lead --backend local");
     expect(f.operations()).not.toContain("agent_runtime.stop");
+
+    const older = fixture({ observation: { state: "closed", stage: "stopped", operationId: "close-1" } });
+    expect(await older.collect("lead", { keep: true })).toMatchObject({ ok: false, error: { code: "agent_already_ended" } });
+    expect(older.operations()).not.toContain("agent_runtime.stop");
   });
 });
 

@@ -3,7 +3,7 @@ import { collectAgentRemoval, formatAgentRemovalReport, parseAgentEndOptions } f
 import { describeAgentStake, readAgentStake } from "./agent-stake.mjs";
 import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
@@ -13,6 +13,10 @@ const STOP_KEEPS_AGENT_FROM = "2027-01";
 const FROM_MONTH = new Intl.DateTimeFormat("en", { month: "long", year: "numeric", timeZone: "UTC" })
   .format(new Date(`${STOP_KEEPS_AGENT_FROM}-01T00:00:00Z`));
 const STOP_OPERATION = "agent_runtime.stop";
+/** The backend of an Agent that the app's list places nowhere. */
+const LOCAL_BACKEND = "local";
+/** How the profile catalog says that an ID names no backend. */
+const NO_SUCH_PROFILE = new Set(["backend_profiles_selector_invalid", "backend_profiles_selection_not_found"]);
 
 export const AGENT_STOP_HELP = `Usage:
   dure stop <agent-name-or-id> --keep [--target-panel-id ID] [--backend ID] [--json]
@@ -43,51 +47,67 @@ const NOTICE = { code: "agent_stop_will_keep_agent", month: STOP_KEEPS_AGENT_FRO
 
 const refusal = (code, message, details) => Object.assign(new Error(message), { code, ...details });
 
+/** The backend to name in a command for a listed Agent, if its entry names one. */
+const namedBackend = (agent) => (placedOnHostOnly(agent) ? undefined : agentPlacement(agent) ?? LOCAL_BACKEND);
+
 /** The one Agent in the app's list that a selector means, undefined when the
- * list names none, and the backend to ask: the one the list places it on,
- * unless --backend names one. Throws when the list leaves open which Agent a
- * name means, or places the Agent somewhere else than --backend. */
+ * list names none, and the backend to ask: the one the list places it on, or
+ * this computer's for an Agent it places nowhere, unless --backend names one.
+ * Throws when the list leaves open which Agent a name or a pane means. */
 function listedTarget({ selector, targetPanelId, registry, backendId, retry }) {
   const inPane = targetPanelId && new Set(matchingAgents(registry, targetPanelId).map((agent) => agent.id));
   const listed = matchingAgents(registry, selector).filter((agent) => !inPane || inPane.has(agent.id));
-  if (listed.length > 1) {
-    const here = backendId === undefined ? listed : listed.filter((agent) => agentPlacement(agent) === backendId);
-    if (here.length !== 1) {
-      throw refusal("run_selector_ambiguous", `${listed.length} Agents match ${selector}. Retry with one of them:`, {
-        candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
-          project: typeof agent.project === "string" ? agent.project : null,
-          providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
-          retry: retry(agent.id, agentPlacement(agent) ?? backendId) })) });
-    }
-    return { agent: here[0], backendId };
+  if (inPane && listed.length === 0) {
+    throw refusal("agent_not_in_pane", `The app's list shows no Agent ${selector} in pane ${targetPanelId}. Nothing was stopped.`);
   }
-  const [agent] = listed;
-  const placed = agent && agentPlacement(agent);
-  if (backendId !== undefined && placed && placed !== backendId) {
-    throw refusal("agent_on_other_backend", `${agentDisplayName(agent) ?? selector} runs on backend ${placed}, not ${backendId}. ` +
-      `Repeat the command with --backend ${placed}.`);
+  const onBackend = (agent) => backendId === undefined || (agentPlacement(agent) ?? LOCAL_BACKEND) === backendId;
+  const here = listed.filter(onBackend);
+  if (here.length > 1 || listed.length > 1 && here.length === 0) {
+    throw refusal("run_selector_ambiguous", `${listed.length} Agents match ${selector}. Retry with one of them:`, {
+      candidates: listed.map((agent) => ({ agentId: agent.id, name: agentDisplayName(agent) ?? null,
+        project: typeof agent.project === "string" ? agent.project : null,
+        providerId: typeof agent.provider === "string" ? agent.provider : null, state: "not_inspected",
+        retry: retry(agent.id, namedBackend(agent)) })) });
   }
-  return { agent, backendId: backendId ?? placed ?? undefined };
+  if (here.length === 1) return { agent: here[0], backendId: backendId ?? agentPlacement(here[0]) ?? LOCAL_BACKEND };
+  // Listed on another backend than --backend: the name may still be a Run's
+  // there, and an exact ID can't be.
+  return { elsewhere: listed[0], backendId };
 }
 
 /** The Agent a selector names, on the backend that runs it, by its exact ID
  * from here on: a name could mean another Agent to the next reader. `agent` is
- * undefined, with the reason in `error`, when that backend knows none. */
-async function stopTarget({ selector, targetPanelId, keep, registry, backendId, resolveBackend, requestBackend }) {
-  const retry = (agentId, backend) => ["stop", agentId, ...(keep ? ["--keep"] : []), ...(backend ? ["--backend", backend] : []),
-    ...(keep ? [] : ["--yes"])];
-  const listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
-  const backend = await resolveBackend(listed.backendId);
-  if (!backend?.profile || backend.error) throw backend?.error ?? new Error("No backend is available.");
-  const resolved = await resolveRunAgent({ selector: listed.agent?.id ?? selector, registry, backend, requestBackend,
-    retry: (agentId) => retry(agentId, backend.profile.id) });
-  const agent = resolved.run ?? resolved.agent;
-  if (["partial", "invalid"].includes(registry?.state) && (agent?.agentId ?? listed.agent?.id) !== selector) {
+ * undefined, with the reason in `error`, when that backend runs none, and
+ * `backend` is undefined when no backend runs the Agent at all. */
+async function stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry }) {
+  const { agent: entry, elsewhere, backendId } = listed;
+  const known = entry && { id: entry.id, name: agentDisplayName(entry) ?? selector };
+  let backend;
+  try {
+    backend = await resolveBackend(backendId);
+    if (!backend?.profile || backend.error) throw backend?.error ?? new Error("No backend is available.");
+  } catch (error) {
+    if (entry && placedOnHostOnly(entry) && NO_SUCH_PROFILE.has(error?.code)) return known;
+    throw error;
+  }
+  const resolved = elsewhere?.id === selector ? { error: { code: "run_not_found" } }
+    : await resolveRunAgent({ selector: entry?.id ?? selector, registry, backend, requestBackend,
+      retry: (agentId) => retry(agentId, backend.profile.id) });
+  const found = resolved.run ?? resolved.agent;
+  // The list's Agent, and no Run that has its ID for a name.
+  const agent = found && (!entry || found.agentId === entry.id) ? found : undefined;
+  if (elsewhere && !agent && resolved.error?.code === "run_not_found") {
+    const placed = namedBackend(elsewhere);
+    throw refusal("agent_on_other_backend", `${agentDisplayName(elsewhere) ?? selector} doesn't run on backend ${backend.profile.id}. ` +
+      `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
+  }
+  if (["partial", "invalid"].includes(registry?.state) &&
+      (entry ? entry.id !== selector : resolved.run && ![resolved.run.agentId, resolved.run.operationId].includes(selector))) {
     throw refusal("agent_list_incomplete", `The app's Agent list couldn't be read in full, so ${selector} may mean another ` +
       "Agent. Use its exact Agent ID, as dure ls --json lists it.");
   }
-  return { backend, agent, error: resolved.error,
-    id: agent?.agentId ?? listed.agent?.id, name: agent?.name ?? (listed.agent && agentDisplayName(listed.agent)) ?? selector };
+  return { backend, agent, error: agent ? undefined : resolved.error ?? { code: "run_not_found" },
+    id: agent?.agentId ?? known?.id, name: agent?.name ?? known?.name ?? selector };
 }
 
 const failureOf = (error, backend) => isBackendRequestError(error) ? backendRequestFailure(error, backend?.profile)
@@ -100,57 +120,65 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   requestApp, requestBackend = performBackendProfileRequest }) {
   const base = { apiVersion: "dure.agent-stop/v1", ...(keep ? {} : { notice: NOTICE }) };
   const refuse = (error, details = {}) => ({ ...base, ok: false, ...details, error });
+  const on = (backend) => (backend ? ["--backend", backend] : []);
+  const retry = (agentId, backend) => ["stop", agentId, ...(keep ? ["--keep"] : []), ...on(backend), ...(keep ? [] : ["--yes"])];
   /** The commands for this exact Agent, on the backend asked about it. */
-  const commands = (id = selector, backend = backendId) => {
-    const on = backend ? ["--backend", backend] : [];
-    return { keep: ["stop", id, "--keep", ...on], remove: ["remove", id, ...on, "--yes"],
-      resume: ["runs", "resume", id, ...on, "--confirm-restart"] };
-  };
+  const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
+  let listed;
   let target;
   try {
-    target = await stopTarget({ selector, targetPanelId, keep, registry, backendId, resolveBackend, requestBackend });
+    listed = listedTarget({ selector, targetPanelId, registry, backendId, retry });
+    target = await stopTarget({ listed, selector, registry, resolveBackend, requestBackend, retry });
   } catch (error) {
     const failure = failureOf(error);
-    if (keep || !isBackendRequestError(error)) return refuse(failure);
-    const { resume: _resume, ...next } = commands();
-    return refuse(unchecked(failure), { next });
+    return keep || !isBackendRequestError(error) ? refuse(failure)
+      : refuse(unchecked(failure), { next: commands(listed?.agent?.id ?? selector, listed?.backendId ?? backendId) });
   }
   const { backend, agent, error, id, name } = target;
-  const { resume, ...next } = commands(id, backend.profile.id);
-  const named = agent && { agent: { id, name } };
-  if (keep) return error ? refuse(error) : keepAgent({ backend, requestBackend, base, refuse, named, next, resume });
-  // Without an Agent on a backend there is nothing it could lose there; the
-  // removal says what it finds.
-  let stakeUnknown = false;
-  if (agent) {
+  const named = id && { agent: { id, name } };
+  if (keep) {
+    if (!backend) return refuse({ code: "agent_not_on_backend", message: `No Dure backend runs ${name}, so it can't be stopped and kept.` }, named);
+    return agent ? keepAgent({ backend, requestBackend, base, refuse, named, on }) : refuse(error);
+  }
+  const next = commands(id, backend?.profile.id);
+  // Nothing in the list or on the backend has this name, or only a Run whose
+  // Agent couldn't be read does.
+  if (!id) return error.candidates || error.code === "run_not_found" ? refuse(error) : refuse(unchecked(error), { next: commands(selector, backend.profile.id) });
+  if (error && error.code !== "run_not_found") return error.candidates ? refuse(error) : refuse(unchecked(error), { ...named, next });
+  let stake = null;
+  if (backend) {
     try {
-      const stake = await readAgentStake({ agentId: id, backend, requestBackend });
-      const atStake = stake && describeAgentStake(stake);
-      if (atStake) {
-        return refuse({ code: "agent_stop_would_lose", message: `${name} ${atStake}. Removing it would lose ` +
-          "that, so nothing was stopped." }, { ...named, stake, next });
-      }
-      stakeUnknown = stake === null;
+      stake = await readAgentStake({ agentId: id, backend, requestBackend });
     } catch (failure) {
       return refuse(unchecked(failureOf(failure, backend)), { ...named, next });
     }
-  } else if (error.candidates) return refuse(error);
-  else if (error.code !== "run_not_found") return refuse(unchecked(error), { next });
+    const atStake = stake && describeAgentStake(stake);
+    if (atStake) {
+      return refuse({ code: "agent_stop_would_lose", message: `${name} ${atStake}. Removing it would lose ` +
+        "that, so nothing was stopped." }, { ...named, stake, next });
+    }
+  }
   // The Agent just checked, and no other, by its ID.
-  return { ...await collectAgentRemoval({ selector: id ?? selector, targetPanelId, appServer, requestApp, requestBackend,
-    command: "stop", resolveBackend: async () => backend }), notice: NOTICE, ...(stakeUnknown ? { stakeUnknown } : {}) };
+  return { ...await collectAgentRemoval({ selector: id, targetPanelId, appServer, requestApp, requestBackend,
+    command: "stop", resolveBackend: async () => backend ?? resolveBackend(undefined) }), notice: NOTICE,
+    ...(stake === null ? { stakeUnknown: backend ? "backend_too_old" : "no_backend" } : {}) };
 }
 
 /** Ends the session of an Agent that still exists. The backend answers a stop
  * of a removed Agent with the removal it recorded, which keeps nothing. */
-async function keepAgent({ backend, requestBackend, base, refuse, named, next, resume }) {
+async function keepAgent({ backend, requestBackend, base, refuse, named, on }) {
   const { id, name } = named.agent;
+  const resume = ["runs", "resume", id, ...on(backend.profile.id)];
   try {
     const { observation, error } = await inspectAgentRuntime({ backend, requestBackend }, id);
     if (error) return refuse(error, named);
     if (observation.state === "closed" && observation.closedBy === "agent_removal") {
       return refuse({ code: "agent_already_removed", message: `${name} was removed, so there is no Agent to keep. ` +
-        `To continue its conversation in a new Agent, see ${dureCommandLine(resume.slice(0, -1))}.` }, named);
+        `To continue its conversation in a new Agent, see ${dureCommandLine(resume)}.` }, named);
+    }
+    if (observation.state === "closed" && observation.closedBy === undefined) {
+      return refuse({ code: "agent_already_ended", message: `${name}'s session had already ended, and this backend is too old ` +
+        "to say whether the Agent was kept or removed." }, named);
     }
     const { result } = await requestBackend(backend.profile, { requestId: `stop-keep-${randomUUID()}`, operation: STOP_OPERATION,
       requiredCapabilities: [STOP_OPERATION], body: { schemaVersion: 1, agentId: id } }, backend.transportOptions);
@@ -158,7 +186,8 @@ async function keepAgent({ backend, requestBackend, base, refuse, named, next, r
       return refuse({ code: "agent_stop_response_invalid", message: "The backend did not return a stop receipt. Inspect the " +
         "Agent before retrying." }, named);
     }
-    return { ...base, ok: true, kept: true, ...named, next: { resume, remove: next.remove } };
+    return { ...base, ok: true, kept: true, ...named, next: { resume: [...resume, "--confirm-restart"],
+      remove: ["remove", id, ...on(backend.profile.id), "--yes"] } };
   } catch (failure) {
     return refuse(failureOf(failure, backend), named);
   }
@@ -168,7 +197,10 @@ const unchecked = ({ code, message }) => ({ code: "agent_stop_unchecked", cause:
   message: `Dure couldn't check whether this Agent manages others, has an open goal or has unread messages (${message ?? code}), ` +
     "so nothing was stopped." });
 
-const STAKE_UNKNOWN = "This backend is too old to say whether the Agent managed others, had an open goal or had unread messages.";
+const STAKE_UNKNOWN = {
+  backend_too_old: "This backend is too old to say whether the Agent managed others, had an open goal or had unread messages.",
+  no_backend: "No Dure backend ran this Agent, so Dure couldn't check whether it managed others, had an open goal or had unread messages.",
+};
 
 export function formatAgentStopReport(report, name) {
   const label = report.agent?.name ?? name;
@@ -179,6 +211,6 @@ export function formatAgentStopReport(report, name) {
   if (report.next) return [`${report.error.code}: ${report.error.message}`,
     `End only its session and keep it: ${command(report.next.keep)}`,
     `Remove it anyway: ${command(report.next.remove)}`].join("\n");
-  return [formatAgentRemovalReport(report, name), ...(report.stakeUnknown ? [STAKE_UNKNOWN] : []),
+  return [formatAgentRemovalReport(report, name), ...(report.stakeUnknown ? [STAKE_UNKNOWN[report.stakeUnknown]] : []),
     ...(report.ok && report.notice ? [report.notice.message] : [])].join("\n");
 }

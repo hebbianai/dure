@@ -127,12 +127,12 @@ async fn a_chat_lead_counts_its_agents_its_goal_and_what_waits_in_its_queue() {
     assert_eq!(stake(&state, lead_id.as_str()).await["manages"], 1);
 }
 
-/// A worker parked behind a first-run question holds its brief and goes on
+/// A worker whose brief the Host holds, as behind a first-run question, goes on
 /// once a person answers, so its lead manages it. One whose provider never
 /// started is nothing to lose.
 #[tokio::test]
 async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
-    let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
+    let (_root, mut state, _launcher, _prompt_deliverer) = fixture_with_delivery(
         vec![
             LaunchOutcome::Succeed,
             LaunchOutcome::Fail("provider_missing"),
@@ -142,6 +142,8 @@ async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
     .await;
     let lead = BusyLead::start(&state, &[]).await;
     let lead_id = lead.lead.binding.agent_id.clone();
+    // Claude's brief never rides its launch command: the Host is given it to type.
+    state.agent_providers = Arc::new(provider_extension::test_local_agent_provider_registry());
     for (name, expected) in [
         ("held", AgentSpawnJournalStateV1::PromptDeliveryUncertain),
         ("unstarted", AgentSpawnJournalStateV1::RetryRequired),

@@ -940,7 +940,7 @@ describe("Dure Hmux IDE CLI", () => {
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log });
     const result = await runCli(["stop", "agent-scheduled-1", "--yes", "--json"], environment);
     expect(result).toMatchObject({ code: 0, stderr: "" });
-    expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: true, stakeUnknown: true,
+    expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: true, stakeUnknown: "backend_too_old",
       notice: { code: "agent_stop_will_keep_agent" }, dispatchStop: { status: "workspace_preserved" } });
     expect(readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation))
       .toEqual(["agent_spawn.list", "agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
