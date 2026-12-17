@@ -23,6 +23,7 @@ import {
 	createDureAgentRunTransport,
 	type DureAgentRunPermissionOverrideV1,
 	type DureAgentRunResultV1,
+	launchedRunFromAgentRunError,
 } from "@/lib/ipc/dureAgentRun";
 import type { DureAgentRunWorktreeV1 } from "@/lib/ipc/dureAgentRunWorktree";
 import {
@@ -468,15 +469,13 @@ export async function runCanonicalAddAgentPresenting(
 	);
 }
 
-export async function runPreparedCanonicalAddAgentPresenting(
-	prepared: PreparedCanonicalAddAgentRun,
+async function presentCanonicalAddAgentRun(
+	run: DureAgentRunResultV1,
+	presentationWorktree: AgentRunPresentationWorktree,
+	input: CanonicalAddAgentRunPolicy,
+	route: DureBackendRouteAuthorityV1,
 	paneTarget: CanonicalRunPaneTarget | null,
 ): Promise<CanonicalAddAgentPresentationResult> {
-	const { input, routeAuthority: route } = prepared;
-	const { run, presentationWorktree } = await onHostBackend(
-		projectSshHost(input.project),
-		() => executePreparedCanonicalAddAgentRun(prepared),
-	);
 	const shown = { projectPath: input.project.path, presentationWorktree };
 	if (paneTarget) {
 		try {
@@ -527,4 +526,56 @@ export async function runPreparedCanonicalAddAgentPresenting(
 		throw new CanonicalAddAgentProjectionError(run, cause);
 	}
 	return { run, disposition: "background" };
+}
+
+export async function runPreparedCanonicalAddAgentPresenting(
+	prepared: PreparedCanonicalAddAgentRun,
+	paneTarget: CanonicalRunPaneTarget | null,
+): Promise<CanonicalAddAgentPresentationResult> {
+	const { input, routeAuthority: route } = prepared;
+	let executed: ExecutedCanonicalAddAgentRun;
+	try {
+		executed = await onHostBackend(projectSshHost(input.project), () =>
+			executePreparedCanonicalAddAgentRun(prepared),
+		);
+	} catch (cause) {
+		const launchedRun = launchedRunFromAgentRunError(cause);
+		if (launchedRun) {
+			// The runtime is already live (e.g. sitting behind a folder-trust prompt).
+			// Open or project its pane so the person can inspect and answer it, while
+			// still surfacing the prompt-delivery error to the caller.
+			const existingWorkspace = input.existingWorkspace
+				? {
+						sourceAgentId: input.existingWorkspace.sourceAgentId,
+						branch: input.existingWorkspace.branch,
+					}
+				: undefined;
+			const presentationWorktree = agentRunPresentationWorktree(
+				launchedRun.worktree,
+				existingWorkspace,
+			);
+			try {
+				await presentCanonicalAddAgentRun(
+					launchedRun,
+					presentationWorktree,
+					input,
+					route,
+					paneTarget,
+				);
+			} catch (presentationCause) {
+				console.error(
+					"[canonicalRun] failed to present launched agent after prompt_delivery_uncertain",
+					presentationCause,
+				);
+			}
+		}
+		throw cause;
+	}
+	return presentCanonicalAddAgentRun(
+		executed.run,
+		executed.presentationWorktree,
+		input,
+		route,
+		paneTarget,
+	);
 }

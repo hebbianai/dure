@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { backendRequest, registerCredential, resolveRoute, routeAuthority } =
+const { backendRequest, registerCredential, resolveRoute, routeAuthority, launchedRunFromError } =
 	vi.hoisted(() => ({
 		backendRequest: vi.fn().mockResolvedValue({}),
 		registerCredential: vi.fn().mockResolvedValue({
@@ -16,6 +16,7 @@ const { backendRequest, registerCredential, resolveRoute, routeAuthority } =
 			backend: { id: "dure-local", generation: "generation-1" },
 			target: { source: "local" as const, hostId: "local" as const },
 		},
+		launchedRunFromError: vi.fn(),
 	}));
 
 vi.mock("@/lib/cli/cliManagedRunPresentation", async (importOriginal) => ({
@@ -70,10 +71,15 @@ const run = vi.fn().mockResolvedValue({
 	generation: {},
 	permissionMode: "default",
 });
-vi.mock("@/lib/ipc/dureAgentRun", async (importOriginal) => ({
-	...(await importOriginal<object>()),
-	createDureAgentRunTransport: () => ({ run }),
-}));
+vi.mock("@/lib/ipc/dureAgentRun", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/ipc/dureAgentRun")>();
+	return {
+		...actual,
+		createDureAgentRunTransport: () => ({ run }),
+		launchedRunFromAgentRunError: (cause: unknown) =>
+			launchedRunFromError(cause) ?? actual.launchedRunFromAgentRunError(cause),
+	};
+});
 
 import {
 	prepareCanonicalAddAgentRun as prepareRun,
@@ -873,5 +879,64 @@ describe("runCanonicalAddAgentPresenting", () => {
 		).resolves.toMatchObject({ disposition: "background" });
 		expect(run).toHaveBeenCalledTimes(2);
 		expect(run.mock.calls[0]?.[0]).toBe(run.mock.calls[1]?.[0]);
+	});
+
+	it("opens the launched agent pane when prompt delivery stops behind a startup gate", async () => {
+		run.mockClear();
+		launchedRunFromError.mockReset();
+		vi.mocked(presentManagedRun).mockClear();
+		vi.mocked(presentManagedRunInBackground).mockClear();
+		const launchedRun = {
+			schemaVersion: 1 as const,
+			backend: { id: "dure-local", generation: "generation-1" },
+			operationId: "op-trust-1",
+			agentId: "agent-trust-1",
+			agentName: "fix-x",
+			projectId: "p1",
+			providerId: "antigravity" as const,
+			executionProfile: { kind: "provider_default" as const },
+			providerConversationRef: null,
+			interactionProfile: "native_cli" as const,
+			preparedSessionId: "session-trust-1",
+			sessionId: "session-trust-1",
+			launchIdempotencyKey: "spawn-runtime:op-trust-1",
+			workspaceId: "workspace-trust-1",
+			worktree: { kind: "project_root" as const },
+			generation: {
+				runnerPrincipal: "local-user",
+				runnerInstance: "runner-1",
+				channelEpoch: "1",
+				hostInstanceId: "host-1",
+				terminalEpoch: "terminal-1",
+			},
+			permissionMode: "skip_permissions" as const,
+		};
+		const promptUncertain = Object.assign(
+			new Error("agent_spawn_prompt_behind_workspace_trust"),
+			{
+				code: "agent_run_prompt_uncertain",
+				details: { errorCode: "agent_spawn_prompt_behind_workspace_trust" },
+			},
+		);
+		run.mockRejectedValueOnce(promptUncertain);
+		launchedRunFromError.mockReturnValueOnce(launchedRun);
+
+		await expect(
+			runCanonicalAddAgentPresenting(
+				{ ...policy, provider: "antigravity", useWorktree: false } as never,
+				{ spaceId: "space-1", windowLabel: "main" },
+			),
+		).rejects.toBe(promptUncertain);
+
+		expect(presentManagedRun).toHaveBeenCalledOnce();
+		expect(presentManagedRun).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-trust-1",
+				sessionId: "session-trust-1",
+				spaceId: "space-1",
+				windowLabel: "main",
+			}),
+		);
+		expect(presentManagedRunInBackground).not.toHaveBeenCalled();
 	});
 });

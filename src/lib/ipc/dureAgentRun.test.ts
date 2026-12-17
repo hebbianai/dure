@@ -3,6 +3,7 @@ import { t } from "@/lib/i18n";
 import {
 	canonicalAddAgentRunIdempotencyKey,
 	createDureAgentRunTransport,
+	launchedRunFromAgentRunError,
 } from "@/lib/ipc/dureAgentRun";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { createAgentRunBackendFixture } from "@/test/dureAgentRunFixtures";
@@ -342,12 +343,22 @@ describe("Dure Agent Run transport", () => {
 			},
 		});
 
-		await expect(transport.run(request, routeAuthority)).rejects.toMatchObject({
+		const thrown = await transport
+			.run(request, routeAuthority)
+			.catch((error: unknown) => error);
+		expect(thrown).toMatchObject({
 			code: "agent_run_prompt_uncertain",
 			message: expect.stringContaining("no output after the prompt"),
 			details: {
 				errorCode: "agent_spawn_prompt_unanswered",
 			},
+		});
+		expect((thrown as { details?: { retry?: unknown } }).details?.retry).toBeUndefined();
+		expect(launchedRunFromAgentRunError(thrown)).toMatchObject({
+			interactionProfile: "native_cli",
+			agentId: "agent-run-1",
+			sessionId: "session-run-1",
+			workspaceId: "workspace-run-1",
 		});
 	});
 

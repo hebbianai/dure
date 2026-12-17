@@ -903,4 +903,19 @@ describe("SSH dispatch pipeline", () => {
   expect(deps.runCanonical).not.toHaveBeenCalled();
   expect(deps.runRemote).toHaveBeenCalledOnce();
  });
+ it("does not auto-retry when prompt delivery is uncertain behind workspace trust", async () => {
+  const deps = makeDeps();
+  const uncertain = Object.assign(
+   new Error("The agent started, but it never confirmed the prompt (agent_spawn_prompt_behind_workspace_trust)."),
+   { code: "agent_run_prompt_uncertain", details: { errorCode: "agent_spawn_prompt_behind_workspace_trust" } },
+  );
+  deps.runCanonical.mockRejectedValue(uncertain);
+  await runQuickDispatch({ ...intent, useWorktree: false }, deps as never);
+  expect(deps.runCanonical).toHaveBeenCalledTimes(1);
+  expect(deps.delay).not.toHaveBeenCalled();
+  expect(deps.fail).toHaveBeenCalledWith(intent.intentId, expect.objectContaining({
+   code: "agent_spawn_prompt_behind_workspace_trust",
+   doNotReplay: true,
+  }));
+ });
 });
