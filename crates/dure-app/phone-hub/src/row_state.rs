@@ -146,6 +146,14 @@ pub struct ChatActivity {
     pub turn_completed_sequence: String,
 }
 
+/// The name of a chat agent's turn count, as the desktop gives it
+/// (`structuredAgentHmuxState`): its conversation and that conversation's
+/// timeline.
+#[must_use]
+pub fn chat_count(interaction_session_id: &str, timeline_epoch: &str) -> String {
+    format!("{interaction_session_id}:{timeline_epoch}")
+}
+
 /// The Host reading a chat agent's activity stands for, as the desktop maps
 /// it (`structuredAgentHmuxState`): its generation is its conversation's
 /// timeline, and its finished turns count by the row of the newest one. A
@@ -153,10 +161,7 @@ pub struct ChatActivity {
 #[must_use]
 pub fn chat_reading(activity: &ChatActivity) -> Reading {
     Reading {
-        terminal_epoch: format!(
-            "{}:{}",
-            activity.interaction_session_id, activity.timeline_epoch
-        ),
+        terminal_epoch: chat_count(&activity.interaction_session_id, &activity.timeline_epoch),
         lifecycle: activity.lifecycle,
         attention: match activity.attention.as_str() {
             "approval_required" => AgentRuntimeAttention::ApprovalRequired,

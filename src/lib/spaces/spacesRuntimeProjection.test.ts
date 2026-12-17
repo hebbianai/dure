@@ -72,7 +72,9 @@ describe("Spaces runtime record projections", () => {
 		const state = {
 			displayStates: { agent: "blocked" as const },
 			episodes: { agent: 3 },
-			acks: { agent: 2 },
+			turns: { agent: { terminalEpoch: "terminal-1", completed: 3 } },
+			readMarks: { agent: { "terminal-1": 2 } },
+			watchedFinishes: { agent: "terminal-1" },
 			recoveryWaits: {},
 			recoveryHeld: {},
 			recoveryLimits: {},
@@ -82,14 +84,20 @@ describe("Spaces runtime record projections", () => {
 		expect(
 			select({ ...state, episodes: { ...state.episodes, unrelated: 9 } }),
 		).toBe(result);
-		const acknowledged = select({ ...state, acks: { agent: 3 } });
+		const acknowledged = select({
+			...state,
+			readMarks: { agent: { "terminal-1": 3 } },
+		});
 		expect(acknowledged.displayStates).toBe(result.displayStates);
 		expect(acknowledged.episodes).toBe(result.episodes);
-		expect(acknowledged.acks).toEqual({ agent: 3 });
+		expect(acknowledged.turns).toBe(result.turns);
+		expect(acknowledged.readMarks).toEqual({ agent: { "terminal-1": 3 } });
 		const empty = {
 			displayStates: {},
 			episodes: {},
-			acks: {},
+			turns: {},
+			readMarks: {},
+			watchedFinishes: {},
 			recoveryWaits: {},
 			recoveryHeld: {},
 			recoveryLimits: {},

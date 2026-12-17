@@ -122,7 +122,8 @@ export async function readAgentReadMarks(
 }
 
 /** Raises one Agent's mark in one turn count. Resolves to the mark as the
- * backend holds it afterwards, which reads at least as far. */
+ * backend holds it afterwards: higher when another client read further,
+ * lower when the Agent has finished fewer turns, to which it is held. */
 export async function markAgentRead(
 	profileId: string,
 	mark: AgentReadMarkV1,
@@ -139,8 +140,7 @@ export async function markAgentRead(
 		result.schemaVersion !== 1 ||
 		typeof result.changed !== "boolean" ||
 		!stored ||
-		stored.terminalEpoch !== mark.terminalEpoch ||
-		stored.readThrough < mark.readThrough
+		stored.terminalEpoch !== mark.terminalEpoch
 	) {
 		throw invalidResponse();
 	}

@@ -39,9 +39,7 @@ describe("useAgentPaneAttentionAck", () => {
 		// A new main window opens on Work; these cases act on the Spaces deck.
 		useWindowSidebarStore.getState().setTab("spaces");
 		useAgentAttention.setState({
-			episodes: { "agent-1": 3 },
-			acks: {},
-			turns: {},
+			turns: { "agent-1": { terminalEpoch: "terminal-1", completed: 3 } },
 			readMarks: {},
 		});
 	});
@@ -56,12 +54,14 @@ describe("useAgentPaneAttentionAck", () => {
 		const rendered = renderHook(() =>
 			useAgentPaneAttentionAck("agent-1", pane.api),
 		);
-		expect(useAgentAttention.getState().acks["agent-1"]).toBeUndefined();
+		expect(useAgentAttention.getState().readMarks["agent-1"]).toBeUndefined();
 
 		focus.mockReturnValue(true);
 		act(() => window.dispatchEvent(new Event("focus")));
 
-		expect(useAgentAttention.getState().acks["agent-1"]).toBe(3);
+		expect(useAgentAttention.getState().readMarks["agent-1"]).toEqual({
+			"terminal-1": 3,
+		});
 		expect(pane.activeListener()).toBeTypeOf("function");
 		expect(pane.visibilityListener()).toBeTypeOf("function");
 		rendered.unmount();
@@ -69,12 +69,13 @@ describe("useAgentPaneAttentionAck", () => {
 		expect(pane.visibilityDispose).toHaveBeenCalledOnce();
 	});
 
-	it("reads the agent's turns through the newest one the pane shows, with or without an episode", () => {
+	it("reads the agent's turns through the newest one the pane shows", () => {
 		vi.spyOn(document, "hasFocus").mockReturnValue(true);
 		const pane = paneApi();
+		useAgentAttention.setState({ turns: {} });
 		renderHook(() => useAgentPaneAttentionAck("agent-1", pane.api));
 		expect(useAgentAttention.getState().readMarks).toEqual({});
-		// The watcher's first reading of a new Host opens no episode.
+		// A new Host's first reading: a count the pane now shows.
 		act(() =>
 			useAgentAttention.setState({
 				turns: { "agent-1": { terminalEpoch: "terminal-2", completed: 1 } },
@@ -85,17 +86,19 @@ describe("useAgentPaneAttentionAck", () => {
 		});
 	});
 
-	it("leaves the episode unread behind the Work view and acknowledges on returning to Spaces", () => {
+	it("leaves the result unread behind the Work view and reads it on returning to Spaces", () => {
 		vi.spyOn(document, "hasFocus").mockReturnValue(true);
 		act(() => useWindowSidebarStore.getState().setTab("work"));
 		const pane = paneApi();
 		try {
 			renderHook(() => useAgentPaneAttentionAck("agent-1", pane.api));
 			act(() => window.dispatchEvent(new Event("focus")));
-			expect(useAgentAttention.getState().acks["agent-1"]).toBeUndefined();
+			expect(useAgentAttention.getState().readMarks["agent-1"]).toBeUndefined();
 
 			act(() => useWindowSidebarStore.getState().showSpaces());
-			expect(useAgentAttention.getState().acks["agent-1"]).toBe(3);
+			expect(useAgentAttention.getState().readMarks["agent-1"]).toEqual({
+				"terminal-1": 3,
+			});
 		} finally {
 			act(() => useWindowSidebarStore.getState().setTab("spaces"));
 		}

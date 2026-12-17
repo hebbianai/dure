@@ -107,6 +107,13 @@ pub struct HubCatalogEntry {
     /// with `StageSessionFileV1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paste_images: bool,
+    /// This hub raises the read mark of the row's agent (`MarkAgentReadV1`,
+    /// #2056) on the backend that hosts it, so what the person reads on the
+    /// phone counts on the desktop too. Set by a hub its own backend hosts,
+    /// for its own box's agents. Its own flag, so a phone never sends a
+    /// mark to a hub that predates it, which would close without a word.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mark_read: bool,
     /// This session's Host ended, and this desktop answers
     /// `ConversationTranscriptV1`, and the image requests of its answers,
     /// from the last conversation it recorded for the session's agent, read
@@ -1097,6 +1104,7 @@ mod tests {
             prompt_while_working: false,
             prompt_images: false,
             paste_images: false,
+            mark_read: false,
             last_conversation: false,
             failure: None,
             box_id: "box-1".to_string(),

@@ -234,12 +234,14 @@ export function installAgentReadMarkSync(
 		try {
 			const stored = await deps.write(profileId, mark);
 			if (disposed) return;
+			// The backend holds a mark to the turns the Agent finished, so it
+			// may hold less than was asked: this mark is told either way.
+			confirm(key, { [mark.terminalEpoch]: mark.readThrough });
 			const held = withReadThrough(
 				undefined,
 				stored.terminalEpoch,
 				stored.readThrough,
 			);
-			if (held) confirm(key, held);
 			// Another window may have read further; this one shows it too.
 			if (held && answered.has(key) && stored.readThrough > mark.readThrough) {
 				deps.publish(new Map([[mark.agentId, held]]));

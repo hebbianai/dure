@@ -133,6 +133,9 @@ pub(super) struct ServedHub<'a> {
     pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
     pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
+    /// The side that keeps this box's agents' read marks: its backend. None:
+    /// the hub offers no row a mark.
+    pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -189,6 +192,8 @@ pub struct HubServices {
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
+    /// The side that keeps this box's agents' read marks.
+    pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -239,6 +244,7 @@ impl HubServices {
             pastes: None,
             accounts: None,
             agent_settings: None,
+            agent_reads: None,
             conversations: None,
             agent_chats: None,
             terminal_widths: None,
@@ -270,6 +276,7 @@ impl HubServices {
             pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
+            agent_reads: self.agent_reads.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
@@ -364,6 +371,14 @@ impl HubServices {
         accounts: Arc<session_account::SessionAccountSink>,
     ) -> Self {
         self.accounts = Some(accounts);
+        self
+    }
+
+    /// Raise this box's agents' read marks with `reads`, its backend, and
+    /// offer it on their rows (`mark_read`, #2056).
+    #[must_use]
+    pub fn marking_reads(mut self, reads: Arc<dyn super::agent_read::AgentReads>) -> Self {
+        self.agent_reads = Some(reads);
         self
     }
 

@@ -6,7 +6,9 @@
  *
  * What the person read on the computer reaches this phone as its backend's
  * read mark (`HomeRow.read`), which clears a card on its own. What they see
- * here the computer is not told, so this phone keeps its own record of it.
+ * here is told to a computer that takes marks (`sharedReadMarks.ts`), and
+ * this phone keeps its own record of it as well, for the computers that
+ * take none.
  *
  * # Up to when
  *
@@ -108,7 +110,8 @@ export interface SeenResultsRecord {
 }
 
 /** The record this phone keeps in `storage`, following whether `page` is
- * shown. */
+ * shown. `onSee` hears each agent whose results the person saw or dismissed,
+ * by card key, so its computer can be told (`sharedReadMarks.ts`). */
 export function createSeenResults(
 	storage: Pick<Storage, "getItem" | "setItem"> = localStorage,
 	now: () => number = Date.now,
@@ -116,6 +119,7 @@ export function createSeenResults(
 		Document,
 		"visibilityState" | "addEventListener" | "removeEventListener"
 	> = document,
+	onSee: (key: string) => void = () => undefined,
 ): SeenResultsRecord {
 	/** The agent whose screen was up at the last look. */
 	let watching: string | undefined;
@@ -145,6 +149,7 @@ export function createSeenResults(
 		}
 	};
 	const see = (key: string, at: number) => {
+		onSee(key);
 		const seen = read();
 		if (seenResult(seen, key, at)) return;
 		const cutoff = now() - RECENTLY_FINISHED_WINDOW_MS;

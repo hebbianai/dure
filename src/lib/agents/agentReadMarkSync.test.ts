@@ -41,6 +41,7 @@ function harness(
 	const reads: [string, readonly string[]][] = [];
 	const writes: [string, AgentReadMarkV1][] = [];
 	let failWrites: unknown;
+	let finished: number | undefined;
 	const setLocal = (next: Record<string, AgentReadMarks>) => {
 		local = next;
 		for (const listener of markListeners) listener();
@@ -77,7 +78,9 @@ function harness(
 			const backend = backends[profileId];
 			if (!backend) throw missing;
 			const marks = backend.get(mark.agentId) ?? {};
-			const readThrough = Math.max(marks[mark.terminalEpoch] ?? 0, mark.readThrough);
+			// The backend holds a mark to the turns the Agent finished.
+			const asked = Math.min(mark.readThrough, finished ?? mark.readThrough);
+			const readThrough = Math.max(marks[mark.terminalEpoch] ?? 0, asked);
 			backend.set(mark.agentId, { ...marks, [mark.terminalEpoch]: readThrough });
 			return { ...mark, readThrough };
 		},
@@ -104,6 +107,10 @@ function harness(
 			changed(profileId, agentIds),
 		failWrites: (error: unknown) => {
 			failWrites = error;
+		},
+		/** The turns every Agent has finished, as the backend counts them. */
+		finish: (turns: number | undefined) => {
+			finished = turns;
 		},
 	};
 }
@@ -212,6 +219,30 @@ describe("installAgentReadMarkSync", () => {
 		window.ack("agent-a", "terminal-1", 4);
 		await settle();
 		expect(window.writes).toHaveLength(asked);
+		stop();
+	});
+});
+
+describe("installAgentReadMarkSync against a backend that bounds marks", () => {
+	it("takes a mark the backend held lower as written", async () => {
+		const backend = new Map<string, Record<string, number>>();
+		const window = harness([agent("agent-a")], { local: backend });
+		const stop = installAgentReadMarkSync(window.deps);
+		await settle();
+		// This window counted further than the Agent has finished.
+		window.finish(2);
+		window.ack("agent-a", "terminal-1", 5);
+		await settle();
+		expect(backend.get("agent-a")).toEqual({ "terminal-1": 2 });
+		const asked = window.writes.length;
+		window.announce("local", ["agent-a"]);
+		await settle();
+		expect(window.writes).toHaveLength(asked);
+		// A later turn read is written again.
+		window.finish(6);
+		window.ack("agent-a", "terminal-1", 6);
+		await settle();
+		expect(backend.get("agent-a")).toEqual({ "terminal-1": 6 });
 		stop();
 	});
 });

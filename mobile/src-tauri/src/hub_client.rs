@@ -677,6 +677,28 @@ pub fn send_agent_setting(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
+/// Raise an agent's read mark on the paired computer (`MarkAgentReadV1`,
+/// #2056). A mark only rises, so a retry changes nothing.
+///
+/// # Errors
+/// When the pin is unusable, the computer is unreachable, or it answers in a
+/// version this build does not read.
+pub fn send_agent_read(
+    endpoint: &str,
+    relay: Option<(&str, &str)>,
+    pinned_fingerprint: &str,
+    token: &str,
+    request: HubRequest,
+) -> Result<dure_hub_protocol::agent_read::HubAgentReadResult, HubClientError> {
+    if !fingerprint::is_fingerprint(pinned_fingerprint) {
+        return Err(HubClientError::UnusablePin);
+    }
+    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
+    let _ack = handshake_for(&mut tls, token, request)?;
+    dure_hub_protocol::agent_read::read(&mut tls)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))
+}
+
 /// One notice's words from the computer that keeps them (`NoticeV1`), asked
 /// by its exact id over the pinned link, with the relay's pairing, the TLS
 /// handshake, the greeting and the answer all done by `deadline`: every read

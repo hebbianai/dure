@@ -18,8 +18,9 @@ use super::listener::TlsConnection;
 use super::server::ServedHub;
 use super::start_agent::{LaunchOfferState, StartAgentRequest};
 use super::{
-    agent_chat, agent_setting, attach, catalog, conversation, conversation_watch, file_diff,
-    folder_browser, git_status, prompt_images, push, session_account, session_file, start_agent,
+    agent_chat, agent_read, agent_setting, attach, catalog, conversation, conversation_watch,
+    file_diff, folder_browser, git_status, prompt_images, push, session_account, session_file,
+    start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
@@ -78,6 +79,9 @@ pub(super) fn serve(
             if let Some(key_asks) = hub.key_asks {
                 key_asks.serve(&mut catalog);
             }
+            agent_read::offer(&mut catalog, hub.agent_reads.is_some(), |box_id| {
+                hub.box_route(box_id) == conversation::BoxRoute::Local
+            });
             write_frame(&mut tls, catalog::encode(&catalog), "the session list");
         }
 
@@ -241,6 +245,20 @@ pub(super) fn serve(
                 confirm_restart,
             )),
             "the account answer",
+        ),
+        HubRequest::MarkAgentReadV1 {
+            agent_id,
+            terminal_epoch,
+            read_through,
+        } => write_frame(
+            &mut tls,
+            dure_hub_protocol::agent_read::encode(&agent_read::answer(
+                hub.agent_reads,
+                &agent_id,
+                &terminal_epoch,
+                read_through,
+            )),
+            "the read mark answer",
         ),
         HubRequest::SetAgentSettingV1 { agent_id, setting } => write_frame(
             &mut tls,

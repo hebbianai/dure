@@ -10,19 +10,14 @@ export interface AgentPaneAttentionApi {
 	onDidVisibilityChange(listener: () => void): { dispose(): void };
 }
 
-/** A visible, focused pane acknowledges each attention episode exactly where
- * notification suppression makes the same user-presence decision, and reads
- * the agent's turns through the newest one it shows. While the Work view
- * covers the Spaces deck nothing is seen; returning to Spaces checks again. */
+/** A visible, focused pane reads the agent's turns through the newest one it
+ * shows, exactly where notification suppression makes the same
+ * user-presence decision. While the Work view covers the Spaces deck nothing
+ * is seen; returning to Spaces checks again. */
 export function useAgentPaneAttentionAck(
 	agentId: string,
 	api: AgentPaneAttentionApi,
 ): void {
-	const attentionEpisode = useAgentAttention(
-		(state) => state.episodes[agentId] ?? 0,
-	);
-	// A turn count the watcher read without an episode (its first reading, a
-	// new Host) is shown too.
 	const turnShown = useAgentAttention((state) => {
 		const counted = state.turns[agentId];
 		return counted && `${counted.terminalEpoch}\u0000${counted.completed}`;
@@ -44,5 +39,5 @@ export function useAgentPaneAttentionAck(
 			visibleDisposable.dispose();
 			window.removeEventListener("focus", acknowledgeIfVisible);
 		};
-	}, [agentId, api, attentionEpisode, turnShown, mainView]);
+	}, [agentId, api, turnShown, mainView]);
 }

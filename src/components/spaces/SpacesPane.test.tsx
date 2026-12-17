@@ -261,7 +261,13 @@ afterEach(() => {
 			spacesViewOptions: DEFAULT_SPACES_VIEW_OPTIONS,
 		},
 	}));
-	useAgentAttention.setState({ episodes: {}, acks: {}, displayStates: {} });
+	useAgentAttention.setState({
+		episodes: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
+		displayStates: {},
+	});
 	useSpacesPaneUi.setState({ query: "" });
 	useSpacesCollapsedGroups.setState({ collapsed: {} });
 	useHiddenFilePanes.setState({ hidden: {} });
@@ -1526,16 +1532,22 @@ describe("SpacesPane derivation cost", () => {
 		expect(
 			within(row()).getByRole("img", { name: activityLabel("connecting") }),
 		).toBeTruthy();
-		const bump = () =>
+		// agent-u2 finishes its turn `completed` in front of this window while
+		// agent-u1 works: a result nobody has read asks for the person first.
+		const bump = (completed: number) =>
 			useAgentAttention.getState().applyAttentionResolution({
-				displayStates: { "agent-u1": "blocked", "agent-u2": "blocked" },
+				displayStates: { "agent-u1": "working", "agent-u2": "waiting" },
 				bumps: [{ agentId: "agent-u2", kind: "done" }],
 				consumedArms: [],
+				turns: { "agent-u2": { terminalEpoch: "terminal-1", completed } },
 			});
-		act(bump);
+		act(() => bump(1));
 		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
+		const working = container.querySelector(
+			'[data-agent-id="agent-u1"]',
+		) as HTMLElement;
 		expect(
-			within(row()).getByRole("img", { name: activityLabel("blocked") }),
+			within(working).getByRole("img", { name: activityLabel("working") }),
 		).toBeTruthy();
 		act(() => useAgentAttention.getState().ack("agent-u2"));
 		expect(ids().slice(0, 2)).toEqual(["agent-u1", "agent-u2"]);
@@ -1547,10 +1559,16 @@ describe("SpacesPane derivation cost", () => {
 		expect(row()).toBeNull();
 		act(() => useAgentAttention.getState().ack("agent-u2"));
 		expect(row()).toBeNull();
-		act(bump);
+		act(() => bump(2));
 		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
 		act(() =>
-			useAgentAttention.setState({ displayStates: {}, episodes: {}, acks: {} }),
+			useAgentAttention.setState({
+				displayStates: {},
+				episodes: {},
+				turns: {},
+				readMarks: {},
+				watchedFinishes: {},
+			}),
 		);
 		act(() => useUnopenedAgentVisibilityStore.getState().restoreAll());
 		expect(
@@ -1691,7 +1709,7 @@ describe("SpacesPane derivation cost", () => {
 
 		act(() => {
 			useAgentAttention.setState((state) => ({
-				acks: { ...state.acks, "agent-u1": 0 },
+				readMarks: { ...state.readMarks, "agent-u1": { "terminal-1": 0 } },
 			}));
 		});
 

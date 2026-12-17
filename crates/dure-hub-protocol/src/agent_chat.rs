@@ -117,6 +117,11 @@ pub struct HubChatSession {
     /// that would close without a word; an older phone ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub watch: bool,
+    /// This hub raises the agent's read mark (`MarkAgentReadV1`, #2056), as
+    /// `HubCatalogEntry::mark_read` says for a session row. Absent from
+    /// older hubs; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mark_read: bool,
 }
 
 /// The phone's answer to a pending request.
@@ -1341,6 +1346,7 @@ mod tests {
             box_id: "this-laptop".to_string(),
             box_label: "Laptop".to_string(),
             watch: false,
+            mark_read: false,
         };
         let older = serde_json::to_value(&session).expect("to value");
         assert!(older.get("watch").is_none());

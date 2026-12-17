@@ -136,7 +136,9 @@ async function flushMicrotasks(): Promise<void> {
 function resetAttentionStore(): void {
 	useAgentAttention.setState({
 		episodes: {},
-		acks: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
 		episodeKinds: {},
 		episodeIds: {},
 		displayStates: {},

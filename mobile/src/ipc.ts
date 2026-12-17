@@ -608,10 +608,7 @@ export interface HubProbeSession extends RemoteSession {
    * older computers.
    */
   chat_watch?: boolean;
-  /**
-   * The computer answers this session's approvals from the chat card
-   * (`AgentApprovalAnswerV1`). Missing from older computers.
-   */
+  /** The computer answers this session's approvals from the chat card (`AgentApprovalAnswerV1`). Missing from older computers. */
   approval_answer?: boolean;
   /**
    * The computer asks this session's Host to take a prompt during a turn too
@@ -625,6 +622,8 @@ export interface HubProbeSession extends RemoteSession {
   paste_images?: boolean;
   /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
   last_conversation?: boolean;
+  /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
+  mark_read?: boolean;
   box_id: string;
   box_label: string;
 }
