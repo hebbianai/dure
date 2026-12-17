@@ -31,6 +31,7 @@ import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { workspacePerformance } from "@/lib/workspace/performance/workspacePerformance";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import type { Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -57,6 +58,7 @@ const mocks = vi.hoisted(() => ({
 	launchFreshConversation: vi.fn(async () => ({})),
 	openAgentSessionWindow: vi.fn(async () => {}),
 	followApprovedPlan: vi.fn(),
+	resumeRuntimeRepair: vi.fn(async () => {}),
 	/** The surface the pane publishes for its large window. */
 	published: undefined as
 		| undefined
@@ -104,6 +106,8 @@ vi.mock("@/lib/agents/agentCredentialTransition", () => ({
 }));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	recoverStructuredAgentRuntimeProjection: vi.fn(),
+	resumeAgentRuntimeRepair: mocks.resumeRuntimeRepair,
+	refreshAgentRuntimeRepair: vi.fn(async () => {}),
 }));
 vi.mock("@/components/panels/useAgentPanelState", () => ({
 	useStructuredAgentPanelState: (agent: { worktreePath: string }) => ({
@@ -335,8 +339,19 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
+		// The session's invalidation reaches the pane's handler, and the pane
+		// reads its runtime's parked change again.
+		const generation = {
+			routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+			bindingRevision: 1,
+			runtimeGeneration: "runtime-1",
+			providerEpoch: "epoch-1",
+		};
+		const calls = mocks.chatHook.mock.calls;
+		calls[calls.length - 1]?.[2]?.(generation);
+		expect(onRuntimeInvalidated).toHaveBeenCalledWith(generation);
 		expect(mocks.historyProps).toMatchObject({
 			activeConversationId: "conversation-1",
 			activity: "waiting",
@@ -379,7 +394,7 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
 		expect(mocks.setAgentActivity).toHaveBeenCalledWith(agent.id, "waiting");
 		expect(workspacePerformance.beginPaneOpen).not.toHaveBeenCalled();
@@ -391,7 +406,7 @@ describe("StructuredAgentPanel mount", () => {
 		expect(mocks.chatHook).toHaveBeenCalledWith(
 			agent.id,
 			profile,
-			onRuntimeInvalidated,
+			expect.any(Function),
 		);
 		expect(workspacePerformance.beginPaneOpen).toHaveBeenCalledOnce();
 	});
@@ -498,7 +513,7 @@ describe("StructuredAgentPanel mount", () => {
 			expect(mocks.chatHook).toHaveBeenLastCalledWith(
 				agent.id,
 				profile,
-				onRuntimeInvalidated,
+				expect.any(Function),
 			);
 			expect(mocks.followApprovedPlan).toHaveBeenLastCalledWith(
 				expect.objectContaining({ phase: "ready" }),
@@ -558,6 +573,68 @@ describe("StructuredAgentPanel mount", () => {
 			newConversation: true,
 			conversationFailure: null,
 		});
+	});
+
+	it("publishes a runtime change that did not start the session, and resumes it for its large window", async () => {
+		const repair = {
+			operationId: "switch-1",
+			failureKind: "credential_unavailable" as const,
+			providerCode: "codex_app_server_credential_unavailable",
+			routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+			change: "account" as const,
+		};
+		render(
+			<StructuredAgentPanel
+				agent={agent}
+				profile={profile}
+				panelProps={panelProps}
+				launchSelection={launchSelection}
+				onRuntimeInvalidated={vi.fn()}
+				switchCredential={vi.fn()}
+				switchToNativeTerminal={vi.fn()}
+			/>,
+		);
+		const run = (command: Parameters<StructuredAgentPaneSurface["run"]>[0]) =>
+			mocks.published!.surface.run(command);
+		expect(mocks.published?.surface.presentation.runtimeRepair).toBeNull();
+		await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
+			code: "client_chat_pane_action_unavailable",
+		});
+
+		try {
+			act(() =>
+				useStore.setState({ agentRuntimeRepair: { [agent.id]: repair } }),
+			);
+			expect(mocks.published?.surface.presentation.runtimeRepair).toMatchObject({
+				change: "account",
+				cause: "sign_in",
+				steps: ["resume"],
+				resuming: false,
+				resumeFailed: false,
+			});
+			await act(async () => {
+				await run({ kind: "resume_runtime_repair" });
+			});
+			expect(mocks.resumeRuntimeRepair).toHaveBeenCalledWith(agent.id, repair);
+
+			// The session's own sign-in failed: Resume would fail the same way.
+			act(() =>
+				useStore.setState({
+					agentRuntimeRepair: {
+						[agent.id]: { ...repair, operationId: "repair-2", change: "restart" },
+					},
+				}),
+			);
+			expect(mocks.published?.surface.presentation.runtimeRepair?.steps).toEqual([
+				"sign_in",
+				"choose_account",
+			]);
+			await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
+				code: "client_chat_pane_action_unavailable",
+			});
+		} finally {
+			act(() => useStore.setState({ agentRuntimeRepair: {} }));
+		}
 	});
 
 	it("runs a large window's View switch on its own handler, refusal intact", async () => {

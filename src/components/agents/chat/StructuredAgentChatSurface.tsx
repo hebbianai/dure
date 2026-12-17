@@ -1,6 +1,7 @@
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import type { IDockviewPanelProps } from "dockview-react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
+import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import type { AgentRuntimeLaunchSelectionView } from "@/lib/agents/agentRuntimeLaunchSelection";
@@ -21,6 +22,7 @@ export function StructuredAgentChatSurface({
 	onReady,
 	recovery,
 	onNewConversation,
+	runtimeRepair,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -31,6 +33,7 @@ export function StructuredAgentChatSurface({
 	onReady?: () => void;
 	recovery?: ChatTurnFailureRecovery;
 	onNewConversation?: () => void;
+	runtimeRepair?: ChatRuntimeRepairView;
 }) {
 	const typography = useChatContentTypography();
 	return (
@@ -45,6 +48,7 @@ export function StructuredAgentChatSurface({
 			onReady={onReady}
 			recovery={recovery}
 			onNewConversation={onNewConversation}
+			runtimeRepair={runtimeRepair}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}

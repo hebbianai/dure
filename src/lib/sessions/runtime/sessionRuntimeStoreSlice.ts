@@ -7,6 +7,10 @@
 
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
+	type AgentRuntimeRepair,
+	sameAgentRuntimeRepair,
+} from "@/lib/agents/agentRuntimeRepair";
+import {
 	applyStructuredAgentRuntimeUpdate,
 	type StructuredAgentRuntimeTiers,
 	type StructuredAgentRuntimeUpdate,
@@ -16,6 +20,7 @@ import { compareDecimalStrings } from "@/lib/decimalString";
 import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
 import { mergeHmuxSessionMetadata } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import type { HmuxAgentRuntimeState, HmuxSessionSummary } from "@/lib/ipc";
+import { omitRecordKeys } from "@/lib/persistence/storeCollections";
 import { sanitizeSessionTitle } from "@/lib/sessions/sessionTitle";
 import type { AgentActivity, Provider } from "@/types";
 
@@ -53,6 +58,10 @@ export interface SessionRuntimeStoreSlice {
 		string,
 		AgentRuntimeLaunchPresentation
 	>;
+	/** The runtime change parked for repair, by registered Agent: present
+	 * from the inspection that showed it until one shows the Agent's runtime
+	 * otherwise or a committed runtime replaces it. */
+	agentRuntimeRepair: Record<string, AgentRuntimeRepair>;
 	/** Exact attach receipts keyed by [workspaceId, sessionId]; runtime-only. */
 	hmuxSessionMetadata: Record<string, HmuxSessionSummary>;
 	/** Monotonic manual refresh requests keyed by DockView pane id; runtime-only. */
@@ -71,6 +80,12 @@ export interface SessionRuntimeStoreSlice {
 	sessionActivity: Record<string, { text: string; at?: number }>;
 
 	setAgentActivity: (agentId: string, a: AgentActivity) => void;
+	/** Records what an inspection showed parked for the Agent; `undefined`
+	 * when it showed nothing parked. */
+	setAgentRuntimeRepair: (
+		agentId: string,
+		repair: AgentRuntimeRepair | undefined,
+	) => void;
 	beginSessionAgentRuntimeObservation: (
 		sessionId: string,
 	) => SessionAgentRuntimeObservation;
@@ -164,6 +179,7 @@ export function createSessionRuntimeStoreSlice(
 		sessionAgentRuntimeObservers: {},
 		structuredAgentRuntimeTiers: {},
 		agentRuntimeLaunchPresentation: {},
+		agentRuntimeRepair: {},
 		hmuxSessionMetadata: {},
 		terminalRefreshRequests: {},
 		sessionCwd: {},
@@ -177,6 +193,16 @@ export function createSessionRuntimeStoreSlice(
 					? s
 					: { agentActivity: { ...s.agentActivity, [agentId]: a } },
 			),
+		setAgentRuntimeRepair: (agentId, repair) =>
+			set((s) => {
+				if (sameAgentRuntimeRepair(s.agentRuntimeRepair[agentId], repair))
+					return s;
+				return {
+					agentRuntimeRepair: repair
+						? { ...s.agentRuntimeRepair, [agentId]: repair }
+						: omitRecordKeys(s.agentRuntimeRepair, new Set([agentId])),
+				};
+			}),
 		beginSessionAgentRuntimeObservation: (sessionId) => {
 			const id = crypto.randomUUID();
 			set((current) => ({

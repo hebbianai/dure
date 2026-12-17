@@ -10,6 +10,7 @@ import {
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatComposer } from "@/components/agents/chat/ChatComposer";
+import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { AgentChatSessionController } from "@/lib/agents/chat/agentChatSessionController";
 import type { AgentChatSubmission } from "@/lib/agents/chat/agentChatSubmission";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
@@ -56,6 +57,7 @@ const mocks = vi.hoisted(() => ({
 afterEach(() => chatInputLatency.resetMeasurements());
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
 	readText: vi.fn(async () => ""),
+	writeText: vi.fn(async () => {}),
 }));
 
 vi.mock("@/lib/platform/clipboardImagePaste", () => ({
@@ -1250,6 +1252,180 @@ describe("ChatComposer after its provider exited", () => {
 			}
 		},
 	);
+});
+
+describe("ChatComposer while a runtime change did not start the session", () => {
+	afterEach(() => {
+		cleanup();
+		useStore.setState({ chatDrafts: {} });
+	});
+	const details =
+		"change: account\nfailure: credential_unavailable (codex_app_server_credential_unavailable)\noperation: switch-1";
+	const repairView = (
+		patch: Partial<ChatRuntimeRepairView> = {},
+	): ChatRuntimeRepairView => ({
+		change: "account",
+		cause: "sign_in",
+		steps: ["resume"],
+		resuming: false,
+		resumeFailed: false,
+		resumeReason: null,
+		details,
+		run: vi.fn(),
+		...patch,
+	});
+
+	it("names the change in words, offers its Resume in place of the exit's, keeps codes behind details, and says queued messages wait", () => {
+		const value = exitedSession('{"code":143,"signal":null}');
+		value.queuedMessages = [
+			{ clientMessageId: "queue-1", sequence: 1, preview: "continue" },
+		];
+		const runtimeRepair = repairView();
+		const { rerender } = render(
+			<ChatComposer
+				session={value}
+				disabled={false}
+				runtimeRepair={runtimeRepair}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.account")),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				`${t("agents.chat.runtimeRepair.signInCause")} ${t("agents.chat.runtimeRepair.restores")}`,
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(/codex_app_server_credential_unavailable/)).toBeNull();
+		expect(screen.queryByText(t("agents.chat.providerExited"))).toBeNull();
+		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+
+		fireEvent.click(
+			screen.getByRole("button", { name: t("common.viewErrorDetails") }),
+		);
+		expect(screen.getByText(/codex_app_server_credential_unavailable/)).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.resumeSession") }),
+		);
+		expect(runtimeRepair.run).toHaveBeenCalledWith("resume");
+		expect(value.resumeProvider).not.toHaveBeenCalled();
+
+		rerender(<ChatComposer session={value} disabled={false} />);
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.account")),
+		).toBeNull();
+		expect(screen.getByText(t("agents.chat.providerExited"))).toBeTruthy();
+		expect(screen.getByText(t("agents.chat.queuedHint"))).toBeTruthy();
+	});
+
+	it("offers signing in again or another account, not Resume, when the session's own sign-in failed", () => {
+		const runtimeRepair = repairView({
+			change: "restart",
+			steps: ["sign_in", "choose_account"],
+		});
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={runtimeRepair}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.restart")),
+		).toBeTruthy();
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.signInCause")),
+		).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.resumeSession") }),
+		).toBeNull();
+		fireEvent.click(
+			screen.getByRole("button", { name: t("agents.chat.recovery.signIn") }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.chat.runtimeRepair.chooseAccount"),
+			}),
+		);
+		expect(
+			(runtimeRepair.run as ReturnType<typeof vi.fn>).mock.calls,
+		).toEqual([["sign_in"], ["choose_account"]]);
+	});
+
+	it("waits on a running Resume and says when one did not restart the session", () => {
+		const { rerender } = render(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({ resuming: true })}
+			/>,
+		);
+		const pending = screen.getByRole("button", {
+			name: t("agents.chat.resumingSession"),
+		}) as HTMLButtonElement;
+		expect(pending.disabled).toBe(true);
+
+		rerender(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({ cause: null, resumeFailed: true })}
+			/>,
+		);
+		// The change's own cause gives way to the Resume's.
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.resumeFailed")),
+		).toBeTruthy();
+		expect(
+			screen.queryByText(t("agents.chat.runtimeRepair.signInCause")),
+		).toBeNull();
+		rerender(
+			<ChatComposer
+				session={session("codex")}
+				disabled={false}
+				runtimeRepair={repairView({
+					cause: null,
+					resumeFailed: true,
+					resumeReason: "The backend did not answer.",
+				})}
+			/>,
+		);
+		expect(
+			screen.getByText(
+				t("agents.chat.resumeFailed", {
+					reason: "The backend did not answer.",
+				}),
+			),
+		).toBeTruthy();
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.chat.resumeSession"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(false);
+	});
+
+	it("says which change when it is not known yet, and offers nothing while the composer is locked", () => {
+		render(
+			<ChatComposer
+				session={session("codex")}
+				disabled
+				runtimeRepair={repairView({ change: null, cause: null })}
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.runtimeRepair.unknown")),
+		).toBeTruthy();
+		expect(
+			(
+				screen.getByRole("button", {
+					name: t("agents.chat.resumeSession"),
+				}) as HTMLButtonElement
+			).disabled,
+		).toBe(true);
+	});
 });
 
 describe("ChatComposer launch-selection controls", () => {
