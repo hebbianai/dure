@@ -28,7 +28,7 @@ export const RUNTIME_HELP = `Usage:
   dure runtime get <agent-id> [--backend ID] [--json]
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
-    [--expected-operation-id ID]
+    [--expected-operation-id ID] [--only-if-ended]
     [--account ACCOUNT_ID|default [--credential-generation ID]]
   dure runtime hibernate <agent-id> --expected-revision N [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
@@ -63,6 +63,8 @@ account. With --expected-operation-id, it replaces only that exact failed
 operation and requires --expected-revision. Project-move repair commands retain
 both values to resume in the source folder, including after response loss.
 If an older backend refuses this fence, update that backend; do not drop the flag.
+With --only-if-ended, a source that still runs is refused and left running, also
+when it is idle.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -80,6 +82,9 @@ Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
 After response loss, inspect with get before taking another action. Reusing
 --idempotency-key replays the original request, not a new replacement.`;
+
+/** The backend refuses a switch whose source still runs when asked to. */
+const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
 
 const PROFILES = { chat: "structured_protocol", terminal: "native_cli" };
 
@@ -123,6 +128,7 @@ export async function collectAgentRuntimeCommand({
   conversationId,
   account,
   credentialGeneration,
+  onlyIfEnded = false,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -162,6 +168,7 @@ export async function collectAgentRuntimeCommand({
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
+    (onlyIfEnded && action !== "switch") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
       (account === "default" ? credentialGeneration !== undefined : !isDureDomainIdV1(credentialGeneration)))) ||
     (!accountSwitch && credentialGeneration !== undefined) ||
@@ -185,13 +192,14 @@ export async function collectAgentRuntimeCommand({
       {
         requestId,
         operation,
-        requiredCapabilities: [operation],
+        requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
               agentId,
               targetInteractionProfile: PROFILES[target],
               expectedSourceRevision: expectedRevision,
               expectedOperationId,
+              onlyIfEnded,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),

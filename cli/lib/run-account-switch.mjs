@@ -22,9 +22,11 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
  * of retryWhileSourceBusy, plus `onWaiting` and `environment`) an Apply refused
  * because the source is busy is sent again until the backend answers
  * otherwise, and `onWaiting` hears each new reason it waits on, as the event
- * formatAccountSwitchWaiting prints. */
+ * formatAccountSwitchWaiting prints. With `onlyIfEnded` the backend refuses a
+ * source that still runs, idle or not. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
+  onlyIfEnded = false,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -87,8 +89,8 @@ export async function collectRunAccountSwitch({
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
   const start = ["runtime", "switch", run.agentId, target, "--account", account,
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
-    "--expected-revision", String(sourceRevision), "--idempotency-key", requestId,
-    "--backend", backend.profile.id, "--json"];
+    "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
+    "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
   const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
@@ -106,7 +108,7 @@ export async function collectRunAccountSwitch({
   let conversation = source?.providerConversationRef;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
-    expectedRevision: sourceRevision, requestId,
+    expectedRevision: sourceRevision, requestId, onlyIfEnded,
     resolveBackend: async () => backend, requestBackend,
   });
   // A report for a try that sent nothing; it ends the wait as refused.
@@ -138,6 +140,11 @@ export async function collectRunAccountSwitch({
   if (report.unsent || isSourceBusyRefusal(report.error)) {
     return { ...applied, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
+  }
+  // Asked only for an ended source, the backend found none and stopped nothing.
+  if (report.error?.remoteCode === "agent_runtime_source_not_ended") {
+    return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
+      message: `The backend did not find ${run.agentId}'s session ended, so nothing was stopped or switched.` } };
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.

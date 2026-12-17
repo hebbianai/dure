@@ -4282,6 +4282,7 @@ async function main() {
       conversationId: opts.conversationId,
       account: opts.account,
       expectedOperationId: opts.expectedOperationId,
+      onlyIfEnded: opts.onlyIfEnded,
       credentialGeneration: opts.credentialGeneration,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),

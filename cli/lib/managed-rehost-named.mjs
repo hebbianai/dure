@@ -71,13 +71,14 @@ async function completeManagedRehost({
   };
 }
 
-/** Compose the existing owners once; publication failure never repeats native execution. */
+/** Compose the existing owners once; publication failure never repeats native execution.
+ * With `onlyIfEnded` a native source that is not shown to have ended is refused. */
 export async function collectManagedRehostNamed({
-  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle,
+  opts, registry, agentId, resolveBackend, requestBackend, command, run, settle, onlyIfEnded,
 }) {
   let backend;
   const prepared = await collectManagedRehostPreview({
-    opts, registry, agentId, requestBackend, command, run,
+    opts, registry, agentId, requestBackend, command, run, onlyIfEnded,
     resolveBackend: async () => {
       backend = await resolveBackend();
       return backend;

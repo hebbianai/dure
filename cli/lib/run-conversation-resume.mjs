@@ -21,15 +21,19 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * rooted at `worktreePath`: the folder the conversation started in. Like a
  * `dure run`, the started Agent is registered with the local app, which then
  * lists it, and the app's record of an earlier Agent on the same conversation
- * points to it. */
+ * points to it. `agentLookup` says why it is a new Agent: `none` has the
+ * conversation, the caller asked for one (`not_asked`), or the backend cannot
+ * say (`unsupported`). `heldBy` are the Agents that have the conversation by
+ * the time of an Apply whose preview found none: only this Run's own, which an
+ * earlier try of the same Apply started, may be among them. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
+  agentLookup = "none", heldBy = [], confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
-  const base = { providerId, conversationId, agentName: name, execution: "not_requested" };
+  const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested" };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
@@ -53,6 +57,11 @@ export async function collectRunConversationResume({
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });
   }
   const planned = preview.receipt;
+  if (heldBy.some((agentId) => agentId !== planned.plan.agentId)) {
+    return failure({ code: "conversation_agent_changed", message: "Another Agent has this conversation now, so no new " +
+      "one was started. Preview again to continue it there." }, { state: "refused", execution: "refused",
+      candidates: heldBy.map((agentId) => ({ agentId })) });
+  }
   const backendId = backend.profile.id;
   // The Apply names the resolved project and account, so a retry cannot
   // follow a changed directory or app account selection to another plan.
@@ -66,6 +75,8 @@ export async function collectRunConversationResume({
     continuation: {
       requestId,
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
+        // The Apply starts another Agent only as this preview said.
+        ...({ none: ["--agent", "none"], not_asked: ["--new-agent"] }[agentLookup] ?? []),
         "--project", resolvedProject, ...(resolvedWorktree === null ? [] : ["--worktree", resolvedWorktree]),
         // A made-up name is derived from the retry key again, so only a
         // given one is passed on, and the retry records the same fact.
@@ -111,6 +122,8 @@ export function formatRunConversationResume(report) {
     ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
+      ...(report.agentLookup === "unsupported" ? ["This backend can't say whether an Agent has this conversation. To keep " +
+        "one that does, with its manager, children and inbox, use dure runs switch-account AGENT --account ACCOUNT instead."] : []),
       `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
@@ -119,6 +132,7 @@ export function formatRunConversationResume(report) {
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
+    ...(report.candidates ?? []).map(({ agentId }) => `  ${dureCommandLine(["runs", "resume", agentId])}`),
     ...(report.continuation && report.state !== "completed" ? [
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,
