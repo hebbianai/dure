@@ -55,9 +55,7 @@ const namedBackend = (agent) => (placedOnHostOnly(agent) ? undefined : agentPlac
  * this computer's for an Agent it places nowhere, unless --backend names one.
  * Throws when the list leaves open which Agent a name or a pane means. */
 function listedTarget({ selector, targetPanelId, registry, backendId, retry }) {
-  // The app names an Agent that has no pane by agent:<agent-id>.
-  const inPane = targetPanelId && new Set(targetPanelId.startsWith("agent:") ? [targetPanelId.slice("agent:".length)]
-    : matchingAgents(registry, targetPanelId).map((agent) => agent.id));
+  const inPane = targetPanelId && agentsInPane(registry, targetPanelId);
   const listed = matchingAgents(registry, selector).filter((agent) => !inPane || inPane.has(agent.id));
   if (inPane && listed.length === 0) {
     throw refusal("agent_not_in_pane", `The app's list shows no Agent ${selector} in pane ${targetPanelId}. Nothing was stopped.`);
@@ -66,9 +64,24 @@ function listedTarget({ selector, targetPanelId, registry, backendId, retry }) {
   const here = listed.filter(onBackend);
   if (here.length > 1) throw ambiguous(selector, listed, retry);
   if (here.length === 1) return { agent: here[0], backendId: backendId ?? agentPlacement(here[0]) ?? LOCAL_BACKEND };
+  // A pane means the Agent it shows, and no other of that name.
+  if (inPane) throw onOtherBackend(listed[0], backendId);
   // Listed only on other backends than --backend, which may still run one the
   // list doesn't place there.
   return { elsewhere: listed, backendId };
+}
+
+/** The IDs of the Agents a pane shows. The app names one that has no pane by
+ * agent:<agent-id>; a saved pane with such an ID may show another one by now. */
+function agentsInPane(registry, targetPanelId) {
+  const shown = matchingAgents(registry, targetPanelId).map((agent) => agent.id);
+  return new Set(shown.length === 0 && targetPanelId.startsWith("agent:") ? [targetPanelId.slice("agent:".length)] : shown);
+}
+
+function onOtherBackend(agent, backendId) {
+  const placed = namedBackend(agent);
+  return refusal("agent_on_other_backend", `${agentDisplayName(agent) ?? agent.id} doesn't run on backend ${backendId}. ` +
+    `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
 }
 
 const ambiguous = (selector, listed, retry) =>
@@ -97,12 +110,10 @@ async function stopTarget({ listed, selector, registry, resolveBackend, requestB
     retry: (agentId) => retry(agentId, backend.profile.id) });
   const found = resolved.run ?? resolved.agent;
   // The list's Agent, and no Run that has its ID for a name.
-  const agent = found && (!entry || found.agentId === entry.id) ? found : undefined;
-  if (elsewhere.length > 0 && !agent && resolved.error?.code === "run_not_found") {
-    if (elsewhere.length > 1) throw ambiguous(selector, elsewhere, retry);
-    const placed = namedBackend(elsewhere[0]);
-    throw refusal("agent_on_other_backend", `${agentDisplayName(elsewhere[0]) ?? selector} doesn't run on backend ${backend.profile.id}. ` +
-      `Repeat the command ${placed ? `with --backend ${placed}` : "without --backend"}.`);
+  const exact = entry?.id ?? elsewhere.find(({ id }) => id === selector)?.id;
+  const agent = found && (exact === undefined || found.agentId === exact) ? found : undefined;
+  if (elsewhere.length > 0 && !agent && (resolved.error?.code ?? "run_not_found") === "run_not_found") {
+    throw elsewhere.length > 1 ? ambiguous(selector, elsewhere, retry) : onOtherBackend(elsewhere[0], backend.profile.id);
   }
   if (["partial", "invalid"].includes(registry?.state) &&
       (entry ? entry.id !== selector : resolved.run && ![resolved.run.agentId, resolved.run.operationId].includes(selector))) {
