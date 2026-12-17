@@ -108,14 +108,14 @@ pub struct HubChatSession {
     pub display_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<SessionPresentation>,
-    /// The box the agent runs on. Only this desktop's own box serves it.
+    /// The box that lists and serves the agent: this desktop's own.
     pub box_id: String,
     pub box_label: String,
-    /// The remote box whose machine the agent runs on, by its id in
-    /// `HubCatalog::boxes`, when it runs on another backend than this
-    /// desktop's (#2247): the phone takes the agent as that box's account's,
-    /// as it takes that box's sessions. Absent for an agent on this desktop's
-    /// own backend, and from older desktops; an older phone ignores it.
+    /// The remote box whose machine the agent runs on, when that is not this
+    /// desktop (#2247). Where `HubCatalog::boxes` names that box's account,
+    /// the phone takes the agent as that account's, as it takes the box's
+    /// sessions. Absent for an agent on this desktop, and from older
+    /// desktops; an older phone ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<String>,
     /// This desktop answers `AgentChatWatchV1` for this agent: the chat may be

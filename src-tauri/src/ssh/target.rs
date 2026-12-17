@@ -29,7 +29,9 @@ impl SshTargetRequest {
 
     /// The account this target reaches: the user it logs in as and the host
     /// keys it checks the machine against. A phone tells that account's rows
-    /// from another machine's by it (#2247).
+    /// from another machine's by it (#2247). An SSH config alias logs in as
+    /// no other user: a route whose `User` differs from the saved one is
+    /// refused before any login (`Destination::require_saved`).
     pub(crate) fn account(&self) -> dure_hub_protocol::offer::HostMachine {
         dure_hub_protocol::offer::HostMachine {
             user: self.user.clone(),

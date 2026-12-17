@@ -77,7 +77,6 @@ impl LocalBox for NoSessions {
     }
 }
 
-/// What [`REMOTE_BOX`] lists. No other box is reached.
 /// The account [`OneRemoteBox`] reads [`REMOTE_BOX`]'s rows as.
 pub(crate) fn remote_account() -> HostMachine {
     HostMachine {
@@ -86,6 +85,7 @@ pub(crate) fn remote_account() -> HostMachine {
     }
 }
 
+/// What [`REMOTE_BOX`] lists. No other box is reached.
 pub(crate) fn rows_of(host_id: &str) -> Result<Vec<HubCatalogEntry>, String> {
     if host_id != REMOTE_BOX {
         return Err("no route to the box".to_string());

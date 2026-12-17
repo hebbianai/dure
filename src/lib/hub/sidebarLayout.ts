@@ -96,9 +96,9 @@ interface HubChatAgent {
 	/** The backend profile the conversation lives on. Never sent to the phone. */
 	readonly backend_profile_id: string;
 	readonly provider_id: string;
-	/** The remote Host it runs on, by its id in `remote_hosts`: where its
-	 *  project is (`agentSshHostId`). The phone takes it as that Host's
-	 *  account's, as it takes the Host's sessions (#2247). */
+	/** The registered SSH Host its row runs on (the row's `hostId`). Where
+	 *  the hub also reads that Host's sessions, `boxes` names the account,
+	 *  and the phone takes the agent as that account's (#2247). */
 	readonly runs_on?: string;
 }
 
@@ -280,14 +280,14 @@ export function buildSidebarLayout(
 		unopenedOrder += 1;
 	}
 
-	// Every Host a placed row runs on, a chat-owned agent's too: the hub
-	// lists each with the account it reached it as, by which the phone tells
-	// those rows from another machine's (#2247).
-	const remoteIds = new Set(
-		[...spaces, ...unopened].flatMap((row) =>
-			seatKey(row) && row.hostId ? [row.hostId] : [],
+	const remoteIds = new Set([
+		...spaces.flatMap((space) =>
+			space.hmuxSessionId && space.hostId ? [space.hostId] : [],
 		),
-	);
+		...unopened.flatMap((agent) =>
+			agent.hmuxSessionId && agent.hostId ? [agent.hostId] : [],
+		),
+	]);
 	const remote_hosts = sshHosts
 		.filter((host) => remoteIds.has(host.id))
 		.map((host) => {
@@ -311,7 +311,7 @@ export function buildSidebarLayout(
 
 	// A chat-owned agent's seat is keyed by its agent id; the hub needs its
 	// backend profile to route the phone's requests. Each placed agent once.
-	const listedHosts = new Set(remote_hosts.map((host) => host.id));
+	const registered = new Set(sshHosts.map((host) => host.id));
 	const chatAgents = new Map<string, HubChatAgent>();
 	for (const row of [...spaces, ...unopened]) {
 		const agent = row.chatAgent;
@@ -320,7 +320,7 @@ export function buildSidebarLayout(
 				agent_id: agent.agentId,
 				backend_profile_id: agent.backendProfileId,
 				provider_id: agent.providerId,
-				...(row.hostId && listedHosts.has(row.hostId)
+				...(row.hostId && registered.has(row.hostId)
 					? { runs_on: row.hostId }
 					: {}),
 			});

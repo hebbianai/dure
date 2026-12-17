@@ -355,9 +355,9 @@ mod tests {
         assert_eq!(KeptLayout::open(&directory).layout().get(), layout.kept());
     }
 
-    /// A chat agent the sidebar shows is kept by its ids, so a phone that
-    /// still shows one hears that only the app reaches it, after a restart
-    /// too.
+    /// A chat agent the sidebar shows is kept by its ids and the box it runs
+    /// on, so a phone that still shows one hears that only the app reaches
+    /// it, after a restart too.
     #[test]
     fn the_next_host_reads_the_chat_agents_the_sidebar_shows() {
         let home = home();
@@ -365,7 +365,7 @@ mod tests {
         let kept = KeptLayout::open(&directory);
         let mut layout = seated("Fix the build", "working");
         layout.chat_agents = vec![ChatAgent {
-            runs_on: None,
+            runs_on: Some("gate".into()),
             agent_id: "agent-2".into(),
             backend_profile_id: "remote".into(),
             provider_id: "codex".into(),

@@ -518,13 +518,16 @@ impl HubBox {
 }
 
 /// [`HubCatalog::boxes`] as this build reads them: each box it can read and
-/// tell from another's account, in order. Any other is left out, so a box a
-/// newer computer words otherwise never costs the phone its whole catalog.
+/// tell from another's account, in order. Any other is left out, and a value
+/// that is no list reads as none, so what a newer computer says of its boxes
+/// never costs the phone its whole catalog.
 fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let boxes = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    let serde_json::Value::Array(boxes) = serde_json::Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
     Ok(boxes
         .into_iter()
         .filter_map(|named| serde_json::from_value::<HubBox>(named).ok())
@@ -1236,6 +1239,16 @@ mod tests {
         assert_eq!(read.sessions, catalog().sessions);
         assert_eq!(HubBox::checked("box-2".into(), account("")), None);
         assert_eq!(HubBox::checked(String::new(), account("dev")), None);
+
+        for other in [
+            serde_json::Value::Null,
+            serde_json::json!({ "box-2": "dev" }),
+        ] {
+            wire["boxes"] = other;
+            let framed = frame::encode(&wire, MAX_CATALOG_BYTES).expect("encodes");
+            let read = super::read(&mut framed.as_slice()).expect("the catalog still reads");
+            assert!(read.boxes.is_empty());
+        }
     }
 
     #[test]
