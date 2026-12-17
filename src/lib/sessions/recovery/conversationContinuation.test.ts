@@ -192,8 +192,22 @@ describe("withConversationNameMoved", () => {
 	});
 
 	it("moves a name that its backend reported after the continuation was recorded", () => {
-		const moved = move([lead, resumed], ["lead"], "claude-1", { lead: "claude-1" }, ["lead"]);
-		expect(titles(moved)).toEqual(["ai quant lead (1)", "ai quant lead"]);
+		const run = onSession("lead", { name: "lead-auth", nameSupplied: true });
+		const acted = { lead: "claude-1" };
+		const moved = move([run, resumed], ["lead"], "claude-1", acted, ["lead"]);
+		expect(titles(moved)).toEqual(["lead-auth (1)", "lead-auth"]);
+		// Once: what the record is left with, or renamed to, is not awaited.
+		expect(move(moved, ["lead"], "claude-1", acted, ["lead"])).toBe(moved);
+	});
+
+	it("leaves the live Agent's name alone when a person renames the ended record", () => {
+		const agents = [
+			onSession("lead", { name: "lead-auth", displayName: "old try" }),
+			{ ...resumed, displayName: "lead2" },
+		];
+		expect(
+			move(agents, ["lead"], "claude-1", { lead: "claude-1" }, ["lead"]),
+		).toBe(agents);
 	});
 
 	it("numbers the ended one when a person gave both the same name", () => {
