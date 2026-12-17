@@ -68,7 +68,9 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds, is_away};
+use crate::agent_inbox::{
+    AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, recipient_unavailable,
+};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
@@ -290,8 +292,17 @@ impl LinkedChild {
     /// What it reports by then is read anew.
     fn pause(&mut self, until: i64) {
         self.paused = true;
+        self.failures = 0;
         self.retry_at_ms = until;
         self.terminal = None;
+    }
+
+    /// Leaves the child alone for a lead whose Host didn't answer: a moment at
+    /// first, and up to [`PAUSE_RECHECK_MS`] while it stays silent.
+    fn pause_for_silent_lead(&mut self, now: i64) {
+        let failures = self.failures.saturating_add(1);
+        self.pause(now.saturating_add(retry_delay_ms(failures, PAUSE_RECHECK_MS)));
+        self.failures = failures;
     }
 
     /// The parent was sent this outcome on its own.
@@ -305,7 +316,7 @@ impl LinkedChild {
 
     fn back_off(&mut self, now: i64) {
         self.failures = self.failures.saturating_add(1);
-        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures));
+        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures, MAX_RETRY_MS));
     }
 
     /// Takes in its part in its Chat parent's notice.
@@ -402,6 +413,7 @@ async fn deliver_outcomes(
             }
             child.paused = false;
             match deliver_outcome(state, operation_id, child).await {
+                Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
                     .entry(notice.conversation())
@@ -409,7 +421,11 @@ async fn deliver_outcomes(
                     .add(operation_id, notice),
                 Err(_) => child.back_off(now),
             }
+            // Only what its records say holds for the lead's other children:
+            // not a Host that missed one probe, nor the Session one Run named.
             if child.paused
+                && child.failures == 0
+                && child.retry_at_ms != i64::MAX
                 && let Some(lead) = &child.lead
             {
                 away.insert(lead.clone(), child.retry_at_ms);
@@ -518,10 +534,10 @@ async fn deliver_notices(
     crate::child_result_notices::update(state, &binding, updates).await
 }
 
-fn retry_delay_ms(failures: u32) -> i64 {
+fn retry_delay_ms(failures: u32, longest: i64) -> i64 {
     RETRY_BASE_MS
         .saturating_mul(1_i64 << failures.saturating_sub(1).min(16))
-        .min(MAX_RETRY_MS)
+        .min(longest)
 }
 
 async fn refresh_children(
@@ -683,18 +699,25 @@ async fn deliver_outcome(
         ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
         ChildParent::Session(_) => None,
     };
-    let inbox = match AgentInbox::of(state, &recipient).await {
+    let reached = match &child.lead {
+        Some(lead) if changing(state, lead).await => Err(recipient_unavailable()),
+        _ => AgentInbox::of(state, &recipient).await,
+    };
+    let inbox = match reached {
         Ok(Some(inbox)) => inbox,
         // Removed, or a plain shell that exited.
         Ok(None) => {
             child.pause(i64::MAX);
             return Ok(None);
         }
-        Err(error) if is_away(&error) && child.waiting_in.is_none() => {
-            child.pause(now.saturating_add(PAUSE_RECHECK_MS));
+        Err(error) => {
+            match Away::of(&error).filter(|_| child.waiting_in.is_none()) {
+                Some(Away::Unavailable) => child.pause(now.saturating_add(PAUSE_RECHECK_MS)),
+                Some(Away::Silent) => child.pause_for_silent_lead(now),
+                None => return Err(error),
+            }
             return Ok(None);
         }
-        Err(error) => return Err(error),
     };
     let final_response = answer.await;
     let (title, markdown) = result_message(
@@ -744,16 +767,14 @@ async fn deliver_outcome(
     }))
 }
 
-/// Whether the Agent's runtime is changing or stopped, by its records alone,
-/// so a switch in progress is not waited for.
+/// Whether the Agent's runtime is changing, by its records alone: looking it
+/// up would wait for that change, and hold up every other lead's results.
 async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
-    match read_from(&state.store, agent_id).await {
-        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
-            transition.dormant_conversation().is_none()
-        }
-        Ok(AgentRuntimeObservedV1::Closed { .. }) => true,
-        _ => false,
-    }
+    matches!(
+        read_from(&state.store, agent_id).await,
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
+            if transition.dormant_conversation().is_none()
+    )
 }
 
 /// Who hears of the child: the parent its Run recorded, or for a Session that
@@ -2204,10 +2225,11 @@ mod tests {
 
     #[test]
     fn failed_deliveries_back_off_up_to_five_minutes() {
-        assert_eq!(retry_delay_ms(1), 5_000);
-        assert_eq!(retry_delay_ms(2), 10_000);
-        assert_eq!(retry_delay_ms(4), 40_000);
-        assert_eq!(retry_delay_ms(7), MAX_RETRY_MS);
-        assert_eq!(retry_delay_ms(u32::MAX), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(1, MAX_RETRY_MS), 5_000);
+        assert_eq!(retry_delay_ms(2, MAX_RETRY_MS), 10_000);
+        assert_eq!(retry_delay_ms(4, MAX_RETRY_MS), 40_000);
+        assert_eq!(retry_delay_ms(7, MAX_RETRY_MS), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(u32::MAX, MAX_RETRY_MS), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(u32::MAX, PAUSE_RECHECK_MS), PAUSE_RECHECK_MS);
     }
 }

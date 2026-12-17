@@ -2181,6 +2181,47 @@ async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_run
 }
 
 #[tokio::test]
+async fn a_lead_whose_host_missed_one_probe_hears_its_child_a_moment_later() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    prepare_exact_session_run(&state).await;
+    let lead = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    let mut busy = exited_parent_session();
+    busy["lifecycle"] = json!("ready");
+    busy["health"] = json!("unprobed");
+    fs::write(&lead, busy.to_string()).unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It answers again. Nothing about its runtime changed, so nothing is
+    // announced: the next try has to come soon by itself.
+    fs::remove_file(&lead).unwrap();
+    deliveries.minutes_later(1);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_end_them() {
     let (_root, state, _launcher, prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
