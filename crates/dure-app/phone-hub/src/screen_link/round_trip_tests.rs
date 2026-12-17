@@ -294,6 +294,84 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
     assert_eq!(asked["agent_id"], "agent-1");
 }
 
+/// A 10 MiB picture pasted into a server's terminal crosses on a stream of
+/// its own: a change list asked while the screen still holds it is answered
+/// first.
+#[test]
+fn a_servers_paste_does_not_hold_up_a_change_list_asked_meanwhile() {
+    use super::remote_boxes::{ScreenBoxes, answer_paste};
+    use crate::host::RemoteBoxes as _;
+    use dure_hub_protocol::prompt_image::PromptImageHeader;
+    use dure_hub_protocol::session_file::SessionFileResult;
+    let linked = Linked::new();
+    let (picture_came, came) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let picture_came = Mutex::new(picture_came);
+    let _attachment = linked.attach(Screen {
+        serves: vec![
+            HubGitStatusResult::PREFIX.into(),
+            super::wire::REMOTE_PASTE.into(),
+        ],
+        answer: Box::new(move |serves, stream| {
+            if serves == HubGitStatusResult::PREFIX {
+                screen::answer_round_trip(stream, |_, _| git_status());
+                return;
+            }
+            answer_paste(stream, |_, _, _, picture, _| {
+                picture_came.lock().unwrap().send(picture.len()).unwrap();
+                released
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap();
+                SessionFileResult::Saved {
+                    path: "/tmp/pasted.png".into(),
+                }
+            });
+        }),
+    });
+    let boxes = ScreenBoxes::new(Arc::clone(&linked.link));
+    let mut picture = dure_hub_protocol::prompt_image::test_pictures::png(640, 480);
+    picture.resize(10 * 1024 * 1024, 0);
+    let host = crate::layout::RemoteHost {
+        id: "gate".into(),
+        name: "Gate".into(),
+        ssh: None,
+    };
+    let target = crate::session_file::PasteTarget {
+        workspace_id: "workspace".into(),
+        session_id: "seated".into(),
+        expected_terminal_epoch: "terminal".into(),
+    };
+    let image = PromptImageHeader {
+        media_type: "image/png".into(),
+        bytes: picture.len() as u64,
+    };
+    let pasted = std::thread::scope(|scope| {
+        let pasting = scope.spawn(|| {
+            let until = Instant::now() + crate::roundtrip::ROUND_TRIP_DEADLINE;
+            boxes.paste(&host, &target, &image, &picture, until)
+        });
+        assert_eq!(
+            came.recv_timeout(Duration::from_secs(10)).unwrap(),
+            picture.len(),
+            "the screen got the whole picture"
+        );
+        let started = Instant::now();
+        assert_eq!(ask_git_status(&linked.phone), git_status());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        release.send(()).unwrap();
+        pasting.join().unwrap()
+    });
+    assert_eq!(
+        pasted,
+        SessionFileResult::Saved {
+            path: "/tmp/pasted.png".into()
+        }
+    );
+}
+
 /// A kind the screen does not answer is answered by the hub, at once: the
 /// question was never handed over.
 #[test]

@@ -71,28 +71,7 @@ pub fn receive<A, E>(
     admit: impl FnOnce() -> Result<A, E>,
     save: impl FnOnce(A, PromptImageType, &[u8]) -> SessionFileResult,
 ) -> Result<SessionFileResult, E> {
-    let headers = std::slice::from_ref(image);
-    if let Err(error) = prompt_image::check_bounds(headers) {
-        return Ok(SessionFileResult::refused(error.to_string()));
-    }
-    let kind = match prompt_image::check_types(headers) {
-        Ok(kinds) => kinds[0],
-        Err(error) => {
-            let _ = prompt_image::skip_image(stream, image);
-            return Ok(SessionFileResult::refused(error.to_string()));
-        }
-    };
-    let admitted = match admit() {
-        Ok(admitted) => admitted,
-        Err(refusal) => {
-            let _ = prompt_image::skip_image(stream, image);
-            return Err(refusal);
-        }
-    };
-    Ok(match prompt_image::read_image(stream, image, kind) {
-        Ok(bytes) => save(admitted, kind, &bytes),
-        Err(error) => SessionFileResult::refused(error.to_string()),
-    })
+    take(image, Picture::Framed(stream), admit, save)
 }
 
 /// Read the file an older phone sends after a `StageSessionFileV1` greeting
@@ -115,24 +94,82 @@ pub fn receive_file<A, E>(
             "The pasted file could not be read",
         ));
     };
-    let Ok(length) = u32::try_from(bytes.len()) else {
-        return Ok(SessionFileResult::refused("The pasted file is too large"));
-    };
     // A file whose bytes show no picture is announced by a type the checks
     // refuse, as a phone's header of such a type is.
     let header = PromptImageHeader {
         media_type: PromptImageType::sniff(&bytes)
             .map_or("application/octet-stream", PromptImageType::media_type)
             .to_string(),
-        bytes: u64::from(length),
+        bytes: bytes.len() as u64,
     };
-    let prefix = length.to_be_bytes();
-    receive(
-        &mut prefix.as_slice().chain(bytes.as_slice()),
+    take(
         &header,
+        Picture::<std::io::Empty>::Read(&bytes),
         admit,
         save,
     )
+}
+
+/// Where a paste's picture is: still on the phone's stream, in its own
+/// frame, or already read.
+enum Picture<'a, R> {
+    Framed(&'a mut R),
+    Read(&'a [u8]),
+}
+
+impl<'a, R: Read> Picture<'a, R> {
+    /// Read it off without keeping it, so a phone still sending hears why.
+    fn skip(self, image: &PromptImageHeader) {
+        if let Self::Framed(stream) = self {
+            let _ = prompt_image::skip_image(stream, image);
+        }
+    }
+
+    /// It, once it is the picture `image` announced.
+    fn read(
+        self,
+        image: &PromptImageHeader,
+        kind: PromptImageType,
+    ) -> Result<std::borrow::Cow<'a, [u8]>, prompt_image::PromptImageError> {
+        match self {
+            Self::Framed(stream) => {
+                prompt_image::read_image(stream, image, kind).map(std::borrow::Cow::Owned)
+            }
+            Self::Read(bytes) => prompt_image::check_image(bytes, image, kind)
+                .map(|()| std::borrow::Cow::Borrowed(bytes)),
+        }
+    }
+}
+
+/// Steps 1 to 5 of the module's order, for a picture wherever it is.
+fn take<A, E, R: Read>(
+    image: &PromptImageHeader,
+    picture: Picture<'_, R>,
+    admit: impl FnOnce() -> Result<A, E>,
+    save: impl FnOnce(A, PromptImageType, &[u8]) -> SessionFileResult,
+) -> Result<SessionFileResult, E> {
+    let headers = std::slice::from_ref(image);
+    if let Err(error) = prompt_image::check_bounds(headers) {
+        return Ok(SessionFileResult::refused(error.to_string()));
+    }
+    let kind = match prompt_image::check_types(headers) {
+        Ok(kinds) => kinds[0],
+        Err(error) => {
+            picture.skip(image);
+            return Ok(SessionFileResult::refused(error.to_string()));
+        }
+    };
+    let admitted = match admit() {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            picture.skip(image);
+            return Err(refusal);
+        }
+    };
+    Ok(match picture.read(image, kind) {
+        Ok(bytes) => save(admitted, kind, &bytes),
+        Err(error) => SessionFileResult::refused(error.to_string()),
+    })
 }
 
 /// Why a session's route did not take the files it was given.

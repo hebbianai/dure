@@ -84,8 +84,9 @@ impl SessionFileResult {
 /// build in the App Store when the hub began answering `StageSessionFileV1`
 /// itself (#1779), and every build before it. It knows these fields and no
 /// others, so a `StageSessionFileV1` answer must be one it reads
-/// ([`SessionFileResult::for_v1`]); `testdata/session-file-v1-answers.json`
-/// holds the answers both sides check against it.
+/// ([`SessionFileResult::for_v1`]). This crate checks the answers in
+/// `testdata/session-file-v1-answers.json` against it, and the hub's and the
+/// backend's tests read every V1 answer they get with it.
 #[doc(hidden)]
 pub mod released_phone {
     use super::{MAX_RESULT_BYTES, frame};

@@ -964,8 +964,9 @@ pub trait CatalogSource: Send + Sync + 'static {
         target: &super::session_file::PasteTarget,
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
+        until: std::time::Instant,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let _ = (host, target, image, picture);
+        let _ = (host, target, image, picture, until);
         dure_hub_protocol::session_file::SessionFileResult::refused(
             "This computer reaches no server's sessions",
         )
@@ -1193,8 +1194,9 @@ impl CatalogSource for LocalSessions {
         target: &super::session_file::PasteTarget,
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
+        until: std::time::Instant,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.remotes.paste(host, target, image, picture)
+        self.remotes.paste(host, target, image, picture, until)
     }
 }
 

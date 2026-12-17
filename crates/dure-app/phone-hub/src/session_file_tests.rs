@@ -349,8 +349,13 @@ impl crate::host::RemoteBoxes for PastedBox {
         target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> SessionFileResult {
         assert_eq!(image.bytes, picture.len() as u64);
+        // As long as the phone waits for the answer, at most.
+        let left = until.saturating_duration_since(Instant::now());
+        assert!(left > Duration::from_secs(5), "{left:?}");
+        assert!(left <= crate::roundtrip::ROUND_TRIP_DEADLINE, "{left:?}");
         self.pasted
             .lock()
             .unwrap()
@@ -613,11 +618,6 @@ fn an_older_phones_paste_the_hub_cannot_place_is_refused() {
         "{answer:?}"
     );
 
-    // The same id on this box and the remote one names no single session.
-    let twice = listing("seated", &pastes, &remote);
-    let (answer, _) = paste_file(&twice, "seated", "pasted.png", &picture);
-    assert!(refusal(&answer).contains("more than once"), "{answer:?}");
-
     let (answer, _) = paste_file(&hub(None), "standalone_abc", "pasted.png", &picture);
     assert!(
         refusal(&answer).contains("cannot receive pasted pictures"),
@@ -625,6 +625,22 @@ fn an_older_phones_paste_the_hub_cannot_place_is_refused() {
     );
 
     assert!(pastes.pastes.lock().unwrap().is_empty());
+    assert!(remote.pasted.lock().unwrap().is_empty());
+}
+
+/// A session listed both here and on a server that reaches back here is
+/// pasted into here: the same session, without a hop.
+#[test]
+fn an_older_phones_paste_for_a_session_listed_twice_goes_here() {
+    let pastes = Arc::new(Recorded::default());
+    let remote = Arc::new(PastedBox::default());
+    let twice = listing("seated", &pastes, &remote);
+    let (answer, _) = paste_file(&twice, "seated", "pasted.png", &png(64, 64));
+    assert_eq!(answer, saved_at("/private/paste/0-pasted-image.png"));
+    assert_eq!(
+        pastes.pastes.lock().unwrap()[0].0.workspace_id,
+        "workspace_1"
+    );
     assert!(remote.pasted.lock().unwrap().is_empty());
 }
 

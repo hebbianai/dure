@@ -10,7 +10,8 @@
 use super::commands::HubState;
 use super::screen::{round_trip, ScreenRoundTrip};
 use dure_phone_hub::roundtrip::PendingRoundTrips;
-use dure_phone_hub::screen_link::screen::answer_round_trip;
+use dure_phone_hub::screen_link::screen::{answer_round_trip, refuse_older_session_file};
+use dure_phone_hub::screen_link::wire::OLDER_SESSION_FILE;
 use dure_phone_hub::screen_link::ScreenKind;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -25,7 +26,8 @@ pub(super) struct LinkedRoundTrips(Vec<(&'static str, Answer)>);
 
 impl LinkedRoundTrips {
     /// The kinds the screen answers, from its waiting tables in `state`:
-    /// those it answers for the hub in this process too.
+    /// those it answers for the hub in this process too. And one only an
+    /// older backend asks: an older phone's file, which no screen saves now.
     pub(super) fn of<R: Runtime>(app: &AppHandle<R>, state: &HubState) -> Self {
         Self(vec![
             linked(app, &state.pending_status),
@@ -33,6 +35,10 @@ impl LinkedRoundTrips {
             linked(app, &state.pending_diff),
             linked(app, &state.pending_account),
             linked(app, &state.pending_agent_setting),
+            (
+                OLDER_SESSION_FILE,
+                Box::new(|stream| refuse_older_session_file(stream, &older_backend())),
+            ),
         ])
     }
 
@@ -50,6 +56,18 @@ impl LinkedRoundTrips {
         answer(stream);
         true
     }
+}
+
+/// Why an older backend on this computer cannot take a picture an older
+/// phone pastes, and what fixes it (#1779). That backend still asks this
+/// screen to save it; the hub saves pastes itself since. Dure activates its
+/// own backend as it starts, so reopening it updates the service.
+fn older_backend() -> String {
+    let computer = dure_phone_hub::host::this_box_label();
+    format!(
+        "The background service on {computer} runs an older version of Dure and can't \
+         save pasted pictures. Quit and reopen Dure on {computer} to update it, then paste again"
+    )
 }
 
 fn linked<T: ScreenKind + 'static, R: Runtime>(
@@ -98,7 +116,7 @@ mod tests {
     }
 
     /// The screen tells the hub it answers the five kinds the hub asks it,
-    /// by the names the hub asks them by.
+    /// by the names the hub asks them by, and the one an older backend asks.
     #[test]
     fn the_screen_answers_every_kind_the_hub_asks_it() {
         let app = tauri::test::mock_app();
@@ -111,6 +129,7 @@ mod tests {
             HubFileDiffResult::PREFIX,
             HubSessionAccountResult::PREFIX,
             HubAgentSettingResult::PREFIX,
+            OLDER_SESSION_FILE,
         ];
         expected.sort_unstable();
         assert_eq!(serves, expected);
@@ -146,6 +165,39 @@ mod tests {
         );
 
         assert_eq!(answer, Some(HubAgentSettingResult::applied()));
+    }
+
+    /// An older backend still asks this screen to save an older phone's
+    /// file: the file is read off whole, and the answer says the backend is
+    /// the older version and how to update it.
+    #[test]
+    fn an_older_backends_file_is_refused_with_how_to_update_it() {
+        use dure_hub_protocol::session_file::{SessionFileResult, MAX_RESULT_BYTES};
+        use dure_phone_hub::screen_link::wire::MAX_OLDER_SESSION_FILE_BYTES;
+        let app = tauri::test::mock_app();
+        let answers = LinkedRoundTrips::of(app.handle(), &HubState::default());
+        let (hub, screen) = UnixStream::pair().unwrap();
+        let question = RoundTripRequest {
+            answer_within_ms: 16_000,
+            request: serde_json::json!({
+                "session_id": "session-1",
+                "file": { "fileName": "pasted.png", "dataB64": "A".repeat(4 * 1024 * 1024) },
+            }),
+        };
+        let framed = frame::encode(&question, MAX_OLDER_SESSION_FILE_BYTES).unwrap();
+        let sending = std::thread::spawn(move || {
+            let mut hub = hub;
+            hub.write_all(&framed).unwrap();
+            hub
+        });
+        assert!(answers.answer(OLDER_SESSION_FILE, screen));
+        let mut hub = sending.join().unwrap();
+        let answer: SessionFileResult = frame::read(&mut hub, MAX_RESULT_BYTES).unwrap();
+        let SessionFileResult::Refused { detail, code: None } = answer else {
+            panic!("not refused: {answer:?}");
+        };
+        assert!(detail.contains("older version"), "{detail}");
+        assert!(detail.contains("Quit and reopen Dure"), "{detail}");
     }
 
     /// With the main window closed, every kind is answered at once with its

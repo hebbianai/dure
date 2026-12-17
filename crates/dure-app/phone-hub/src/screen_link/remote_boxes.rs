@@ -42,12 +42,24 @@ fn unanswered(why: Unanswered) -> String {
 /// The remote boxes the attached screen reaches. Without one, none.
 pub struct ScreenBoxes {
     link: Arc<HubLink>,
+    /// This computer as the phone names it, for what the person does on it.
+    computer: String,
 }
 
 impl ScreenBoxes {
     #[must_use]
     pub fn new(link: Arc<HubLink>) -> Self {
-        Self { link }
+        Self {
+            link,
+            computer: "this computer".to_string(),
+        }
+    }
+
+    /// The same, for the computer the phone knows as `computer`.
+    #[must_use]
+    pub fn on(mut self, computer: impl Into<String>) -> Self {
+        self.computer = computer.into();
+        self
     }
 }
 
@@ -75,10 +87,11 @@ impl RemoteBoxes for ScreenBoxes {
         target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> SessionFileResult {
         let asked = self.link.ask::<SessionFileResult>(
             wire::REMOTE_PASTE,
-            Instant::now() + ROUND_TRIP_DEADLINE,
+            until,
             |within_ms| {
                 let mut framed = frame::encode(
                     &RemotePasteRequest {
@@ -96,10 +109,17 @@ impl RemoteBoxes for ScreenBoxes {
         );
         match asked {
             Ok((answer, _)) => answer,
-            // No screen, or one whose Dure predates pastes on a server.
-            Err(Unanswered::NotAsked) => SessionFileResult::refused(
-                "Pasting into a server's terminal needs Dure open, and up to date, on this computer",
-            ),
+            // A screen whose Dure predates pastes on a server, or none.
+            Err(Unanswered::NotAsked) if self.link.attached() => {
+                SessionFileResult::refused(format!(
+                    "Update Dure on {} to paste into this server's terminal, then paste again",
+                    self.computer
+                ))
+            }
+            Err(Unanswered::NotAsked) => SessionFileResult::refused(format!(
+                "Open Dure on {} to paste into this server's terminal, then paste again",
+                self.computer
+            )),
             Err(Unanswered::Lost) => SessionFileResult::refused(NO_ANSWER),
         }
     }

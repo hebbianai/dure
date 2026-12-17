@@ -18,6 +18,7 @@ use crate::terminal_width::Snapshot;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::session_file::MAX_FILE_FRAME_BYTES;
 use dure_hub_protocol::ssh_key_ask::{HubSshKeyAsk, SshKeyAnswer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +31,13 @@ pub const MAX_CONTROL_BYTES: usize = MAX_CATALOG_BYTES;
 /// The first frame on a request stream. What a phone asks arrived in a hello
 /// of at most `MAX_HELLO_BYTES`.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// What a hub that predates saving pastes itself (#1779, 0.2.139 and before)
+/// asks the screen for an older phone's file. This screen only refuses it
+/// (`screen::refuse_older_session_file`), with what to do.
+pub const OLDER_SESSION_FILE: &str = "session-file";
+/// The most such a hub sends for it: the file's frame and the question
+/// around it.
+pub const MAX_OLDER_SESSION_FILE_BYTES: usize = MAX_FILE_FRAME_BYTES + MAX_REQUEST_BYTES;
 /// The answer to a [`ChatRequest`]: a page of a conversation.
 pub const MAX_CHAT_ANSWER_BYTES: usize = MAX_CATALOG_BYTES;
 

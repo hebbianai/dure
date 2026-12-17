@@ -16,7 +16,6 @@ use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
-use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
@@ -80,8 +79,10 @@ impl RemoteBoxes for ThisDesktop {
         target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> SessionFileResult {
-        paste_listed(host, target, image, picture, ROUND_TRIP_DEADLINE)
+        let within = until.saturating_duration_since(Instant::now());
+        paste_listed(host, target, image, picture, within)
     }
 }
 

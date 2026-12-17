@@ -19,18 +19,27 @@
 //! - **`StageSessionFileV1`**: one file for a session named by its id alone.
 //!   Every phone up to 0.1.12 sends it, and a newer one wherever the entry
 //!   does not carry `paste_images`. The hub takes it as it takes V2's picture
-//!   ([`receive_file`], `paste::receive_file`): the session is the one row of
-//!   this hub's catalog with that id, the table the phone pasted from, at
-//!   that row's current terminal, since V1 cannot name the attached one. Its
-//!   answer carries no refusal code (`SessionFileResult::for_v1`). Where this
-//!   computer routes no file (Windows), a picture for one of its own sessions
-//!   is saved unrouted at a path that session reads as it is.
+//!   ([`receive_file`], `paste::receive_file`): the session is the row of
+//!   this hub's catalog with that id, the table the phone pasted from (this
+//!   box's own where a server lists it too), at that row's current terminal,
+//!   since V1 cannot name the attached one. Its answer carries no refusal
+//!   code (`SessionFileResult::for_v1`). Where this computer routes no file
+//!   (Windows), a picture for one of its own sessions is saved unrouted, at a
+//!   path a session here reads as it is.
 //!
 //! # How much a phone pastes
 //!
 //! A paired phone writes these files with no window open, so each pastes
-//! within its own budget on this hub ([`PasteBudget`], at [`PASTE_PACE`]),
-//! counted before its picture is read. One past it is refused `rate_limited`.
+//! within its own budget on this hub ([`PasteBudget`], at [`PASTE_PACE`]).
+//! A picture is counted before it is read; an older phone's file, which
+//! comes whole in its frame, before this hub's catalog is read for its
+//! session. One past it is refused, `rate_limited` where the phone reads the
+//! code.
+//!
+//! # How long a paste takes
+//!
+//! The answer is due [`ROUND_TRIP_DEADLINE`] after the picture is read, as
+//! the phone waits for it; a server's paste is given what is left of that.
 //!
 //! # How long a paste stays
 //!
@@ -42,6 +51,7 @@ use super::conversation::{BoxRoute, bounded_identifier};
 use super::host::LocalBox;
 use super::layout::RemoteHost;
 use super::notice::{Pace, SenderBudgets};
+use super::roundtrip::ROUND_TRIP_DEADLINE;
 use super::server::ServedHub;
 use super::session_route::{ROUTES_FILES, route};
 use dure_hub_conversation::paste;
@@ -149,11 +159,6 @@ impl SessionPastes for LocalPastes {
             }
         };
         paste::save_and_route(kind, bytes, |paths| {
-            if !ROUTES_FILES {
-                // Only an older phone's paste comes here (`admit` refuses
-                // V2): a session on this computer reads this computer's path.
-                return Ok(paths);
-            }
             route(
                 &catalog,
                 &target.workspace_id,
@@ -188,7 +193,10 @@ pub(super) fn receive_picture(
                 .map_err(rate_limited)?;
             Ok(destination)
         },
-        |destination, kind, bytes| save(hub, destination, target, kind, bytes),
+        |destination, kind, bytes| {
+            let until = Instant::now() + ROUND_TRIP_DEADLINE;
+            save(hub, destination, target, kind, bytes, until)
+        },
     )
     .unwrap_or_else(|refusal| refusal)
 }
@@ -205,38 +213,52 @@ pub(super) fn receive_file(
 ) -> SessionFileResult {
     paste::receive_file(
         stream,
-        || admit_listed(hub, device, session_id),
-        |(target, destination), kind, bytes| save(hub, destination, &target, kind, bytes),
+        || {
+            // The file is read whole by now; reading the catalog spends
+            // some of the phone's wait.
+            let until = Instant::now() + ROUND_TRIP_DEADLINE;
+            admit_listed(hub, device, session_id).map(|admitted| (admitted, until))
+        },
+        |((target, destination), until), kind, bytes| {
+            save(hub, destination, &target, kind, bytes, until)
+        },
     )
     .unwrap_or_else(|refusal| refusal)
     .for_v1()
 }
 
-/// Save an admitted picture for the session `target` names.
+/// Save an admitted picture for the session `target` names, answered by
+/// `until`.
 fn save(
     hub: &ServedHub<'_>,
     destination: Destination<'_>,
     target: &PasteTarget,
     kind: PromptImageType,
     bytes: &[u8],
+    until: Instant,
 ) -> SessionFileResult {
     match destination {
         Destination::Here(pastes) => pastes.paste(target, kind, bytes),
+        // A session here reads this computer's path as it is.
+        Destination::HereUnrouted => paste::save_and_route(kind, bytes, Ok),
         // The box checks and saves it itself (`RemoteBoxes::paste`).
         Destination::Remote(host) => {
             let image = PromptImageHeader {
                 media_type: kind.media_type().to_string(),
                 bytes: bytes.len() as u64,
             };
-            hub.source.remote_paste(&host, target, &image, bytes)
+            hub.source.remote_paste(&host, target, &image, bytes, until)
         }
     }
 }
 
 /// Where an admitted paste is saved.
 enum Destination<'a> {
-    /// This box's own session, by the hub.
+    /// This box's own session, by the hub, routed to its program.
     Here(&'a dyn SessionPastes),
+    /// This box's own session, where this computer routes no file: an older
+    /// phone's paste, saved as the desktop's own paste is there.
+    HereUnrouted,
     /// A session on a remote box this hub reaches, by that box.
     Remote(Box<RemoteHost>),
 }
@@ -294,29 +316,42 @@ fn admit<'a>(
             "The paste does not name a valid session or process",
         ));
     }
-    let cannot = || SessionFileResult::refused("This computer cannot receive pasted pictures");
-    let pasting = hub.pastes.ok_or_else(cannot)?;
-    let destination = match hub.box_route(box_id) {
-        BoxRoute::Local if ROUTES_FILES => Destination::Here(pasting.pastes.as_ref()),
-        BoxRoute::Local => return Err(cannot()),
-        BoxRoute::Remote => {
-            Destination::Remote(Box::new(hub.source.remote_host(box_id).ok_or_else(
-                || SessionFileResult::refused("This computer serves no such session"),
-            )?))
-        }
-        BoxRoute::Unknown => {
-            return Err(SessionFileResult::refused(
-                "This computer serves no such session",
-            ));
-        }
+    let pasting = hub.pastes.ok_or_else(cannot_receive)?;
+    // A paste named at an exact terminal is routed there, or not taken.
+    let destination = match destination(hub, pasting, box_id)? {
+        Destination::HereUnrouted => return Err(cannot_receive()),
+        destination => destination,
     };
     Ok((pasting, destination))
 }
 
-/// Who saves an older phone's paste, for which session: the one row of this
-/// hub's catalog with its id. The phone's budget is spent before that
-/// catalog is read, since reading it counts this box's sessions and asks
-/// each server's.
+fn cannot_receive() -> SessionFileResult {
+    SessionFileResult::refused("This computer cannot receive pasted pictures")
+}
+
+/// Where a paste for a session on `box_id` is saved: this box's own, routed
+/// where this computer routes files, or a remote box this hub reaches.
+fn destination<'a>(
+    hub: &ServedHub<'a>,
+    pasting: &'a Pasting,
+    box_id: &str,
+) -> Result<Destination<'a>, SessionFileResult> {
+    let unknown = || SessionFileResult::refused("This computer serves no such session");
+    Ok(match hub.box_route(box_id) {
+        BoxRoute::Local if ROUTES_FILES => Destination::Here(pasting.pastes.as_ref()),
+        BoxRoute::Local => Destination::HereUnrouted,
+        BoxRoute::Remote => Destination::Remote(Box::new(
+            hub.source.remote_host(box_id).ok_or_else(unknown)?,
+        )),
+        BoxRoute::Unknown => return Err(unknown()),
+    })
+}
+
+/// Who saves an older phone's paste, for which session: the row of this
+/// hub's catalog with its id, this box's own where a server lists the same
+/// session too (one of its Hosts reaching back here), else the first. The
+/// phone's budget is spent before that catalog is read, since reading it
+/// counts this box's sessions and asks each server's.
 fn admit_listed<'a>(
     hub: &ServedHub<'a>,
     device: &str,
@@ -327,49 +362,28 @@ fn admit_listed<'a>(
             "The paste does not name a valid session or process",
         ));
     }
-    let pasting = hub.pastes.ok_or_else(|| {
-        SessionFileResult::refused("This computer cannot receive pasted pictures")
-    })?;
+    let pasting = hub.pastes.ok_or_else(cannot_receive)?;
     pasting
         .budget
         .take(device, Instant::now())
         .map_err(rate_limited)?;
-    let mut rows = hub
+    let rows: Vec<HubCatalogEntry> = hub
         .source
         .catalog()
         .sessions
         .into_iter()
-        .filter(|row| row.session_id == session_id);
-    let row = match (rows.next(), rows.next()) {
-        (Some(row), None) => row,
-        (None, _) => {
-            return Err(SessionFileResult::refused(
-                "This computer serves no such session",
-            ));
-        }
-        (Some(_), Some(_)) => {
-            return Err(SessionFileResult::refused(
-                "This computer lists that session more than once",
-            ));
-        }
-    };
-    let destination = match hub.box_route(&row.box_id) {
-        BoxRoute::Local => Destination::Here(pasting.pastes.as_ref()),
-        BoxRoute::Remote => {
-            Destination::Remote(Box::new(hub.source.remote_host(&row.box_id).ok_or_else(
-                || SessionFileResult::refused("This computer serves no such session"),
-            )?))
-        }
-        BoxRoute::Unknown => {
-            return Err(SessionFileResult::refused(
-                "This computer serves no such session",
-            ));
-        }
-    };
+        .filter(|row| row.session_id == session_id)
+        .collect();
+    let row = rows
+        .iter()
+        .find(|row| matches!(hub.box_route(&row.box_id), BoxRoute::Local))
+        .or_else(|| rows.first())
+        .ok_or_else(|| SessionFileResult::refused("This computer serves no such session"))?;
+    let destination = destination(hub, pasting, &row.box_id)?;
     let target = PasteTarget {
-        workspace_id: row.workspace_id,
-        session_id: row.session_id,
-        expected_terminal_epoch: row.terminal_epoch,
+        workspace_id: row.workspace_id.clone(),
+        session_id: row.session_id.clone(),
+        expected_terminal_epoch: row.terminal_epoch.clone(),
     };
     Ok((target, destination))
 }
