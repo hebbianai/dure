@@ -22,11 +22,14 @@ pub(crate) enum InputAdmission {
     Ordinary,
     #[cfg(feature = "terminal-state-stream")]
     AgentPrompt(ParsedAgentPromptAdmission),
-    /// Automated body plus optional submit, admitted only while no
-    /// unsubmitted controller draft is pending.
+    /// Automated body plus optional submit, admitted only while the
+    /// terminal is not its person's within `scope`: no unsubmitted draft, or
+    /// for a write over the draft only what holds the keys
+    /// (`TerminalReplay::input_reserved_within`).
     #[cfg(feature = "terminal-state-stream")]
     DraftGuarded {
         wait: Duration,
+        scope: hmux_host::terminal_replay::DraftGuardScope,
     },
     /// Keys that answer one pending attention, admitted only while that
     /// attention is current, no key input reached the PTY since it was raised
@@ -144,16 +147,24 @@ impl InputAdmission {
             };
         }
         if let input_intent::Intent::DraftGuarded(guarded) = intent {
+            use hmux_host::terminal_replay::DraftGuardScope;
             // Never degrade to an ordinary write: an unnegotiated guard, or
-            // keys the attachment did not negotiate, is an authorization
-            // refusal, not an unguarded paste.
-            return match fenced
-                .draft_guarded
-                .missing_capability(!guarded.keys.is_empty())
-            {
+            // keys or a write over the draft the attachment did not
+            // negotiate, is an authorization refusal, not an unguarded paste.
+            return match fenced.draft_guarded.missing_capability(
+                hmux_runtime_contract::DraftGuardExtensions {
+                    keys: !guarded.keys.is_empty(),
+                    over_draft: guarded.over_draft,
+                },
+            ) {
                 Some(capability) => Err(capability),
                 None => Ok(Self::DraftGuarded {
                     wait: Duration::from_millis(u64::from(guarded.admission_wait_ms)),
+                    scope: if guarded.over_draft {
+                        DraftGuardScope::OverDraft
+                    } else {
+                        DraftGuardScope::Whole
+                    },
                 }),
             };
         }
@@ -344,8 +355,8 @@ impl InputAdmission {
         paste_open: bool,
     ) -> Result<Option<OperationReceiptReason>, SessionHostError> {
         Ok(match self {
-            Self::DraftGuarded { .. } => host
-                .input_reserved_for_person(fence)?
+            Self::DraftGuarded { scope, .. } => host
+                .input_reserved_within(fence, *scope)?
                 .then_some(OperationReceiptReason::UnsubmittedDraft),
             // In an open paste the keys are pasted text.
             Self::AttentionResponse(response) => (paste_open
@@ -451,7 +462,7 @@ impl InputAdmission {
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn draft_guard_wait(&self) -> Option<Duration> {
         match self {
-            Self::DraftGuarded { wait } => Some(*wait),
+            Self::DraftGuarded { wait, .. } => Some(*wait),
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::AttentionResponse(_)
@@ -514,7 +525,7 @@ impl InputAdmission {
 
         Ok(match self {
             Self::AgentPrompt(prompt) => host.agent_prompt_admission(fence, &prompt.target)?,
-            Self::DraftGuarded { .. } if host.input_reserved_for_person(fence)? => {
+            Self::DraftGuarded { scope, .. } if host.input_reserved_within(fence, *scope)? => {
                 AgentPromptAdmission::Pending
             }
             // The program drew the dialog a moment ago and could drop the key.

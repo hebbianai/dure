@@ -428,16 +428,19 @@ never answers a question, approval prompt or other dialog the target agent shows
 its person. It waits up to `--draft-wait` seconds (default 30) for them to submit
 or for the agent to move past its prompt; otherwise it fails with `hmux_input_draft_pending`
 and nothing written. Only their Enter clears the draft; erased text does not.
-Retry later or send a `--track` message instead. `--ignore-draft` writes anyway,
-and into an open prompt that text becomes the answer: use it only when the user
-asks for it. A session started before the guard gets ordinary input and a stderr
+Retry later or send a `--track` message instead. `--ignore-draft` writes over
+the person's draft, and its Enter sends that draft with your text: use it only
+when the user asks for it. It still waits for a question, approval prompt,
+dialog or brief, and never answers one; a session started before guarded writes
+over a draft takes it as ordinary input, with a stderr warning. A session
+started before the guard gets ordinary input and a stderr
 warning; restarting it enables the guard. A session started before the guard covered
 program dialogs still writes into one; restart it after updating Dure.
 
 A program stopped while it reports a dialog can leave that report standing in a
 shell without prompt marks, until a program reports again or the terminal
 resets. Every guarded send then waits and fails with `hmux_input_draft_pending`
-although nothing is open; `--ignore-draft` writes then.
+although nothing is open, with `--ignore-draft` too.
 
 `dure enter` waits for the same guard before its Enter and takes the same
 `--draft-wait` and `--ignore-draft`. Text you sent with `--no-enter` counts as a
@@ -457,10 +460,12 @@ the keys through the last digit are one more guarded write (`Down 2` is one).
 Keys after those, and batches with neither (`C-c`, `Escape`, arrows), are
 written as typed. `Escape` cannot go before Enter or a digit in one call,
 because a program reads it together with the next key (Escape then Enter as
-Alt+Enter): send it on its own first. Anything sent with `--ignore-draft` is
-not guarded at all: an Enter or a digit it writes answers an open question,
-approval prompt or dialog. A session whose Host predates guarded keys gets them
-as typed, with a stderr warning.
+Alt+Enter): send it on its own first. `dure send-keys --ignore-draft` writes
+every key as typed, so an Enter or a digit answers an open question, approval
+prompt or dialog, the person's own included. It is the one way past such a
+dialog (`dure send` and `dure enter` with `--ignore-draft` wait for it), so use
+it only when the person asked you to answer it. A session whose Host predates
+guarded keys gets them as typed, with a stderr warning.
 
 ## Wait rather than poll `read`
 

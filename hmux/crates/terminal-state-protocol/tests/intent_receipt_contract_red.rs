@@ -574,6 +574,7 @@ fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
                 submit: false,
                 admission_wait_ms: 1_000,
                 keys,
+                over_draft: false,
             },
         )),
     };
@@ -605,6 +606,7 @@ fn a_draft_guarded_lone_escape_never_runs_into_the_next_key() {
                 submit,
                 admission_wait_ms: 0,
                 keys,
+                over_draft: false,
             },
         )),
     };

@@ -62,14 +62,16 @@ fn received(fixture: &UnixAgentPromptFixture) -> String {
     fs::read_to_string(&fixture.received_prompt).unwrap_or_default()
 }
 
-/// A `dure send` from its own writer while the provider shows `what`: its
-/// draft-guarded write waits, unfinished, and nothing reaches the terminal.
-/// Its outcome comes back on the channel returned.
+/// A `dure send` from its own writer while the provider shows `what`, over
+/// the person's draft or not (`--ignore-draft`): its guarded write waits,
+/// unfinished, and nothing reaches the terminal. Its outcome comes back on
+/// the channel returned.
 pub(super) fn send_that_waits(
     fixture: &UnixAgentPromptFixture,
     what: &str,
+    over_draft: bool,
 ) -> (thread::JoinHandle<()>, mpsc::Receiver<Result<bool, String>>) {
-    let (sender, send_finished) = guarded_send(fixture);
+    let (sender, send_finished) = send_in_own_writer(fixture, over_draft);
     assert!(
         send_finished.recv_timeout(Duration::from_secs(2)).is_err(),
         "the send waits while {what} shows"
@@ -83,16 +85,34 @@ pub(super) fn send_that_waits(
 pub(super) fn guarded_send(
     fixture: &UnixAgentPromptFixture,
 ) -> (thread::JoinHandle<()>, mpsc::Receiver<Result<bool, String>>) {
+    send_in_own_writer(fixture, false)
+}
+
+/// The same, over the person's unsubmitted draft (`--ignore-draft`) or not.
+fn send_in_own_writer(
+    fixture: &UnixAgentPromptFixture,
+    over_draft: bool,
+) -> (thread::JoinHandle<()>, mpsc::Receiver<Result<bool, String>>) {
     let mut writer = fixture.writer();
     let (send_done, send_finished) = mpsc::channel();
     let sender = thread::spawn(move || {
-        let outcome = writer
-            .send_draft_guarded_command_input_confirmed(
+        let (draft_wait, timeout) = (Duration::from_secs(20), Duration::from_secs(40));
+        let sent = if over_draft {
+            writer.send_over_draft_command_input_confirmed(
                 "the send".into(),
                 true,
-                Duration::from_secs(20),
-                Duration::from_secs(40),
+                draft_wait,
+                timeout,
             )
+        } else {
+            writer.send_draft_guarded_command_input_confirmed(
+                "the send".into(),
+                true,
+                draft_wait,
+                timeout,
+            )
+        };
+        let outcome = sent
             .map(|receipt| receipt.draft_guarded())
             .map_err(|error| error.code().to_string());
         let _ = send_done.send(outcome);
@@ -186,7 +206,18 @@ fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
 /// the dialog closes the brief is written first and the send after it.
 #[test]
 fn a_send_during_a_dialog_follows_the_held_brief() {
-    let fixture = UnixAgentPromptFixture::with_provider_script("held-send", &dialog_provider());
+    send_during_a_dialog("held-send", false);
+}
+
+/// The same with `--ignore-draft`, which goes over a draft but never into a
+/// dialog (#2361).
+#[test]
+fn an_ignore_draft_send_during_a_dialog_follows_the_held_brief() {
+    send_during_a_dialog("held-send-over-draft", true);
+}
+
+fn send_during_a_dialog(label: &str, over_draft: bool) {
+    let fixture = UnixAgentPromptFixture::with_provider_script(label, &dialog_provider());
     fixture.report_waiting_with_identity(None);
     answer(&fixture, "open", "DIALOG_OPEN");
 
@@ -196,11 +227,40 @@ fn a_send_during_a_dialog_follows_the_held_brief() {
         FreshAgentPromptDelivery::Held(_)
     ));
     let _ = surface.detach();
-    let (sender, send_finished) = send_that_waits(&fixture, "the dialog");
+    let (sender, send_finished) = send_that_waits(&fixture, "the dialog", over_draft);
 
     answer(&fixture, "close", "DIALOG_CLOSED");
     assert_the_brief_then_the_send(&fixture, sender, &send_finished);
-    fixture.stop("held-send");
+    fixture.stop(label);
+}
+
+/// `--ignore-draft` goes over text the person typed but has not submitted,
+/// at once: its text joins that draft and its Enter sends both (#2361).
+#[test]
+fn an_ignore_draft_send_goes_over_the_persons_draft() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("over-draft", &dialog_provider());
+    fixture.report_waiting_with_identity(None);
+    answer(&fixture, "open", "DIALOG_OPEN");
+    answer(&fixture, "close", "DIALOG_CLOSED");
+
+    let mut person = fixture.writer();
+    person
+        .send_command_input_confirmed("half ".into(), false, Duration::from_secs(5))
+        .unwrap();
+    let _ = person.detach();
+    let (sender, send_finished) = send_in_own_writer(&fixture, true);
+    assert_eq!(
+        send_finished.recv_timeout(Duration::from_secs(10)),
+        Ok(Ok(true)),
+        "a guarded write over the draft goes at once"
+    );
+    sender.join().unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:half the send"],
+    );
+    assert_eq!(received(&fixture), "half the send\n");
+    fixture.stop("over-draft");
 }
 
 /// A provider that has not reported itself ready, as Claude Code behind its

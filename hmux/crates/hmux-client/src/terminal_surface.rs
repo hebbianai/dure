@@ -617,6 +617,7 @@ impl TerminalSurfaceAttachment {
                 .with_terminal_input_intents()
                 .with_terminal_default_colors()
                 .with_terminal_draft_guarded_keys_input()
+                .with_terminal_draft_guarded_over_draft_input()
                 .with_terminal_attention_response_input()
                 .with_terminal_draft_resolution_input(),
         }
@@ -1456,6 +1457,35 @@ impl TerminalSurfaceAttachment {
         draft_wait: Duration,
         timeout: Duration,
     ) -> Result<TerminalCommandInputReceipt, TerminalCommandInputError> {
+        self.send_guarded_command_input_confirmed(text, submit, false, draft_wait, timeout)
+    }
+
+    /// Sends automated command text as one guarded Host transaction over the
+    /// person's unsubmitted draft (`dure send --ignore-draft`): its text joins
+    /// that draft and its submit sends both. It still waits, up to
+    /// `draft_wait`, while an open question or approval prompt, a dialog the
+    /// program reports, a first-run question or a brief on its way holds the
+    /// keys, and refuses with nothing written when that does not clear. A Host
+    /// or relay without writes over the draft receives ordinary input, as such
+    /// a send did before them; the receipt reports `draft_guarded() == false`.
+    pub fn send_over_draft_command_input_confirmed(
+        &mut self,
+        text: String,
+        submit: bool,
+        draft_wait: Duration,
+        timeout: Duration,
+    ) -> Result<TerminalCommandInputReceipt, TerminalCommandInputError> {
+        self.send_guarded_command_input_confirmed(text, submit, true, draft_wait, timeout)
+    }
+
+    fn send_guarded_command_input_confirmed(
+        &mut self,
+        text: String,
+        submit: bool,
+        over_draft: bool,
+        draft_wait: Duration,
+        timeout: Duration,
+    ) -> Result<TerminalCommandInputReceipt, TerminalCommandInputError> {
         let not_written = |error| TerminalCommandInputError::new(error, false);
         validate_timeout(timeout).map_err(not_written)?;
         if text.is_empty() && !submit {
@@ -1464,11 +1494,16 @@ impl TerminalSurfaceAttachment {
                 "terminal command input requires text, submit, or both",
             )));
         }
-        if !self
-            .input_writer
-            .as_ref()
-            .is_some_and(TerminalInputWriterCapability::supports_draft_guarded_input)
-        {
+        let write = hmux_runtime_contract::DraftGuardExtensions {
+            keys: false,
+            over_draft,
+        };
+        if !self.input_writer.as_ref().is_some_and(|writer| {
+            writer
+                .draft_guarded_input()
+                .missing_capability(write)
+                .is_none()
+        }) {
             // Nothing has been written yet, so ordinary input cannot duplicate
             // a guarded attempt.
             return self.send_command_input_confirmed(text, submit, timeout);
@@ -1480,6 +1515,7 @@ impl TerminalSurfaceAttachment {
                 DraftGuardedInputIntent {
                     utf8: text.into_bytes(),
                     submit,
+                    over_draft,
                     ..DraftGuardedInputIntent::default()
                 },
                 draft_wait,
@@ -1501,11 +1537,14 @@ impl TerminalSurfaceAttachment {
     /// text guard. A Host or relay without them writes keys only as typed.
     #[must_use]
     pub fn supports_draft_guarded_keys(&self, keys: &[KeyInputIntent]) -> bool {
-        let carries_keys = !split_guarded_submit(keys).0.is_empty();
+        let write = hmux_runtime_contract::DraftGuardExtensions {
+            keys: !split_guarded_submit(keys).0.is_empty(),
+            over_draft: false,
+        };
         self.input_writer.as_ref().is_some_and(|writer| {
             writer
                 .draft_guarded_input()
-                .missing_capability(carries_keys)
+                .missing_capability(write)
                 .is_none()
         })
     }

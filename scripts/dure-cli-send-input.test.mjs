@@ -312,11 +312,18 @@ describe("scriptable dure send input", () => {
     });
   });
 
-  it("sends ordinary input through an older app only with --ignore-draft", async () => {
-    const { run, requests } = await fixture({ appCapabilities: [] });
+  // The app's route guards the whole draft or nothing, so --ignore-draft goes
+  // through it as ordinary input, and says it may answer an open dialog.
+  it.each([
+    [[], "the running Dure app predates draft-guarded input; restart the updated Dure app"],
+    [undefined, "input through the Dure app writes --ignore-draft as typed"],
+  ])("sends --ignore-draft through the app as ordinary input with a warning (app capabilities %j)", async (appCapabilities, cause) => {
+    const { run, requests } = await fixture(appCapabilities ? { appCapabilities } : {});
     const result = await run(["worker", "lane report", "--ignore-draft", "--json"]);
-    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(result.code).toBe(0);
     expect(requests[0].payload).not.toHaveProperty("draftGuardWaitMs");
+    expect(result.stderr).toContain("dure send: warning: worker was sent as ordinary input, which an open question");
+    expect(result.stderr).toContain(cause);
     expect(JSON.parse(result.stdout).receipt).not.toHaveProperty("atomic");
   });
 
@@ -334,7 +341,7 @@ describe("scriptable dure send input", () => {
     expect(result.stderr).toContain("question or approval prompt");
     expect(result.stderr).toContain("--track");
     // The override is named with its cost, never offered as the routine retry.
-    expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft, but never into a prompt or dialog");
     expect(result.stderr).not.toContain("resend with --ignore-draft");
     expect(result.stderr).not.toContain("--no-enter");
     expect(requests).toHaveLength(1);
@@ -441,7 +448,6 @@ describe("dure enter", () => {
   it.each([
     [["--draft-wait", "4"], 4_000],
     [["--draft-wait", "0"], 0],
-    [["--ignore-draft"], undefined],
   ])("takes the dure send draft options %j", async (options, waitMs) => {
     const { enter, requests } = await fixture();
     const result = await enter(["worker", ...options]);
@@ -450,8 +456,17 @@ describe("dure enter", () => {
     expect(requests[0].payload.draftGuardWaitMs).toBe(waitMs);
   });
 
+  it.each([[["--ignore-draft"]], [["--draft-wait", "4", "--ignore-draft"]]])(
+    "sends --ignore-draft's Enter through the app as ordinary input with a warning: %j", async (options) => {
+      const { enter, requests } = await fixture();
+      const result = await enter(["worker", ...options]);
+      expect(result.code).toBe(0);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].payload).not.toHaveProperty("draftGuardWaitMs");
+      expect(result.stderr).toContain("dure enter: warning: worker was sent as ordinary input");
+    });
+
   it.each([
-    [["--draft-wait", "4", "--ignore-draft"], "Choose either --draft-wait or --ignore-draft"],
     [["--draft-wait", "61"], "--draft-wait requires whole seconds from 0 to 60"],
   ])("rejects %j before delivery", async (options, message) => {
     const { enter, requests } = await fixture();
@@ -473,7 +488,7 @@ describe("dure enter", () => {
     expect(result.stderr).toContain("hmux_input_draft_pending");
     expect(result.stderr).toContain("after waiting 2s");
     expect(result.stderr).toContain("or another dialog, that only they should answer");
-    expect(result.stderr).toContain("--ignore-draft writes anyway, even into an open prompt");
+    expect(result.stderr).toContain("--ignore-draft writes over the user's draft, but never into a prompt or dialog");
     // A caller's own --no-enter text never clears by waiting; the override is its way out.
     expect(result.stderr).toContain("or to submit text you sent with dure send --no-enter");
     expect(result.stderr).toContain("so no wait clears it");

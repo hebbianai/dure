@@ -3,7 +3,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::{ProviderEpoch, SessionHost, SessionHostError};
 use crate::local_protocol::{AgentRuntimeStateProjection, SessionFence};
 use crate::terminal_replay::{
-    AttentionResponse, ControllerDraftEdit, HeldAgentPrompt, ProgramStatusRead, SubmitWrite,
+    AttentionResponse, ControllerDraftEdit, DraftGuardScope, HeldAgentPrompt, ProgramStatusRead,
+    SubmitWrite,
 };
 
 impl SessionHost {
@@ -146,12 +147,14 @@ impl SessionHost {
         Ok(replay.has_unsubmitted_controller_draft())
     }
 
-    /// Reports whether draft-guarded automation must leave the terminal to
-    /// its person; see `TerminalReplay::input_reserved_for_person`. Read
-    /// under the serialized PTY writer before the first byte, like the draft.
-    pub fn input_reserved_for_person(
+    /// Reports whether draft-guarded automation within `scope` must leave
+    /// the terminal to its person; see
+    /// `TerminalReplay::input_reserved_within`. Read under the serialized PTY
+    /// writer before the first byte, like the draft.
+    pub fn input_reserved_within(
         &self,
         expected_fence: &SessionFence,
+        scope: DraftGuardScope,
     ) -> Result<bool, SessionHostError> {
         let ProviderEpoch::Running { replay, .. } = &self.current else {
             return Err(SessionHostError::SessionExited);
@@ -159,7 +162,7 @@ impl SessionHost {
         expected_fence
             .ensure_matches(replay.fence())
             .map_err(|_| SessionHostError::FenceMismatch)?;
-        Ok(replay.input_reserved_for_person())
+        Ok(replay.input_reserved_within(scope))
     }
 
     /// Reports whether this agent prompt waits out the provider's limit;

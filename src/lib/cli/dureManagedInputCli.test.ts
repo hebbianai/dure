@@ -43,6 +43,7 @@ if (args[0] === "capabilities") {
   }
   const capabilities = ["managed_screen_read_v1", "semantic_command_input_v1"];
   if (process.env.HMUX_FIXTURE_NO_DRAFT_GUARD !== "1") capabilities.push("draft_guarded_command_input_v1");
+  if (process.env.HMUX_FIXTURE_NO_DRAFT_GUARD !== "1" && process.env.HMUX_FIXTURE_NO_OVER_DRAFT !== "1") capabilities.push("draft_guarded_over_draft_command_input_v1");
   process.stdout.write(JSON.stringify({ schemaVersion: 2, capabilities }));
 } else if (args[0] === "--version") {
   process.stdout.write("hmux 0.1.4\\n");
@@ -314,9 +315,53 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.stderr).toContain("question or approval prompt");
 			expect(result.stderr).toContain("--track");
 			expect(result.stderr).toContain(
-				"--ignore-draft writes anyway, even into an open prompt",
+				"--ignore-draft writes over the user's draft, but never into a prompt or dialog",
 			);
 			expect(result.stderr).not.toContain("resend with --ignore-draft");
+			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);
+		});
+
+		it.each([
+			[["--ignore-draft"], "30000"],
+			[["--ignore-draft", "--draft-wait", "5"], "5000"],
+		])(
+			"writes --ignore-draft as one guarded write over the draft: %j",
+			(options, waitMs) => {
+				const fx = fixture();
+				const result = spawnSync(
+					process.execPath,
+					[cliPath, "send", "backend", "lane report", ...options],
+					spawnOptions(fx),
+				);
+
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stderr).toBe("");
+				expect(result.stdout).toContain("one draft-guarded write");
+				const [send] = commandInputCalls(fx.hmuxLog);
+				expect(send?.[send.indexOf("--draft-guard-wait-ms") + 1]).toBe(waitMs);
+				expect(send).toContain("--over-draft");
+			},
+		);
+
+		it("refuses --ignore-draft while a prompt or dialog holds the terminal, naming why", () => {
+			const fx = fixture();
+			const result = spawnSync(
+				process.execPath,
+				[cliPath, "send", "backend", "lane report", "--ignore-draft"],
+				spawnOptions(fx, { HMUX_FIXTURE_MODE: "draft-pending" }),
+			);
+
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("hmux_input_draft_pending");
+			expect(result.stderr).toContain("after waiting 30s");
+			expect(result.stderr).toContain(
+				"--ignore-draft writes over text they typed, but never into those",
+			);
+			// The one tool past a dialog is named with its condition.
+			expect(result.stderr).toContain(
+				"To answer a dialog for the user, when they asked you to, use dure send-keys --ignore-draft.",
+			);
+			expect(result.stderr).not.toContain("presses Enter");
 			expect(commandInputCalls(fx.hmuxLog)).toHaveLength(1);
 		});
 
@@ -359,20 +404,48 @@ describe.skipIf(process.platform === "win32")(
 			expect(send?.[send.indexOf("--draft-guard-wait-ms") + 1]).toBe("30000");
 		});
 
-		it("restores ordinary input only through an explicit --ignore-draft", () => {
+		it.each([
+			[{ HMUX_FIXTURE_NO_DRAFT_GUARD: "1" }],
+			[{ HMUX_FIXTURE_NO_OVER_DRAFT: "1" }],
+		])(
+			"writes --ignore-draft as ordinary input with a warning through an hmux without it: %j",
+			(env) => {
+				const fx = fixture();
+				const result = spawnSync(
+					process.execPath,
+					[cliPath, "send", "backend", "lane report", "--ignore-draft"],
+					spawnOptions(fx, env),
+				);
+
+				expect(result.status, result.stderr).toBe(0);
+				expect(result.stderr).toContain(
+					"dure send: warning: backend was sent as ordinary input, which an open question",
+				);
+				expect(result.stderr).toContain(
+					"the selected hmux predates guarded writes over a draft; update Hmux",
+				);
+				expect(result.stdout).toContain("receipt 2");
+				const [send] = commandInputCalls(fx.hmuxLog);
+				expect(send).toContain("--submit");
+				expect(send).not.toContain("--draft-guard-wait-ms");
+				expect(send).not.toContain("--over-draft");
+			},
+		);
+
+		it("warns when the session's Host answers --ignore-draft with ordinary input", () => {
 			const fx = fixture();
 			const result = spawnSync(
 				process.execPath,
 				[cliPath, "send", "backend", "lane report", "--ignore-draft"],
-				spawnOptions(fx, { HMUX_FIXTURE_NO_DRAFT_GUARD: "1" }),
+				spawnOptions(fx, { HMUX_FIXTURE_MODE: "old-host" }),
 			);
 
 			expect(result.status, result.stderr).toBe(0);
-			expect(result.stderr).toBe("");
-			expect(result.stdout).toContain("receipt 2");
+			expect(result.stderr).toContain(
+				"its Hmux runtime predates guarded writes over a draft; restart that session",
+			);
 			const [send] = commandInputCalls(fx.hmuxLog);
-			expect(send).toContain("--submit");
-			expect(send).not.toContain("--draft-guard-wait-ms");
+			expect(send).toContain("--over-draft");
 		});
 
 		it("rejects a guarded send whose receipt is not one atomic write", () => {
@@ -392,7 +465,6 @@ describe.skipIf(process.platform === "win32")(
 			[["--draft-wait", "61"]],
 			[["--draft-wait", "1.5"]],
 			[["--draft-wait"]],
-			[["--draft-wait", "5", "--ignore-draft"]],
 			[["--track", "--ignore-draft"]],
 		])("rejects invalid draft options before any input: %j", (options) => {
 			const fx = fixture();
