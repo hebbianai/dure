@@ -231,6 +231,11 @@ async fn prepare_wake_request(
     {
         return Err(SIGNED_OUT_WAKE_REASON);
     }
+    if observed.as_ref().is_some_and(|observed| {
+        awaits_first_turn(&observed.provider_id, observed.turn_completed_count())
+    }) {
+        return Err(FIRST_TURN_WAKE_REASON);
+    }
     let limit_resets_at_ms = match &observed {
         Some(observed) => recorded_limit_reset(state, &runtime_kind_id, session, observed).await,
         None => None,
@@ -462,6 +467,22 @@ async fn record_queued_wake(
 /// signs in or recovery moves the conversation to another account.
 const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 
+/// The provider has not finished a turn in this process. agy (1.5.32) says
+/// nothing when it resumes a conversation, and its startup questions, such as
+/// whether to trust the folder, can be on screen while it already runs its
+/// servers, so nothing proves its prompt is ready: the Host would refuse the
+/// prompt, and typing could answer such a question. The wake waits for the
+/// agent's next turn without a prompt attempt; the message stays in the
+/// inbox (#1925).
+const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
+
+/// Whether a wake to an observed `provider_id` session must wait for its
+/// first finished turn: a provider whose prompt Dure can't see ready until it
+/// reports a turn, with none in this process yet.
+fn awaits_first_turn(provider_id: &str, turn_completed_count: Option<u64>) -> bool {
+    provider_id == "antigravity" && turn_completed_count.unwrap_or(0) == 0
+}
+
 /// The Host held the wake: the provider is stopped at a usage or rate limit
 /// that has not reset (`recorded_limit_reset`), and nobody has typed into
 /// its terminal since.
@@ -472,6 +493,9 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// inbox was not read yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
+    // Retried with a look at the Session only: no prompt is attempted until
+    // its first turn has finished.
+    FIRST_TURN_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
     HELD_AT_LIMIT_WAKE_REASON,
@@ -643,6 +667,19 @@ mod tests {
             decision_answer,
             messages,
         }
+    }
+
+    #[test]
+    fn an_antigravity_wake_waits_for_the_first_turn_its_process_finishes() {
+        // Restarted or just started: no turn yet, or no runtime state at all.
+        assert!(awaits_first_turn("antigravity", Some(0)));
+        assert!(awaits_first_turn("antigravity", None));
+        // A finished turn has told the Host the conversation and its prompt.
+        assert!(!awaits_first_turn("antigravity", Some(1)));
+        // Other providers report their prompt themselves.
+        assert!(!awaits_first_turn("claude", Some(0)));
+        assert!(!awaits_first_turn("codex", None));
+        assert!(RETRYABLE_WAKE_REASONS.contains(&FIRST_TURN_WAKE_REASON));
     }
 
     #[test]
