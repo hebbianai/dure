@@ -44,6 +44,18 @@ const common = {
 	includeSwitchCandidates: false,
 };
 
+it("does not read a terminal session from a Diff pane's provenance sessionId", () => {
+	seeded();
+	const props = {
+		...common,
+		panelId: "slot",
+		component: "diff",
+		params: { agentId: "current", sessionId: "terminal-session" },
+	};
+	const hook = renderHook(() => usePaneChromeState(props));
+	expect(hook.result.current.sessionId).toBeUndefined();
+});
+
 describe.each(["slot", "agent:previous", "launcher:previous"])(
 	"chrome target reference in %s",
 	(panelId) => {
