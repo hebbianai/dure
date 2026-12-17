@@ -157,12 +157,19 @@ try {
     assert(Date.now() < endedDeadline, "the Run to continue did not exit");
     await delay(100);
   }
+  // The conversation continues in the worktree it started in.
+  const endedWorktree = endedLaunch.receipt.checkoutRegistration.instance.canonicalPath;
   continued = cli("runs", "resume", "--conversation", endedSession,
     "--provider", endedLaunch.receipt.plan.request.providerId, "--project", "durable-runs-qa",
-    "--name", "continued-qa", "--confirm-restart").conversationResume;
+    "--worktree", endedWorktree, "--name", "continued-qa", "--confirm-restart").conversationResume;
   assert.equal(continued.state, "completed");
+  assert.equal(continued.worktreePath, endedWorktree);
   assert.deepEqual(continued.registration, { state: "registered", agentId: continued.agentId,
     sessionId: continued.sessionId });
+  const continuedInspection = JSON.parse(execFileSync(process.env.DURE_HMUX_BIN,
+    ["--discovery-root", process.env.HMUX_DISCOVERY_ROOT, "--json", "session", "show", continued.sessionId,
+      "--workspace", continued.receipt.plan.workspaceId], { env: environment, encoding: "utf8", timeout: 10_000 }));
+  assert.equal(continuedInspection.providerConversationIdentity.conversation_id, endedSession);
   // dure ls reported this Session's clientProjection as absent before #2385.
   continuedProjection = cli("inspect", continued.sessionId, "--workspace", continued.receipt.plan.workspaceId)
     .session.clientProjection;
