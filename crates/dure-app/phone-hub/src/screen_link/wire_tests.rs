@@ -89,18 +89,25 @@ fn the_screen_publishes() {
         json!({ "type": "launch_offer", "offer": offer }),
     );
     is(
-        FromScreen::RemoteRows {
-            id: "r-1".into(),
-            rows: RemoteRows::Rows(Vec::new()),
-        },
+        FromScreen::listed("r-1".into(), Ok(Vec::new().into())),
         json!({ "type": "remote_rows", "id": "r-1", "rows": [] }),
     );
     is(
-        FromScreen::RemoteRows {
-            id: "r-1".into(),
-            rows: RemoteRows::Detail("unreachable".into()),
-        },
+        FromScreen::listed("r-1".into(), Err("unreachable".into())),
         json!({ "type": "remote_rows", "id": "r-1", "detail": "unreachable" }),
+    );
+    is(
+        FromScreen::listed(
+            "r-1".into(),
+            Ok(ListedBox {
+                rows: Vec::new(),
+                account: Some(account()),
+            }),
+        ),
+        json!({
+            "type": "remote_rows", "id": "r-1", "rows": [],
+            "account": { "user": "dev", "host_key_fingerprints": [account().host_key_fingerprints[0]] },
+        }),
     );
     is(
         FromScreen::AlertRules {
@@ -122,6 +129,51 @@ fn the_screen_publishes() {
             rules: AlertRules::default()
         }
     );
+}
+
+fn account() -> HostMachine {
+    HostMachine {
+        user: "dev".into(),
+        host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"a host key")],
+    }
+}
+
+/// The account a box was read as crosses with its rows and is read back
+/// with them; a hub before it reads the rows alone, and a screen before it
+/// names none (#2247).
+#[test]
+fn a_box_s_account_crosses_with_its_rows_and_older_peers_read_on() {
+    /// `FromScreen::RemoteRows` as a hub before the account has it.
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Before {
+        RemoteRows {
+            id: String,
+            #[serde(flatten)]
+            rows: RemoteRows,
+        },
+    }
+    let listed = ListedBox {
+        rows: Vec::new(),
+        account: Some(account()),
+    };
+    let newer = FromScreen::listed("r-1".into(), Ok(listed.clone()));
+    let framed = frame::encode(&newer, MAX_CONTROL_BYTES).unwrap();
+    let bytes = frame::read_bytes(&mut framed.as_slice(), MAX_CONTROL_BYTES).unwrap();
+    let Before::RemoteRows { id, rows } = serde_json::from_slice::<Before>(&bytes).unwrap();
+    assert_eq!((id.as_str(), rows), ("r-1", RemoteRows::Rows(Vec::new())));
+
+    let FromScreen::RemoteRows { rows, account, .. } = serde_json::from_slice(&bytes).unwrap()
+    else {
+        panic!("the rows of a box");
+    };
+    assert_eq!(rows.read_as(account), Ok(listed));
+    let older = json!({ "type": "remote_rows", "id": "r-1", "rows": [] });
+    let FromScreen::RemoteRows { rows, account, .. } = serde_json::from_value(older).unwrap()
+    else {
+        panic!("the rows of a box");
+    };
+    assert_eq!(rows.read_as(account), Ok(Vec::new().into()));
 }
 
 /// A hub before the alert rules reads them as a message it does not know.

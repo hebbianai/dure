@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::host::remote_box_tests::{REMOTE_BOX, rows_of, sessions_reaching};
-use crate::host::{LocalBox, RemoteBoxes, RemoteGateway};
+use crate::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
 use crate::layout::{RemoteHost, SessionPlacement, SidebarLayout};
 use crate::server::{CatalogSource as _, LocalSessions};
 use crate::test_hub::BOX_ID;
@@ -1043,8 +1043,8 @@ impl LocalBox for ThisBox {
 struct TheRemoteBox;
 
 impl RemoteBoxes for TheRemoteBox {
-    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        rows_of(&host.id)
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+        rows_of(&host.id).map(ListedBox::from)
     }
 
     fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
@@ -1243,6 +1243,7 @@ fn only_a_build_with_live_states_asks_what_recovery_does() {
 /// The chat agent `agent_id` as this box's catalog lists it.
 fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession {
     dure_hub_protocol::agent_chat::HubChatSession {
+        runs_on: None,
         agent_id: agent_id.into(),
         provider_id: "claude".into(),
         display_title: None,

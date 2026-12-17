@@ -109,6 +109,11 @@ pub struct ChatAgent {
     /// sends none: each agent it lists has a seat, whose title is drawn.
     #[serde(default, skip)]
     pub name: Option<String>,
+    /// The remote box the agent runs on, by its id in `remote_hosts`, as the
+    /// screen places it: where its project is (#2247). None on this
+    /// computer, from a backend's own records, and from an older screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
 }
 
 /// 화면이 내려보낸 배치 전체.
@@ -241,6 +246,7 @@ impl SidebarLayout {
                     // `server.rs` serves `AgentChatWatchV1` for every agent
                     // it lists.
                     watch: true,
+                    runs_on: agent.runs_on,
                 }
             })
             .collect()
@@ -588,6 +594,7 @@ mod tests {
                 }),
             }],
             chat_agents: vec![ChatAgent {
+                runs_on: None,
                 agent_id: "agent-2".into(),
                 backend_profile_id: "remote".into(),
                 provider_id: "codex".into(),
@@ -654,6 +661,7 @@ mod tests {
     fn placed_chat_agents_are_listed_and_found() {
         let state = LayoutState::default();
         let chat = |agent_id: &str| ChatAgent {
+            runs_on: None,
             agent_id: agent_id.to_string(),
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),
@@ -679,6 +687,32 @@ mod tests {
         );
         assert_eq!(state.find("agent-unplaced", Duration::ZERO), Ok(None));
         assert_eq!(state.find("agent-unknown", Duration::ZERO), Ok(None));
+    }
+
+    /// A chat agent the screen places on a remote box is listed as running
+    /// there, read from what the screen published, so a phone takes it as
+    /// that box's account's (#2247).
+    #[test]
+    fn a_chat_agent_on_a_remote_box_says_where_it_runs() {
+        let layout: SidebarLayout = serde_json::from_value(serde_json::json!({
+            "placements": {
+                "agent-1": { "desktop": "Workspace", "project": "api", "title": "On build", "order": 0 },
+            },
+            "desktop_order": ["Workspace"],
+            "chat_agents": [{
+                "agent_id": "agent-1", "backend_profile_id": "build-backend",
+                "provider_id": "claude", "runs_on": "build",
+            }],
+        }))
+        .unwrap();
+        let listed = layout.chat_sessions(layout.chat_agents.clone(), "this-laptop", "Laptop");
+        assert_eq!(listed[0].runs_on.as_deref(), Some("build"));
+        assert_eq!(listed[0].box_id, "this-laptop");
+        // What a hub keeps once the screen leaves still says it.
+        assert_eq!(
+            layout.kept().chat_agents[0].runs_on.as_deref(),
+            Some("build")
+        );
     }
 
     /// The screen names a row's Agent and its manager in the presentation it

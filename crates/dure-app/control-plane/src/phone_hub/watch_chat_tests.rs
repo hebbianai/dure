@@ -769,6 +769,7 @@ impl dure_phone_hub::host::ChatAgents for ChatList {
                 .0
                 .iter()
                 .map(|agent_id| dure_phone_hub::layout::ChatAgent {
+                    runs_on: None,
                     agent_id: agent_id.clone(),
                     backend_profile_id: "local".into(),
                     provider_id: OTHER.into(),

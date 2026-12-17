@@ -29,13 +29,13 @@ use dure_hub_protocol::conversation::{
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
 use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::alerts::AlertRules;
-use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry};
+use dure_phone_hub::catalog::HubCatalog;
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
 use dure_phone_hub::devices::DeviceRegistry;
-use dure_phone_hub::host::{LocalBox, NoAgentRecovery, NoUnplacedAgents};
+use dure_phone_hub::host::{ListedBox, LocalBox, NoAgentRecovery, NoUnplacedAgents};
 use dure_phone_hub::identity::DeviceToken;
 use dure_phone_hub::layout::SessionPlacement;
 use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreachable};
@@ -500,7 +500,7 @@ impl Answers for Quiet {
 
     fn answer(&self, _: &str, _: std::os::unix::net::UnixStream) {}
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         Err("it reaches nothing".into())
     }
 

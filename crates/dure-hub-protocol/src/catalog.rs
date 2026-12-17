@@ -9,6 +9,7 @@
 //! 이 파일의 요점이다.
 
 use crate::frame::{self, FrameError, MAX_CATALOG_BYTES};
+use crate::offer::HostMachine;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -475,6 +476,60 @@ pub struct HubCatalog {
     /// the desktop app that keeps the asks is there to answer it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// The remote boxes this computer read rows from for this catalog, each
+    /// with the account it reached the box as ([`HubBox`], #2247). Absent
+    /// from older computers; an older phone ignores it.
+    #[serde(
+        default,
+        deserialize_with = "readable_boxes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub boxes: Vec<HubBox>,
+}
+
+/// A remote box this computer read rows from, and the account it reached the
+/// box as to read them (#2247): the user it logged in as and the host keys it
+/// checked the box against, as `SHA256:` fingerprints.
+///
+/// A phone takes the box's sessions, and the chat agents that run on it
+/// ([`crate::agent_chat::HubChatSession::runs_on`]), as that account's: while
+/// that account's own hub answers, those rows are its. A computer says this
+/// only of its own rows, so the most it can hide is its own.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HubBox {
+    /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
+    pub box_id: String,
+    #[serde(flatten)]
+    pub account: HostMachine,
+}
+
+impl HubBox {
+    /// The box `box_id`, reached as `account`, when a phone can tell that
+    /// account from another's ([`HostMachine::flaw`]).
+    #[must_use]
+    pub fn checked(box_id: String, account: HostMachine) -> Option<Self> {
+        let named = Self { box_id, account };
+        named.is_well_formed().then_some(named)
+    }
+
+    fn is_well_formed(&self) -> bool {
+        !self.box_id.is_empty() && self.account.flaw().is_none()
+    }
+}
+
+/// [`HubCatalog::boxes`] as this build reads them: each box it can read and
+/// tell from another's account, in order. Any other is left out, so a box a
+/// newer computer words otherwise never costs the phone its whole catalog.
+fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let boxes = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(boxes
+        .into_iter()
+        .filter_map(|named| serde_json::from_value::<HubBox>(named).ok())
+        .filter(HubBox::is_well_formed)
+        .collect())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1118,7 +1173,69 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+            boxes: Vec::new(),
         }
+    }
+
+    fn account(user: &str) -> HostMachine {
+        HostMachine {
+            user: user.to_string(),
+            host_key_fingerprints: vec![crate::fingerprint::of_der(b"an ssh host key")],
+        }
+    }
+
+    /// The boxes a computer read rows from cross with their accounts, and
+    /// only when it read some: an older computer's catalog reads as none,
+    /// and an older phone ignores them (#2247).
+    #[test]
+    fn the_boxes_are_optional_both_ways() {
+        let older = encode(&catalog()).expect("encodes");
+        assert!(read(&mut older.as_slice()).expect("reads").boxes.is_empty());
+        let wire = serde_json::to_value(catalog()).expect("to value");
+        assert!(wire.get("boxes").is_none());
+
+        let mut current = catalog();
+        current.boxes = vec![HubBox::checked("box-2".into(), account("dev")).expect("well formed")];
+        let framed = encode(&current).expect("encodes");
+        assert_eq!(read(&mut framed.as_slice()).expect("reads"), current);
+        assert_eq!(
+            serde_json::to_value(&current).expect("to value")["boxes"],
+            serde_json::json!([{
+                "box_id": "box-2",
+                "user": "dev",
+                "host_key_fingerprints": [crate::fingerprint::of_der(b"an ssh host key")],
+            }])
+        );
+    }
+
+    /// A box this build can't read, or whose account it can't tell from
+    /// another's, is left out, and the catalog still reads: a later computer
+    /// may say more of a box (#2247).
+    #[test]
+    fn a_box_this_build_cannot_tell_apart_is_left_out() {
+        let mut wire = serde_json::to_value(catalog()).expect("to value");
+        let good = serde_json::json!({
+            "box_id": "box-2",
+            "user": "dev",
+            "host_key_fingerprints": [crate::fingerprint::of_der(b"an ssh host key")],
+            "a_later_field": { "any": "shape" },
+        });
+        let mut no_user = good.clone();
+        no_user["user"] = "".into();
+        let mut raw_key = good.clone();
+        raw_key["host_key_fingerprints"] = serde_json::json!(["ssh-ed25519 AAAAC3Nza"]);
+        let mut no_box = good.clone();
+        no_box["box_id"] = "".into();
+        wire["boxes"] = serde_json::json!([no_user, good, raw_key, 7, no_box]);
+        let framed = frame::encode(&wire, MAX_CATALOG_BYTES).expect("encodes");
+        let read = read(&mut framed.as_slice()).expect("the catalog still reads");
+        assert_eq!(
+            read.boxes,
+            vec![HubBox::checked("box-2".into(), account("dev")).expect("well formed")]
+        );
+        assert_eq!(read.sessions, catalog().sessions);
+        assert_eq!(HubBox::checked("box-2".into(), account("")), None);
+        assert_eq!(HubBox::checked(String::new(), account("dev")), None);
     }
 
     #[test]

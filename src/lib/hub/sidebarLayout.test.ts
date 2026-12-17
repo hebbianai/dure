@@ -267,6 +267,80 @@ describe("buildSidebarLayout", () => {
 		]);
 	});
 
+	it("lists the Host a chat-owned agent runs on, and names it as where the agent runs", () => {
+		const host = {
+			id: "build",
+			name: "Build box",
+			host: "build.test",
+			port: 22,
+			user: "dev",
+			auth: "key" as const,
+			keyPath: "~/.ssh/id_ed25519",
+		};
+		const onHost = chatOwnedAgent({
+			id: "agent-on-build",
+			provider: "claude",
+			interactionProfile: {
+				kind: "structured_protocol",
+				backendProfileId: "build-backend",
+			},
+		});
+		const here = chatOwnedAgent({
+			id: "agent-here",
+			provider: "codex",
+			interactionProfile: { kind: "structured_protocol", backendProfileId: "local" },
+		});
+		const layout = buildSidebarLayout(
+			[desktop("d1", "Workspace")],
+			[
+				space("d1", "api", undefined, {
+					chatAgent: onHost,
+					hostId: "build",
+					title: "On the build box",
+				}),
+				space("d1", "dure", undefined, { chatAgent: here, title: "Here" }),
+			],
+			[],
+			[host],
+		);
+		// The Host is listed though no terminal session of its own is seated.
+		expect(layout.remote_hosts).toEqual([
+			expect.objectContaining({ id: "build", user: "dev" }),
+		]);
+		expect(layout.chat_agents).toEqual([
+			{
+				agent_id: "agent-on-build",
+				backend_profile_id: "build-backend",
+				provider_id: "claude",
+				runs_on: "build",
+			},
+			{ agent_id: "agent-here", backend_profile_id: "local", provider_id: "codex" },
+		]);
+	});
+
+	it("names no Host for a chat-owned agent whose Host this computer does not have", () => {
+		const onHost = chatOwnedAgent({
+			id: "agent-on-gone",
+			provider: "claude",
+			interactionProfile: {
+				kind: "structured_protocol",
+				backendProfileId: "gone-backend",
+			},
+		});
+		const layout = buildSidebarLayout(
+			[desktop("d1", "Workspace")],
+			[space("d1", "api", undefined, { chatAgent: onHost, hostId: "gone", title: "x" })],
+		);
+		expect(layout.remote_hosts).toEqual([]);
+		expect(layout.chat_agents).toEqual([
+			{
+				agent_id: "agent-on-gone",
+				backend_profile_id: "gone-backend",
+				provider_id: "claude",
+			},
+		]);
+	});
+
 	it("a terminal agent has no chat identity", () => {
 		expect(chatOwnedAgent({ id: "agent-1", provider: "claude" })).toBeUndefined();
 	});

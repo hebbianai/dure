@@ -6,8 +6,8 @@ use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
 };
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
-use dure_phone_hub::catalog::HubCatalogEntry;
 use dure_phone_hub::devices::DeviceRegistry;
+use dure_phone_hub::host::ListedBox;
 use dure_phone_hub::identity;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::push::{Answer, PushHttp, SignedRequest, Unreachable};
@@ -780,7 +780,7 @@ impl screen_link::screen::Answers for Watching {
         let _ = std::io::Read::read(&mut stream, &mut [0]);
     }
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         Err("it reaches nothing".into())
     }
 
@@ -924,7 +924,7 @@ impl screen_link::screen::Answers for Reaching {
         screen_link::chats::answer_request(stream, self);
     }
 
-    fn remote_rows(&self, host_id: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, host_id: &str, _: Duration) -> Result<ListedBox, String> {
         let row = json!({
             "session_id": "far-session", "session_name": null, "workspace_id": "w",
             "session_class": "standalone", "lifecycle": "ready", "provider_id": "shell",
@@ -932,7 +932,7 @@ impl screen_link::screen::Answers for Reaching {
             "host_instance_id": "h", "terminal_epoch": "t", "capabilities": [],
             "box_id": host_id, "box_label": "Gate",
         });
-        Ok(vec![serde_json::from_value(row).unwrap()])
+        Ok(vec![serde_json::from_value(row).unwrap()].into())
     }
 
     fn terminal_widths(&self, _: Snapshot) {}
@@ -1348,7 +1348,7 @@ impl screen_link::screen::Answers for ChangeLists {
         });
     }
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         Err("this screen answers the change list only".to_string())
     }
 

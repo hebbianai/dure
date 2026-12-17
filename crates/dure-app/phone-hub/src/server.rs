@@ -19,12 +19,14 @@
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
 use super::agent_setting;
-use super::catalog::{self, HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
+use super::catalog::{
+    self, HUB_CATALOG_VERSION, HubBox, HubCatalog, HubCatalogEntry, UnreachableBox,
+};
 use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
-use super::host::{ChatAgents, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
+use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
 use super::identity::HubCertificate;
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
@@ -1104,6 +1106,7 @@ impl CatalogSource for LocalSessions {
             );
             let shown = names.as_ref().unwrap_or(&layout);
             let mut catalog = HubCatalog {
+                boxes: Vec::new(),
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 layout: layout.to_catalog_layout(),
@@ -1166,12 +1169,17 @@ impl CatalogSource for LocalSessions {
                 }));
             for (host, task) in remote {
                 match task.join() {
-                    Ok(Ok(mut rows)) => {
+                    Ok(Ok(ListedBox { mut rows, account })) => {
                         rows.iter_mut().for_each(|row| {
                             shown.present(row);
                             row.paste_images = takes_pastes;
                         });
                         catalog.sessions.extend(rows);
+                        // The account the rows were read as: a phone that holds
+                        // that account's own hub takes them as its (#2247).
+                        catalog.boxes.extend(
+                            account.and_then(|account| HubBox::checked(host.id.clone(), account)),
+                        );
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
                         box_id: host.id.clone(),
@@ -1587,6 +1595,7 @@ mod tests {
 
     fn empty_catalog() -> Arc<dyn CatalogSource> {
         Arc::new(FixedCatalog(HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -1634,11 +1643,7 @@ mod tests {
     }
 
     impl RemoteBoxes for OnlyChats {
-        fn catalog(
-            &self,
-            _: &RemoteHost,
-            _: std::time::Duration,
-        ) -> Result<Vec<HubCatalogEntry>, String> {
+        fn catalog(&self, _: &RemoteHost, _: std::time::Duration) -> Result<ListedBox, String> {
             unreachable!("the layout names no remote box")
         }
 
@@ -1649,6 +1654,7 @@ mod tests {
 
     fn chat(agent_id: &str, name: Option<&str>) -> ChatAgent {
         ChatAgent {
+            runs_on: None,
             agent_id: agent_id.into(),
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),

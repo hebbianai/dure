@@ -365,6 +365,7 @@ mod tests {
         let kept = KeptLayout::open(&directory);
         let mut layout = seated("Fix the build", "working");
         layout.chat_agents = vec![ChatAgent {
+            runs_on: None,
             agent_id: "agent-2".into(),
             backend_profile_id: "remote".into(),
             provider_id: "codex".into(),

@@ -4,7 +4,7 @@
 //! says so, and once the script runs out it repeats its last answer.
 
 use super::*;
-use crate::host::remote_box_tests::{REMOTE_BOX, rows_of};
+use crate::host::remote_box_tests::{REMOTE_BOX, remote_account, rows_of};
 use crate::layout::SshAccess;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 /// Long enough for any refresh the test has released to land.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-type Rows = Result<Vec<HubCatalogEntry>, String>;
+type Rows = Result<ListedBox, String>;
 
 /// A box whose asks take scripted answers, each one when the test releases it.
 #[derive(Default)]
@@ -94,13 +94,19 @@ fn host() -> RemoteHost {
 fn rows(session_id: &str) -> Rows {
     let mut row = rows_of(REMOTE_BOX).unwrap().remove(0);
     row.session_id = session_id.to_string();
-    Ok(vec![row])
+    Ok(vec![row].into())
 }
 
 fn rows_named(answer: &Rows) -> Vec<String> {
     answer
         .as_ref()
-        .map(|rows| rows.iter().map(|row| row.session_id.clone()).collect())
+        .map(|listed| {
+            listed
+                .rows
+                .iter()
+                .map(|row| row.session_id.clone())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -165,6 +171,41 @@ fn a_slow_refresh_serves_the_last_rows_and_finishes_on_its_own() {
 
     release.send(()).unwrap();
     until_rows(&remote_rows, "second");
+}
+
+/// The account a box's rows were read as stays with them: a catalog served
+/// from the last answer, while a refresh is out, names the account those
+/// rows were read as, and the next names the one the refresh read (#2247).
+#[test]
+fn rows_served_from_the_last_answer_keep_the_account_they_were_read_as() {
+    let remote = Arc::new(Scripted::default());
+    let remote_rows = remembering(&remote, TIMING);
+    let read_as = |user: &str| {
+        let mut listed = rows("first").unwrap();
+        listed.account = Some(dure_hub_protocol::offer::HostMachine {
+            user: user.to_string(),
+            ..remote_account()
+        });
+        Ok(listed)
+    };
+    remote.answers(read_as("dev"));
+    let account = |answer: Rows| answer.unwrap().account.map(|account| account.user);
+    assert_eq!(
+        account(remote_rows.catalog(&host(), PATIENCE)),
+        Some("dev".into())
+    );
+
+    let release = remote.answers_when_released(read_as("ops"));
+    assert_eq!(
+        account(remote_rows.catalog(&host(), PATIENCE)),
+        Some("dev".into())
+    );
+    remote.asked(2);
+    release.send(()).unwrap();
+    let until = Instant::now() + PATIENCE;
+    while account(remote_rows.catalog(&host(), PATIENCE)) != Some("ops".into()) {
+        assert!(Instant::now() < until, "the refresh's account never came");
+    }
 }
 
 /// Catalogs that come at once share one ask of the box.

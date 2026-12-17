@@ -884,10 +884,11 @@ fn list_remote_sessions(
 pub(crate) fn hub_remote_catalog(
     host: &dure_phone_hub::layout::RemoteHost,
     within: Duration,
-) -> Result<Vec<RemoteCatalogSession>, String> {
+) -> Result<(Vec<RemoteCatalogSession>, dure_hub_protocol::offer::HostMachine), String> {
     let until = Instant::now() + within;
     let target = hub_remote_target(host)?;
-    list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))
+    let sessions = list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))?;
+    Ok((sessions, target.account()))
 }
 
 /// Asks a box the hub can reach what version control says about one session.

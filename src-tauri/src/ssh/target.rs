@@ -27,6 +27,16 @@ impl SshTargetRequest {
         Ok(())
     }
 
+    /// The account this target reaches: the user it logs in as and the host
+    /// keys it checks the machine against. A phone tells that account's rows
+    /// from another machine's by it (#2247).
+    pub(crate) fn account(&self) -> dure_hub_protocol::offer::HostMachine {
+        dure_hub_protocol::offer::HostMachine {
+            user: self.user.clone(),
+            host_key_fingerprints: self.host_key_fingerprints.clone(),
+        }
+    }
+
     pub(crate) fn checkout_options(&self) -> Result<super::SshOptions, String> {
         self.validate()?;
         Ok(self.ssh_options())

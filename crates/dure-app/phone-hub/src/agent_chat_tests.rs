@@ -354,6 +354,7 @@ fn layout() -> Arc<LayoutState> {
         )]),
         desktop_order: vec!["Workspace".to_string()],
         chat_agents: vec![ChatAgent {
+            runs_on: None,
             agent_id: "agent-1".to_string(),
             backend_profile_id: "local".to_string(),
             provider_id: "claude".to_string(),

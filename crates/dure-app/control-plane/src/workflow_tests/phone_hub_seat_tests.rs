@@ -88,6 +88,7 @@ async fn a_terminal_agent_is_named_by_its_current_session_with_its_project_and_l
         workspace_id: "workspace-worker".into(),
     };
     let unknown_chat = dure_phone_hub::layout::ChatAgent {
+        runs_on: None,
         agent_id: "agent-nobody".into(),
         backend_profile_id: "local".into(),
         provider_id: "claude".into(),
@@ -268,6 +269,7 @@ async fn an_agent_in_a_bootstrap_project_is_listed_under_its_repositorys_folder(
             .await
             .unwrap();
         chats.push(dure_phone_hub::layout::ChatAgent {
+            runs_on: None,
             agent_id: agent.into(),
             backend_profile_id: "local".into(),
             provider_id: "claude".into(),
