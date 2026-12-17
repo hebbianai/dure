@@ -236,6 +236,8 @@ pub(crate) struct WindowsProviderPreflight {
     command: String,
     ready: bool,
     status: &'static str,
+    /// Can quote a shell's or a CLI's own output, and the app shows it.
+    #[serde(serialize_with = "dure_team::redact::serialize_redacted")]
     message: String,
     shell: String,
     cwd: String,
