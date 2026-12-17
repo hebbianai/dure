@@ -56,6 +56,14 @@ pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
     Ok((listed, truncated))
 }
 
+/// One live process's entry in the process table, by pid: what `ps -p` reads,
+/// for a process of any user, so none of the rest of it is taken as readable.
+/// `None` when the table has no such process or it is a zombie.
+#[cfg(target_os = "macos")]
+pub(crate) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState>> {
+    imp::table_state(pid)
+}
+
 /// What `ps -o command=` shows for one of the person's live processes: its
 /// arguments joined by spaces. `None` for a process this user can't read, one
 /// without arguments, or one that exited.
@@ -81,6 +89,7 @@ mod imp {
     const E_PPID: usize = 560;
     const E_PGID: usize = 564;
     const E_TPGID: usize = 576;
+    const SSTOP: u8 = 4;
     const SZOMB: u8 = 5;
     /// The largest process table read: about fifty thousand processes.
     const MAX_TABLE_BYTES: usize = 32 * 1024 * 1024;
@@ -97,6 +106,41 @@ mod imp {
             .filter(|process| process.pid != 0)
             .take(limit)
             .collect())
+    }
+
+    pub(super) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState>> {
+        let asked = libc::c_int::try_from(pid).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "process id is out of range")
+        })?;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, asked];
+        let mut entry = [0_u8; KINFO_PROC_BYTES];
+        let mut size = entry.len();
+        // SAFETY: `size` is the length of `entry`, which the call writes at
+        // most `size` bytes into and then sets `size` to: one entry, or none.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                entry.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if size != KINFO_PROC_BYTES {
+            return Ok(None);
+        }
+        Ok(listed(&entry)
+            .filter(|process| process.pid == pid && !process.zombie)
+            .map(|process| crate::os::ProcessState {
+                start_time: process.start_time,
+                stopped: entry[P_STAT] == SSTOP,
+                zombie: false,
+                inspectable: false,
+            }))
     }
 
     fn read_table() -> io::Result<Vec<u8>> {
