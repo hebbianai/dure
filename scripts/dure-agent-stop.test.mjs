@@ -140,7 +140,15 @@ describe("a plain dure stop", () => {
     expect(report).toMatchObject({ ok: false, error: { code: "agent_stop_unchecked", cause: "backend_transport_unavailable" } });
     expect(f.app).toEqual([]);
 
-    // The commands still name the Agent and the backend that the list gave.
+    // A name alone gets no command: the app could take it for another Agent,
+    // such as the one it lists on another backend.
+    for (const f of [fixture(), fixture({ agents: [listed("agent-here", "local")] })]) {
+      const unnamed = await f.collect("lead", { resolveBackend, backendId: "devbox" });
+      expect(unnamed).not.toHaveProperty("next");
+      expect(formatAgentStopReport(unnamed, "lead")).toContain("use its exact Agent ID with dure stop --keep or dure remove.");
+      expect(f.app).toEqual([]);
+    }
+    // The commands name the Agent and the backend that the list gave.
     const known = await fixture({ agents: [listed("agent-new", "devbox")] }).collect("lead", { resolveBackend });
     expect(known.next).toEqual({ keep: ["stop", "agent-new", "--keep", "--backend", "devbox"],
       remove: ["remove", "agent-new", "--backend", "devbox", "--yes"] });
@@ -218,6 +226,9 @@ describe("dure stop acts on the one Agent it checked", () => {
     const shown = fixture({ agents, panes: [savedPane("pane-lead", { agentId: "agent-lead" })] });
     expect(await shown.collect("lead", { ...mode, targetPanelId: "pane-lead" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
     expect(shown.placed).toEqual(["local"]);
+    // The app's own way to name an Agent that has no pane.
+    expect(await fixture({ agents }).collect("lead", { ...mode, targetPanelId: "agent:agent-lead" }))
+      .toMatchObject({ ok: true, agent: { id: "agent-lead" } });
   });
 
   it.each(modes)("refuses a %s stop when the pane shows another Agent or isn't listed", async (_mode, mode) => {
@@ -226,13 +237,37 @@ describe("dure stop acts on the one Agent it checked", () => {
     for (const targetPanelId of ["pane-other", "pane-unknown"]) {
       expect(await f.collect("lead", { ...mode, targetPanelId })).toMatchObject({ ok: false, error: { code: "agent_not_in_pane" } });
     }
-    expect([f.app, f.operations()]).toEqual([[], []]);
+    // Nor does --backend turn a pane's Agent into another one of its name.
+    const twins = fixture({ agents: [listed("agent-lead", "local"), listed("agent-there", "devbox")],
+      panes: [savedPane("pane-there", { agentId: "agent-there" })] });
+    for (const targetPanelId of ["pane-there", "agent:agent-there"]) {
+      expect(await twins.collect("lead", { ...mode, targetPanelId, backendId: "local" }))
+        .toMatchObject({ ok: false, error: { code: "agent_on_other_backend" } });
+    }
+    expect([f.app, f.operations(), twins.app, twins.operations()]).toEqual([[], [], [], []]);
+    // A pane that followed its conversation keeps its ID and shows another Agent.
+    const moved = fixture({ agents: [listed("agent-lead", "local"), listed("agent-old", "local", "old")],
+      panes: [savedPane("agent:agent-old", { agentId: "agent-lead" })] });
+    expect(await moved.collect("lead", { ...mode, targetPanelId: "agent:agent-old" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+    expect(await moved.collect("agent-old", { ...mode, targetPanelId: "agent:agent-old" }))
+      .toMatchObject({ ok: false, error: { code: "agent_not_in_pane" } });
   });
 
   it.each(modes)("takes a %s stop of a Run on --backend that shares its name with an Agent listed elsewhere", async (_mode, mode) => {
-    const f = fixture({ agents: [listed("agent-here", "local")] });
-    expect(await f.collect("lead", { ...mode, backendId: "devbox" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
-    expect(f.placed[0]).toBe("devbox");
+    for (const agents of [[listed("agent-here", "local")], [listed("agent-here", "local"), listed("agent-there", "vm-2")]]) {
+      const f = fixture({ agents });
+      expect(await f.collect("lead", { ...mode, backendId: "devbox" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
+      expect(f.placed[0]).toBe("devbox");
+      expect(await fixture({ agents, runs: [] }).collect("lead", { ...mode, backendId: "devbox" })).toMatchObject({ ok: false,
+        error: { code: agents.length === 1 ? "agent_on_other_backend" : "run_selector_ambiguous" } });
+    }
+    // An exact ID means that Agent, and no Run that has the ID for a name.
+    const namesake = fixture({ agents: [listed("agent-here", "local")], runs: [{ ...run, name: "agent-here" }] });
+    expect(await namesake.collect("agent-here", { ...mode, backendId: "devbox" }))
+      .toMatchObject({ ok: false, error: { code: "agent_on_other_backend" } });
+    // Also by its exact ID, when the list names only the Host it is on.
+    const hostOnly = fixture({ agents: [listed("agent-lead", undefined)] });
+    expect(await hostOnly.collect("agent-lead", { ...mode, backendId: "devbox" })).toMatchObject({ ok: true, agent: { id: "agent-lead" } });
   });
 
   it.each(modes)("refuses a %s stop by name while the app's list can't be read in full", async (_mode, mode) => {

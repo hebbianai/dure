@@ -3,7 +3,7 @@ import { CHAT_INPUT_TRACKING, MESSAGE_NOT_STORED, queryTrackedMessage, readMessa
 import { chatInputObserver, chatInputOutcome } from "./chat-input-tracking.mjs";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { matchingAgents } from "./client-registry.mjs";
+import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import {
   backendObservesRunConversations,
   collectAgentSpawnQuery,
@@ -162,8 +162,7 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
   if (matches.length > 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
   const binding = matches[0]?.runtimeBinding;
   if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
-    const source = backend?.profile?.transport.kind === "ssh" ? "ssh" : "local";
-    if (binding.source !== source || binding.hostId !== (source === "ssh" ? backend.profile.id : "local")) {
+    if (agentPlacement(matches[0]) !== backendProfileId(backend)) {
       invalid("Select the binding's exact backend with --backend, or use an explicit session ID and --workspace.");
     }
     return { sessionId: binding.sessionId, workspaceId: binding.workspaceId };
