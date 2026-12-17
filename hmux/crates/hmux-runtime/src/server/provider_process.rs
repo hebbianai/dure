@@ -16,6 +16,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const DIRECT_CHILD_KILL_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+/// How long the exit watch waits before it looks again at a stopped provider.
+/// macOS answers a blocking wait for an exit as soon as the child stops, and
+/// answers again at once for as long as it stays stopped, so the watch looks
+/// again on time instead of ending there or spinning (hebbianai/dure#2378).
+const STOPPED_PROVIDER_EXIT_RECHECK: Duration = Duration::from_millis(100);
 
 pub(crate) struct ProviderCompletion {
     pub(crate) status: ExitStatus,
@@ -224,14 +229,22 @@ fn raise_on_direct_child_exit(process_id: u32, wake: Arc<ProviderWake>) -> io::R
     thread::Builder::new()
         .name("hmux-exit-watch".to_owned())
         .spawn(move || {
-            while let Ok(false) = wait_for_direct_child_exit(process_id, 0) {}
+            // The blocking wait returns without an exit only for a provider
+            // that is stopped, such as one an idle-retirement check froze.
+            // Ending the watch there left a later exit unseen, so the provider
+            // stayed unreaped under a Host that still said it was ready.
+            while let Ok(false) = wait_for_direct_child_exit(process_id, 0) {
+                thread::sleep(STOPPED_PROVIDER_EXIT_RECHECK);
+            }
             wake.raise();
         })
         .map(drop)
 }
 
 /// `waitid` for the direct child's exit with `options` beside WEXITED and
-/// WNOWAIT: WNOHANG to look, 0 to block until it exits.
+/// WNOWAIT: WNOHANG to look, 0 to block until it exits or, on macOS, stops.
+/// `true` only for an exit: macOS also answers WEXITED for a stopped child,
+/// with CLD_STOPPED, and a stopped provider still runs.
 fn wait_for_direct_child_exit(process_id: u32, options: libc::c_int) -> io::Result<bool> {
     let process_id = libc::id_t::try_from(process_id)
         .map_err(|_| io::Error::other("provider process id is out of range"))?;
@@ -250,8 +263,13 @@ fn wait_for_direct_child_exit(process_id: u32, options: libc::c_int) -> io::Resu
         };
         if result == 0 {
             // SAFETY: a successful waitid initialized siginfo_t. A zero PID is
-            // the specified WNOHANG result when the child has not exited.
-            return Ok(unsafe { info.si_pid() } != 0);
+            // the specified WNOHANG result when the child has nothing to report.
+            let reported = unsafe { info.si_pid() } != 0;
+            return Ok(reported
+                && matches!(
+                    info.si_code,
+                    libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+                ));
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::Interrupted {
@@ -642,6 +660,9 @@ mod tests {
     /// worker thread. Returns once the wait has made its first round and gone
     /// to sleep.
     struct SleepingProviderWait {
+        provider: libc::pid_t,
+        /// The Host's termination lock, which the wait takes for each round.
+        termination_transition: Arc<Mutex<()>>,
         wake: Arc<ProviderWake>,
         stop: ProviderStopSender,
         completion: mpsc::Receiver<Result<ProviderCompletion>>,
@@ -664,6 +685,7 @@ mod tests {
                 });
             }
             let child = command.spawn().unwrap();
+            let provider = libc::pid_t::try_from(child.id()).unwrap();
             let session = OwnedProcessSession::new(child.id()).unwrap();
             let mut child: Box<dyn portable_pty::Child + Send + Sync> =
                 Box::new(ReapingKillChild {
@@ -684,6 +706,8 @@ mod tests {
             let wake = Arc::new(ProviderWake::default());
             let (stop, termination_rx) = provider_stop_channel(&wake);
             let worker_wake = Arc::clone(&wake);
+            let termination_transition = Arc::new(Mutex::new(()));
+            let worker_transition = Arc::clone(&termination_transition);
             let (completion_tx, completion) = mpsc::sync_channel(1);
             let worker = thread::spawn(move || {
                 let pty_master = Mutex::new(pair.master);
@@ -692,7 +716,7 @@ mod tests {
                     &termination_rx,
                     session,
                     ProviderProcessControl::new(
-                        &Mutex::new(()),
+                        &worker_transition,
                         &AtomicBool::new(false),
                         &pty_master,
                         &worker_wake,
@@ -700,19 +724,61 @@ mod tests {
                 );
                 completion_tx.send(result).unwrap();
             });
+            let wait = Self {
+                provider,
+                termination_transition,
+                wake,
+                stop,
+                completion,
+                worker,
+            };
+            wait.until_asleep();
+            wait
+        }
+
+        /// Returns once the wait has finished its round and gone to sleep.
+        fn until_asleep(&self) {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !wake.asleep.load(Ordering::Acquire) {
+            while !self.wake.asleep.load(Ordering::Acquire) {
                 assert!(
                     Instant::now() < deadline,
                     "the provider wait never went to sleep"
                 );
                 thread::sleep(Duration::from_millis(1));
             }
-            Self {
-                wake,
-                stop,
-                completion,
-                worker,
+        }
+
+        fn signal_provider(&self, signal: libc::c_int) {
+            // SAFETY: the provider is this fixture's own unreaped child, so its
+            // id still names it.
+            assert_eq!(unsafe { libc::kill(self.provider, signal) }, 0);
+        }
+
+        /// Stops the provider and returns once the kernel reports it stopped.
+        fn stop_provider(&self) {
+            self.signal_provider(libc::SIGSTOP);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                // SAFETY: siginfo_t is plain C data that waitid fills in.
+                // WNOWAIT leaves the stop report for the wait under test.
+                let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+                let reported = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        libc::id_t::try_from(self.provider).unwrap(),
+                        &mut info,
+                        libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG,
+                    )
+                };
+                // SAFETY: waitid succeeded, so it initialized siginfo_t.
+                if reported == 0
+                    && unsafe { info.si_pid() } == self.provider
+                    && info.si_code == libc::CLD_STOPPED
+                {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "the provider never stopped");
+                thread::sleep(Duration::from_millis(1));
             }
         }
 
@@ -754,6 +820,52 @@ mod tests {
             .unwrap();
 
         assert!(wait.finish().terminated);
+    }
+
+    /// The Host's idle-retirement check freezes the provider and resumes it
+    /// while it holds the termination lock. macOS reports that stop to the
+    /// exit watch, which used to end there, so a later exit went unseen and
+    /// the provider stayed unreaped under a Host that said it was ready
+    /// (hebbianai/dure#2378).
+    #[test]
+    fn a_provider_stopped_and_resumed_under_the_termination_lock_is_seen_to_exit() {
+        let wait = SleepingProviderWait::start();
+        {
+            let _transition = wait.termination_transition.lock().unwrap();
+            wait.stop_provider();
+            // Long enough for a watch that took the stop for an exit to end.
+            thread::sleep(Duration::from_millis(300));
+            wait.signal_provider(libc::SIGCONT);
+        }
+        // A wait the stop woke looks again, finds a running provider and
+        // sleeps; only the exit watch can wake it for the exit below.
+        wait.until_asleep();
+        wait.signal_provider(libc::SIGKILL);
+
+        assert!(!wait.finish().terminated);
+    }
+
+    /// A provider that something outside the Host stopped still runs, so the
+    /// Host neither ends its session nor publishes an exit.
+    #[test]
+    fn a_stopped_provider_is_not_taken_for_an_exited_one() {
+        let wait = SleepingProviderWait::start();
+        wait.stop_provider();
+        let while_stopped = wait.completion.recv_timeout(Duration::from_millis(500));
+        let generation_while_stopped =
+            exact_local_process_generation(u32::try_from(wait.provider).unwrap());
+        if while_stopped.is_ok() {
+            wait.worker.join().unwrap();
+            panic!("the provider wait ended a stopped provider: {generation_while_stopped:?}");
+        }
+        wait.signal_provider(libc::SIGCONT);
+        wait.signal_provider(libc::SIGKILL);
+
+        assert!(
+            generation_while_stopped.is_ok(),
+            "the stopped provider did not survive: {generation_while_stopped:?}"
+        );
+        assert!(!wait.finish().terminated);
     }
 
     #[test]

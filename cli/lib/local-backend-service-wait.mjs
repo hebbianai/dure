@@ -4,25 +4,40 @@
  * open or migrate its store (#1976), so the wait lasts until 4 s after that
  * process was last seen running, and 15 s in all. One that exits because
  * another process holds its generation leaves that owner 4 s to answer. The
- * app gives `dure backend activate` 30 s in all.
+ * app gives `dure backend activate` 30 s in all. A serve that exits with the
+ * generation-running status (#2119) lost to a live owner that may still be
+ * migrating, so it waits the full 15 s, as it would for a running process.
  */
+import { readFileSync } from "node:fs";
+
 export const SERVICE_POLL_MS = 40;
 const EXITED_SERVICE_READY_MS = 4_000;
 const SERVICE_READY_MS = 15_000;
+/** What `dure-control-plane serve` exits with when its generation already
+ * runs under another process. dure-app-protocol embeds the same integer. */
+const GENERATION_RUNNING_STATUS = JSON.parse(
+  readFileSync(new URL("./service-generation-running-status.json", import.meta.url), "utf8"),
+);
 
 export function wait(durationMs) {
   return new Promise((resolve) => setTimeout(resolve, durationMs));
 }
 
-/** `{ running }` for a spawned `child`: whether its process still runs. */
+/** `{ running, exitStatus }` for a spawned `child`: whether its process still
+ * runs, and the status it exited with (null while it runs or if it never
+ * started). */
 export function startedProcess(child) {
   let running = true;
+  let exitStatus = null;
   const stopped = () => {
     running = false;
   };
   child.on("error", stopped);
-  child.on("exit", stopped);
-  return { running: () => running };
+  child.on("exit", (code) => {
+    stopped();
+    exitStatus = code;
+  });
+  return { exitStatus: () => exitStatus, running: () => running };
 }
 
 /** What `observe` returns once it returns a service, or null when the one
@@ -34,6 +49,7 @@ export async function untilServiceReady(
 ) {
   const startedAtMs = now();
   let runningAtMs = startedAtMs;
+  const ownerHeld = () => started.exitStatus?.() === GENERATION_RUNNING_STATUS;
   for (;;) {
     await sleep(SERVICE_POLL_MS);
     if (started.running()) runningAtMs = now();
@@ -41,8 +57,8 @@ export async function untilServiceReady(
     if (service) return service;
     const nowMs = now();
     if (
-      nowMs - runningAtMs >= EXITED_SERVICE_READY_MS ||
-      nowMs - startedAtMs >= SERVICE_READY_MS
+      nowMs - startedAtMs >= SERVICE_READY_MS ||
+      (!ownerHeld() && nowMs - runningAtMs >= EXITED_SERVICE_READY_MS)
     ) {
       return null;
     }
