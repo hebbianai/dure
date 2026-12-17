@@ -6,12 +6,12 @@ use super::screen::{self, Answers, AttachError, Attachment, Dial, Ended};
 use super::wire::{self, Detached, Greeting, Refusal, Stream};
 use super::*;
 use crate::alerts::AlertRules;
+use crate::host::ListedBox;
 use crate::layout::{LayoutState, SidebarLayout};
 use crate::roundtrip::Deliver;
 use crate::ssh_key_asks::{KeyAnswers, KeyAskState};
 use crate::start_agent::LaunchOfferState;
 use crate::terminal_width::{Observation, Route, Snapshot, TerminalWidths};
-use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::{
@@ -280,7 +280,7 @@ impl<F: Fn(UnixStream) + Send + Sync + 'static> Answers for Answering<F> {
         (self.answer)(stream);
     }
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         panic!("no test of the link itself lists a remote box")
     }
 
@@ -511,7 +511,7 @@ impl Answers for KeyScreen {
         });
     }
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         panic!("no remote box is listed")
     }
 

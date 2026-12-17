@@ -6,10 +6,9 @@
 //! views (`desktop_host`).
 
 use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
-use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::ChatBackend;
-use dure_phone_hub::host::RemoteBoxes;
+use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
 use dure_phone_hub::screen_link::{chats, key_asks, remote_boxes, wire};
@@ -82,7 +81,7 @@ impl Answers for ScreenAnswers {
         }
     }
 
-    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
         remembered_boxes().catalog(&self.remote_host(host_id)?, within)
     }
 

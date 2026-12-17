@@ -3639,12 +3639,14 @@ mod tests {
     #[test]
     fn a_chat_owned_agent_is_listed_as_a_chat_row() {
         let catalog = dure_hub_protocol::catalog::HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),
             layout: None,
             push_registration: None,
             chat_sessions: vec![dure_hub_protocol::agent_chat::HubChatSession {
+                runs_on: None,
                 agent_id: "agent-1".into(),
                 provider_id: "claude".into(),
                 display_title: Some("Fix the build".into()),
@@ -3682,6 +3684,7 @@ mod tests {
     fn a_computer_that_serves_newer_phone_features_says_so() {
         use dure_hub_protocol::hello::{HubHelloAck, HUB_HELLO_VERSION, NEWEST_PHONE_FEATURE};
         let catalog = dure_hub_protocol::catalog::HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: Vec::new(),
             unreachable: Vec::new(),
@@ -3769,6 +3772,7 @@ mod tests {
             occurred_unix_ms: "1700000000000".into(),
         };
         let catalog = dure_hub_protocol::catalog::HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: vec![HubCatalogEntry {
                 session_id: "session-1".into(),
@@ -3803,6 +3807,7 @@ mod tests {
             layout: None,
             push_registration: None,
             chat_sessions: vec![dure_hub_protocol::agent_chat::HubChatSession {
+                runs_on: None,
                 agent_id: "agent-chat".into(),
                 provider_id: "claude".into(),
                 display_title: None,

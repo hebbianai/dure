@@ -26,7 +26,7 @@ use hmux_client::SessionDescriptor;
 // 알아야 하고, 프로토콜 크레이트는 그것을 알지 않는다.
 use dure_hub_protocol::catalog::SessionFailureSummary;
 pub use dure_hub_protocol::catalog::{
-    HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox, encode,
+    HUB_CATALOG_VERSION, HubBox, HubCatalog, HubCatalogEntry, UnreachableBox, encode,
 };
 
 /// 서술자 하나를 폰이 볼 형태로.
@@ -374,6 +374,7 @@ mod tests {
     #[test]
     fn the_secret_and_the_meaningless_never_leave() {
         let catalog = HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -426,6 +427,7 @@ mod tests {
     #[test]
     fn an_unreachable_box_is_named_in_the_answer() {
         let catalog = HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -449,6 +451,7 @@ mod tests {
     #[test]
     fn the_frame_carries_its_own_length() {
         let catalog = HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,

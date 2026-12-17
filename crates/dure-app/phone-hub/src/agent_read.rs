@@ -141,6 +141,7 @@ mod tests {
             crate::catalog::entry_from(&crate::test_hub::descriptor(), box_id, "Box", None)
         };
         let mut catalog = HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             layout: None,
@@ -157,6 +158,7 @@ mod tests {
         // A chat agent another backend runs is listed on this box too, as not
         // this backend's own (`LayoutState::chat_sessions`).
         let chat = |agent_id: &str, own: bool| dure_hub_protocol::agent_chat::HubChatSession {
+            runs_on: None,
             agent_id: agent_id.into(),
             provider_id: "claude".into(),
             display_title: None,

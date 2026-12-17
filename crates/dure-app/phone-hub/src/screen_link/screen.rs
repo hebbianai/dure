@@ -5,13 +5,13 @@
 //! newest of each kind only, so publishing never waits for the hub. Each
 //! question the hub asks is answered on a stream and a thread of its own.
 
-use super::wire::{self, Detached, FromScreen, Greeting, Refusal, RemoteRows, Stream, ToScreen};
+use super::wire::{self, Detached, FromScreen, Greeting, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
+use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
-use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
@@ -73,9 +73,10 @@ pub trait Answers: Send + Sync + 'static {
     /// thread of its own. The stream closes when this returns and drops it.
     fn answer(&self, serves: &str, stream: UnixStream);
 
-    /// The sessions of one remote box of this screen's layout, within `within`,
-    /// or why they could not be read. On a thread of its own.
-    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
+    /// The sessions of one remote box of this screen's layout, within
+    /// `within`, with the account it read them as, or why they could not be
+    /// read. On a thread of its own.
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String>;
 
     /// The phones' terminal widths, now.
     fn terminal_widths(&self, snapshot: Snapshot);
@@ -241,10 +242,9 @@ fn listen(
                 let (answers, published) = (Arc::clone(answers), Arc::clone(published));
                 // As above: without a thread the hub's wait ends by itself.
                 let _ = std::thread::Builder::new().spawn(move || {
-                    let rows = answers.remote_rows(&host_id, Duration::from_millis(within_ms));
-                    let rows = rows.map_or_else(RemoteRows::Detail, RemoteRows::Rows);
+                    let listed = answers.remote_rows(&host_id, Duration::from_millis(within_ms));
                     published.change(|waiting| {
-                        waiting.rows.push_back(FromScreen::RemoteRows { id, rows });
+                        waiting.rows.push_back(FromScreen::listed(id, listed));
                     });
                 });
             }

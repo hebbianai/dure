@@ -108,9 +108,16 @@ pub struct HubChatSession {
     pub display_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<SessionPresentation>,
-    /// The box the agent runs on. Only this desktop's own box serves it.
+    /// The box that lists and serves the agent: this desktop's own.
     pub box_id: String,
     pub box_label: String,
+    /// The remote box whose machine the agent runs on, when that is not this
+    /// desktop (#2247). Where `HubCatalog::boxes` names that box's account,
+    /// the phone takes the agent as that account's, as it takes the box's
+    /// sessions. Absent for an agent on this desktop, and from older
+    /// desktops; an older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
     /// This desktop answers `AgentChatWatchV1` for this agent: the chat may be
     /// told when the conversation changes instead of only asking on an
     /// interval. Absent from older desktops, so a phone never opens a watch
@@ -1347,6 +1354,7 @@ mod tests {
             box_label: "Laptop".to_string(),
             watch: false,
             mark_read: false,
+            runs_on: None,
         };
         let older = serde_json::to_value(&session).expect("to value");
         assert!(older.get("watch").is_none());
@@ -1358,6 +1366,31 @@ mod tests {
         })
         .expect("to value");
         assert_eq!(offered["watch"], serde_json::json!(true));
+    }
+
+    /// The box an agent on another backend runs on is said only for such an
+    /// agent, and an older desktop says it of none (#2247).
+    #[test]
+    fn the_box_an_agent_runs_on_is_optional_both_ways() {
+        let older = serde_json::json!({
+            "agent_id": "agent-1",
+            "provider_id": "claude",
+            "box_id": "this-laptop",
+            "box_label": "Laptop",
+        });
+        let read: HubChatSession = serde_json::from_value(older.clone()).expect("reads");
+        assert_eq!(read.runs_on, None);
+        assert_eq!(serde_json::to_value(&read).expect("to value"), older);
+        let on_a_host = HubChatSession {
+            runs_on: Some("host-build".to_string()),
+            ..read
+        };
+        let wire = serde_json::to_value(&on_a_host).expect("to value");
+        assert_eq!(wire["runs_on"], "host-build");
+        assert_eq!(
+            serde_json::from_value::<HubChatSession>(wire).expect("reads"),
+            on_a_host
+        );
     }
 
     /// A held message and turn cross only when held, so an older desktop's

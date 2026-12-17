@@ -15,7 +15,7 @@ use crate::dure_backend_coordinator::{DureBackendCoordinator, ManagedBackendCoor
 use dure_phone_hub::app_host::app_data::AppData;
 use dure_phone_hub::app_host::task::{AppEffects, HandOverError, HostTask, OnEnd};
 use dure_phone_hub::app_host::{self, Action, AppFacts, HostState, ScreenAddress};
-use dure_phone_hub::catalog::HubCatalogEntry;
+use dure_phone_hub::host::ListedBox;
 use dure_phone_hub::screen_link::screen::{self, Address, Answers, Attachment};
 use dure_phone_hub::terminal_width::{self, Snapshot};
 use std::future::Future;
@@ -299,7 +299,7 @@ impl Answers for Screen {
         }
     }
 
-    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
         self.reached.remote_rows(host_id, within)
     }
 

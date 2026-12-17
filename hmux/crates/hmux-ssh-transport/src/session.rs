@@ -202,6 +202,42 @@ impl fmt::Debug for SshAuthentication {
     }
 }
 
+/// The pinned key a host presented and was accepted with
+/// ([`HostKeyPolicy::accepted`]). It names what a connection verified, so it
+/// plays no part in which policy is which.
+#[derive(Clone, Debug, Default)]
+pub struct AcceptedKey(Arc<std::sync::Mutex<Option<String>>>);
+
+impl AcceptedKey {
+    /// The key's `SHA256:` fingerprint, once a host was accepted with it.
+    #[must_use]
+    pub fn fingerprint(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn record(&self, fingerprint: &str) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(fingerprint.to_string());
+    }
+}
+
+impl PartialEq for AcceptedKey {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AcceptedKey {}
+
+impl std::hash::Hash for AcceptedKey {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
 /// Which host keys to accept, as `SHA256:...` fingerprints.
 ///
 /// There is deliberately no "accept anything" variant. A relay attach carries
@@ -211,6 +247,9 @@ impl fmt::Debug for SshAuthentication {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HostKeyPolicy {
     pinned: Vec<String>,
+    /// The pinned key the host presented and was accepted with, once a
+    /// connection made with this policy, or a clone of it, was.
+    accepted: AcceptedKey,
     /// The types of the pinned keys, such as `ssh-rsa`, where they are known.
     known_types: Vec<String>,
     /// The OpenSSH client whose known_hosts the pins were read from.
@@ -227,7 +266,16 @@ impl HostKeyPolicy {
             known_types: Vec::new(),
             openssh: None,
             names_refused_keys: false,
+            accepted: AcceptedKey::default(),
         }
+    }
+
+    /// Where a connection made with this policy, or a clone of it, records
+    /// the one pinned key its host presented and was accepted with: what
+    /// that connection verified, of everything pinned (#2247).
+    #[must_use]
+    pub fn accepted(&self) -> &AcceptedKey {
+        &self.accepted
     }
 
     /// Names a refused key in the refusal even where nothing keeps a record
@@ -303,6 +351,16 @@ impl HostKeyPolicy {
 
     fn accepts(&self, fingerprint: &str) -> bool {
         self.pinned.iter().any(|pinned| pinned == fingerprint)
+    }
+
+    /// Whether the key `fingerprint` a host presents is accepted, recording
+    /// it as [`Self::accepted`] when it is.
+    fn admits(&self, fingerprint: &str) -> bool {
+        let accepted = self.accepts(fingerprint);
+        if accepted {
+            self.accepted.record(fingerprint);
+        }
+        accepted
     }
 
     /// Whether a machine that presented the pinned key `fingerprint` is the one
@@ -459,7 +517,7 @@ impl russh::client::Handler for ClientHandler {
             return Ok(false);
         };
         let fingerprint = server_public_key.fingerprint(HashAlg::Sha256).to_string();
-        let accepted = self.host_key.accepts(&fingerprint);
+        let accepted = self.host_key.admits(&fingerprint);
         // Recorded even when accepted, so a rejection can name what the host
         // actually offered. russh reports a refusal as a generic connection
         // error, and "could not connect" sends the user to the wrong fix.
@@ -1083,11 +1141,31 @@ impl ExecChannelWriter for RusshChannelWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[cfg(unix)]
     use std::fs::Permissions;
     use std::fs::write;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    /// A connection records the one pinned key its host was accepted with,
+    /// for whoever holds the policy it was made with; a refused key is not
+    /// recorded, and what was accepted plays no part in which policy is
+    /// which (#2247).
+    #[test]
+    fn a_policy_records_only_the_key_a_host_was_accepted_with() {
+        let pins = || ["SHA256:one".to_string(), "SHA256:two".to_string()];
+        let policy = HostKeyPolicy::pinned(pins());
+        let connection = policy.clone();
+        assert!(!connection.admits("SHA256:other"));
+        assert_eq!(policy.accepted().fingerprint(), None);
+        assert!(connection.admits("SHA256:two"));
+        assert_eq!(
+            policy.accepted().fingerprint().as_deref(),
+            Some("SHA256:two")
+        );
+        assert_eq!(policy, HostKeyPolicy::pinned(pins()));
+    }
 
     fn config() -> SshExecConfig {
         SshExecConfig::new(

@@ -4,10 +4,12 @@
 use super::*;
 use crate::agent_chat::{BackendFailure, ChangeTeller, ChatBackend, ChatChanges};
 use crate::host::remote_box_tests::{
-    REMOTE_BOX, SILENT_BOX, assert_ended, attach, frame as framed, read_exactly, rows_of,
-    sessions_reaching,
+    REMOTE_BOX, SILENT_BOX, assert_ended, attach, frame as framed, read_exactly, remote_account,
+    rows_of, sessions_reaching,
 };
-use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats, RemoteBoxes as _, RemoteGateway};
+use crate::host::{
+    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway,
+};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
 use crate::screen_link::chats::{self, ChatsByProfile};
 use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
@@ -82,9 +84,12 @@ impl Answers for Desktop {
         }
     }
 
-    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, host_id: &str, within: Duration) -> Result<ListedBox, String> {
         let _ = self.listed_within.lock().unwrap().send(within);
-        rows_of(host_id)
+        rows_of(host_id).map(|rows| ListedBox {
+            rows,
+            account: Some(remote_account()),
+        })
     }
 
     fn terminal_widths(&self, snapshot: Snapshot) {
@@ -130,6 +135,11 @@ fn a_remote_box_is_listed_through_the_screen() {
     assert_eq!(catalog.unreachable.len(), 1);
     assert_eq!(catalog.unreachable[0].box_id, SILENT_BOX);
     assert_eq!(catalog.unreachable[0].detail, "no route to the box");
+    // The account the screen read the box as crosses with its rows (#2247).
+    assert_eq!(
+        catalog.boxes,
+        [crate::catalog::HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+    );
 
     drop(screen);
     until("the screen left", || !hub.link.attached());
@@ -352,6 +362,7 @@ impl Backend {
 
 fn agent(agent_id: &str, profile_id: &str) -> ChatAgent {
     ChatAgent {
+        runs_on: None,
         agent_id: agent_id.into(),
         backend_profile_id: profile_id.into(),
         provider_id: "claude".into(),
@@ -587,7 +598,7 @@ impl Answers for PastingDesktop {
         );
     }
 
-    fn remote_rows(&self, _: &str, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn remote_rows(&self, _: &str, _: Duration) -> Result<ListedBox, String> {
         Err("not asked here".into())
     }
 

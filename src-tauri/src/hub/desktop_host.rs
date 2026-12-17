@@ -13,7 +13,9 @@ use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::host::{
+    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway,
+};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
 use dure_phone_hub::server::LocalSessions;
@@ -56,12 +58,17 @@ impl LocalBox for ThisDesktop {
 }
 
 impl RemoteBoxes for ThisDesktop {
-    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        let sessions = crate::remote_hmux::hub_remote_catalog(host, within)?;
-        Ok(sessions
-            .iter()
-            .map(|session| remote_entry_from(session, &host.id, &host.name))
-            .collect())
+    /// The box's sessions, with the account the connection that read them
+    /// reached.
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
+        let (sessions, account) = crate::remote_hmux::hub_remote_catalog(host, within)?;
+        Ok(ListedBox {
+            rows: sessions
+                .iter()
+                .map(|session| remote_entry_from(session, &host.id, &host.name))
+                .collect(),
+            account,
+        })
     }
 
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {

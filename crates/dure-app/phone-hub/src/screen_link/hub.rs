@@ -16,11 +16,10 @@
 //! writer with a queue of its own. A screen that stops reading is let go after
 //! [`CONTROL_WRITE_LIMIT`].
 
-use super::wire::{
-    self, Detached, FromScreen, Greeting, HelloError, Refusal, RemoteRows, Stream, ToScreen,
-};
+use super::wire::{self, Detached, FromScreen, Greeting, HelloError, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
+use crate::host::ListedBox;
 use crate::roundtrip::Deliver;
 use crate::terminal_width::TerminalWidths;
 use dure_hub_protocol::frame::{self, FrameError};
@@ -315,7 +314,9 @@ impl HubLink {
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
                 FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
                 FromScreen::SshKeyAsks { asks } => self.published.ssh_key_asks(asks),
-                FromScreen::RemoteRows { id, rows } => screen.listed(&id, rows),
+                FromScreen::RemoteRows { id, rows, account } => {
+                    screen.listed(&id, rows.read_as(account));
+                }
                 FromScreen::Unknown => {}
             }
         }
@@ -408,7 +409,7 @@ impl HubLink {
         &self,
         host_id: &str,
         until: Instant,
-    ) -> Result<RemoteRows, Unanswered> {
+    ) -> Result<Result<ListedBox, String>, Unanswered> {
         let (screen, id) = self.to_ask("rows").ok_or(Unanswered::NotAsked)?;
         let (listed, rows) = sync_channel(1);
         if !screen.expect_rows(&id, listed) {
@@ -487,7 +488,7 @@ struct Requests {
     /// Dialed, and in use until the hub is done with it.
     open: HashMap<String, UnixStream>,
     /// Remote boxes asked for on the control stream, not listed yet.
-    rows: HashMap<String, SyncSender<RemoteRows>>,
+    rows: HashMap<String, SyncSender<Result<ListedBox, String>>>,
 }
 
 impl Screen {
@@ -518,7 +519,7 @@ impl Screen {
         }
     }
 
-    fn expect_rows(&self, id: &str, listed: SyncSender<RemoteRows>) -> bool {
+    fn expect_rows(&self, id: &str, listed: SyncSender<Result<ListedBox, String>>) -> bool {
         let mut requests = self.requests();
         if !requests.ended {
             requests.rows.insert(id.to_string(), listed);
@@ -527,7 +528,7 @@ impl Screen {
     }
 
     /// Rows nobody waits for any more are dropped.
-    fn listed(&self, id: &str, rows: RemoteRows) {
+    fn listed(&self, id: &str, rows: Result<ListedBox, String>) {
         if let Some(listed) = self.requests().rows.remove(id) {
             let _ = listed.try_send(rows);
         }

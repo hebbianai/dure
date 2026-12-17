@@ -260,6 +260,7 @@ struct OneSession;
 impl CatalogSource for OneSession {
     fn catalog(&self) -> HubCatalog {
         HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
             push_registration: None,

@@ -29,8 +29,11 @@ struct OneRemoteBox {
 }
 
 impl RemoteBoxes for OneRemoteBox {
-    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        rows_of(&host.id)
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+        rows_of(&host.id).map(|rows| ListedBox {
+            rows,
+            account: Some(remote_account()),
+        })
     }
 
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
@@ -48,8 +51,8 @@ impl RemoteBoxes for OneRemoteBox {
 pub(crate) struct RowsOnly;
 
 impl RemoteBoxes for RowsOnly {
-    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        rows_of(&host.id)
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+        rows_of(&host.id).map(ListedBox::from)
     }
 
     fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
@@ -71,6 +74,14 @@ impl LocalBox for NoSessions {
 
     fn process_started_unix_ms(&self, _process_id: u32) -> Option<u64> {
         None
+    }
+}
+
+/// The account [`OneRemoteBox`] reads [`REMOTE_BOX`]'s rows as.
+pub(crate) fn remote_account() -> HostMachine {
+    HostMachine {
+        user: "dev".to_string(),
+        host_key_fingerprints: vec![dure_hub_protocol::fingerprint::of_der(b"gate's host key")],
     }
 }
 
@@ -217,6 +228,12 @@ fn a_remote_box_lists_its_rows_where_the_layout_seats_them() {
     assert_eq!(catalog.unreachable.len(), 1);
     assert_eq!(catalog.unreachable[0].box_id, SILENT_BOX);
     assert_eq!(catalog.unreachable[0].detail, "no route to the box");
+    // The box it read names the account it read it as; the one it could not
+    // read names none (#2247).
+    assert_eq!(
+        catalog.boxes,
+        [crate::catalog::HubBox::checked(REMOTE_BOX.into(), remote_account()).unwrap()]
+    );
 }
 
 #[test]

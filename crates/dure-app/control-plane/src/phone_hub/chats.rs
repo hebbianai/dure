@@ -133,6 +133,7 @@ fn unread() -> ListedChats {
 
 fn chat_agent(agent: AgentRecordV1) -> ChatAgent {
     ChatAgent {
+        runs_on: None,
         agent_id: agent.agent_id.to_string(),
         backend_profile_id: LOCAL_PROFILE.to_string(),
         provider_id: agent.provider_id.as_str().to_string(),

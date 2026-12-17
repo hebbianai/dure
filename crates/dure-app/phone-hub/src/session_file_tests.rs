@@ -331,8 +331,8 @@ impl crate::host::RemoteBoxes for PastedBox {
         &self,
         host: &RemoteHost,
         _within: Duration,
-    ) -> Result<Vec<HubCatalogEntry>, String> {
-        crate::host::remote_box_tests::rows_of(&host.id)
+    ) -> Result<crate::host::ListedBox, String> {
+        crate::host::remote_box_tests::rows_of(&host.id).map(Into::into)
     }
 
     fn gateway(&self, _: &RemoteHost, _: bool) -> Result<crate::host::RemoteGateway, String> {

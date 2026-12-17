@@ -96,6 +96,10 @@ interface HubChatAgent {
 	/** The backend profile the conversation lives on. Never sent to the phone. */
 	readonly backend_profile_id: string;
 	readonly provider_id: string;
+	/** The registered SSH Host its row runs on (the row's `hostId`). Where
+	 *  the hub also reads that Host's sessions, `boxes` names the account,
+	 *  and the phone takes the agent as that account's (#2247). */
+	readonly runs_on?: string;
 }
 
 /** What this function reads of a chat-owned agent. */
@@ -307,6 +311,7 @@ export function buildSidebarLayout(
 
 	// A chat-owned agent's seat is keyed by its agent id; the hub needs its
 	// backend profile to route the phone's requests. Each placed agent once.
+	const registered = new Set(sshHosts.map((host) => host.id));
 	const chatAgents = new Map<string, HubChatAgent>();
 	for (const row of [...spaces, ...unopened]) {
 		const agent = row.chatAgent;
@@ -315,6 +320,9 @@ export function buildSidebarLayout(
 				agent_id: agent.agentId,
 				backend_profile_id: agent.backendProfileId,
 				provider_id: agent.providerId,
+				...(row.hostId && registered.has(row.hostId)
+					? { runs_on: row.hostId }
+					: {}),
 			});
 		}
 	}

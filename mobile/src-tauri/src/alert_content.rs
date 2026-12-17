@@ -404,6 +404,7 @@ mod tests {
 
     fn probe(entries: Vec<HubCatalogEntry>) -> HubProbe {
         let catalog = HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             sessions: entries,
             unreachable: Vec::new(),
@@ -902,6 +903,7 @@ mod tests {
             ..SessionPresentation::default()
         };
         let catalog = HubCatalog {
+            boxes: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             sessions: vec![entry("managed_1", Some("Fix the login"), presentation)],
             unreachable: Vec::new(),

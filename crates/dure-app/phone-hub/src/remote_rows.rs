@@ -15,8 +15,7 @@
 //! The rows a catalog carries stay the box's own: they are its last answer,
 //! never invented, and the box goes on being asked.
 
-use super::catalog::HubCatalogEntry;
-use super::host::{RemoteBoxes, RemoteGateway};
+use super::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use super::layout::RemoteHost;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -74,7 +73,7 @@ struct Refresh {
 }
 
 struct Answer {
-    rows: Result<Vec<HubCatalogEntry>, String>,
+    rows: Result<ListedBox, String>,
     at: Instant,
 }
 
@@ -124,7 +123,7 @@ impl Known {
     }
 
     /// Keeps a refresh's answer, if it is still the one out for that box.
-    fn answer(&self, id: &str, name: u64, rows: Result<Vec<HubCatalogEntry>, String>) {
+    fn answer(&self, id: &str, name: u64, rows: Result<ListedBox, String>) {
         let mut boxes = self.lock();
         let current = |remembered: &&mut Remembered| {
             remembered
@@ -151,7 +150,9 @@ impl RemoteRows {
     ) -> Option<hmux_client::SessionFence> {
         let boxes = self.known.lock();
         match &boxes.get(host_id)?.last {
-            Some(Answer { rows: Ok(rows), .. }) => crate::session_file::listed_fence(rows, target),
+            Some(Answer {
+                rows: Ok(listed), ..
+            }) => crate::session_file::listed_fence(&listed.rows, target),
             _ => None,
         }
     }
@@ -173,7 +174,7 @@ impl RemoteBoxes for RemoteRows {
         self.boxes.paste(host, target, image, picture, until)
     }
 
-    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
         let mut boxes = self.known.lock();
         let remembered = boxes
             .entry(host.id.clone())
@@ -240,7 +241,7 @@ impl Remembered {
         }
     }
 
-    fn answered(&mut self, rows: Result<Vec<HubCatalogEntry>, String>) {
+    fn answered(&mut self, rows: Result<ListedBox, String>) {
         self.last = Some(Answer {
             rows,
             at: Instant::now(),

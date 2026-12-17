@@ -69,7 +69,7 @@ pub const HOST_PAIRING_FIELDS: u16 = 1;
 const MOST_HOST_KEYS: usize = 16;
 
 /// The longest account name a code carries, in bytes.
-const LONGEST_USER: usize = 256;
+pub(crate) const LONGEST_USER: usize = 256;
 
 /// A code with a one-use secret ([`OfferGrant::Secret`]). The scheme rose so
 /// that a phone that cannot redeem says the app needs an update. Under an
@@ -237,6 +237,30 @@ impl HostMachine {
                 .host_key_fingerprints
                 .iter()
                 .any(|fingerprint| fingerprint == host_key_fingerprint)
+    }
+
+    /// Why this account can't be told from another's, if it can't: it names
+    /// no usable user, or no host key, or a key in another form than
+    /// `SHA256:<base64>`. A code that names such an account is refused, and
+    /// a catalog's box that does is left out (`catalog::HubBox`).
+    #[must_use]
+    pub fn flaw(&self) -> Option<&'static str> {
+        if self.user.is_empty()
+            || self.user.len() > LONGEST_USER
+            || self.user.chars().any(char::is_control)
+        {
+            return Some("The account has no usable name");
+        }
+        if self.host_key_fingerprints.is_empty()
+            || self.host_key_fingerprints.len() > MOST_HOST_KEYS
+            || !self
+                .host_key_fingerprints
+                .iter()
+                .all(|fingerprint| is_fingerprint(fingerprint))
+        {
+            return Some("The account's host keys are missing or not fingerprints");
+        }
+        None
     }
 }
 
@@ -434,24 +458,8 @@ fn validate_host(offer: &HubOffer) -> Result<(), OfferError> {
     let Some(machine) = &host.machine else {
         return Err(OfferError::Malformed("The code names no account"));
     };
-    if machine.user.is_empty()
-        || machine.user.len() > LONGEST_USER
-        || machine.user.chars().any(char::is_control)
-    {
-        return Err(OfferError::Malformed(
-            "The code's account has no usable name",
-        ));
-    }
-    if machine.host_key_fingerprints.is_empty()
-        || machine.host_key_fingerprints.len() > MOST_HOST_KEYS
-        || !machine
-            .host_key_fingerprints
-            .iter()
-            .all(|fingerprint| is_fingerprint(fingerprint))
-    {
-        return Err(OfferError::Malformed(
-            "The code's host keys are missing or not fingerprints",
-        ));
+    if let Some(flaw) = machine.flaw() {
+        return Err(OfferError::Malformed(flaw));
     }
     if host
         .drawn_by

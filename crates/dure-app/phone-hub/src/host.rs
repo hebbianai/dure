@@ -14,6 +14,7 @@ use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
 use super::seats::{SessionKey, UnplacedAgent};
 use crate::session_file::PasteTarget;
+use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::prompt_image::PromptImageHeader;
 use dure_hub_protocol::session_file::SessionFileResult;
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
@@ -164,12 +165,33 @@ impl AgentRecovery for NoAgentRecovery {
 /// and the phone says only that a message arrived.
 pub use dure_hub_conversation::InboxWakes;
 
+/// One remote box's sessions, as the rows a phone reads, and the account its
+/// host reached the box as to read them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListedBox {
+    pub rows: Vec<HubCatalogEntry>,
+    /// The user the host logged in as and the host keys it checked the box
+    /// against for these rows (#2247). None from a host that does not say,
+    /// such as a screen whose Dure predates it.
+    pub account: Option<HostMachine>,
+}
+
+impl From<Vec<HubCatalogEntry>> for ListedBox {
+    /// Rows whose host does not say which account it read them as.
+    fn from(rows: Vec<HubCatalogEntry>) -> Self {
+        Self {
+            rows,
+            account: None,
+        }
+    }
+}
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
-    /// One remote box's sessions within `within`, as the rows a phone reads.
-    /// The layout places them afterwards.
-    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String>;
+    /// One remote box's sessions within `within`, as the rows a phone reads,
+    /// with the account they were read as. The layout places them afterwards.
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String>;
 
     /// Open one remote box's `hmux mobile-gateway`.
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;

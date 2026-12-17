@@ -13,11 +13,13 @@
 //! feature in `phone_hub.status`.
 
 use crate::alerts::AlertRules;
+use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::terminal_width::Snapshot;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame::{self, FrameError, MAX_CATALOG_BYTES, MAX_HELLO_BYTES};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
+use dure_hub_protocol::offer::HostMachine;
 use dure_hub_protocol::session_file::MAX_FILE_FRAME_BYTES;
 use dure_hub_protocol::ssh_key_ask::{HubSshKeyAsk, SshKeyAnswer};
 use serde::{Deserialize, Serialize};
@@ -125,11 +127,15 @@ pub enum FromScreen {
     /// its own files. Replaces the hub's whole. A hub before it reads it as
     /// [`FromScreen::Unknown`].
     SshKeyAsks { asks: Vec<HubSshKeyAsk> },
-    /// The answer to [`ToScreen::RemoteRowsAsk`].
+    /// The answer to [`ToScreen::RemoteRowsAsk`] ([`FromScreen::listed`]).
     RemoteRows {
         id: String,
         #[serde(flatten)]
         rows: RemoteRows,
+        /// The account the screen read the rows as (#2247). A screen before
+        /// it names none, and a hub before it reads the rows alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<HostMachine>,
     },
     /// A message a later screen sends. Ignored.
     #[serde(other)]
@@ -142,6 +148,29 @@ pub enum FromScreen {
 pub enum RemoteRows {
     Rows(Vec<HubCatalogEntry>),
     Detail(String),
+}
+
+impl FromScreen {
+    /// The screen's answer `id` for one remote box: what it listed, or why
+    /// it could not.
+    #[must_use]
+    pub fn listed(id: String, listed: Result<ListedBox, String>) -> Self {
+        let (rows, account) = match listed {
+            Ok(ListedBox { rows, account }) => (RemoteRows::Rows(rows), account),
+            Err(detail) => (RemoteRows::Detail(detail), None),
+        };
+        Self::RemoteRows { id, rows, account }
+    }
+}
+
+impl RemoteRows {
+    /// The box as the screen listed it, read as `account`, or why not.
+    pub(super) fn read_as(self, account: Option<HostMachine>) -> Result<ListedBox, String> {
+        match self {
+            Self::Rows(rows) => Ok(ListedBox { rows, account }),
+            Self::Detail(detail) => Err(detail),
+        }
+    }
 }
 
 /// A control message from the hub.

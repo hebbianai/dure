@@ -3,6 +3,7 @@ mod standalone_create;
 use crate::session_checkout::remote::RemoteCheckoutHost;
 use crate::shell_words;
 use dure_app::{AgentProviderLaunchPlanV1, ProviderRuntimeIntegrationV1};
+use dure_hub_protocol::offer::HostMachine;
 use dure_session_runtime::host_command::{CheckoutHostCommandV1, HelperCallErrorV1};
 use dure_session_runtime::ManagedCreateRetrySameReason;
 use hmux_client::{
@@ -821,7 +822,7 @@ pub(crate) async fn remote_hmux_catalog(
     request: RemoteHmuxTargetRequest,
 ) -> Result<RemoteHmuxCatalogReceipt, String> {
     let host_id = request.host_id.clone();
-    let sessions = tauri::async_runtime::spawn_blocking(move || {
+    let (sessions, _) = tauri::async_runtime::spawn_blocking(move || {
         list_remote_sessions(&request, CATALOG_TIMEOUT)
     })
     .await
@@ -863,31 +864,42 @@ pub(crate) async fn remote_hmux_provision(
     })
 }
 
+/// The sessions of the box `target` names, and the pinned key its host was
+/// accepted with on the connection that listed them.
 fn list_remote_sessions(
     target: &RemoteHmuxTargetRequest,
     within: Duration,
-) -> Result<Vec<RemoteCatalogSession>, String> {
+) -> Result<(Vec<RemoteCatalogSession>, Option<String>), String> {
     let started = Instant::now();
     let remaining = || within.saturating_sub(started.elapsed());
+    let config = build_config(target)?;
+    let mut accepted = config.host_key.accepted().clone();
     // The compatibility config (a second key-file read) is built only for a
     // box whose gateway predates the facts protocol.
-    match list_sessions_with_facts_over_ssh(build_config(target)?, remaining()) {
-        Ok(sessions) => Ok(sessions),
+    let listed = match list_sessions_with_facts_over_ssh(config, remaining()) {
         Err(error) if error.is_unsupported_protocol_version() => {
-            list_sessions_over_ssh(build_config(target)?, remaining())
+            let config = build_config(target)?;
+            accepted = config.host_key.accepted().clone();
+            list_sessions_over_ssh(config, remaining())
         }
-        Err(error) => Err(error),
-    }
-    .map_err(|error| format!("{}: {error}", error.code()))
+        listed => listed,
+    };
+    listed
+        .map(|sessions| (sessions, accepted.fingerprint()))
+        .map_err(|error| format!("{}: {error}", error.code()))
 }
 
+/// The sessions of the box `host`, and the account the connection that
+/// listed them reached (#2247).
 pub(crate) fn hub_remote_catalog(
     host: &dure_phone_hub::layout::RemoteHost,
     within: Duration,
-) -> Result<Vec<RemoteCatalogSession>, String> {
+) -> Result<(Vec<RemoteCatalogSession>, Option<HostMachine>), String> {
     let until = Instant::now() + within;
     let target = hub_remote_target(host)?;
-    list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))
+    let (sessions, accepted) =
+        list_remote_sessions(&target, until.saturating_duration_since(Instant::now()))?;
+    Ok((sessions, accepted.map(|key| target.account(key))))
 }
 
 /// Asks a box the hub can reach what version control says about one session.

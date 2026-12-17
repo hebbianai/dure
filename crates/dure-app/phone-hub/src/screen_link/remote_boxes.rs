@@ -9,13 +9,12 @@
 
 use super::hub::{HubLink, Unanswered};
 use super::screen::read_question;
-use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest, RemoteRows};
+use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest};
 use crate::attach::copy_gateway;
-use crate::host::{RemoteBoxes, RemoteGateway};
+use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::session_file::PasteTarget;
-use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
 use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
 use dure_hub_protocol::session_file::{self, SessionFileResult};
@@ -64,12 +63,10 @@ impl ScreenBoxes {
 }
 
 impl RemoteBoxes for ScreenBoxes {
-    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<Vec<HubCatalogEntry>, String> {
-        match self.link.remote_rows(&host.id, Instant::now() + within) {
-            Ok(RemoteRows::Rows(rows)) => Ok(rows),
-            Ok(RemoteRows::Detail(detail)) => Err(detail),
-            Err(why) => Err(unanswered(why)),
-        }
+    fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
+        self.link
+            .remote_rows(&host.id, Instant::now() + within)
+            .unwrap_or_else(|why| Err(unanswered(why)))
     }
 
     /// A screen whose Dure predates pastes on a server takes none, and its

@@ -267,6 +267,100 @@ describe("buildSidebarLayout", () => {
 		]);
 	});
 
+	it("names the Host a chat-owned agent runs on, and lists the Host only for its sessions", () => {
+		const host = {
+			id: "build",
+			name: "Build box",
+			host: "build.test",
+			port: 22,
+			user: "dev",
+			auth: "key" as const,
+			keyPath: "~/.ssh/id_ed25519",
+		};
+		const chat = (id: string, backendProfileId: string) =>
+			chatOwnedAgent({
+				id,
+				provider: "claude",
+				interactionProfile: { kind: "structured_protocol", backendProfileId },
+			});
+		const onHost = chat("agent-on-build", "build-backend");
+		const unopened = chat("agent-unopened", "build-backend");
+		const here = chat("agent-here", "local");
+		const desktops = [desktop("d1", "Workspace")];
+		const spaces = [
+			space("d1", "api", undefined, {
+				chatAgent: onHost,
+				hostId: "build",
+				title: "On the build box",
+			}),
+			space("d1", "dure", undefined, { chatAgent: here, title: "Here" }),
+		];
+		const unopenedAgents = [
+			{
+				hmuxSessionId: undefined,
+				chatAgent: unopened,
+				hostId: "build",
+				projectName: "api",
+				title: "Not open",
+			},
+		];
+		const layout = buildSidebarLayout(desktops, spaces, unopenedAgents, [host]);
+		// The hub reads no Host for chat agents alone: it would list that
+		// Host's terminal sessions and offer them to the phone.
+		expect(layout.remote_hosts).toEqual([]);
+		expect(layout.chat_agents).toEqual([
+			{
+				agent_id: "agent-on-build",
+				backend_profile_id: "build-backend",
+				provider_id: "claude",
+				runs_on: "build",
+			},
+			{ agent_id: "agent-here", backend_profile_id: "local", provider_id: "claude" },
+			{
+				agent_id: "agent-unopened",
+				backend_profile_id: "build-backend",
+				provider_id: "claude",
+				runs_on: "build",
+			},
+		]);
+
+		// With a terminal session of its own seated there, the Host is read,
+		// and `boxes` will name its account.
+		const withSession = buildSidebarLayout(
+			desktops,
+			[...spaces, space("d1", "api", "hmux-on-build", { hostId: "build" })],
+			unopenedAgents,
+			[host],
+		);
+		expect(withSession.remote_hosts).toEqual([
+			expect.objectContaining({ id: "build", user: "dev" }),
+		]);
+		expect(withSession.chat_agents[0]).toMatchObject({ runs_on: "build" });
+	});
+
+	it("names no Host for a chat-owned agent whose Host this computer does not have", () => {
+		const onHost = chatOwnedAgent({
+			id: "agent-on-gone",
+			provider: "claude",
+			interactionProfile: {
+				kind: "structured_protocol",
+				backendProfileId: "gone-backend",
+			},
+		});
+		const layout = buildSidebarLayout(
+			[desktop("d1", "Workspace")],
+			[space("d1", "api", undefined, { chatAgent: onHost, hostId: "gone", title: "x" })],
+		);
+		expect(layout.remote_hosts).toEqual([]);
+		expect(layout.chat_agents).toEqual([
+			{
+				agent_id: "agent-on-gone",
+				backend_profile_id: "gone-backend",
+				provider_id: "claude",
+			},
+		]);
+	});
+
 	it("a terminal agent has no chat identity", () => {
 		expect(chatOwnedAgent({ id: "agent-1", provider: "claude" })).toBeUndefined();
 	});

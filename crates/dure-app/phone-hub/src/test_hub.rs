@@ -24,6 +24,7 @@ struct NoSessions;
 impl CatalogSource for NoSessions {
     fn catalog(&self) -> HubCatalog {
         HubCatalog {
+            boxes: Vec::new(),
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
