@@ -579,15 +579,16 @@ impl TerminalReplay {
     /// anything can only answer what it shows before its prompt (Claude
     /// Code's folder-trust question, its Code Mode offer) or type into a
     /// prompt it has not reported; its first report settles which
-    /// (`acknowledge_provider_report`). Keys while an expected first-run
-    /// question may show answer that question, even after a report that came
-    /// before it (#2398): they take nothing from the brief.
+    /// (`acknowledge_provider_report`). After a report that came before an
+    /// expected first-run question was answered (#2398), such keys (an
+    /// arrow, Enter, Escape) still answer that question while it may show:
+    /// they take nothing from the brief. Typed text stays the person's own
+    /// prompt (`apply_controller_draft_edit`).
     pub fn record_controller_write(&mut self) {
-        if self.first_run_prompt_may_show() {
-            return;
-        }
         if self.provider_reported {
-            self.spend_fresh_prompt();
+            if !self.first_run_prompt_may_show() {
+                self.spend_fresh_prompt();
+            }
         } else {
             self.input_before_provider_report = true;
         }

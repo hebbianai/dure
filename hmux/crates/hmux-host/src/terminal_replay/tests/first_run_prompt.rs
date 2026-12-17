@@ -505,13 +505,44 @@ fn keys_that_answer_the_question_after_an_early_report_keep_the_briefs_attempt()
             .unwrap();
         // An arrow key to choose, then Enter.
         replay.record_controller_key_input();
-        replay.record_controller_write();
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted, read)
+            .unwrap();
         replay.record_controller_key_input();
         replay
             .record_controller_submit(SubmitWrite::OrdinaryEnter, read)
             .unwrap();
         assert!(!replay.fresh_prompt_attempt_over(&fresh), "{read:?}");
         replay.ingest_output(IDLE).unwrap();
+        assert_eq!(
+            replay.agent_prompt_admission(&fresh),
+            AgentPromptAdmission::Eligible,
+            "{read:?}"
+        );
+    }
+}
+
+/// Keys the person presses at the question before the provider reported
+/// anything are settled by its first report, as any key before it is: an
+/// arrow and then Escape, which starts without Code Mode, leave nothing
+/// pending at its prompt, and the brief goes once the program comes to it.
+#[test]
+fn keys_before_any_report_that_dismiss_the_question_leave_nothing_pending() {
+    let fresh = fresh_agent_prompt_target();
+    for read in [ProgramStatusRead::Settled, ProgramStatusRead::Unsettled] {
+        let (mut replay, started) = expecting_provider();
+        replay.record_controller_key_input();
+        replay
+            .record_controller_draft_edit(ControllerDraftEdit::InsertedUncounted, read)
+            .unwrap();
+        replay.record_controller_key_input();
+        replay.record_controller_interrupt_request().unwrap();
+        replay
+            .apply_agent_state_report_at(idle_report(), started)
+            .unwrap();
+        replay.ingest_output(IDLE).unwrap();
+        assert!(!replay.has_pending_controller_input(), "{read:?}");
+        assert!(!replay.fresh_prompt_attempt_over(&fresh), "{read:?}");
         assert_eq!(
             replay.agent_prompt_admission(&fresh),
             AgentPromptAdmission::Eligible,
