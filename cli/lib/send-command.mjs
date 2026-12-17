@@ -1,5 +1,5 @@
 import {
-  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, ambiguousAgentsMessage, listedChatConversation,
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation,
   matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
@@ -11,13 +11,13 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
-import { callerRunName } from "./run-agent-selection.mjs";
+import { callerRunName, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
 import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
-import { findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
+import { ambiguousSendTarget, findUnlistedTarget, sendThroughBackend } from "./send-unlisted-target.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -487,11 +487,13 @@ async function followingSuccessor(agent, { first, successor }, { registry, opts,
 
 /** The registered Agent a send names, or the name itself as an exact Session
  * ID. A name Agents in several projects share means the sending Agent's own;
- * one that still matches several selects none. */
-function sendTargetAgent(registry, query, environment) {
+ * one that still matches several selects none, and the refusal says which of
+ * them runs now (listedAgentsAmbiguity). */
+async function sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }) {
   const matches = matchingAgents(registry, query, { callerSessionId: environment.HMUX_SESSION_ID });
-  if (matches.length > 1) throw new SendFailure("dure_send_target_ambiguous", ambiguousAgentsMessage(query, matches));
-  return matches[0] ?? query;
+  if (matches.length < 2) return matches[0] ?? query;
+  throw ambiguousSendTarget(await listedAgentsAmbiguity({ selector: query, registry, agents: matches,
+    retry: (agentId) => ["send", agentId], backendOf: targetBackend, requestBackend }));
 }
 
 /** The value `read()` returns; what it throws is the caller's input at fault. */
@@ -573,7 +575,7 @@ async function sendCommand(args, {
   parseOptions, loadRegistry, send, sendExactSession, targetBackend, sendTracked,
   sendDelivery, findSuccessor, sendToClient = sendToClientOutbox,
   requestBackend = performBackendProfileRequest, environment = process.env,
-  resolveAgent = (registry, query) => sendTargetAgent(registry, query, environment),
+  resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller,
 }) {
@@ -614,7 +616,7 @@ async function sendCommand(args, {
   const backendOf = named ? async () => named : targetBackend;
   // The named backend's own records name its Agents, not the app's list.
   const registry = named ? { agents: [] } : loadRegistry();
-  const listed = resolveAgent(registry, opts.rest[0]);
+  const listed = await resolveAgent(registry, opts.rest[0]);
   let text = await inputText(source, opts.rest.slice(1));
   if (!text) throw invalidSendArguments("Input text must not be empty");
   // A target the app's list does not name is looked up on its backend. The
@@ -755,7 +757,7 @@ export async function runEnterCommand(args, { parseOptions, loadRegistry, resolv
   }
   const opts = parseOptions(guard.remaining);
   const registry = loadRegistry();
-  const agent = resolveAgent(registry, opts.rest[0]);
+  const agent = await resolveAgent(registry, opts.rest[0]);
   let input;
   try {
     input = await send(registry, agent, "", true, opts.windowLabel, opts.idempotencyKey, guard.draftGuard);

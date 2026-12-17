@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import {
   agentMayRunOn,
   agentSelector,
-  ambiguousAgentsMessage,
   loadSessionClientProjection,
   matchingAgents,
   qualifiedAgentName,
@@ -157,17 +156,7 @@ describe("pane ID selection", () => {
   });
 });
 
-describe("ambiguous name refusal", () => {
-  it("lists the candidates first and ends with the refusal", () => {
-    const lines = ambiguousAgentsMessage("reviewer", [live, stale]).split("\n");
-    expect(lines).toEqual([
-      "'reviewer' matches multiple Agents:",
-      "  alpha/reviewer (session-agent-live)",
-      "  beta/reviewer (agent-stale)",
-      "No Agent was selected. Name one as project/name or by its Session ID.",
-    ]);
-  });
-
+describe("an Agent's qualified name", () => {
   it("qualifies an Agent by project and display name", () => {
     expect(qualifiedAgentName({ ...live, displayName: "Code reviewer" })).toBe("alpha/Code reviewer");
     expect(qualifiedAgentName({ name: "session-1" })).toBe("session-1");

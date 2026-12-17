@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { listedAgentBackend } from "./backend-query-context.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -219,6 +221,16 @@ export function withSelector(registry, entry) {
   return selector ? { ...entry, selector } : entry;
 }
 
+/** An Agent of the app's Agent list as a candidate of a selector, with the
+ * name that selects only it as `selector` (agentSelector), when one does. */
+function listedCandidate(registry, agent) {
+  const selector = agentSelector(registry, agent);
+  return { agentId: agent.id, name: agentDisplayName(agent) ?? null,
+    project: typeof agent.project === "string" ? agent.project : null,
+    providerId: typeof agent.provider === "string" ? agent.provider : null,
+    ...(selector ? { selector } : {}) };
+}
+
 /** The app's Agent list maps a name, project/name, Session or pane to an
  * Agent ID; it never proves that the selected backend owns a runtime for that
  * Agent. An Agent the list places on another backend is not a candidate. */
@@ -228,9 +240,43 @@ function clientAgentCandidates(registry, selector, backend) {
   return matchingAgents(registry, selector)
     .filter((agent) => agentMayRunOn(agent, backend) && isDureDomainIdV1(agent.id) &&
       !seen.has(agent.id) && seen.add(agent.id))
-    .map((agent) => withSelector(registry, { agentId: agent.id, name: agentDisplayName(agent) ?? null,
-      project: typeof agent.project === "string" ? agent.project : null,
-      providerId: typeof agent.provider === "string" ? agent.provider : null }));
+    .map((agent) => listedCandidate(registry, agent));
+}
+
+/** The refusal of a selector that names several Agents: it selects none of
+ * the `candidates`, and lists each with its runtime state, as `inspect` reads
+ * the first MAX_INSPECTED_CANDIDATES of them, and the exact `retry(agentId)`
+ * command that selects only it (formatRunCandidates). */
+async function ambiguousSelection({ selector, candidates, inspect, retry, bySession = false }) {
+  const inspected = await Promise.all(candidates.map(async (candidate, index) => ({
+    ...candidate,
+    state: index < MAX_INSPECTED_CANDIDATES
+      ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected",
+    retry: retry(candidate.agentId),
+  })));
+  return { code: "run_selector_ambiguous", candidates: inspected,
+    message: `${candidates.length} Agents ${bySession ? "are bound to Session" : "match"} ${selector}. ` +
+      "Retry with one of them:" };
+}
+
+/** The refusal of a selector that several Agents of the app's Agent list
+ * share (`agents`, as matchingAgents selects them), as resolveRunAgent
+ * refuses one: each with its runtime state on the backend the list places it
+ * on (`backendOf`), since the list itself never says whether an Agent still
+ * runs, and named by what selects only it. */
+export function listedAgentsAmbiguity({ selector, registry, agents, retry,
+  backendOf = listedAgentBackend, requestBackend = performBackendProfileRequest }) {
+  const listed = new Map(agents.map((agent) => [agent.id, agent]));
+  const inspect = async (agentId) =>
+    inspectAgentRuntime({ backend: await backendOf(listed.get(agentId)), requestBackend }, agentId);
+  return ambiguousSelection({ selector, candidates: agents.map((agent) => listedCandidate(registry, agent)),
+    inspect, retry });
+}
+
+/** A selector's ambiguity refusal as text, last `closing`, which says that
+ * nothing was selected, so that the last line never reads as a candidate. */
+export function ambiguousSelectionText({ message, candidates }, closing = "No Agent was selected.") {
+  return [message, ...formatRunCandidates(candidates), closing].join("\n");
 }
 
 function outsideWorkspace(selector, backend, workspaceId) {
@@ -460,15 +506,7 @@ async function resolveAgentWithoutRun({ selector, retry, registry, projected, ba
     }
   }
   if (candidates.length > 1) {
-    const inspected = await Promise.all(candidates.map(async (candidate, index) => ({
-      ...candidate,
-      state: index < MAX_INSPECTED_CANDIDATES
-        ? runtimeStateLabel((await inspect(candidate.agentId)).observation) : "not_inspected",
-      retry: retry(candidate.agentId),
-    })));
-    return { error: { code: "run_selector_ambiguous", candidates: inspected,
-      message: `${candidates.length} Agents ${bySession ? "are bound to Session" : "match"} ${selector}. ` +
-        "Retry with one of them:" } };
+    return { error: await ambiguousSelection({ selector, candidates, inspect, retry, bySession }) };
   }
   const candidate = withSelector(registry, candidates[0]);
   const named = candidate.selector ?? candidate.agentId;

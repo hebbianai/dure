@@ -5,6 +5,7 @@
  */
 import { fileURLToPath } from "node:url";
 import { APP_BACKEND_ID } from "./app-control-location.mjs";
+import { agentPlacement } from "./client-registry.mjs";
 
 const CLI_SCRIPT_PATH = fileURLToPath(new URL("../dure.mjs", import.meta.url));
 
@@ -33,4 +34,12 @@ export async function backendProfileQueryContext(opts) {
 /** The backend the app on this computer publishes to. */
 export function appBackendContext() {
   return backendProfileQueryContext({ backendSpecified: true, backend: APP_BACKEND_ID });
+}
+
+/** The backend that runs an Agent of the app's Agent list: where the list
+ * places it (an SSH Agent's host, a Chat agent's profile), else the app's. A
+ * Session ID or name the list does not hold goes to the app's backend too. */
+export function listedAgentBackend(agent) {
+  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
+  return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
 }

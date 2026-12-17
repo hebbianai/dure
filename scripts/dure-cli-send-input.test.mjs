@@ -367,15 +367,37 @@ describe("scriptable dure send input", () => {
   const lead = { id: "agent-lead", name: "lead", project: "fixture", sessionId: "session-lead",
     runtimeBinding: binding("session-lead", "workspace-lead") };
 
-  it("refuses a name Agents in several projects share, and its last line says so", async () => {
+  // Without a backend here, how each runs now cannot be read.
+  it("refuses a name Agents in several projects share, names each by project/name, and its last line says so", async () => {
     const { run, requests } = await fixture({ otherAgents: [namesake] });
     const result = await run(["worker", "hello"]);
     expect(result).toMatchObject({ code: 1, stdout: "" });
     expect(result.stderr.trimEnd().split("\n")).toEqual([
-      "'worker' matches multiple Agents:",
-      "  fixture/worker (session-1)",
-      "  other/worker (agent-stale)",
-      "No Agent was selected. Name one as project/name or by its Session ID.",
+      "2 Agents match worker. Retry with one of them:",
+      "  worker\tfixture\tunavailable", "    dure send fixture/worker",
+      "  worker\tother\tunavailable", "    dure send other/worker",
+      "Nothing was sent.",
+    ]);
+    expect(requests).toEqual([]);
+  });
+
+  // project/name is the same for both, so it cannot select either (#2454).
+  it("names Agents that share a project and a name by Agent ID, for dure send and dure enter", async () => {
+    const twin = { id: "agent-twin", name: "worker", project: "fixture", sessionId: "session-twin",
+      runtimeBinding: binding("session-twin", "workspace-1") };
+    const { run, enter, requests } = await fixture({ otherAgents: [twin] });
+    const sent = await run(["fixture/worker", "hello"]);
+    expect(sent).toMatchObject({ code: 1, stdout: "" });
+    expect(sent.stderr).toBe("2 Agents match fixture/worker. Retry with one of them:\n" +
+      "  worker\tfixture\tunavailable\n    dure send agent-1\n" +
+      "  worker\tfixture\tunavailable\n    dure send agent-twin\nNothing was sent.\n");
+    const entered = await enter(["worker"]);
+    expect(entered).toMatchObject({ code: 1, stdout: "" });
+    expect(entered.stderr.trimEnd().split("\n")).toEqual([
+      "2 Agents match worker. Retry with one of them:",
+      "  worker\tfixture\tunavailable", "    dure enter agent-1",
+      "  worker\tfixture\tunavailable", "    dure enter agent-twin",
+      "No Agent was selected.",
     ]);
     expect(requests).toEqual([]);
   });

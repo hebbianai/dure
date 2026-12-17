@@ -15,7 +15,7 @@ import { readDelegatedWorkflow } from "./workflow-completion.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { CommandExit } from "./process-exit.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
+import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
 import { childrenObserver } from "./run-children.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition, parseChildrenCursor } from "./children-wait.mjs";
@@ -159,7 +159,16 @@ async function responseTarget(options, { registry, backend, readRuns, listRuns, 
   const registryAvailable = registry?.state === "available";
   const matches = registryAvailable
     ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
-  if (matches.length > 1) invalid("Select one Agent name, project/name, or exact session ID with --workspace.");
+  if (matches.length > 1) {
+    // Each wait it suggests names the backend the list places its Agent on,
+    // as the binding check below requires, unless that is this wait's default.
+    const backendArgs = (agent) => {
+      const placed = agentPlacement(agent) ?? backendProfileId(backend);
+      return options.backendSpecified || placed !== backendProfileId(backend) ? ["--backend", placed] : [];
+    };
+    invalid(ambiguousSelectionText(await listedAgentsAmbiguity({ selector: options.query, registry, agents: matches,
+      retry: (agentId) => ["wait", agentId, ...backendArgs(matches.find((agent) => agent.id === agentId))] })));
+  }
   const binding = matches[0]?.runtimeBinding;
   if (binding && boundedString(binding.sessionId) && boundedString(binding.workspaceId)) {
     if (agentPlacement(matches[0]) !== backendProfileId(backend)) {

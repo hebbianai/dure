@@ -48,6 +48,34 @@ test("a failed runtime observation is unknown, never successful session completi
   expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.wait/v1", state: "unknown" });
 });
 
+// project/name is the same for both, so it cannot select either (#2454).
+test("refuses a name two Agents of one project share, and names each by Agent ID with the backend it runs on", () => {
+  const { root } = fixture();
+  const remote = installRemoteBackendFixture(root, []);
+  const agent = (id, placement) => ({ id, name: "worker", project: "fixture", sessionId: `session-${id}`, provider: "codex",
+    kind: "pty", runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...hostGeneration(), ...placement } });
+  writeRegistry(root, [agent("agent-1"), agent("agent-twin", { source: "ssh", hostId: "host-1", backendProfileId: "remote-build" })]);
+  const refusal = (...args) => {
+    const result = spawnSync(process.execPath, [cli, "wait", "fixture/worker", "--timeout", "0", "--json", ...args], {
+      encoding: "utf8", timeout: 10000,
+      env: { PATH: `${remote.bin}${path.delimiter}${process.env.PATH}`, HOME: root, DURE_HOME: root,
+        DURE_APP_CHANNEL: "stable", HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
+        DURE_BACKEND_KNOWN_HOSTS_FILE: remote.knownHostsFile, DURE_BACKEND_SSH_REFERENCE_PROFILE: "remote-build",
+        DURE_SESSION_REQUEST_LOG: remote.requestLog },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(2);
+    const report = JSON.parse(result.stdout);
+    expect(report).toMatchObject({ state: "unknown", error: { code: "wait_arguments_invalid" } });
+    return report.error.message.split("\n");
+  };
+  // The binding check refuses a wait on any other backend than the one the
+  // list places its Agent on, so each suggestion names that one.
+  expect(refusal().filter((line) => line.startsWith("    "))).toEqual([
+    "    dure wait agent-1", "    dure wait agent-twin --backend remote-build"]);
+  expect(refusal("--backend", "remote-build").filter((line) => line.startsWith("    "))).toEqual([
+    "    dure wait agent-1 --backend local", "    dure wait agent-twin --backend remote-build"]);
+});
+
 function snapshot({ count = "0", revision = "1", runtime = {}, session = {} } = {}) {
   return { session: projectSession(hmuxSession(1, {
     agentRuntimeState: {
