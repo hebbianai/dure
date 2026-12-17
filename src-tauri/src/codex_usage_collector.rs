@@ -24,9 +24,11 @@ const MARKETPLACE_STAGING_ABANDONED_AFTER: Duration = Duration::from_secs(60 * 6
 const MAX_MARKETPLACE_STAGING_SWEEP: usize = 256;
 /// The login App Server signs in with, in the profile's CODEX_HOME.
 const CODEX_AUTH_FILE: &str = "auth.json";
-/// The profile holds no login App Server can use: none, or one whose token
-/// Codex can no longer refresh. The account listing marks it signed out.
+/// The profile holds no login. The account listing marks it signed out.
 const NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+/// The profile holds a login App Server cannot use: Codex can no longer
+/// refresh its token. The account listing marks it signed out too.
+const LOGIN_EXPIRED: &str = "codex_usage_login_expired";
 /// App Server could not read the limits, for no reason it named.
 const UNAVAILABLE: &str = "codex_usage_unavailable";
 const AMBIENT_PROVIDER_AUTH_ENVIRONMENT: [&str; 7] = [
@@ -242,7 +244,7 @@ async fn failed_read(stdin: &mut ChildStdin, stdout: &mut BufReader<ChildStdout>
     }
     .await;
     if signed_out == Some(true) {
-        NOT_SIGNED_IN
+        LOGIN_EXPIRED
     } else {
         UNAVAILABLE
     }
@@ -441,10 +443,13 @@ mod tests {
     use std::io::Write as _;
 
     /// A profile with a login, read by a stand-in `codex` whose App Server
-    /// answers the initialize, then runs `answers`, a shell script reading
-    /// the requests after it.
+    /// answers the initialize, then runs `answers`, a shell script that reads
+    /// each further request with `read_request`. Returns the probe's result
+    /// and every request the stand-in read.
     #[cfg(unix)]
-    async fn probe_with_app_server(answers: &str) -> Result<CodexUsageReading, &'static str> {
+    async fn probe_with_app_server(
+        answers: &str,
+    ) -> (Result<CodexUsageReading, &'static str>, Vec<serde_json::Value>) {
         use std::collections::BTreeMap;
         use std::os::unix::fs::OpenOptionsExt;
 
@@ -461,10 +466,11 @@ mod tests {
                 format!(
                     r#"#!/bin/sh
 [ "$#" -eq 3 ] && [ "$1" = "app-server" ] && [ "$2" = "-c" ] && [ "$3" = "features.plugins=false" ] || exit 64
-IFS= read -r initialize || exit 65
+read_request() {{ IFS= read -r request && printf '%s\n' "$request" >> "$0.requests"; }}
+read_request || exit 65
 printf '%s\n' '{{"id":1,"result":{{}}}}'
-IFS= read -r initialized || exit 66
-IFS= read -r request || exit 67
+read_request || exit 66
+read_request || exit 67
 {answers}
 "#
                 )
@@ -476,36 +482,61 @@ IFS= read -r request || exit 67
         drop(script);
 
         let resolved = crate::provider_preflight::ResolvedLoginCommandEnvironment {
-            executable,
+            executable: executable.clone(),
             environment: BTreeMap::new(),
         };
-        probe_profile(&resolved, directory.path(), directory.path(), &codex_home).await
+        let result =
+            probe_profile(&resolved, directory.path(), directory.path(), &codex_home).await;
+        let requests = std::fs::read_to_string(executable.with_extension("requests"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        (result, requests)
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn profile_probe_uses_only_the_app_server_interface() {
-        let limits = probe_with_app_server(
+        let (limits, requests) = probe_with_app_server(
             r#"printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":21,"resetsAt":10},"secondary":{"usedPercent":34,"resetsAt":20}},"rateLimitResetCredits":{"availableCount":3,"credits":null}}}'"#,
         )
-        .await
-        .unwrap();
+        .await;
+        let limits = limits.unwrap();
         assert_eq!(limits.rate_limits[0].used_percent, Some(21.0));
         assert_eq!(limits.rate_limits[0].used_percent_weekly, Some(34.0));
         assert_eq!(limits.rate_limit_resets_available, Some(3));
+        let methods = requests
+            .iter()
+            .map(|request| request["method"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            methods,
+            ["initialize", "initialized", "account/rateLimits/read"]
+        );
     }
 
-    /// App Server answers a limits read with an error, then the account
-    /// read, asked without a refresh, with `account`.
+    /// App Server answers the limits read with an error, then reads one more
+    /// request and answers it with `account`.
     #[cfg(unix)]
     fn failed_read_then_account(account: &str) -> String {
         format!(
             r#"printf '%s\n' '{{"id":2,"error":{{"code":-32603,"message":"failed to fetch codex rate limits"}}}}'
-IFS= read -r account || exit 68
-case "$account" in *'"method":"account/read"'*) ;; *) exit 69 ;; esac
-case "$account" in *'"refreshToken":false'*) ;; *) exit 70 ;; esac
+read_request || exit 68
 printf '%s\n' '{account}'"#
         )
+    }
+
+    /// After a failed limits read the probe asks for the account as a launch
+    /// does, without a refresh.
+    #[cfg(unix)]
+    fn asked_for_the_account(requests: &[serde_json::Value]) -> bool {
+        requests.last()
+            == Some(&serde_json::json!({
+                "method": "account/read",
+                "id": 3,
+                "params": { "refreshToken": false },
+            }))
     }
 
     /// Codex keeps a login whose refresh token is spent in auth.json, and
@@ -513,14 +544,13 @@ printf '%s\n' '{account}'"#
     /// launch finds it (#2379).
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_login_app_server_cannot_use_is_not_signed_in() {
-        assert_eq!(
-            probe_with_app_server(&failed_read_then_account(
-                r#"{"id":3,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}}"#,
-            ))
-            .await,
-            Err(NOT_SIGNED_IN)
-        );
+    async fn a_login_app_server_cannot_use_is_an_expired_login() {
+        let (result, requests) = probe_with_app_server(&failed_read_then_account(
+            r#"{"id":3,"result":{"account":null,"userId":null,"requiresOpenaiAuth":true,"workspaceRouting":null}}"#,
+        ))
+        .await;
+        assert_eq!(result.unwrap_err(), LOGIN_EXPIRED);
+        assert!(asked_for_the_account(&requests), "{requests:?}");
     }
 
     /// A refresh that failed for a passing reason leaves the account read an
@@ -533,20 +563,17 @@ printf '%s\n' '{account}'"#
             r#"{"id":3,"error":{"code":-32603,"message":"workspace routing discovery unauthorized (401)"}}"#,
             r#"{"id":3,"result":{"account":{"type":"chatgpt","planType":"pro"},"requiresOpenaiAuth":true}}"#,
         ] {
-            assert_eq!(
-                probe_with_app_server(&failed_read_then_account(account)).await,
-                Err(UNAVAILABLE),
-                "{account}"
-            );
+            let (result, requests) =
+                probe_with_app_server(&failed_read_then_account(account)).await;
+            assert_eq!(result.unwrap_err(), UNAVAILABLE, "{account}");
+            assert!(asked_for_the_account(&requests), "{requests:?}");
         }
-        // An App Server that does not answer the account read at all.
-        assert_eq!(
-            probe_with_app_server(
-                r#"printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"failed"}}'"#
-            )
-            .await,
-            Err(UNAVAILABLE)
-        );
+        // An App Server that exits before it answers the account read.
+        let (result, _) = probe_with_app_server(
+            r#"printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"failed"}}'"#,
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), UNAVAILABLE);
     }
 
     #[test]

@@ -1,10 +1,21 @@
 //! What Codex App Server's own `account/read` answer says of its login.
 //!
-//! Everything that asks App Server whether its login is usable reads the
-//! answer here: the native driver before Codex shows its sign-in screen, and
-//! the account usage check after a limits read failed.
+//! Everything that asks App Server about its login reads the answer here. A
+//! Chat launch starts only on a login the answer confirms. The native driver
+//! shows Codex's sign-in gate, and the account usage check lists a login
+//! signed out, only on an answer that says outright there is none.
 
 use serde_json::Value;
+
+/// Whether an `account/read` result confirms a login a session can run on:
+/// it names an account, or says App Server needs no OpenAI sign-in.
+#[must_use]
+pub fn codex_account_confirmed(result: &Value) -> bool {
+    result
+        .get("account")
+        .is_some_and(|account| !account.is_null())
+        || result.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(false)
+}
 
 /// Whether an `account/read` result says App Server has no usable login: no
 /// account, where it requires an OpenAI sign-in. A missing login and one
@@ -20,30 +31,41 @@ pub fn codex_account_signed_out(result: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::codex_account_signed_out;
-    use serde_json::json;
+    use super::{codex_account_confirmed, codex_account_signed_out};
+    use serde_json::{Value, json};
 
+    /// Each answer with whether it confirms a login and whether it says
+    /// there is none. A malformed answer does neither.
     #[test]
-    fn only_an_absent_account_that_requires_a_sign_in_is_signed_out() {
-        // As Codex 0.178.0 answers after its refresh token was already used.
-        assert!(codex_account_signed_out(&json!({
-            "account": null,
-            "userId": null,
-            "requiresOpenaiAuth": true,
-            "workspaceRouting": null
-        })));
-        assert!(!codex_account_signed_out(&json!({
-            "account": {"type": "chatgpt", "email": "person@example.invalid", "planType": "pro"},
-            "requiresOpenaiAuth": true
-        })));
-        // A provider that needs no OpenAI login has no account to sign in.
-        assert!(!codex_account_signed_out(
-            &json!({"account": null, "requiresOpenaiAuth": false})
-        ));
-        assert!(!codex_account_signed_out(
-            &json!({"requiresOpenaiAuth": true})
-        ));
-        assert!(!codex_account_signed_out(&json!({"account": null})));
-        assert!(!codex_account_signed_out(&json!(null)));
+    fn an_answer_confirms_a_login_says_there_is_none_or_neither() {
+        let answers: [(Value, bool, bool); 7] = [
+            // As Codex 0.178.0 answers after its refresh token was already used.
+            (
+                json!({"account": null, "userId": null, "requiresOpenaiAuth": true,
+                    "workspaceRouting": null}),
+                false,
+                true,
+            ),
+            (
+                json!({"account": {"type": "chatgpt", "email": "person@example.invalid",
+                    "planType": "pro"}, "requiresOpenaiAuth": true}),
+                true,
+                false,
+            ),
+            // A provider that needs no OpenAI login has no account to sign in.
+            (
+                json!({"account": null, "requiresOpenaiAuth": false}),
+                true,
+                false,
+            ),
+            (json!({"requiresOpenaiAuth": true}), false, false),
+            (json!({"account": null}), false, false),
+            (json!({}), false, false),
+            (json!(null), false, false),
+        ];
+        for (answer, confirmed, signed_out) in answers {
+            assert_eq!(codex_account_confirmed(&answer), confirmed, "{answer}");
+            assert_eq!(codex_account_signed_out(&answer), signed_out, "{answer}");
+        }
     }
 }

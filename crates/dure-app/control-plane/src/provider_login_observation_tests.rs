@@ -692,6 +692,8 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 "rateLimits": limit(100.0, 20.0, json!({"unlimited": false, "balance": "12.5"}))},
             {"credentialId": "acc-out", "capturedAt": NOW_S - 900, "attemptedAt": NOW_S - 10,
                 "error": CODEX_NOT_SIGNED_IN, "rateLimits": limit(5.0, 5.0, Value::Null)},
+            {"credentialId": "acc-expired", "capturedAt": NOW_S - 900, "attemptedAt": NOW_S - 10,
+                "error": CODEX_LOGIN_EXPIRED, "rateLimits": limit(5.0, 5.0, Value::Null)},
             {"credentialId": "acc-down", "capturedAt": null, "attemptedAt": NOW_S - 10,
                 "error": "codex_usage_unavailable", "rateLimits": []},
             {"credentialId": null, "capturedAt": NOW_S - 30, "attemptedAt": NOW_S - 30,
@@ -765,20 +767,25 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let out = application_home.join("accounts/codex-out");
     let signed_out = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_out.signed_in, Some(false));
-    // Codex keeps a login whose token it can no longer refresh, and a failed
-    // refresh leaves it as it was, so a credential written before the check
-    // is the login it found unusable (#2379).
+    // The check found no credential, so one stored now is a sign-in since,
+    // however old a copy it is.
     write(&out.join("auth.json"), &json!({"tokens": {}}));
     written_at(&out.join("auth.json"), NOW_S - 3600);
-    assert_eq!(
-        observe_at(Some(out.as_path()), &["acc-out"]).signed_in,
-        Some(false)
-    );
-    // A sign-in since the check writes it.
-    written_at(&out.join("auth.json"), NOW_S - 5);
     let signed_in_since = observe_at(Some(out.as_path()), &["acc-out"]);
     assert_eq!(signed_in_since.signed_in, None);
     assert_eq!(signed_in_since.usage, signed_out.usage);
+    // Codex keeps a login whose token it can no longer refresh, and a failed
+    // refresh leaves it as it was: a credential written before the check is
+    // the login it found unusable (#2379), one written since a sign-in.
+    let expired = application_home.join("accounts/codex-expired");
+    let expired_at = || observe_at(Some(expired.as_path()), &["acc-expired"]).signed_in;
+    write(&expired.join("auth.json"), &json!({"tokens": {}}));
+    written_at(&expired.join("auth.json"), NOW_S - 3600);
+    assert_eq!(expired_at(), Some(false));
+    written_at(&expired.join("auth.json"), NOW_S - 5);
+    assert_eq!(expired_at(), None);
+    fs::remove_file(expired.join("auth.json")).unwrap();
+    assert_eq!(expired_at(), Some(false));
     // Another failed check says nothing about the login, and a login
     // that never produced a reading still reports why.
     let down = observe_at(None, &["acc-down"]);

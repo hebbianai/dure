@@ -24,7 +24,10 @@ const CLAUDE_USAGE_CACHE: &str = "usage/claude-rate-limits";
 /// account usage request, Codex's from App Server.
 const CLAUDE_USAGE_CHECK: &str = "claude-usage-snapshots.json";
 const CODEX_USAGE_CACHE: &str = "codex-usage-snapshots.json";
+/// The check found no Codex login stored.
 const CODEX_NOT_SIGNED_IN: &str = "codex_usage_not_signed_in";
+/// The check found a Codex login stored that App Server cannot use.
+const CODEX_LOGIN_EXPIRED: &str = "codex_usage_login_expired";
 const ANTIGRAVITY_USAGE_CHECK: &str = "antigravity-usage-snapshots.json";
 const ANTIGRAVITY_NOT_SIGNED_IN: &str = "antigravity_usage_not_signed_in";
 /// The file in CODEX_HOME that Codex keeps a login in.
@@ -480,16 +483,12 @@ pub(crate) fn observe(
                     .join(".codex")
                     .join(CODEX_CREDENTIAL_FILE),
             };
-            // The check finds a login signed out when this file is missing or
-            // holds one App Server cannot use, and a failed refresh leaves it
-            // as it was, so a file written since the check is a sign-in since.
-            let checked_at_ms = check
-                .usage
-                .last_check
-                .as_ref()
-                .map(|check| check.checked_at_ms);
             let signed_in = check.signed_in.filter(|_| {
-                file_written_at_ms(&auth).is_none_or(|written| Some(written) <= checked_at_ms)
+                !check
+                    .usage
+                    .last_check
+                    .as_ref()
+                    .is_some_and(|check| codex_login_stored_since(check, &auth))
             });
             let auth = read_json(&auth, MAX_LOGIN_RECORD_BYTES);
             let tokens = auth.as_ref().and_then(|auth| auth.get("tokens"));
@@ -872,6 +871,16 @@ fn with_newer_status_line(check: LoginUsageV1, line: Option<LoginUsageV1>) -> Lo
 /// One entry of the app's account usage check with its time in milliseconds.
 type CheckEntry<'a> = (i64, &'a Value);
 
+/// Whether a Codex login was stored in `auth` since `check` found the profile
+/// signed out: a file where it found none, or one written since it found the
+/// stored one unusable. A failed refresh leaves that one as it was; a
+/// sign-in writes it.
+fn codex_login_stored_since(check: &UsageCheckV1, auth: &Path) -> bool {
+    fs::metadata(auth).is_ok_and(|auth| auth.is_file())
+        && (check.error.as_deref() == Some(CODEX_NOT_SIGNED_IN)
+            || file_written_at_ms(auth).is_some_and(|written| written > check.checked_at_ms))
+}
+
 /// One login's entries in the app's account usage check: the newest
 /// successful reading among its account IDs (a null ID is the default login)
 /// with its capture time, and the newest attempt, which may have failed since.
@@ -1156,7 +1165,10 @@ fn codex_check(
         .filter(|credits| credits.is_object())
         .map(codex_credits);
     let signed_out = attempt.is_some_and(|(attempted_at_ms, attempt)| {
-        attempt.get("error").and_then(Value::as_str) == Some(CODEX_NOT_SIGNED_IN)
+        attempt
+            .get("error")
+            .and_then(Value::as_str)
+            .is_some_and(|error| [CODEX_NOT_SIGNED_IN, CODEX_LOGIN_EXPIRED].contains(&error))
             && snapshot.is_none_or(|(captured_at_ms, _)| attempted_at_ms >= captured_at_ms)
     });
     ProviderLoginObservationV1 {

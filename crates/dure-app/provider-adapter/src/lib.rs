@@ -10,7 +10,7 @@ mod codex_account;
 mod launch_features;
 pub mod managed_environment;
 
-pub use codex_account::codex_account_signed_out;
+pub use codex_account::{codex_account_confirmed, codex_account_signed_out};
 use launch_features::{CLAUDE_LAUNCH_FEATURES, LaunchFeature};
 pub use launch_features::{
     native_provider_launch_feature_settings, native_provider_launch_features,
