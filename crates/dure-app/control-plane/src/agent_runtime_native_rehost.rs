@@ -8,10 +8,14 @@ use dure_app::{
     AgentRuntimeNativeRehostSourceV1, AgentRuntimeSelectionV1, OperationIdV1, ProviderIdV1,
     ProviderLaunchReferenceV1, ProviderPermissionModeV1, SessionBindingRecordV1,
 };
-use hmux_client::recovery_journal::read_completed_managed_rehost_receipt;
+use hmux_client::recovery_journal::{
+    CompletedManagedReplacementReceipt, read_completed_managed_rehost_receipt,
+    read_completed_managed_replacement_receipt,
+};
 use hmux_client::{
     ManagedCreateReceipt, ManagedRehostGeneration, ManagedRehostReceipt,
     ManagedRehostReconcileRequest, ManagedRehostResolution, ManagedStopReceipt,
+    ProviderStateEnvironment,
 };
 use serde::Deserialize;
 
@@ -110,11 +114,61 @@ impl AgentRuntimeNativeRehostCredentialV1 {
     }
 }
 
+enum VerifiedSuccessorEdge {
+    Rehost(ManagedRehostReceipt),
+    Replacement(CompletedManagedReplacementReceipt),
+}
+
+impl VerifiedSuccessorEdge {
+    fn operation_id(&self) -> &str {
+        match self {
+            Self::Rehost(receipt) => receipt.operation_id(),
+            Self::Replacement(receipt) => receipt.operation_id(),
+        }
+    }
+
+    fn source_stop_receipt(&self) -> &ManagedStopReceipt {
+        match self {
+            Self::Rehost(receipt) => receipt.source_stop_receipt(),
+            Self::Replacement(receipt) => receipt.source_stop_receipt(),
+        }
+    }
+
+    fn replacement_receipt(&self) -> &ManagedCreateReceipt {
+        match self {
+            Self::Rehost(receipt) => receipt.replacement_receipt(),
+            Self::Replacement(receipt) => receipt.replacement_receipt(),
+        }
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        match self {
+            Self::Rehost(receipt) => receipt.conversation_id(),
+            Self::Replacement(receipt) => receipt.conversation_id(),
+        }
+    }
+
+    fn launch_reference(&self) -> Option<&str> {
+        match self {
+            Self::Rehost(receipt) => receipt.launch_reference(),
+            Self::Replacement(receipt) => receipt.launch_reference(),
+        }
+    }
+
+    fn provider_state_environment(&self) -> Option<&ProviderStateEnvironment> {
+        match self {
+            Self::Rehost(_) => None,
+            Self::Replacement(receipt) => Some(receipt.provider_state_environment()),
+        }
+    }
+}
+
 struct VerifiedRehostLineage {
-    prefix_receipts: Vec<ManagedRehostReceipt>,
-    receipt: ManagedRehostReceipt,
+    prefix_receipts: Vec<VerifiedSuccessorEdge>,
+    receipt: VerifiedSuccessorEdge,
     provider_conversation_id: Option<String>,
     permission_mode: ProviderPermissionModeV1,
+    target_created_unix_ms: Option<u64>,
 }
 
 async fn retire_failed_structured_replacement(
@@ -326,8 +380,8 @@ fn durable_receipt_matches_verified_edge(
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
     durable: &AgentRuntimeNativeRehostReceiptV1,
-    edge: &ManagedRehostReceipt,
-    preceding_edges: &[ManagedRehostReceipt],
+    edge: &VerifiedSuccessorEdge,
+    preceding_edges: &[VerifiedSuccessorEdge],
 ) -> bool {
     selection.permission_mode
         == provider_permission::from_hmux(edge.replacement_receipt().permission_mode())
@@ -399,6 +453,39 @@ async fn classify_verified_source(
         return Err(conflict());
     }
     Ok((selection, authority))
+}
+
+async fn read_successor_edge(
+    discovery_root: PathBuf,
+    operation_id: String,
+    source_session_id: String,
+    source_workspace_id: String,
+) -> Result<VerifiedSuccessorEdge, BackendDispatchError> {
+    if operation_id.starts_with("managed-replacement-") {
+        return tokio::task::spawn_blocking(move || {
+            read_completed_managed_replacement_receipt(
+                &discovery_root,
+                &operation_id,
+                &source_session_id,
+                &source_workspace_id,
+            )
+            .map_err(|error| Stage::ReceiptRead.unavailable(error))?
+            .map(VerifiedSuccessorEdge::Replacement)
+            .ok_or_else(|| {
+                Stage::ReceiptRead.unavailable("hmux_managed_rehost_receipt_unavailable")
+            })
+        })
+        .await
+        .map_err(|error| Stage::ReceiptRead.unavailable(error.to_string()))?;
+    }
+    read_receipt(
+        discovery_root,
+        operation_id,
+        source_session_id,
+        source_workspace_id,
+    )
+    .await
+    .map(VerifiedSuccessorEdge::Rehost)
 }
 
 async fn read_receipt(
@@ -486,7 +573,7 @@ async fn verify_resolved_hmux(
                     source.workspace_id().to_string(),
                 )
             });
-        let receipt = read_receipt(
+        let receipt = read_successor_edge(
             state.hmux_identity.discovery_root.clone(),
             operation_id.clone(),
             source_session_id,
@@ -546,6 +633,7 @@ async fn verify_resolved_hmux(
             .or(observed_conversation)
             .map(str::to_owned),
         permission_mode: provider_permission::from_hmux(resolution.permission_mode()),
+        target_created_unix_ms: target_inspection.created_unix_ms(),
         receipt: final_receipt,
     })
 }
@@ -637,6 +725,9 @@ pub(crate) async fn apply_resume(
             &selection, &authority, &receipt,
         )
         .map_err(|_| conflict());
+    }
+    if generation_matches_authority(&body.target, &authority) {
+        return Err(conflict());
     }
 
     let target_execution_profile = state
@@ -783,22 +874,43 @@ async fn publish_verified_locked(
         &verified,
     )
     .await?;
-    let resolved = verified_target_credential(
-        state,
-        &body.provider_id,
-        body.target_credential.reference_id(),
-        verified.receipt.launch_reference(),
-    )
-    .await?;
-    let target_execution_profile =
-        resolved
-            .as_ref()
-            .map_or(AgentExecutionProfileV1::ProviderDefault, |profile| {
-                AgentExecutionProfileV1::CredentialReference {
-                    reference_id: profile.profile().reference_id.clone(),
-                    credential_generation: Some(profile.profile().credential_generation.clone()),
-                }
-            });
+    let target_execution_profile = match verified.receipt.provider_state_environment() {
+        Some(observed_environment) => {
+            let profile = state
+                .credential_profiles
+                .resolve_observed_native_environment(
+                    &body.provider_id,
+                    observed_environment,
+                    verified.receipt.launch_reference(),
+                    verified.target_created_unix_ms,
+                )
+                .await
+                .map_err(credential_error)?;
+            if !body.target_credential.matches_execution_profile(&profile) {
+                return Err(conflict());
+            }
+            profile
+        }
+        None => {
+            let resolved = verified_target_credential(
+                state,
+                &body.provider_id,
+                body.target_credential.reference_id(),
+                verified.receipt.launch_reference(),
+            )
+            .await?;
+            resolved
+                .as_ref()
+                .map_or(AgentExecutionProfileV1::ProviderDefault, |profile| {
+                    AgentExecutionProfileV1::CredentialReference {
+                        reference_id: profile.profile().reference_id.clone(),
+                        credential_generation: Some(
+                            profile.profile().credential_generation.clone(),
+                        ),
+                    }
+                })
+        }
+    };
     let retired_replacement_authority = match repair_record.as_ref() {
         Some(transition) => retire_failed_structured_replacement(state, transition).await?,
         None => None,

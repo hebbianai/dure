@@ -2876,6 +2876,7 @@ fn describe(
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
                 paste_images: entry.paste_images,
+                last_conversation: entry.last_conversation,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2969,6 +2970,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         prompt_while_working: false,
         prompt_images: false,
         paste_images: false,
+        last_conversation: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -3128,6 +3130,11 @@ pub struct HubProbeSession {
     /// from an older computer, for a remote box's session and for a
     /// chat-owned agent, which has no terminal.
     pub paste_images: bool,
+    /// The session's Host ended, and the computer reads its agent's last
+    /// conversation, read only (`HubCatalogEntry::last_conversation`): the
+    /// row opens on that chat. False from an older computer, for a remote
+    /// box's session and for a chat-owned agent.
+    pub last_conversation: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3710,6 +3717,7 @@ mod tests {
                 prompt_while_working: true,
                 prompt_images: true,
                 paste_images: true,
+                last_conversation: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3748,6 +3756,8 @@ mod tests {
         assert!(!chat.prompt_images);
         assert!(session.paste_images);
         assert!(!chat.paste_images);
+        assert!(session.last_conversation);
+        assert!(!chat.last_conversation);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

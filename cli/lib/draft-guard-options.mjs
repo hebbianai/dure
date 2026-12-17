@@ -6,7 +6,9 @@ const DEFAULT_DRAFT_WAIT_SECONDS = 30;
 const MAX_DRAFT_WAIT_SECONDS = 60;
 
 /** Draft-guard options precede `--` like the other send flags. The guard is
- * on by default; only an explicit --ignore-draft writes unguarded input. */
+ * on by default. --ignore-draft writes over the user's unsubmitted draft
+ * (`overDraft`), still waiting up to --draft-wait for an open question,
+ * approval prompt or dialog, or a brief on its way, to clear. */
 export function extractDraftGuard(args) {
   const remaining = [];
   let waitSeconds;
@@ -31,19 +33,74 @@ export function extractDraftGuard(args) {
     }
     remaining.push(argument);
   }
-  if (ignore && waitSeconds !== undefined) throw new Error("Choose either --draft-wait or --ignore-draft");
   return {
     remaining,
-    flag: ignore ? "--ignore-draft" : waitSeconds !== undefined ? "--draft-wait" : undefined,
-    draftGuard: ignore ? null : { waitMs: (waitSeconds ?? DEFAULT_DRAFT_WAIT_SECONDS) * 1000 },
+    flags: [...(ignore ? ["--ignore-draft"] : []), ...(waitSeconds !== undefined ? ["--draft-wait"] : [])],
+    draftGuard: { waitMs: (waitSeconds ?? DEFAULT_DRAFT_WAIT_SECONDS) * 1000, ...(ignore ? { overDraft: true } : {}) },
   };
 }
 
+/** `dure send-keys` options. --ignore-draft writes every key as typed there,
+ * so an Enter answers whatever is open: it is the explicit tool for a dialog
+ * the user asked you to answer, and takes no wait. */
+export function extractKeysDraftGuard(args) {
+  const guard = extractDraftGuard(args);
+  if (!guard.draftGuard.overDraft) return guard;
+  if (guard.flags.length > 1) throw new Error("Choose either --draft-wait or --ignore-draft");
+  return { ...guard, draftGuard: null };
+}
+
 /** Says on stderr that guarded input reached `name` as ordinary input, and
- * what enables the guard; the delivery receipt stays as it was. */
-export function warnUnguardedDelivery(command, name, cause) {
-  process.stderr.write(
-    `${command}: warning: ${name} was sent without waiting for an unsubmitted user draft; ` +
+ * what enables the guard; the delivery receipt stays as it was. Input over
+ * the draft (`overDraft`) did not wait for an open prompt or dialog. */
+export function warnUnguardedDelivery(command, name, cause, overDraft = false) {
+  process.stderr.write(overDraft
+    ? `${command}: warning: ${name} was sent as ordinary input, which an open question, approval ` +
+      `prompt or dialog there would take as its answer: ${cause}.\n`
+    : `${command}: warning: ${name} was sent without waiting for an unsubmitted user draft; ` +
       `${cause} to enable the guard.\n`,
   );
+}
+
+/** Actionable guidance for the two stable draft-guard refusal codes. Only
+ * input that carries text has a durable message to queue instead; a bare
+ * Enter (`dure enter`) is retried or forced, and forcing is also how the
+ * caller submits its own `--no-enter` text, which no wait clears. A write
+ * over the draft (`--ignore-draft`) is refused only for what holds the keys. */
+export function draftGuardGuidance(code, draftGuard, text) {
+  if (code === "hmux_input_draft_pending") {
+    const waited = draftGuard ? ` after waiting ${draftGuard.waitMs / 1000}s` : "";
+    const retry = ` Retry later (raise --draft-wait to wait longer)${text ? " or use --track to queue a durable message" : ""}.`;
+    if (draftGuard?.overDraft) {
+      return ` The target terminal is still held for its user${waited}, so nothing was sent:` +
+        " the agent there shows a question or approval prompt, a first-run question (such as Claude's" +
+        " Code Mode question), or another dialog, that only they should answer, or it has not taken" +
+        " the brief it was started with yet. --ignore-draft writes over text they typed, but never into" +
+        " those; the guard clears when the user answers the first-run question, and when the agent" +
+        ` moves past its prompt or dialog or takes its brief.${retry} To answer a dialog for the user, when they asked` +
+        " you to, use dure send-keys --ignore-draft.";
+    }
+    return ` The target terminal is still reserved for its user${waited}, so nothing was sent:` +
+      " either they typed text they have not submitted, or the agent there shows a question or approval" +
+      " prompt, a first-run question (such as Claude's Code Mode question), or another dialog, that only" +
+      " they should answer, or it has not taken the brief it was started with yet. The guard clears when" +
+      " the user submits (presses Enter) or erases every typed character with Backspace, when the user" +
+      " answers the first-run question, and when the agent moves past its prompt or dialog or takes its" +
+      ` brief; input Dure cannot count stays a draft until Enter.${retry}` +
+      " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt" +
+      " or dialog, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
+      " session started before guarded writes over a draft it goes as typed and answers what is open;" +
+      (text
+        ? " use it only when the user asks for that."
+        : " use it only when the user asks for that, or to submit text you sent with" +
+          " dure send --no-enter. That text stays a draft until Enter, so no wait clears it;" +
+          " check with dure read that only your text stands at the prompt first.");
+  }
+  if (code === "hmux_input_draft_guard_unavailable") {
+    return " The target's Hmux runtime predates draft-guarded input, so Dure cannot rule out" +
+      " unsubmitted user input there and nothing was sent. Restart or rehost the target session" +
+      " to update its runtime, or resend with --ignore-draft to accept that the text may merge" +
+      " with what the user is typing, and answer an open prompt or dialog.";
+  }
+  return "";
 }

@@ -1121,3 +1121,97 @@ async fn schema_twenty_eight_migration_preserves_an_admitted_transition() {
         "the migrated partial index must admit one new active attempt, not two"
     );
 }
+
+#[tokio::test]
+async fn schema_eighty_two_migrates_for_admitted_superseded_transition() {
+    use dure_app::{
+        AgentRuntimeNativeRehostCommitV1, AgentRuntimeNativeRehostRepairTransitionV1,
+        AgentRuntimeNativeRehostSourceV1,
+    };
+
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = initialized_store(&path).await;
+    store
+        .initialize_agent_runtime_selection(&native_selection())
+        .await
+        .unwrap();
+    let plan = intent(
+        "transition-before-v83-migration",
+        "switch-before-v83-migration",
+    );
+    let admitted = store.admit_agent_runtime_transition(&plan).await.unwrap();
+    sqlx::query(
+        "UPDATE store_metadata SET schema_version = 82, min_reader_version = 82, min_writer_version = 82 WHERE singleton = 1",
+    )
+    .execute(&store.pool)
+    .await
+    .unwrap();
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info.schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        migrated
+            .agent_runtime_transition(&plan.operation_id)
+            .await
+            .unwrap(),
+        Some(admitted.clone())
+    );
+
+    // Exercise the new persisted shape enabled by this schema bump: superseding
+    // an immediate (non-deferred) Admitted transition at journal_revision 2.
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority: source } =
+        &admitted.intent.source_authority
+    else {
+        unreachable!()
+    };
+    let mut target = source.clone();
+    target.binding.session_id = "session-after-v83-resume".into();
+    target.binding.binding_generation += 1;
+    target.binding.bound_at_ms = 150;
+    target.host_instance_id = "host-after-v83-resume".into();
+    target.terminal_epoch = "terminal-after-v83-resume".into();
+    target.updated_at_ms = 150;
+    let resume_op = OperationIdV1::new("native-resume-after-migration").unwrap();
+    migrated
+        .commit_agent_runtime_native_rehost(&AgentRuntimeNativeRehostCommitV1 {
+            schema_version: 1,
+            operation_id: resume_op.clone(),
+            request_source: AgentRuntimeNativeRehostSourceV1::from_authority(source),
+            source_selection: admitted.intent.source.clone(),
+            source_authority: source.clone(),
+            repair_transition: Some(AgentRuntimeNativeRehostRepairTransitionV1 {
+                operation_id: admitted.intent.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                retain_replacement_authority: true,
+                retired_replacement_authority: None,
+            }),
+            target_authority: target,
+            target_execution_profile: admitted.intent.source.execution_profile.clone(),
+            target_permission_mode: admitted.intent.source.permission_mode.clone(),
+            target_launch_idempotency_key: resume_op.clone(),
+            target_provider_launch_reference: None,
+            committed_at_ms: 150,
+        })
+        .await
+        .unwrap();
+    migrated.close().await;
+
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    let superseded = reopened
+        .agent_runtime_transition(&plan.operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(superseded.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert_eq!(superseded.journal_revision, 2);
+    assert!(superseded.deferred_target.is_none());
+    assert_eq!(
+        superseded.superseded_by_operation_id.as_ref(),
+        Some(&resume_op)
+    );
+}

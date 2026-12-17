@@ -60,19 +60,21 @@ sessions[11] = {
 };
 // Ended agents fold into the Space's closed "Ended" at the bottom: two whose
 // sessions the computer lists as exited, a lead and the worker it managed,
-// and one the desktop reports Exited while its session still stands.
+// and one the desktop reports Exited while its session still stands. The
+// computer reads the last conversation of the two that exited (#844).
 const ended = (index: number, patch: Partial<HubProbeSession> = {}) => {
 	sessions[index] = {
 		...sessions[index],
 		ready: false,
 		lifecycle: "exited",
+		last_conversation: true,
 		...patch,
 		presentation: { ...sessions[index].presentation, displayState: "exited", ...patch.presentation },
 	};
 };
 ended(6, { presentation: { agentId: "qa-lead" } });
 ended(7, { presentation: { agentId: "qa-worker", managerAgentId: "qa-lead" } });
-ended(9, { ready: true, lifecycle: "ready" });
+ended(9, { ready: true, lifecycle: "ready", last_conversation: false });
 // Needs you: an approval the computer carried and answers from the phone, and
 // an agent waiting for an answer. The other blocked rows wait without content.
 sessions[5] = {

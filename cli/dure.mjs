@@ -32,7 +32,9 @@ import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { sessionExitedError } from "./lib/send-target-exited.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
+import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
+import { runIntegrationLaunchCommand } from "./lib/orchestration-launch-integration.mjs";
 import { runRemoteOrchestrationIntegration } from "./lib/orchestration-integration-remote.mjs";
 import {
   cliPackageVersion,
@@ -118,8 +120,10 @@ const MINIMUM_MANAGED_READ_HMUX_VERSION = [0, 2, 2];
 const MANAGED_READ_HMUX_CAPABILITY = "bounded_screen_read_v1";
 const MANAGED_INPUT_HMUX_CAPABILITY = "semantic_command_input_v1";
 // `hmux command-input --draft-guard-wait-ms`: one Host transaction that is
-// refused, unwritten, while the target terminal holds an unsubmitted draft.
+// refused, unwritten, while the target terminal holds an unsubmitted draft;
+// with `--over-draft`, only while a prompt, dialog or brief holds the keys.
 const MANAGED_INPUT_DRAFT_GUARD_HMUX_CAPABILITY = "draft_guarded_command_input_v1";
+const MANAGED_INPUT_OVER_DRAFT_HMUX_CAPABILITY = "draft_guarded_over_draft_command_input_v1";
 const APP_INPUT_DRAFT_GUARD_CAPABILITY = "hmux.input.draft_guard_v1";
 const MANAGED_INPUT_CAPABILITY_TIMEOUT_MS = 2_500;
 // Native command input owns a ten-second receipt deadline after attachment.
@@ -592,6 +596,8 @@ function inspectManagedInputCompatibility() {
     draftGuardCompatible:
       commandSucceeded(result) &&
       supportsHmuxCapability(payload, MANAGED_INPUT_DRAFT_GUARD_HMUX_CAPABILITY),
+    overDraftCompatible:
+      commandSucceeded(result) && supportsHmuxCapability(payload, MANAGED_INPUT_OVER_DRAFT_HMUX_CAPABILITY),
     detail: commandDetail(result),
   };
   return hmuxManagedInputInspection;
@@ -600,37 +606,7 @@ function inspectManagedInputCompatibility() {
 /** Whether this hmux can carry the requested input with its draft guard. */
 function managedInputDirectCompatible(compatibility, draftGuard) {
   return compatibility.managedInputCompatible &&
-    (!draftGuard || compatibility.draftGuardCompatible);
-}
-
-/** Actionable guidance for the two stable draft-guard refusal codes. Only
- * input that carries text has a durable message to queue instead; a bare
- * Enter (`dure enter`) is retried or forced, and forcing is also how the
- * caller submits its own `--no-enter` text, which no wait clears. */
-function draftGuardGuidance(code, draftGuard, text) {
-  if (code === "hmux_input_draft_pending") {
-    return ` The target terminal is still reserved for its user` +
-      `${draftGuard ? ` after waiting ${draftGuard.waitMs / 1000}s` : ""}, so nothing was sent:` +
-      " either they typed text they have not submitted, or the agent there shows a question or approval prompt," +
-      " a first-run question (such as Claude's Code Mode question), or another dialog, that only they should" +
-      " answer, or it has not taken the brief it was started with yet. The guard clears when the user submits" +
-      " (presses Enter) or erases every typed character with Backspace, when the user answers the first-run" +
-      " question, and when the agent moves past its prompt or dialog or takes its brief; input Dure cannot count stays a draft until Enter." +
-      ` Retry later (raise --draft-wait to wait longer)${text ? " or use --track to queue a durable message" : ""}.` +
-      " --ignore-draft writes anyway, even into an open prompt as its answer;" +
-      (text
-        ? " use it only when the user asks for that."
-        : " use it only when the user asks for that, or to submit text you sent with" +
-          " dure send --no-enter. That text stays a draft until Enter, so no wait clears it;" +
-          " check with dure read that only your text stands at the prompt first.");
-  }
-  if (code === "hmux_input_draft_guard_unavailable") {
-    return " The target's Hmux runtime predates draft-guarded input, so Dure cannot rule out" +
-      " unsubmitted user input there and nothing was sent. Restart or rehost the target session" +
-      " to update its runtime, or resend with --ignore-draft to accept that the text may merge" +
-      " with what the user is typing.";
-  }
-  return "";
+    (!draftGuard || compatibility[draftGuard.overDraft ? "overDraftCompatible" : "draftGuardCompatible"]);
 }
 
 async function inspectHmuxCompatibilityBounded(signal) {
@@ -776,7 +752,7 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
       "--text",
       text,
       ...(enter === false ? [] : ["--submit"]),
-      ...(draftGuard ? ["--draft-guard-wait-ms", String(draftGuard.waitMs)] : []),
+      ...(draftGuard ? ["--draft-guard-wait-ms", String(draftGuard.waitMs), ...(draftGuard.overDraft ? ["--over-draft"] : [])] : []),
     ],
     { capture: true, timeoutMs: MANAGED_INPUT_TIMEOUT_MS + (draftGuard?.waitMs ?? 0) },
   );
@@ -1002,9 +978,12 @@ async function sendText(
       requestedIdempotencyKey === undefined
     ) {
       const compatibility = inspectManagedInputCompatibility();
-      if (managedInputDirectCompatible(compatibility, draftGuard)) {
-        const direct = sendManagedInputDirect(binding, text, enter, draftGuard);
-        if (direct.kind === "success") return direct.input;
+      // --ignore-draft through an hmux without writes over the draft goes
+      // as ordinary input, as it did before them, not through the app.
+      const guarded = managedInputDirectCompatible(compatibility, draftGuard);
+      if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
+        const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
+        if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
         failDirectInput(direct, binding);
       }
     }
@@ -1041,10 +1020,11 @@ async function sendText(
       }
       throw sendTargetUnavailable("The app server was not found. Reopen or migrate this legacy Hmux binding.");
     }
-    // An app from before the guard would ignore it; send ordinary input.
+    // An app from before the guard would ignore it, and the app's route
+    // guards the whole draft or nothing: send ordinary input then.
     const appGuards = Array.isArray(srv.capabilities) &&
       srv.capabilities.includes(APP_INPUT_DRAFT_GUARD_CAPABILITY);
-    const appDraftGuard = appGuards ? draftGuard : null;
+    const appDraftGuard = appGuards && !draftGuard?.overDraft ? draftGuard : null;
     const idempotencyKey = requestedIdempotencyKey ?? randomUUID();
     const body = {
       target: {
@@ -1107,8 +1087,8 @@ async function sendText(
         `The app server did not return a semantic written_to_pty receipt. The outcome is indeterminate and was not automatically retried. (idempotency key: ${idempotencyKey})`,
         { deliveryState: OUTCOME_UNKNOWN });
     }
-    return draftGuard && !appGuards
-      ? { ...response.input, unguardedReason: "app" }
+    return draftGuard && !appDraftGuard
+      ? { ...response.input, unguardedReason: appGuards ? "app_route" : "app" }
       : response.input;
   }
 
@@ -2297,13 +2277,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  let registration;
-  try {
-    registration = await registerAgentRunInBackground({ report, profile: backend.profile,
-      projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
-  } catch (error) {
-    registration = {state:"failed",error:{code:error?.code ?? "run_background_registration_failed"}};
-  }
+  const registration = await registerAgentRunInBackground({ report, profile: backend.profile,
+    projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
   let presentation;
   try {
     presentation = await presentAgentRunRuntime({
@@ -3164,10 +3139,9 @@ async function cmdEnvironmentDoctor(opts) {
 
 async function cmdIntegration(sub, opts) {
   const action = sub || "status";
+  if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail(
-      "Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]",
-    );
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");
@@ -3756,10 +3730,10 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Uncertain app-independent delivery is not retried automatically
   dure notify <message...> [--json] Send the person a message: desktop notification and phone
                                       Rate limited; exit 1 unless shown or queued for a phone
-  dure enter <name> [--draft-wait SECONDS | --ignore-draft]
+  dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
-  dure send-keys <name> <key...> [--draft-wait SECONDS | --ignore-draft] [--json]
+  dure send-keys <name> <key...> [--draft-wait SECONDS] [--ignore-draft] [--json]
   dure send-keys <session-id> <key...> --workspace ID [--json]
                                       Semantic keys (C-c, Up, Enter); local managed terminals;
                                       keys with Enter wait like dure enter

@@ -25,6 +25,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.title": "세션 연결이 끊겼어요",
 	"terminal.recovery.continuesBody": "이 대화는 {name}에서 이어지고 있습니다.",
 	"terminal.recovery.showAgent": "{name} 보기",
+	"terminal.recovery.sameNameAgent": "같은 이름의 다른 에이전트",
 	"terminal.recovery.signInTitle": "로그인이 필요해요",
 	"terminal.recovery.signInBody": "{account} 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",
 	"terminal.recovery.signInBodyUnnamed": "이 계정이 로그아웃됐거나 로그인이 만료되어 세션이 로그인 화면에서 멈췄어요. 다시 로그인하거나 계정을 바꾼 뒤 재개하세요.",

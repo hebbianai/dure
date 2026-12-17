@@ -141,6 +141,11 @@ function presentableRunPlan(report) {
       launchIdempotencyKey,
       runtimeGeneration,
       workspace,
+      // A Run started on an existing conversation (runs resume --conversation)
+      // names it, so the app records which conversation the Agent runs.
+      ...(typeof request.providerConversationRef === "string"
+        ? { providerConversationRef: request.providerConversationRef }
+        : {}),
     };
   }
   const binding = receipt.completed.find(
@@ -620,17 +625,23 @@ export function appAdoptsBackgroundRuns(descriptor, profile) {
   return descriptor?.capabilities?.includes(RUN_BACKGROUND_CAPABILITY) === true && profile?.transport?.kind === "local";
 }
 
-/** Register local native Runs for the existing durable Agent recovery lifecycle. */
+/** Register a started local native Run for the existing durable Agent
+ * recovery lifecycle, so the app lists it without a pane. The Run has started
+ * either way: a registration the app refused is reported, never thrown. */
 export async function registerAgentRunInBackground({report,profile,projectPath,descriptor,fetchImpl}) {
   if (!appAdoptsBackgroundRuns(descriptor, profile)) return undefined;
-  const projected = presentableRunPlan(report);
-  if (projected.interactionProfile !== "native_cli") return undefined;
-  const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
-  const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
-  if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {
-    fail("client_response_invalid", "The client did not register the exact Run.");
+  try {
+    const projected = presentableRunPlan(report);
+    if (projected.interactionProfile !== "native_cli") return undefined;
+    const body = managedRunPresentationRequestFromPlan(projected, {target:{state:"background"},profile,projectPath,descriptor});
+    const payload = await requestAppControl({descriptor,path:"/agent/run-background",body,fetchImpl});
+    if (payload?.agent?.agentId !== body.agentId || payload.agent.sessionId !== body.sessionId) {
+      fail("client_response_invalid", "The client did not register the exact Run.");
+    }
+    return {state:"registered",agentId:body.agentId,sessionId:body.sessionId};
+  } catch (error) {
+    return {state:"failed",error:{code:error?.code ?? "run_background_registration_failed"}};
   }
-  return {state:"registered",agentId:body.agentId,sessionId:body.sessionId};
 }
 
 /** Whether the app answered a pane presentation that asked for the worker

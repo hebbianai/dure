@@ -208,7 +208,7 @@ pub(super) enum PendingControllerInput {
 ///
 /// Ordinary input is unguarded. It is what a person types in an attached
 /// terminal, but `hmux send-keys` and a `dure send` or `dure enter` that
-/// skips or falls back from its draft guard write it too; the Host cannot
+/// falls back from its draft guard write it too; the Host cannot
 /// tell them apart. Only input written through an admission check is known
 /// to be a sender's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,6 +229,20 @@ pub enum SubmitWrite {
     /// written for the brief's sender: the brief's Enter, now reaching the
     /// program at rest (`brief_submit`).
     BriefResubmit,
+}
+
+/// What of the person's hold on the terminal a draft-guarded write waits for
+/// (`TerminalReplay::input_reserved_within`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DraftGuardScope {
+    /// All of it, their unsubmitted draft included.
+    #[default]
+    Whole,
+    /// All but their unsubmitted draft, which the write's text joins and its
+    /// submit sends with it (`over_draft`): an open question or approval
+    /// prompt, a dialog, a first-run question or a brief on its way still
+    /// holds the write.
+    OverDraft,
 }
 
 /// Whether the Host applied the program's readable output before deciding on
@@ -778,23 +792,40 @@ impl TerminalReplay {
     }
 
     /// Whether the terminal's input is its person's right now: they typed
-    /// text they have not submitted, the provider reports a question or
-    /// approval prompt it has not moved past and the keys still go to it
-    /// (`has_open_provider_prompt`), a dialog holds the keys
-    /// (`terminal_dialog_open`), a first-run question the provider shows
-    /// before it says anything may be on screen
-    /// (`first_run_prompt_may_show`), or the brief they started the agent
-    /// with is still on its way (`fresh_prompt_on_its_way`). Text and Enter
-    /// written now would merge into their draft, answer for them or go before
-    /// their brief, so draft-guarded input waits for this.
+    /// text they have not submitted, or the keys are theirs
+    /// (`keys_held_for_person_at`). Text and Enter written now would merge
+    /// into their draft, answer for them or go before their brief, so
+    /// draft-guarded input waits for this.
     #[must_use]
     pub fn input_reserved_for_person(&self) -> bool {
         self.input_reserved_for_person_at(Instant::now())
     }
 
     pub(super) fn input_reserved_for_person_at(&self, now: Instant) -> bool {
-        self.has_unsubmitted_controller_draft()
-            || self.has_open_provider_prompt()
+        self.has_unsubmitted_controller_draft() || self.keys_held_for_person_at(now)
+    }
+
+    /// Whether a draft-guarded write within `scope` waits now: for all of the
+    /// person's hold, or for all but their draft.
+    #[must_use]
+    pub fn input_reserved_within(&self, scope: DraftGuardScope) -> bool {
+        let now = Instant::now();
+        match scope {
+            DraftGuardScope::Whole => self.input_reserved_for_person_at(now),
+            DraftGuardScope::OverDraft => self.keys_held_for_person_at(now),
+        }
+    }
+
+    /// Whether the keys are the person's, whatever they typed: the provider
+    /// reports a question or approval prompt it has not moved past and the
+    /// keys still go to it (`has_open_provider_prompt`), a dialog holds them
+    /// (`terminal_dialog_open`), a first-run question the provider shows
+    /// before it says anything may be on screen (`first_run_prompt_may_show`),
+    /// or the brief they started the agent with is still on its way
+    /// (`fresh_prompt_on_its_way`). A write over their draft still waits for
+    /// this: an Enter would answer for them or go before their brief.
+    pub(super) fn keys_held_for_person_at(&self, now: Instant) -> bool {
+        self.has_open_provider_prompt()
             || self.terminal_dialog_open()
             || self.first_run_prompt_may_show()
             || self.fresh_prompt_on_its_way(now)

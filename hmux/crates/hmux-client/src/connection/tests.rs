@@ -4839,6 +4839,97 @@ fn draft_guarded_command_input_is_one_intent_with_a_stable_draft_refusal() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+fn a_write_over_the_draft_is_one_guarded_intent_only_where_the_host_selected_it() {
+    use hmux_runtime_contract::{
+        TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+        TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
+        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+    };
+    use terminal_state_protocol::{
+        InputWrittenToPty, input_intent, input_receipt, terminal_state_record,
+    };
+
+    let written = || {
+        input_receipt::Outcome::WrittenToPty(InputWrittenToPty {
+            input_baseline_output_sequence: Some(1),
+            agent_runtime_revision: None,
+        })
+    };
+    let guard = [
+        "screen_snapshot",
+        "live_output",
+        TERMINAL_STATE_BINARY_CAPABILITY,
+        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
+        TERMINAL_INPUT_INTENT_CAPABILITY,
+        TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
+    ];
+    let next_intent = |host: &mut MemoryEndpoint, record_id| {
+        let encoded = host.read_payload(&codec()).unwrap().unwrap();
+        let decoded = terminal_state_protocol::decode_record(&encoded).unwrap();
+        assert_eq!(decoded.metadata.record_id, record_id);
+        let Some(terminal_state_record::Body::InputIntent(intent)) = decoded.record.body else {
+            panic!("input did not remain semantic");
+        };
+        intent.intent
+    };
+
+    // A Host with the guard but not writes over the draft gets ordinary
+    // input, as --ignore-draft wrote before, and the receipt says so.
+    let (mut older, mut older_host) =
+        guarded_writer_surface(&guard, &[(1, written()), (2, written())]);
+    let receipt = older
+        .send_over_draft_command_input_confirmed(
+            "report".into(),
+            true,
+            Duration::from_millis(50),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+    assert!(!receipt.draft_guarded() && !receipt.atomic());
+    let hello = older_host.read_frame(&codec()).unwrap().unwrap();
+    let FrameBody::Hello(hello) = &hello.frame().body else {
+        panic!("writer attach did not begin with Hello");
+    };
+    assert!(
+        hello
+            .requested_capabilities
+            .iter()
+            .any(|capability| capability == TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY),
+        "every writer offers writes over the draft so a current Host can select them"
+    );
+    assert!(matches!(
+        next_intent(&mut older_host, 1),
+        Some(input_intent::Intent::Paste(_))
+    ));
+    assert!(matches!(
+        next_intent(&mut older_host, 2),
+        Some(input_intent::Intent::Key(_))
+    ));
+
+    let mut selected = guard.to_vec();
+    selected.push(TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY);
+    let (mut surface, mut host) = guarded_writer_surface(&selected, &[(1, written())]);
+    let receipt = surface
+        .send_over_draft_command_input_confirmed(
+            "report".into(),
+            true,
+            Duration::from_millis(250),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+    assert!(receipt.draft_guarded() && receipt.atomic());
+    let hello = host.read_frame(&codec()).unwrap().unwrap();
+    assert!(matches!(hello.frame().body, FrameBody::Hello(_)));
+    let Some(input_intent::Intent::DraftGuarded(guarded)) = next_intent(&mut host, 1) else {
+        panic!("a write over the draft must be one draft-guarded intent");
+    };
+    assert_eq!(guarded.utf8, b"report");
+    assert!(guarded.submit && guarded.over_draft);
+    assert_eq!(guarded.admission_wait_ms, 250);
+}
+
+#[cfg(feature = "terminal-state-stream")]
+#[test]
 fn draft_guarded_keys_are_one_intent_only_where_the_host_selected_them() {
     use hmux_runtime_contract::{
         TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY, TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,

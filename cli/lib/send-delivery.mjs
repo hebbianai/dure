@@ -12,9 +12,80 @@ import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, AGENT_SPAWN_SEND_DELIVERY_CAPABILITY } from "./agent-spawn-query.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { BACKEND_UPDATE_GUIDE, backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
+import { ORCHESTRATION_INTEGRATION_PROVIDERS } from "./orchestration-integration.mjs";
+import { LAUNCH_ORCHESTRATION_PROVIDERS } from "./orchestration-launch-integration.mjs";
 import { listRunRecords, sessionAgentIds } from "./run-agent-selection.mjs";
 import { hasNoSendBackend, requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure } from "./send-failure.mjs";
+
+/** The first release whose backends' agy launcher opens the inbox, as
+ * older-readers.mjs pins its own. 0.2.130, 0.2.131, 0.2.134, 0.2.135, 0.2.136
+ * and 0.2.138 were published without it and the 0.2.132, 0.2.133 and 0.2.137
+ * tags were burned, so it first ships in 0.2.139. Re-check right before this
+ * lands: if another release is cut without it, raise the pin and list that
+ * release in the send-delivery tests. */
+const AGY_INBOX_FIRST_RELEASE = "0.2.139";
+
+/** Whether the backend behind `profile` runs on Windows: a local one on a
+ * Windows computer, or one behind a named pipe. A backend over SSH runs on
+ * macOS or Linux, the only hosts Dure installs one on (backend-install-host),
+ * whatever its endpoint. */
+function backendOnWindows(profile, platform) {
+  const transport = profile?.transport;
+  return transport?.endpoint?.kind === "windows_named_pipe" || (transport?.kind === "local" && platform === "win32");
+}
+
+/**
+ * Why a Run of `providerId` on `backend` can't take `sendDelivery`, or null.
+ * The inbox is the provider's orchestration integration: without one, every
+ * dure send to the Agent would be refused. A provider whose integration
+ * arrives with each launch (agy) has it only where the host's Dure launcher
+ * delivers it: on macOS or Linux, from a backend whose release
+ * (`backend.release`) is that launcher's first or later. Whether the host has
+ * Dure's stable CLI, which agy's inbox server runs on, no backend says.
+ */
+export async function sendDeliveryUnsupported({
+  providerId,
+  sendDelivery,
+  backend,
+  deadlineMs,
+  platform = process.platform,
+  observeRelease = observeBackendRelease,
+}) {
+  if (sendDelivery === undefined) return null;
+  const refuse = (message) => ({ code: "run_send_delivery_unsupported", message: `${message} Nothing was started.` });
+  if (!ORCHESTRATION_INTEGRATION_PROVIDERS.includes(providerId)) {
+    return refuse(
+      `--send-delivery ${sendDelivery} needs a provider with Dure's durable inbox ` +
+        `(--provider ${ORCHESTRATION_INTEGRATION_PROVIDERS.join(", ")}). ${providerId} has none, so dure send ` +
+        "could never reach this agent. Start it without --send-delivery, or with one of those providers.",
+    );
+  }
+  if (!LAUNCH_ORCHESTRATION_PROVIDERS.includes(providerId) || !backend?.profile) return null;
+  const profileId = backend.profile.id;
+  const needs = `--send-delivery ${sendDelivery} with ${providerId} needs the inbox Dure's ${providerId} launcher opens`;
+  if (backendOnWindows(backend.profile, platform)) {
+    return refuse(
+      `${needs}, which runs only on a macOS or Linux host. Backend ${profileId} runs on Windows. ` +
+        "Start it without --send-delivery, or on a macOS or Linux backend.",
+    );
+  }
+  const currency = backendReleaseCurrency(
+    await observeRelease({ profile: backend.profile, transportOptions: backend.transportOptions, deadlineMs }),
+    AGY_INBOX_FIRST_RELEASE,
+  );
+  if (currency.state !== "current") {
+    const release = currency.state === "unknown"
+      ? `Dure could not read which release backend ${profileId} runs.`
+      : `Backend ${profileId} runs ${currency.version === null ? "a release too old to report its version" : `Dure ${currency.version}`}.`;
+    return refuse(
+      `${needs}, which a backend on Dure ${AGY_INBOX_FIRST_RELEASE} or later has. ${release} ` +
+        `Update Dure on that host (${BACKEND_UPDATE_GUIDE}), or start it without --send-delivery.`,
+    );
+  }
+  return null;
+}
 
 /** A selector names few Runs; more pages than this are not one Agent's. */
 const MAX_RUN_PAGES = 4;

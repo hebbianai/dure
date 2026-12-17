@@ -57,7 +57,9 @@ export function orchestrationFailureDetail(error) {
       "This managed Session is live, but no Dispatch binds its current generation, so it has " +
       "no durable inbox to receive a message yet. The agent in that Session opens one when it " +
       "resolves its own orchestration context (its session-start hook or " +
-      "orchestration_context_get_current). If it was just restarted or switched accounts, " +
+      "orchestration_context_get_current). Some providers get their inbox tools from Dure's " +
+      "stable CLI on the agent's host: an agy agent opens no inbox on a host without it. " +
+      "If it was just restarted or switched accounts, " +
       "`dure runs resume <agent>` shows whether that restart's binding is still unpublished and " +
       "prints the command that finishes it. Until the inbox opens, reach the agent without it, " +
       "for example with `dure send` without --track; resending the same message cannot succeed." };

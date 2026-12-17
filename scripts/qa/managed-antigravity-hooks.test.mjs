@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { prepareAntigravityPlugin } from "../../crates/dure-app/resources/managed-antigravity-plugin.mjs";
-import { normalizeAntigravityReport } from "../../crates/dure-app/resources/managed-antigravity-hook.mjs";
+import { fileURLToPath } from "node:url";
+import { orchestrationLaunchIntegration } from "../../cli/lib/orchestration-launch-integration.mjs";
+import { prepareHookExtension } from "../../crates/dure-app/resources/managed-hook-extension.mjs";
+import {
+  prepareAntigravityPlugin,
+  removeAntigravityPlugin,
+} from "../../crates/dure-app/resources/managed-antigravity-plugin.mjs";
+import {
+  enrollAntigravityLaunch,
+  enrollAntigravitySession,
+  normalizeAntigravityReport,
+} from "../../crates/dure-app/resources/managed-antigravity-hook.mjs";
+import { handleMcpRequest } from "../../cli/lib/orchestration-mcp-server.mjs";
 
 const fence = Object.fromEntries(["WORKSPACE_ID", "SESSION_ID", "RUNNER_PRINCIPAL", "RUNNER_INSTANCE",
   "CHANNEL_EPOCH", "HOST_INSTANCE_ID", "TERMINAL_EPOCH"].map((key) => [`HMUX_${key}`, `fixture-${key}`]));
@@ -15,35 +27,184 @@ const event = (hookEventName, fields = {}) => ({ conversationId, rootConversatio
   workspacePaths: ["/fixture/project"], cwd: "/fixture/project", modelName: "gemini-4-neon",
   transcriptPath: `/fixture/brain/${conversationId}/.system_generated/logs/transcript.jsonl`,
   lastUserInput: "fixture prompt", hookEventName, ...fields });
+const resources = fileURLToPath(new URL("../../crates/dure-app/resources/", import.meta.url));
+const cliScriptPath = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
+
+/** The first version exactly as Dure's channels before v2 published it. */
+const firstVersionCommand =
+  'if [ -n "$DURE_ANTIGRAVITY_HOOK_PATH" ]; then exec node "$DURE_ANTIGRAVITY_HOOK_PATH"; else printf "{}"; fi';
+const firstVersionHandler = [{ type: "command", timeout: 5, command: firstVersionCommand }];
+const firstVersionFiles = {
+  "plugin.json": JSON.stringify({
+    name: "dure-lifecycle-v1", version: "1.0.0",
+    description: "Tells Dure when an agy session Dure started works and finishes a turn. Does nothing outside Dure.",
+  }),
+  "hooks.json": JSON.stringify({ "dure-lifecycle": { enabled: true, PreInvocation: firstVersionHandler,
+    PostToolUse: [{ matcher: "*", hooks: firstVersionHandler }], Stop: firstVersionHandler } }),
+};
+
+function scratch(t, prefix, { runtime = true } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, "home");
+  const control = path.join(root, "control");
+  for (const directory of [home, control]) fs.mkdirSync(directory, { mode: 0o700 });
+  return { root, home, control, runtime: runtime ? installRuntime(home, "build-1") : null };
+}
+
+let nodeCopy;
+/** One copy of this Node for every fixture runtime, linked in, since the
+ * CLI's installer copies its runtime rather than linking to one. */
+function sharedNode() {
+  if (!nodeCopy) {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-node-"));
+    process.on("exit", () => fs.rmSync(directory, { recursive: true, force: true }));
+    nodeCopy = path.join(directory, "node");
+    fs.copyFileSync(process.execPath, nodeCopy, fs.constants.COPYFILE_FICLONE);
+    fs.chmodSync(nodeCopy, 0o755);
+  }
+  return nodeCopy;
+}
+
+/** A channel's CLI install at `installRoot`, as its installer lays it out:
+ * `current` names one immutable version, whose bin/node is a Node runtime. */
+function installRuntimeAt(installRoot, build) {
+  fs.mkdirSync(path.join(installRoot, "versions", build, "bin"), { recursive: true, mode: 0o755 });
+  fs.linkSync(sharedNode(), path.join(installRoot, "versions", build, "bin/node"));
+  const next = path.join(installRoot, ".current-next");
+  fs.symlinkSync(`versions/${build}`, next);
+  fs.renameSync(next, path.join(installRoot, "current"));
+  return path.join(installRoot, "current/bin/node");
+}
+
+/** The stable channel's CLI install in `home`. */
+function installRuntime(home, build) {
+  return installRuntimeAt(path.join(home, ".local/share/hebbian-ide-cli"), build);
+}
+
+const lifecyclePlugin = (folder) => path.join(folder, "config/plugins/dure-lifecycle-v2");
+const serverPlugin = (folder) => path.join(folder, "config/plugins/dure-inbox-v1");
+
+/** Every file below `directory` with its bytes, to prove nothing was written. */
+function tree(directory) {
+  return fs.readdirSync(directory, { recursive: true }).sort().map((name) => {
+    const entry = path.join(directory, name);
+    const stat = fs.lstatSync(entry);
+    if (!stat.isFile()) return [name, null];
+    // The runtime itself, by its size and time.
+    return [name, stat.size > 1024 * 1024 ? `${stat.size}@${stat.mtimeMs}` : fs.readFileSync(entry, "utf8")];
+  });
+}
+
+/** Every hook command a plugin declares, by event. */
+function hookCommands(plugin) {
+  const groups = JSON.parse(fs.readFileSync(path.join(plugin, "hooks.json"), "utf8"));
+  return Object.values(groups).flatMap((group) => Object.entries(group).filter(([key]) => key !== "enabled")
+    .flatMap(([name, handlers]) => handlers.flatMap((handler) => (handler.hooks ?? [handler])
+      .map((hook) => [name, hook.command]))));
+}
+
+/** Speaks MCP to the server agy would start from `plugin`, and returns its
+ * answers once it has ended. */
+async function talkToServer(plugin, environment, messages,
+  expected = messages.filter((message) => message.id !== undefined).length) {
+  const { mcpServers } = JSON.parse(fs.readFileSync(path.join(plugin, "mcp_config.json"), "utf8"));
+  const { command, args } = mcpServers.dure;
+  assert.ok(path.isAbsolute(command), command);
+  const child = spawn(command, args, { env: environment, stdio: ["pipe", "pipe", "pipe"] });
+  let output = "";
+  let diagnostics = "";
+  child.stdout.on("data", (bytes) => { output += bytes; });
+  child.stderr.on("data", (bytes) => { diagnostics += bytes; });
+  const answers = [];
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer: ${output} ${diagnostics}`)), 15_000);
+    child.stdout.on("data", () => {
+      if (output.split("\n").filter(Boolean).length >= expected) { clearTimeout(timer); resolve(); }
+    });
+    child.on("exit", () => { clearTimeout(timer); resolve(); });
+    for (const message of messages) {
+      child.stdin.write(`${typeof message === "string" ? message : JSON.stringify(message)}\n`);
+    }
+  });
+  child.stdin.end();
+  const status = await new Promise((resolve) => {
+    if (child.exitCode !== null) resolve(child.exitCode);
+    else child.on("exit", (code) => resolve(code));
+  });
+  for (const line of output.split("\n").filter(Boolean)) answers.push(JSON.parse(line));
+  return { answers, status, diagnostics };
+}
+
+const initialize = { jsonrpc: "2.0", id: 1, method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "agy", version: "fixture" } } };
+const conversation = [
+  initialize,
+  { jsonrpc: "2.0", method: "notifications/initialized" },
+  { jsonrpc: "2.0", id: 2, method: "tools/list" },
+];
+
+/** The sha256 of each file of Dure's agy plugins, with the paths that name
+ * where they are written as PLUGIN and RUNTIME. A version's files never
+ * change: a change to any of them takes a new plugin name, and a new pin. */
+const PLUGIN_SHA256 = {
+  "dure-lifecycle-v2": { "hooks.json": "4dbbb33eecd59b0e8d348ab9f6b2508cb333fd53ed7543d7e5b5e1e3e1f0e82b", "plugin.json": "6991d44269044b621520da0b04be07d5772374fc51dc9e9f940c424db32a275b" },
+  "dure-inbox-v1": { "mcp_config.json": "1206485cb10a5b8adbaf8cacb57a0fb3b71641e731b246e34896d73bc4e82254", "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc", "plugin.json": "7cd8c086edd8f4c5b472726490e5cc5275c16914f2f38ce5e9759559839db378" },
+};
+
+test("the plugins' files are pinned", (t) => {
+  const { home, control, runtime } = scratch(t, "dure-agy-pin-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const digests = Object.fromEntries(Object.keys(PLUGIN_SHA256).map((name) => {
+    const plugin = path.join(home, ".gemini/config/plugins", name);
+    return [name, Object.fromEntries(fs.readdirSync(plugin).sort().map((file) => [file,
+      createHash("sha256").update(fs.readFileSync(path.join(plugin, file), "utf8")
+        .replaceAll(plugin, "PLUGIN").replaceAll(runtime, "RUNTIME")).digest("hex")]))];
+  }));
+  assert.deepEqual(digests, PLUGIN_SHA256);
+});
 
 test("the plugin agy loads stays inert outside a launch Dure made and is never silently replaced", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-hooks-"));
-  t.after(() => fs.rmSync(root, { recursive: true }));
-  const home = path.join(root, "home");
+  const { root, home, control } = scratch(t, "dure-agy-hooks-");
   const settings = path.join(home, ".gemini/antigravity-cli/settings.json");
   fs.mkdirSync(path.dirname(settings), { recursive: true, mode: 0o700 });
   fs.writeFileSync(settings, '{"trustedWorkspaces":["/fixture"]}');
-  const control = path.join(root, "control");
-  fs.mkdirSync(control, { mode: 0o700 });
   const second = path.join(root, "second");
   fs.mkdirSync(second, { mode: 0o700 });
-  const first = prepareAntigravityPlugin(control, { HOME: home });
-  const next = prepareAntigravityPlugin(second, { HOME: home });
+  const { hook: first, server: inbox } = prepareAntigravityPlugin(control, { HOME: home });
+  const { hook: next } = prepareAntigravityPlugin(second, { HOME: home });
+  assert.equal(inbox, true);
   assert.notEqual(first, next);
   assert.equal(fs.readFileSync(settings, "utf8"), '{"trustedWorkspaces":["/fixture"]}');
-  const plugin = path.join(home, ".gemini/config/plugins/dure-lifecycle-v1");
+  // The person's own MCP configuration is never written.
+  assert.equal(fs.existsSync(path.join(home, ".gemini/config/mcp_config.json")), false);
+  const plugin = lifecyclePlugin(path.join(home, ".gemini"));
+  const server = serverPlugin(path.join(home, ".gemini"));
+  assert.deepEqual(fs.readdirSync(path.join(home, ".gemini/config/plugins")).sort(),
+    ["dure-inbox-v1", "dure-lifecycle-v2"]);
   assert.deepEqual(fs.readdirSync(plugin).sort(), ["hooks.json", "plugin.json"]);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, "plugin.json"))).name, "dure-lifecycle-v1");
-  const group = JSON.parse(fs.readFileSync(path.join(plugin, "hooks.json")))["dure-lifecycle"];
+  assert.deepEqual(fs.readdirSync(server).sort(), ["mcp_config.json", "orchestration-mcp.mjs", "plugin.json"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(plugin, "plugin.json"))).name, "dure-lifecycle-v2");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(server, "plugin.json"))).name, "dure-inbox-v1");
+  assert.equal(fs.readFileSync(path.join(server, "orchestration-mcp.mjs"), "utf8"),
+    fs.readFileSync(path.join(resources, "managed-antigravity-mcp.mjs"), "utf8"));
+  // agy starts the server itself: Dure's runtime by absolute path, one file of the plugin, no shell.
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(server, "mcp_config.json"))), {
+    mcpServers: { dure: { command: path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"),
+      args: [path.join(server, "orchestration-mcp.mjs")] } },
+  });
+  const group = JSON.parse(fs.readFileSync(path.join(plugin, "hooks.json")))["dure-lifecycle-v2"];
   assert.equal(group.enabled, true);
-  assert.deepEqual(Object.keys(group).sort(), ["PostToolUse", "PreInvocation", "Stop", "enabled"]);
-  const { command } = group.Stop[0];
-  assert.equal(group.PostToolUse[0].hooks[0].command, command);
+  assert.deepEqual(Object.keys(group).sort(), ["PostToolUse", "PreInvocation", "SessionStart", "Stop", "enabled"]);
+  const commands = hookCommands(plugin);
+  assert.deepEqual(commands.map(([name]) => name).sort(), ["PostToolUse", "PreInvocation", "SessionStart", "Stop"]);
+  const [[, command]] = commands;
+  assert.ok(commands.every(([, other]) => other === command));
   assert.equal(execFileSync("/bin/sh", ["-c", command], { env: {}, encoding: "utf8" }), "{}");
   for (const reporter of [first, next]) {
     fs.writeFileSync(reporter, "process.stdout.write(JSON.stringify({reporter: process.argv[1]}));");
     assert.equal(JSON.parse(execFileSync("/bin/sh", ["-c", command], {
-      env: { PATH: process.env.PATH, DURE_ANTIGRAVITY_HOOK_PATH: reporter }, encoding: "utf8", cwd: plugin,
+      env: { PATH: process.env.PATH, DURE_ANTIGRAVITY_HOOK_V2_PATH: reporter }, encoding: "utf8", cwd: plugin,
     })).reporter, reporter);
   }
   fs.mkdirSync(path.join(plugin, "extra"), { mode: 0o700 });
@@ -55,18 +216,521 @@ test("the plugin agy loads stays inert outside a launch Dure made and is never s
 });
 
 test("on a Dure account the plugin goes into the account's agy folder, never the person's own", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-agy-account-"));
-  t.after(() => fs.rmSync(root, { recursive: true }));
-  const home = path.join(root, "home");
-  fs.mkdirSync(home, { mode: 0o700 });
-  const control = path.join(root, "control");
-  fs.mkdirSync(control, { mode: 0o700 });
+  const { root, home, control } = scratch(t, "dure-agy-account-");
   const folder = path.join(root, "accounts/antigravity-work/.gemini");
   prepareAntigravityPlugin(control, { HOME: home }, folder);
-  assert.deepEqual(fs.readdirSync(path.join(folder, "config/plugins/dure-lifecycle-v1")).sort(),
-    ["hooks.json", "plugin.json"]);
+  assert.deepEqual(fs.readdirSync(lifecyclePlugin(folder)).sort(), ["hooks.json", "plugin.json"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(serverPlugin(folder), "mcp_config.json")))
+    .mcpServers.dure.args, [path.join(serverPlugin(folder), "orchestration-mcp.mjs")]);
   assert.equal(fs.existsSync(path.join(home, ".gemini")), false);
   assert.throws(() => prepareAntigravityPlugin(control, { HOME: home }, "accounts/relative"), /absolute/u);
+});
+
+test("agy can enable every tool the inbox's server lists", async (t) => {
+  // agy calls a tool `<plugin>_<server>_<tool>`, with an `mcp_` margin, and
+  // disables any whose name passes the 64 characters of a Gemini function
+  // name: a long plugin or server name, or a new long tool, would silently
+  // take the inbox's tools away (#1925).
+  const { home, control } = scratch(t, "dure-agy-tool-names-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugins = path.join(home, ".gemini/config/plugins");
+  const [plugin] = fs.readdirSync(plugins).filter((name) =>
+    fs.existsSync(path.join(plugins, name, "mcp_config.json")));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(plugins, plugin, "plugin.json"))).name, plugin);
+  const [server] = Object.keys(JSON.parse(fs.readFileSync(path.join(plugins, plugin, "mcp_config.json"))).mcpServers);
+  const { tools } = await handleMcpRequest({ jsonrpc: "2.0", method: "tools/list" });
+  assert.ok(tools.some((tool) => tool.name === "orchestration_message_open_exact_session"));
+  const tooLong = tools.map((tool) => `mcp_${plugin}_${server}_${tool.name}`).filter((name) => name.length > 64);
+  assert.deepEqual(tooLong, []);
+});
+
+test("on a Dure account the server plugin's first, too-long name comes out, only exactly as Dure wrote it", (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-retired-");
+  // The pair #2222's first builds wrote, before agy's name limit was known.
+  const retired = (plugins) => {
+    const destination = path.join(plugins, "dure-orchestration-v1");
+    return {
+      "plugin.json": JSON.stringify({ name: "dure-orchestration-v1", version: "1.0.0",
+        description: "Gives an agy session Dure started the tools of its Dure inbox. Offers no tools outside Dure." }),
+      "mcp_config.json": JSON.stringify({ mcpServers: { "dure-orchestration": {
+        command: path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"),
+        args: [path.join(destination, "orchestration-mcp.mjs")] } } }),
+      "orchestration-mcp.mjs": fs.readFileSync(path.join(resources, "managed-antigravity-mcp.mjs"), "utf8"),
+    };
+  };
+  const folder = path.join(root, "accounts/antigravity-work/.gemini");
+  const plugins = path.join(folder, "config/plugins");
+  prepareHookExtension(control, plugins, retired(plugins), "dure-orchestration-v1");
+  // Exactly the bytes those builds wrote, so a later change to the server's
+  // source can't quietly stop the retirement from matching.
+  const old = path.join(plugins, "dure-orchestration-v1");
+  assert.deepEqual(Object.fromEntries(fs.readdirSync(old).sort().map((file) => [file,
+    createHash("sha256").update(fs.readFileSync(path.join(old, file), "utf8").replaceAll(old, "PLUGIN")
+      .replaceAll(path.join(home, ".local/share/hebbian-ide-cli/current/bin/node"), "RUNTIME")).digest("hex")])), {
+    "mcp_config.json": "02012fd6a0a61689d6113c7d1241f1d41e5799fc77faec088c5164f8bd8b67e2",
+    "orchestration-mcp.mjs": "80bd9edd6306a4290c6746ae6a828c888e15ed02f262beb53f2b99fef6fc06fc",
+    "plugin.json": "6a1bfa12127c6126110c37b4f433417504fafcd62bb75ff20a9627e6c82bbdad",
+  });
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-inbox-v1", "dure-lifecycle-v2"]);
+  // One that differs stays as it is.
+  prepareHookExtension(control, plugins, retired(plugins), "dure-orchestration-v1");
+  fs.writeFileSync(path.join(plugins, "dure-orchestration-v1/plugin.json"), "{}");
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-inbox-v1", "dure-lifecycle-v2", "dure-orchestration-v1"]);
+  // The person's own agy folder is never cleaned up by a launch.
+  const own = path.join(home, ".gemini/config/plugins");
+  prepareHookExtension(control, own, retired(own), "dure-orchestration-v1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  assert.deepEqual(fs.readdirSync(own).sort(), ["dure-inbox-v1", "dure-lifecycle-v2", "dure-orchestration-v1"]);
+  // Dure's removal takes it out from either, as it does every plugin Dure wrote.
+  assert.deepEqual(removeAntigravityPlugin({ HOME: home }), ["dure-lifecycle-v2", "dure-inbox-v1", "dure-orchestration-v1"]);
+});
+
+test("the launcher opens the inbox beside agy, without input, without showing the Session's capabilities, and until it opens", async (t) => {
+  const { root, home } = scratch(t, "dure-agy-launch-enroll-");
+  const record = path.join(root, "opened.jsonl");
+  const lifecycle = path.join(root, "lifecycle.mjs");
+  fs.writeFileSync(lifecycle, `import fs from "node:fs";
+fs.appendFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2), session: process.env.HMUX_SESSION_ID }) + "\\n");
+process.stdout.write("Capability context: capability-secret");
+const attempts = fs.readFileSync(${JSON.stringify(record)}, "utf8").trim().split("\\n").length;
+if (attempts <= Number(process.env.FIXTURE_FAILURES ?? 0)) { process.stderr.write("session_agent_binding_missing\\n"); process.exit(3); }`);
+  const launch = orchestrationLaunchIntegration({ cliScriptPath, channel: "stable", provider: "antigravity" });
+  const selected = { ...launch, lifecycle: { command: process.execPath, args: [lifecycle, ...launch.lifecycle.args.slice(1)] } };
+  const hook = path.join(resources, "managed-antigravity-hook.mjs");
+  const environment = { HOME: home, PATH: process.env.PATH, ...fence,
+    DURE_ANTIGRAVITY_HOOK_V2_PATH: hook, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(selected) };
+  // Its input stays open, as a terminal's does: the launch must not wait on it.
+  const enroll = (env) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [hook, "--enroll-launch"], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => { child.kill(); reject(new Error("the launch waited on its input")); }, 20_000);
+    child.on("exit", (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+  assert.deepEqual(await enroll(environment), { status: 0, stdout: "", stderr: "" });
+  const [opened] = fs.readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(opened.session, "fixture-SESSION_ID");
+  assert.deepEqual(opened.args, ["--event", "session_start", "--receipt-json", JSON.stringify(launch.receipt)]);
+  // A restart's Session is bound only after its launch began: the first
+  // attempts are refused, and it tries again until the inbox opens.
+  fs.rmSync(record);
+  assert.deepEqual(await enroll({ ...environment, FIXTURE_FAILURES: "2" }), { status: 0, stdout: "", stderr: "" });
+  assert.equal(fs.readFileSync(record, "utf8").trim().split("\n").length, 3);
+  // A launch that selected no inbox opens nothing.
+  fs.rmSync(record);
+  assert.deepEqual(await enroll({ HOME: home, PATH: process.env.PATH, ...fence }), { status: 0, stdout: "", stderr: "" });
+  assert.equal(fs.existsSync(record), false);
+
+  // Every launch opens it, a resumed conversation's too, which fires no
+  // SessionStart; a new conversation's SessionStart opens the same again.
+  const runs = [];
+  const run = async (...call) => { runs.push(call); };
+  await enrollAntigravityLaunch({}, run);
+  assert.equal(runs.length, 0);
+  const env = { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(launch) };
+  await enrollAntigravityLaunch(env, run);
+  await enrollAntigravitySession(event("SessionStart"), env, run);
+  assert.deepEqual(runs.map(([command, args]) => [command, args]),
+    [[launch.lifecycle.command, launch.lifecycle.args], [launch.lifecycle.command, launch.lifecycle.args]]);
+  // A launch tries for a bounded time and then gives up with the last
+  // refusal; a SessionStart, which agy waits on, tries once.
+  const slept = [];
+  const refused = async () => { throw new Error("session_agent_binding_missing"); };
+  await assert.rejects(enrollAntigravityLaunch(env, refused, [5, 10, 20], async (ms) => { slept.push(ms); }),
+    /session_agent_binding_missing/u);
+  assert.deepEqual(slept, [5, 10, 20]);
+  let tries = 0;
+  await assert.rejects(enrollAntigravitySession(event("SessionStart"), env, async () => { tries += 1; throw new Error("no"); }));
+  assert.equal(tries, 1);
+});
+
+test("outside a Dure launch the plugin's server offers no tools, writes nothing and ends with its input", async (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-mcp-inert-");
+  const dureHome = path.join(root, "dure-home");
+  fs.mkdirSync(dureHome, { mode: 0o700 });
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugin = serverPlugin(path.join(home, ".gemini"));
+  const before = tree(root);
+  const secret = "secret-value-never-printed";
+  // A plain session on the person's own login says nothing; a Dure terminal
+  // or launch that selected no server says which variable is missing, once.
+  const launches = [
+    [{}, ""],
+    [{ HMUX_SESSION_ID: secret },
+      "Dure orchestration: HMUX_SESSION_ID is set but DURE_ANTIGRAVITY_ORCHESTRATION is not, so this server offers no tools.\n"],
+    [{ DURE_ANTIGRAVITY_HOOK_V2_PATH: secret },
+      "Dure orchestration: DURE_ANTIGRAVITY_HOOK_V2_PATH is set but DURE_ANTIGRAVITY_ORCHESTRATION is not, so this server offers no tools.\n"],
+    // An older channel's launch, even inside this version's.
+    [{ HMUX_SESSION_ID: secret, DURE_ANTIGRAVITY_HOOK_PATH: secret,
+      DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify({ schemaVersion: 1, mcp: { command: "/bin/false", args: [] } }) },
+    "Dure orchestration: DURE_ANTIGRAVITY_HOOK_PATH is set, so this launch uses the plugin's first version and this server offers no tools.\n"],
+  ];
+  for (const [launch, note] of launches) {
+    // No PATH at all: agy names the runtime itself.
+    const environment = { HOME: home, DURE_HOME: dureHome, ...launch };
+    const { answers, status, diagnostics } = await talkToServer(plugin, environment, [
+      ...conversation,
+      { jsonrpc: "2.0", id: 3, method: "ping" },
+      { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "orchestration_events_read", arguments: {} } },
+    ]);
+    assert.equal(status, 0);
+    assert.equal(diagnostics, note);
+    assert.ok(!diagnostics.includes(secret));
+    assert.deepEqual(answers, [
+      { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} },
+        serverInfo: { name: "dure-orchestration", version: "1" } } },
+      { jsonrpc: "2.0", id: 2, result: { tools: [] } },
+      { jsonrpc: "2.0", id: 3, result: {} },
+      { jsonrpc: "2.0", id: 4, error: { code: -32601, message: "Method not found" } },
+    ]);
+  }
+  assert.deepEqual(tree(root), before);
+  assert.deepEqual(fs.readdirSync(dureHome), []);
+
+  // Every request gets an answer, in a batch too; notifications get none.
+  const batch = await talkToServer(plugin, { PATH: "/nonexistent" }, [
+    JSON.stringify([initialize, { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" }, 7]),
+    JSON.stringify([{ jsonrpc: "2.0", method: "notifications/initialized" }]),
+    "[]",
+    "{not json",
+    "42",
+    JSON.stringify({ jsonrpc: "2.0", id: 9, method: "ping" }),
+  ], 5);
+  assert.equal(batch.status, 0);
+  assert.deepEqual(batch.answers, [
+    [
+      { jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} },
+        serverInfo: { name: "dure-orchestration", version: "1" } } },
+      { jsonrpc: "2.0", id: 2, result: { tools: [] } },
+      { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+    ],
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+    { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } },
+    { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } },
+    { jsonrpc: "2.0", id: 9, result: {} },
+  ]);
+  // The server avoids syntax an older Node cannot parse.
+  assert.doesNotMatch(fs.readFileSync(path.join(plugin, "orchestration-mcp.mjs"), "utf8"), /\?\.|\?\?/u);
+});
+
+test("in a Dure launch the plugin's server is the channel's dure-orchestration server", async (t) => {
+  const { home, control } = scratch(t, "dure-agy-mcp-launch-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugin = serverPlugin(path.join(home, ".gemini"));
+  const launch = orchestrationLaunchIntegration({ cliScriptPath, channel: "stable", provider: "antigravity" });
+  const receipt = JSON.parse(launch.mcp.args.at(-1));
+  assert.deepEqual(receipt, launch.receipt);
+  assert.equal(receipt.provider, "antigravity");
+  const environment = { HOME: home, PATH: process.env.PATH, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(launch) };
+  const { answers, status } = await talkToServer(plugin, environment, conversation);
+  assert.equal(status, 0);
+  assert.equal(answers[0].result.serverInfo.name, "dure-orchestration");
+  const tools = answers[1].result.tools.map((tool) => tool.name);
+  for (const name of ["orchestration_context_get_current", "orchestration_events_read",
+    "orchestration_message_open_exact_session"]) assert.ok(tools.includes(name), name);
+
+  // A launch whose selection is damaged says so rather than pretending to be empty.
+  const damaged = await talkToServer(plugin, { ...environment, DURE_ANTIGRAVITY_ORCHESTRATION: "{}" }, []);
+  assert.equal(damaged.status, 1);
+  assert.match(damaged.diagnostics, /does not name a server/u);
+});
+
+test("the plugin's server passes signals to the channel's server and ends as it did", async (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-mcp-signals-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugin = serverPlugin(path.join(home, ".gemini"));
+  const { command, args } = JSON.parse(fs.readFileSync(path.join(plugin, "mcp_config.json"), "utf8")).mcpServers.dure;
+  const record = path.join(root, "received");
+  const fixture = path.join(root, "server.mjs");
+  fs.writeFileSync(fixture, `import fs from "node:fs";
+const ending = process.argv[2];
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => {
+  fs.writeFileSync(${JSON.stringify(record)}, signal);
+  process.removeAllListeners(signal);
+  process.kill(process.pid, signal);
+});
+process.stdout.write("ready\\n");
+if (ending === "code") process.exit(3);
+if (ending === "killed") process.kill(process.pid, "SIGKILL");
+if (ending === "crashed") process.kill(process.pid, "SIGABRT");
+setInterval(() => {}, 1000);`);
+  const start = (ending) => {
+    const launch = { schemaVersion: 1, mcp: { command: process.execPath, args: [fixture, ending] } };
+    const child = spawn(command, args, {
+      env: { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(launch) }, stdio: ["pipe", "pipe", "pipe"] });
+    const ready = new Promise((resolve) => child.stdout.on("data", (bytes) => { if (String(bytes).includes("ready")) resolve(); }));
+    const ended = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+    return { child, ready, ended };
+  };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+    fs.rmSync(record, { force: true });
+    const server = start("wait");
+    await server.ready;
+    server.child.kill(signal);
+    assert.deepEqual(await server.ended, { code: null, signal }, signal);
+    assert.equal(fs.readFileSync(record, "utf8"), signal);
+  }
+  assert.deepEqual(await start("code").ended, { code: 3, signal: null });
+  // Any other signal, a crash among them, is an exit status: the proxy itself never crashes.
+  assert.deepEqual(await start("killed").ended, { code: 128 + os.constants.signals.SIGKILL, signal: null });
+  assert.deepEqual(await start("crashed").ended, { code: 128 + os.constants.signals.SIGABRT, signal: null });
+});
+
+test("the session-start hook opens the inbox with an antigravity receipt only in a Dure launch", async (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-session-start-");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const plugin = lifecyclePlugin(path.join(home, ".gemini"));
+  const [, command] = hookCommands(plugin).find(([name]) => name === "SessionStart");
+  const input = JSON.stringify(event("SessionStart"));
+  // Outside a Dure launch: nothing but the answer agy reads, and no side effect.
+  const before = tree(root);
+  const plain = spawnSync("/bin/sh", ["-c", command], { input, env: { HOME: home }, encoding: "utf8", cwd: plugin });
+  assert.deepEqual([plain.status, plain.stdout, plain.stderr], [0, "{}", ""]);
+  assert.deepEqual(tree(root), before);
+
+  // In one: the channel's lifecycle command runs with the launch's receipt.
+  const record = path.join(root, "lifecycle.json");
+  const lifecycle = path.join(root, "lifecycle.mjs");
+  fs.writeFileSync(lifecycle, `import fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ args: process.argv.slice(2), session: process.env.HMUX_SESSION_ID }));
+process.stdout.write('{"hookSpecificOutput":{}}');`);
+  const launch = orchestrationLaunchIntegration({ cliScriptPath, channel: "stable", provider: "antigravity" });
+  const selected = { ...launch, lifecycle: { command: process.execPath, args: [lifecycle, ...launch.lifecycle.args.slice(1)] } };
+  const hook = path.join(resources, "managed-antigravity-hook.mjs");
+  const environment = { HOME: home, PATH: process.env.PATH, ...fence,
+    DURE_ANTIGRAVITY_HOOK_V2_PATH: hook, DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(selected) };
+  const started = spawnSync("/bin/sh", ["-c", command], { input, env: environment, encoding: "utf8", cwd: plugin });
+  assert.deepEqual([started.status, started.stdout, started.stderr], [0, "{}", ""]);
+  const { args, session } = JSON.parse(fs.readFileSync(record, "utf8"));
+  assert.equal(session, "fixture-SESSION_ID");
+  assert.deepEqual(args.slice(0, 2), ["--event", "session_start"]);
+  assert.equal(args[2], "--receipt-json");
+  assert.equal(JSON.parse(args[3]).provider, "antigravity");
+  assert.deepEqual(JSON.parse(args[3]), launch.receipt);
+  // The real lifecycle command takes that receipt; outside a managed Session it opens nothing.
+  const real = spawnSync(launch.lifecycle.command, launch.lifecycle.args,
+    { env: { HOME: home, DURE_HOME: path.join(root, "dure-home") }, encoding: "utf8" });
+  assert.deepEqual([real.status, real.stdout], [0, "{}\n"]);
+
+  // Only the agent's own session start opens it.
+  const runs = [];
+  const run = async (...call) => { runs.push(call); };
+  const env = { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify(launch) };
+  await enrollAntigravitySession(event("Stop"), env, run);
+  await enrollAntigravitySession(event("SessionStart", { conversationId: "0b0b0b0b-1b1a-4923-93fb-2d0ab52d9a51" }), env, run);
+  await enrollAntigravitySession(event("SessionStart"), {}, run);
+  assert.equal(runs.length, 0);
+  await enrollAntigravitySession(event("SessionStart"), env, run);
+  assert.deepEqual(runs.map(([command, args]) => [command, args]), [[launch.lifecycle.command, launch.lifecycle.args]]);
+});
+
+test("the server plugin names Dure's stable runtime from any channel's layout, through its updates, and stays out without one", async (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-runtime-", { runtime: false });
+  const account = path.join(root, "accounts/antigravity-work/.gemini");
+  // No Dure runtime here: the hooks go in, and no MCP configuration anywhere.
+  for (const folder of [undefined, account]) prepareAntigravityPlugin(control, { HOME: home }, folder);
+  for (const folder of [path.join(home, ".gemini"), account]) {
+    assert.deepEqual(fs.readdirSync(path.join(folder, "config/plugins")), ["dure-lifecycle-v2"]);
+    assert.ok(!fs.readdirSync(folder, { recursive: true }).some((name) => name.endsWith("mcp_config.json")));
+  }
+  const runtime = installRuntime(home, "build-1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  const server = serverPlugin(path.join(home, ".gemini"));
+  const files = tree(server);
+  const startsEmpty = async () => {
+    // Started as agy starts it, with no PATH and no node to find there.
+    const { answers, status, diagnostics } = await talkToServer(server, {}, conversation);
+    assert.deepEqual([status, diagnostics, answers[1].result.tools], [0, "", []]);
+  };
+  await startsEmpty();
+  // An update moves `current` to a new version and may drop the old one.
+  installRuntime(home, "build-2");
+  fs.rmSync(path.join(home, ".local/share/hebbian-ide-cli/versions/build-1"), { recursive: true });
+  await startsEmpty();
+  // A development channel keeps its app files in its own folder of the Dure
+  // home and its CLI in its own install root; it still names the stable one.
+  const dure = path.join(root, "dure");
+  const development = path.join(dure, "channels/dev-feature");
+  fs.mkdirSync(development, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dure, 0o700);
+  installRuntimeAt(path.join(home, ".local/share/hebbian-ide-cli/channels/dev-feature"), "dev-build");
+  prepareAntigravityPlugin(development, { HOME: home, DURE_APP_CHANNEL: "dev-feature" });
+  prepareAntigravityPlugin(control, { HOME: home });
+  assert.deepEqual(tree(server), files);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(server, "mcp_config.json"), "utf8"))
+    .mcpServers.dure.command, runtime);
+  // Once the runtime is gone, the next launch takes the server out, and only it.
+  fs.rmSync(path.join(home, ".local/share/hebbian-ide-cli/current"));
+  prepareAntigravityPlugin(control, { HOME: home });
+  assert.deepEqual(fs.readdirSync(path.join(home, ".gemini/config/plugins")), ["dure-lifecycle-v2"]);
+});
+
+test("a runtime another user could have changed, or one outside the CLI's layout, gets no server", (t) => {
+  const tamperings = {
+    "node is a link": (root) => {
+      fs.rmSync(path.join(root, "versions/build-1/bin/node"));
+      fs.symlinkSync(sharedNode(), path.join(root, "versions/build-1/bin/node"));
+    },
+    "current is a folder": (root) => {
+      fs.rmSync(path.join(root, "current"));
+      fs.cpSync(path.join(root, "versions/build-1"), path.join(root, "current"), { recursive: true });
+    },
+    "current leaves versions": (root) => {
+      fs.cpSync(path.join(root, "versions/build-1"), path.join(root, "elsewhere"), { recursive: true });
+      fs.rmSync(path.join(root, "current"));
+      fs.symlinkSync("elsewhere", path.join(root, "current"));
+    },
+    "a version is a link": (root) => {
+      fs.renameSync(path.join(root, "versions/build-1"), path.join(root, "build-1"));
+      fs.symlinkSync("../build-1", path.join(root, "versions/build-1"));
+    },
+    "versions is writable by the group": (root) => fs.chmodSync(path.join(root, "versions"), 0o775),
+    "bin is writable by others": (root) => fs.chmodSync(path.join(root, "versions/build-1/bin"), 0o757),
+    "node is writable by the group": (root) => {
+      fs.rmSync(path.join(root, "versions/build-1/bin/node"));
+      fs.copyFileSync(sharedNode(), path.join(root, "versions/build-1/bin/node"));
+      fs.chmodSync(path.join(root, "versions/build-1/bin/node"), 0o775);
+    },
+    "node is not executable": (root) => {
+      fs.rmSync(path.join(root, "versions/build-1/bin/node"));
+      fs.writeFileSync(path.join(root, "versions/build-1/bin/node"), "", { mode: 0o644 });
+    },
+    "the root is a link": (root) => {
+      fs.renameSync(root, `${root}-real`);
+      fs.symlinkSync(`${root}-real`, root);
+    },
+    // A parent another user could write to could swap the whole install.
+    "~/.local/share is writable by others": (root) => fs.chmodSync(path.dirname(root), 0o777),
+    "~/.local is writable by the group": (root) => fs.chmodSync(path.dirname(path.dirname(root)), 0o775),
+  };
+  for (const [label, tamper] of Object.entries(tamperings)) {
+    const { home, control } = scratch(t, "dure-agy-runtime-tampered-");
+    tamper(path.join(home, ".local/share/hebbian-ide-cli"));
+    const { server } = prepareAntigravityPlugin(control, { HOME: home });
+    assert.equal(server, false, label);
+    assert.deepEqual(fs.readdirSync(path.join(home, ".gemini/config/plugins")), ["dure-lifecycle-v2"], label);
+  }
+});
+
+test("a sticky shared parent, as /tmp is, still lets the runtime in", (t) => {
+  const { home, control } = scratch(t, "dure-agy-runtime-sticky-");
+  fs.chmodSync(path.join(home, ".local/share"), 0o1777);
+  const { server } = prepareAntigravityPlugin(control, { HOME: home });
+  assert.equal(server, true);
+});
+
+test("a server plugin that can't be set up leaves the hooks in, without an inbox", (t) => {
+  const { home, control } = scratch(t, "dure-agy-server-refused-");
+  const installer = path.join(control, "managed-antigravity-plugin.mjs");
+  for (const file of ["managed-antigravity-plugin.mjs", "managed-antigravity-mcp.mjs", "managed-hook-extension.mjs"]) {
+    fs.copyFileSync(path.join(resources, file), path.join(control, file));
+  }
+  // Something else already holds the server plugin's name.
+  const server = serverPlugin(path.join(home, ".gemini"));
+  fs.mkdirSync(server, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(server, "plugin.json"), "{}", { mode: 0o600 });
+  const install = () => spawnSync(process.execPath, [installer], { env: { HOME: home }, encoding: "utf8" });
+  const refused = install();
+  // The reporter is still named; exit 80 tells the launcher this launch has no inbox.
+  assert.deepEqual([refused.status, refused.stdout],
+    [80, path.join(fs.realpathSync(control), "managed-antigravity-hook.mjs")]);
+  assert.equal(refused.stderr, "Dure could not set up the agy inbox's server plugin, so this session has no Dure inbox.\n");
+  assert.ok(fs.existsSync(path.join(lifecyclePlugin(path.join(home, ".gemini")), "hooks.json")));
+  assert.equal(fs.readFileSync(path.join(server, "plugin.json"), "utf8"), "{}");
+  // With the name free, the same launch has its inbox.
+  fs.rmSync(server, { recursive: true });
+  assert.deepEqual([install().status, install().stderr], [0, ""]);
+  // Without Dure's runtime, it says nothing: the launch simply has no inbox.
+  fs.rmSync(path.join(home, ".local/share/hebbian-ide-cli/current"));
+  const without = install();
+  assert.deepEqual([without.status, without.stderr], [80, ""]);
+  assert.equal(fs.existsSync(server), false);
+});
+
+test("beside the first plugin version, each hook event reports exactly once for each launch", (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-versions-", { runtime: false });
+  const plugins = path.join(home, ".gemini/config/plugins");
+  // A channel before v2 installed the first version; installing v2 keeps it.
+  prepareHookExtension(control, plugins, firstVersionFiles, "dure-lifecycle-v1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  prepareHookExtension(control, plugins, firstVersionFiles, "dure-lifecycle-v1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  assert.deepEqual(fs.readdirSync(plugins).sort(), ["dure-lifecycle-v1", "dure-lifecycle-v2"]);
+
+  const fired = path.join(root, "fired");
+  const reporter = (version) => {
+    const file = path.join(root, `${version}.mjs`);
+    fs.writeFileSync(file, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(fired)}, "${version}\\n"); process.stdout.write("{}");`);
+    return file;
+  };
+  const v1 = reporter("v1");
+  const v2 = reporter("v2");
+  const launches = {
+    "only the first version's variable (an older channel's launch)": [{ DURE_ANTIGRAVITY_HOOK_PATH: v1 }, "v1"],
+    "only the second version's (this channel's launch)": [{ DURE_ANTIGRAVITY_HOOK_V2_PATH: v2 }, "v2"],
+    "neither (a session Dure did not start)": [{}, undefined],
+    // This launcher unsets the first; an older launcher inside this launch sets it.
+    "both": [{ DURE_ANTIGRAVITY_HOOK_PATH: v1, DURE_ANTIGRAVITY_HOOK_V2_PATH: v2 }, "v1"],
+  };
+  for (const [label, [launch, expected]] of Object.entries(launches)) {
+    for (const name of ["PreInvocation", "PostToolUse", "Stop", "SessionStart"]) {
+      fs.rmSync(fired, { force: true });
+      for (const version of ["dure-lifecycle-v1", "dure-lifecycle-v2"]) {
+        for (const [event, command] of hookCommands(path.join(plugins, version))) {
+          if (event !== name) continue;
+          const output = execFileSync("/bin/sh", ["-c", command],
+            { env: { PATH: process.env.PATH, ...launch }, encoding: "utf8", cwd: path.join(plugins, version) });
+          assert.equal(output, "{}");
+        }
+      }
+      const reports = fs.existsSync(fired) ? fs.readFileSync(fired, "utf8").trim().split("\n") : [];
+      // The first version has no session-start hook; that launch has no inbox to open.
+      const want = expected === undefined || (expected === "v1" && name === "SessionStart") ? [] : [expected];
+      assert.deepEqual(reports, want, `${label}: ${name}`);
+    }
+  }
+});
+
+test("Dure removes the plugin it wrote, and only that", (t) => {
+  const { root, home, control } = scratch(t, "dure-agy-remove-");
+  const plugins = path.join(home, ".gemini/config/plugins");
+  prepareHookExtension(control, plugins, firstVersionFiles, "dure-lifecycle-v1");
+  prepareAntigravityPlugin(control, { HOME: home });
+  fs.mkdirSync(path.join(plugins, "persons-plugin"), { mode: 0o700 });
+  assert.deepEqual(removeAntigravityPlugin({ HOME: home }),
+    ["dure-lifecycle-v2", "dure-inbox-v1", "dure-lifecycle-v1"]);
+  assert.deepEqual(fs.readdirSync(plugins), ["persons-plugin"]);
+  // Nothing is left of the staging either.
+  assert.deepEqual(fs.readdirSync(path.dirname(plugins)), ["plugins"]);
+  assert.deepEqual(removeAntigravityPlugin({ HOME: home }), []);
+
+  // A version that is not exactly Dure's goes back where it was, unchanged.
+  prepareHookExtension(control, plugins, firstVersionFiles, "dure-lifecycle-v1");
+  fs.writeFileSync(path.join(plugins, "dure-lifecycle-v1/hooks.json"), "person's own");
+  const before = tree(plugins);
+  assert.deepEqual(removeAntigravityPlugin({ HOME: home }), []);
+  assert.deepEqual(tree(plugins), before);
+  assert.deepEqual(fs.readdirSync(path.dirname(plugins)), ["plugins"]);
+
+  // An account folder, through the installer's own command, as Dure runs it.
+  const folder = path.join(root, "accounts/antigravity-work/.gemini");
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  fs.writeFileSync(path.join(folder, "config/plugins/dure-lifecycle-v2/plugin.json"), "{}");
+  const kept = spawnSync(process.execPath, [path.join(resources, "managed-antigravity-plugin.mjs"), "--remove", folder],
+    { env: { HOME: home }, encoding: "utf8" });
+  // The changed one stays; the server beside it was Dure's.
+  assert.deepEqual([kept.status, kept.stdout], [0, "Removed dure-inbox-v1\n"]);
+  fs.rmSync(path.join(folder, "config/plugins/dure-lifecycle-v2"), { recursive: true });
+  prepareAntigravityPlugin(control, { HOME: home }, folder);
+  const removed = spawnSync(process.execPath, [path.join(resources, "managed-antigravity-plugin.mjs"), "--remove", folder],
+    { env: { HOME: home }, encoding: "utf8" });
+  assert.deepEqual([removed.status, removed.stdout], [0, "Removed dure-lifecycle-v2, dure-inbox-v1\n"]);
+  assert.deepEqual(fs.readdirSync(path.join(folder, "config/plugins")), []);
 });
 
 test("a turn works from its first model call and ends at a fully idle stop", () => {

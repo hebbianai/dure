@@ -167,8 +167,19 @@ fn an_early_start_report_does_not_end_the_questions_hold() {
 /// written first and the send after it, each once.
 #[test]
 fn a_send_during_the_question_waits_and_follows_the_held_brief() {
+    send_during_the_question("first-run-send", false);
+}
+
+/// The same with `--ignore-draft`, which goes over a draft but never into
+/// the question (#2361).
+#[test]
+fn an_ignore_draft_send_during_the_question_waits_and_follows_the_held_brief() {
+    send_during_the_question("first-run-send-over-draft", true);
+}
+
+fn send_during_the_question(label: &str, over_draft: bool) {
     let account = tempfile::tempdir().unwrap();
-    let fixture = code_mode_launch("first-run-send", account.path());
+    let fixture = code_mode_launch(label, account.path());
     wait_for_screen_text(fixture.created.session(), &["TURN_ON_FEATURE?"]);
 
     let mut surface = fixture.surface();
@@ -180,14 +191,14 @@ fn a_send_during_the_question_waits_and_follows_the_held_brief() {
     ));
     let _ = surface.detach();
 
-    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+    let (sender, send_finished) = send_that_waits(&fixture, "the question", over_draft);
 
     // The provider reports its start once it is past the question, as
     // Claude's session start does.
     answer(&fixture, "answer", "ANSWERED");
     fixture.report_waiting_with_identity(None);
     assert_the_brief_then_the_send(&fixture, sender, &send_finished);
-    fixture.stop("first-run-send");
+    fixture.stop(label);
 }
 
 /// The person answers while the brief's own sender still waits for the
@@ -211,7 +222,7 @@ fn a_send_during_the_question_follows_a_brief_its_sender_still_waits_with() {
         delivery
     });
     thread::sleep(Duration::from_millis(500));
-    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+    let (sender, send_finished) = send_that_waits(&fixture, "the question", false);
 
     // The provider reports its start once it is past the question, as
     // Claude's session start does.

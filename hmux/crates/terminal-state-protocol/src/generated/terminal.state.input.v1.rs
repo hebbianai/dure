@@ -381,6 +381,15 @@ pub struct DraftGuardedInputIntent {
     /// sets them only on an attachment that selected it.
     #[prost(message, repeated, tag = "4")]
     pub keys: ::prost::alloc::vec::Vec<KeyInputIntent>,
+    /// Admit the write over the person's unsubmitted draft, which its text joins
+    /// and its submit sends with it. Everything else that keeps the terminal the
+    /// person's still holds it: an open question or approval prompt, a dialog
+    /// the program reports, a first-run question or a brief on its way. Only a
+    /// Host that selected terminal_draft_guarded_over_draft_input_v1 accepts it;
+    /// a Host that predates the field would guard the draft as well, so a sender
+    /// sets it only on an attachment that selected it.
+    #[prost(bool, tag = "5")]
+    pub over_draft: bool,
 }
 /// Keys that answer one pending agent attention, such as an approval prompt,
 /// written as one serialized PTY transaction. The Host admits them only while

@@ -366,10 +366,10 @@ fn validate_repair_replacement_disposition(
     validate_retired_replacement_authority(current, repair.retired_replacement_authority.as_ref())
 }
 
-/// Retire one exact failed or dormant journal in the same transaction that
-/// publishes its independently verified native Hmux successor. A failed
-/// structured replacement may be superseded only with its exact retirement
-/// proof; unrelated or still-live authority remains fenced.
+/// Retire one exact failed, admitted, or dormant journal in the same
+/// transaction that publishes its independently verified native Hmux
+/// successor. A failed structured replacement may be superseded only with its
+/// exact retirement proof; unrelated or still-live authority remains fenced.
 pub fn supersede_agent_runtime_transition_with_native_rehost_v1(
     current: &AgentRuntimeTransitionRecordV1,
     request: &AgentRuntimeNativeRehostCommitV1,
@@ -384,7 +384,10 @@ pub fn supersede_agent_runtime_transition_with_native_rehost_v1(
     })?;
     if current.intent.operation_id != repair.operation_id
         || current.journal_revision != repair.expected_journal_revision
-        || !(current.state == AgentRuntimeTransitionStateV1::RepairRequired || current.is_dormant())
+        || !(current.state == AgentRuntimeTransitionStateV1::RepairRequired
+            || (current.state == AgentRuntimeTransitionStateV1::Admitted
+                && current.deferred_target.is_none())
+            || current.is_dormant())
         || current.intent.source != request.source_selection
         || current.intent.source_authority
             != (AgentRuntimeBindingAuthorityV1::NativeCli {
@@ -393,10 +396,17 @@ pub fn supersede_agent_runtime_transition_with_native_rehost_v1(
     {
         return Err(invalid(
             "repairTransition",
-            "does not identify one replaceable failed or dormant native source",
+            "does not identify one replaceable failed, admitted, or dormant native source",
         ));
     }
-    if current.is_dormant()
+    if (current.is_dormant()
+        || (current.state == AgentRuntimeTransitionStateV1::Admitted
+            && current.deferred_target.is_none()
+            && current
+                .intent
+                .provider_conversation_ref
+                .as_option()
+                .is_some()))
         && request
             .target_authority
             .binding
@@ -406,7 +416,7 @@ pub fn supersede_agent_runtime_transition_with_native_rehost_v1(
     {
         return Err(invalid(
             "targetAuthority",
-            "native Resume must preserve the dormant conversation",
+            "native Resume must preserve the active conversation",
         ));
     }
     validate_repair_replacement_disposition(current, repair)?;

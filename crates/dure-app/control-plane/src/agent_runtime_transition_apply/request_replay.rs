@@ -44,7 +44,7 @@ pub(crate) async fn apply_locked(
         .await
         .map_err(store_error)?
     {
-        validate_replay(&existing, &body, &operation_id)?;
+        validate_replay(state, &existing, &body, &operation_id).await?;
         if existing.predecessor_operation_id.is_some() {
             return observe_replayed_repair(state, &existing).await;
         }

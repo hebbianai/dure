@@ -33,13 +33,17 @@
 //!   provider transcript reader returns only the images of the person's own
 //!   message, each bounded to `MAX_CONVERSATION_IMAGE_BYTES`. A message's
 //!   images are read once for all of its thumbnails (`record_images`).
+//! - **An ended session** has no Host to observe. Its transcript and images
+//!   are read, read only, from the conversation the box's host recorded for
+//!   its agent on that last Host generation (`RecordedConversations`, #844);
+//!   on a box whose host records none it is refused as before.
 //!
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
 use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
-use super::host::{InboxWakes, LocalBox};
+use super::host::{InboxWakes, LocalBox, RecordedConversations};
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{ROUTES_FILES, route_files};
 use super::watched_rows;
@@ -68,8 +72,8 @@ use dure_provider_profile::background_work::{
 use dure_provider_profile::transcript::hub;
 use hmux_client::{
     AgentApprovalChoice, ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed,
-    SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionLifecycle,
-    SessionSelector, TerminalSurfaceAttachment,
+    SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionInspection,
+    SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
@@ -105,8 +109,8 @@ impl InboxWakes for InboxWithin<'_> {
 }
 
 /// Whether the catalog offers a chat for a local session: one this desktop
-/// serves whose manifest still says it runs. An exited session would only be
-/// refused.
+/// serves whose manifest still says it runs. An exited one takes no prompt;
+/// at most its last conversation is read ([`offers_last_conversation`]).
 #[must_use]
 pub fn offers_conversation(
     session_class: &SessionClass,
@@ -114,6 +118,21 @@ pub fn offers_conversation(
     lifecycle: &SessionLifecycle,
 ) -> bool {
     *lifecycle == SessionLifecycle::Ready && serves_conversation(session_class, provider_id)
+}
+
+/// Whether the catalog offers an ended local session's last conversation,
+/// read only (#844): a chat this desktop served while it ran, whose Host
+/// ended, on a box whose host records the conversations its agents were on.
+#[must_use]
+pub fn offers_last_conversation(
+    session_class: &SessionClass,
+    provider_id: &str,
+    lifecycle: &SessionLifecycle,
+    recorded: Option<&dyn RecordedConversations>,
+) -> bool {
+    recorded.is_some()
+        && *lifecycle == SessionLifecycle::Exited
+        && serves_conversation(session_class, provider_id)
 }
 
 /// Whether the catalog offers a session's background work: a chat this
@@ -934,17 +953,53 @@ impl LocalConversations {
         workspace_id: &str,
         session_id: &str,
     ) -> Result<(ObservedAgent, SessionDescriptor), Refusal> {
-        let (catalog, descriptor) = self.session(workspace_id, session_id)?;
-        let inspection = hmux_client::inspect_local_session(&catalog, descriptor);
-        if let Some((code, detail)) = health_refusal(inspection.health) {
-            return Err((code, detail.to_string()));
+        observed(self.inspect(workspace_id, session_id)?)
+    }
+
+    /// What a read of the session's conversation is answered from: the
+    /// Host's observation while it runs, or, once the session ended, the
+    /// conversation this box's host recorded for its agent there (#844).
+    /// Only reads ask this: a prompt, an approval answer, a watch and
+    /// background work need a running Host, and refuse an ended one.
+    fn observe_to_read(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<ObservedAgent, Refusal> {
+        let inspection = self.inspect(workspace_id, session_id)?;
+        if inspection.health == SessionHealth::Exited
+            && let Some(records) = self.local.recorded_conversations()
+        {
+            let ended = &inspection.descriptor;
+            let generation = generation_of(ended).map_err(|refusal| {
+                (
+                    refusal,
+                    "The session reported an unreadable generation".to_string(),
+                )
+            })?;
+            return match records.recorded(&generation) {
+                Ok(Some(conversation)) => Ok(ObservedAgent::ended(
+                    &ended.terminal_epoch,
+                    &ended.provider_id,
+                    conversation,
+                )),
+                Ok(None) => Err((
+                    ConversationRefusal::ConversationUnknown,
+                    "This computer recorded no conversation for this ended session".to_string(),
+                )),
+                Err(detail) => Err((
+                    ConversationRefusal::Unavailable,
+                    format!("Could not read this computer's records now ({detail})"),
+                )),
+            };
         }
-        let observed = ObservedAgent::from_host(
-            &inspection.descriptor.terminal_epoch,
-            inspection.provider_conversation_identity.as_deref(),
-            inspection.agent_runtime_state.as_ref(),
-        );
-        Ok((observed, inspection.descriptor))
+        observed(inspection).map(|(observed, _)| observed)
+    }
+
+    /// One bounded inspection of the session's Host.
+    fn inspect(&self, workspace_id: &str, session_id: &str) -> Result<SessionInspection, Refusal> {
+        let (catalog, descriptor) = self.session(workspace_id, session_id)?;
+        Ok(hmux_client::inspect_local_session(&catalog, descriptor))
     }
 
     fn session(
@@ -1000,23 +1055,42 @@ impl LocalConversations {
         if descriptor.terminal_epoch != expected_terminal_epoch {
             return Err(identity_changed());
         }
-        let Ok(channel_epoch) = descriptor.channel_epoch.parse() else {
-            return Err(HubAgentPromptResult::refused(
-                ConversationRefusal::Unavailable,
-                "The session reported an unreadable generation",
-            ));
-        };
-        let fence = SessionFence {
-            workspace_id: descriptor.workspace_id.clone(),
-            session_id: descriptor.session_id.clone(),
-            runner_principal: descriptor.runner_principal.clone(),
-            runner_instance: descriptor.runner_instance.clone(),
-            channel_epoch,
-            host_instance_id: descriptor.host_instance_id.clone(),
-            terminal_epoch: expected_terminal_epoch.to_string(),
-        };
+        let fence = generation_of(&descriptor).map_err(|code| {
+            HubAgentPromptResult::refused(code, "The session reported an unreadable generation")
+        })?;
         Ok((catalog, descriptor, fence))
     }
+}
+
+/// The exact Host generation a catalog row names: what a write is fenced to,
+/// and what an ended session's record is kept for.
+fn generation_of(descriptor: &SessionDescriptor) -> Result<SessionFence, ConversationRefusal> {
+    Ok(SessionFence {
+        workspace_id: descriptor.workspace_id.clone(),
+        session_id: descriptor.session_id.clone(),
+        runner_principal: descriptor.runner_principal.clone(),
+        runner_instance: descriptor.runner_instance.clone(),
+        channel_epoch: descriptor
+            .channel_epoch
+            .parse()
+            .map_err(|_| ConversationRefusal::Unavailable)?,
+        host_instance_id: descriptor.host_instance_id.clone(),
+        terminal_epoch: descriptor.terminal_epoch.clone(),
+    })
+}
+
+/// What one inspection proves of a running Host's agent, with the session
+/// as it found it; an inspection that observed no healthy Host is refused.
+fn observed(inspection: SessionInspection) -> Result<(ObservedAgent, SessionDescriptor), Refusal> {
+    if let Some((code, detail)) = health_refusal(inspection.health) {
+        return Err((code, detail.to_string()));
+    }
+    let observed = ObservedAgent::from_host(
+        &inspection.descriptor.terminal_epoch,
+        inspection.provider_conversation_identity.as_deref(),
+        inspection.agent_runtime_state.as_ref(),
+    );
+    Ok((observed, inspection.descriptor))
 }
 
 impl ConversationSink for LocalConversations {
@@ -1024,8 +1098,8 @@ impl ConversationSink for LocalConversations {
         // The one bounded handshake that tells whether a turn completed. When
         // nothing did and the agent is idle, it is the whole cost of the
         // answer: the provider file is not read.
-        match self.observe(&request.workspace_id, &request.session_id) {
-            Ok((observed, _)) => {
+        match self.observe_to_read(&request.workspace_id, &request.session_id) {
+            Ok(observed) => {
                 let inbox = self.inbox.as_deref().map(|inbox| InboxWithin {
                     inbox,
                     until: OnceLock::new(),
@@ -1058,8 +1132,8 @@ impl ConversationSink for LocalConversations {
             record: request.record,
         };
         let images = self.record_images.get(&key, || {
-            let (observed, _) = self
-                .observe(&request.workspace_id, &request.session_id)
+            let observed = self
+                .observe_to_read(&request.workspace_id, &request.session_id)
                 .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
             hub::record_images(
                 observed.conversation_ids(),
@@ -1089,8 +1163,8 @@ impl ConversationSink for LocalConversations {
             record: request.record,
         };
         self.attached.answer(root, key, request.index, || {
-            let (observed, _) = self
-                .observe(&request.workspace_id, &request.session_id)
+            let observed = self
+                .observe_to_read(&request.workspace_id, &request.session_id)
                 .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
             hub::record_images(
                 observed.conversation_ids(),

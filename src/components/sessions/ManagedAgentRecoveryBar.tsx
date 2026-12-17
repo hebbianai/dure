@@ -12,7 +12,6 @@ import { IconButton } from "@/components/ui/icon-button";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { t } from "@/lib/i18n";
 import { type Conversation, listConversations } from "@/lib/ipc";
@@ -316,7 +315,7 @@ export function ManagedAgentRecoveryBar({
 				{conversationPeers.length > 0 && (
 					<Alert tone="warn">
 						{t("sessions.duplicates.notice", {
-							names: conversationPeers.map(agentDisplayName).join(", "),
+							names: conversationPeers.map((peer) => peer.name).join(", "),
 						})}
 					</Alert>
 				)}

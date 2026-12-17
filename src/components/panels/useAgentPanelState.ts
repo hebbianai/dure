@@ -362,13 +362,14 @@ export function useNativeAgentPanelState(agent: Agent) {
 				)
 			: false,
 	);
-	const conversationPeers = useRunningConversationPeers(agentId);
+	// The running Agent that continues this conversation, if any.
+	const continuation = useRunningConversationPeers(agent)[0];
 	return {
 		agentCwd,
 		terminalTitle,
 		activity,
 		exitedAtSignIn,
-		conversationPeers,
+		continuation,
 		setAgentActivity,
 		accounts,
 		sshHosts,

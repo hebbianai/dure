@@ -266,7 +266,7 @@ fn resize_receipt_for_error(record_id: u64, reason: OperationReceiptReason) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hmux_runtime_contract::DraftGuardedInput;
+    use hmux_runtime_contract::{DraftGuardExtensions, DraftGuardedInput};
     use terminal_state_protocol::{
         AgentPromptInputIntent, ExistingConversationPromptTarget, InputIntent, PointerInputIntent,
         PointerKind, ViewportIntent, agent_prompt_input_intent, encode_record_for_minor,
@@ -453,6 +453,7 @@ mod tests {
                             submit: true,
                             admission_wait_ms: 250,
                             keys: Vec::new(),
+                            over_draft: false,
                         },
                     )),
                 })),
@@ -526,7 +527,10 @@ mod tests {
 
         let mut reader_only = permissions(false);
         reader_only.input = false;
-        reader_only.draft_guarded_input = DraftGuardedInput::TextAndKeys;
+        reader_only.draft_guarded_input = DraftGuardedInput::Granted(DraftGuardExtensions {
+            keys: true,
+            over_draft: true,
+        });
         assert!(matches!(
             decode_upstream(&draft_guarded_envelope(), reader_only).unwrap(),
             StructuredUpstream::Unauthorized(
@@ -535,7 +539,7 @@ mod tests {
         ));
 
         let mut selected = permissions(false);
-        selected.draft_guarded_input = DraftGuardedInput::Text;
+        selected.draft_guarded_input = DraftGuardedInput::Granted(DraftGuardExtensions::default());
         let StructuredUpstream::Input { admission, .. } =
             decode_upstream(&draft_guarded_envelope(), selected).unwrap()
         else {

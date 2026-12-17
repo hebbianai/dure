@@ -16,6 +16,573 @@ async fn native_rehost_publication_uses_real_hmux() {
     publication_uses_real_hmux(true).await;
 }
 
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; verifies exact Resume during Admitted (#2381)"]
+async fn exact_resume_during_admitted_transition_uses_real_hmux() {
+    use hmux_client::{
+        ManagedCreateAdvanceResolution, ManagedCreateRequest, ManagedSessionCreator,
+        ProviderConversationIdentitySeed,
+    };
+
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let starts = root.path().join("provider-starts");
+    let provider = root.path().join("codex-fixture");
+    write_fixture_executable(
+        &provider,
+        format!(
+            "#!/bin/sh\nprintf 'started\\n' >> '{}'\nexec sleep 120\n",
+            starts.display()
+        ),
+    );
+    let hmux = RealHmux::install(root, &mut state);
+    make_fixture_mutation_authority(&mut state);
+    let agent_id = AgentIdV1::new("real-hmux-admitted-resume-agent").unwrap();
+    let source = launch(&state, &hmux, "real-hmux-admitted-resume-source").await;
+    wait_for_provider_starts(&starts, 1).await;
+    bind_source(&state, &agent_id, &source).await;
+
+    // Admit an immediate non-deferred transition at rev 1 (matching an in-flight
+    // account switch whose source has not yet stopped).
+    let source_selection = state
+        .store
+        .agent_runtime_selection(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let source_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let admitted_operation = OperationIdV1::new("real-hmux-admitted-switch").unwrap();
+    state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: admitted_operation.clone(),
+            idempotency_key: "real-hmux-admitted-switch-key".into(),
+            source: source_selection,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: source_authority,
+            },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                CONVERSATION,
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            target_execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "account-next".into(),
+                credential_generation: Some("gen-next".into()),
+            },
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 20,
+            pending_scheduled_prompts: None,
+        })
+        .await
+        .unwrap();
+
+    // Perform a real exact Resume replacement on the live Hmux Host while the
+    // transition is Admitted.
+    let default_env = provider_credential_profile::native_provider_state_environment(
+        &ProviderIdV1::new("codex").unwrap(),
+        None,
+    )
+    .unwrap();
+    let create_request = ManagedCreateRequest::new(
+        &hmux.requests()[0].launch_idempotency_key,
+        &source.session_id,
+        &source.workspace_id,
+        source.provider_id.as_str(),
+        PermissionMode::Default,
+        &hmux.root,
+        vec![
+            provider.to_str().unwrap().into(),
+            "resume".into(),
+            CONVERSATION.into(),
+        ],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_conversation_identity(
+        ProviderConversationIdentitySeed::new("codex", CONVERSATION).unwrap(),
+    )
+    .unwrap()
+    .with_provider_state_environment(default_env)
+    .unwrap();
+    let resumed = ManagedSessionCreator::new(&state.hmux_identity.runtime_executable_path)
+        .with_discovery_root(&hmux.discovery)
+        .replace_current_and_advance(create_request)
+        .unwrap();
+    let (ManagedCreateAdvanceResolution::Advanced(created)
+    | ManagedCreateAdvanceResolution::Current(created)) = resumed
+    else {
+        panic!("real Hmux exact Resume must produce a Ready target");
+    };
+    let target = created.session().descriptor().clone();
+    assert_eq!(target.lifecycle, hmux_client::SessionLifecycle::Ready);
+    assert_ne!(target.session_id, source.session_id);
+    wait_for_provider_starts(&starts, 2).await;
+
+    let body = json!({
+        "schemaVersion": 1,
+        "agentId": agent_id,
+        "operationId": created.receipt().idempotency_key(),
+        "providerId": "codex",
+        "targetCredential": { "kind": "provider_default" },
+        "providerConversationRef": CONVERSATION,
+        "permissionMode": "default",
+        "launchIdempotencyKey": created.receipt().idempotency_key(),
+        "target": {
+            "sessionId": target.session_id,
+            "workspaceId": target.workspace_id,
+            "runnerPrincipal": target.runner_principal,
+            "runnerInstance": target.runner_instance,
+            "channelEpoch": target.channel_epoch,
+            "hostInstanceId": target.host_instance_id,
+            "terminalEpoch": target.terminal_epoch,
+        },
+    });
+    let published = agent_runtime_native_rehost::apply_resume(
+        &state,
+        serde_json::from_value(body.clone()).unwrap(),
+    )
+    .await
+    .expect("exact Resume must supersede the Admitted transition on a real Host");
+    assert_eq!(
+        agent_runtime_native_rehost::apply_resume(&state, serde_json::from_value(body).unwrap())
+            .await
+            .unwrap(),
+        published
+    );
+    let published_json = serde_json::to_value(&published).unwrap();
+    assert_eq!(published_json["selectionRevision"], 2);
+    assert_eq!(
+        published_json["authority"]["authority"]["binding"]["sessionId"],
+        target.session_id
+    );
+
+    let retired = state
+        .store
+        .agent_runtime_transition(&admitted_operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert_eq!(retired.journal_revision, 2);
+    assert_eq!(
+        retired
+            .superseded_by_operation_id
+            .as_ref()
+            .map(OperationIdV1::as_str),
+        Some(created.receipt().idempotency_key())
+    );
+    assert_eq!(inspect(&state, &agent_id).await["state"], "stable");
+    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 2);
+
+    let target_gen = WorkflowSessionGenerationV1 {
+        session_id: target.session_id,
+        workspace_id: target.workspace_id,
+        provider_id: ProviderIdV1::new("codex").unwrap(),
+        runner_principal: target.runner_principal,
+        runner_instance: target.runner_instance,
+        channel_epoch: target.channel_epoch,
+        host_instance_id: target.host_instance_id,
+        terminal_epoch: target.terminal_epoch,
+    };
+    hmux.stop(&target_gen);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; verifies stuck writer-conflict account switch recovery (#2381)"]
+async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
+    use hmux_client::{
+        AgentRuntimeActivity, AgentRuntimeAttention, ManagedCreateAdvanceResolution,
+        ManagedCreateRequest, ManagedSessionCreator, ProviderConversationIdentitySeed,
+    };
+
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let starts = root.path().join("provider-starts");
+    let config_log = root.path().join("provider-config-dir");
+    let provider = root.path().join("claude-fixture");
+    write_fixture_executable(
+        &provider,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" > '{}'\nprintf 'started\\n' >> '{}'\nexec sleep 120\n",
+            config_log.display(),
+            starts.display(),
+        ),
+    );
+    let settings_file = root.path().join("managed-claude-settings.json");
+    fs::write(&settings_file, b"{}\n").unwrap();
+    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
+        "claude",
+        provider.to_str().unwrap(),
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: settings_file.to_str().unwrap().into(),
+        },
+        None,
+    ));
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
+            root.path().to_path_buf(),
+            std::env::var_os("HOME").map(PathBuf::from),
+            Arc::clone(&state.store),
+        ),
+    );
+    let accounts = root.path().join("accounts");
+    fs::create_dir(&accounts).unwrap();
+    fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
+    for dir in ["claude-account-a", "claude-account-b"] {
+        let path = accounts.join(dir);
+        fs::create_dir(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let account_a = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "account-a".into(),
+                profile_directory_name: "claude-account-a".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let account_b = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "account-b".into(),
+                profile_directory_name: "claude-account-b".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let account_a_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-a".into(),
+        credential_generation: Some(account_a.credential_generation.clone()),
+    };
+    let account_b_profile = AgentExecutionProfileV1::CredentialReference {
+        reference_id: "account-b".into(),
+        credential_generation: Some(account_b.credential_generation.clone()),
+    };
+    let claude = ProviderIdV1::new("claude").unwrap();
+    let account_a_env = state
+        .credential_profiles
+        .prepare_for_launch(&claude, &account_a_profile)
+        .await
+        .unwrap()
+        .environment();
+    let repository = crate::workspace_git::tests::repository().await;
+    let repo_root = repository.path().canonicalize().unwrap();
+    let repo_root_text = repo_root.to_str().unwrap().to_owned();
+    let project_id = ProjectIdV1::new("project-claude-writer-conflict").unwrap();
+    let workspace_id = WorkspaceIdV1::new("workspace-claude-writer-conflict").unwrap();
+    state
+        .store
+        .upsert_project(&ProjectRecordV1 {
+            project_id: project_id.clone(),
+            root_path: repo_root_text.clone(),
+            display_name: "Claude writer-conflict repo".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: workspace_id.clone(),
+            project_id,
+            root_path: repo_root_text.clone(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+
+    let hmux = RealHmux::install(root, &mut state);
+    make_fixture_mutation_authority(&mut state);
+    let agent_id = AgentIdV1::new("real-hmux-writer-conflict-agent").unwrap();
+    let source = state
+        .credential_aware_workflow_launcher
+        .launch_with_provider_state(
+            WorkflowSessionLaunchRequestV1 {
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                launch_idempotency_key: "real-hmux-claude-source".into(),
+                session_id: "real-hmux-claude-source".into(),
+                workspace_id: workspace_id.as_str().into(),
+                provider_id: claude.clone(),
+                provider_conversation_ref: Some(CONVERSATION.into()),
+                permission_mode: ProviderPermissionModeV1::Default,
+                provider_executable: provider.to_str().unwrap().into(),
+                provider_arguments: vec!["--resume".into(), CONVERSATION.into()],
+                provider_resume: None,
+                initial_prompt: None,
+                working_directory: repo_root_text.clone(),
+                prelaunch_command: None,
+                first_run_prompts: Vec::new(),
+            },
+            account_a_env.clone(),
+            None,
+        )
+        .await
+        .unwrap()
+        .session;
+    wait_for_provider_starts(&starts, 1).await;
+
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent_id.clone(),
+            workspace_id: workspace_id.clone(),
+            provider_id: claude.clone(),
+            display_name: "Claude writer-conflict fixture".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let source_authority = AgentCheckpointBindingAuthorityV1 {
+        schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+        binding: SessionBindingRecordV1 {
+            agent_id: agent_id.clone(),
+            runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+            session_id: source.session_id.clone(),
+            provider_conversation_id: Some(CONVERSATION.into()),
+            credential_reference_id: Some("account-a".into()),
+            binding_generation: 1,
+            bound_at_ms: 10,
+        },
+        runtime_workspace_id: source.workspace_id.clone(),
+        runner_principal: source.runner_principal.clone(),
+        runner_instance: source.runner_instance.clone(),
+        channel_epoch: source.channel_epoch.clone(),
+        host_instance_id: source.host_instance_id.clone(),
+        terminal_epoch: source.terminal_epoch.clone(),
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&source_authority)
+        .await
+        .unwrap();
+    let source_selection = AgentRuntimeSelectionV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        provider_id: claude.clone(),
+        interaction_profile: AgentInteractionProfileV1::NativeCli,
+        execution_profile: account_a_profile.clone(),
+        permission_mode: ProviderPermissionModeV1::Default,
+        model: None,
+        effort: None,
+        revision: 1,
+        selected_by_operation_id: None,
+        updated_at_ms: 10,
+    };
+    state
+        .store
+        .initialize_agent_runtime_selection(&source_selection)
+        .await
+        .unwrap();
+
+    // Perform a real managed_replace_current_v1 replacement on the real Hmux Host
+    // without publishing it to the control plane, then park RepairRequired with
+    // hmux_managed_conversation_writer_conflict pointing at the stale source.
+    let replace_request = ManagedCreateRequest::new(
+        &hmux.requests()[0].launch_idempotency_key,
+        &source.session_id,
+        &source.workspace_id,
+        "claude",
+        PermissionMode::Default,
+        &repo_root,
+        vec![
+            provider.to_str().unwrap().into(),
+            "--resume".into(),
+            CONVERSATION.into(),
+        ],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_conversation_identity(
+        ProviderConversationIdentitySeed::new("claude", CONVERSATION).unwrap(),
+    )
+    .unwrap()
+    .with_provider_state_environment(account_a_env)
+    .unwrap();
+    let resumed = ManagedSessionCreator::new(&state.hmux_identity.runtime_executable_path)
+        .with_discovery_root(&hmux.discovery)
+        .replace_current_and_advance(replace_request)
+        .unwrap();
+    let (ManagedCreateAdvanceResolution::Advanced(created)
+    | ManagedCreateAdvanceResolution::Current(created)) = resumed
+    else {
+        panic!("real Hmux replacement must produce a Ready session");
+    };
+    let resumed_desc = created.session().descriptor().clone();
+    assert_ne!(resumed_desc.session_id, source.session_id);
+    wait_for_provider_starts(&starts, 2).await;
+    let resumed_live = WorkflowSessionGenerationV1 {
+        session_id: resumed_desc.session_id.clone(),
+        workspace_id: resumed_desc.workspace_id.clone(),
+        provider_id: claude.clone(),
+        runner_principal: resumed_desc.runner_principal.clone(),
+        runner_instance: resumed_desc.runner_instance.clone(),
+        channel_epoch: resumed_desc.channel_epoch.clone(),
+        host_instance_id: resumed_desc.host_instance_id.clone(),
+        terminal_epoch: resumed_desc.terminal_epoch.clone(),
+    };
+    state_reporter::report(
+        &hmux,
+        &resumed_live,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+
+    let stuck_operation = OperationIdV1::new("real-hmux-stuck-writer-conflict").unwrap();
+    let admitted = state
+        .store
+        .admit_agent_runtime_transition(&AgentRuntimeTransitionIntentV1 {
+            schema_version: 1,
+            operation_id: stuck_operation.clone(),
+            idempotency_key: "real-hmux-stuck-writer-conflict-key".into(),
+            source: source_selection,
+            source_authority: AgentRuntimeBindingAuthorityV1::NativeCli {
+                authority: source_authority,
+            },
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            provider_conversation_ref: dure_app::AgentProviderConversationPlanV1::resume(
+                CONVERSATION,
+            )
+            .unwrap(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            target_execution_profile: account_b_profile.clone(),
+            target_launch_selection: None,
+            workspace_move: None,
+            requested_at_ms: 20,
+            pending_scheduled_prompts: None,
+        })
+        .await
+        .unwrap();
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: stuck_operation.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: stuck_operation.clone(),
+            expected_journal_revision: stopped.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    "hmux_managed_conversation_writer_conflict",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+            advanced_at_ms: 40,
+        })
+        .await
+        .unwrap();
+
+    // Retrying the account switch to account-b must self-heal from the real
+    // Host's managed_replace_current_v1 journal, stop resumed_live, and launch
+    // account-b cleanly on the real Host.
+    let switch_body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: Some(stuck_operation.clone()),
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        target_execution_profile: Some(account_b_profile),
+        target_launch_selection: None,
+    };
+    let switched = agent_runtime_transition_apply::apply(
+        &state,
+        "real-hmux-recover-and-switch-to-b",
+        switch_body.clone(),
+    )
+    .await
+    .expect("stuck writer-conflict switch must self-heal and switch to account-b on a real Host");
+    let replayed = agent_runtime_transition_apply::apply(
+        &state,
+        "real-hmux-recover-and-switch-to-b",
+        switch_body,
+    )
+    .await
+    .expect("replaying the exact converged switch attempt must succeed idempotently");
+    assert_eq!(replayed, switched);
+    let switched_json = serde_json::to_value(&switched).unwrap();
+    assert_eq!(switched_json["selectionRevision"], 3, "{switched_json}");
+    assert_eq!(
+        switched_json["executionProfile"]["reference_id"], "account-b",
+        "{switched_json}"
+    );
+    wait_for_provider_starts(&starts, 3).await;
+    assert_eq!(fs::read_to_string(&starts).unwrap().lines().count(), 3);
+    assert_eq!(
+        hmux.session(&resumed_live).lifecycle,
+        hmux_client::SessionLifecycle::Exited
+    );
+    let launched_config = fs::read_to_string(&config_log).unwrap();
+    assert!(
+        launched_config.contains("claude-account-b"),
+        "switched provider must run under account-b's folder: {launched_config}"
+    );
+    let retired = state
+        .store
+        .agent_runtime_transition(&stuck_operation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.state, AgentRuntimeTransitionStateV1::Superseded);
+    assert!(
+        retired
+            .superseded_by_operation_id
+            .as_ref()
+            .is_some_and(|op| op.as_str().starts_with("managed-replacement-")),
+        "{retired:?}"
+    );
+    let observation = inspect(&state, &agent_id).await;
+    assert_eq!(observation["state"], "stable");
+    assert_eq!(
+        observation["receipt"]["executionProfile"]["reference_id"],
+        "account-b"
+    );
+
+    let final_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let final_gen =
+        WorkflowSessionGenerationV1::from_checkpoint_authority(&final_authority, &claude);
+    hmux.stop(&final_gen);
+}
+
 async fn publication_uses_real_hmux(automatic: bool) {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let starts = root.path().join("provider-starts");

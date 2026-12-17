@@ -112,9 +112,9 @@ unless --project is given. That folder must be the one the conversation started
 in; dure runs resume AGENT_ID names it for a removed Agent. --account selects the
 account that owns the conversation, as for dure run. The preview records the plan
 and returns an exact Apply command; --confirm-restart starts the Agent and prints
-its Agent ID. A conversation another session still holds is refused, and that
-session keeps running. Keep the Apply command: it is also the retry after an
-uncertain response.
+its Agent ID. A running local app lists it, as it does a dure run. A conversation
+another session still holds is refused, and that session keeps running. Keep the
+Apply command: it is also the retry after an uncertain response.
 
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
@@ -231,7 +231,7 @@ const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(va
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, loadRegistry = () => ({ state: "absent", agents: [] }),
+  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }),
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -243,7 +243,7 @@ export async function collectRunsCommand({
   const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error });
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
-      requestBackend, currentDirectory });
+      requestBackend, register, currentDirectory });
   }
   if (action === "parent") {
     const selectors = opts.rest.slice(1);
@@ -377,7 +377,7 @@ export async function collectRunsCommand({
 }
 
 async function collectConversationResume({ opts, base, failure, resolveBackend, resolveAppBackend, descriptor,
-  requestBackend, currentDirectory }) {
+  requestBackend, register, currentDirectory }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
       (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
@@ -402,7 +402,7 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
     const conversationResume = await collectRunConversationResume({
       conversationId: opts.conversation, providerId: opts.provider, projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
-      confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend,
+      confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     });
     return { ...base, ok: conversationResume.ok, conversationResume,

@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ORCHESTRATION_INTEGRATION_PROVIDERS,
   approvedOrchestrationIntegrationRefreshProviders,
   inspectOrchestrationIntegrations,
   lifecycleRuntimeExecutable,
   mutateOrchestrationIntegrations,
   orchestrationPayloadIdentity,
 } from "../cli/lib/orchestration-integration.mjs";
+import { orchestrationLaunchIntegration } from "../cli/lib/orchestration-launch-integration.mjs";
 import { ORCHESTRATION_PAYLOAD_NAMES } from "../cli/lib/orchestration-integration-bundle.mjs";
 import {
   ORCHESTRATION_CLIENT_CAPABILITIES,
@@ -4195,5 +4197,127 @@ with open(lock_path, "a+") as lock:
       details: { disposition: "retry_same" },
     });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the antigravity integration a Dure launch delivers", () => {
+  const integrationOf = (installed, channel = "test") =>
+    orchestrationLaunchIntegration({ cliScriptPath: installed.cli, channel, provider: "antigravity" });
+
+  it("is a provider with Dure's inbox whose integration is never installed in agy's configuration", () => {
+    expect(ORCHESTRATION_INTEGRATION_PROVIDERS).toEqual(["claude", "codex", "antigravity"]);
+    const root = fixture();
+    const installed = installedCliFixture(root);
+    const homeDirectory = path.join(root, "home");
+    for (const action of ["install", "update", "uninstall"]) {
+      expect(() => mutateOrchestrationIntegrations({
+        action, provider: "antigravity", cliScriptPath: installed.cli, channel: "test",
+        homeDirectory, global: true, approval: true,
+      })).toThrow("antigravity gets its orchestration integration with each launch Dure makes");
+    }
+    expect(() => inspectOrchestrationIntegrations({ provider: "antigravity", cliScriptPath: installed.cli,
+      channel: "test", homeDirectory, global: true })).toThrow("nothing to install");
+    // An install of every provider still installs only the ones it configures.
+    expect(mutateOrchestrationIntegrations({ action: "install", cliScriptPath: installed.cli, channel: "test",
+      homeDirectory, global: true, approval: true }).map((receipt) => receipt.provider)).toEqual(["claude", "codex"]);
+    expect(fs.existsSync(path.join(homeDirectory, ".gemini"))).toBe(false);
+    expect(() => orchestrationLaunchIntegration({ cliScriptPath: installed.cli, channel: "test", provider: "claude" }))
+      .toThrow("claude has no launch-delivered orchestration integration");
+  });
+
+  it("runs the CLI's own server and session-start command with an antigravity receipt", () => {
+    const root = fixture();
+    const installed = installedCliFixture(root, "0.1.4+agy-source");
+    const before = fs.readdirSync(root, { recursive: true }).sort();
+    const launch = integrationOf(installed);
+    expect(fs.readdirSync(root, { recursive: true }).sort()).toEqual(before);
+    const receipt = {
+      schemaVersion: 1, provider: "antigravity", version: installed.buildId,
+      digest: orchestrationPayloadIdentity(installed.cli).digest, channel: "test",
+      capabilities: [...ORCHESTRATION_CLIENT_CAPABILITIES],
+    };
+    const lib = path.join(path.dirname(installed.cli), "lib");
+    const runtime = fs.realpathSync(process.execPath);
+    expect(JSON.parse(JSON.stringify(launch))).toEqual({
+      schemaVersion: 1,
+      receipt,
+      mcp: { command: runtime, args: [path.join(lib, "orchestration-mcp-server.mjs"), "--receipt-json", JSON.stringify(receipt)] },
+      lifecycle: {
+        command: runtime,
+        args: [path.join(lib, "orchestration-lifecycle.mjs"), "--event", "session_start", "--receipt-json", JSON.stringify(receipt)],
+      },
+    });
+    expect(() => integrationOf(installed, "not a channel")).toThrow("channel is invalid");
+  });
+
+  it("uses the version's idle-worker relay when the version has one, as Claude and Codex do", () => {
+    const root = fixture();
+    const installed = idleWorkerCliFixture(root, "0.1.4+agy-relay");
+    const launch = integrationOf(installed);
+    const bin = path.dirname(installed.cli);
+    expect(launch.mcp).toEqual({
+      command: installed.executable,
+      args: [
+        "mcp-stdio-relay",
+        "--node", fs.realpathSync(process.execPath),
+        "--worker", path.join(bin, "lib/orchestration-mcp-server.mjs"),
+        "--catalogue", path.join(bin, "orchestration-mcp-catalogue.json"),
+        "--receipt-json", JSON.stringify(launch.receipt),
+      ],
+    });
+    expect(launch.receipt).toMatchObject({ provider: "antigravity", version: installed.buildId });
+  });
+
+  it("is printed by dure integration launch for agy's launcher, and only for such a provider", () => {
+    const root = fixture();
+    const env = { ...process.env, DURE_APP_CHANNEL: "dev-agy", DURE_HOME: root, HOME: root };
+    const launched = spawnSync(process.execPath, [CLI, "integration", "launch", "--provider", "antigravity"],
+      { cwd: root, encoding: "utf8", env });
+    expect(launched.status, launched.stderr).toBe(0);
+    expect(launched.stdout.trim().split("\n")).toHaveLength(1);
+    expect(JSON.parse(launched.stdout)).toEqual(JSON.parse(JSON.stringify(
+      orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "dev-agy", provider: "antigravity" }))));
+    expect(fs.readdirSync(root)).toEqual([]);
+    for (const refused of [["--provider", "claude"], [], ["--provider", "antigravity", "--global"]]) {
+      const result = spawnSync(process.execPath, [CLI, "integration", "launch", ...refused], { cwd: root, encoding: "utf8", env });
+      expect(result.status, refused.join(" ")).not.toBe(0);
+      expect(result.stdout).toBe("");
+    }
+  });
+
+  it("enrolls the Session as an antigravity Session through the session-start command", async () => {
+    const { environment, context } = currentMcpContextFixture(fixture());
+    const launch = orchestrationLaunchIntegration({ cliScriptPath: CLI, channel: "test", provider: "antigravity" });
+    const integrationReceipt = JSON.parse(launch.lifecycle.args.at(-1));
+    const request = vi.fn(async (_endpoint, operation) => {
+      if (operation.method === "dispatch.context.get") {
+        expect(operation.body.session.providerId).toBe("antigravity");
+        throw new BackendTransportError("backend_transport_remote_error", { details: { disposition: "unassigned" } });
+      }
+      expect(operation.method).toBe("run.create");
+      expect(operation.body.session).toMatchObject({ providerId: "antigravity", sessionId: "worker-session" });
+      expect(operation.body.integrationReceipt).toEqual({
+        installRootRef: `install-antigravity-${integrationReceipt.digest.slice(0, 32)}`,
+        version: integrationReceipt.version, digest: integrationReceipt.digest,
+        channel: "test", capabilities: integrationReceipt.capabilities,
+      });
+      return { receipt: { context } };
+    });
+    const payload = await resolveLifecycleHookPayload(
+      { ...environment, DURE_ORCHESTRATION_CHECKPOINT: path.join(fixture(), "cursor.json") },
+      "session_start",
+      { integrationReceipt, request, now: () => 1_000 },
+    );
+    expect(payload.hookSpecificOutput.additionalContext).toContain("Participant participant-worker");
+    expect(request.mock.calls.map((call) => call[1].method)).toEqual(["dispatch.context.get", "run.create"]);
+
+    // The command itself reads that receipt; outside a managed Session it opens nothing.
+    const outside = spawnSync(launch.lifecycle.command, launch.lifecycle.args,
+      { encoding: "utf8", env: { HOME: fixture(), DURE_HOME: fixture() } });
+    expect([outside.status, outside.stdout]).toEqual([0, "{}\n"]);
+    const damaged = spawnSync(launch.lifecycle.command, [...launch.lifecycle.args.slice(0, -1), "{}"],
+      { encoding: "utf8", env: { HOME: fixture(), DURE_HOME: fixture() } });
+    expect(damaged.status).not.toBe(0);
+    expect(damaged.stderr).toContain("orchestration integration receipt is invalid");
   });
 });

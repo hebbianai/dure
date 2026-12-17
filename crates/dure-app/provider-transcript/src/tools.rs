@@ -6,12 +6,12 @@
 //! backend that owns a Chat session, which answers that session's own client
 //! with the older history of the session's own conversation: its Chat
 //! timeline already carries that conversation's tool calls to the same
-//! client; and for the desktop hub, which answers a paired phone with each
-//! call by its name and state only (`hub::conversation_tool`, #2015, the
-//! privacy ruling of #359). The text-only read stays the default, so the CLI
-//! and `hmux mobile-gateway` answer exactly what they answered before: tool
-//! inputs carry commands and file paths, and nothing here decides that they
-//! may leave the machine.
+//! client; and for the two sides that answer a phone's Chat, the desktop hub
+//! and `hmux mobile-gateway` on a server, which send each call by its name
+//! and state only (`hub::conversation_tool`, #2015, the privacy ruling of
+//! #359). The text-only read stays the default, so the CLI answers exactly
+//! what it answered before: tool inputs carry commands and file paths, and
+//! nothing here decides that they may leave the machine.
 //!
 //! Each call keeps its position between the messages (`after_entries`), the
 //! provider's tool name, how it ended and a bounded copy of its input. Tool

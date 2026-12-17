@@ -18,6 +18,7 @@ import {
 } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -27,8 +28,9 @@ import {
 	type NativeConversationRecordV1,
 	nativeConversationRecord,
 } from "@/lib/agents/nativeConversationView";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -268,9 +270,45 @@ function WorkQuietLine({
 
 /** The session ended, and when the agent was last active. The way back is
  * the detail's own large window action, where its pane offers to recover the
- * conversation. */
+ * conversation. While another running Agent holds the conversation, as one
+ * that `dure runs resume --conversation` started does, the line says so
+ * instead, as the agent's pane does (#1371), and the name selects that Agent
+ * here. */
 function WorkEndedSession({ agent }: { agent: Agent }) {
 	const activityAt = useAgentActivityAt(agent);
+	const continuation = useRunningConversationPeers(agent)[0];
+	const select = useWorkViewStore((state) => state.select);
+	if (continuation) {
+		const { agentId, name } = continuation;
+		const [before, after] = tAround("terminal.recovery.continuesBody", "name");
+		// The name in the sentence is the action: said once and whole. It is
+		// inline text, not a button box, so a long name breaks between words
+		// like the rest of the sentence and keeps its period. It is always
+		// underlined: its colour alone sets it apart from the muted line by
+		// too little in the dark theme.
+		return (
+			<WorkQuietLine slot="work-continued-session">
+				<span className="min-w-0 [overflow-wrap:anywhere]">
+					{before}
+					<span
+						role="button"
+						tabIndex={0}
+						aria-label={t("terminal.recovery.showAgent", { name })}
+						className="cursor-pointer rounded-sm text-foreground underline underline-offset-2 outline-none box-decoration-clone focus-visible:ring-2 focus-visible:ring-ring/50"
+						onClick={() => select(agentId)}
+						onKeyDown={(event) => {
+							if (event.key !== "Enter" && event.key !== " ") return;
+							event.preventDefault();
+							select(agentId);
+						}}
+					>
+						{name}
+					</span>
+					{after}
+				</span>
+			</WorkQuietLine>
+		);
+	}
 	return (
 		<WorkQuietLine slot="work-ended-session">
 			<span>{t("work.conversation.ended")}</span>

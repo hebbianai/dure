@@ -1245,6 +1245,98 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
+	it("names the running Agent an ended agent's conversation continues in, and selects it", async () => {
+		// dure runs resume --conversation continued d's conversation in e.
+		const continuing = agent("e", { conversationId: "conversation-d" });
+		const endD = () =>
+			act(() => {
+				useStore.setState({
+					agents: [...agents, continuing],
+					sessionAgentRuntimeState: { "s-e": idleRuntime },
+				});
+				useAgentAttention.setState({
+					displayStates: {
+						...useAgentAttention.getState().displayStates,
+						d: "exited",
+						e: "waiting",
+					},
+				});
+			});
+		endD();
+		useWorkViewStore.getState().select("d");
+		const mounted = render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		expect(
+			conversation.querySelector('[data-slot="work-ended-session"]'),
+		).toBeNull();
+		const line = conversation.querySelector<HTMLElement>(
+			'[data-slot="work-continued-session"]',
+		);
+		// One sentence, whose name is the way there.
+		expect(line?.textContent).toBe(
+			t("terminal.recovery.continuesBody", { name: "Agent e" }),
+		);
+		const show = within(conversation).getByRole("button", {
+			name: t("terminal.recovery.showAgent", { name: "Agent e" }),
+		});
+		expect(show.textContent).toBe("Agent e");
+		// Inline text, not a <button>: a button lays out as one box, so a long
+		// name could not break between words with the sentence or keep its
+		// period at the end of its last line.
+		expect(show.tagName).toBe("SPAN");
+		expect(show.tabIndex).toBe(0);
+		// From the keyboard as well as the pointer.
+		act(() => {
+			show.focus();
+			show.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+			);
+		});
+		expect(useWorkViewStore.getState().selected).toBe("e");
+		act(() => useWorkViewStore.getState().select("d"));
+		await within(
+			screen.getByRole("region", { name: t("work.conversation.label") }),
+		).findByText("Fix the flaky test");
+		act(() =>
+			within(screen.getByRole("region", { name: t("work.conversation.label") }))
+				.getByRole("button", {
+					name: t("terminal.recovery.showAgent", { name: "Agent e" }),
+				})
+				.click(),
+		);
+		expect(useWorkViewStore.getState().selected).toBe("e");
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+
+		// Once e ends too, nothing else writes the conversation: d's line says
+		// its session ended again.
+		act(() => {
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					"s-e": { ...idleRuntime, lifecycle: "exited" },
+				},
+			});
+			useAgentAttention.setState({
+				displayStates: {
+					...useAgentAttention.getState().displayStates,
+					e: "exited",
+				},
+			});
+			useWorkViewStore.getState().select("d");
+		});
+		mounted.rerender(<WorkMain />);
+		const reread = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(reread).findByText("Fix the flaky test");
+		expect(
+			reread.querySelector<HTMLElement>('[data-slot="work-ended-session"]')
+				?.textContent,
+		).toBe(t("work.conversation.ended"));
+	});
+
 	it("says there is no conversation record only when an ended agent's history is gone", async () => {
 		const show = async (error: Error) => {
 			mocks.read.mockReset();

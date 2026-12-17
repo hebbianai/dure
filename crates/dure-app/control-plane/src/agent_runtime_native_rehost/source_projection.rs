@@ -43,6 +43,8 @@ async fn resolve(
             transition,
             source_close,
         } if transition.state == AgentRuntimeTransitionStateV1::RepairRequired
+            || (transition.state == AgentRuntimeTransitionStateV1::Admitted
+                && transition.deferred_target.is_none())
             || transition.is_dormant() =>
         {
             let transition = *transition;
