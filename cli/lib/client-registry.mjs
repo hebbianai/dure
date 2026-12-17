@@ -19,17 +19,6 @@ export function qualifiedAgentName(agent) {
   return agent.project ? `${agent.project}/${agentDisplayName(agent)}` : agentDisplayName(agent);
 }
 
-/** The refusal of a name that selects several Agents. The candidates come
- * first and the refusal last, so the final line alone never reads as the
- * Agent that was selected. */
-export function ambiguousAgentsMessage(query, matches) {
-  return [
-    `'${query}' matches multiple Agents:`,
-    ...matches.map((agent) => `  ${qualifiedAgentName(agent)} (${agent.sessionId})`),
-    "No Agent was selected. Name one as project/name or by its Session ID.",
-  ].join("\n");
-}
-
 /** The Agents that go by `name`: the app shows them under that name, or they
  * are registered under it. An ended Agent whose conversation another one
  * continues passed its name on (#2385): while that one is shown under it, the

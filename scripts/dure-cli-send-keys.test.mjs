@@ -16,7 +16,7 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 const KEY_CAPABILITIES = ["semantic_key_input_v1", "draft_guarded_key_input_v1", "draft_guarded_option_key_input_v1"];
 
-function fixture({ source = "local", fence = true, capabilities = KEY_CAPABILITIES, response, failure = false } = {}) {
+function fixture({ source = "local", fence = true, capabilities = KEY_CAPABILITIES, response, failure = false, otherAgents = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-keys-"));
   roots.push(root);
   const hmux = join(root, "hmux");
@@ -24,7 +24,8 @@ function fixture({ source = "local", fence = true, capabilities = KEY_CAPABILITI
   writeFileSync(calls, "");
   const binding = { runtime: "hmux_managed_v1", source, hostId: "local", sessionId: "session-1", workspaceId: "workspace-1",
     ...(fence ? { stopFence: { runnerPrincipal: "runner", runnerInstance: "instance", channelEpoch: "18446744073709551615", hostInstanceId: "host", terminalEpoch: "epoch-1" } } : {}) };
-  writeRegistry(root, [{ id: "agent-1", name: "worker", project: "fixture", sessionId: "session-1", runtimeBinding: binding }]);
+  writeRegistry(root, [{ id: "agent-1", name: "worker", project: "fixture", sessionId: "session-1", runtimeBinding: binding },
+    ...otherAgents.map((id) => ({ id, name: "worker", project: "fixture", sessionId: `session-${id}`, runtimeBinding: binding }))]);
   const receipt = response ?? { schemaVersion: 1, ok: true, sessionId: "session-1", workspaceId: "workspace-1",
     receipt: { terminalEpoch: "epoch-1", keys: ["11", "12", "13"].map((recordId) => ({ recordId, state: "written_to_pty" })) } };
   writeFileSync(hmux, `#!${process.execPath}
@@ -77,6 +78,18 @@ describe("dure send-keys", () => {
     expect(result.status).not.toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { deliveryState: "not_written" } });
     expect(f.calls().filter((args) => args.includes("command-input"))).toEqual([]);
+  });
+
+  // project/name is the same for both, so it cannot select either (#2454).
+  it("refuses a name two Agents of one project share, names each by Agent ID, and invokes no Hmux", () => {
+    const f = fixture({ otherAgents: ["agent-twin"] });
+    const result = f.run(["fixture/worker", "Enter", "--json"]);
+    expect(result.status).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: { code: "target_not_unique", deliveryState: "not_written",
+      message: "2 Agents match fixture/worker. Retry with one of them:\n" +
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-1\n" +
+        "  worker\tfixture\tunavailable\n    dure send-keys agent-twin\nNo Agent was selected." } });
+    expect(f.calls()).toEqual([]);
   });
 
   it.each([[], ["worker"], ["worker", "Enter", "--typo"], ["worker", ...Array(65).fill("Enter")],

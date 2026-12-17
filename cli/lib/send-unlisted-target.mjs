@@ -11,7 +11,7 @@ import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import {
-  agentProjectName, formatRunCandidates, inspectAgentRuntime, liveAgentsInCallerProject, projectQualifiedName,
+  agentProjectName, ambiguousSelectionText, inspectAgentRuntime, liveAgentsInCallerProject, projectQualifiedName,
   resolveRunAgent, runtimeStateLabel,
 } from "./run-agent-selection.mjs";
 import { refusalLabel } from "./runtime-source-busy.mjs";
@@ -43,6 +43,12 @@ const CAPABILITY_MISSING = new Set(["backend_transport_capability_missing", "bac
 const unreadable = (target, error) => new SendFailure("dure_send_target_unreadable",
   `Could not ask the backend what ${target} is (${error?.code ?? "request_failed"}). Nothing was sent.`, { cause: error });
 
+/** A send to a target that names several Agents, whether the app's list or
+ * the backend's records name them (`ambiguity`, the selection's refusal):
+ * nothing was sent, and each is listed with the send that selects only it. */
+export const ambiguousSendTarget = (ambiguity) =>
+  new SendFailure("dure_send_target_ambiguous", ambiguousSelectionText(ambiguity, "Nothing was sent."));
+
 /** The Agent a Run name, project/name, Agent ID or Run operation ID names,
  * with its runtime observation and the name of its project, or null when the
  * backend has no such Agent or cannot look one up and the target may still
@@ -63,10 +69,7 @@ async function namedAgent(target, scope, environment, retry) {
     throw new SendFailure("dure_send_target_not_found",
       `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
   }
-  if (error?.code === "run_selector_ambiguous") {
-    throw new SendFailure("dure_send_target_ambiguous",
-      [error.message, ...formatRunCandidates(error.candidates), "Nothing was sent."].join("\n"));
-  }
+  if (error?.code === "run_selector_ambiguous") throw ambiguousSendTarget(error);
   if (error) throw unreadable(target, error);
   const selected = run ?? agent;
   const { observation, error: unread } = agent ? resolved : await inspectAgentRuntime(scope, run.agentId);

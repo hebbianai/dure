@@ -26,10 +26,10 @@ import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
-import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
+import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
-import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
@@ -197,17 +197,22 @@ function groupSubcommand(group, args, runs) {
 
 /** The Agents an Agent ID, name, project/name, Session ID or pane ID that
  * this process gives selects. A name several projects share means the
- * calling Agent's own. */
-function callerScopedAgents(reg, query) {
+ * calling Agent's own; one that still names several selects none, and the
+ * refusal lists each with its runtime state and the `dure <command>` that
+ * selects only it. */
+async function callerScopedAgents(reg, query, command) {
   const matches = matchingAgents(reg, query, { callerSessionId: process.env.HMUX_SESSION_ID });
-  if (matches.length > 1) fail(ambiguousAgentsMessage(query, matches));
-  return matches;
+  if (matches.length < 2) return matches;
+  const { ambiguousSelectionText, listedAgentsAmbiguity } = await import("./lib/run-agent-selection.mjs");
+  const ambiguity = await listedAgentsAmbiguity({ selector: query, registry: reg, agents: matches,
+    retry: (agentId) => [command, agentId] });
+  fail(ambiguousSelectionText(ambiguity));
 }
 
-/** The one registered Agent a name selects. */
-function resolve(reg, query) {
+/** The one registered Agent a name selects for `dure <command>`. */
+async function resolve(reg, query, command) {
   if (!query) fail("An agent name is required.");
-  const [agent] = callerScopedAgents(reg, query);
+  const [agent] = await callerScopedAgents(reg, query, command);
   if (!agent)
     fail(
       `Agent '${query}' was not found in channel '${APP_CHANNEL}'. List agents with: ${CLI_COMMAND} ls. ` +
@@ -218,9 +223,9 @@ function resolve(reg, query) {
 
 /** The registered Agent a name selects, or the query itself as an exact
  * Session ID. */
-function resolveReadTarget(reg, query) {
+async function resolveReadTarget(reg, query) {
   if (!query) fail("An Agent name or Hmux session identity is required.");
-  return callerScopedAgents(reg, query)[0] ?? query;
+  return (await callerScopedAgents(reg, query, "read"))[0] ?? query;
 }
 
 function run(argv, { capture = false, timeoutMs } = {}) {
@@ -1118,13 +1123,6 @@ function writeScreenRead({ text, notice }) {
   if (notice) process.stderr.write(`${notice}\n`);
 }
 
-/** The backend that owns a `dure send` target: where the app's Agent list places
- * it (an SSH Agent's host, a Chat agent's profile), else the local backend. */
-function sendTargetBackend(agent) {
-  const placed = agent && typeof agent === "object" ? agentPlacement(agent) : undefined;
-  return backendProfileQueryContext({ backendSpecified: true, backend: placed ?? APP_BACKEND_ID });
-}
-
 /** The Session the backend now binds to a registry Agent, when the app's
  * registry still lists an earlier one (see agent-current-session.mjs). */
 async function findAgentSessionSuccessor(agent) {
@@ -1178,7 +1176,7 @@ async function cmdRead(query, opts) {
     };
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
-    const target = resolveReadTarget(reg, query);
+    const target = await resolveReadTarget(reg, query);
     readLabel = target;
     const { agentScreenReader } = await import("./lib/agent-current-session.mjs");
     readScreen = agentScreenReader({
@@ -4296,7 +4294,7 @@ async function main() {
       loadRegistry: () => loadRegistryOptional() ?? { agents: [] },
       send: sendText,
       sendExactSession,
-      targetBackend: sendTargetBackend,
+      targetBackend: listedAgentBackend,
       findSuccessor: findAgentSessionSuccessor,
       sendTracked: async (agent, text, opts, backend) => {
         const { sendTrackedMessage } = await import("./lib/tracked-message.mjs");
@@ -4313,7 +4311,7 @@ async function main() {
     return await runEnterCommand(cmd === "help" ? ["--help"] : rest, {
       parseOptions: parseOpts,
       loadRegistry,
-      resolveAgent: resolve,
+      resolveAgent: (registry, query) => resolve(registry, query, "enter"),
       send: sendText,
       fail,
     });
@@ -4484,7 +4482,7 @@ async function main() {
   const reg = loadRegistry();
   switch (cmd) {
     case "logs":
-      await cmdLogs(reg, resolve(reg, opts.rest[0]), opts.lines || 2000);
+      await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
       break;
     case "whoami":
     case "name":

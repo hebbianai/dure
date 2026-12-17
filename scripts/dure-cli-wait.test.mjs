@@ -48,6 +48,20 @@ test("a failed runtime observation is unknown, never successful session completi
   expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.wait/v1", state: "unknown" });
 });
 
+// project/name is the same for both, so it cannot select either (#2454).
+test("refuses a name two Agents of one project share and names each by Agent ID", () => {
+  const { root, run } = fixture();
+  const agent = (id) => ({ id, name: "worker", project: "fixture", sessionId: `session-${id}`, provider: "codex", kind: "pty",
+    runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...hostGeneration() } });
+  writeRegistry(root, [agent("agent-1"), agent("agent-twin")]);
+  const result = run("fixture/worker", "--timeout", "0", "--json");
+  expect(result.status, result.stdout + result.stderr).toBe(2);
+  expect(JSON.parse(result.stdout)).toMatchObject({ state: "unknown", error: { code: "wait_arguments_invalid",
+    message: "2 Agents match fixture/worker. Retry with one of them:\n" +
+      "  worker\tfixture\tunavailable\n    dure wait agent-1\n" +
+      "  worker\tfixture\tunavailable\n    dure wait agent-twin\nNo Agent was selected." } });
+});
+
 function snapshot({ count = "0", revision = "1", runtime = {}, session = {} } = {}) {
   return { session: projectSession(hmuxSession(1, {
     agentRuntimeState: {
