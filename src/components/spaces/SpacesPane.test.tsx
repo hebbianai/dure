@@ -1532,18 +1532,22 @@ describe("SpacesPane derivation cost", () => {
 		expect(
 			within(row()).getByRole("img", { name: activityLabel("connecting") }),
 		).toBeTruthy();
-		// agent-u2 finishes its turn `completed` in front of this window.
+		// agent-u2 finishes its turn `completed` in front of this window while
+		// agent-u1 works: a result nobody has read asks for the person first.
 		const bump = (completed: number) =>
 			useAgentAttention.getState().applyAttentionResolution({
-				displayStates: { "agent-u1": "blocked", "agent-u2": "blocked" },
+				displayStates: { "agent-u1": "working", "agent-u2": "waiting" },
 				bumps: [{ agentId: "agent-u2", kind: "done" }],
 				consumedArms: [],
 				turns: { "agent-u2": { terminalEpoch: "terminal-1", completed } },
 			});
 		act(() => bump(1));
 		expect(ids().slice(0, 2)).toEqual(["agent-u2", "agent-u1"]);
+		const working = container.querySelector(
+			'[data-agent-id="agent-u1"]',
+		) as HTMLElement;
 		expect(
-			within(row()).getByRole("img", { name: activityLabel("blocked") }),
+			within(working).getByRole("img", { name: activityLabel("working") }),
 		).toBeTruthy();
 		act(() => useAgentAttention.getState().ack("agent-u2"));
 		expect(ids().slice(0, 2)).toEqual(["agent-u1", "agent-u2"]);
