@@ -453,7 +453,7 @@ describe("pane action menu surfaces", () => {
 
   it("names the running Agents that hold this pane's conversation in one line", async () => {
     const reviewConversation = vi.fn();
-    const peer = { id: "agent-2", name: "claude-1" };
+    const peer = { agentId: "agent-2", name: "claude-1" };
     const items = (conversationPeers: unknown[]) =>
       buildPaneActionMenuSections(
         builderArgs({ conversationPeers, reviewConversation }),

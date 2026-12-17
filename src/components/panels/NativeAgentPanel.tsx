@@ -70,7 +70,6 @@ import type {
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
@@ -127,7 +126,7 @@ export function NativeAgentPanel({
     terminalTitle,
     activity,
     exitedAtSignIn,
-    conversationPeers,
+    continuation,
     setAgentActivity,
     accounts,
     sshHosts,
@@ -397,7 +396,6 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  const continuingAgent = conversationPeers[0];
   // A start that finds no credential in the Host's account profile opens its
   // sign-in. That is not a successful create: the same action starts the
   // Agent once the person has signed in there.
@@ -415,11 +413,11 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
-    ...(continuingAgent
+    ...(continuation
       ? {
           continuation: {
-            agentName: agentDisplayName(continuingAgent),
-            show: () => void revealAgent(continuingAgent.id),
+            agentName: continuation.name,
+            show: () => void revealAgent(continuation.agentId),
           },
         }
       : {}),

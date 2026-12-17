@@ -23,6 +23,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.title": "Sessão desconectada",
 	"terminal.recovery.continuesBody": "Esta conversa continua em {name}.",
 	"terminal.recovery.showAgent": "Mostrar {name}",
+	"terminal.recovery.sameNameAgent": "outro agente com o mesmo nome",
 	"terminal.recovery.signInTitle": "É preciso entrar",
 	"terminal.recovery.signInBody": "{account} saiu da conta ou o login expirou, então a sessão parou na tela de login. Entre novamente ou troque de conta e depois retome.",
 	"terminal.recovery.signInBodyUnnamed": "Esta conta saiu ou o login expirou, então a sessão parou na tela de login. Entre novamente ou troque de conta e depois retome.",

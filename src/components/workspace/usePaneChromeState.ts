@@ -133,7 +133,7 @@ export function usePaneChromeState({
 		includeSwitchCandidates ? s.agents : CLOSED_PANE_MENU_AGENTS,
 	);
 	const conversationPeers = useRunningConversationPeers(
-		includeSwitchCandidates ? agent?.id : undefined,
+		includeSwitchCandidates ? agent : undefined,
 	);
 	return {
 		spaces,
