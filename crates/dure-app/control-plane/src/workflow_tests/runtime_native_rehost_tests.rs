@@ -5422,7 +5422,10 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
     let lineage = receipt
         .transition_lineage
         .expect("replacement transition receipt must carry transition_lineage");
-    assert_eq!(lineage.predecessor_operation_id, Some(repair_operation.clone()));
+    assert_eq!(
+        lineage.predecessor_operation_id,
+        Some(repair_operation.clone())
+    );
     assert_eq!(receipt.selection_revision, 2);
     let prior = state
         .store
