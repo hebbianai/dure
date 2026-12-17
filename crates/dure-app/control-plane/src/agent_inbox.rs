@@ -36,6 +36,12 @@ use agent_orchestration::domain::InteractionSender;
 /// sender backs off and tries again.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
 
+/// Whether [`AgentInbox::of`] found a recipient that can't receive now but
+/// may again, once its runtime changes.
+pub(crate) fn is_away(error: &BackendDispatchError) -> bool {
+    error.code == RECIPIENT_UNAVAILABLE
+}
+
 /// One Message the backend sends to an inbox.
 pub(crate) struct InboxMessage {
     pub(crate) ids: InboxMessageIds,

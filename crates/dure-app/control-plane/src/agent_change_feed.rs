@@ -110,6 +110,22 @@ impl AgentChangeFeed {
         if !self.coalesce.is_zero() {
             tokio::time::sleep(self.coalesce).await;
         }
+        Ok(self.take_queued(changed, lagged))
+    }
+
+    /// What changed since the last read, without waiting; `None` for nothing.
+    pub(crate) fn queued(&mut self) -> Option<AgentChangeEvent> {
+        match self.take_queued(BTreeSet::new(), false) {
+            AgentChangeEvent::Changed(agent_ids) if agent_ids.is_empty() => None,
+            event => Some(event),
+        }
+    }
+
+    fn take_queued(
+        &mut self,
+        mut changed: BTreeSet<AgentIdV1>,
+        mut lagged: bool,
+    ) -> AgentChangeEvent {
         loop {
             match self.announcements.try_recv() {
                 Ok(agent_id) => {
@@ -119,11 +135,11 @@ impl AgentChangeFeed {
                 Err(_) => break,
             }
         }
-        Ok(if lagged || changed.len() > MAX_EVENT_AGENTS {
+        if lagged || changed.len() > MAX_EVENT_AGENTS {
             AgentChangeEvent::Resync
         } else {
             AgentChangeEvent::Changed(changed.into_iter().collect())
-        })
+        }
     }
 }
 
