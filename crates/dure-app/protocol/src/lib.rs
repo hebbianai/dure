@@ -27,16 +27,32 @@ const _: () = assert!(
 pub const BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1: i32 =
     include!("../../../../cli/lib/backend-gateway-replaced-status.json");
 
+/// What `dure-control-plane serve` exits with when its generation already runs
+/// under another process, which holds that generation's lock (#2119). The CLI
+/// that started it waits for that owner up to its full cap. Every other serve
+/// failure exits 1, so a CLI that predates this status keeps its shorter wait.
+pub const SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1: i32 =
+    include!("../../../../cli/lib/service-generation-running-status.json");
+
 const _: () = assert!(
     BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 > 2 && BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 < 64,
     "the status must differ from the gateway's other exits (1, usage 2), the sysexits range \
      (64 and up), a Rust panic (101) and the shell's and ssh's own (126 and up)",
 );
 
+const _: () = assert!(
+    SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 > 2
+        && SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 < 64
+        && SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 != BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+    "the serve status must differ from the usage exit (2), the sysexits range (64 and up), a \
+     Rust panic (101), the shell's and ssh's own (126 and up) and the gateway's replaced status",
+);
+
 mod backend_profile;
 mod domain_id;
 mod git_checkout;
 mod input_origin;
+mod ssh_host_id;
 
 pub use backend_profile::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 pub use domain_id::{DomainIdErrorV1, OperationIdV1, validate_domain_id};
@@ -52,3 +68,4 @@ pub use git_checkout::{
     MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use input_origin::{AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1};
+pub use ssh_host_id::{SshHostIdV1, valid_app_ssh_host_id};

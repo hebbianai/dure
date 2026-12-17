@@ -9,10 +9,8 @@
  * not a second way to answer.
  */
 
-import {
-	type AgentApprovalChoice,
-	approvalShown,
-} from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
 import { needsPersonText } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
@@ -67,7 +65,7 @@ function shownNeedsYou(
 	return cards.filter(
 		(card) =>
 			!card.approval ||
-			approvalShown(card.approval, answers[needsYouKey(card)]),
+			pendingRequestShown(card.approval, answers[needsYouKey(card)]),
 	);
 }
 

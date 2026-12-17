@@ -34,8 +34,11 @@
 //! `transcript_answer`, `health_refusal`, `serves_conversation`) are
 //! `dure-hub-conversation`'s, which the desktop hub answers by too, applied
 //! to this box's Host. They answer refusals the chat already knows; this
-//! module adds none. This box reads the transcript whole, so its answers name
-//! no position to read on from, and are fitted to one gateway frame.
+//! module adds none. This box reads the transcript as the desktop hub does:
+//! its answers name the position their read ended at, so a working agent's
+//! next read takes only what was appended, and each is fitted to one gateway
+//! frame. A phone that follows the transcript while the agent works holds one
+//! stream of such answers instead of asking again (`conversation_follow.rs`).
 //!
 //! # Why no forced-command gate
 //!
@@ -45,7 +48,7 @@
 
 use super::fenced::{Miss, RequestRefusal, exact_session};
 use dure_hub_conversation::{
-    ATTACHED_PICTURES_BUDGET, ObservedAgent, each_attached_picture, health_refusal,
+    ATTACHED_PICTURES_BUDGET, EntryReads, ObservedAgent, each_attached_picture, health_refusal,
     serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::conversation::{
@@ -57,7 +60,10 @@ use dure_provider_transcript::{
 };
 use hmux_client::LocalSessionCatalog;
 use hmux_host::local_protocol::{FrameLimits, SessionFence};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+mod follow;
+pub(super) use follow::conversation_follow;
 
 pub(super) type ConversationTranscriptRequest =
     hmux_ssh_transport::conversation::ConversationTranscriptRequest<ConversationCursor>;
@@ -170,7 +176,7 @@ pub(super) fn conversation_transcript(
                 request.limit,
                 request.after.as_ref(),
                 FrameLimits::default().max_frame_bytes,
-                this_servers_attachments().as_deref(),
+                this_servers_entry_reads(this_servers_attachments().as_deref()),
                 read_this_users_transcript,
             ),
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
@@ -204,13 +210,7 @@ pub(super) fn conversation_images(
         observed.conversation_ids(),
         &request.expected_conversation_id,
         |provider, conversation_id| {
-            let (roots, profiles) = this_users_state(provider)?;
-            let path = dure_provider_transcript::newest_conversation_file(
-                &roots,
-                &profiles,
-                provider,
-                conversation_id,
-            )?;
+            let path = this_users_transcript(provider, conversation_id)?;
             hub::read_record_images(&path, provider, request.record)
         },
     ))
@@ -249,13 +249,7 @@ pub(super) fn conversation_attachments(
         observed.conversation_ids(),
         &request.expected_conversation_id,
         |provider, conversation_id| {
-            let (roots, profiles) = this_users_state(provider)?;
-            let path = dure_provider_transcript::newest_conversation_file(
-                &roots,
-                &profiles,
-                provider,
-                conversation_id,
-            )?;
+            let path = this_users_transcript(provider, conversation_id)?;
             dure_provider_transcript::transcript_record_words(&path, provider, request.record)
         },
     );
@@ -301,6 +295,17 @@ pub(super) fn write_attachments<W: std::io::Write>(
         write(output, &whole(HubConversationImageResult::unavailable()))?;
     }
     Ok(())
+}
+
+/// What this server reads beside a transcript to name an entry's parts: the
+/// pictures a phone attached as files, under `attachments`
+/// ([`this_servers_attachments`]). A server keeps no inbox here, so a wake's
+/// row says only that a message arrived.
+fn this_servers_entry_reads(attachments: Option<&Path>) -> EntryReads<'_> {
+    EntryReads {
+        attachments_under: attachments,
+        inbox: None,
+    }
 }
 
 /// This server's chat attachments, where its backend keeps the pictures a
@@ -382,19 +387,25 @@ pub(super) fn write_images<W: std::io::Write>(
     }
 }
 
-/// The transcript as this user's providers keep it, read whole. Its answers
-/// name no position, so only the newest page is ever asked for.
-fn read_this_users_transcript(
+/// One page of the transcript as this user's providers keep it: the newest
+/// messages, or what was appended after a position an earlier answer named.
+pub(super) fn read_this_users_transcript(
     provider: &str,
     conversation_id: &str,
     page: ActivityPage,
 ) -> Result<ProviderConversationActivity, String> {
-    if page != ActivityPage::Newest {
-        return Err("this server reads the transcript whole".to_string());
-    }
+    let path = this_users_transcript(provider, conversation_id)?;
+    dure_provider_transcript::activity_page_from_file(&path, provider, conversation_id, page)
+}
+
+/// The file this user's provider keeps the conversation in now: its most
+/// recently written copy.
+pub(super) fn this_users_transcript(
+    provider: &str,
+    conversation_id: &str,
+) -> Result<PathBuf, String> {
     let (roots, profiles) = this_users_state(provider)?;
-    dure_provider_transcript::read_newest(&roots, &profiles, provider, conversation_id)
-        .map(ProviderConversationActivity::from)
+    dure_provider_transcript::newest_conversation_file(&roots, &profiles, provider, conversation_id)
 }
 
 /// Where this user's providers keep their conversations: the default state
@@ -431,7 +442,7 @@ mod tests {
         ImageOutcome, MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES, MAX_ENTRY_TEXT_BYTES,
     };
     use dure_provider_transcript::{
-        ConversationTurnRole, NewerCursor, ProviderConversationTranscript, ProviderTranscriptEntry,
+        ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptEntry,
     };
     use std::path::Path;
 
@@ -694,7 +705,7 @@ mod tests {
             None,
             None,
             FrameLimits::default().max_frame_bytes,
-            None,
+            EntryReads::default(),
             |_, _, _| Ok(transcript(&texts).into()),
         );
         let mut written = Vec::new();
@@ -702,23 +713,5 @@ mod tests {
             .expect("one gateway frame");
         assert!(!answer.entries.is_empty());
         assert!(!answer.history_complete);
-    }
-
-    /// This box names no position, so a page after one is refused before
-    /// anything is read, and the answer reads the transcript whole.
-    #[test]
-    fn this_box_reads_the_transcript_only_whole() {
-        for page in [
-            ActivityPage::Before(4_096),
-            ActivityPage::After(NewerCursor {
-                offset: 4_096,
-                file: "file-1".into(),
-            }),
-        ] {
-            assert_eq!(
-                read_this_users_transcript("claude", "conversation-1", page),
-                Err("this server reads the transcript whole".to_string())
-            );
-        }
     }
 }

@@ -3,6 +3,7 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
+  applyAnswerFrom,
   applyTranscriptAnswer,
   attentionNotice,
   approvalAnswerProblem,
@@ -422,6 +423,34 @@ describe("applyTranscriptAnswer", () => {
     expect(applyTranscriptAnswer(shown(longer), longer)).toMatchObject({ kind: "show", changed: false });
   });
 
+  it("draws Dure's inbox wake as its row, and an older computer's or a later kind's as the message it was", () => {
+    const prompt = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+    const told = [{ interaction_id: "message.1", agent_id: "agent-lead", agent_name: "lead", title: "Merged", text: "" }];
+    const wakes = transcriptAnswer({
+      entries: [
+        { role: "user", text: prompt, origin: { kind: "inbox_wake", messages: 1, told } },
+        { role: "user", text: prompt, origin: { kind: "inbox_wake", messages: 5 } },
+        { role: "user", text: prompt },
+        { role: "user", text: prompt, origin: { kind: "unknown" } },
+      ],
+    });
+    const previous = shown(wakes);
+    expect(chatRows(previous.entries).map((row) => [row.inboxWake?.messages ?? null, row.text])).toEqual([
+      [1, prompt],
+      [5, prompt],
+      [null, prompt],
+      [null, prompt],
+    ]);
+    // A wake whose messages the computer names on a later read draws again.
+    const named = transcriptAnswer({
+      entries: wakes.entries?.map((entry, index) =>
+        index === 1 ? { ...entry, origin: { kind: "inbox_wake" as const, messages: 5, told } } : entry,
+      ),
+    });
+    expect(applyTranscriptAnswer(previous, named)).toMatchObject({ kind: "show", changed: true });
+    expect(applyTranscriptAnswer(shown(named), named)).toMatchObject({ kind: "show", changed: false });
+  });
+
   it("falls back to the terminal for remote and non-agent sessions", () => {
     for (const code of ["remote_unsupported", "unsupported_runtime"] as const) {
       expect(
@@ -460,6 +489,38 @@ describe("applyTranscriptAnswer", () => {
         code: "not_idle",
       }),
     ).toEqual({ kind: "wait", wait: "unknown" });
+  });
+});
+
+describe("applyAnswerFrom", () => {
+  const at = (offset: number) => cursor({ transcript: { offset, file: "file-1" } });
+  const shownAt = (offset: number) => shown(transcriptAnswer({ cursor: at(offset) }));
+  const more = (offset: number) =>
+    transcriptAnswer({
+      outcome: "appended",
+      entries: [{ role: "agent", text: "More." }],
+      history_complete: false,
+      cursor: at(offset),
+    });
+
+  it("joins an answer onto the read it continued, whatever else moved", () => {
+    const step = applyAnswerFrom(shownAt(100), more(180), { ...at(100), runtime_revision: 99 });
+    expect(step.kind).toBe("show");
+    if (step.kind === "show") expect(step.transcript.entries[step.transcript.entries.length - 1]?.text).toBe("More.");
+  });
+
+  it("reads again rather than joining onto a read it did not continue", () => {
+    expect(applyAnswerFrom(shownAt(300), more(180), at(100))).toEqual({ kind: "read" });
+    expect(
+      applyAnswerFrom(shownAt(100), transcriptAnswer({ outcome: "unchanged", entries: [] }), at(40)),
+    ).toEqual({ kind: "read" });
+    expect(
+      applyAnswerFrom(shownAt(100), more(180), { ...at(100), transcript: { offset: 100, file: "file-2" } }),
+    ).toEqual({ kind: "read" });
+  });
+
+  it("shows a whole answer over whatever was read before", () => {
+    expect(applyAnswerFrom(shownAt(300), transcriptAnswer({ cursor: at(20) }), at(100)).kind).toBe("show");
   });
 });
 

@@ -18,6 +18,7 @@ import type {
 } from "@/lib/agents/chat/turnFailureReason";
 import { currentLang, t } from "@/lib/i18n";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { CHAT_QUIET_ACTION } from "@/lib/ui/chatQuietAction";
 import { clockTimeLabel } from "@/lib/ui/clockTime";
 
 /** Credential recoveries the owning pane can perform. Offered only for a
@@ -138,11 +139,6 @@ export function useChatModelPicker(): ChatModelPicker {
 	return surface?.modelPicker ?? own;
 }
 
-/** A secondary button scaled with the chat's own type: the transcript sizes
- * in em from the reader's chat font, so a fixed-size control would outgrow
- * the words it sits under. */
-const QUIET_ACTION = "h-auto px-[0.75em] py-[0.3em] text-[1em] leading-[1.3]";
-
 /** Why recovery keeps a waiting conversation on its account, as Chat notes
  * it. */
 const HELD_CHAT_TEXT: Readonly<Record<RecoveryHold, string>> = {
@@ -260,7 +256,7 @@ export function ChatTurnFailureActions({
 					type="button"
 					size="xs"
 					variant="outline"
-					className={QUIET_ACTION}
+					className={CHAT_QUIET_ACTION}
 					onClick={action.run}
 				>
 					{action.label}
@@ -271,7 +267,7 @@ export function ChatTurnFailureActions({
 					type="button"
 					size="xs"
 					variant="outline"
-					className={QUIET_ACTION}
+					className={CHAT_QUIET_ACTION}
 					onClick={() => {
 						// The session owns the visible error and any uncertain
 						// request; this button never creates a retry itself.

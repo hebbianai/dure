@@ -14,7 +14,8 @@
  */
 
 import type { ChatSummary } from "./chatSummaryRow";
-import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
@@ -24,7 +25,7 @@ import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
 import { isCommandError } from "./commandError";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
@@ -131,7 +132,7 @@ export function approvalButtons(request: AgentApprovalRequest): AgentApprovalCho
 }
 
 /** One answer from this phone, for the approval it names. */
-export interface ApprovalAnswer extends ApprovalAnswerState {
+export interface ApprovalAnswer extends PendingAnswerState {
   /** Why it did not land, as a locale key. */
   readonly problem?: string;
 }
@@ -268,7 +269,8 @@ function sameEntries(
       entry.text === right[index].text &&
       Boolean(entry.truncated) === Boolean(right[index].truncated) &&
       JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []) &&
-      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null),
+      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null) &&
+      JSON.stringify(entry.origin ?? null) === JSON.stringify(right[index].origin ?? null),
   );
 }
 
@@ -344,6 +346,35 @@ export function applyTranscriptAnswer(
     default:
       return { kind: "wait", wait: "unknown" };
   }
+}
+
+/** The same read of the same transcript: where one ended is where the other did. */
+function sameRead(left: ConversationCursor | undefined, right: ConversationCursor | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.terminal_epoch === right.terminal_epoch &&
+    left.conversation_id === right.conversation_id &&
+    left.transcript?.offset === right.transcript?.offset &&
+    left.transcript?.file === right.transcript?.file
+  );
+}
+
+/**
+ * An answer read on from the cursor `from` (#2006), onto what is shown. A
+ * whole answer shows whatever was read before. One that continues a read
+ * (`appended`, `unchanged`) shows only onto the read it continued: while a
+ * server's stream of answers and the chat's own reads both move the cursor,
+ * an answer to an older one would join its entries in the wrong place, so the
+ * chat reads again instead (`read`).
+ */
+export function applyAnswerFrom(
+  previous: ChatTranscript | undefined,
+  answer: ConversationTranscriptAnswer,
+  from: ConversationCursor | undefined,
+): TranscriptStep | { readonly kind: "read" } {
+  const continues = answer.outcome === "appended" || answer.outcome === "unchanged";
+  if (continues && !sameRead(previous?.cursor, from)) return { kind: "read" };
+  return applyTranscriptAnswer(previous, answer);
 }
 
 /**
@@ -471,6 +502,8 @@ export function sentPromptSettled(sent: SentPrompt, transcript: ChatTranscript):
 export interface ChatRow {
   /** A compaction, drawn as its folded row (`chatSummaryRow.ts`) instead of the rest. */
   readonly summary?: ChatSummary;
+  /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
+  readonly inboxWake?: InboxWake;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -546,7 +579,10 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
 /**
  * Entries become rows one for one; empty messages are left out. A compaction
  * is a row whatever its text, which is then the command the person typed for
- * it (`ConversationEntry::summary`). A person's message shows the images it
+ * it (`ConversationEntry::summary`). Dure's inbox wake is its row, never the
+ * person's message (`ConversationEntry::origin`); a computer that sends no
+ * origin, or one of a kind this phone doesn't know, leaves the message as it
+ * was. A person's message shows the images it
  * names in place of their `[Image #N]` tokens (`presentImages`), and lists
  * the files a composer attached by path, whose reference lines leave its
  * text (`splitPromptAttachments`, the computer's own rule). A file the
@@ -560,12 +596,17 @@ export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
         const command = entry.text.trim() === "" ? null : entry.text;
         return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
       }
+      if (entry.origin?.kind === "inbox_wake") {
+        return { inboxWake: entry.origin, role: "user", text: entry.text, truncated, images: [], files: [] };
+      }
       if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
       const { body, attachments } = splitPromptAttachments(entry.text);
       const { text, images } = presentImages(body, entry.images);
       return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
     })
-    .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
+    .filter(
+      (row) => row.summary || row.inboxWake || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0,
+    );
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

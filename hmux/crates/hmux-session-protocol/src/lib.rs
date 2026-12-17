@@ -14,7 +14,7 @@ pub use agent_progress::{
 pub use agent_question::{
     AGENT_QUESTION_REQUEST_MAX_OPTIONS, AGENT_QUESTION_REQUEST_MAX_QUESTIONS,
     AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES, AGENT_QUESTION_REQUEST_MAX_TOTAL_BYTES, AgentQuestion,
-    AgentQuestionOption, AgentQuestionRequest,
+    AgentQuestionDialogDrawing, AgentQuestionOption, AgentQuestionRequest,
 };
 pub mod browser_dialog;
 mod program_status;

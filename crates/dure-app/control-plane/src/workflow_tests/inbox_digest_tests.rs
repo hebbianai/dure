@@ -183,6 +183,80 @@ async fn a_backlog_held_by_unsent_text_reaches_the_worker_as_one_digest() {
     assert_eq!(messages[4].get("label"), None);
 }
 
+/// A phone's chat names the messages behind a digest as the app's read does
+/// (#2009), each with the name this backend has for its sender Agent, and no
+/// more than the wake stands for. A reference no wake names, or one that is
+/// only a prefix, names nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_names_a_wakes_messages_with_their_senders_names() {
+    let outcomes = std::iter::repeat_with(held)
+        .take(7)
+        .chain([DeliveryOutcome::Succeed]);
+    let (_root, state, _launcher, deliverer) =
+        fixture_with_delivery(Vec::new(), outcomes.collect()).await;
+    let lead = json!({
+        "session": { "sessionId": "lead-session", "workspaceId": "lead-workspace" },
+        "label": "dure lead",
+    });
+    let (_context, opened_at) = send_backlog(
+        &state,
+        vec![
+            lead.clone(),
+            lead,
+            json!({ "label": "nightly" }),
+            Value::Null,
+            Value::Null,
+        ],
+    )
+    .await;
+    retry_at(&state, opened_at + HOUR_MS, &mut HashMap::new()).await;
+    let digest = deliverer.requests().last().unwrap().handoff.clone();
+    let wake = InboxWake::read(&digest).unwrap();
+    assert_eq!(wake.messages, 5, "{digest}");
+
+    let state = Arc::new(state);
+    let inbox = crate::phone_hub::PhoneHubService::inbox_wakes(Arc::downgrade(&state));
+    let told = tokio::task::spawn_blocking(move || {
+        (
+            inbox.told(&wake.reference, wake.messages),
+            inbox.told(&wake.reference, 2),
+            inbox.told("ffffffffffff", 1),
+            inbox.told(&wake.reference[..4], 1),
+        )
+    })
+    .await
+    .unwrap();
+
+    let (all, first_two, unknown, prefix) = told;
+    assert_eq!(
+        all.iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Update 0.",
+            "Update 1.",
+            "Update 2.",
+            "Update 3.",
+            "Update 4."
+        ]
+    );
+    assert_eq!(all[0].agent_id.as_deref(), Some("lead-agent"));
+    assert_eq!(all[0].agent_name.as_deref(), Some("lead-agent"));
+    assert_eq!(all[0].label.as_deref(), Some("dure lead"));
+    assert!(!all[0].interaction_id.is_empty() && !all[0].framed);
+    assert_eq!(
+        (all[2].agent_id.as_deref(), all[2].label.as_deref()),
+        (None, Some("nightly"))
+    );
+    assert_eq!(
+        (all[4].agent_id.as_ref(), all[4].label.as_ref()),
+        (None, None)
+    );
+    assert_eq!(first_two, all[..2]);
+    assert!(unknown.is_empty());
+    assert!(prefix.is_empty());
+}
+
 #[tokio::test]
 async fn a_held_backlog_under_five_gets_one_wake_and_the_rest_wait_for_its_read() {
     // Four opens are held and the first retry is written; the fake deliverer

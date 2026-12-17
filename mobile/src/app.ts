@@ -4264,7 +4264,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {

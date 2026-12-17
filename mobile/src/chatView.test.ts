@@ -8,13 +8,14 @@ import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
-import type { ConversationImage } from "./conversationEntryWire";
+import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
   AgentPromptAnswer,
   ConversationImageAnswer,
   ConversationTranscriptAnswer,
   WatchNotice,
 } from "./ipc";
+import type { FollowNotice } from "./watchCommands";
 
 /**
  * A session per test: deliveries in flight are held per session for as long
@@ -391,6 +392,59 @@ describe("the chat view", () => {
     expect(typed?.querySelector("summary")?.textContent).toContain(t("chat.summary.typed"));
     expect(typed?.querySelector(".chat__summary-command")?.textContent).toBe("/compact keep the tests");
     expect(typed?.querySelector("strong")?.textContent).toBe("Request");
+  });
+
+  it("draws Dure's inbox wake as one quiet row with who sent it and its title, never the person's bubble", async () => {
+    const prompt = "Dure inbox message: 02cd4ff143f1\nRead and acknowledge it with the installed dure-orchestration tools.";
+    const wake = (messages: number, told?: InboxMessage[]) => ({
+      role: "user" as const,
+      text: prompt,
+      origin: { kind: "inbox_wake" as const, messages, ...(told ? { told } : {}) },
+    });
+    const { container } = open({
+      fetch: vi.fn(async () => ({
+        ...TRANSCRIPT,
+        entries: [
+          { role: "user" as const, text: "Run the tests" },
+          wake(1, [
+            {
+              interaction_id: "m1",
+              agent_id: "agent-lead",
+              agent_name: "lead",
+              title: "[dure send · from lead]",
+              text: "## #1573 is merged\n\nThe **checks** are green.",
+            },
+          ]),
+          wake(5, [
+            { interaction_id: "m2", label: "nightly", title: "Build failed", text: "Step 3.", truncated: true },
+            { interaction_id: "m3", title: "Done", text: "" },
+          ]),
+          wake(1),
+        ],
+      })),
+    });
+    controller?.setVisible(true);
+    await flush();
+    expect(container.querySelectorAll(".chat__row")).toHaveLength(1);
+    expect(container.textContent).not.toContain("02cd4ff143f1");
+    const line = (row: Element | null | undefined) => row?.querySelector(".chat__summary-words")?.textContent?.trim();
+    // A separator keeps to the end of its line.
+    const joined = (...parts: string[]) => parts.join("\u00a0· ");
+    const [one, digest, failed] = container.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+    const from = (sender: string) => t("chat.inbox.from", { sender });
+    expect(line(one)).toBe(joined(t("chat.inbox.label"), from("lead"), "#1573 is merged"));
+    expect(one?.querySelector(".chat__summary-text")?.textContent).toBe("The checks are green.");
+    expect(line(digest)).toBe(joined(t("chat.inbox.label"), t("chat.inbox.messages", { n: 5 })));
+    expect(line(failed)).toBe(joined(from(t("agentChat.notice.labelSender", { label: "nightly" })), "Build failed"));
+    expect(failed?.querySelector(".chat__truncated")?.textContent).toBe(t("chat.inbox.truncated"));
+    const list = digest?.querySelector(".chat__inbox-list");
+    expect([...(list?.children ?? [])].map((row) => row.querySelector(".chat__summary-words")?.textContent?.trim() ?? row.textContent)).toEqual([
+      line(failed),
+      "Done",
+      t("chat.inbox.more.other", { n: 3 }),
+    ]);
+    const lines = container.querySelectorAll("p.chat__summary");
+    expect(line(lines[lines.length - 1])).toBe(t("chat.inbox.message"));
   });
 
   it("gives each code block in the agent's answer a copy button, and inline code none", async () => {
@@ -1468,6 +1522,153 @@ describe("following a working agent's transcript", () => {
     controller?.observe(runtime({ activity: "working", revision: "9" }));
     await flush();
     expect(options.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("following a server's transcript as a stream (#2006)", () => {
+  const working = () => runtime({ activity: "working", revision: "2" });
+  const at = (offset: number) => ({ ...CURSOR, transcript: { offset, file: "file-1" } });
+  const POSITIONED: ConversationTranscriptAnswer = { ...TRANSCRIPT, cursor: at(100) };
+  const appended = (text: string, offset: number): ConversationTranscriptAnswer => ({
+    outcome: "appended",
+    provider: "claude",
+    conversation_id: "conversation-1",
+    entries: [{ role: "agent", text }],
+    history_complete: false,
+    cursor: at(offset),
+  });
+
+  /** A server that opens every stream; `hand` speaks on the newest one. */
+  function streaming() {
+    const notices: ((notice: FollowNotice) => void)[] = [];
+    const stops: ReturnType<typeof vi.fn>[] = [];
+    const follow = vi.fn(async (_after: unknown, onNotice: (notice: FollowNotice) => void) => {
+      notices.push(onNotice);
+      const stop = vi.fn();
+      stops.push(stop);
+      return stop;
+    });
+    const hand = (notice: FollowNotice) => notices[notices.length - 1](notice);
+    return { follow, stops, hand };
+  }
+
+  const rows = (container: HTMLElement) =>
+    [...container.querySelectorAll(".chat__row")].map((row) => row.textContent ?? "");
+
+  it("streams from where the shown read ended and shows each answer as it arrives", async () => {
+    const { follow, hand } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    const { container } = open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).toHaveBeenCalledTimes(1);
+    expect(follow.mock.calls[0][0]).toEqual(at(100));
+
+    hand({ answer: { ...POSITIONED, outcome: "unchanged", entries: [] } });
+    hand({ answer: appended("Reading the build log", 180) });
+    hand({ answer: appended("The linker flag was missing", 260) });
+    await flush();
+    expect(rows(container)).toHaveLength(4);
+    expect(rows(container)[3]).toContain("The linker flag was missing");
+    // The stream carried them: the chat asked nothing more of the server.
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for no stream from a server whose answers name no position", async () => {
+    const { follow } = streaming();
+    open({ fetch: vi.fn(async () => TRANSCRIPT), follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).not.toHaveBeenCalled();
+  });
+
+  it("reads again, rather than joining, an answer to a read the chat has since moved past", async () => {
+    const { follow, hand } = streaming();
+    const fetch = vi
+      .fn<ChatViewOptions["fetch"]>()
+      .mockResolvedValueOnce(POSITIONED)
+      // The turn moved: a whole read, which ends further on.
+      .mockResolvedValueOnce({ ...TRANSCRIPT, cursor: { ...at(300), turn_completed_count: 2 } })
+      .mockResolvedValueOnce(appended("After the turn", 340));
+    const { container } = open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "working", turnCompletedCount: "2" }));
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(2);
+
+    // The stream read on from offset 100, which no longer ends what is shown.
+    hand({ answer: appended("Read on from before", 180) });
+    await flush();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith({ ...at(300), turn_completed_count: 2 });
+    expect(rows(container).join("\n")).not.toContain("Read on from before");
+    expect(rows(container)[rows(container).length - 1]).toContain("After the turn");
+  });
+
+  it("asks nothing on its interval while the stream answers, and keeps asking while it waits to reopen", async () => {
+    vi.useFakeTimers();
+    const { follow, hand } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow, pollIntervalMs: 15_000 });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    hand({ answer: { ...POSITIONED, outcome: "unchanged", entries: [] } });
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // The phone lost its network mid-turn: the stream ended, and until one
+    // is open again the interval keeps the chat moving.
+    hand("ended");
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(follow.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("lets go once the agent is idle, with one read for the turn's last answer", async () => {
+    const { follow, stops } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.observe(runtime({ activity: "waiting", turnCompletedCount: "2" }));
+    await flush();
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(follow).toHaveBeenCalledTimes(1);
+  });
+
+  it("reopens at once and reads to catch up when shown again", async () => {
+    const { follow, stops } = streaming();
+    const fetch = vi.fn<ChatViewOptions["fetch"]>().mockResolvedValue(POSITIONED);
+    open({ fetch, follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    controller?.setVisible(false);
+    expect(stops[0]).toHaveBeenCalledTimes(1);
+
+    controller?.setVisible(true);
+    await flush();
+    expect(follow).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a server that cannot serve the stream for it no more", async () => {
+    vi.useFakeTimers();
+    const follow = vi.fn(async () => {
+      throw { code: "conversation_server_update_required", message: "older" };
+    });
+    open({ fetch: vi.fn(async () => POSITIONED), follow });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(follow).toHaveBeenCalledTimes(1);
   });
 });
 

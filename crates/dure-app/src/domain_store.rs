@@ -4,7 +4,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 pub(crate) use dure_app_protocol::validate_domain_id;
-pub use dure_app_protocol::{DomainIdErrorV1, OperationIdV1};
+pub use dure_app_protocol::{DomainIdErrorV1, OperationIdV1, SshHostIdV1};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
@@ -14,9 +14,9 @@ use crate::{
 };
 
 pub const MIN_SUPPORTED_STORE_SCHEMA_VERSION: u32 = 1;
-pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 80;
-pub const CURRENT_STORE_READER_VERSION: u32 = 80;
-pub const CURRENT_STORE_WRITER_VERSION: u32 = 80;
+pub const CURRENT_STORE_SCHEMA_VERSION: u32 = 81;
+pub const CURRENT_STORE_READER_VERSION: u32 = 81;
+pub const CURRENT_STORE_WRITER_VERSION: u32 = 81;
 pub const AGENT_CHECKPOINT_SCHEMA_VERSION_V1: u16 = 1;
 
 const MAX_PATH_BYTES: usize = 16 * 1024;
@@ -374,6 +374,9 @@ impl AgentCheckpointWriteReceiptV1 {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewTargetRecordV1 {
     pub review_id: ReviewIdV1,
+    /// The app SSH Host whose worktree this is, where every read of the
+    /// review runs; none for this computer.
+    pub ssh_host_id: Option<SshHostIdV1>,
     pub worktree_path: String,
     pub worktree_git_dir: String,
     pub base_ref: String,
@@ -1091,6 +1094,7 @@ mod tests {
     fn review_target_requires_full_immutable_git_identity() {
         let mut target = ReviewTargetRecordV1 {
             review_id: ReviewIdV1::new("review-1").unwrap(),
+            ssh_host_id: None,
             worktree_path: "/workspace/project/.worktrees/agent-1".into(),
             worktree_git_dir: "/workspace/project/.git/worktrees/agent-1".into(),
             base_ref: "origin/main".into(),

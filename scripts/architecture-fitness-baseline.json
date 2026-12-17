@@ -212,7 +212,6 @@
     "src/lib/settings/mobilePairing.test.ts": 6,
     "src/lib/settings/paneLayout.test.ts": 2,
     "src/lib/settings/providerCapabilities.test.ts": 12,
-    "src/lib/settings/providerPreflightStatus.test.ts": 6,
     "src/lib/settings/providerWiring.test.ts": 4,
     "src/lib/settings/settingsNavigation.test.ts": 7,
     "src/lib/settings/shortcutBindings.test.ts": 45,

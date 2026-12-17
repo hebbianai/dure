@@ -89,6 +89,47 @@ enum Behaviour {
     /// size of the largest image, sent in pieces that together take longer
     /// than the answer's first bytes had.
     ConversationImages,
+    /// Follow a transcript: after a pause, two documents, then a clean exit.
+    ConversationFollow,
+    /// A gateway that predates the follow request: its typed refusal.
+    ConversationFollowPredated,
+}
+
+/// How long the fake gateway takes to its first followed document.
+const FOLLOW_FIRST_DOCUMENT_AFTER: Duration = Duration::from_millis(300);
+
+/// One length-prefixed gateway document.
+fn framed(value: &serde_json::Value) -> Vec<u8> {
+    let payload = serde_json::to_vec(value).expect("gateway document encodes");
+    let mut encoded = Vec::with_capacity(payload.len() + 4);
+    encoded.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    encoded.extend_from_slice(&payload);
+    encoded
+}
+
+/// A gateway's typed refusal of a request version it does not serve.
+fn version_refusal(message: &str) -> Vec<u8> {
+    framed(
+        &serde_json::to_value(WireFrame {
+            protocol_version: PROTOCOL_V1,
+            frame_id: 1,
+            body: FrameBody::Error(ErrorFrame {
+                origin_code: None,
+                code: ErrorCode::UnsupportedProtocolVersion,
+                message: message.into(),
+                retry: RetryPosture::Never,
+                required_capability: None,
+                supported_versions: None,
+                in_reply_to_request_id: None,
+            }),
+        })
+        .expect("version refusal encodes"),
+    )
+}
+
+/// One document of a followed transcript, without an answer.
+fn follow_event(signal: &str) -> Vec<u8> {
+    framed(&serde_json::json!({ "hub_conversation_version": 1, "signal": signal }))
 }
 
 /// The pieces a paced answer is sent in, and the pause between them.
@@ -278,7 +319,9 @@ impl Handler for FakeGateway {
             | Behaviour::ManagedStopReconcile
             | Behaviour::ManagedStopReconcileWrongRunnerFence
             | Behaviour::ManagedStopNoReceipt
-            | Behaviour::ConversationImages => {
+            | Behaviour::ConversationImages
+            | Behaviour::ConversationFollow
+            | Behaviour::ConversationFollowPredated => {
                 let mut request = self.observed.request_bytes.lock().expect("request lock");
                 request.extend_from_slice(data);
                 let complete = request
@@ -313,6 +356,7 @@ impl Handler for FakeGateway {
                         Behaviour::CatalogWithSessionFacts
                             | Behaviour::CatalogWithGatewayBuild
                             | Behaviour::CatalogWithShippedSessionFacts
+                            | Behaviour::ConversationFollowPredated
                     )
                     .then(|| {
                         serde_json::from_slice::<serde_json::Value>(
@@ -324,37 +368,26 @@ impl Handler for FakeGateway {
                             .as_u64()
                             .expect("gateway request version")
                     });
-                    let newest_listing = match self.behaviour {
-                        Behaviour::CatalogWithGatewayBuild => 16,
-                        Behaviour::CatalogWithShippedSessionFacts => 5,
-                        _ => u64::MAX,
+                    // The newest request version each older gateway here
+                    // serves: it refuses a newer one by version, as a real
+                    // gateway does, in place of an answer.
+                    let newest_served = match self.behaviour {
+                        Behaviour::CatalogWithGatewayBuild => Some(16),
+                        Behaviour::CatalogWithShippedSessionFacts => Some(5),
+                        Behaviour::ConversationFollowPredated => Some(15),
+                        _ => None,
                     };
-                    if let Some(refused) =
-                        request_version.filter(|&version| version > newest_listing)
-                    {
-                        let response = serde_json::to_value(WireFrame {
-                            protocol_version: PROTOCOL_V1,
-                            frame_id: 1,
-                            body: FrameBody::Error(ErrorFrame {
-                                origin_code: None,
-                                code: ErrorCode::UnsupportedProtocolVersion,
-                                message: format!(
-                                    "this gateway serves gateway_request_version \
-                                     1..={newest_listing}, not {refused}"
-                                ),
-                                retry: RetryPosture::Never,
-                                required_capability: None,
-                                supported_versions: None,
-                                in_reply_to_request_id: None,
-                            }),
-                        })
-                        .expect("version refusal encodes");
-                        let payload =
-                            serde_json::to_vec(&response).expect("version refusal payload encodes");
-                        let mut encoded = Vec::with_capacity(payload.len() + 4);
-                        encoded.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-                        encoded.extend_from_slice(&payload);
-                        session.data(channel, encoded)?;
+                    let refused = newest_served
+                        .zip(request_version)
+                        .filter(|(newest, version)| version > newest);
+                    if let Some((newest, version)) = refused {
+                        session.data(
+                            channel,
+                            version_refusal(&format!(
+                                "this gateway serves gateway_request_version \
+                                 1..={newest}, not {version}"
+                            )),
+                        )?;
                         session.exit_status_request(channel, 1)?;
                         session.eof(channel)?;
                         session.close(channel)?;
@@ -524,8 +557,22 @@ impl Handler for FakeGateway {
                             });
                             return Ok(());
                         }
+                        Behaviour::ConversationFollow => {
+                            let handle = session.handle();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(FOLLOW_FIRST_DOCUMENT_AFTER).await;
+                                for signal in ["watching", "changed"] {
+                                    let _ = handle.data(channel, follow_event(signal)).await;
+                                }
+                                let _ = handle.exit_status_request(channel, 0).await;
+                                let _ = handle.eof(channel).await;
+                                let _ = handle.close(channel).await;
+                            });
+                            return Ok(());
+                        }
                         Behaviour::Echo
                         | Behaviour::NotInstalled
+                        | Behaviour::ConversationFollowPredated
                         | Behaviour::BoundedCommand
                         | Behaviour::BoundedCommandOversize
                         | Behaviour::BoundedCommandStall => {
@@ -1311,6 +1358,83 @@ fn a_messages_images_cross_real_ssh_while_they_keep_moving() {
             "record": 4_096,
         })
     );
+}
+
+fn follow_question() -> conversation::ConversationTranscriptRequest<serde_json::Value> {
+    conversation::ConversationTranscriptRequest {
+        expected_fence: SessionFence {
+            workspace_id: "remote-workspace".into(),
+            session_id: "remote-session".into(),
+            runner_principal: "principal".into(),
+            runner_instance: "instance".into(),
+            channel_epoch: 7,
+            host_instance_id: "host-instance".into(),
+            terminal_epoch: "terminal-epoch".into(),
+        },
+        limit: Some(100),
+        after: None,
+    }
+}
+
+const FOLLOW_LIMITS: conversation::FollowLimits = conversation::FollowLimits {
+    first_bytes_within: Duration::from_secs(5),
+    idle: Duration::from_secs(5),
+};
+
+/// A followed transcript is handed what stops it only once the gateway took
+/// the question (its first document), then each document in order, over one
+/// exec channel.
+#[test]
+fn a_followed_transcript_opens_on_its_first_document_and_hands_on_each() {
+    let fixture = start(Behaviour::ConversationFollow);
+    let heard = Mutex::new(Vec::new());
+    let asked = std::time::Instant::now();
+    conversation::follow_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        &follow_question(),
+        FOLLOW_LIMITS,
+        |_| {
+            assert!(asked.elapsed() >= FOLLOW_FIRST_DOCUMENT_AFTER);
+            heard.lock().unwrap().push("opened".to_string());
+        },
+        |document: serde_json::Value| {
+            heard
+                .lock()
+                .unwrap()
+                .push(document["signal"].as_str().unwrap().to_string());
+            true
+        },
+    )
+    .expect("the stream ends cleanly");
+    assert_eq!(
+        heard.into_inner().unwrap(),
+        ["opened", "watching", "changed"]
+    );
+    let sent = fixture.observed.request_bytes.lock().expect("request lock");
+    let value: serde_json::Value = serde_json::from_slice(&sent[4..]).unwrap();
+    assert_eq!(
+        value["gateway_request_version"],
+        conversation::FOLLOW_REQUEST_VERSION
+    );
+    assert_eq!(value["request"]["conversation_follow"]["limit"], 100);
+}
+
+/// A gateway that predates the follow refuses it in place of a first
+/// document: the caller learns which refusal, and the stream never opened.
+#[test]
+fn a_gateway_that_predates_the_follow_refuses_it_before_it_opens() {
+    let fixture = start(Behaviour::ConversationFollowPredated);
+    let opened = AtomicBool::new(false);
+    let error = conversation::follow_over_ssh(
+        config_for(&fixture, &fixture.host_fingerprint),
+        &follow_question(),
+        FOLLOW_LIMITS,
+        |_| opened.store(true, Ordering::SeqCst),
+        |_: serde_json::Value| true,
+    )
+    .expect_err("an older gateway refuses the follow");
+    assert!(error.is_unsupported_protocol_version(), "{error}");
+    assert!(!opened.load(Ordering::SeqCst));
 }
 
 fn managed_stop_request() -> ManagedStopRequest {

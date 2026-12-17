@@ -10,7 +10,7 @@ publish = false
 description = "Provider-owned Claude Code, Codex and Pi transcript reads shared by Dure and Hmux"
 
 # Deliberately lean: serde, std and a zstd decoder, plus the phone's wire
-# documents behind `hub`. The desktop links this through
+# documents behind `hub` and the OS file watcher behind `follow`. The desktop links this through
 # `dure-provider-profile`, and `hmux mobile-gateway` links it on every server
 # the phone reads a conversation from, so anything added here ships there too.
 [dependencies]
@@ -31,9 +31,20 @@ dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false
 # Only `hub` uses it: when a summary was recorded, from the provider's RFC
 # 3339 time. Already in every workspace that takes `hub`.
 chrono = { version = "0.4.42", default-features = false, features = ["std"], optional = true }
+# Only `follow` uses it: the OS reports each write to a followed transcript
+# (kqueue, inotify, ReadDirectoryChangesW). kqueue rather than FSEvents on
+# macOS: FSEvents reports a write only once the writer closes the file, and
+# Codex appends to a rollout it keeps open. Only the native backends; no
+# polling fallback.
+notify = { version = "8.2", default-features = false, features = ["macos_kqueue"], optional = true }
 
 [features]
 hub = ["dep:dure-hub-protocol", "dep:chrono"]
+# The process's one registry of followed transcripts (`follow`), for every
+# process that follows one for a person: the desktop's conversation views, the
+# phone hub, and `hmux mobile-gateway` for a phone that reaches a server over
+# SSH.
+follow = ["dep:notify"]
 
 [dev-dependencies]
 tempfile = "3"

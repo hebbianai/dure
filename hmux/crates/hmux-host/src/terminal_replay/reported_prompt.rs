@@ -82,9 +82,11 @@ impl PromptRequest {
         }
     }
 
-    /// It as surfaces see it while the program shows its dialog: an approval
-    /// names that dialog when it takes an answer. Neither carries the dialog,
-    /// and the Host reads what "Always allow" saves from the dialog itself.
+    /// It as surfaces see it while the program shows its dialog: it names
+    /// that dialog when its adapter says how it is drawn, which it keeps only
+    /// while the dialog takes an answer (`TerminalReplay::answerable`).
+    /// Neither carries the dialog or its drawing, and the Host reads what
+    /// "Always allow" saves from the dialog itself.
     fn shown(&self) -> Self {
         match self {
             Self::Approval(request) => Self::Approval(AgentApprovalRequest {
@@ -98,7 +100,13 @@ impl PromptRequest {
                 ..request.clone()
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
+                dialog_name: request
+                    .dialog
+                    .as_ref()
+                    .filter(|_| request.drawing.is_some())
+                    .map(|dialog| dialog.name.clone()),
                 dialog: None,
+                drawing: None,
                 ..request.clone()
             }),
         }
@@ -133,6 +141,8 @@ impl PromptRequest {
             }),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
                 dialog: None,
+                drawing: None,
+                dialog_name: None,
                 ..request
             }),
         })
@@ -235,7 +245,8 @@ impl ReportedPrompt {
 mod tests {
     use super::*;
     use crate::local_protocol::{
-        AgentApprovalChoice, AgentQuestion, AgentQuestionOption, ProgramStatusState,
+        AgentApprovalChoice, AgentQuestion, AgentQuestionDialogDrawing, AgentQuestionOption,
+        ProgramStatusState,
     };
 
     fn approval(name: Option<&str>) -> ReportedPrompt {
@@ -276,6 +287,8 @@ mod tests {
                     drawing: None,
                     terminal_only: false,
                 }),
+                drawing: None,
+                dialog_name: None,
             })),
         }
     }
@@ -358,8 +371,31 @@ mod tests {
         else {
             panic!("a question shows as a question");
         };
-        assert_eq!(shown.dialog, None);
+        assert_eq!((shown.dialog, shown.dialog_name), (None, None));
         assert_eq!(shown.questions[0].question, "Which?");
+        // One whose drawing its adapter knows names its dialog, without the
+        // drawing.
+        let mut drawn = question(Some("answer: Which? (SQLite)"));
+        if let Some(PromptRequest::Question(request)) = &mut drawn.request {
+            request.drawing = Some(Box::new(AgentQuestionDialogDrawing {
+                title: "Ask · Database".into(),
+                other_option: Some("Type something else".into()),
+                hint: "enter to select".into(),
+                keys: vec!["1".into()],
+            }));
+        }
+        let Some(PromptRequest::Question(shown)) = drawn.shown_request() else {
+            panic!("a question shows as a question");
+        };
+        assert_eq!(
+            (shown.dialog, shown.drawing, shown.dialog_name.as_deref()),
+            (None, None, Some("answer: Which? (SQLite)"))
+        );
+        let Some(PromptRequest::Question(unshown)) = drawn.request.and_then(PromptRequest::unshown)
+        else {
+            panic!("a question shows as a question");
+        };
+        assert_eq!((unshown.drawing, unshown.dialog_name), (None, None));
         let Some(PromptRequest::Approval(shown)) =
             approval(Some("approve Bash: cargo test")).shown_request()
         else {

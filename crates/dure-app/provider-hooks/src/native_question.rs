@@ -1,17 +1,19 @@
 //! A native provider's own question to the person: what it asks, as its hook
-//! reports it, and the name its program gives the dialog that asks it.
+//! reports it, the name its program gives the dialog that asks it, how that
+//! dialog draws it, and the key that picks each option there.
 //!
 //! A chat or phone surface shows the question while that exact dialog is open
-//! in the terminal, so the Host must know which dialog is this question's.
-//! Every Claude spelling of it lives here.
+//! in the terminal, so the Host must know which dialog is this question's. An
+//! option picked there is typed into the dialog, so the Host must also know
+//! how the dialog draws it. Every Claude spelling of it lives here.
 
 use hmux_session_protocol::{
-    AgentApprovalDialog, AgentQuestion, AgentQuestionOption, AgentQuestionRequest,
-    is_program_status_format_char,
+    AgentApprovalDialog, AgentQuestion, AgentQuestionDialogDrawing, AgentQuestionOption,
+    AgentQuestionRequest, is_program_status_format_char,
 };
 use serde_json::{Map, Value};
 
-use crate::native_approval::one_line;
+use crate::native_approval::{is_drawn_as_written, one_line};
 
 /// The fields of Claude's `AskUserQuestion` input a card shows, or that say
 /// nothing to the person (`metadata`). A question that uses any other, such
@@ -22,6 +24,20 @@ const CLAUDE_QUESTION_FIELDS: &[&str] = &["question", "header", "options", "mult
 const CLAUDE_OPTION_FIELDS: &[&str] = &["label", "description"];
 /// The only kind of question a card shows: one that offers options.
 const CLAUDE_CHOICE_KIND: &str = "choice";
+/// The keys (W3C key and code) that pick the options of a Claude question,
+/// in their order: each its number. Claude numbers at most
+/// `AGENT_QUESTION_REQUEST_MAX_OPTIONS` options and the answer in the
+/// person's own words after them.
+const CLAUDE_OPTION_KEYS: &[(&str, &str)] = &[
+    ("1", "Digit1"),
+    ("2", "Digit2"),
+    ("3", "Digit3"),
+    ("4", "Digit4"),
+    ("5", "Digit5"),
+    ("6", "Digit6"),
+    ("7", "Digit7"),
+    ("8", "Digit8"),
+];
 
 /// What one Claude `AskUserQuestion` hook event asks, when a card can say all
 /// of it: plain choice questions, each with its options and the answer in the
@@ -47,11 +63,66 @@ pub fn claude_question_request(event: &Map<String, Value>) -> Option<AgentQuesti
         drawing: None,
         terminal_only: false,
     };
+    let dialog = dialog.is_valid().then_some(dialog);
+    let drawing = match &questions[..] {
+        [question] if dialog.is_some() => claude_dialog_drawing(question).map(Box::new),
+        _ => None,
+    };
     let request = AgentQuestionRequest {
         questions,
-        dialog: dialog.is_valid().then_some(dialog),
+        dialog,
+        drawing,
+        dialog_name: None,
     };
     request.is_valid().then_some(request)
+}
+
+/// How Claude draws the dialog of `question` alone, when a key picks each of
+/// its options and the dialog shows each text as written, on its own rows. A
+/// key toggles an option of a question that takes several; in a dialog of
+/// several questions it moves on to the next.
+fn claude_dialog_drawing(question: &AgentQuestion) -> Option<AgentQuestionDialogDrawing> {
+    let texts = [&question.header, &question.question]
+        .into_iter()
+        .chain(question.options.iter().map(|option| &option.label));
+    let descriptions = question
+        .options
+        .iter()
+        .map(|option| &option.description)
+        .filter(|description| !description.is_empty());
+    let drawn = texts
+        .chain(descriptions)
+        .all(|text| is_drawn_as_written(text) && !text.contains('\n'));
+    if question.multi_select || question.options.is_empty() || !drawn {
+        return None;
+    }
+    let keys = CLAUDE_OPTION_KEYS
+        .get(..question.options.len())?
+        .iter()
+        .map(|(key, _)| (*key).to_owned())
+        .collect();
+    Some(AgentQuestionDialogDrawing {
+        title: format!("Ask · {}", question.header),
+        other_option: question
+            .other_answer
+            .then(|| "Type something else".to_owned()),
+        hint: "enter to select".into(),
+        keys,
+    })
+}
+
+/// The keys (W3C key and code) that pick the options of a question in
+/// `provider_id`'s question dialog, in the options' order, or `None` when this
+/// provider's dialog is not known. The Host writes one only while the dialog
+/// draws that question as `AgentQuestionRequest::drawing` says.
+#[must_use]
+pub fn native_question_option_keys(
+    provider_id: &str,
+) -> Option<&'static [(&'static str, &'static str)]> {
+    match provider_id {
+        "claude" => Some(CLAUDE_OPTION_KEYS),
+        _ => None,
+    }
 }
 
 fn claude_question(value: &Value) -> Option<AgentQuestion> {
@@ -166,6 +237,91 @@ mod tests {
             request.dialog.unwrap().name,
             "answer: Which database should the service use? (PostgreSQL · SQLite)"
         );
+    }
+
+    /// The recordings of hmux-runtime's `claude_approval_dialogs` test prove
+    /// the drawing against the real program.
+    #[test]
+    fn a_question_alone_is_drawn_with_a_key_for_each_option() {
+        let request = asked(serde_json::json!({ "questions": [database()] })).unwrap();
+        let drawing = request.drawing.as_deref().unwrap();
+        assert_eq!(
+            (
+                drawing.title.as_str(),
+                drawing.other_option.as_deref(),
+                drawing.hint.as_str(),
+                &drawing.keys[..],
+            ),
+            (
+                "Ask · Database",
+                Some("Type something else"),
+                "enter to select",
+                &["1".to_owned(), "2".to_owned()][..],
+            )
+        );
+        let keys = native_question_option_keys("claude").unwrap();
+        assert_eq!(
+            (keys.len(), keys[0], keys[1], keys[7]),
+            (8, ("1", "Digit1"), ("2", "Digit2"), ("8", "Digit8"))
+        );
+        assert_eq!(native_question_option_keys("codex"), None);
+    }
+
+    /// A question's dialog name can be longer than any one text it carries;
+    /// the projection that names it stays valid.
+    #[test]
+    fn a_long_question_is_drawn_and_named_in_full() {
+        let long = "Which database should the service use? ".repeat(26);
+        let mut question = database();
+        question["question"] = long.trim_end().into();
+        let request = asked(serde_json::json!({ "questions": [question] })).unwrap();
+        let name = request.dialog.as_ref().unwrap().name.clone();
+        assert!(name.len() > hmux_session_protocol::AGENT_QUESTION_REQUEST_MAX_TEXT_BYTES);
+        assert!(request.drawing.is_some());
+        let projected = AgentQuestionRequest {
+            dialog: None,
+            drawing: None,
+            dialog_name: Some(name),
+            ..request
+        };
+        assert!(projected.is_valid());
+    }
+
+    /// A key toggles an option of a question that takes several, and moves
+    /// on to the next question in a dialog of several: such a dialog, or one
+    /// that does not show its texts as written, is answered in the terminal.
+    #[test]
+    fn a_dialog_a_key_does_not_answer_is_not_drawn() {
+        let with = |field: &str, value: Value| {
+            let mut question = database();
+            question[field] = value;
+            serde_json::json!({ "questions": [question] })
+        };
+        let mut described = database();
+        described["options"][1]["description"] = "One file\nno server".into();
+        let mut spaced = database();
+        spaced["options"][0]["label"] = "PostgreSQL ".into();
+        let mut second = database();
+        second["question"] = "And which cache?".into();
+        for input in [
+            with("multiSelect", true.into()),
+            serde_json::json!({ "questions": [database(), second] }),
+            with("header", "".into()),
+            with("question", "Which\ndatabase?".into()),
+            with("question", "Which database? [REDACTED]".into()),
+            serde_json::json!({ "questions": [described] }),
+            serde_json::json!({ "questions": [spaced] }),
+        ] {
+            let request = asked(input.clone()).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!(request.drawing, None, "{input}");
+        }
+        let mut undescribed = database();
+        undescribed["options"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("description");
+        let request = asked(serde_json::json!({ "questions": [undescribed] })).unwrap();
+        assert!(request.drawing.is_some(), "an option without a description");
     }
 
     #[test]

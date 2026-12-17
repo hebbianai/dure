@@ -18,6 +18,9 @@
 //! - **The transcript answer** ([`transcript_answer`]): `unchanged` while the
 //!   turns are the same, what was appended or the newest messages otherwise,
 //!   fitted to the largest document the side's carrier frames.
+//! - **A phone's follow** ([`follow_observed`], [`FollowedStream`]): the
+//!   observed conversation's transcript, followed through the one registry,
+//!   and what a server's stream of answers writes for each watch signal.
 //!
 //! - **A picture pasted into a session's terminal** ([`paste`]): the order
 //!   it is checked in, and how it is saved and given to the session.
@@ -27,6 +30,7 @@
 //! desktop's prompts, approval answers and background work stay there.
 
 mod attached_picture;
+mod follow;
 mod observed;
 pub mod paste;
 mod transcript;
@@ -35,6 +39,8 @@ pub use attached_picture::{
     ATTACHED_PICTURES_BUDGET, Picture, attached_pictures_answer, each_attached_picture,
     read_attached_picture,
 };
+pub use dure_provider_transcript::hub::{EntryReads, InboxWakes};
+pub use follow::{FOLLOW_PACE, FollowRefusal, FollowStep, FollowedStream, follow_observed};
 pub use observed::{
     ObservedAgent, ObservedConversation, ObservedRuntime, health_refusal, serves_conversation,
 };

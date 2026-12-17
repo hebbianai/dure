@@ -141,3 +141,99 @@ pub(crate) fn told_failure(page: &AgentTimelinePageV1) -> Option<&AgentTimelineR
         .expect("an error names its failed turn");
     page.rows.iter().find(|row| row.item.item_id == failure)
 }
+
+/// What `dure ls` and `dure wait` are told the conversation is doing: its
+/// activity and the attention it asks for.
+pub(crate) fn told_activity(page: &AgentTimelinePageV1) -> serde_json::Value {
+    ConversationOutcome::from_page(page).activity.observation()
+}
+
+/// How many times a provider session became ready in the conversation's
+/// newest page.
+pub(crate) fn session_starts(page: &AgentTimelinePageV1) -> usize {
+    page.rows
+        .iter()
+        .filter(|row| {
+            row.item.body
+                == AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::SessionReady,
+                    detail: None,
+                }
+        })
+        .count()
+}
+
+/// Leaves a turn Chat sent running, then replaces the conversation's runtime
+/// with `generation`, as `dure runs resume` does after a session ended inside
+/// a turn: the store closes that turn as `runtime_replaced`. Returns the
+/// replacement's binding, which the relaunched provider attaches with.
+pub(crate) async fn replace_runtime_during_a_turn(
+    service: &ConversationService,
+    binding: &AgentInteractionBindingV1,
+    generation: &str,
+) -> AgentInteractionBindingV1 {
+    let cursor = service
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap();
+    let row = |key: &str, body| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(format!("{generation}-lost-{key}")).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new(format!("{generation}-lost-turn")).unwrap()),
+        client_message_id: Some(
+            AgentClientMessageIdV1::new(format!("{generation}-lost-message")).unwrap(),
+        ),
+        provider_message_id: None,
+        body,
+        created_at_ms: binding.updated_at_ms,
+    };
+    service
+        .commit_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: cursor.committed_through_sequence + 1,
+            },
+            source_fingerprint: format!("{generation}-lost-turn"),
+            mutations: vec![
+                AgentTimelineMutationV1::Append {
+                    item: row(
+                        "prompt",
+                        AgentTimelineItemBodyV1::Message {
+                            role: AgentTimelineMessageRoleV1::User,
+                            markdown: "Prompt the session ended inside".into(),
+                        },
+                    ),
+                },
+                AgentTimelineMutationV1::Append {
+                    item: row(
+                        "started",
+                        AgentTimelineItemBodyV1::Lifecycle {
+                            state: AgentTimelineLifecycleStateV1::TurnStarted,
+                            detail: None,
+                        },
+                    ),
+                },
+            ],
+            recorded_at_ms: binding.updated_at_ms,
+        })
+        .await
+        .unwrap();
+    service
+        .replace_runtime(&AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            expected_binding_revision: binding.binding_revision,
+            source: binding.runtime.clone(),
+            source_execution_profile: binding.execution_profile.clone(),
+            target: AgentProviderRuntimeFenceV1 {
+                runtime_generation: generation.into(),
+                provider_epoch: format!("{generation}-epoch"),
+            },
+            target_execution_profile: binding.execution_profile.clone(),
+            provider_conversation_ref: binding.provider_conversation_ref.clone(),
+            replaced_at_ms: binding.updated_at_ms + 1,
+        })
+        .await
+        .unwrap()
+}
