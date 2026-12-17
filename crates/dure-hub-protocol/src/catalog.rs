@@ -284,8 +284,11 @@ pub struct SessionRead {
     pub terminal_epoch: String,
     /// How many turns the agent has finished in it.
     pub turns: u64,
-    /// How many of those the person has read.
-    pub read_through: u64,
+    /// How many of those the person has read: 0 for the result the agent
+    /// showed as the count began, before its first turn in it. Absent while
+    /// nothing in this count was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_through: Option<u64>,
 }
 
 /// What the Host recorded about a provider that exited on its own: only
@@ -575,7 +578,7 @@ mod tests {
             read: Some(SessionRead {
                 terminal_epoch: "terminal-1".into(),
                 turns: 4,
-                read_through: 3,
+                read_through: Some(3),
             }),
             ..Default::default()
         });
@@ -589,6 +592,13 @@ mod tests {
         let older: SessionPresentation =
             serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
         assert_eq!(older.read, None);
+        let unread: SessionRead =
+            serde_json::from_str(r#"{"terminalEpoch":"terminal-2","turns":1}"#).unwrap();
+        assert_eq!(unread.read_through, None);
+        assert_eq!(
+            serde_json::to_value(unread).unwrap(),
+            serde_json::json!({ "terminalEpoch": "terminal-2", "turns": 1 })
+        );
     }
 
     /// The account line is a capability: absent from an older desktop, and an

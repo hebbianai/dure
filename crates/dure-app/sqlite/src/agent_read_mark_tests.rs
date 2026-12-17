@@ -110,15 +110,24 @@ async fn a_mark_only_moves_forward_and_a_replayed_lower_one_changes_nothing() {
 }
 
 #[tokio::test]
-async fn each_turn_count_keeps_its_own_mark_and_a_mark_of_no_turns_stores_nothing() {
+async fn each_turn_count_keeps_its_own_mark_from_turn_zero() {
     let root = TempDir::new().unwrap();
     let store = store(&root).await;
-    let nothing = store
+    // Turn 0: what the Agent showed as the count began was read.
+    let start = store
         .advance_agent_read_mark(&mark("agent-a", "terminal-2", 0), 5)
         .await
         .unwrap();
-    assert!(!nothing.changed);
-    assert!(marks(&store, &["agent-a"]).await.is_empty());
+    assert!(start.changed);
+    assert_eq!(
+        marks(&store, &["agent-a"]).await,
+        [mark("agent-a", "terminal-2", 0)]
+    );
+    let again = store
+        .advance_agent_read_mark(&mark("agent-a", "terminal-2", 0), 6)
+        .await
+        .unwrap();
+    assert!(!again.changed);
 
     for (written, at_ms) in [
         (mark("agent-a", "terminal-1", 7), 10),
@@ -141,8 +150,8 @@ async fn each_turn_count_keeps_its_own_mark_and_a_mark_of_no_turns_stores_nothin
     assert_eq!(
         marks(&store, &["agent-a", "agent-b"]).await,
         [
-            mark("agent-a", "terminal-1", 7),
             mark("agent-a", "terminal-2", 1),
+            mark("agent-a", "terminal-1", 7),
             mark("agent-b", "terminal-1", 2),
         ]
     );

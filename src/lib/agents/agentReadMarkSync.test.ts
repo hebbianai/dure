@@ -149,6 +149,10 @@ describe("installAgentReadMarkSync", () => {
 			["local", { agentId: "agent-a", terminalEpoch: "terminal-1", readThrough: 4 }],
 		]);
 		expect(backend.get("agent-a")).toEqual({ "terminal-1": 4 });
+		// A new Host's starting result, read here, is told too.
+		window.ack("agent-a", "terminal-2", 0);
+		await settle();
+		expect(backend.get("agent-a")).toEqual({ "terminal-1": 4, "terminal-2": 0 });
 		stop();
 	});
 

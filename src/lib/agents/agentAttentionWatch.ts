@@ -133,6 +133,8 @@ export function deriveAttentionResolution(
     waitingSince?: ReadonlyMap<string, number>;
     /** The sign-out episodes this window watched up to the last round. */
     signOutsSeen?: ReadonlyMap<string, SignOutSighting>;
+    /** Each agent's turn count as the last round read it. */
+    turns?: Readonly<Record<string, AgentTurns>>;
     /** Wall-clock time of this round, stamped on episodes it sees happen. */
     nowMs?: number;
   },
@@ -163,7 +165,9 @@ export function deriveAttentionResolution(
         : source.tiers;
     const next = resolveAgentState(tiers);
     displayStates[source.agentId] = next;
-    const counted = agentTurns(source);
+    // A reading that drops out for a moment keeps the count it showed, as
+    // the completion counter does.
+    const counted = agentTurns(source) ?? options?.turns?.[source.agentId];
     if (counted) turns[source.agentId] = counted;
     // The display state decides: an agent read as exited or unobserved says
     // nothing about a move.
@@ -498,6 +502,7 @@ export function installAgentAttentionWatch(): () => void {
         turnCompletedCounts,
         waitingSince,
         signOutsSeen,
+        turns: attention.turns,
         nowMs,
       },
     );

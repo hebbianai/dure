@@ -19,7 +19,7 @@ pub(crate) const CREATE_READ_MARKS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_read_marks (
     agent_id TEXT NOT NULL REFERENCES agents(agent_id) ON DELETE CASCADE,
     terminal_epoch TEXT NOT NULL,
-    read_through INTEGER NOT NULL CHECK (read_through > 0),
+    read_through INTEGER NOT NULL CHECK (read_through >= 0),
     first_read_at_ms INTEGER NOT NULL CHECK (first_read_at_ms >= 0),
     PRIMARY KEY (agent_id, terminal_epoch)
 )
@@ -69,9 +69,9 @@ impl SqliteDomainStore {
     }
 
     /// Raises `mark`'s count to `mark.read_through` unless it already reads
-    /// that far, at `at_ms`. A mark of no turns stores nothing. An Agent this
-    /// store does not know, or whose removal finished, is refused as not
-    /// found.
+    /// that far, at `at_ms`; a count's first mark is kept even at turn 0. An
+    /// Agent this store does not know, or whose removal finished, is refused
+    /// as not found.
     pub async fn advance_agent_read_mark(
         &self,
         mark: &AgentReadMarkV1,
@@ -99,10 +99,10 @@ impl SqliteDomainStore {
             });
         }
         let before = read_through_on(&mut transaction, mark).await?;
-        if mark.read_through <= before.unwrap_or(0) {
+        if let Some(held) = before.filter(|held| mark.read_through <= *held) {
             return Ok(AgentReadMarkWriteV1 {
                 mark: AgentReadMarkV1 {
-                    read_through: before.unwrap_or(0),
+                    read_through: held,
                     ..mark.clone()
                 },
                 changed: false,

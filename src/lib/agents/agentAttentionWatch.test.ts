@@ -556,6 +556,14 @@ describe("deriveAttentionResolution — host 완료 카운터(turnCompletedCount
       { baseline: true },
     );
     expect(r.turns).toEqual({ a: { terminalEpoch: "terminal-7", completed: 3 } });
+    // A reading that drops out for a moment keeps the count it showed.
+    const gap = deriveAttentionResolution(
+      prev({ a: "waiting" }),
+      [src("a", { heuristic: "waiting" })],
+      {},
+      { turns: r.turns },
+    );
+    expect(gap.turns).toEqual(r.turns);
   });
 
   it("Host terminal epoch와 완료 카운터로 replay-safe event id를 만든다", () => {

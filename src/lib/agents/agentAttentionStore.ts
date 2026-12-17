@@ -6,6 +6,7 @@ import type {
 import {
   type AgentReadMarks,
   type AgentTurns,
+  withCarriedReadMark,
   withReadMarks,
   withReadThrough,
 } from "@/lib/agents/agentReadMarks";
@@ -214,7 +215,23 @@ export const useAgentAttention = create<AgentAttentionStore>()((set) => ({
       const next: Partial<AgentAttentionStore> = { displayStates };
       if (waitingSince) next.waitingSince = waitingSince;
       if (switchingAccount) next.switchingAccount = switchingAccount;
-      if (turns) next.turns = turns;
+      if (turns) {
+        next.turns = turns;
+        // A new Host shows the result its Agent last finished: read through
+        // the end of the count before, it is read here too.
+        let readMarks = s.readMarks;
+        for (const [agentId, counted] of Object.entries(turns)) {
+          const marks = withCarriedReadMark(
+            readMarks[agentId],
+            s.turns[agentId],
+            counted,
+          );
+          if (marks && marks !== readMarks[agentId]) {
+            readMarks = { ...readMarks, [agentId]: marks };
+          }
+        }
+        if (readMarks !== s.readMarks) next.readMarks = readMarks;
+      }
       if (bumps.length > 0) {
         const episodes = { ...s.episodes };
         const episodeKinds = { ...s.episodeKinds };

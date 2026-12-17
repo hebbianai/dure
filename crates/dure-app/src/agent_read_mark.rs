@@ -17,6 +17,13 @@
 //! A write raises its count's mark and never lowers it, so a late or repeated
 //! write never makes a read turn unread, and it leaves the marks of every
 //! other count as they are.
+//!
+//! # Turn 0
+//!
+//! A count's mark of 0 says the person read what the Agent showed as the
+//! count began, before it finished a turn in it: the newest result of the
+//! count before. A new Host takes over an Agent with its last result still
+//! on screen, so reading that result counts there too.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +50,8 @@ pub struct AgentReadMarkV1 {
     /// Host's terminal epoch, or `<interaction session>:<timeline epoch>`
     /// for a chat Agent.
     pub terminal_epoch: String,
-    /// How many of that count's finished turns the person has read.
+    /// How many of that count's finished turns the person has read; 0 for
+    /// what the Agent showed before its first one.
     pub read_through: u64,
 }
 

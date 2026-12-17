@@ -138,6 +138,29 @@ describe("read marks", () => {
 		});
 	});
 
+	it("reads a new Host's starting result when the count before was read through its end", () => {
+		const store = useAgentAttention.getState();
+		const resolve = (terminalEpoch: string, completed: number) =>
+			store.applyAttentionResolution({
+				displayStates: { agent: "waiting" },
+				bumps: [],
+				consumedArms: [],
+				turns: turns(terminalEpoch, completed),
+			});
+		resolve("terminal-1", 2);
+		store.ack("agent");
+		resolve("terminal-2", 0);
+		expect(useAgentAttention.getState().readMarks).toEqual({
+			agent: { "terminal-1": 2, "terminal-2": 0 },
+		});
+		// A turn the person did not see before the next Host is still unread.
+		resolve("terminal-2", 1);
+		resolve("terminal-3", 0);
+		expect(useAgentAttention.getState().readMarks.agent).not.toHaveProperty(
+			"terminal-3",
+		);
+	});
+
 	it("takes the backend's marks without lowering any, and knows whose it read", () => {
 		const store = useAgentAttention.getState();
 		store.applyAttentionResolution({
