@@ -186,7 +186,8 @@ observation, not proof that the login still works.
 A Claude worker on such an account gets the same error and gate, but Claude
 already read the brief and failed that turn at sign-in, and it does not retry
 it. Once the person has signed in with `/login` in that pane, send the brief
-again; otherwise stop the Run and dispatch the brief on another account.
+again; otherwise remove the Run with `dure remove AGENT_ID --yes` and dispatch
+the brief on another account.
 
 Other non-zero exits: exit 2 is a backend failure before any receipt confirmed
 a Run; retry the same command once with the printed retry key, then report it.
@@ -276,7 +277,7 @@ final issue comment exists. Under the review policy a worker is also done when
 its pull request is open, green and waiting for review; the item is not, until
 §6 merges it. `activity: waiting` with a risen turn count only tells you to go
 and look. A finished worker stays alive and idle; it does not count toward the
-cap. Once you have recorded its result, `dure stop AGENT_ID --yes --json`
+cap. Once you have recorded its result, `dure remove AGENT_ID --yes --json`
 releases its pane (needs a running app; its worktree and conversation are
 kept). Leave it if there is no app, and under the review policy keep it until
 its pull request is merged, because it may still have review feedback to
@@ -360,9 +361,10 @@ the tracking issue still shows that item as in progress.
   whether installed skills are outdated, and `dure run --help` is the truth
   for flags. Report the mismatch instead of inventing spellings.
 
-Never `/exit`, kill a PID or delete a worktree to "clean up"; `dure stop` is
-the lifecycle command, and it is optional. It removes the agent, so don't stop
-a lead to change its account: its workers and unread Messages don't follow.
+Never `/exit`, kill a PID or delete a worktree to "clean up"; `dure remove` is
+the lifecycle command for a finished worker, and it is optional. It removes the
+agent for good, so never use it on a lead: its workers and unread Messages don't
+follow. To end a session and keep the agent, use `dure stop AGENT --keep`.
 `dure runs switch-account AGENT --account ACCOUNT` moves the same agent.
 
 ## 6. Merge and report

@@ -246,8 +246,8 @@ try {
   passed("resumed on a chosen account", { login: "bo" });
 } finally {
   for (const agentId of agents) {
-    await execute(process.execPath, [cli, "stop", agentId, "--yes"], { env: environment, cwd: project, timeout: 60_000 })
-      .catch((error) => console.error(`dure stop ${agentId}: ${error.message}`));
+    await execute(process.execPath, [cli, "remove", agentId, "--yes"], { env: environment, cwd: project, timeout: 60_000 })
+      .catch((error) => console.error(`dure remove ${agentId}: ${error.message}`));
   }
   if (backendPid) process.kill(backendPid, "SIGTERM");
   standin.close();

@@ -76,7 +76,7 @@ an Agent without a Run record. recovery get PROVIDER lists registered accounts
 with names and usage; --json adds IDs/generations. Claude and Codex use the same path.
 Hibernate stops only a quiescent, resumable runtime; wake retains its conversation.
 A runtime with no provider conversation, such as a Run whose first turn never
-started, cannot hibernate; retire it with dure stop AGENT --yes instead.
+started, cannot hibernate; retire it with dure remove AGENT --yes instead.
 Wake --conversation-id checks the saved conversation before launch; it never selects another.
 Use get to obtain the selection revision for hibernate, or the operation ID and
 journal revision for wake. These commands do not enable automatic cleanup.
@@ -108,7 +108,7 @@ function withHibernateGuidance(error, { agentId, backendProfileId }) {
     message: [
       reason,
       "Hibernate keeps only a resumable conversation, so nothing was stopped.",
-      `To retire this runtime without resuming it, run dure stop ${agentId} --yes${backend}.`,
+      `To retire this runtime without resuming it, run dure remove ${agentId} --yes${backend}.`,
     ].join(" "),
   };
 }

@@ -79,7 +79,7 @@ whose runtime change, such as an account switch, did not start its provider
 (repair_required) restarts as it was before that change through the app's repair.
 All preserve the conversation without an open app. On an SSH backend, wake,
 restart, repair and Chat recover run from here; a native rehost runs on the backend's host. An
-Agent stopped with dure stop is removed and cannot restart in place; resume
+Agent removed with dure remove cannot restart in place; resume
 names its conversation for resume --conversation, which continues it in a new Agent.
 Resuming an Agent retains its original project and working folder, and refuses
 --project, --path and --cwd. Use runs move for an idle or stopped Claude or Codex

@@ -34,7 +34,7 @@ Set changes only the given fields in place and keeps the schedule's revision his
 Project, provider, permissions, credentials and workspace policy are kept as recorded.
 Run-once queues a test without changing the schedule. Inspect reads the retained report.
 Prune lists the schedule's idle Runs: started, no report, and no turn running, such as a
-Run stuck at a provider prompt or limit. --yes stops each one as dure stop does, keeping its
+Run stuck at a provider prompt or limit. --yes removes each one as dure remove does, keeping its
 workspace; working, sleeping and unobserved Runs are left alone. Disable the schedule first
 if it should launch no more. Prune needs backend capability schedule.runtime_observation_v1.
 Scheduled Claude requires prior trust of the registered project folder in the selected account.
@@ -42,13 +42,13 @@ Review that folder and complete Claude's interactive startup before scheduling; 
 Runs/inspect show live provider attention when supported. Started means launch accepted, not task completed.
 Unavailable runtime status does not prove exit. A retained completion report remains authoritative.`;
 
-export async function runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent }) {
+export async function runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent }) {
   if ([undefined, "help", "-h", "--help"].includes(sub)) {
     process.stdout.write(`${SCHEDULE_HELP}\n`);
     return;
   }
   if (sub === "prune") {
-    await runSchedulePrune(opts, { backendProfileQueryContext, fail, stopAgent });
+    await runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent });
     return;
   }
   const action =
@@ -190,7 +190,7 @@ async function runScheduleSet(opts, { backendProfileQueryContext, fail }) {
 }
 
 /** `prune` lists a schedule's idle Runs; with --yes it stops each one. */
-async function runSchedulePrune(opts, { backendProfileQueryContext, fail, stopAgent }) {
+async function runSchedulePrune(opts, { backendProfileQueryContext, fail, removeAgent }) {
   const scheduleId = opts.rest[1];
   if (opts.rest.length !== 2 || !scheduleId) fail(SCHEDULE_HELP);
   const { collectSchedulePrune, formatSchedulePrune, schedulePruneExitCode } = await import("./schedule-prune.mjs");
@@ -199,7 +199,7 @@ async function runSchedulePrune(opts, { backendProfileQueryContext, fail, stopAg
     apply: Boolean(opts.yes),
     backend: await backendProfileQueryContext(opts),
     deadlineMs: deadlineOption(opts),
-    stopAgent,
+    removeAgent,
   });
   process.stdout.write(`${opts.json ? JSON.stringify(report) : formatSchedulePrune(report)}\n`);
   process.exitCode = schedulePruneExitCode(report);

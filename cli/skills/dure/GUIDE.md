@@ -110,30 +110,41 @@ fast, the backend sends one Message per episode to the lead of each live Run
 in those projects (the Agent or Session that started it), not to its workers.
 Run `dure storage` when you receive it.
 
-## Stop and clean up an agent
+## Stop or remove an agent
 
 ```sh
-dure stop project/worker --yes --json
-dure stop <agent-id> --yes --json
+dure stop project/lead --keep --json        # end its session, keep the Agent
+dure remove project/worker --yes --json     # stop it and remove it for good
 ```
 
-This stops the selected Agent through its owning runtime, then removes its
-registration and panes. Workspaces, worktrees and conversation history are
-preserved, but the Agent cannot be restarted in place afterwards: `dure runs
-resume <agent-id>` names its conversation for `dure runs resume --conversation`,
-which continues it in a new Agent. To change an Agent's account, use
-`dure runs switch-account` instead and don't stop it. Use the exact Agent ID for retries or
-`project/name` when names repeat.
+`dure stop --keep` ends the Agent's session and keeps the Agent: its name,
+manager, children, unread Messages and goal. It is listed under Ended until
+someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
+again on the same conversation. Its children go on, and their results wait in
+its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
+`dure remove` first.
+
+`dure remove` stops the selected Agent through its owning runtime, then removes
+its registration and panes. Use it for a finished temporary worker you started.
+Workspaces, worktrees and conversation history are preserved, but the Agent
+cannot be restarted in place afterwards: `dure runs resume <agent-id>` names its
+conversation for `dure runs resume --conversation`, which continues it in a new
+Agent. Use the exact Agent ID for retries or `project/name` when names repeat.
+
+Always say which of the two you mean: a plain `dure stop` still removes in this
+release, and a later one keeps the Agent; it prints which. Until then it refuses
+an Agent that manages others, has an open goal or has unread Messages, and says
+which. To change an Agent's account, use `dure runs switch-account` and don't
+stop it.
 The selected Dure app, chosen by `DURE_APP_CHANNEL`, routes each Agent it presents
 to its own backend. A Run the app has not opened, such as a schedule occurrence or
 a headless Run on a remote backend, or any Run on a host without the Dure app, is
-stopped through its Run record on the backend selected by `--backend ID`,
+removed through its Run record on the backend selected by `--backend ID`,
 `DURE_BACKEND_PROFILE` or the local backend; select it by Agent ID, operation ID
 or Run name from `dure runs list` or `dure schedule runs`. A saved stop that
 names an earlier runtime generation is planned again before it is applied.
-`dure hmux stop --name ... --yes --json` uses the same path, including for Agents
-created by `dure run`. Do not inject `/exit` or kill a PID to bypass `dispatch.stop`.
-Read `dure stop --help` for options. Exit 0 with `ok: true` confirms cleanup;
+`dure hmux stop` is another name for `dure stop`. Do not inject `/exit` or kill a PID to bypass `dispatch.stop`.
+Read `dure remove --help` and `dure stop --help` for options. Exit 0 with `ok: true` confirms cleanup;
 after an uncertain response, retry the same Agent ID to reconcile the saved stop.
 Stopping an Agent does not submit a completion report for its assigned work.
 
@@ -587,7 +598,7 @@ ended without anyone recording its conversation, because it may be this one.
 Each comes with the command that continues exactly that Agent.
 
 **To change an Agent's account, use `dure runs switch-account`, also for a lead,
-and don't stop the Agent first.** `dure stop` removes it, and a new Agent on its
+and don't stop the Agent first.** `dure remove` removes it, and a new Agent on its
 conversation has none of its children or Messages.
 
 A new Agent runs as a terminal session in the project's root folder, selected
@@ -750,7 +761,7 @@ scheduled occurrence.
 `schedule prune` lists the schedule's idle Runs: started, no report yet, and no
 turn running, such as a Run stuck at a provider startup prompt, a sign-in or a
 usage limit, or one that finished without reporting. It changes nothing until
-`--yes`, which stops each listed Run the way `dure stop` does and keeps its
+`--yes`, which removes each listed Run the way `dure remove` does and keeps its
 workspace. Working, sleeping and unobserved Runs are left alone and counted; run
 it again for Runs whose status was not observed in time. Disable the schedule
 first if it should launch no more Runs. It needs

@@ -454,7 +454,7 @@ async fn a_terminal_child_is_inspected_again_only_once_the_host_pass_reads_it_ch
 }
 
 /// What the Host reports once the coordinator's Session has exited.
-fn exited_parent_session() -> Value {
+pub(super) fn exited_parent_session() -> Value {
     json!({
         "schema_version": 1,
         "session_id": PARENT_SESSION,
@@ -2276,16 +2276,16 @@ async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_
 }
 
 /// A Chat lead in a long turn, with linked children.
-struct BusyLead {
-    lead: ChatConversation,
-    provider: Arc<RecordingCommands>,
-    children: Vec<AgentCheckpointBindingAuthorityV1>,
+pub(super) struct BusyLead {
+    pub(super) lead: ChatConversation,
+    pub(super) provider: Arc<RecordingCommands>,
+    pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
     runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 
 impl BusyLead {
-    async fn start(state: &ServiceState, names: &[&str]) -> Self {
+    pub(super) async fn start(state: &ServiceState, names: &[&str]) -> Self {
         let (mut lead, provider) = chat_coordinator(state).await;
         let lead_id = lead.binding.agent_id.clone();
         let repository = register_child_project(state).await;
@@ -2335,7 +2335,7 @@ impl BusyLead {
         }
     }
 
-    fn report(
+    pub(super) fn report(
         &self,
         state: &ServiceState,
         child: usize,

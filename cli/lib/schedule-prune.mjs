@@ -1,7 +1,7 @@
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isScheduleRuntimeIdle, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
-import { formatAgentStopReport } from "./agent-stop-command.mjs";
+import { formatAgentRemovalReport } from "./agent-remove-command.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listRunRecords } from "./run-agent-selection.mjs";
 import { collectScheduleCommand, errorReport, MAX_SCHEDULE_OCCURRENCES, occurrenceStatus } from "./schedule-client.mjs";
@@ -22,18 +22,18 @@ async function occurrenceAgentId({ backend, requestBackend, operationId }) {
 /**
  * Stops the idle Runs one schedule launched: Runs that hold a runtime but run
  * no turn (see isScheduleRuntimeIdle). Without `apply` it only lists them.
- * Each Run is stopped through `stopAgent`, the path `dure stop` takes, so its
+ * Each Run is removed through `removeAgent`, the path `dure remove` takes, so its
  * workspace is kept. A working, sleeping or unobserved Run is left alone and
  * counted by status; a stopped one has nothing left to stop.
  */
 export async function collectSchedulePrune({
-  scheduleId, apply = false, backend, deadlineMs, stopAgent, requestBackend = performBackendProfileRequest,
+  scheduleId, apply = false, backend, deadlineMs, removeAgent, requestBackend = performBackendProfileRequest,
 }) {
   const profile = backend?.profile;
   if (profile && !backend.error && !profile.expected?.capabilities?.includes(SCHEDULE_RUNTIME_CAPABILITY)) {
     return errorReport("prune", "schedule_prune_runtime_unavailable", Date.now(), 0, { profileId: profile.id,
       message: `Backend ${profile.id} does not report the runtime of scheduled Runs, so idle Runs cannot be ` +
-        "told apart. Update the backend, or stop each Run with dure stop." });
+        "told apart. Update the backend, or remove each Run with dure remove." });
   }
   const read = await collectScheduleCommand({ action: "occurrences", scheduleId, backend, deadlineMs, requestBackend });
   if (read.kind === "dure.schedules.error") return { ...read, action: "prune" };
@@ -54,7 +54,7 @@ export async function collectSchedulePrune({
     for (const run of runs) {
       const agent = await occurrenceAgentId({ backend, requestBackend, operationId: run.operationId });
       run.stop = agent.error ? { apiVersion: "dure.agent-stop/v1", ok: false, error: agent.error }
-        : await stopAgent(agent.agentId, backend);
+        : await removeAgent(agent.agentId, backend);
     }
   }
   return { ...base, kind: "dure.schedules.prune", action: "prune", complete: occurrences.length < MAX_SCHEDULE_OCCURRENCES,
@@ -89,7 +89,7 @@ export function formatSchedulePrune(report) {
   if (runs.length > 0) {
     lines.push(applied ? "RUN KEY\tRESULT" : "RUN KEY\tSTATUS");
     for (const run of runs) {
-      lines.push(`${run.idempotencyKey}\t${applied ? formatAgentStopReport(run.stop, run.operationId) : run.status}`);
+      lines.push(`${run.idempotencyKey}\t${applied ? formatAgentRemovalReport(run.stop, run.operationId) : run.status}`);
     }
   }
   const skipped = Object.entries(report.skipped).map(([status, count]) => SKIPPED_LABELS[status]?.(count) ??

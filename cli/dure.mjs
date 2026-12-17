@@ -2582,40 +2582,6 @@ async function cmdWorkspace(opts) {
   );
 }
 
-/** The app refuses a stop without confirm, so a script passes --yes and an
- * interactive terminal asks here first. */
-async function confirmAgentStop(selector) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    fail("dure stop is destructive. Non-interactive execution requires --yes.");
-  }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  // Ctrl-D (close) never settles the question and readline swallows Ctrl-C
-  // without a listener, so both read as an empty answer, which cancels.
-  const answer = await new Promise((resolve) => {
-    rl.on("close", () => resolve(""));
-    rl.on("SIGINT", () => {
-      rl.close();
-      resolve("");
-    });
-    void rl.question(`Stop and remove '${selector}'? To change its account, use dure runs switch-account instead. [y/N] `).then(resolve);
-  });
-  rl.close();
-  if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
-}
-
-/** `dure stop` and its `dure hmux stop` alias. */
-async function cmdStop(opts) {
-  const { agentStopRequest, collectAgentStop, formatAgentStopReport } = await import("./lib/agent-stop-command.mjs");
-  const request = agentStopRequest(opts);
-  if (!opts.yes) await confirmAgentStop(request.selector);
-  const report = await collectAgentStop({ ...request, appServer: loadServer(),
-    resolveBackend: () => backendProfileQueryContext(
-      opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) });
-  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, request.selector);
-  (opts.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
-  if (!report.ok) process.exitCode = 1;
-}
-
 // Legacy terminal adoption ended with the legacy PTY runtime: saved Agents
 // load as Hmux sessions, and the app no longer answers hmux.adopt.
 function legacyAdoptionRefusal(sub) {
@@ -2943,11 +2909,11 @@ async function cmdOrch(args) {
 
 async function cmdSchedule(sub, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
-  const stopAgent = async (selector, backend) => {
-    const { collectAgentStop } = await import("./lib/agent-stop-command.mjs");
-    return collectAgentStop({ selector, appServer: loadServer(), resolveBackend: async () => backend });
+  const removeAgent = async (selector, backend) => {
+    const { collectAgentRemoval } = await import("./lib/agent-remove-command.mjs");
+    return collectAgentRemoval({ selector, appServer: loadServer(), resolveBackend: async () => backend });
   };
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent });
+  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent });
 }
 
 // ---------- hooks (retired SessionStart hook removal) ----------
@@ -3824,7 +3790,9 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Convert the Hmux session class using its exact conversation ID (preview by default)
   dure hmux stop --name <project/agent> [--target-panel-id <pane>] [--yes] [--json]
                                       Alias for stop; supports both legacy and backend-owned Agents
-  dure stop <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
+  dure stop <agent-name-or-id> --keep [--json]
+                                      End an Agent's session and keep the Agent; without --keep, see dure stop --help
+  dure remove <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
                                       Stop and remove an Agent and its panes; preserve workspace and history
 ${formatGroupRows(ORCH_COMMANDS)}
   dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
@@ -4397,19 +4365,11 @@ async function main() {
   }
   if (cmd === "orch" || cmd === "orchestration") return await cmdOrch(rest);
   if (cmd === "client") return await cmdClient(rest);
-  if (cmd === "stop" || (cmd === "hmux" && rest[0] === "stop")) {
-    const { AGENT_STOP_HELP, parseAgentStopCommand } = await import("./lib/agent-stop-command.mjs");
-    let stopOptions;
-    try {
-      stopOptions = parseAgentStopCommand(cmd === "stop" ? rest : rest.slice(1));
-    } catch (error) {
-      fail(error.message);
-    }
-    if (stopOptions.help) {
-      process.stdout.write(`${AGENT_STOP_HELP}\n`);
-      return;
-    }
-    return await cmdStop(stopOptions);
+  if (cmd === "stop" || cmd === "remove" || (cmd === "hmux" && rest[0] === "stop")) {
+    const { runAgentEndCommand } = await import("./lib/agent-end-cli.mjs");
+    return await runAgentEndCommand(cmd === "remove" ? "remove" : "stop", cmd === "hmux" ? rest.slice(1) : rest, {
+      loadServer, loadRegistry: loadClientProjection, fail,
+      resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);

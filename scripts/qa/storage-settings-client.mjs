@@ -56,7 +56,7 @@ for (const run of runs) {
   git(run.checkout, "add", ".");
   git(run.checkout, "commit", "-m", `Work on ${run.name}`);
   if (run.state !== "in_use") {
-    const stopped = cli("stop", run.agentId, "--yes");
+    const stopped = cli("remove", run.agentId, "--yes");
     assert.equal(stopped.ok, true, `${run.name}: ${JSON.stringify(stopped)}`);
   }
   const repo = repos[run.project];
