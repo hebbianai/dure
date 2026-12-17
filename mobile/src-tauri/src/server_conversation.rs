@@ -30,6 +30,13 @@
 //! (`crates/dure-app/phone-hub/src/conversation.rs`), applied to what this
 //! attach observed, so a prompt reads the same refused by either.
 //!
+//! - **Following the transcript** while the chat is shown and the agent
+//!   works is one `conversation_follow` stream (gateway request 16,
+//!   [`follow`]): one exec channel for the turn, each document the answer a
+//!   transcript request would get, read on from the one before. The screen
+//!   asks for it only after an answer named where its read ended, which only
+//!   a server that serves the stream does (#2006).
+//!
 //! # A server whose Hmux predates the request
 //!
 //! It refuses request 12 as an unsupported version. That is answered as
@@ -55,19 +62,23 @@
 use crate::catalog::RemoteSession;
 use crate::CommandError;
 use dure_hub_protocol::conversation::{
-    normalize_agent_prompt, AttachedPictureAnswer, ConversationCursor, ConversationRefusal,
-    HubAgentPromptResult, HubConversationImageResult, HubConversationTranscriptResult,
-    ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES, MAX_IMAGE_RESULT_BYTES,
+    normalize_agent_prompt, AttachedPictureAnswer, ConversationCursor, ConversationFollowEvent,
+    ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+    HubConversationTranscriptResult, ImageOutcome, HUB_CONVERSATION_VERSION, MAX_ENTRY_IMAGES,
+    MAX_IMAGE_RESULT_BYTES,
 };
+use dure_hub_protocol::watch::WatchSignal;
 use hmux_client::{
     AgentRuntimeAttention, AgentRuntimeStateDescriptor, ClientError,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySeed,
     ProviderConversationIdentitySource, SessionFence,
 };
 use hmux_ssh_transport::conversation::{
-    self, ConversationImagesRequest, ConversationTranscriptRequest, ImagesAnswerLimits,
+    self, ConversationImagesRequest, ConversationTranscriptRequest, FollowLimits,
+    ImagesAnswerLimits,
 };
-use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig};
+use hmux_ssh_transport::{AttachError, CatalogError, SshExecConfig, SshInterrupt};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The server's Hmux predates the conversation request: its Dure CLI needs an
@@ -91,6 +102,15 @@ pub const IMAGES_LIMITS: ImagesAnswerLimits = ImagesAnswerLimits {
     documents: MAX_ENTRY_IMAGES,
     first_bytes_within: Duration::from_secs(30),
     idle: Duration::from_secs(20),
+};
+
+/// A followed transcript: its first document within a transcript's budget;
+/// after it, the server writes at least once per quiet interval
+/// (`WatchPace::QUIET`), so a stream silent for the hub's own read timeout
+/// was lost, and the chat goes back to asking on its interval.
+pub const FOLLOW_LIMITS: FollowLimits = FollowLimits {
+    first_bytes_within: TRANSCRIPT_BUDGET,
+    idle: dure_hub_protocol::hello::CLIENT_READ_TIMEOUT,
 };
 
 /// How long the Host has to admit and confirm one prompt, as on the hub.
@@ -200,23 +220,42 @@ impl ConversationAnswer for Vec<AttachedPictureAnswer> {
     }
 }
 
+/// A followed transcript's document is read only in this phone's version.
+impl ConversationAnswer for ConversationFollowEvent {
+    fn version(&self) -> u16 {
+        self.hub_conversation_version
+    }
+}
+
 /// Name what came back. A refusal about the session is an answer; only a
 /// server that could not answer, or answered in another shape, is an error.
 fn answer<T: ConversationAnswer>(answer: Result<T, CatalogError>) -> Result<T, CommandError> {
     match answer {
         Ok(answer) if answer.version() == HUB_CONVERSATION_VERSION => Ok(answer),
-        Ok(answer) => Err(command_error(
-            crate::hub_conversation::VERSION_UNSUPPORTED,
-            format!(
-                "The server answered conversation version {}; this phone reads {HUB_CONVERSATION_VERSION}",
-                answer.version()
-            ),
-        )),
-        Err(error) if error.is_unsupported_protocol_version() => Err(command_error(
+        Ok(answer) => Err(version_unsupported(answer.version())),
+        Err(error) => Err(catalog_failure(error)),
+    }
+}
+
+fn version_unsupported(version: u16) -> CommandError {
+    command_error(
+        crate::hub_conversation::VERSION_UNSUPPORTED,
+        format!(
+            "The server answered conversation version {version}; this phone reads {HUB_CONVERSATION_VERSION}"
+        ),
+    )
+}
+
+/// A server that did not answer: one whose Dure CLI predates the request, or
+/// one that could not be asked.
+fn catalog_failure(error: CatalogError) -> CommandError {
+    if error.is_unsupported_protocol_version() {
+        command_error(
             SERVER_UPDATE_REQUIRED,
             format!("The server's Dure CLI cannot serve Chat yet: {error}"),
-        )),
-        Err(error) => Err(CommandError::from(error)),
+        )
+    } else {
+        CommandError::from(error)
     }
 }
 
@@ -233,6 +272,68 @@ pub fn transcript(
         &request,
         TRANSCRIPT_BUDGET,
     ))
+}
+
+/// Follow one server session's transcript from `after` while its chat is
+/// shown and the agent works: once the server took the question, `opened` is
+/// handed what stops the stream; then `each` gets each answer as it arrives,
+/// until the stream ends or `each` returns false. An error before `opened`
+/// means the stream never opened (a server whose Dure CLI predates it is
+/// [`SERVER_UPDATE_REQUIRED`]); after it, the stream ended.
+pub fn follow(
+    config: SshExecConfig,
+    session: &RemoteSession,
+    limit: Option<u32>,
+    after: Option<ConversationCursor>,
+    opened: impl FnOnce(Arc<SshInterrupt>),
+    mut each: impl FnMut(HubConversationTranscriptResult) -> bool,
+) -> Result<(), CommandError> {
+    let request = transcript_request(session, limit, after)?;
+    let mut other_version = None;
+    conversation::follow_over_ssh(
+        config,
+        &request,
+        FOLLOW_LIMITS,
+        opened,
+        |event: ConversationFollowEvent| match followed(event) {
+            Followed::Answer(answer) => each(*answer),
+            Followed::Quiet => true,
+            Followed::Ended => false,
+            Followed::OtherVersion(version) => {
+                other_version = Some(version);
+                false
+            }
+        },
+    )
+    .map_err(catalog_failure)?;
+    other_version.map_or(Ok(()), |version| Err(version_unsupported(version)))
+}
+
+/// What one document of a followed transcript gives the chat.
+#[derive(Debug, PartialEq)]
+enum Followed {
+    /// An answer to show, read on from the one before.
+    Answer(Box<HubConversationTranscriptResult>),
+    /// Nothing changed; the stream is alive.
+    Quiet,
+    /// The server stopped serving the stream (`refused`). Its answer never
+    /// reaches the chat: the watch just ends, as a computer's refused watch
+    /// does, so it is not taken for one that answers and its reopening waits
+    /// longer each time, while the chat's own reads say why.
+    Ended,
+    /// A document in another conversation version than this phone reads.
+    OtherVersion(u16),
+}
+
+fn followed(event: ConversationFollowEvent) -> Followed {
+    if event.version() != HUB_CONVERSATION_VERSION {
+        return Followed::OtherVersion(event.version());
+    }
+    match (event.signal, event.answer) {
+        (WatchSignal::Refused, _) => Followed::Ended,
+        (_, Some(answer)) => Followed::Answer(Box::new(answer)),
+        (_, None) => Followed::Quiet,
+    }
 }
 
 /// Read the images of one message a transcript answer named: the record at
@@ -790,6 +891,44 @@ mod tests {
         assert_eq!(
             refusal(&attach_refusal(&absent)),
             Some(ConversationRefusal::SessionNotFound)
+        );
+    }
+
+    /// A followed document hands the chat its answer, says nothing while
+    /// quiet, and ends the stream on a refusal without the chat seeing it, or
+    /// on a version this phone does not read.
+    #[test]
+    fn a_followed_document_shows_an_answer_and_a_refusal_only_ends_the_stream() {
+        let unchanged = HubConversationTranscriptResult::unchanged(
+            "claude".into(),
+            "conversation-1".into(),
+            dure_hub_protocol::conversation::ConversationCursor {
+                terminal_epoch: "terminal-1".into(),
+                conversation_id: "conversation-1".into(),
+                turn_completed_count: 1,
+                turn_open: true,
+                runtime_revision: 1,
+                transcript: None,
+            },
+        );
+        assert_eq!(
+            followed(ConversationFollowEvent::answered(
+                WatchSignal::Changed,
+                unchanged.clone()
+            )),
+            Followed::Answer(Box::new(unchanged))
+        );
+        assert_eq!(followed(ConversationFollowEvent::quiet()), Followed::Quiet);
+        let refused = ConversationFollowEvent::answered(
+            WatchSignal::Watching,
+            HubConversationTranscriptResult::refused(ConversationRefusal::Unavailable, "no watch"),
+        );
+        assert_eq!(followed(refused), Followed::Ended);
+        let mut newer = ConversationFollowEvent::quiet();
+        newer.hub_conversation_version = HUB_CONVERSATION_VERSION + 1;
+        assert_eq!(
+            followed(newer),
+            Followed::OtherVersion(HUB_CONVERSATION_VERSION + 1)
         );
     }
 }

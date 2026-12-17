@@ -1,21 +1,23 @@
 /**
- * Holding a watch on what a chat shows (#592, #827): one owner of when a
- * watch is open, opened again and let go, for every chat the computer can
- * tell of a change (`ipc.hubAgentChatWatch`, `ipc.hubConversationWatch`).
+ * Holding a watch on what a chat shows (#592, #827, #2006): one owner of when
+ * a watch is open, opened again and let go, for every chat that can be told
+ * of a change (`ipc.hubAgentChatWatch`, `ipc.hubConversationWatch`) or handed
+ * what changed (`ipc.sshConversationFollow`).
  *
  * A chat says what it wants watched, or nothing (`hold`). The watch opens,
- * and each notice asks the chat to read again (`changed`); the computer's
- * first notice comes as it takes the watch. A watch that ends is opened again
- * later, after a longer wait each time the computer would not take one
- * (`rewatchDelay`). A notice from an earlier watch is ignored, and a watch
- * the computer takes after the chat let it go is stopped at once.
+ * and each notice goes to the chat (`changed`); the first comes as the watch
+ * is taken. A watch that ends is opened again later, after a longer wait each
+ * time one ended without being taken (`rewatchDelay`). A notice from an
+ * earlier watch is ignored, and a watch taken after the chat let it go is
+ * stopped at once.
  *
  * While the app is in the background nothing is watched: the watch is let go
- * when the page is hidden and opened again when it shows, so the computer
- * follows nothing for a phone nobody is looking at.
+ * when the page is hidden and opened again when it shows, so nothing is
+ * followed for a phone nobody is looking at. A watch the person brings back
+ * (the page shown again, or the chat holding it anew) opens at once, with no
+ * wait left over from before.
  */
 
-import type { WatchNotice } from "./ipc";
 
 /** How long a chat waits to watch again after a watch ended. */
 const REWATCH_MS = 2_000;
@@ -32,11 +34,16 @@ export function rewatchDelay(endings: number, baseMs: number = REWATCH_MS): numb
   return Math.min(REWATCH_MAX_MS, baseMs * 2 ** Math.max(0, endings - 1));
 }
 
-export interface HubWatchOptions {
-  /** Open a watch: resolves with the function that stops it, once the computer was reached. */
-  readonly open: (onNotice: (notice: WatchNotice) => void) => Promise<() => void>;
-  /** Read again: the computer took the watch, or told of a change. */
-  readonly changed: () => void;
+/**
+ * What a watch hears: `N` (a change, or what changed), or that it is over.
+ * A computer's watch only says `changed`; a server's followed transcript
+ * hands over each answer.
+ */
+export interface HubWatchOptions<N = "changed"> {
+  /** Open a watch: resolves with the function that stops it, once it was taken. */
+  readonly open: (onNotice: (notice: N | "ended") => void) => Promise<() => void>;
+  /** The watch was taken, or told of a change: what it said. */
+  readonly changed: (notice: N) => void;
   /** The watch ended: the chat asks on its interval until one is taken again. */
   readonly ended?: () => void;
   /** The first wait before watching again (`rewatchDelay`). */
@@ -56,7 +63,7 @@ export interface HubWatch {
 
 const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
-export function createHubWatch(options: HubWatchOptions): HubWatch {
+export function createHubWatch<N = "changed">(options: HubWatchOptions<N>): HubWatch {
   const rewatchMs = options.rewatchMs ?? REWATCH_MS;
   /** What the chat wants watched. */
   let wanted: string | undefined;
@@ -106,7 +113,7 @@ export function createHubWatch(options: HubWatchOptions): HubWatch {
         }
         watched = true;
         endings = 0;
-        options.changed();
+        options.changed(notice as N);
       })
       .then(
         (stopWatch) => {
@@ -118,8 +125,12 @@ export function createHubWatch(options: HubWatchOptions): HubWatch {
   }
 
   const pageShown = () => {
-    if (pageHidden()) release();
-    else watch();
+    if (pageHidden()) {
+      release();
+      return;
+    }
+    endings = 0;
+    watch();
   };
 
   return {
@@ -130,6 +141,7 @@ export function createHubWatch(options: HubWatchOptions): HubWatch {
         else document.addEventListener("visibilitychange", pageShown);
       }
       wanted = key;
+      endings = 0;
       release();
       watch();
     },
