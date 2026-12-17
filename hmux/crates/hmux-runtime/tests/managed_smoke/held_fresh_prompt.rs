@@ -1,7 +1,10 @@
 //! A fresh agent's brief its sender left with the Host
 //! (`hold_until_admitted`): it outlasts the sender's wait, is written once
 //! the agent's start converges, at most once and never into a dialog, and
-//! the person's own prompt ends it unwritten.
+//! the person's own prompt ends it unwritten. A `dure send` meanwhile waits
+//! and goes after it.
+
+use std::sync::mpsc;
 
 use hmux_client::FreshAgentPromptDelivery;
 
@@ -9,6 +12,10 @@ use super::*;
 
 const BLOCKED: &str = "\\033]7501;state=blocked:kind=question:app=fixture\\007";
 const IDLE: &str = "\\033]7501;state=idle:app=fixture\\007";
+const WORKING: &str = "\\033]7501;state=working:app=fixture\\007";
+const DONE: &str = "\\033]7501;state=done:app=fixture\\007";
+/// How long the provider takes to report a prompt it read taken up.
+pub(super) const TAKES_IT_UP_AFTER: Duration = Duration::from_secs(3);
 
 /// Draws a dialog and reports it open once `$1.open` appears, reads nothing
 /// until `$1.close` appears, reports it closed, then reads prompts.
@@ -18,9 +25,27 @@ fn dialog_provider() -> String {
          while [ ! -e \"$1.open\" ]; do sleep 0.02; done; \
          printf 'DIALOG_OPEN{BLOCKED}\\r\\n'; \
          while [ ! -e \"$1.close\" ]; do sleep 0.02; done; \
-         printf '{IDLE}DIALOG_CLOSED\\r\\n'; \
-         while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
-         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; done"
+         printf '{IDLE}DIALOG_CLOSED\\r\\n'; {}",
+        reads_prompts()
+    )
+}
+
+/// Reads prompts into `$1`, and reports each taken up, its work and then its
+/// rest, `TAKES_IT_UP_AFTER` after it read it: Claude reports its work only
+/// once it took the prompt up.
+pub(super) fn reads_prompts() -> String {
+    format!(
+        "while IFS= read -r prompt; do printf '%s\\n' \"$prompt\" >> \"$1\"; \
+         printf 'AGENT_PROMPT_CONSUMED:%s\\r\\n' \"$prompt\"; {}; done",
+        takes_it_up()
+    )
+}
+
+/// Reports the prompt it just read taken up, `TAKES_IT_UP_AFTER` later.
+pub(super) fn takes_it_up() -> String {
+    format!(
+        "sleep {}; printf '{WORKING}{DONE}'",
+        TAKES_IT_UP_AFTER.as_secs()
     )
 }
 
@@ -35,6 +60,85 @@ fn send_or_hold(
 
 fn received(fixture: &UnixAgentPromptFixture) -> String {
     fs::read_to_string(&fixture.received_prompt).unwrap_or_default()
+}
+
+/// A `dure send` from its own writer while the provider shows `what`: its
+/// draft-guarded write waits, unfinished, and nothing reaches the terminal.
+/// Its outcome comes back on the channel returned.
+pub(super) fn send_that_waits(
+    fixture: &UnixAgentPromptFixture,
+    what: &str,
+) -> (thread::JoinHandle<()>, mpsc::Receiver<Result<bool, String>>) {
+    let (sender, send_finished) = guarded_send(fixture);
+    assert!(
+        send_finished.recv_timeout(Duration::from_secs(2)).is_err(),
+        "the send waits while {what} shows"
+    );
+    assert_eq!(received(fixture), "", "nothing reaches {what}");
+    (sender, send_finished)
+}
+
+/// A `dure send` from its own writer, its draft-guarded write waiting 20 s
+/// at most; its outcome comes back on the channel returned.
+pub(super) fn guarded_send(
+    fixture: &UnixAgentPromptFixture,
+) -> (thread::JoinHandle<()>, mpsc::Receiver<Result<bool, String>>) {
+    let mut writer = fixture.writer();
+    let (send_done, send_finished) = mpsc::channel();
+    let sender = thread::spawn(move || {
+        let outcome = writer
+            .send_draft_guarded_command_input_confirmed(
+                "the send".into(),
+                true,
+                Duration::from_secs(20),
+                Duration::from_secs(40),
+            )
+            .map(|receipt| receipt.draft_guarded())
+            .map_err(|error| error.code().to_string());
+        let _ = send_done.send(outcome);
+        let _ = writer.detach();
+    });
+    (sender, send_finished)
+}
+
+/// The person answers what the provider shows: `marker` lets it go on, and
+/// it prints `shown` once it has.
+pub(super) fn answer(fixture: &UnixAgentPromptFixture, marker: &str, shown: &str) {
+    fs::write(fixture.marker(marker), b"").unwrap();
+    wait_for_screen_text(fixture.created.session(), &[shown]);
+}
+
+/// The send was written, guarded, after the brief, once the provider
+/// reported the brief taken up, and each reached the provider once.
+pub(super) fn assert_the_brief_then_the_send(
+    fixture: &UnixAgentPromptFixture,
+    sender: thread::JoinHandle<()>,
+    send_finished: &mpsc::Receiver<Result<bool, String>>,
+) {
+    wait_for_screen_text(
+        fixture.created.session(),
+        &["AGENT_PROMPT_CONSUMED:the brief"],
+    );
+    assert!(
+        send_finished.recv_timeout(TAKES_IT_UP_AFTER / 3).is_err(),
+        "the send waits until the provider reports the brief taken up"
+    );
+    assert_eq!(received(fixture), "the brief\n");
+    assert_eq!(
+        send_finished.recv_timeout(Duration::from_secs(15)),
+        Ok(Ok(true)),
+        "the send is written, guarded, once the provider took the brief up"
+    );
+    sender.join().unwrap();
+    wait_for_screen_text(
+        fixture.created.session(),
+        &[
+            "AGENT_PROMPT_CONSUMED:the brief",
+            "AGENT_PROMPT_CONSUMED:the send",
+        ],
+    );
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(received(fixture), "the brief\nthe send\n");
 }
 
 /// The program keeps its dialog open past the sender's wait: the Host holds
@@ -75,6 +179,28 @@ fn a_held_brief_outlasts_its_wait_and_is_written_once_the_dialog_closes() {
     thread::sleep(Duration::from_millis(300));
     assert_eq!(received(&fixture), "the brief\n");
     fixture.stop("held-dialog");
+}
+
+/// A `dure send` while a dialog the program reports open holds the brief,
+/// as Claude Code's folder-trust question does: the send waits too, and once
+/// the dialog closes the brief is written first and the send after it.
+#[test]
+fn a_send_during_a_dialog_follows_the_held_brief() {
+    let fixture = UnixAgentPromptFixture::with_provider_script("held-send", &dialog_provider());
+    fixture.report_waiting_with_identity(None);
+    answer(&fixture, "open", "DIALOG_OPEN");
+
+    let mut surface = fixture.surface();
+    assert!(matches!(
+        send_or_hold(&mut surface, "the brief", Duration::from_secs(1)).unwrap(),
+        FreshAgentPromptDelivery::Held(_)
+    ));
+    let _ = surface.detach();
+    let (sender, send_finished) = send_that_waits(&fixture, "the dialog");
+
+    answer(&fixture, "close", "DIALOG_CLOSED");
+    assert_the_brief_then_the_send(&fixture, sender, &send_finished);
+    fixture.stop("held-send");
 }
 
 /// A provider that has not reported itself ready, as Claude Code behind its
