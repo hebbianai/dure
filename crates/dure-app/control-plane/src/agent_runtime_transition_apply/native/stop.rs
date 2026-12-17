@@ -37,7 +37,7 @@ pub(super) async fn stop_unreachable(
     let provider_gone =
         tokio::task::spawn_blocking(move || catalog.managed_stop_provider_gone(&probe))
             .await
-            .is_ok_and(|gone| gone.unwrap_or(false));
+            .unwrap_or(false);
     if !provider_gone {
         return Err(ExactStopFailure::Unreachable);
     }

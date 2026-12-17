@@ -279,7 +279,7 @@ fn fenced_stop_keeps_an_unanswering_host_whose_provider_runs() {
     wait_for_process_absent(&descriptor.provider_process);
     wait_for_process_absent(&descriptor.host_process);
 
-    assert!(!provider_gone.unwrap());
+    assert!(!provider_gone);
     let error = result.expect_err("a fenced stop must not end a provider it cannot see");
     assert_eq!(error.code(), "hmux_managed_stop_outcome_unknown");
     assert_eq!(host_status, LocalProcessGenerationStatus::Live);
@@ -323,7 +323,7 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_is_gone() {
         terminate_owned_test_process_if_live(&descriptor.host_process);
         wait_for_process_absent(&descriptor.host_process);
 
-        assert!(provider_gone.unwrap(), "{name}");
+        assert!(provider_gone, "{name}");
         let receipt = result.unwrap_or_else(|error| {
             panic!("{name}: a fenced stop must retire a Host whose provider is gone: {error}")
         });

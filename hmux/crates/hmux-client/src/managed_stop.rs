@@ -105,20 +105,20 @@ impl LocalSessionCatalog {
     /// Host. A stop that cannot reach the Host may then go on without its idle
     /// and conversation fences: nothing they protect runs, and the broker
     /// proves the same before it retires the generation. `false` when the
-    /// generation changed or anything of its provider may still run.
-    pub fn managed_stop_provider_gone(
-        &self,
-        request: &ManagedStopRequest,
-    ) -> Result<bool, ClientError> {
-        request.validate_complete_fence().map_err(protocol_error)?;
-        let descriptor = self.find(&SessionSelector::new(
-            request.session_id(),
-            Some(request.workspace_id().to_string()),
-        ))?;
-        if !stop_request_names_generation(request, &descriptor) {
-            return Ok(false);
-        }
-        provider_session_gone(&descriptor)
+    /// generation changed, anything of its provider may still run, or any
+    /// reading failed: only a complete proof reads as gone.
+    #[must_use]
+    pub fn managed_stop_provider_gone(&self, request: &ManagedStopRequest) -> bool {
+        request.validate_complete_fence().is_ok()
+            && self
+                .find(&SessionSelector::new(
+                    request.session_id(),
+                    Some(request.workspace_id().to_string()),
+                ))
+                .is_ok_and(|descriptor| {
+                    stop_request_names_generation(request, &descriptor)
+                        && provider_session_gone(&descriptor).unwrap_or(false)
+                })
     }
 }
 
