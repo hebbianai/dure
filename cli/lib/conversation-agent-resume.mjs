@@ -54,11 +54,12 @@ export const conversationAgentArgs = ({ conversationId, providerId, agentId, acc
  * that has ended. `agent` is the Agent, with its `selector` when the app's
  * list names it; `asked` are the options only another Agent could follow.
  * `runningElsewhere` are the sessions that run the conversation now and aren't
- * this Agent's. With `retry` (the Apply that names this Agent) an Agent that
+ * this Agent's terminal, each with the Agents bound to it. With `retry` (the Apply that names this Agent) an Agent that
  * already runs as asked is the answer, not a refusal. `claimed` says that only
- * the caller's word makes it this Agent's conversation. */
+ * the caller's word makes it this Agent's conversation, and `recorded` that the
+ * backend knows it. */
 export async function collectConversationAgentResume({
-  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, claimed = false, confirmRestart, backend, backendProfileId,
+  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, claimed = false, recorded = true, confirmRestart, backend, backendProfileId,
   requestBackend, native, wait = {},
 }) {
   const { agentId } = agent;
@@ -88,9 +89,17 @@ export async function collectConversationAgentResume({
   }
   // Hmux may still hold a restart of this Agent whose session isn't its yet,
   // and a Chat Agent's own session is not bound as a terminal's is.
-  if (runningElsewhere.length > 0 && !continuation?.retained && continuation?.kind !== "runtime_recover") {
+  const others = runningElsewhere.filter(({ agentIds }) => agentIds.length > 0 || continuation?.kind !== "runtime_recover");
+  if (others.length > 0 && !continuation?.retained) {
     return refuse({ code: "conversation_session_running", message: `Another session still runs this conversation ` +
-      `(${runningElsewhere.join(", ")}), so nothing was started.` });
+      `(${others.map(({ sessionId }) => sessionId).join(", ")}), so nothing was started.` });
+  }
+  // A stopped Agent restarts on the conversation its stop kept, and here it
+  // kept none, though its session's record names this one.
+  if (continuation?.kind === "runtime_restart" && !recorded) {
+    return refuse({ code: "conversation_agent_stopped", message: `${agentId} ran this conversation, but it was stopped before ` +
+      "the backend recorded that, so a restart would not go on with it. Nothing was started. Add --new-agent to continue it " +
+      "in another Agent." });
   }
   // The backend recorded no conversation of it, or an older one: the restart
   // on its own account tells it this one, and it can then move the Agent.
@@ -106,9 +115,8 @@ export async function collectConversationAgentResume({
     const running = planned.error.code === "rehost_source_running";
     if (running && retry && !moves) return { ...base, moves, ok: true, state: "unchanged", execution: "not_needed" };
     if (planned.error.code === "rehost_preview_local_only") {
-      return refuse({ ...planned.error, message: `${agentId}'s terminal runs on its backend's host, and only Hmux there can ` +
-        "restart it. Nothing was started. Run this on that host: " +
-        dureCommandLine(conversationAgentArgs({ conversationId, providerId, agentId, account })) });
+      return { ...refuse({ ...planned.error, message: `${agentId}'s terminal runs on its backend's host, and only Hmux there ` +
+        "can restart it. Nothing was started." }), onThatHost: conversationAgentArgs({ conversationId, providerId, agentId, account }) };
     }
     return refuse(planned.error, running ? switchInstead
       : planned.error.code === "rehost_source_unobserved" ? ["show"] : undefined);
@@ -181,6 +189,7 @@ export function formatConversationAgentResume(report) {
         ? [`It has not moved to account ${report.account}. Once it runs again: ` +
           runCommandLine(reference, "switch-account", "--account", report.account)] : []),
     ]),
+    ...(report.onThatHost ? [`Run this on that host: ${dureCommandLine(report.onThatHost)}`] : []),
     ...(next ? [`${NEXT_LABELS[next[0]]}: ${runCommandLine(reference, ...next)}`] : []),
   ], report).join("\n");
 }

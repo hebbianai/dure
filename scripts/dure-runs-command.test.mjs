@@ -2470,7 +2470,7 @@ describe("Resume from a provider conversation ID", () => {
     expect(errors).toEqual([expect.stringContaining("This backend can't say whether an Agent has this conversation.")]);
     errors.length = 0;
     expect(await run([agent], { newAgent: true })).toMatchObject({ ok: true });
-    expect(errors).toEqual([]);
+    expect(errors.join()).not.toContain("This backend can't say");
   });
 
   it("starts another Agent beside the one that has the conversation only with --new-agent", async () => {
@@ -2500,10 +2500,26 @@ describe("Resume from a provider conversation ID", () => {
     const errors = [];
     const f = heldFixture([], { answers: false });
     const preview = await collectRunsCommand({ ...f, errorOutput: (text) => errors.push(text) });
-    expect(preview).toMatchObject({ ok: true, conversationResume: { agentLookup: "unanswered" } });
+    expect(preview).toMatchObject({ ok: true, conversationResume: { agentLookup: "none" } });
     expect(preview.conversationResume.continuation.apply.slice(6, 8)).toEqual(["--agent", "none"]);
     expect(errors).toEqual([expect.stringContaining("Hmux on this computer didn't say which sessions run this conversation")]);
     expect(formatRunsCommand(preview)).toContain(errors[0]);
+    errors.length = 0;
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true }, errorOutput: (text) => errors.push(text) }))
+      .toMatchObject({ ok: true });
+    expect(errors).toEqual([expect.stringContaining("so one may still run it")]);
+  });
+
+  it("starts the Agent asked for with --new-agent also when the lookup fails", async () => {
+    const f = heldFixture([]);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === CONVERSATION_RESOLVE_CAPABILITY) throw new BackendTransportError("backend_transport_unavailable");
+      return answer(profile, request);
+    });
+    expect(await collectRunsCommand(f)).toMatchObject({ ok: false, error: { code: "backend_transport_unavailable" } });
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } }))
+      .toMatchObject({ ok: true, conversationResume: { state: "completed" } });
   });
 
   it("takes --agent and --new-agent only with --conversation, and not both", async () => {

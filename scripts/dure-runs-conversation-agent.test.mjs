@@ -269,10 +269,11 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
   });
 
   it("names the computer to run on when only that one can restart the Agent", async () => {
-    const f = fixture({ transport: { kind: "ssh" } });
+    const f = fixture({ transport: { kind: "ssh" }, listed: [{ id: "lead", name: "planner", project: "app", sessionId: "session-1" }] });
     const report = await f.resume("--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "rehost_preview_local_only" } });
-    expect(result(report).error.message).toContain(
+    // By its exact ID, which that host knows, also when the app lists a name here.
+    expect(formatRunsCommand(report)).toContain(
       `Run this on that host: dure runs resume --conversation ${CONVERSATION} --provider claude --agent lead`);
     expect(f.changes()).toEqual([]);
   });
@@ -358,6 +359,16 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const f = fixture(notRecorded(undefined, { health: "healthy" }));
     const report = await f.resume("--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, agentId: "lead", error: { code: "rehost_source_running" } });
+    expect(f.changes()).toEqual([]);
+  });
+
+  it("says that an Agent stopped before its conversation was recorded can't go on with it", async () => {
+    const f = fixture({ holders: [], current: (runtime) => ({ schemaVersion: 1, state: "closed", agentId: "lead", stage: "stopped",
+      closedBy: "stop", operationId: "close-1", source: { selectionRevision: 1, interactionProfile: "native_cli" },
+      projectionContext: runtime.projectionContext }) });
+    const report = await f.resume("--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: false, agentId: "lead", error: { code: "conversation_agent_stopped" } });
+    expect(result(report).error.message).toContain("--new-agent");
     expect(f.changes()).toEqual([]);
   });
 

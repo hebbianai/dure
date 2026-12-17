@@ -22,8 +22,8 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * `dure run`, the started Agent is registered with the local app, which then
  * lists it, and the app's record of an earlier Agent on the same conversation
  * points to it. `agentLookup` says why it is a new Agent: `none` has the
- * conversation, the caller asked for one (`not_asked`), the backend cannot
- * say (`unsupported`), or Hmux here didn't (`unanswered`). `running` are the
+ * conversation, the caller asked for one (`not_asked`), or the backend cannot
+ * say (`unsupported`); `notice` what could not be checked. `running` are the
  * sessions that run the conversation now; `heldBy` are the Agents that have the conversation: only this Run's own,
  * which an earlier try of the same request started, may be among them.
  * `mayHaveIt(folder)` finds the Agents whose conversation nobody knows: those
@@ -31,13 +31,13 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  agentLookup = "none", running = [], heldBy = [], mayHaveIt, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
+  agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
   const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested",
-    ...(backendProfileId ? { backendProfileId } : {}) };
+    ...(notice ? { notice } : {}), ...(backendProfileId ? { backendProfileId } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
@@ -100,7 +100,7 @@ export async function collectRunConversationResume({
       requestId,
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
         // The Apply starts another Agent only as this preview said.
-        ...({ none: ["--agent", "none"], unanswered: ["--agent", "none"], not_asked: ["--new-agent"] }[agentLookup] ?? []),
+        ...({ none: ["--agent", "none"], not_asked: ["--new-agent"] }[agentLookup] ?? []),
         "--project", resolvedProject, ...(resolvedWorktree === null ? [] : ["--worktree", resolvedWorktree]),
         // A made-up name is derived from the retry key again, so only a
         // given one is passed on, and the retry records the same fact.
@@ -139,14 +139,17 @@ export async function collectRunConversationResume({
     error: { code, message: `The new Agent's launch is ${receipt.state}. Inspect status before retrying this Apply.` } };
 }
 
-/** Said wherever a new Agent starts though one may have the conversation, by
- * `agentLookup`: the backend is older than the lookup, or Hmux didn't answer. */
-export const UNKNOWN_HOLDER = {
-  unsupported: "This backend can't say whether an Agent has this conversation. To keep one that does, with " +
-    "its manager, children and inbox, use dure runs switch-account AGENT --account ACCOUNT instead.",
-  unanswered: "Hmux on this computer didn't say which sessions run this conversation, so only the Agents whose " +
-    "conversation the backend recorded were checked.",
-};
+/** What a new Agent on a conversation can't rule out, or undefined: the
+ * backend is older than the lookup, or Hmux here didn't answer. */
+export function newAgentNotice({ agentLookup, hmuxAnswered }) {
+  if (agentLookup === "unsupported") return "This backend can't say whether an Agent has this conversation. To keep one " +
+    "that does, with its manager, children and inbox, use dure runs switch-account AGENT --account ACCOUNT instead.";
+  if (hmuxAnswered) return undefined;
+  return agentLookup === "not_asked"
+    ? "Hmux on this computer didn't say which sessions run this conversation, so one may still run it."
+    : "Hmux on this computer didn't say which sessions run this conversation, so only the Agents whose conversation " +
+      "the backend recorded were checked.";
+}
 
 const notChecked = (count, providerId) => `Not checked: ${count} other ${providerId} Agent${count === 1 ? "" : "s"} ` +
   "whose conversation nothing recorded.";
@@ -158,7 +161,7 @@ export function formatRunConversationResume(report) {
     ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
-      ...(UNKNOWN_HOLDER[report.agentLookup] ? [UNKNOWN_HOLDER[report.agentLookup]] : []),
+      ...(report.notice ? [report.notice] : []),
       `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,

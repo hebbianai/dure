@@ -17,8 +17,8 @@ import { assertNoConversationProjectOptions } from "./conversation-project-optio
 import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, withSelector } from "./run-agent-selection.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { conversationHolders } from "./conversation-holders.mjs";
-import { collectRunConversationResume, formatRunConversationResume, UNKNOWN_HOLDER } from "./run-conversation-resume.mjs";
+import { conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
   requestChildResultPolicy } from "./run-child-results.mjs";
@@ -433,7 +433,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     // An ID no backend would take is refused below, as for a new Agent.
     if (isDureProviderConversationRefV1(opts.conversation)) {
       try {
-        holders = await conversationHolders({ ...asked, backend, requestBackend, native });
+        // Someone who asks for another Agent only needs to know what runs.
+        const scope = { ...asked, backend, requestBackend, native };
+        holders = opts.newAgent ? await runningSessions(scope) : await conversationHolders(scope);
       } catch (error) {
         return failure(isBackendRequestError(error) ? backendRequestFailure(error, backend.profile)
           : { code: error.code, message: error.message });
@@ -472,8 +474,8 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     if (holder) {
       return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined, claimed,
         agent: withSelector(loadRegistry(), { agentId: holder }),
-        runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder))
-          .map(({ sessionId }) => sessionId),
+        recorded: !holders || holders.recorded.includes(holder),
+        runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder)),
         asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
         account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend, native, wait }));
     }
@@ -483,12 +485,12 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     }
     const worktreePath = folder(opts.worktree);
     const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");
-    const agentLookup = opts.newAgent ? "not_asked" : holders === null ? "unsupported"
-      : holders?.hmuxAnswered === false ? "unanswered" : "none";
+    const agentLookup = opts.newAgent ? "not_asked" : holders === null ? "unsupported" : "none";
     // Said on stderr too, as a script reads no preview.
-    if (UNKNOWN_HOLDER[agentLookup]) errorOutput(UNKNOWN_HOLDER[agentLookup]);
+    const notice = newAgentNotice({ agentLookup, hmuxAnswered: holders?.hmuxAnswered ?? true });
+    if (notice) errorOutput(notice);
     return report(await collectRunConversationResume({
-      ...asked, ...chosenBackend, agentLookup, running: holders?.running ?? [],
+      ...asked, ...chosenBackend, agentLookup, notice, running: holders?.running ?? [],
       heldBy: opts.newAgent ? [] : candidates(holders?.agents ?? listed),
       mayHaveIt: !opts.newAgent && holders ? async (place) => {
         const { here, others } = await holders.mayHaveIt(place);
