@@ -109,17 +109,21 @@ impl RemoteBoxes for ScreenBoxes {
         );
         match asked {
             Ok((answer, _)) => answer,
-            // A screen whose Dure predates pastes on a server, or none.
-            Err(Unanswered::NotAsked) if self.link.attached() => {
+            // No screen, one whose Dure predates pastes on a server, or one
+            // that could not be asked in time.
+            Err(Unanswered::NotAsked) if !self.link.attached() => {
+                SessionFileResult::refused(format!(
+                    "Open Dure on {} to paste into this server's terminal, then paste again",
+                    self.computer
+                ))
+            }
+            Err(Unanswered::NotAsked) if !self.link.serves(wire::REMOTE_PASTE) => {
                 SessionFileResult::refused(format!(
                     "Update Dure on {} to paste into this server's terminal, then paste again",
                     self.computer
                 ))
             }
-            Err(Unanswered::NotAsked) => SessionFileResult::refused(format!(
-                "Open Dure on {} to paste into this server's terminal, then paste again",
-                self.computer
-            )),
+            Err(Unanswered::NotAsked) => SessionFileResult::refused(NO_ANSWER),
             Err(Unanswered::Lost) => SessionFileResult::refused(NO_ANSWER),
         }
     }
