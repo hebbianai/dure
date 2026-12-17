@@ -31,7 +31,6 @@ impl LinkedRoundTrips {
             linked(app, &state.pending_status),
             linked(app, &state.pending_launch),
             linked(app, &state.pending_diff),
-            linked(app, &state.pending_file),
             linked(app, &state.pending_account),
             linked(app, &state.pending_agent_setting),
         ])
@@ -72,7 +71,6 @@ mod tests {
     use dure_hub_protocol::agent_setting::HubAgentSettingResult;
     use dure_hub_protocol::frame;
     use dure_hub_protocol::session_account::HubSessionAccountResult;
-    use dure_hub_protocol::session_file::SessionFileResult;
     use dure_hub_protocol::start_agent::HubStartAgentResult;
     use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
     use dure_phone_hub::roundtrip::RoundTrip;
@@ -99,7 +97,7 @@ mod tests {
         T::read_answer(&mut hub)
     }
 
-    /// The screen tells the hub it answers the six kinds the hub asks it,
+    /// The screen tells the hub it answers the five kinds the hub asks it,
     /// by the names the hub asks them by.
     #[test]
     fn the_screen_answers_every_kind_the_hub_asks_it() {
@@ -111,7 +109,6 @@ mod tests {
             HubGitStatusResult::PREFIX,
             HubStartAgentResult::PREFIX,
             HubFileDiffResult::PREFIX,
-            SessionFileResult::PREFIX,
             HubSessionAccountResult::PREFIX,
             HubAgentSettingResult::PREFIX,
         ];
@@ -177,12 +174,8 @@ mod tests {
             Some(HubSessionAccountResult::undeliverable())
         );
         assert_eq!(
-            ask::<HubAgentSettingResult>(&answers, 8_000, json.clone()),
+            ask::<HubAgentSettingResult>(&answers, 8_000, json),
             Some(HubAgentSettingResult::undeliverable())
-        );
-        assert_eq!(
-            ask::<SessionFileResult>(&answers, 16_000, json),
-            Some(SessionFileResult::undeliverable())
         );
         assert!(
             started.elapsed() < Duration::from_secs(1),

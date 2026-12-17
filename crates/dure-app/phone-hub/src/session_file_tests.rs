@@ -4,6 +4,7 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::prompt_image::test_pictures::{jpeg, png};
 use dure_hub_protocol::prompt_image::{MAX_MEDIA_TYPE_BYTES, MAX_PROMPT_IMAGE_BYTES, write_image};
+use dure_hub_protocol::session_file::{self, released_phone};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 
 /// A writer that saves nothing: it records what reached it and answers a
@@ -468,4 +469,230 @@ fn a_listed_fence_is_the_rows_own_at_the_attached_terminal() {
         listed_fence(&unreadable, &target("workspace", "seated")),
         None
     );
+}
+
+/// This box with one session, `test_hub::descriptor` under `session_id`:
+/// counted for the catalog, never opened, since [`Recorded`] saves without
+/// routing.
+struct OneSession(&'static str);
+
+impl LocalBox for OneSession {
+    fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {
+        unreachable!("the recorded writer opens no session")
+    }
+
+    fn census(&self, _: Duration) -> Result<Vec<SessionDescriptor>, String> {
+        let mut session = crate::test_hub::descriptor();
+        session.session_id = self.0.into();
+        Ok(vec![session])
+    }
+
+    fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
+        None
+    }
+}
+
+/// A hub of this box listing its session `local` and the remote box's two
+/// (`seated`, `unseated`), saving this box's pastes with `pastes` and the
+/// remote box's with `remote`.
+fn listing(
+    local: &'static str,
+    pastes: &Arc<Recorded>,
+    remote: &Arc<PastedBox>,
+) -> crate::server::HubServices {
+    use crate::host::remote_box_tests::sessions_reaching;
+    let mut sessions = sessions_reaching(Arc::clone(remote) as Arc<dyn crate::host::RemoteBoxes>);
+    sessions.local = Arc::new(OneSession(local));
+    crate::server::HubServices::with_gateway(
+        Arc::new(sessions),
+        crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            std::path::PathBuf::new(),
+            std::path::PathBuf::new(),
+        ),
+    )
+    .saving_pastes_with(Arc::clone(pastes) as Arc<dyn SessionPastes>, Arc::default())
+}
+
+/// An older phone's paste of `bytes` as a file called `name`: its answer as
+/// that phone reads it on the wire, and how many bytes were left unread.
+fn paste_file(
+    hub: &crate::server::HubServices,
+    session_id: &str,
+    name: &str,
+    bytes: &[u8],
+) -> (released_phone::Answer, usize) {
+    use base64::Engine as _;
+    let mut sent = Vec::new();
+    session_file::write_file(
+        &mut sent,
+        &session_file::SessionFile {
+            file_name: name.into(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        },
+    )
+    .unwrap();
+    let mut stream = sent.as_slice();
+    let result = receive_file(&mut stream, &hub.served(), DEVICE, session_id);
+    let framed = frame::encode(&result, session_file::MAX_RESULT_BYTES).unwrap();
+    let read = released_phone::read(&mut framed.as_slice())
+        .unwrap_or_else(|| panic!("the released phone reads no answer in {result:?}"));
+    (read, stream.len())
+}
+
+fn saved_at(path: &str) -> released_phone::Answer {
+    released_phone::Answer::Saved { path: path.into() }
+}
+
+fn refusal(answer: &released_phone::Answer) -> &str {
+    match answer {
+        released_phone::Answer::Refused { detail } => detail,
+        released_phone::Answer::Saved { path } => panic!("saved at {path}"),
+    }
+}
+
+/// An older phone names its session by id alone: the picture goes to the
+/// one row of the hub's catalog with that id, on this box or a remote one,
+/// at that row's current terminal, whatever the file was called.
+#[test]
+fn an_older_phones_paste_goes_to_its_listed_session_at_the_current_terminal() {
+    use crate::host::remote_box_tests::REMOTE_BOX;
+    let pastes = Arc::new(Recorded::default());
+    let remote = Arc::new(PastedBox::default());
+    let with = listing("standalone_abc", &pastes, &remote);
+
+    let picture = png(640, 480);
+    let (answer, unread) = paste_file(&with, "standalone_abc", "Screenshot.jpg", &picture);
+    assert_eq!(answer, saved_at("/private/paste/0-pasted-image.png"));
+    assert_eq!(unread, 0);
+    let here = PasteTarget {
+        workspace_id: "workspace_1".into(),
+        session_id: "standalone_abc".into(),
+        expected_terminal_epoch: "terminal_1".into(),
+    };
+    assert_eq!(
+        *pastes.pastes.lock().unwrap(),
+        [(here, PromptImageType::Png, picture)]
+    );
+
+    let picture = jpeg(800, 600);
+    let (answer, _) = paste_file(&with, "seated", "pasted.png", &picture);
+    assert_eq!(answer, saved_at("/tmp/hmux-paste.1/0-pasted-image.png"));
+    let there = PasteTarget {
+        workspace_id: "workspace".into(),
+        session_id: "seated".into(),
+        expected_terminal_epoch: "terminal".into(),
+    };
+    assert_eq!(
+        *remote.pasted.lock().unwrap(),
+        [(REMOTE_BOX.to_string(), there, picture)]
+    );
+}
+
+/// A session the hub does not list once, an id that is none, a hub that
+/// saves no paste and a file that is no picture are refused, the file read
+/// off first, and nothing is saved.
+#[test]
+fn an_older_phones_paste_the_hub_cannot_place_is_refused() {
+    let pastes = Arc::new(Recorded::default());
+    let remote = Arc::new(PastedBox::default());
+    let with = listing("standalone_abc", &pastes, &remote);
+    let picture = png(64, 64);
+
+    for (session_id, expected) in [
+        ("missing", "serves no such session"),
+        ("standalone\nabc", "does not name a valid session"),
+    ] {
+        let (answer, unread) = paste_file(&with, session_id, "pasted.png", &picture);
+        assert!(refusal(&answer).contains(expected), "{answer:?}");
+        assert_eq!(unread, 0);
+    }
+    let (answer, _) = paste_file(&with, "standalone_abc", "notes.txt", b"plain text");
+    assert!(
+        refusal(&answer).contains("PNG, JPEG, GIF or WebP"),
+        "{answer:?}"
+    );
+
+    // The same id on this box and the remote one names no single session.
+    let twice = listing("seated", &pastes, &remote);
+    let (answer, _) = paste_file(&twice, "seated", "pasted.png", &picture);
+    assert!(refusal(&answer).contains("more than once"), "{answer:?}");
+
+    let (answer, _) = paste_file(&hub(None), "standalone_abc", "pasted.png", &picture);
+    assert!(
+        refusal(&answer).contains("cannot receive pasted pictures"),
+        "{answer:?}"
+    );
+
+    assert!(pastes.pastes.lock().unwrap().is_empty());
+    assert!(remote.pasted.lock().unwrap().is_empty());
+}
+
+/// An older phone pastes within the same budget as a newer one, and the
+/// refusal past it is one that phone reads: no code.
+#[test]
+fn an_older_phones_paste_past_its_budget_is_refused_without_a_code() {
+    let pastes = Arc::new(Recorded::default());
+    let with = listing("standalone_abc", &pastes, &Arc::default());
+    let picture = png(64, 64);
+    for _ in 0..PASTE_PACE.burst {
+        let (answer, _) = paste_file(&with, "standalone_abc", "pasted.png", &picture);
+        assert_eq!(answer, saved_at("/private/paste/0-pasted-image.png"));
+    }
+    let (answer, unread) = paste_file(&with, "standalone_abc", "pasted.png", &picture);
+    assert!(refusal(&answer).contains("Try again in"), "{answer:?}");
+    assert_eq!(unread, 0);
+    assert_eq!(
+        pastes.pastes.lock().unwrap().len(),
+        PASTE_PACE.burst as usize
+    );
+}
+
+/// An older phone pastes a file after the greeting, over the hub's own
+/// link, and reads the answer as it reads one; a frame past the file's
+/// bound is refused before it is read, and nothing more is saved.
+#[test]
+fn an_older_phone_pastes_a_file_after_the_greeting() {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let pastes = Arc::new(Recorded::default());
+    let served = Arc::clone(&pastes);
+    let hub = TestHub::start(|services| {
+        let mut sessions =
+            crate::host::remote_box_tests::sessions_reaching(Arc::new(PastedBox::default()));
+        sessions.local = Arc::new(OneSession("standalone_abc"));
+        crate::server::HubServices {
+            source: Arc::new(sessions),
+            ..services
+        }
+        .saving_pastes_with(served, Arc::default())
+    });
+    let ask = || {
+        hub.ask(HubRequest::StageSessionFileV1 {
+            session_id: "standalone_abc".into(),
+        })
+    };
+
+    let picture = png(320, 200);
+    let mut phone = ask();
+    session_file::write_file(
+        &mut phone,
+        &session_file::SessionFile {
+            file_name: "pasted-image.png".into(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(&picture),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        released_phone::read(&mut phone),
+        Some(saved_at("/private/paste/0-pasted-image.png"))
+    );
+
+    let mut phone = ask();
+    let past = u32::try_from(session_file::MAX_FILE_FRAME_BYTES + 1).unwrap();
+    phone.write_all(&past.to_be_bytes()).unwrap();
+    phone.flush().unwrap();
+    let answer = released_phone::read(&mut phone).unwrap();
+    assert!(!refusal(&answer).is_empty());
+    assert_eq!(pastes.pastes.lock().unwrap().len(), 1);
 }

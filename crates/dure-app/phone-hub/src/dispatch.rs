@@ -116,8 +116,9 @@ pub(super) fn serve(
         ),
 
         // Files
+        // The file follows the greeting: read before the answer.
         HubRequest::StageSessionFileV1 { session_id } => {
-            let result = session_file::receive(&mut tls, session_id, hub.files);
+            let result = session_file::receive_file(&mut tls, hub, &device.device_id, &session_id);
             write_staged(&mut tls, &result);
         }
         // The picture follows the greeting: read before the answer.

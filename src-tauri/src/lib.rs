@@ -2327,7 +2327,6 @@ pub fn run() {
             hub::commands::hub_set_sidebar_layout,
             hub::commands::hub_git_status_result,
             hub::commands::hub_file_diff_result,
-            hub::commands::hub_session_file_result,
             hub::commands::hub_remote_file_diff,
             remote_login::remote_login_posture,
             server::cli_request_claim,

@@ -17,7 +17,6 @@ use dure_hub_protocol::session_account::{
     AccountUsage, HubSessionAccountResult, SeparateLimitUsage, SessionAccountChoice,
     SessionAccountOutcome, UsageWindow,
 };
-use dure_hub_protocol::session_file::SessionFileResult;
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{
     GitBranch, GitCommit, GitFileChange, GitReview, GitReviewer, HubFileDiffResult,
@@ -36,7 +35,6 @@ use dure_phone_hub::pairing::OfferGrant;
 use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::{PushService, ServiceInUse};
 use dure_phone_hub::relay_dial;
-use dure_phone_hub::roundtrip::PendingRoundTrips;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
 use dure_phone_hub::server::{GatewayProcess, HubServer, HubServices, HubStatus};
 use dure_phone_hub::session_account::PendingSessionAccount;
@@ -69,7 +67,6 @@ pub struct HubState {
     /// 화면의 패치를 기다리고 있는 왕복들. 목록과 다른 이름 공간이다 —
     /// 겹치면 한 질문의 답이 다른 질문에 붙는다(`roundtrip.rs`).
     pub pending_diff: Arc<PendingFileDiff>,
-    pub pending_file: Arc<PendingRoundTrips<SessionFileResult>>,
     /// Account reads and switches waiting for the screen. Their own namespace,
     /// like every other kind (`roundtrip.rs`).
     pub pending_account: Arc<PendingSessionAccount>,
@@ -123,7 +120,6 @@ fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServic
         Arc::clone(&state.launch),
     )
     .reporting_diffs(screen::round_trip(app, &state.pending_diff))
-    .receiving_files(screen::round_trip(app, &state.pending_file))
     .saving_pastes_with(
         Arc::new(dure_phone_hub::session_file::LocalPastes::new(Arc::new(
             super::desktop_host::ThisDesktop,
@@ -1604,17 +1600,6 @@ impl HubSessionAccountReply {
         result.code = self.code;
         result
     }
-}
-
-/// The screen's answer to a phone's staged file. An unknown `request_id`
-/// returns false, as for [`hub_session_account_result`].
-#[tauri::command]
-pub fn hub_session_file_result(
-    state: tauri::State<'_, HubState>,
-    request_id: String,
-    reply: dure_hub_protocol::session_file::SessionFileResult,
-) -> bool {
-    state.pending_file.settle(&request_id, reply)
 }
 
 /// The push service phone alerts go to now, for Settings → Mobile. None

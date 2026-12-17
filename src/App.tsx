@@ -91,7 +91,6 @@ import {
 import { withdrawMainWindowFacts } from "@/lib/workspace/window/mainWindowMirror";
 import { useStore } from "@/store";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
-import { useHubSessionFile } from "@/components/hub/useHubSessionFile";
 import { useHubFileDiff } from "@/components/hub/useHubFileDiff";
 import { useHubGitStatus } from "@/components/hub/useHubGitStatus";
 import { useFleetHmuxCurrency } from "@/components/hub/useFleetHmuxCurrency";
@@ -189,7 +188,6 @@ export default function App() {
   useHubAgentSetting();
   useHubGitStatus();
   useHubFileDiff();
-  useHubSessionFile();
   useFleetHmuxCurrency();
   useHubResume();
   useHmuxControlPlaneCensus();

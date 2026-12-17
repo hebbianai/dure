@@ -17,7 +17,6 @@ import type { HubFileDiffReply, RemoteFileDiff } from "@/lib/hub/fileDiffBridge"
 import type { HubGitStatusReply, RemoteGitStatus } from "@/lib/hub/gitStatusBridge";
 import type { AgentKind, LaunchTarget } from "@/lib/hub/launchOfferWire";
 import type { HubSessionAccountReply } from "@/lib/hub/sessionAccountWire";
-import type { HubSessionFileReply } from "@/lib/hub/sessionFileBridge";
 import type { SidebarLayout } from "@/lib/hub/sidebarLayout";
 import type { HubStartAgentReply } from "@/lib/hub/startAgentBridge";
 import type { ProvStats } from "@/lib/usage/providerStats";
@@ -711,11 +710,6 @@ export const hubRemoteFileDiff = (
 		path,
 		commit: commit ?? null,
 	});
-
-export const hubSessionFileResult = (
-	requestId: string,
-	reply: HubSessionFileReply,
-) => invoke<boolean>("hub_session_file_result", { requestId, reply });
 
 export const hubFileDiffResult = (requestId: string, reply: HubFileDiffReply) =>
 	invoke<boolean>("hub_file_diff_result", {
