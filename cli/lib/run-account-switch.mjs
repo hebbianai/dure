@@ -4,7 +4,7 @@ import { scheduledUntold } from "./background-work-summary.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
-import { nativeTargetExited } from "./managed-rehost-source-host.mjs";
+import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-host.mjs";
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
@@ -22,9 +22,11 @@ import { PROVIDERS } from "./contracts/provider-catalog.mjs";
  * of retryWhileSourceBusy, plus `onWaiting` and `environment`) an Apply refused
  * because the source is busy is sent again until the backend answers
  * otherwise, and `onWaiting` hears each new reason it waits on, as the event
- * formatAccountSwitchWaiting prints. */
+ * formatAccountSwitchWaiting prints. With `onlyIfEnded` the backend refuses a
+ * source that still runs, idle or not. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
+  onlyIfEnded = false,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -35,14 +37,17 @@ export async function collectRunAccountSwitch({
   // What Apply restarts: a stable source's provider process, which takes the
   // background work it started with it, or a stopped close's retained source.
   const sourceState = closed ? "stopped" : observation.state === "stable" ? "running" : undefined;
+  // A backend that never asked this Agent's Host recorded no conversation. The
+  // switch asks it, and the running session says here which one that will be.
+  const recorded = source?.providerConversationRef ?? await runningConversation({ source, backend, native });
   const base = { agentId: run.agentId, providerId: run.providerId, account: requested,
-    conversationId: closed ? null : source?.providerConversationRef, execution: "not_requested",
+    conversationId: closed ? null : recorded, execution: "not_requested",
     ...(sourceState ? { source: sourceState } : {}) };
   const failure = (code, message) => ({ ...base, ok: false, error: { code, message } });
   if (closed ? observation.projectionContext?.agent?.providerId !== run.providerId
     : observation.state !== "stable" || source.providerId !== run.providerId ||
       !["native_cli", "structured_protocol"].includes(mode) ||
-      typeof source.providerConversationRef !== "string" || !source.providerConversationRef.trim()) {
+      typeof recorded !== "string" || !recorded.trim()) {
     return failure("account_switch_source_unavailable", observation.state === "stable"
       ? "Account switching requires an exact provider conversation, and this runtime has none to preserve."
       : `Account switching requires a stable or stopped runtime. ${agentRuntimeSourceUnavailableReason(observation)}`);
@@ -87,8 +92,8 @@ export async function collectRunAccountSwitch({
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
   const start = ["runtime", "switch", run.agentId, target, "--account", account,
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
-    "--expected-revision", String(sourceRevision), "--idempotency-key", requestId,
-    "--backend", backend.profile.id, "--json"];
+    "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
+    "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
   const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target, ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
@@ -103,10 +108,10 @@ export async function collectRunAccountSwitch({
   // /clear), which a refused try records on its binding, and something else
   // may change its runtime. So before each later try the runtime is read
   // again, and the try goes only to the selection it shows.
-  let conversation = source?.providerConversationRef;
+  let conversation = recorded;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
-    expectedRevision: sourceRevision, requestId,
+    expectedRevision: sourceRevision, requestId, onlyIfEnded,
     resolveBackend: async () => backend, requestBackend,
   });
   // A report for a try that sent nothing; it ends the wait as refused.
@@ -138,6 +143,11 @@ export async function collectRunAccountSwitch({
   if (report.unsent || isSourceBusyRefusal(report.error)) {
     return { ...applied, ok: false, state: "refused", execution: "refused",
       error: withSourceBusyGuidance(report.error, run.providerId, mode) };
+  }
+  // Asked only for an ended source, the backend found none and stopped nothing.
+  if (report.error?.remoteCode === "agent_runtime_source_not_ended") {
+    return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
+      message: `The backend did not find ${run.agentId}'s session ended, so nothing was stopped or switched.` } };
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
@@ -186,6 +196,15 @@ export async function collectRunAccountSwitch({
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
       continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
+}
+
+/** The conversation a running terminal session on this computer names. */
+async function runningConversation({ source, backend, native }) {
+  const terminal = source?.authority?.interactionProfile === "native_cli" ? source.authority.authority : undefined;
+  if (!terminal || !native.command || backend.profile.transport?.kind !== "local") return undefined;
+  const session = await readSourceSession({ ...native, sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
+  return session?.health === "healthy" && session.host_instance_id === terminal.hostInstanceId &&
+    session.terminal_epoch === terminal.terminalEpoch ? session.providerConversationIdentity?.conversation_id : undefined;
 }
 
 const resumeCommand = (agentId, backend) =>

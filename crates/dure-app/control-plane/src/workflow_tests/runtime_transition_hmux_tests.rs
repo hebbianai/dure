@@ -5,6 +5,7 @@ mod delegate_checkout_tests;
 mod native_account_recovery_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
+mod native_conversation_resume_tests;
 mod native_deferred_tests;
 mod native_publication_tests;
 mod native_run_rehost_tests;
@@ -61,6 +62,107 @@ async fn runtime_auto_edit_selection_uses_real_hmux() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-runtime-transition"]
+async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_left_alone() {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    // A provider that exits by itself once it reads a line.
+    write_fixture_executable(
+        root.path().join("codex-fixture"),
+        "#!/bin/sh\nread -r _line\nexit 0\n",
+    );
+    let hmux = RealHmux::install(root, &mut state);
+    let agent_id = AgentIdV1::new("ended-lead").unwrap();
+    let source = launch(&state, &hmux, "ended-lead-source").await;
+    bind_source(&state, &agent_id, &source).await;
+    let original = hmux.session(&source);
+    // Another launch selection stands for another account, so the fixture
+    // needs no account secrets.
+    let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(1),
+        expected_operation_id: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: true,
+        target_execution_profile: None,
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+    };
+    // Idle at its prompt, where a plain switch would stop and replace it.
+    state_reporter::report(
+        &hmux,
+        &source,
+        hmux_client::AgentRuntimeActivity::Waiting,
+        hmux_client::AgentRuntimeAttention::None,
+        true,
+    );
+    let refused = agent_runtime_transition_apply::apply(&state, "resume-running", body.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code, "agent_runtime_source_not_ended",
+        "{refused:?}"
+    );
+    let untouched = hmux.session(&source);
+    assert!(untouched.same_generation(&original));
+    assert_eq!(untouched.lifecycle, hmux_client::SessionLifecycle::Ready);
+    assert_eq!(hmux.requests().len(), 1);
+
+    hmux_client::LocalSessionCatalog::new(&hmux.discovery)
+        .open(&hmux_client::SessionSelector::new(
+            &source.session_id,
+            Some(source.workspace_id.clone()),
+        ))
+        .unwrap()
+        .send_input(b"\r".to_vec())
+        .unwrap();
+    for _ in 0..200 {
+        if hmux.session(&source).lifecycle == hmux_client::SessionLifecycle::Exited {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        hmux.session(&source).lifecycle,
+        hmux_client::SessionLifecycle::Exited
+    );
+    let receipt = agent_runtime_transition_apply::apply(&state, "resume-ended", body.clone())
+        .await
+        .unwrap();
+    let projection = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(projection["selectionRevision"], 2);
+    assert_eq!(projection["providerConversationRef"], CONVERSATION);
+    let current = inspect(&state, &agent_id).await;
+    assert_eq!(current["receipt"]["selectionRevision"], 2);
+    assert_ne!(
+        current["receipt"]["authority"]["authority"]["binding"]["sessionId"],
+        json!(source.session_id)
+    );
+    // The answer to a lost response is the same one, and starts nothing.
+    assert_eq!(
+        agent_runtime_transition_apply::apply(&state, "resume-ended", body)
+            .await
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(hmux.requests().len(), 2);
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-ended-fixture-successor",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 // Exercise the same Preserve admission used by deferred credential switches,
 // with a launch-selection change so the fixture needs no account secrets.
 async fn active_source_waits_for_a_quiescent_preserve_transition(
@@ -84,6 +186,7 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(target),
     };
@@ -203,6 +306,7 @@ async fn no_op_replay_does_not_restart_a_closed_runtime() {
         expected_source_revision: None,
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };
@@ -296,6 +400,7 @@ async fn stopped_close_successor(corrected_target: bool) {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };
@@ -367,6 +472,7 @@ async fn stopped_close_successor(corrected_target: bool) {
     let stale = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
         expected_source_revision: Some(2),
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
+        only_if_ended: false,
         ..body.clone()
     };
     assert_eq!(

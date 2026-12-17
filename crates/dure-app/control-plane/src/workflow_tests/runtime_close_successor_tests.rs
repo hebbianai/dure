@@ -42,6 +42,7 @@ async fn stopped_close_successors_remain_visible_and_replay_without_launching_ag
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };
@@ -178,6 +179,7 @@ async fn removed_close_is_observed_as_removal_and_refuses_an_in_place_restart() 
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };

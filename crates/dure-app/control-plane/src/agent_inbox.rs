@@ -31,9 +31,39 @@ use crate::{
 use agent_orchestration::domain::InteractionSender;
 
 /// The recipient can't receive now: it is stopped, changing runtime, or its
-/// Session exited while the Agent lives on. It may receive again, so the
-/// sender backs off and tries again.
+/// Session exited while the Agent lives on. It may receive again once its
+/// runtime changes, so the sender keeps what it has.
 const RECIPIENT_UNAVAILABLE: &str = "agent_inbox_unavailable";
+
+/// The refusal of a recipient whose runtime has to change first.
+pub(crate) fn recipient_unavailable() -> BackendDispatchError {
+    RECIPIENT_UNAVAILABLE.into()
+}
+
+/// The recipient's Host didn't answer in time. A busy Host or machine misses
+/// that too, so it says nothing of the Session: the sender tries again soon,
+/// and less often the longer it lasts, as it does after a reboot.
+const RECIPIENT_SILENT: &str = "agent_inbox_silent";
+
+/// Why a recipient that may receive again can't now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Away {
+    /// Until its runtime changes.
+    Unavailable,
+    /// Its Host didn't answer.
+    Silent,
+}
+
+impl Away {
+    /// What [`AgentInbox::of`]'s refusal says; `None` for a failed lookup.
+    pub(crate) fn of(error: &BackendDispatchError) -> Option<Self> {
+        match error.code.as_str() {
+            RECIPIENT_UNAVAILABLE => Some(Self::Unavailable),
+            RECIPIENT_SILENT => Some(Self::Silent),
+            _ => None,
+        }
+    }
+}
 
 /// One Message the backend sends to an inbox.
 pub(crate) struct InboxMessage {
@@ -199,6 +229,10 @@ async fn current_session(
     }
     if inspection.lifecycle == "exited" {
         return Ok(None);
+    }
+    // The message path writes only to a Host that answers.
+    if inspection.health != "healthy" {
+        return Err(RECIPIENT_SILENT.into());
     }
     // The message path verifies this exact generation again before writing.
     Ok(Some(WorkflowSessionGenerationV1 {

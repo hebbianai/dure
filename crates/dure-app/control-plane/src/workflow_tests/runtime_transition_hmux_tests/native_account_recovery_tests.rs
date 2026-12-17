@@ -11,12 +11,12 @@ use dure_app::{
 };
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 
-struct NativeRecovery {
-    hmux: RealHmux,
-    state: ServiceState,
-    agent_id: AgentIdV1,
-    source: WorkflowSessionGenerationV1,
-    accounts: Vec<ProviderRecoveryAccountV1>,
+pub(super) struct NativeRecovery {
+    pub(super) hmux: RealHmux,
+    pub(super) state: ServiceState,
+    pub(super) agent_id: AgentIdV1,
+    pub(super) source: WorkflowSessionGenerationV1,
+    pub(super) accounts: Vec<ProviderRecoveryAccountV1>,
     prompts: FakePromptDeliverer,
 }
 
@@ -35,7 +35,7 @@ async fn native_recovery_claiming(key: &str, claimed: Option<&str>) -> NativeRec
 
 /// How the fixture's Agent came to own its terminal on account A.
 #[derive(Clone, Copy)]
-enum Adopted {
+pub(super) enum Adopted {
     /// With the account's generation, as a switch selects it.
     WithItsLogin,
     /// The backend adopted the Host's launch on account A, as it does a
@@ -45,7 +45,7 @@ enum Adopted {
     ByItsIdAlone,
 }
 
-async fn native_recovery_adopted(
+pub(super) async fn native_recovery_adopted(
     key: &str,
     claimed: Option<&str>,
     adopted: Adopted,
@@ -261,7 +261,7 @@ async fn native_attempt(
     }
 }
 
-async fn current_generation(
+pub(super) async fn current_generation(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> WorkflowSessionGenerationV1 {
@@ -307,7 +307,7 @@ async fn continue_after_reset_only(state: &ServiceState, key: &str) {
 
 /// What the app's Codex usage check last recorded for account A: its
 /// five-hour window full until `resets_at_ms`, its weekly window not.
-fn record_full_window(state: &ServiceState, resets_at_ms: i64) {
+pub(super) fn record_full_window(state: &ServiceState, resets_at_ms: i64) {
     let now_s = now_ms().unwrap() / 1000;
     let snapshots = serde_json::json!({"schemaVersion": 1, "snapshots": [{
         "credentialId": "account-a", "capturedAt": now_s - 5, "attemptedAt": now_s - 5,
@@ -882,6 +882,7 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
     };
@@ -1634,6 +1635,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
@@ -1731,6 +1733,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap()),

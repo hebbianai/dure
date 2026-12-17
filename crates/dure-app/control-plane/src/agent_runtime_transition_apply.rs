@@ -74,6 +74,11 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) expected_operation_id: Option<OperationIdV1>,
     #[serde(default)]
     pub(crate) source_stop_policy: AgentRuntimeSourceStopPolicyV1,
+    /// Refuses a source that still runs, idle or not, so continuing an ended
+    /// conversation never stops one. A backend that takes it declares
+    /// `agent_runtime.transition.only_if_ended.v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) only_if_ended: bool,
     #[serde(default)]
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Complete target launch selection; absent inherits the source values.

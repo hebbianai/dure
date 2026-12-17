@@ -79,23 +79,20 @@ impl AgentRuntimeCloseStore for crate::SqliteDomainStore {
 }
 
 /// Agent removal owns a close it attached a removal plan to, and so does a
-/// Dispatch stop that retired the runtime through it.
+/// Dispatch stop that retired the runtime through it: a SQL condition on
+/// `closes`.
+pub(crate) const REMOVAL_OWNS_CLOSE: &str = "(closes.removal_json IS NOT NULL OR EXISTS ( \
+    SELECT 1 FROM agent_dispatch_stops AS stops \
+    WHERE stops.runtime_close_operation_id = closes.operation_id))";
+
 async fn close_owner_on(
     connection: &mut SqliteConnection,
     close_operation_id: &OperationIdV1,
 ) -> Result<AgentRuntimeCloseOwnerV1, DomainStoreErrorV1> {
-    let removal_owned = sqlx::query_scalar::<_, i64>(
-        r#"
-        SELECT EXISTS (
-            SELECT 1
-            FROM agent_dispatch_stops
-            WHERE runtime_close_operation_id = ?1
-        ) OR EXISTS (
-            SELECT 1 FROM agent_runtime_closes
-            WHERE operation_id = ?1 AND removal_json IS NOT NULL
-        )
-        "#,
-    )
+    let removal_owned = sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes \
+         WHERE closes.operation_id = ?1 AND {REMOVAL_OWNS_CLOSE})"
+    )))
     .bind(close_operation_id.as_str())
     .fetch_one(&mut *connection)
     .await

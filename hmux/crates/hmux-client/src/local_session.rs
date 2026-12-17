@@ -106,6 +106,22 @@ impl LocalSession {
         descriptor
     }
 
+    /// The conversation the Host of an exited session verified last. Its record
+    /// keeps it once the Host is gone; an older Host's record has none.
+    pub(crate) fn exited_conversation_identity(
+        &self,
+    ) -> Option<crate::ProviderConversationIdentityDescriptor> {
+        let DiscoveryManifest::Exited(manifest) = &self.manifest else {
+            return None;
+        };
+        manifest
+            .tombstone
+            .provider_conversation_identity
+            .as_deref()
+            .cloned()
+            .map(crate::project_provider_conversation_identity)
+    }
+
     /// Non-secret create identity recorded in the exact Host manifest for a
     /// managed or recovery-created standalone session. Product adapters may
     /// associate resources with this creation; attach capabilities remain opaque.

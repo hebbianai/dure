@@ -14,21 +14,27 @@ pub(crate) struct AgentOperationLocks {
 
 impl AgentOperationLocks {
     pub(crate) async fn acquire(&self, agent_id: &AgentIdV1) -> OwnedMutexGuard<()> {
-        let operation = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            entries.retain(|_, operation| operation.strong_count() > 0);
-            if let Some(operation) = entries.get(agent_id.as_str()).and_then(Weak::upgrade) {
-                operation
-            } else {
-                let operation = Arc::new(Mutex::new(()));
-                entries.insert(agent_id.as_str().into(), Arc::downgrade(&operation));
-                operation
-            }
-        };
-        operation.lock_owned().await
+        self.operation(agent_id).lock_owned().await
+    }
+
+    /// The Agent's lock, or none while another operation holds it.
+    pub(crate) fn try_acquire(&self, agent_id: &AgentIdV1) -> Option<OwnedMutexGuard<()>> {
+        self.operation(agent_id).try_lock_owned().ok()
+    }
+
+    fn operation(&self, agent_id: &AgentIdV1) -> Arc<Mutex<()>> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|_, operation| operation.strong_count() > 0);
+        if let Some(operation) = entries.get(agent_id.as_str()).and_then(Weak::upgrade) {
+            operation
+        } else {
+            let operation = Arc::new(Mutex::new(()));
+            entries.insert(agent_id.as_str().into(), Arc::downgrade(&operation));
+            operation
+        }
     }
 
     pub(crate) async fn acquire_all(

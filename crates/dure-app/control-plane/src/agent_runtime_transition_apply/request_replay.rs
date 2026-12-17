@@ -20,7 +20,7 @@ pub(crate) async fn apply_locked(
             .expected_source_revision
             .is_some_and(|revision| revision < 1)
         || (body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
-            && body.expected_source_revision.is_none())
+            && (body.expected_source_revision.is_none() || body.only_if_ended))
         // Observed-idle intent also needs its complete original native source,
         // carried by the hibernate entry point rather than this profile edit.
         || matches!(body.source_stop_policy, AgentRuntimeSourceStopPolicyV1::PreserveObserved { .. })

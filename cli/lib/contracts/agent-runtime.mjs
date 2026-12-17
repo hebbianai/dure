@@ -267,15 +267,17 @@ function removedSourceReason(value) {
 /** The `dure runs resume --conversation` arguments that continue an Agent's
  * conversation in a new Agent, in the folder the Agent ran in: its project's
  * root folder, or the worktree its workspace names. Claude keeps a
- * conversation per folder, so only that folder can resume it. */
-export function agentConversationResumeArgs(conversationId, projectionContext) {
+ * conversation per folder, so only that folder can resume it. `newAgent` asks
+ * for one although an Agent still has the conversation. */
+export function agentConversationResumeArgs(conversationId, projectionContext, { newAgent = false } = {}) {
   const providerId = projectionContext?.agent?.providerId;
   const project = projectionContext?.project;
   const workspaceRoot = projectionContext?.workspace?.rootPath;
   if (![conversationId, providerId, project?.projectId].every((id) => typeof id === "string" && id.length > 0)) {
     return undefined;
   }
-  return ["runs", "resume", "--conversation", conversationId, "--provider", providerId, "--project", project.projectId,
+  return ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
+    ...(newAgent ? ["--new-agent"] : []), "--project", project.projectId,
     ...(typeof workspaceRoot === "string" && workspaceRoot.length > 0 && workspaceRoot !== project.rootPath
       ? ["--worktree", workspaceRoot]
       : [])];
@@ -367,6 +369,7 @@ export function agentRuntimeTransitionBody({
   expectedSourceRevision,
   expectedOperationId,
   sourceStopPolicy = "preserve",
+  onlyIfEnded = false,
   targetExecutionProfile,
   targetLaunchSelection,
 }) {
@@ -377,6 +380,7 @@ export function agentRuntimeTransitionBody({
     ...(expectedSourceRevision === undefined ? {} : { expectedSourceRevision }),
     ...(expectedOperationId === undefined ? {} : { expectedOperationId }),
     ...(sourceStopPolicy === "preserve" ? {} : { sourceStopPolicy }),
+    ...(onlyIfEnded ? { onlyIfEnded } : {}),
     ...(targetExecutionProfile === undefined ? {} : { targetExecutionProfile }),
     ...(targetLaunchSelection === undefined
       ? {}
