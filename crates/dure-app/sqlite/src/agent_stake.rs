@@ -27,9 +27,10 @@ impl crate::SqliteDomainStore {
     }
 
     /// The Messages from people and agents this Agent has not read: those its
-    /// terminal Session's inbox holds that no read returned, and those that
-    /// wait in its Chat's queue. The Event that enrolled the Session is not a
-    /// Message. Whether the Agent runs makes no difference.
+    /// terminal Session's inbox holds that no read returned, answers to its own
+    /// questions among them, and those that wait in its Chat's queue. The Event
+    /// that enrolled the Session is not a Message. Whether the Agent runs makes
+    /// no difference.
     pub async fn unread_agent_messages(
         &self,
         agent_id: &AgentIdV1,
@@ -44,7 +45,7 @@ impl crate::SqliteDomainStore {
                 JOIN workflow_interaction_events AS event \
                   ON event.authority_key = inbox.authority_key \
                  AND json_extract(event.event_json, '$.target.dispatchId') = inbox.dispatch_id \
-                 AND json_extract(event.event_json, '$.kind.kind') = 'interaction_opened' \
+                 AND json_extract(event.event_json, '$.kind.kind') IN ('interaction_opened', 'decision_answered') \
                 JOIN workflow_interaction_deliveries AS delivery \
                   ON delivery.authority_key = event.authority_key \
                  AND delivery.event_cursor = event.cursor \

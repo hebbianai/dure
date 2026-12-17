@@ -140,8 +140,8 @@ signed in Codex submits the carried prompt itself, so never send it again.
 A Claude Run on such an account ends the same way, but Claude has already read
 the prompt and failed that turn at sign-in (`Not logged in`, `Login reached its
 time limit`). Claude does not retry it: after someone signs in with `/login` in
-the session, send the prompt again, or stop the Run and dispatch it on another
-account.
+the session, send the prompt again, or remove the Agent (`dure remove`) and
+dispatch the Run on another account.
 
 A running Claude agent whose sign-in expires mid-conversation stops the same
 way: `dure ls` shows `signed_out` and `agentRuntimeState.startupGate: "login"`.
@@ -364,8 +364,8 @@ To end an Agent's session and keep the Agent, with its manager, children, unread
 Messages and goal, use `dure stop <agent-name-or-id> --keep --json`;
 `dure runs resume AGENT --confirm-restart` starts it again. To stop an Agent and
 remove it for good, use `dure remove <agent-name-or-id> --yes --json`. Always say
-which you mean: a plain `dure stop` still removes in this release and prints when
-that changes. To change an Agent's account, use `dure runs switch-account` and
+which you mean: a plain `dure stop` still removes until January 2027, when it
+starts to keep the Agent. To change an Agent's account, use `dure runs switch-account` and
 don't stop it.
 
 For a removal, the selected running Dure app routes the stop to the Agent's owning

@@ -5,7 +5,7 @@
 //! and then acting is not one step: it guards against a mistake, not a race.
 use std::collections::BTreeSet;
 
-use dure_app::{AgentGoalStore, AgentIdV1, AgentSpawnJournalStateV1, DomainStore};
+use dure_app::{AgentGoalStore, AgentIdV1, DomainStore};
 use dure_app_sqlite::AgentSpawnListing;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,7 +62,8 @@ pub(super) async fn inspect(
 }
 
 /// How many Agents it manages now, by the rule the Work view follows
-/// ([`manager_of`]), without those that were removed.
+/// ([`manager_of`]), without those that are gone. A worker whose brief waits
+/// behind a first-run question counts: its launch is not finished, but it runs.
 async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, BackendDispatchError> {
     let mut candidates: BTreeSet<AgentIdV1> = state
         .store
@@ -79,12 +80,7 @@ async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, Bac
             AgentSpawnListing::ChildrenOfAgent(manager),
         )
         .await?;
-        candidates.extend(
-            receipts
-                .into_iter()
-                .filter(|receipt| receipt.state == AgentSpawnJournalStateV1::Succeeded)
-                .map(|receipt| receipt.plan.agent_id),
-        );
+        candidates.extend(receipts.into_iter().map(|receipt| receipt.plan.agent_id));
         after = next;
         if after.is_none() {
             break;
@@ -93,7 +89,7 @@ async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, Bac
     let mut managed = 0;
     for agent_id in candidates {
         if manager_of(&state.store, &agent_id).await?.as_ref() == Some(manager)
-            && !removed(state, &agent_id).await?
+            && !gone(state, &agent_id).await?
         {
             managed += 1;
         }
@@ -101,9 +97,15 @@ async fn manages(state: &ServiceState, manager: &AgentIdV1) -> Result<usize, Bac
     Ok(managed)
 }
 
-async fn removed(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, BackendDispatchError> {
-    Ok(matches!(
-        read_from(&state.store, agent_id).await.map_err(failed)?,
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor()
-    ))
+/// Whether the Agent was removed or never got a runtime, as a launch that
+/// failed first leaves it.
+async fn gone(state: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, BackendDispatchError> {
+    Ok(
+        match read_from(&state.store, agent_id).await.map_err(failed)? {
+            AgentRuntimeObservedV1::Unmanaged => true,
+            AgentRuntimeObservedV1::Closed { owner, .. } => !owner.admits_successor(),
+            AgentRuntimeObservedV1::Stable { .. }
+            | AgentRuntimeObservedV1::Transitioning { .. } => false,
+        },
+    )
 }

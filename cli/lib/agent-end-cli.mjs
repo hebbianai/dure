@@ -48,7 +48,7 @@ export async function runAgentEndCommand(command, args, { loadServer, loadRegist
   const request = agentEndRequest(options);
   if (!options.keep && !options.yes && !await confirmed(request.selector, fail)) fail("Nothing was stopped or removed.");
   const report = await collect({ ...request, ...(options.keep ? { keep: true } : {}), appServer: options.keep ? undefined : loadServer(),
-    registry: loadRegistry(), resolveBackend: (placed) => resolveBackend(options.backend ?? placed) });
+    registry: loadRegistry(), backendId: options.backend, resolveBackend: (placed) => resolveBackend(options.backend ?? placed) });
   const output = options.json ? JSON.stringify(report) : format(report, request.selector);
   (options.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
   if (!report.ok) process.exitCode = 1;

@@ -131,10 +131,11 @@ cannot be restarted in place afterwards: `dure runs resume <agent-id>` names its
 conversation for `dure runs resume --conversation`, which continues it in a new
 Agent. Use the exact Agent ID for retries or `project/name` when names repeat.
 
-Always say which of the two you mean: a plain `dure stop` still removes in this
-release, and a later one keeps the Agent; it prints which. Until then it refuses
-an Agent that manages others, has an open goal or has unread Messages, and says
-which. To change an Agent's account, use `dure runs switch-account` and don't
+Always say which of the two you mean: a plain `dure stop` still removes. From
+January 2027, it keeps the Agent. Until then it refuses an Agent that manages
+others, has an open goal or has unread Messages, and says which. Both act on one
+exact Agent: a name that several Agents share, or `--backend` naming another
+backend than the app lists the Agent on, is refused. To change an Agent's account, use `dure runs switch-account` and don't
 stop it.
 The selected Dure app, chosen by `DURE_APP_CHANNEL`, routes each Agent it presents
 to its own backend. A Run the app has not opened, such as a schedule occurrence or

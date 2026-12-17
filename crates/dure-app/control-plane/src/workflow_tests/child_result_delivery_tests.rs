@@ -63,6 +63,17 @@ pub(super) async fn spawn_registered_child(
     state: &ServiceState,
     fields: Value,
 ) -> AgentSpawnJournalReceiptV1 {
+    let receipt = apply_registered_child(state, fields, None).await;
+    assert_eq!(receipt.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    receipt
+}
+
+/// Plans and applies one child's Run, however far its launch gets.
+pub(super) async fn apply_registered_child(
+    state: &ServiceState,
+    fields: Value,
+    prompt: Option<&str>,
+) -> AgentSpawnJournalReceiptV1 {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -75,7 +86,7 @@ pub(super) async fn spawn_registered_child(
         "agentName": "fix-12",
         "interactionPreference": "native_cli",
         "worktree": { "kind": "project_root" },
-        "promptDigest": null,
+        "promptDigest": prompt.map(AgentSpawnPromptDigestV1::sha256),
     });
     for (field, value) in fields.as_object().unwrap() {
         request[field] = value.clone();
@@ -93,10 +104,9 @@ pub(super) async fn spawn_registered_child(
         "operationId": planned.operation_id,
         "planToken": planned.plan.plan_token,
         "expectedLastSequence": planned.last_sequence,
-        "prompt": null,
+        "prompt": prompt,
     });
     let applied = dispatch(state, &wire).await.unwrap();
-    assert_eq!(applied["receipt"]["state"], "succeeded");
     serde_json::from_value(applied["receipt"].clone()).unwrap()
 }
 
@@ -454,7 +464,7 @@ async fn a_terminal_child_is_inspected_again_only_once_the_host_pass_reads_it_ch
 }
 
 /// What the Host reports once the coordinator's Session has exited.
-pub(super) fn exited_parent_session() -> Value {
+fn exited_parent_session() -> Value {
     json!({
         "schema_version": 1,
         "session_id": PARENT_SESSION,

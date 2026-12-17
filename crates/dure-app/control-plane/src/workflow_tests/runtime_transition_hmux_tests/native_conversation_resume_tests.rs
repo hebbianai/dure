@@ -472,8 +472,12 @@ async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again()
         hmux.session(&unseen.session).lifecycle,
         hmux_client::SessionLifecycle::Exited
     );
-    // Asking again after a lost response is the same answer.
+    // Asking again after a lost response is the same answer, and an ended lead
+    // still has its worker to lose.
     assert!(dure(&["stop", lead.as_str(), "--keep"]).await.0);
+    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
+    assert!(!ok, "{refused}");
+    assert_eq!(refused["stake"]["manages"], 1, "{refused}");
     assert_eq!(
         hmux.session(&worker).lifecycle,
         hmux_client::SessionLifecycle::Ready

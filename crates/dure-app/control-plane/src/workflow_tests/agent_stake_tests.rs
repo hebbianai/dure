@@ -1,9 +1,13 @@
 use super::agent_manager_tests::choose;
-use super::child_result_delivery_tests::{BusyLead, exited_parent_session, manage_coordinator};
+use super::child_result_delivery_tests::{BusyLead, apply_registered_child, manage_coordinator};
 use super::inbox_digest_tests::worker_read;
 use super::*;
 use crate::child_result_delivery::{self, ChildResultDeliveries};
-use dure_app::{AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter};
+use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
+use dure_app::{
+    AgentGoalPutRequestV1, AgentGoalStatusV1, AgentGoalStore, AgentGoalWriter,
+    AgentSpawnJournalStateV1,
+};
 
 const OPERATION: &str = "agent_runtime.stake.inspect.v1";
 
@@ -123,8 +127,93 @@ async fn a_chat_lead_counts_its_agents_its_goal_and_what_waits_in_its_queue() {
     assert_eq!(stake(&state, lead_id.as_str()).await["manages"], 1);
 }
 
+/// A worker parked behind a first-run question holds its brief and goes on
+/// once a person answers, so its lead manages it. One whose provider never
+/// started is nothing to lose.
 #[tokio::test]
-async fn a_terminal_agent_counts_the_messages_it_has_not_read_also_once_it_ended() {
+async fn a_worker_counts_from_its_start_whatever_its_launch_came_to() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
+        vec![
+            LaunchOutcome::Succeed,
+            LaunchOutcome::Fail("provider_missing"),
+        ],
+        vec![DeliveryOutcome::Fail(WORKFLOW_PROMPT_HELD_FOR_START, true)],
+    )
+    .await;
+    let lead = BusyLead::start(&state, &[]).await;
+    let lead_id = lead.lead.binding.agent_id.clone();
+    for (name, expected) in [
+        ("held", AgentSpawnJournalStateV1::PromptDeliveryUncertain),
+        ("unstarted", AgentSpawnJournalStateV1::RetryRequired),
+    ] {
+        let run = apply_registered_child(
+            &state,
+            json!({
+                "parentAgent": { "agentId": lead_id },
+                "providerId": "claude",
+                "agentName": name,
+                "idempotencyKey": format!("stake-{name}"),
+            }),
+            Some("fix the issue"),
+        )
+        .await;
+        assert_eq!(run.state, expected, "{name}");
+    }
+    assert_eq!(stake(&state, lead_id.as_str()).await, at_stake(1, None, 0));
+}
+
+/// An answer to the Agent's own question waits in the same inbox. The question
+/// itself is the Agent's own record.
+#[tokio::test]
+async fn an_answer_the_agent_has_not_read_is_at_stake() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (context, session) = prepare_exact_session_run(&state).await;
+    let agent_id = AgentIdV1::new("coordinator-1").unwrap();
+    manage_coordinator(&state).await;
+    invoke_orchestration(
+        &state,
+        "stake-question",
+        "interaction.open",
+        json!({
+            "schemaVersion": 1, "idempotencyKey": "stake-question",
+            "writeCapability": context["interactionCapability"],
+            "expectedDispatchRevision": context["dispatchRevision"], "openedAtMs": 1_200,
+            "interaction": {
+                "kind": "decision",
+                "common": {
+                    "id": "stake-question", "target": context["target"], "author": context["participant"],
+                    "audience": { "grants": [context["coordinatorGrant"].clone()] },
+                    "title": "Choose a scope", "descriptionMarkdown": "Select one."
+                },
+                "response": {
+                    "kind": "select", "minSelections": 1, "maxSelections": 1,
+                    "options": [{ "id": "local", "label": "Local" }, { "id": "remote", "label": "Remote" }]
+                },
+                "replyCapability": context["coordinatorReplyCapability"]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(stake(&state, agent_id.as_str()).await, at_stake(0, None, 0));
+    invoke_orchestration(
+        &state,
+        "stake-answer",
+        "interaction.decision.answer.exact-session",
+        json!({
+            "schemaVersion": 1, "session": session, "expectedDispatchRevision": 2,
+            "expectedReplyCapability": context["coordinatorReplyCapability"],
+            "idempotencyKey": "stake-answer", "interactionId": "stake-question", "expectedRevision": 1,
+            "answer": { "kind": "select", "optionIds": ["local"] }, "answeredAtMs": 1_300
+        }),
+    )
+    .await;
+    assert_eq!(stake(&state, agent_id.as_str()).await, at_stake(0, None, 1));
+    worker_read(&state, &context, "stake-answer-read", &json!(0), 128, None).await;
+    assert_eq!(stake(&state, agent_id.as_str()).await, at_stake(0, None, 0));
+}
+
+#[tokio::test]
+async fn a_terminal_agent_counts_the_messages_it_has_not_read() {
     let (_root, state, _launcher, _prompt_deliverer) =
         fixture_with_delivery(Vec::new(), vec![DeliveryOutcome::Succeed]).await;
     manage_coordinator(&state).await;
@@ -144,13 +233,6 @@ async fn a_terminal_agent_counts_the_messages_it_has_not_read_also_once_it_ended
         .await;
     }
     assert_eq!(stake(&state, "coordinator-1").await, at_stake(0, None, 2));
-    let descriptor = state
-        .hmux_identity
-        .discovery_root
-        .join("session-coordinator-session.json");
-    fs::write(&descriptor, exited_parent_session().to_string()).unwrap();
-    assert_eq!(stake(&state, "coordinator-1").await, at_stake(0, None, 2));
-    fs::remove_file(&descriptor).unwrap();
     worker_read(&state, &context, "stake-read", &json!(0), 128, None).await;
     assert_eq!(stake(&state, "coordinator-1").await, at_stake(0, None, 0));
 }

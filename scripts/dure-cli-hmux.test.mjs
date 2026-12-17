@@ -947,7 +947,7 @@ describe("Dure Hmux IDE CLI", () => {
     const text = await runCli(["hmux", "stop", "--name", "nightly-review", "--yes"], environment);
     expect(text.stdout).toContain("stopped and removed");
     expect(text.stdout).toContain("This backend is too old to say whether the Agent managed others");
-    expect(text.stdout).toContain("on, dure stop keeps the Agent and ends only its session.");
+    expect(text.stdout).toContain("From January 2027, dure stop keeps the Agent. Use dure remove to remove it.");
   });
 
   it("prints stop and remove help without a running app", async () => {
