@@ -21,6 +21,7 @@ import { t } from "@/lib/i18n";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { NO_ROW_PICKS } from "@/lib/ui/rowPicks";
+import { scrollMemory } from "@/lib/ui/scrollMemory";
 import {
 	RESULTS_TODAY_FOLD_KEY,
 	workFoldKey,
@@ -191,6 +192,25 @@ afterEach(() => {
 });
 
 describe("Work list", () => {
+	it("comes back where it was scrolled when it mounts again, though it had no rows at first", () => {
+		scrollMemory.clear();
+		const viewport = () =>
+			document.querySelector<HTMLElement>(
+				'[data-slot="work-list"] [data-slot="scroll-area-viewport"]',
+			) as HTMLElement;
+		useStore.setState({ agents: [] });
+		const first = render(<WorkPane />);
+		act(() => useStore.setState({ agents }));
+		act(() => {
+			viewport().scrollTop = 120;
+			viewport().dispatchEvent(new Event("scroll"));
+		});
+		// The side panel closes, and opens again.
+		first.unmount();
+		render(<WorkPane />);
+		expect(viewport().scrollTop).toBe(120);
+	});
+
 	it("lists each project's top level, each lead open to what it manages while that works, and what needs a person at any depth with its path", () => {
 		render(<WorkPane />);
 		const needsYou = screen.getByRole("region", {
@@ -1698,6 +1718,24 @@ describe("Work main area", () => {
 			});
 			resize(700);
 			expect(scroller().scrollLeft).toBe(0);
+		});
+
+		it("is whole after a toggle when moving a pin brought it whole into view", () => {
+			width = 704;
+			useWorkViewStore.setState({
+				pinned: ["coordinator", "worker", "solo"],
+				selected: "solo",
+			});
+			render(<WorkMain />);
+			// The person scrolls back to the start, which cuts it.
+			act(() => {
+				scroller().scrollLeft = 0;
+				scroller().dispatchEvent(new Event("scroll"));
+			});
+			// Moving a pin past it brings it whole into view, with no scroll.
+			act(() => useWorkViewStore.getState().movePin("worker", 1));
+			resize(500);
+			expect(scroller().scrollLeft).toBe(2 * COLUMN_PX - 500);
 		});
 
 		it("shows the only column from its start", () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { markdownPlainText } from "@/lib/markdown/markdownPlainText";
 
@@ -18,12 +20,32 @@ describe("Markdown as the words it shows", () => {
 		expect(markdownPlainText("``a `b` c``")).toBe("a `b` c");
 	});
 
+	it("drops the marks around a code span with the span kept", () => {
+		expect(markdownPlainText("- **`dure send`** now waits")).toBe(
+			"dure send now waits",
+		);
+		expect(markdownPlainText("See [`foo.ts`](src/foo.ts)")).toBe("See foo.ts");
+		expect(markdownPlainText("**Note:** *a* and _`b`_")).toBe("Note: a and b");
+	});
+
 	it("keeps a * or _ that marks no words", () => {
 		expect(markdownPlainText("Read file_name_here and 2 * 3 * 4")).toBe(
 			"Read file_name_here and 2 * 3 * 4",
 		);
 		expect(markdownPlainText("a**b")).toBe("a**b");
 		expect(markdownPlainText("Escaped \\*stars\\*")).toBe("Escaped *stars*");
+		expect(markdownPlainText("Match src/**/*.ts and **/*.test.ts")).toBe(
+			"Match src/**/*.ts and **/*.test.ts",
+		);
+		expect(markdownPlainText("Set my__private__var")).toBe("Set my__private__var");
+	});
+
+	it("parses on WebKit before 16.4, which the phone runs on: no lookbehind", () => {
+		const source = readFileSync(
+			fileURLToPath(new URL("./markdownPlainText.ts", import.meta.url)),
+			"utf8",
+		);
+		expect(source).not.toMatch(/\(\?<[=!]/u);
 	});
 
 	it("shows a link or an image as its text", () => {

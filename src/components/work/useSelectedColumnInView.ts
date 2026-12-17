@@ -39,12 +39,13 @@ function placementOf(
 export function useSelectedColumnInView(
 	scroller: RefObject<HTMLElement | null>,
 	selected: string | null,
-	columnCount: number,
+	columns: readonly { readonly key: string }[],
 ): void {
 	// Whether the selected column stood whole when the view was last placed,
 	// by the person or here: a width change keeps what it was before.
 	const whole = useRef(false);
-	const alone = columnCount === 1;
+	const alone = columns.length === 1;
+	const order = columns.map((column) => column.key).join("\n");
 
 	// A newly selected agent is brought into view, in a column of its own or
 	// one already pinned.
@@ -55,11 +56,12 @@ export function useSelectedColumnInView(
 		}
 	}, [scroller, selected]);
 
-	// Columns opening or closing beside it move it without a scroll.
+	// Columns opening, closing or moving beside it move it without a scroll:
+	// measured again whenever their order changes.
 	useLayoutEffect(() => {
 		const placed = placementOf(scroller.current, selected);
 		whole.current = !!placed && workColumnWhole(placed.view, placed.column);
-	}, [scroller, selected, columnCount]);
+	}, [scroller, selected, order]);
 
 	useEffect(() => {
 		const element = scroller.current;

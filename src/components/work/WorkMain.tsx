@@ -75,7 +75,7 @@ function WorkDetail({
 }) {
 	const dayStart = useLocalDayTick();
 	const scroller = useRef<HTMLDivElement>(null);
-	useSelectedColumnInView(scroller, selected, columns.length);
+	useSelectedColumnInView(scroller, selected, columns);
 	return (
 		<section
 			data-slot="work-detail"
