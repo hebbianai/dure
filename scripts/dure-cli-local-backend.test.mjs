@@ -26,7 +26,7 @@ import {
   replacementConfirmationForDescriptor,
   replacementIntentForDescriptor,
   replacementIntentForVerifiedDescriptor,
-  sourceStopped,
+  sourceGone,
 } from "../cli/lib/local-backend-replacement.mjs";
 import {
   identityFileAuth,
@@ -670,17 +670,18 @@ describe("replacement control plane commands", () => {
     );
   });
 
-  it("takes a source as stopped only when the control plane proves its generation lock free", () => {
+  it("takes a source as gone only once it is silent and the control plane proves its generation lock free", async () => {
     const root = temporaryRoot();
-    const stopped = (status) =>
-      sourceStopped({
+    const gone = (status, answers = async () => false) =>
+      sourceGone({
+        answers,
         executable: controlPlane(root, status),
         root,
         generation: intent.source.generation,
         environment: process.env,
       });
 
-    expect(stopped(0)).toBe(true);
+    await expect(gone(0)).resolves.toBe(true);
     expect(readFileSync(join(root, "arguments"), "utf8").trim().split("\n")).toEqual([
       "await-generation-stopped",
       "--home",
@@ -690,7 +691,12 @@ describe("replacement control plane commands", () => {
       "--timeout-ms",
       "10000",
     ]);
-    expect(stopped(generationRunning)).toBe(false);
-    expect(stopped(1)).toBe(false);
+    await expect(gone(generationRunning)).resolves.toBe(false);
+    await expect(gone(1)).resolves.toBe(false);
+
+    // A source that keeps answering is never asked about: it has not stopped.
+    rmSync(join(root, "arguments"));
+    await expect(gone(0, async () => true)).resolves.toBe(false);
+    expect(existsSync(join(root, "arguments"))).toBe(false);
   });
 });

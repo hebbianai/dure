@@ -58,12 +58,7 @@ import { localBackendServiceEnvironment } from "./local-backend-environment.mjs"
 import { LocalBackendError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
-import {
-  SERVICE_POLL_MS,
-  startedProcess,
-  untilServiceReady,
-  wait,
-} from "./local-backend-service-wait.mjs";
+import { startedProcess, untilServiceReady } from "./local-backend-service-wait.mjs";
 import {
   activateStagedTarget,
   controlPlaneBuildSequence,
@@ -73,7 +68,7 @@ import {
   localBackendReplacementIntentExists,
   removeLocalBackendReplacementIntent,
   replacementConfirmationForDescriptor,
-  sourceStopped,
+  sourceGone,
 } from "./local-backend-replacement.mjs";
 import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
@@ -757,9 +752,6 @@ function shutdownBody(descriptor, target) {
   };
 }
 
-// A source that still answers has not stopped. One that stopped answering
-// may still run, so only its generation lock proves it gone (#1995); `proof`
-// names this CLI's own control plane to ask.
 async function shutdownOwnedService(descriptor, target, proof) {
   let deliveryError;
   try {
@@ -777,12 +769,8 @@ async function shutdownOwnedService(descriptor, target, proof) {
     if (error instanceof LocalBackendError) throw error;
     deliveryError = error;
   }
-  const deadline = Date.now() + 2_000;
-  do {
-    if (Date.now() >= deadline) fail("local_backend_upgrade_rejected", { cause: deliveryError });
-    await wait(SERVICE_POLL_MS);
-  } while (await pingObservation(descriptor));
-  if (!sourceStopped({ ...proof, generation: descriptor.generation })) {
+  const answers = () => pingObservation(descriptor);
+  if (!(await sourceGone({ ...proof, generation: descriptor.generation, answers }))) {
     fail("local_backend_upgrade_rejected", { cause: deliveryError });
   }
 }
@@ -1107,11 +1095,8 @@ async function confirmActivatedReplacement({
     environment,
   );
   try {
-    await shutdownOwnedService(sourceDescriptor, intent.target, {
-      executable: validateControlPlaneIdentity(controlPlaneIdentity, environment).executablePath,
-      root,
-      environment,
-    });
+    const executable = validateControlPlaneIdentity(controlPlaneIdentity, environment).executablePath;
+    await shutdownOwnedService(sourceDescriptor, intent.target, { executable, root, environment });
   } catch (error) {
     if (await pingObservation(activated)) {
       fail("recovering", { cause: error });
