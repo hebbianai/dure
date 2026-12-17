@@ -112,6 +112,7 @@ async fn native_binding_follows_a_continued_conversation_uses_real_hmux() {
             expected_source_revision: Some(1),
             expected_operation_id: None,
             source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
             target_execution_profile: None,
             target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
                 model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
@@ -315,6 +316,7 @@ async fn ensure_late_conversation(bound_conversation: Option<&str>) {
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),

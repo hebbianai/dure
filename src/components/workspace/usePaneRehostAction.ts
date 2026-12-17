@@ -8,7 +8,10 @@ import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction"
 import { usePaneActions } from "@/components/workspace/usePaneActions";
 import { agentRuntimePaneActionOwnerKey } from "@/lib/agents/agentRuntimePaneAction";
 import { ProviderConversationInputAuthorityError } from "@/lib/agents/providerConversationInputAuthority";
-import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
+import {
+	isConversationHeldElsewhere,
+	ManagedCreateRetrySameError,
+} from "@/lib/hmux/managed/managedCreateResolution";
 import {
 	createManagedRefreshTiming,
 	type ManagedCreateDiagnostics,
@@ -48,6 +51,9 @@ export interface PaneRehostAction {
  * cannot tell a busy store from a source Host that refuses attach, so the
  * backend's detail travels with it. */
 function refreshFailureMessage(error: unknown): string {
+	if (isConversationHeldElsewhere(error)) {
+		return t("terminal.recovery.heldElsewhere");
+	}
 	return error instanceof ManagedCreateRetrySameError
 		? t("workspace.refresh.retryable", { cause: retrySameCause(error) })
 		: t("workspace.refresh.failed", { error: String(error) });

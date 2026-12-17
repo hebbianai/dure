@@ -83,6 +83,7 @@ fn switch_to(
         expected_source_revision: Some(1),
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
     }

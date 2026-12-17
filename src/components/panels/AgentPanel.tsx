@@ -4,6 +4,7 @@ import type { AgentPanelDockProps } from "@/components/panels/agentPanelContract
 import { NativeAgentPanel } from "@/components/panels/NativeAgentPanel";
 import { StructuredAgentPanel } from "@/components/panels/StructuredAgentPanel";
 import { useAgentPanelState } from "@/components/panels/useAgentPanelState";
+import { useFollowConversationInPane } from "@/components/sessions/useFollowConversation";
 import { PaneRehostBoundary } from "@/components/workspace/PaneRehostBoundary";
 import { usePaneStatusCard } from "@/components/workspace/usePaneStatusCard";
 import { t } from "@/lib/i18n";
@@ -20,14 +21,18 @@ export function AgentPanel(props: AgentPanelDockProps) {
 	const historyActionLease = useAgentConversationHistoryActionLease();
 	const statusCard = usePaneStatusCard<HTMLDivElement>();
 	const { agent } = controller;
+	useFollowConversationInPane(agent, props);
 	if (!agent) {
 		return <PanelStatus>{t("common.unavailable")}</PanelStatus>;
 	}
 	return (
 		<PaneRehostBoundary paneId={props.api.id} contentSpeaks={statusCard.shown}>
 			<div ref={statusCard.ref} className="h-full min-h-0">
+				{/* A pane can come to show another Agent; nothing one Agent's view
+				    holds belongs to the next. */}
 				{agent.interactionProfile?.kind === "structured_protocol" ? (
 					<StructuredAgentPanel
+						key={agent.id}
 						agent={agent}
 						historyActionLease={historyActionLease}
 						profile={agent.interactionProfile}
@@ -48,6 +53,7 @@ export function AgentPanel(props: AgentPanelDockProps) {
 					/>
 				) : (
 					<NativeAgentPanel
+						key={agent.id}
 						agent={agent}
 						historyActionLease={historyActionLease}
 						backendManaged={controller.backendManaged}

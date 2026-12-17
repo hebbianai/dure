@@ -166,7 +166,8 @@ function columnFacts(key: string, expected: readonly string[] = []) {
 			),
 			/** The line an ended session shows in place of the composer. */
 			endedLine:
-				conversation?.querySelector('[data-slot="work-ended-session"]')
+				conversation
+					?.querySelector('[data-slot="session-message"] [role="status"]')
 					?.textContent ?? null,
 			/** The space, in CSS pixels, between each answer's last line and
 			 * the next prompt: the transcript's turn rhythm. */

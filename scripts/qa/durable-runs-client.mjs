@@ -142,8 +142,8 @@ try {
   cli("stop", exitedAgentId, "--yes");
 }
 // A Run whose provider exited keeps its record in the app. Continuing its
-// conversation as a new Agent lists that Agent there too, as dure run does,
-// on the same conversation (#2385).
+// conversation in another Agent, which has to be asked for, lists that Agent
+// there too, as dure run does, on the same conversation (#2385).
 const endedLaunch = cli("run", "--project", "durable-runs-qa", "--name", "continued-qa",
   "--worktree", "continued-qa", "crash-after-ready");
 const endedAgentId = endedLaunch.receipt.plan.agentId;
@@ -161,7 +161,7 @@ try {
   const endedWorktree = endedLaunch.receipt.checkoutRegistration.instance.canonicalPath;
   continued = cli("runs", "resume", "--conversation", endedSession,
     "--provider", endedLaunch.receipt.plan.request.providerId, "--project", "durable-runs-qa",
-    "--worktree", endedWorktree, "--name", "continued-qa", "--confirm-restart").conversationResume;
+    "--worktree", endedWorktree, "--name", "continued-qa", "--new-agent", "--confirm-restart").conversationResume;
   assert.equal(continued.state, "completed");
   assert.equal(continued.worktreePath, endedWorktree);
   assert.deepEqual(continued.registration, { state: "registered", agentId: continued.agentId,

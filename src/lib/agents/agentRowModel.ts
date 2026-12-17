@@ -12,6 +12,7 @@ import {
 	readableProgramMessage,
 } from "@/lib/agents/programStatus";
 import type { AgentRelationSummary } from "@/lib/agents/relations/agentRelations";
+import { markdownPlainText } from "@/lib/markdown/markdownPlainText";
 
 /** Why the row is in a list that sorts by attention, as one semantic value.
  * Messages the person's unsent text holds are a reason of their own, with
@@ -303,7 +304,7 @@ function agentRowActivity(
 			...message,
 		};
 	}
-	const prompt = facts.prompt && oneLine(facts.prompt);
+	const prompt = facts.prompt && oneLine(markdownPlainText(facts.prompt));
 	return prompt ? { kind: "asked", text: prompt } : undefined;
 }
 

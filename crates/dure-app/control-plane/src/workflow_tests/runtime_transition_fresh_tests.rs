@@ -346,6 +346,7 @@ async fn exercise_no_recipe_native_source(
             expected_source_revision: discard_requested.then_some(1),
             expected_operation_id: None,
             source_stop_policy,
+            only_if_ended: false,
             target_execution_profile: None,
             target_launch_selection: None,
         },

@@ -42,6 +42,14 @@ pub(super) async fn load_or_admit_with_activation(
             return Err("agent_runtime_transition_conflict".into());
         }
     }
+    // A change under way still holds its source, or already runs its target.
+    if body.only_if_ended
+        && matches!(&observed,
+            crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning { transition, .. }
+                if transition.state != AgentRuntimeTransitionStateV1::RepairRequired)
+    {
+        return Err("agent_runtime_transition_conflict".into());
+    }
     let mut expected_source_revision_checked = false;
     observed = match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
@@ -271,6 +279,9 @@ pub(super) async fn load_or_admit_with_activation(
                     continue;
                 }
                 let inspection = inspected.map_err(|failure| failure.code().to_string())?;
+                if body.only_if_ended && !inspection.is_exited_exact() {
+                    return Err(source_not_ended());
+                }
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
@@ -334,6 +345,9 @@ pub(super) async fn load_or_admit_with_activation(
                 )
             }
             authority => {
+                if body.only_if_ended && !source_already_stopped {
+                    return Err(source_not_ended());
+                }
                 if let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &authority
                     && !source_already_stopped
                     && body.source_stop_policy.requires_idle()
@@ -412,6 +426,12 @@ pub(super) async fn load_or_admit_with_activation(
     }
     .map_err(store_error)?;
     Ok(AdmissionOutcome::Transition(Box::new(admitted)))
+}
+
+/// The source may still run. Nothing was stopped, and the same request can
+/// only be answered differently once it has ended.
+fn source_not_ended() -> crate::BackendDispatchError {
+    crate::BackendDispatchError::terminal("agent_runtime_source_not_ended")
 }
 
 /// Omitted settings resume the admitted target. Explicit settings must name

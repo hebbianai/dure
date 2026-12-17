@@ -11,7 +11,9 @@ import { restoreScroll, scrollMemory } from "@/lib/ui/scrollMemory";
  * not the list the position belongs to. `ready` gates the restore until the
  * list has drawn (a truthy token; a changing one restores again, so a tree
  * whose folders fill in asynchronously catches up). Recording waits for the
- * restore so an empty list's scrollTop 0 never overwrites the saved spot. */
+ * restore so an empty list's scrollTop 0 never overwrites the saved spot, and
+ * starts with it: a list that draws its scroll area only once it has rows
+ * has none to listen to before. */
 export function useSidebarScrollMemory(
 	rootRef: RefObject<HTMLElement | null>,
 	key: string | null,
@@ -42,5 +44,5 @@ export function useSidebarScrollMemory(
 		};
 		viewport.addEventListener("scroll", remember, { passive: true });
 		return () => viewport.removeEventListener("scroll", remember);
-	}, [rootRef, key]);
+	}, [rootRef, key, ready]);
 }

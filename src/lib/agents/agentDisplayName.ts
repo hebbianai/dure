@@ -1,6 +1,6 @@
 import type { Agent } from "@/types";
 
-const MAX_AGENT_DISPLAY_NAME_LENGTH = 120;
+export const MAX_AGENT_DISPLAY_NAME_LENGTH = 120;
 
 export function normalizeAgentDisplayName(
 	canonicalName: string,

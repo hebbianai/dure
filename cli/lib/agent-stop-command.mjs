@@ -17,6 +17,9 @@ export const AGENT_STOP_HELP = `Usage:
 Stop one Agent and remove its registration and panes. Workspaces, worktrees and
 conversation history are preserved, but the Agent cannot restart in place;
 dure runs resume AGENT_ID names its conversation to continue in a new Agent.
+To change an Agent's account, use dure runs switch-account AGENT --account ACCOUNT
+instead, and don't stop it first: that keeps the Agent with its manager, children,
+inbox and goal. dure runs resume --conversation does the same once its session ended.
 Use project/name for ambiguous names.
 The Dure app selected by DURE_APP_CHANNEL routes each Agent it presents to its
 owning backend. A Run the app has not opened, such as a schedule occurrence or a

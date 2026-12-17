@@ -2,6 +2,19 @@ import { hasPositiveAgentRuntimeObservation } from "@/lib/agents/agentRuntimeLiv
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import type { Agent } from "@/types";
 
+/** The backend of an Agent on this computer. One the app launched itself
+ * records none: it is the app's own. */
+function localBackendProfileId(agent: Agent): string {
+	const binding = agent.runtimeBinding;
+	return (
+		(binding?.runtime === "hmux_managed_v1"
+			? binding.backendProfileId
+			: undefined) ??
+		agent.canonicalSpawn?.backendProfileId ??
+		"local"
+	);
+}
+
 /** Saved references are review candidates, not proof of concurrent writers or
  * shared provider history directories. Hmux still owns runtime admission. */
 export function conversationRegistrationPeers(
@@ -19,8 +32,7 @@ export function conversationRegistrationPeers(
 		return [];
 	const conversationId = managedConversationId(agent);
 	if (!conversationId) return [];
-	const backendProfileId =
-		binding.backendProfileId ?? agent.canonicalSpawn?.backendProfileId;
+	const backendProfileId = localBackendProfileId(agent);
 	return agents.filter((candidate) => {
 		const other = candidate.runtimeBinding;
 		return (
@@ -29,8 +41,7 @@ export function conversationRegistrationPeers(
 			candidate.interactionProfile?.kind !== "structured_protocol" &&
 			other?.runtime === "hmux_managed_v1" &&
 			other.source === "local" &&
-			(other.backendProfileId ?? candidate.canonicalSpawn?.backendProfileId) ===
-				backendProfileId &&
+			localBackendProfileId(candidate) === backendProfileId &&
 			(other.workspaceId !== binding.workspaceId ||
 				other.sessionId !== binding.sessionId) &&
 			managedConversationId(candidate) === conversationId

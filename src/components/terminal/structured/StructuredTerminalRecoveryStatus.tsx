@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { CopyFailureDetailsButton } from "@/components/common/FailureDetails";
+import { ContinuationSentence } from "@/components/sessions/ContinuationSentence";
 import {
 	SessionMessage,
 	type SessionMessagePlacement,
@@ -80,6 +81,7 @@ export function StructuredTerminalRecoveryStatus({
 	const startsFresh = attachRecovery?.intent === "start_fresh";
 	const reconnects = attachRecovery?.intent === "reconnect";
 	const continuation = attachRecovery?.continuation;
+	const checking = attachRecovery?.checkingContinuation === true;
 	const rehosting = usePaneActionPending(paneId ?? "", "rehost");
 	const replacing = rehosting || attachRecovery?.transitioning === true;
 	const recoveryVisible = Boolean(!replacing && error && attachRecovery);
@@ -89,6 +91,8 @@ export function StructuredTerminalRecoveryStatus({
 		attachRecovery?.automatic &&
 			!signInRequired &&
 			!continuation &&
+			!checking &&
+			!attachRecovery.heldElsewhere &&
 			resumeState === "idle" &&
 			(worktreePath === undefined ||
 				worktreeStatus === "present" ||
@@ -132,7 +136,8 @@ export function StructuredTerminalRecoveryStatus({
 		setResumeState("resuming");
 		setActionFailure(undefined);
 		// The owning transport or runtime clears this presentation after success.
-		// A refused action keeps its details and remains available for retry.
+		// A refused action keeps its details. It remains available while a retry
+		// can work: not once another live session holds the conversation.
 		try {
 			return await attachRecovery.resume();
 		} catch (cause) {
@@ -179,23 +184,21 @@ export function StructuredTerminalRecoveryStatus({
 	const signInRecovery = signInVisible ? attachRecovery?.signIn : undefined;
 	const signInAction = signInRecovery?.signIn;
 	const switchAccountAction = signInRecovery?.switchAccount;
+	const heldElsewhere =
+		attachRecovery?.heldElsewhere === true ||
+		(resumeState === "failed" && actionFailure?.heldElsewhere === true);
+	const close = attachRecovery?.close;
 	// Each button's exact handler doubles as the pane's named action so UI and
 	// `dure client pane act` stay one authority with honest action semantics.
-	const actions: readonly SessionRecoveryAction[] = continuation
-		? [
-				{
-					name: "show_agent",
-					label: (
-						<span className="max-w-60 truncate">
-							{t("terminal.recovery.showAgent", {
-								name: continuation.agentName,
-							})}
-						</span>
-					),
-					run: async () => continuation.show(),
-				},
-			]
-		: [
+	// Only what can work now is offered: no session is resumed while another
+	// one holds its conversation, or before that is known.
+	const actions: readonly SessionRecoveryAction[] = checking || continuation
+		? []
+		: heldElsewhere
+			? close
+				? [{ name: "close", label: t("common.close"), run: async () => close() }]
+				: []
+			: [
 				...(worktreeMissing
 					? [
 							{
@@ -246,7 +249,13 @@ export function StructuredTerminalRecoveryStatus({
 			...(attachRecovery?.context ? { context: attachRecovery.context } : {}),
 			actions:
 				recoveryVisible && !recovering
-					? Object.fromEntries(actions.map(({ name, run }) => [name, run]))
+					? {
+							...Object.fromEntries(actions.map(({ name, run }) => [name, run])),
+							// The sentence's own name is this action's control.
+							...(continuation
+								? { show_agent: async () => continuation.show() }
+								: {}),
+						}
 					: {},
 		} : undefined,
 	);
@@ -266,6 +275,16 @@ export function StructuredTerminalRecoveryStatus({
 		autoResumeAttemptedRef.current = true;
 		void recoveryAction().catch(() => {});
 	}, [error, automaticResumeReady, recoveryAction, replacing]);
+
+	// What is known about who holds the conversation replaces what the last
+	// refusal said. When that session ends, the pane can resume again.
+	const answered =
+		continuation !== undefined || attachRecovery?.heldElsewhere === true;
+	useEffect(() => {
+		if (!answered) return;
+		setResumeState("idle");
+		setActionFailure(undefined);
+	}, [answered]);
 
 	const errorDetails = [
 		attachRecovery?.context,
@@ -327,10 +346,17 @@ export function StructuredTerminalRecoveryStatus({
 				worktreeMissing,
 				signInRequired: signInVisible,
 			})}
-			failure={
-				resumeState === "failed" && !continuation
-					? t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
-					: undefined
+			instead={
+				continuation ? (
+					<ContinuationSentence
+						name={continuation.agentName}
+						onShow={continuation.show}
+					/>
+				) : heldElsewhere ? (
+					t("terminal.recovery.heldElsewhere")
+				) : resumeState === "failed" ? (
+					t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
+				) : undefined
 			}
 		/>
 	);

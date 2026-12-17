@@ -27,7 +27,6 @@ export const work: Record<string, string> = {
 	"work.detail.removed": "Cet agent a été supprimé.",
 	"work.conversation.label": "Conversation",
 	"work.conversation.none": "Aucun enregistrement de conversation à afficher ici.",
-	"work.conversation.ended": "Cette session est terminée",
 	"work.backgroundWork.failed": "{n} en échec",
 	"work.backgroundWork.stopped": "{n} arrêté(s)",
 	"work.backgroundWork.done": "{n} terminé(s)",

@@ -2,6 +2,8 @@ export const sessions: Record<string, string> = {
 	"sessions.recent.empty": "Aucune session d’agent pour le moment",
 	"sessions.duplicates.notice": "Cette conversation est aussi en cours dans {names}.",
 	"sessions.duplicates.runningIn": "Aussi en cours dans {names}",
+	"sessions.continued.onAccount": "Poursuivie sur le compte {account}",
+	"sessions.continued.onDefaultAccount": "Poursuivie sur le compte par défaut",
 	"sessions.duplicates.review": "Examiner les conversations",
 	"sessions.duplicates.repairEffect": "Choisissez une conversation précise ou démarrez-en une nouvelle dans ce panneau. Chaque action remplace sa session actuelle ; l’historique enregistré est conservé.",
 	"sessions.actions.copyConversationId": "Copier l’ID de conversation",

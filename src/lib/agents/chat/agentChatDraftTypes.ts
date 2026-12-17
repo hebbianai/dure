@@ -94,6 +94,13 @@ export interface AgentChatDraftStoreSlice {
 		identity: AgentChatDraftIdentity,
 		update: (current: AgentChatDraft) => AgentChatDraft,
 	): void;
+	/** Hands everything an Agent's composers hold unsent to another Agent's
+	 * composer, above what that one already holds. Nothing is sent. A draft
+	 * that is moving between windows stays with its move. */
+	handOverChatDrafts(
+		fromAgentId: string,
+		to: AgentChatDraftIdentity,
+	): void;
 }
 
 export type AgentChatDraftRecoveryIntent = "finish" | "cancel";

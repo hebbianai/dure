@@ -5,7 +5,7 @@ import { useAgentChatSession } from "@/components/agents/chat/useAgentChatSessio
 import { StructuredAgentView } from "@/components/panels/StructuredAgentView";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  type ReactNode,
+  type ComponentProps,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,12 +14,21 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
+import { useFollowNewConversation } from "@/components/sessions/useFollowConversation";
+import { SessionRegion } from "@/components/terminal/SessionRegion";
+import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { NativeAgentToolbar } from "@/components/panels/NativeAgentToolbar";
 import {
   useAgentSessionWindowChatRuntime,
   useAgentSessionWindowToolbarRuntime,
 } from "@/components/workspace/useAgentSessionWindowToolbarRuntime";
+import {
+  isAgentOpenElsewhere,
+  useAgentSessionWindowRecovery,
+  useShownAgentId,
+} from "@/components/workspace/useAgentSessionWindowConversation";
 import {
   SecondaryWindowShell,
   useSecondaryWindowBoot,
@@ -87,7 +96,7 @@ import type { Agent } from "@/types";
  * 남는다.
  */
 export function AgentSessionWindowRoot({
-  agentId,
+  agentId: openedFor,
   sourceWindowLabel = "main",
   sourcePaneOwnerId,
   windowFocusProbe,
@@ -105,6 +114,16 @@ export function AgentSessionWindowRoot({
   const fullscreen = useWindowShellShape();
   useNativeShellGlass(fullscreen, useResolvedDark());
   useNativeTrafficLightDrop(fullscreen);
+  const [toolbarSource, setToolbarSource] = useState<AgentSessionSource>(() => ({
+    windowLabel: normalizeAgentSessionSourceWindowLabel(sourceWindowLabel),
+    paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
+  }));
+  const sourceRef = useRef(toolbarSource);
+  const moveToSource = useCallback((source: AgentSessionSource) => {
+    sourceRef.current = source;
+    setToolbarSource(source);
+  }, []);
+  const [agentId, showAgentId] = useShownAgentId(openedFor, moveToSource);
   const storedAgent = useStore((state) =>
     state.agents.find((candidate) => candidate.id === agentId),
   );
@@ -126,10 +145,6 @@ export function AgentSessionWindowRoot({
     ? { workspaceId: binding.workspaceId, sessionId: binding.sessionId }
     : undefined;
   const [closing, setClosing] = useState(false);
-  const [toolbarSource, setToolbarSource] = useState<AgentSessionSource>(() => ({
-    windowLabel: normalizeAgentSessionSourceWindowLabel(sourceWindowLabel),
-    paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
-  }));
   // The source pane hands its presentation over only once this window shows
   // the same runtime generation: the terminal's first geometry, or the Chat's
   // first page.
@@ -141,10 +156,6 @@ export function AgentSessionWindowRoot({
   );
   const closeReturnSourceRef = useRef<AgentSessionSource | undefined>(undefined);
   const disposedRef = useRef(false);
-  const sourceRef = useRef<AgentSessionSource>({
-    windowLabel: normalizeAgentSessionSourceWindowLabel(sourceWindowLabel),
-    paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
-  });
 
   useLayoutEffect(() => {
     if (!structuredBinding) return;
@@ -200,9 +211,8 @@ export function AgentSessionWindowRoot({
       windowLabel: normalizeAgentSessionSourceWindowLabel(sourceWindowLabel),
       paneOwnerId: normalizeAgentSessionSourcePaneOwnerId(sourcePaneOwnerId),
     };
-    sourceRef.current = source;
-    setToolbarSource(source);
-  }, [sourcePaneOwnerId, sourceWindowLabel]);
+    moveToSource(source);
+  }, [moveToSource, sourcePaneOwnerId, sourceWindowLabel]);
 
   useEffect(() => {
     if (!largeViewAvailable) return;
@@ -214,10 +224,9 @@ export function AgentSessionWindowRoot({
     () =>
       subscribeAgentSessionSource(agentId, (source) => {
         setAgentSessionSourceOpen(agentId, sourceRef.current, false);
-        sourceRef.current = source;
-        setToolbarSource(source);
+        moveToSource(source);
       }),
-    [agentId],
+    [agentId, moveToSource],
   );
 
   useEffect(() => {
@@ -380,23 +389,16 @@ export function AgentSessionWindowRoot({
           onReady={onChatReady}
         />
       ) : agent && binding && !closing ? (
-        <AgentSessionWindowPresentation
+        <AgentSessionWindowTerminal
+          key={agent.id}
           agent={agent}
           binding={binding}
           source={toolbarSource}
-        >
-          <TerminalView
-            sessionId={binding.sessionId}
-            providerHint={agent.provider}
-            surfaceId={`agent-session:${agentId}`}
-            kind={agent.sessionKind}
-            binding={binding}
-            runtimeWorkingDirectory={agent.worktreePath}
-            windowFocusProbe={windowFocusProbe}
-            onGeometryObserved={onGeometryObserved}
-            onStructuredSurfaceRetirement={onStructuredSurfaceRetirement}
-          />
-        </AgentSessionWindowPresentation>
+          onFollow={showAgentId}
+          windowFocusProbe={windowFocusProbe}
+          onGeometryObserved={onGeometryObserved}
+          onStructuredSurfaceRetirement={onStructuredSurfaceRetirement}
+        />
       ) : (
         <div className="relative min-h-0 flex-1">
           <PanelStatus>
@@ -440,26 +442,69 @@ function AgentSessionWindowHeading({
 }
 
 /** The Agent's one toolbar and its response view, both driven by the source
- * pane's runtime through the same View port. */
-function AgentSessionWindowPresentation({
+ * pane's runtime through the same View port. When its session ended, the
+ * window says so and what goes on as the pane does, or follows the
+ * conversation to the Agent it went on in. */
+function AgentSessionWindowTerminal({
   agent,
   binding,
   source,
-  children,
+  onFollow,
+  ...terminal
 }: {
   agent: Agent;
   binding: TerminalPaneBindingV1;
   source: AgentSessionSource;
-  children: ReactNode;
-}) {
+  onFollow(agentId: string): void;
+} & Pick<
+  ComponentProps<typeof TerminalView>,
+  "windowFocusProbe" | "onGeometryObserved" | "onStructuredSurfaceRetirement"
+>) {
   const runtime = useAgentSessionWindowToolbarRuntime(agent, source);
+  const { ended, recovery, signInRequired } = useAgentSessionWindowRecovery(
+    agent,
+    source,
+  );
+  // The terminal says it when it was attached to the session that ended.
+  const [terminalSpeaks, setTerminalSpeaks] = useState(false);
+  useFollowNewConversation(
+    agent,
+    useCallback(
+      (next: string) => {
+        if (isAgentOpenElsewhere(next, source)) return false;
+        onFollow(next);
+        return true;
+      },
+      [source, onFollow],
+    ),
+  );
   return (
     <>
       <NativeAgentToolbar agent={agent} binding={binding} runtime={runtime} />
       <div className="relative min-h-0 flex-1">
-        <NativeAgentResponseView agent={agent} setView={runtime.view.setView}>
-          {children}
-        </NativeAgentResponseView>
+        <SessionRegion>
+          <NativeAgentResponseView agent={agent} setView={runtime.view.setView}>
+            <TerminalView
+              sessionId={binding.sessionId}
+              providerHint={agent.provider}
+              surfaceId={`agent-session:${agent.id}`}
+              kind={agent.sessionKind}
+              binding={binding}
+              runtimeWorkingDirectory={agent.worktreePath}
+              attachRecovery={recovery}
+              onAttachRecoveryPresentationChange={setTerminalSpeaks}
+              {...terminal}
+            />
+          </NativeAgentResponseView>
+          {ended && !terminalSpeaks && (
+            <StructuredTerminalRecoveryStatus
+              error="session_exited"
+              attachRecovery={recovery}
+              signInRequired={signInRequired}
+            />
+          )}
+          <ContinuedConversationNote agent={agent} />
+        </SessionRegion>
       </div>
     </>
   );

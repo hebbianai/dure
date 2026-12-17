@@ -144,6 +144,7 @@ pub(crate) async fn hibernate(
         expected_source_revision: Some(body.expected_source_revision),
         expected_operation_id: None,
         source_stop_policy,
+        only_if_ended: false,
         target_interaction_profile: source.interaction_profile,
         target_execution_profile,
         target_launch_selection: None,

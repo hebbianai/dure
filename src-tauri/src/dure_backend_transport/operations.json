@@ -74,6 +74,7 @@
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
 	"local": {
+		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
 		"client_link.consent.ask": "client_link.v1",
 		"client_link.consent.put": "client_link.v1",
 		"client_link.consent.remove": "client_link.v1",

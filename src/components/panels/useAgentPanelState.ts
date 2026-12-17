@@ -5,7 +5,8 @@
 import { useCallback, useRef, useState } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
 import { useStructuredAgentRuntimeInvalidation } from "@/components/panels/useStructuredAgentRuntimeInvalidation";
-import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
+import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
@@ -26,8 +27,6 @@ import {
 	transitionAgentRuntime,
 } from "@/lib/agents/agentRuntimeTransitionAction";
 import type { DureAgentRuntimeSourceStopPolicyV1 } from "@/lib/ipc/dureAgentRuntime";
-import { isHmuxSignInFailure } from "@/lib/hmux/failure/sessionFailure";
-import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { sameDureBackendRouteAuthority } from "@/lib/ipc/dureBackendRoute";
 import {
 	applyDeferredCredentialSwitchNow,
@@ -350,20 +349,8 @@ export function useNativeAgentPanelState(agent: Agent) {
 	const project = useStore((state) =>
 		state.projects.find((candidate) => candidate.id === agent.projectId),
 	);
-	const binding = agent.runtimeBinding;
-	// The runtime's typed failure for this exact session generation: its
-	// provider exited at the sign-in screen. Never read from terminal output.
-	const exitedAtSignIn = useStore((state) =>
-		binding?.runtime === "hmux_managed_v1"
-			? isHmuxSignInFailure(
-					state.hmuxSessionMetadata[
-						hmuxSessionMetadataKey(binding.workspaceId, binding.sessionId)
-					]?.failure,
-				)
-			: false,
-	);
-	// The running Agent that continues this conversation, if any.
-	const continuation = useRunningConversationPeers(agent)[0];
+	const exitedAtSignIn = useExitedAtSignIn(agent);
+	const continuation = useConversationContinuation(agent);
 	return {
 		agentCwd,
 		terminalTitle,

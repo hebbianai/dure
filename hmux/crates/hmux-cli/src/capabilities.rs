@@ -1,8 +1,9 @@
 //! Stable capability identifiers this CLI publishes for automation.
 
 use crate::{
-    CLI_BUILD_ID, exact_probe_batch, managed_rehost_execution, managed_rehost_identity,
-    managed_rehost_observation, runtime_status, semantic_input, semantic_keys,
+    CLI_BUILD_ID, conversation_sessions, exact_probe_batch, managed_rehost_execution,
+    managed_rehost_identity, managed_rehost_observation, runtime_status, semantic_input,
+    semantic_keys,
 };
 #[cfg(unix)]
 use crate::{build_prune, standalone_create_operation};
@@ -41,6 +42,7 @@ pub(crate) const CLI_CAPABILITIES: &[&str] = &[
     managed_rehost_execution::RECONCILE_CAPABILITY,
     managed_rehost_execution::START_CAPABILITY,
     managed_rehost_execution::HOST_ABSENT_START_CAPABILITY,
+    conversation_sessions::CAPABILITY,
     managed_rehost_execution::REPLACEMENT_START_CAPABILITY,
     managed_rehost_identity::CAPABILITY,
     "semantic_command_input_v1",
@@ -136,6 +138,7 @@ mod tests {
             "managed_rehost_operation_reconcile_v1",
             "managed_rehost_operation_start_v1",
             "managed_rehost_host_absent_start_v1",
+            "conversation_sessions_v1",
             "managed_rehost_replacement_start_v1",
             "managed_rehost_operation_source_lookup_v1",
             "semantic_command_input_v1",

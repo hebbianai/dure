@@ -215,6 +215,38 @@ describe("needsYou", () => {
 		expect(cardsOf([session("crashed", "exited", { ready: false, failure: exitOf("crashed") })], false)).toEqual([]);
 	});
 
+	/** #2014: a session on one of the computer's servers carries that
+	 * server's exit record the same way, and a server whose `hmux` predates
+	 * it sends none, which leaves the row as it was. */
+	it("lists an agent on a server that exited on its own, and nothing for a server that sent no record", () => {
+		const onServer = (id: string, patch: Partial<HubProbeSession> = {}): HubProbeSession => ({
+			...session(id, "exited", {
+				ready: false,
+				lifecycle: "exited",
+				box_id: "build-box",
+				box_label: "Build box",
+				conversation: false,
+				approval_answer: false,
+				...patch,
+			}),
+			// The computer's screen draws no state for a server's session.
+			presentation: undefined,
+		});
+		const cards = cardsOf([
+			onServer("crashed", { failure: exitOf("crashed") }),
+			onServer("signed-out", { failure: exitOf("signed-out", "provider_exited_at_sign_in") }),
+			onServer("older-server"),
+		]);
+		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind])).toEqual([
+			["crashed", "unexpected_exit"],
+			["signed-out", "sign_in_exit"],
+		]);
+		expect(cards[0].view).toMatchObject({ kind: "ssh", hostId: "build-box", hostLabel: "Build box" });
+		// Where the person acts: the server, by the name the row's machine has.
+		expect(cards.map((card) => card.server)).toEqual(["Build box", "Build box"]);
+		expect(cardsOf([session("crashed", "exited", { ready: false, failure: exitOf("crashed") })])[0].server).toBeUndefined();
+	});
+
 	it("leaves out agents that cannot be opened now", () => {
 		expect(cardsOf([session("gone", "blocked", { ready: false })])).toEqual([]);
 		expect(cardsOf([session("offline", "blocked")], false)).toEqual([]);
@@ -548,6 +580,43 @@ describe("the Needs you section on home", () => {
 			}),
 		]);
 		expect(document.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.signInExit"));
+	});
+
+	/** #2014: the person signs in again where the agent runs, so a server's
+	 * agent names the server; one on the computer keeps the computer's words,
+	 * and an exit that needs no sign-in reads the same on both. */
+	it.each([
+		["en", "Exited at sign-in. Sign in again on Build box"],
+		["ko", "로그인 화면에서 종료됨. Build box에서 다시 로그인하세요"],
+	] as const)("names the server an agent signs in again on, in %s", (language, words) => {
+		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
+		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
+		const onServer = (code: string): Partial<HubProbeSession> => ({
+			ready: false,
+			lifecycle: "exited",
+			terminal_epoch: "epoch-gone",
+			box_id: "build-box",
+			box_label: "Build box",
+			failure: exit(code),
+		});
+		try {
+			draw([
+				session("server-signed-out", "exited", onServer("provider_exited_at_sign_in")),
+				session("server-crashed", "exited", onServer("provider_exited")),
+				session("signed-out", "exited", {
+					ready: false,
+					terminal_epoch: "epoch-gone",
+					failure: exit("provider_exited_at_sign_in"),
+				}),
+			]);
+			const ask = (id: string) =>
+				document.querySelector(`[data-needs-you="${id}"] .needs-you__ask`)?.textContent;
+			expect(ask("server-signed-out")).toBe(words);
+			expect(ask("server-crashed")).toBe(t("home.needsYou.unexpectedExit"));
+			expect(ask("signed-out")).toBe(t("home.needsYou.signInExit"));
+		} finally {
+			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
+		}
 	});
 
 	it("holds the buttons while an answer is out, names a refusal, and leaves once one landed", () => {

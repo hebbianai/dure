@@ -14,10 +14,7 @@ const everywhere = (text: string): SessionRecoveryCopy => ({
 });
 
 export function sessionRecoveryCopy(
-	recovery: Pick<
-		TerminalAttachRecovery,
-		"intent" | "worktree" | "signIn" | "continuation"
-	>,
+	recovery: Pick<TerminalAttachRecovery, "intent" | "worktree" | "signIn">,
 	found: {
 		/** The recorded checkout is gone. */
 		readonly worktreeMissing: boolean;
@@ -41,13 +38,6 @@ export function sessionRecoveryCopy(
 				: t("terminal.recovery.signInBodyUnnamed"),
 			card: t("terminal.recovery.signInTitle"),
 		};
-	}
-	if (recovery.continuation) {
-		return everywhere(
-			t("terminal.recovery.continuesBody", {
-				name: recovery.continuation.agentName,
-			}),
-		);
 	}
 	if (recovery.intent === "reconnect") {
 		return everywhere(t("terminal.failure.connection"));

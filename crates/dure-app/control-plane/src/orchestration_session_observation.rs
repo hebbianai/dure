@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 
 pub(super) async fn verify_exact_orchestration_session(
     state: &ServiceState,
@@ -32,8 +33,68 @@ pub(super) async fn verify_exact_orchestration_session(
     if hmux.provider_id != session.provider_id.as_str() {
         return Err(stale_generation("hmux_provider_mismatch"));
     }
+    record_named_conversation(state, session, &hmux).await;
     Ok(())
 }
+
+/// Records the conversation an exact Host names on the Agent bound to it
+/// (#2385). A terminal Agent's binding otherwise learns it only when the app
+/// or a runtime change asks, which never happens for a Run no app shows, and
+/// once its session ended nothing can say it any more. Enrolling a Session and
+/// every Message to it look at the Host anyway, so they record what it says.
+/// Neither depends on it: an Agent another operation is changing or stopped,
+/// or a write that fails, is left for the next look.
+async fn record_named_conversation(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+    hmux: &HmuxSessionInspection,
+) {
+    if hmux.provider_conversation_identity.is_none() || !state.is_mutation_authority() {
+        return;
+    }
+    let Some(owners) = agent_runtime_session_lookup::session_owners(
+        state,
+        &session.session_id,
+        Some(&session.workspace_id),
+        MAX_RECORDED_OWNERS,
+    )
+    .await
+    else {
+        return;
+    };
+    for authority in owners {
+        let bound = WorkflowSessionGenerationV1::from_checkpoint_authority(
+            &authority,
+            &session.provider_id,
+        );
+        if bound != *session {
+            continue;
+        }
+        let Some(_guard) = state
+            .agent_operations
+            .try_acquire(&authority.binding.agent_id)
+        else {
+            continue;
+        };
+        // A close or a transition froze the source it read, conversation
+        // included, and compares the binding with it later.
+        if !matches!(
+            agent_runtime_projection::read_locked(state, &authority.binding.agent_id).await,
+            Ok(AgentRuntimeObservedV1::Stable { .. } | AgentRuntimeObservedV1::Unmanaged)
+        ) {
+            continue;
+        }
+        // The write compares with the authority read above, so one that moved
+        // before the lock was taken is refused there.
+        let _ = agent_runtime_transition_apply::record_native_provider_conversation(
+            state, authority, hmux,
+        )
+        .await;
+    }
+}
+
+/// A Session has one owner per exact generation; more are legacy duplicates.
+const MAX_RECORDED_OWNERS: u32 = 8;
 
 /// Hmux retains an exact tombstone for a retired generation. After a restart
 /// or account switch, a process still carrying that generation (for example a

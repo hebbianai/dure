@@ -361,7 +361,9 @@ the tracking issue still shows that item as in progress.
   for flags. Report the mismatch instead of inventing spellings.
 
 Never `/exit`, kill a PID or delete a worktree to "clean up"; `dure stop` is
-the lifecycle command, and it is optional.
+the lifecycle command, and it is optional. It removes the agent, so don't stop
+a lead to change its account: its workers and unread Messages don't follow.
+`dure runs switch-account AGENT --account ACCOUNT` moves the same agent.
 
 ## 6. Merge and report
 

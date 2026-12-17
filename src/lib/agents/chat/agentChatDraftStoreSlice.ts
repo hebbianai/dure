@@ -11,6 +11,9 @@ export type {
 	AgentChatDraftStoreSlice,
 } from "./agentChatDraftTypes";
 
+/** Between a draft that was handed over and what the composer already held. */
+export const CHAT_DRAFT_SEPARATOR = "\n\n";
+
 export const EMPTY_CHAT_DRAFT: AgentChatDraft = { text: "", attachments: [] };
 
 export function agentChatDraftKey(identity: AgentChatDraftIdentity): string {
@@ -81,6 +84,45 @@ export function createAgentChatDraftStoreSlice(
 					chatDrafts[identity.agentId] = remaining;
 				else delete chatDrafts[identity.agentId];
 				return { chatDrafts };
+			}),
+		handOverChatDrafts: (fromAgentId, to) =>
+			set((state) => {
+				const held = Object.values(state.chatDrafts[fromAgentId] ?? {});
+				if (
+					held.length === 0 ||
+					fromAgentId === to.agentId ||
+					state.chatDraftMoves[fromAgentId] ||
+					state.chatDraftMoves[to.agentId]
+				) {
+					return {};
+				}
+				const key = agentChatDraftKey(to);
+				const drafts = [
+					...held,
+					state.chatDrafts[to.agentId]?.[key] ?? EMPTY_CHAT_DRAFT,
+				];
+				const { [fromAgentId]: _handedOver, ...others } = state.chatDrafts;
+				return {
+					chatDrafts: {
+						...others,
+						[to.agentId]: {
+							...others[to.agentId],
+							[key]: {
+								text: drafts
+									.map(({ text }) => text)
+									.filter((text) => text.trim() !== "")
+									.join(CHAT_DRAFT_SEPARATOR),
+								attachments: drafts.flatMap(({ attachments }) => attachments),
+							},
+						},
+					},
+					// The composer it came from must not write its copy back. The one it
+					// goes to may be sending: its own text still clears after that.
+					chatDraftEpochs: {
+						...state.chatDraftEpochs,
+						[fromAgentId]: (state.chatDraftEpochs[fromAgentId] ?? 0) + 1,
+					},
+				};
 			}),
 	};
 }

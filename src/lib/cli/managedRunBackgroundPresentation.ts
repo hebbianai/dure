@@ -8,6 +8,7 @@ import { inspectManagedRunPresentationBinding } from "@/lib/cli/cliManagedRunPre
 import {
 	type CliManagedRunPresentationState,
 	failCliManagedRunPresentation,
+	type ManagedRunProjectionInput,
 	type ManagedRunSpawnProjectionInput,
 	projectManagedRunPresentationAgent,
 } from "@/lib/cli/managedRunPresentationModel";
@@ -28,7 +29,7 @@ export interface BackgroundManagedRunPresentationDependencies {
 	): void;
 }
 
-const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
+export const backgroundManagedRunPresentationDependencies: BackgroundManagedRunPresentationDependencies = {
 	inspectBinding: inspectManagedRunPresentationBinding,
 	ensureProject: (path, hostId) =>
 		useStore.getState().ensureProjectForPath(path, hostId),
@@ -38,10 +39,10 @@ const defaultDependencies: BackgroundManagedRunPresentationDependencies = {
 
 function exactExistingProjection(
 	state: CliManagedRunPresentationState,
-	request: ManagedRunSpawnProjectionInput,
+	request: ManagedRunProjectionInput,
 	sshHostId: string | undefined,
 ): Agent | undefined {
-	if (!request.backendProfileId) return undefined;
+	if (!request.backendProfileId || !request.operationId) return undefined;
 	const agent = state.agents.find(
 		(candidate) => candidate.id === request.agentId,
 	);
@@ -116,7 +117,7 @@ export async function presentManagedRunInBackground(
 		route: AgentRunRoute;
 		presentationWorktree?: AgentRunPresentationWorktree;
 	},
-	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
 ): Promise<Agent> {
 	return presentManagedRunProjectionInBackground(
 		{
@@ -130,8 +131,8 @@ export async function presentManagedRunInBackground(
 }
 
 export async function presentManagedRunProjectionInBackground(
-	request: ManagedRunSpawnProjectionInput,
-	dependencies: BackgroundManagedRunPresentationDependencies = defaultDependencies,
+	request: ManagedRunProjectionInput,
+	dependencies: BackgroundManagedRunPresentationDependencies = backgroundManagedRunPresentationDependencies,
 ): Promise<Agent> {
 	if (!request.projectPath)
 		throw new Error(

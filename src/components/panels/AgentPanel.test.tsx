@@ -47,7 +47,11 @@ function props(
 	params: Record<string, unknown> = { agentRef: { agentId: "agent-1" } },
 ): AgentPanelDockProps {
 	return {
-		api: { id: panelId },
+		api: {
+			id: panelId,
+			isVisible: true,
+			onDidVisibilityChange: () => ({ dispose: () => {} }),
+		},
 		params,
 	} as unknown as AgentPanelDockProps;
 }

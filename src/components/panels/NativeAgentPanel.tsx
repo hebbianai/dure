@@ -18,6 +18,7 @@ import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRu
 import type { AgentConversationTarget } from "@/components/agents/AgentConversationControls";
 import type { AgentConversationHistoryActionLease } from "@/components/agents/AgentConversationHistoryControl";
 import { AgentExitedSessionSurface } from "@/components/agents/AgentExitedSessionSurface";
+import { ContinuedConversationNote } from "@/components/sessions/ContinuedConversationNote";
 import { AgentStatusCard } from "@/components/agents/AgentStatusCard";
 import { AgentConversationHistoryControl } from "@/components/agents/AgentConversationHistoryControl";
 import { useManagedRecoveryRequest } from "@/components/agents/useManagedRecoveryRequest";
@@ -413,7 +414,10 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
-    ...(continuation
+    checkingContinuation: continuation.state === "checking",
+    heldElsewhere: continuation.state === "held",
+    close: () => props.api.close(),
+    ...("agentId" in continuation
       ? {
           continuation: {
             agentName: continuation.name,
@@ -683,6 +687,7 @@ export function NativeAgentPanel({
             </Alert>
           )}
           {!statusCard && <AgentExitedSessionSurface {...exitedSession} />}
+          {!statusCard && <ContinuedConversationNote agent={agent} />}
         </SessionRegion>
       </div>
     </div>

@@ -12,6 +12,8 @@ use dure_app::{
 };
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::agent_runtime_close::{EFFECTIVE_CLOSE, REMOVAL_OWNS_CLOSE};
+use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
 /// Each Session an Agent's binding authority named, appended once and never
@@ -168,4 +170,78 @@ pub(crate) async fn recorded_agents(
             ))
         })
         .collect()
+}
+
+impl crate::SqliteDomainStore {
+    /// The Agents of this provider with a record of exactly this conversation
+    /// on their terminal binding or their Chat session, by ID. A record can be
+    /// one its Agent left behind, so the caller reads where each runs now.
+    pub async fn agents_recorded_on_conversation(
+        &self,
+        provider_id: &dure_app::ProviderIdV1,
+        conversation: &str,
+    ) -> Result<Vec<AgentIdV1>, DomainStoreErrorV1> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT agent_id FROM agents WHERE provider_id = ?1 AND agent_id IN ( \
+                SELECT agent_id FROM session_bindings WHERE provider_conversation_id = ?2 \
+                UNION \
+                SELECT agent_id FROM agent_interaction_sessions WHERE provider_conversation_ref = ?2 \
+             ) ORDER BY agent_id LIMIT 64",
+        )
+        .bind(provider_id.as_str())
+        .bind(conversation)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_conversation_agents", error))?
+        .into_iter()
+        .map(|agent_id| {
+            AgentIdV1::new(agent_id)
+                .map_err(|error| corrupt_identifier("conversation agent_id", error))
+        })
+        .collect()
+    }
+
+    /// The terminal Agents of this provider whose binding never recorded a
+    /// conversation and that nobody removed, each with the Session it is bound
+    /// to and the folder it works in: those in `folder` first, then the latest
+    /// bound.
+    pub async fn agents_without_recorded_conversation(
+        &self,
+        provider_id: &dure_app::ProviderIdV1,
+        folder: &str,
+        limit: u32,
+    ) -> Result<Vec<(AgentIdV1, AgentSpawnParentV1, String)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, String, String, String)>(sqlx::AssertSqlSafe(format!(
+            "SELECT agents.agent_id, sb.session_id, authority.runtime_workspace_id, \
+                    workspaces.root_path \
+             FROM {AUTHORITY_TABLES} \
+             JOIN agents ON agents.agent_id = sb.agent_id \
+             JOIN workspaces ON workspaces.workspace_id = agents.workspace_id \
+             JOIN agent_runtime_selections AS selections ON selections.agent_id = sb.agent_id \
+             WHERE agents.provider_id = ?1 \
+               AND sb.provider_conversation_id IS NULL \
+               AND selections.interaction_profile = 'native_cli' \
+               AND NOT EXISTS (SELECT 1 FROM agent_runtime_closes AS closes WHERE {EFFECTIVE_CLOSE} \
+                   AND {REMOVAL_OWNS_CLOSE}) \
+             ORDER BY (workspaces.root_path = ?2) DESC, sb.bound_at_ms DESC, agents.agent_id \
+             LIMIT ?3"
+        )))
+        .bind(provider_id.as_str())
+        .bind(folder)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_without_conversation", error))?
+        .into_iter()
+        .map(|(agent_id, session_id, workspace_id, root_path)| {
+            let session = AgentSpawnParentV1 {
+                session_id,
+                workspace_id,
+            };
+            AgentIdV1::new(agent_id)
+                .map(|agent_id| (agent_id, session, root_path))
+                .map_err(|error| corrupt_identifier("conversation agent_id", error))
+        })
+        .collect()
+    }
 }

@@ -312,6 +312,12 @@ export interface HmuxManagedIdleReplacementGuardV1 {
 	conversationId: string;
 }
 
+/** The session that holds a conversation's one writer claim in Hmux. */
+export interface HmuxConversationWriter {
+	readonly sessionId: string;
+	readonly workspaceId: string;
+}
+
 export interface HmuxManagedConversationIdentity {
 	sessionId: string;
 	workspaceId: string;

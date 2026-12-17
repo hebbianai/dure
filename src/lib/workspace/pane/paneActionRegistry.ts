@@ -1,3 +1,7 @@
+import {
+	CONVERSATION_WRITER_CONFLICT_CODE,
+	isConversationHeldElsewhere,
+} from "@/lib/hmux/managed/managedCreateResolution";
 import type {
 	PaneActionDefinition,
 	PaneActionExecution,
@@ -260,11 +264,22 @@ export async function invokePaneAction(
 			...(handler.definition ? { result: result as PaneActionExecution } : {}),
 		};
 	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		if (isConversationHeldElsewhere(error)) {
+			return {
+				ok: false,
+				error: {
+					code: CONVERSATION_WRITER_CONFLICT_CODE,
+					message,
+					retryable: false,
+				},
+			};
+		}
 		return {
 			ok: false,
 			error: {
 				code: "pane_action_failed",
-				message: error instanceof Error ? error.message : String(error),
+				message,
 				retryable: true,
 				nextAction: `re-run \`dure client pane state ${paneId}\` and retry`,
 			},

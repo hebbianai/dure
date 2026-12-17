@@ -139,6 +139,37 @@ pub(crate) async fn run_parents(
     })
 }
 
+/// The lead of a Run that recorded only a Session: the one Agent other than
+/// its own recorded on it, also after that Agent went on in another Session.
+pub(crate) async fn session_lead(
+    store: &SqliteDomainStore,
+    session: &AgentSpawnParentV1,
+    child: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, String> {
+    let recorded = store
+        .recorded_session_agents(std::slice::from_ref(session))
+        .await
+        .map_err(store_error)?;
+    let owners: Vec<_> = recorded.into_iter().map(|(_, agent_id)| agent_id).collect();
+    Ok(sole_lead(&owners, child).cloned())
+}
+
+/// The one Agent recorded on a Session, which a caller that names only the
+/// Session is.
+pub(crate) async fn session_agent(
+    store: &SqliteDomainStore,
+    session: &AgentSpawnParentV1,
+) -> Result<Option<AgentIdV1>, String> {
+    let recorded = store
+        .recorded_session_agents(std::slice::from_ref(session))
+        .await
+        .map_err(store_error)?;
+    Ok(match <[_; 1]>::try_from(recorded) {
+        Ok([(_, agent_id)]) => Some(agent_id),
+        Err(_) => None,
+    })
+}
+
 pub(crate) async fn read(
     store: &SqliteDomainStore,
     body: AgentSpawnParentsBodyV1,

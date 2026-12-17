@@ -32,13 +32,24 @@ const NEEDS_PERSON_TEXT: Readonly<
 	sign_in_exit: "home.needsYou.signInExit",
 };
 
-export function needsPersonText(status: NeedsPersonStatus): string {
+/** The words that name where the person acts, for an agent on a server:
+ * there, not on the computer. Any other reason reads the same anywhere. */
+const NEEDS_PERSON_ON_SERVER_TEXT: Readonly<
+	Partial<Record<NeedsPersonStatus["kind"], string>>
+> = {
+	sign_in_exit: "home.needsYou.signInExitServer",
+};
+
+/** Why only a person can move the agent forward. `server` is the server the
+ * agent runs on, as home labels it; absent for an agent on the computer. */
+export function needsPersonText(status: NeedsPersonStatus, server?: string): string {
 	if (status.kind === "held_prompts") {
 		return status.count === 1
 			? t("home.needsYou.heldPrompts.one")
 			: t("home.needsYou.heldPrompts.other", { n: status.count });
 	}
-	return t(NEEDS_PERSON_TEXT[status.kind]);
+	const onServer = NEEDS_PERSON_ON_SERVER_TEXT[status.kind];
+	return server && onServer ? t(onServer, { server }) : t(NEEDS_PERSON_TEXT[status.kind]);
 }
 
 /** The agents above this one, outermost first, on one line. */

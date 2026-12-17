@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ManagedCreateRetrySameError } from "@/lib/hmux/managed/managedCreateResolution";
+import {
+	ManagedCreateRejectedError,
+	ManagedCreateRetrySameError,
+} from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
 import {
 	beginHmuxPaneRecovery,
@@ -308,9 +311,9 @@ it("offers the running Agent that holds the conversation instead of any way to r
 	const actions = () => [...(paneActionSnapshot("agent:continued")?.actions ?? [])];
 	const view = render(status(true));
 	await act(async () => {});
-	expect(
-		screen.getByText(t("terminal.recovery.continuesBody", { name: "resumed" })),
-	).toBeTruthy();
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.continuesBody", { name: "resumed" }),
+	);
 	expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual([
 		t("terminal.recovery.showAgent", { name: "resumed" }),
 		t("common.copyErrorDetails"),
@@ -334,5 +337,147 @@ it("offers the running Agent that holds the conversation instead of any way to r
 		}),
 	).toBeTruthy();
 	expect(actions()).toContain("resume");
+	expect(resume).not.toHaveBeenCalled();
+});
+
+const CONFLICT =
+	"hmux_managed_conversation_writer_conflict: provider claude conversation is already reserved by managed session w/s";
+const resumeButton = () =>
+	screen.queryByRole("button", { name: t("terminal.recovery.resume") });
+
+it("offers nothing while the other session's Host has not answered, then Resume only if nobody holds the conversation", async () => {
+	const resume = vi.fn(async () => {});
+	const ended = (checkingContinuation: boolean) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:checking"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:checking",
+				automatic: true,
+				checkingContinuation,
+				resume,
+			}}
+		/>
+	);
+	const view = render(ended(true));
+	await act(async () => {});
+	expect(resumeButton()).toBeNull();
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(paneActionSnapshot("agent:checking")?.actions).toEqual([]);
+	expect(resume).not.toHaveBeenCalled();
+
+	await act(async () => view.rerender(ended(false)));
+	expect(resume).toHaveBeenCalledOnce();
+});
+
+it("takes Resume away once a click learns that another session holds the conversation", async () => {
+	const close = vi.fn();
+	const resume = vi.fn(async () => {
+		throw new ManagedCreateRejectedError(
+			"hmux_managed_conversation_writer_conflict",
+			CONFLICT,
+		);
+	});
+	const show = vi.fn();
+	const ended = (continues: boolean) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:held"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:held",
+				resume,
+				close,
+				...(continues ? { continuation: { agentName: "claude-1", show } } : {}),
+			}}
+		/>
+	);
+	const view = render(ended(false));
+	await act(async () => resumeButton()?.click());
+	expect(resumeButton()).toBeNull();
+	// A sentence for the person; the code is in the details they can copy.
+	const said = screen.getByRole("status").textContent;
+	expect(said).toBe(t("terminal.recovery.heldElsewhere"));
+	expect(said).not.toContain("hmux_managed");
+	expect(paneActionSnapshot("agent:held")?.actions).toEqual(["close"]);
+	screen.getByRole("button", { name: t("common.close") }).click();
+	expect(close).toHaveBeenCalledOnce();
+
+	// Once the app knows that session's Agent, the way there replaces it.
+	await act(async () => view.rerender(ended(true)));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.continuesBody", { name: "claude-1" }),
+	);
+	expect(resumeButton()).toBeNull();
+
+	// That Agent ends too: nothing holds the conversation any more.
+	await act(async () => view.rerender(ended(false)));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeTruthy();
+});
+
+it("keeps Resume for a refusal that a retry can fix", async () => {
+	const resume = vi
+		.fn()
+		.mockRejectedValueOnce(
+			new ManagedCreateRetrySameError(
+				"create_retryable",
+				"session_checkout_store_busy",
+				"busy",
+			),
+		)
+		.mockResolvedValue(undefined);
+	render(
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:busy"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:busy",
+				resume,
+			}}
+		/>,
+	);
+	await act(async () => resumeButton()?.click());
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.resumeBusy"),
+	);
+	await act(async () => resumeButton()?.click());
+	expect(resume).toHaveBeenCalledTimes(2);
+});
+
+it("offers no Resume while a session the app could not list holds the conversation, then Resume", async () => {
+	const resume = vi.fn(async () => {});
+	const ended = (heldElsewhere: boolean) => (
+		<StructuredTerminalRecoveryStatus
+			paneId="agent:known-held"
+			error="session_exited"
+			attachRecovery={{
+				ownerKey: "fixture-runtime",
+				intent: "resume",
+				context: "pane=agent:known-held",
+				heldElsewhere,
+				resume,
+				close: vi.fn(),
+			}}
+		/>
+	);
+	const view = render(ended(true));
+	await act(async () => {});
+	expect(screen.getByRole("status").textContent).toBe(
+		t("terminal.recovery.heldElsewhere"),
+	);
+	expect(paneActionSnapshot("agent:known-held")?.actions).toEqual(["close"]);
+	expect(resumeButton()).toBeNull();
+	await act(async () => view.rerender(ended(false)));
+	expect(resumeButton()).toBeTruthy();
 	expect(resume).not.toHaveBeenCalled();
 });
