@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
 	agentRuntimeRepair,
+	agentRuntimeRepairChange,
+	agentRuntimeRepairSteps,
+	presentAgentRuntimeRepair,
 	sameAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
-import type { DureAgentRuntimeInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import type {
+	DureAgentRuntimeInspectResultV1,
+	DureAgentRuntimeTransitionIntentV1,
+} from "@/lib/ipc/dureAgentRuntime";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 
 const routeAuthority = testDureBackendRouteAuthority("local", "backend-1");
@@ -12,26 +18,54 @@ const change = {
 	operationId: "switch-1",
 	journalRevision: 3,
 	targetInteractionProfile: "structured_protocol",
-	targetExecutionProfile: { kind: "provider_default" },
+	targetExecutionProfile: {
+		kind: "credential_reference",
+		reference_id: "account-b",
+		credential_generation: "generation-1",
+	},
 	backend: routeAuthority.backend,
 	backendProfileId: routeAuthority.profileId,
 	routeAuthority,
 } as const;
+const parked = {
+	...change,
+	state: "repair_required",
+	failureKind: "credential_unavailable",
+	providerCode: "codex_app_server_credential_unavailable",
+} as const;
+const repair = {
+	operationId: "switch-1",
+	failureKind: "credential_unavailable" as const,
+	providerCode: "codex_app_server_credential_unavailable",
+	routeAuthority,
+};
+const launch = {
+	model: "gpt-5.5",
+	effort: "high",
+	permissionMode: "default",
+} as const;
+/** The backend's intent: a source on account-a, the target `change`'s. */
+function intent(
+	patch: Partial<DureAgentRuntimeTransitionIntentV1> = {},
+): DureAgentRuntimeTransitionIntentV1 {
+	return {
+		...parked,
+		sourceSelectionRevision: 4,
+		sourceInteractionProfile: "structured_protocol",
+		sourceExecutionProfile: {
+			kind: "credential_reference",
+			reference_id: "account-a",
+			credential_generation: "generation-0",
+		},
+		sourceLaunchSelection: launch,
+		targetLaunchSelection: launch,
+		...patch,
+	} as DureAgentRuntimeTransitionIntentV1;
+}
 
-describe("agent runtime repair", () => {
-	it("reads the change an inspection shows parked for repair", () => {
-		expect(
-			agentRuntimeRepair({
-				...change,
-				state: "repair_required",
-				failureKind: "credential_unavailable",
-				providerCode: "codex_app_server_credential_unavailable",
-			}),
-		).toEqual({
-			operationId: "switch-1",
-			providerCode: "codex_app_server_credential_unavailable",
-			routeAuthority,
-		});
+describe("a runtime change parked for repair", () => {
+	it("reads the change an inspection shows parked", () => {
+		expect(agentRuntimeRepair(parked)).toEqual(repair);
 	});
 
 	it("reads nothing parked from a change in progress or a settled runtime", () => {
@@ -51,17 +85,116 @@ describe("agent runtime repair", () => {
 		expect(agentRuntimeRepair(unmanaged)).toBeUndefined();
 	});
 
-	it("tells one parked change from another", () => {
-		const repair = {
-			operationId: "switch-1",
-			providerCode: "launch_failed",
-			routeAuthority,
+	it("names the change by what its intent changes first", () => {
+		expect(agentRuntimeRepairChange(intent())).toBe("account");
+		expect(
+			agentRuntimeRepairChange(
+				intent({ targetInteractionProfile: "native_cli" }),
+			),
+		).toBe("view");
+		const sameAccount = {
+			targetExecutionProfile: {
+				kind: "credential_reference",
+				reference_id: "account-a",
+				credential_generation: "generation-2",
+			},
+		} as const;
+		expect(
+			agentRuntimeRepairChange(
+				intent({
+					...sameAccount,
+					targetLaunchSelection: { ...launch, model: "gpt-5.6" },
+				}),
+			),
+		).toBe("settings");
+		// A new sign-in to the same account restarts it as it was.
+		expect(agentRuntimeRepairChange(intent(sameAccount))).toBe("restart");
+		expect(
+			agentRuntimeRepairChange(
+				intent({
+					workspaceMovePlan: {} as never,
+					targetInteractionProfile: "native_cli",
+				}),
+			),
+		).toBe("folder");
+	});
+
+	it("offers Resume unless the account it already ran on cannot sign in", () => {
+		const surface = {
+			signedIn: false,
+			canSignIn: true,
+			canChooseAccount: true,
 		};
+		// The new account failed: Resume goes back to the one that worked.
+		expect(
+			agentRuntimeRepairSteps({ ...repair, change: "account" }, surface),
+		).toEqual(["resume"]);
+		// Not named yet, or a failure that may clear: Resume.
+		expect(agentRuntimeRepairSteps(repair, surface)).toEqual(["resume"]);
+		expect(
+			agentRuntimeRepairSteps(
+				{ failureKind: "launch_failed", change: "restart" },
+				surface,
+			),
+		).toEqual(["resume"]);
+		// Its own account's sign-in failed: Resume would fail the same way.
+		const lasting = { ...repair, change: "restart" } as const;
+		expect(agentRuntimeRepairSteps(lasting, surface)).toEqual([
+			"sign_in",
+			"choose_account",
+		]);
+		expect(
+			agentRuntimeRepairSteps(lasting, { ...surface, signedIn: true }),
+		).toEqual(["resume", "choose_account"]);
+		expect(
+			agentRuntimeRepairSteps(lasting, {
+				signedIn: false,
+				canSignIn: false,
+				canChooseAccount: false,
+			}),
+		).toEqual([]);
+	});
+
+	it("presents the cause in words and keeps every code in the details", () => {
+		const shown = presentAgentRuntimeRepair(
+			{ ...repair, change: "account" },
+			{
+				steps: ["resume"],
+				resuming: false,
+				resumeFailure: {
+					code: "agent_runtime_repair_required",
+					message: "the backend rejected the request",
+				},
+			},
+		);
+		expect(shown).toMatchObject({
+			change: "account",
+			cause: "sign_in",
+			steps: ["resume"],
+			resuming: false,
+			resumeFailed: true,
+		});
+		expect(shown.details).toContain("codex_app_server_credential_unavailable");
+		expect(shown.details).toContain("credential_unavailable");
+		expect(shown.details).toContain("switch-1");
+		expect(shown.details).toContain("agent_runtime_repair_required");
+		expect(
+			presentAgentRuntimeRepair(
+				{ ...repair, failureKind: "identity_mismatch" },
+				{ steps: ["resume"], resuming: false },
+			),
+		).toMatchObject({ change: null, cause: null, resumeFailed: false });
+	});
+
+	it("tells one parked change from another", () => {
 		expect(sameAgentRuntimeRepair(repair, { ...repair })).toBe(true);
 		expect(sameAgentRuntimeRepair(undefined, undefined)).toBe(true);
 		expect(sameAgentRuntimeRepair(repair, undefined)).toBe(false);
 		expect(
 			sameAgentRuntimeRepair(repair, { ...repair, operationId: "repair-2" }),
+		).toBe(false);
+		expect(
+			sameAgentRuntimeRepair(repair, { ...repair, change: "account" }),
 		).toBe(false);
 		expect(
 			sameAgentRuntimeRepair(repair, {

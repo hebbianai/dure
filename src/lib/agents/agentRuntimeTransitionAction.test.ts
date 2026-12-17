@@ -272,6 +272,7 @@ describe("Resume of a runtime change parked for repair", () => {
 	} as const;
 	const repair = {
 		operationId: parked.operationId,
+		failureKind: parked.failureKind,
 		providerCode: parked.providerCode,
 		routeAuthority,
 	};
@@ -301,7 +302,7 @@ describe("Resume of a runtime change parked for repair", () => {
 		});
 	});
 
-	it("records the change a failed Resume parked, so the next Resume names it", async () => {
+	it("records the change a failed Resume parked and names it from its intent, so the next Resume repairs that one", async () => {
 		const failure = new Error("agent_runtime_repair_required");
 		const parkedAgain = { ...parked, operationId: "repair-2" };
 		mocks.transition.mockImplementationOnce(async () => {
@@ -311,10 +312,15 @@ describe("Resume of a runtime change parked for repair", () => {
 		await expect(resumeAgentRuntimeRepair("agent-1", repair)).rejects.toBe(
 			failure,
 		);
-		expect(useStore.getState().agentRuntimeRepair["agent-1"]).toEqual({
-			...repair,
-			operationId: "repair-2",
-		});
+		// The intent's source runs in a terminal and its target in Chat.
+		await vi.waitFor(() =>
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]).toEqual({
+				...repair,
+				operationId: "repair-2",
+				change: "view",
+			}),
+		);
+		expect(mocks.inspectTransitionIntent).toHaveBeenLastCalledWith(parkedAgain);
 	});
 
 	it("submits nothing when the parked change is no longer the one shown", async () => {

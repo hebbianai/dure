@@ -1,67 +1,109 @@
-import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
+import { useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
+import {
+	CopyFailureDetailsButton,
+	FailureDetailsPanel,
+	ViewFailureDetailsButton,
+} from "@/components/common/FailureDetails";
 import { Button } from "@/components/ui/button";
-import type { ActionErrorPresentation } from "@/lib/agents/chat/actionErrorPresentation";
+import type {
+	AgentRuntimeRepairChange,
+	AgentRuntimeRepairPresentationV1,
+	AgentRuntimeRepairStep,
+} from "@/lib/agents/agentRuntimeRepair";
 import { t } from "@/lib/i18n";
 
-/** A change to the session's runtime, such as an account switch, that did
- * not start it, as the composer shows it: the pane owns it and its Resume,
- * and its large window mirrors both. */
-export interface ChatRuntimeRepairView {
-	/** Why its provider did not start, in the provider's diagnostic code. */
-	readonly providerCode: string;
-	readonly resuming: boolean;
-	/** Why the last Resume did not restart the session. */
-	readonly failure?: ActionErrorPresentation;
-	/** Restarts the session as it was before that change. */
-	resume(): void;
+/** A runtime change that did not start the session, as its owning surface
+ * hands it to the composer: what to show, and how each way on runs there. */
+export interface ChatRuntimeRepairView
+	extends AgentRuntimeRepairPresentationV1 {
+	run(step: AgentRuntimeRepairStep): void;
 }
 
-/** The strip that heads the composer while a change to the session's
- * runtime did not start it: that nothing runs, why it did not start, what
- * became of the last Resume, and Resume. */
+const CHANGE_SENTENCE: Record<AgentRuntimeRepairChange | "unknown", string> = {
+	account: "agents.chat.runtimeRepair.account",
+	view: "agents.chat.runtimeRepair.view",
+	settings: "agents.chat.runtimeRepair.settings",
+	folder: "agents.chat.runtimeRepair.folder",
+	restart: "agents.chat.runtimeRepair.restart",
+	unknown: "agents.chat.runtimeRepair.unknown",
+};
+
+const CAUSE_SENTENCE = {
+	sign_in: "agents.chat.runtimeRepair.signInCause",
+	start: "agents.chat.runtimeRepair.startCause",
+} as const;
+
+/** The strip that heads the composer while a runtime change did not start
+ * the session: which change, why in words, and the ways on that can work.
+ * The codes stay behind the details controls, as on the other recovery
+ * bars. */
 export function ChatRuntimeRepairNotice({
-	view: { providerCode, resuming, failure, resume },
+	view,
 	disabled,
 }: {
 	view: ChatRuntimeRepairView;
 	disabled: boolean;
 }) {
+	const [detailsOpen, setDetailsOpen] = useState(false);
+	const { change, cause, steps, resuming, resumeFailed, details, run } = view;
+	const restores =
+		steps.includes("resume") && change !== "restart" && !resumeFailed;
+	const said = [
+		cause && t(CAUSE_SENTENCE[cause]),
+		resumeFailed && t("agents.chat.runtimeRepair.resumeFailed"),
+		restores && t("agents.chat.runtimeRepair.restores"),
+	].filter(Boolean);
+	const label: Record<AgentRuntimeRepairStep, string> = {
+		resume: t(
+			resuming ? "agents.chat.resumingSession" : "agents.chat.resumeSession",
+		),
+		sign_in: t("agents.chat.recovery.signIn"),
+		choose_account: t("agents.chat.runtimeRepair.chooseAccount"),
+	};
 	return (
-		<ChatAlert
-			tone="warn"
-			surface="strip"
-			role="status"
-			action={
-				<Button
-					type="button"
-					size="xs"
-					variant="attention"
-					disabled={disabled || resuming}
-					onClick={resume}
-				>
-					{t(
-						resuming ? "agents.chat.resumingSession" : "agents.chat.resumeSession",
-					)}
-				</Button>
-			}
-		>
-			<ActionErrorText
-				className="block"
-				presentation={{
-					message: t("agents.chat.runtimeRepair"),
-					detail: providerCode,
-				}}
-			/>
-			{failure && (
-				<ActionErrorText
-					className="block text-muted-foreground"
-					presentation={{
-						...failure,
-						message: t("agents.chat.resumeFailed", { reason: failure.message }),
-					}}
-				/>
+		<>
+			<ChatAlert
+				tone="warn"
+				surface="strip"
+				role="status"
+				action={
+					<div className="flex flex-wrap items-center justify-end gap-1.5">
+						{steps.map((step, index) => (
+							<Button
+								key={step}
+								type="button"
+								size="xs"
+								variant={index === 0 ? "attention" : "outline"}
+								disabled={disabled || resuming}
+								onClick={() => run(step)}
+							>
+								{label[step]}
+							</Button>
+						))}
+						<CopyFailureDetailsButton details={details} />
+						<ViewFailureDetailsButton
+							open={detailsOpen}
+							onToggle={() => setDetailsOpen(!detailsOpen)}
+						/>
+					</div>
+				}
+			>
+				<span data-selectable className="block">
+					{t(CHANGE_SENTENCE[change ?? "unknown"])}
+				</span>
+				{said.length > 0 && (
+					<span className="mt-0.5 block text-[0.85em] text-muted-foreground">
+						{said.join(" ")}
+					</span>
+				)}
+			</ChatAlert>
+			{/* Below the strip, so opening it moves none of the strip's controls. */}
+			{detailsOpen && (
+				<div className="border-b border-glass-hairline px-1 pt-1 pb-1.5">
+					<FailureDetailsPanel details={details} />
+				</div>
 			)}
-		</ChatAlert>
+		</>
 	);
 }

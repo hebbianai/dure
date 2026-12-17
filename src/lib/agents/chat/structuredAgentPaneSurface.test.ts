@@ -34,12 +34,13 @@ const presentation: StructuredAgentPanePresentationV1 = {
 		],
 	},
 	runtimeRepair: {
-		providerCode: "codex_app_server_credential_unavailable",
+		change: "account",
+		cause: "sign_in",
+		steps: ["resume"],
 		resuming: false,
-		failure: {
-			message: "The provider did not start on the account it used before.",
-			detail: "agent_runtime_repair_required",
-		},
+		resumeFailed: true,
+		details:
+			"change: account\nfailure: credential_unavailable (codex_app_server_credential_unavailable)\noperation: switch-1",
 	},
 };
 
@@ -54,7 +55,13 @@ describe("structured Agent pane presentation", () => {
 		).toEqual(STRUCTURED_AGENT_PANE_UNAVAILABLE);
 		const resuming = {
 			...presentation,
-			runtimeRepair: { ...presentation.runtimeRepair!, resuming: true, failure: null },
+			runtimeRepair: {
+				...presentation.runtimeRepair!,
+				change: null,
+				cause: null,
+				steps: ["sign_in", "choose_account"] as const,
+				resuming: true,
+			},
 		};
 		expect(
 			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
@@ -101,7 +108,11 @@ describe("structured Agent pane presentation", () => {
 			{ ...presentation, runtimeRepair: undefined },
 			{
 				...presentation,
-				runtimeRepair: { ...presentation.runtimeRepair, providerCode: "" },
+				runtimeRepair: { ...presentation.runtimeRepair, change: "model" },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, steps: ["retry"] },
 			},
 			{
 				...presentation,
@@ -111,8 +122,12 @@ describe("structured Agent pane presentation", () => {
 				...presentation,
 				runtimeRepair: {
 					...presentation.runtimeRepair,
-					failure: { message: "x", detail: null, stack: "y" },
+					details: "x".repeat(4_097),
 				},
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
 			},
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();

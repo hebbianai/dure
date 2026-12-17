@@ -461,9 +461,12 @@ export function StructuredAgentPanel({
 		runtimeOwnerKey,
 	);
 
-	const runtimeRepair = useAgentRuntimeRepair(agent.id);
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
 	const signInOffered = project?.kind !== "ssh";
+	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
+		canSignIn: supportsAccounts(agent.provider) && signInOffered,
+		canChooseAccount: supportsAccounts(agent.provider),
+	});
 	// The pane's own state and actions as one surface: rendered here, and
 	// mirrored by the Agent's large window, whose commands run on exactly
 	// these handlers under the same locks the controls show.
@@ -501,18 +504,7 @@ export function StructuredAgentPanel({
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 					}
 				: null,
-			runtimeRepair: runtimeRepair
-				? {
-						providerCode: runtimeRepair.providerCode,
-						resuming: runtimeRepair.resuming,
-						failure: runtimeRepair.failure
-							? {
-									message: boundedPaneText(runtimeRepair.failure.message) ?? "",
-									detail: runtimeRepair.failure.detail?.slice(0, 512) ?? null,
-								}
-							: null,
-					}
-				: null,
+			runtimeRepair: runtimeRepair?.presentation ?? null,
 		},
 		run: async (command) => {
 			switch (command.kind) {
@@ -557,7 +549,10 @@ export function StructuredAgentPanel({
 					await resendLastMessage.run();
 					return;
 				case "resume_runtime_repair":
-					if (!runtimeRepair || runtimeRepair.resuming)
+					if (
+						!runtimeRepair?.presentation.steps.includes("resume") ||
+						runtimeRepair.presentation.resuming
+					)
 						throw new StructuredAgentPaneRefusal();
 					runtimeRepair.resume();
 					return;
@@ -572,6 +567,7 @@ export function StructuredAgentPanel({
 						),
 						closeOnSuccess: true,
 					});
+					runtimeRepair?.noteSignIn();
 					return;
 			}
 		},

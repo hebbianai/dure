@@ -10,6 +10,12 @@ import {
 	type RecoveryMove,
 } from "@/lib/agents/accountRecoveryContract";
 import {
+	AGENT_RUNTIME_REPAIR_CAUSES,
+	AGENT_RUNTIME_REPAIR_CHANGES,
+	AGENT_RUNTIME_REPAIR_STEPS,
+	type AgentRuntimeRepairPresentationV1,
+} from "@/lib/agents/agentRuntimeRepair";
+import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
 	parseAgentRuntimeTransitionRefusal,
@@ -106,19 +112,6 @@ export function structuredAgentPaneMoves(
 	});
 }
 
-/** A change to the session's runtime, such as an account switch, that did
- * not start it (`AgentRuntimeRepair`), and the pane's Resume of it. */
-interface StructuredAgentPaneRuntimeRepairV1 {
-	/** Why its provider did not start, in the provider's diagnostic code. */
-	readonly providerCode: string;
-	readonly resuming: boolean;
-	/** Why the last Resume did not restart the session. */
-	readonly failure: {
-		readonly message: string;
-		readonly detail: string | null;
-	} | null;
-}
-
 /** The most moves a presentation carries, as the backend lists them. */
 const MOVES_LIMIT = 20;
 
@@ -140,7 +133,7 @@ export interface StructuredAgentPanePresentationV1 {
 	/** Null when the provider has no accounts to recover with. */
 	readonly recovery: StructuredAgentPaneRecoveryV1 | null;
 	/** Null unless a runtime change left the session not running. */
-	readonly runtimeRepair: StructuredAgentPaneRuntimeRepairV1 | null;
+	readonly runtimeRepair: AgentRuntimeRepairPresentationV1 | null;
 }
 
 export type StructuredAgentPaneCommand =
@@ -326,39 +319,51 @@ function parseHeld(
 		: undefined;
 }
 
+function oneOf<T extends string>(
+	values: readonly T[],
+	value: unknown,
+): value is T {
+	return values.includes(value as T);
+}
+
 function parseRuntimeRepair(
 	value: unknown,
-): StructuredAgentPaneRuntimeRepairV1 | null | undefined {
+): AgentRuntimeRepairPresentationV1 | null | undefined {
 	if (value === null) return null;
 	const candidate = record(value);
 	if (
 		!candidate ||
-		!hasOnlyKeys(candidate, ["providerCode", "resuming", "failure"]) ||
-		!identifier(candidate.providerCode) ||
-		typeof candidate.resuming !== "boolean"
-	)
-		return undefined;
-	if (candidate.failure === null)
-		return {
-			providerCode: candidate.providerCode,
-			resuming: candidate.resuming,
-			failure: null,
-		};
-	const failure = record(candidate.failure);
-	if (
-		!failure ||
-		!hasOnlyKeys(failure, ["message", "detail"]) ||
-		!boundedText(failure.message) ||
-		!nullableText(failure.detail, ID_LIMIT)
+		!hasOnlyKeys(candidate, [
+			"change",
+			"cause",
+			"steps",
+			"resuming",
+			"resumeFailed",
+			"details",
+		]) ||
+		!(
+			candidate.change === null ||
+			oneOf(AGENT_RUNTIME_REPAIR_CHANGES, candidate.change)
+		) ||
+		!(
+			candidate.cause === null ||
+			oneOf(AGENT_RUNTIME_REPAIR_CAUSES, candidate.cause)
+		) ||
+		!Array.isArray(candidate.steps) ||
+		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
+		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
+		typeof candidate.resuming !== "boolean" ||
+		typeof candidate.resumeFailed !== "boolean" ||
+		!boundedText(candidate.details)
 	)
 		return undefined;
 	return {
-		providerCode: candidate.providerCode,
+		change: candidate.change,
+		cause: candidate.cause,
+		steps: [...candidate.steps],
 		resuming: candidate.resuming,
-		failure: {
-			message: failure.message,
-			detail: failure.detail as string | null,
-		},
+		resumeFailed: candidate.resumeFailed,
+		details: candidate.details,
 	};
 }
 

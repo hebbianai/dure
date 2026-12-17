@@ -56,11 +56,13 @@ describe("agent runtime store projection", () => {
 			agentRuntimeRepair: {
 				[current.id]: {
 					operationId: "switch-1",
+					failureKind: "credential_unavailable" as const,
 					providerCode: "codex_app_server_credential_unavailable",
 					routeAuthority,
 				},
 				"agent-other": {
 					operationId: "switch-2",
+					failureKind: "launch_failed" as const,
 					providerCode: "launch_failed",
 					routeAuthority,
 				},

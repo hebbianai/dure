@@ -566,8 +566,10 @@ describe("StructuredAgentPanel mount", () => {
 	it("publishes a runtime change that did not start the session, and resumes it for its large window", async () => {
 		const repair = {
 			operationId: "switch-1",
+			failureKind: "credential_unavailable" as const,
 			providerCode: "codex_app_server_credential_unavailable",
 			routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+			change: "account" as const,
 		};
 		render(
 			<StructuredAgentPanel
@@ -591,15 +593,33 @@ describe("StructuredAgentPanel mount", () => {
 			act(() =>
 				useStore.setState({ agentRuntimeRepair: { [agent.id]: repair } }),
 			);
-			expect(mocks.published?.surface.presentation.runtimeRepair).toEqual({
-				providerCode: repair.providerCode,
+			expect(mocks.published?.surface.presentation.runtimeRepair).toMatchObject({
+				change: "account",
+				cause: "sign_in",
+				steps: ["resume"],
 				resuming: false,
-				failure: null,
+				resumeFailed: false,
 			});
 			await act(async () => {
 				await run({ kind: "resume_runtime_repair" });
 			});
 			expect(mocks.resumeRuntimeRepair).toHaveBeenCalledWith(agent.id, repair);
+
+			// The session's own sign-in failed: Resume would fail the same way.
+			act(() =>
+				useStore.setState({
+					agentRuntimeRepair: {
+						[agent.id]: { ...repair, operationId: "repair-2", change: "restart" },
+					},
+				}),
+			);
+			expect(mocks.published?.surface.presentation.runtimeRepair?.steps).toEqual([
+				"sign_in",
+				"choose_account",
+			]);
+			await expect(run({ kind: "resume_runtime_repair" })).rejects.toMatchObject({
+				code: "client_chat_pane_action_unavailable",
+			});
 		} finally {
 			act(() => useStore.setState({ agentRuntimeRepair: {} }));
 		}

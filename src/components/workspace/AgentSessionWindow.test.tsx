@@ -1534,7 +1534,7 @@ describe("AgentSessionWindowRoot", () => {
 		]);
 	});
 
-	it("shows a runtime change that did not start the source Chat pane's session, and resumes it there", async () => {
+	it("shows a runtime change that did not start the source Chat pane's session, and runs its ways on there", async () => {
 		useStore.setState({ agents: [chatTarget] });
 		render(
 			<AgentSessionWindowRoot
@@ -1544,37 +1544,38 @@ describe("AgentSessionWindowRoot", () => {
 			/>,
 		);
 		expect(mocks.chatProps?.runtimeRepair).toBeUndefined();
+		const parked = {
+			change: "restart",
+			cause: "sign_in",
+			steps: ["sign_in", "choose_account"],
+			resuming: false,
+			resumeFailed: false,
+			details: "failure: credential_unavailable",
+		};
+		act(() =>
+			mocks.followChatPane?.(chatPanePresentation({ runtimeRepair: parked })),
+		);
+		const view = () =>
+			(
+				mocks.chatProps as {
+					runtimeRepair?: typeof parked & { run: (step: string) => void };
+				}
+			).runtimeRepair;
+		expect(view()).toMatchObject(parked);
+		view()?.run("sign_in");
+		await waitFor(() =>
+			expect(mocks.requestAgentSessionChatPane).toHaveBeenLastCalledWith(
+				expect.objectContaining({ command: { kind: "sign_in" } }),
+			),
+		);
 		act(() =>
 			mocks.followChatPane?.(
 				chatPanePresentation({
-					runtimeRepair: {
-						providerCode: "codex_app_server_credential_unavailable",
-						resuming: false,
-						failure: {
-							message: "The provider did not start.",
-							detail: "agent_runtime_repair_required",
-						},
-					},
+					runtimeRepair: { ...parked, steps: ["resume", "choose_account"] },
 				}),
 			),
 		);
-		const props = mocks.chatProps as {
-			runtimeRepair?: {
-				providerCode: string;
-				resuming: boolean;
-				failure?: { message: string; detail?: string };
-				resume: () => void;
-			};
-		};
-		expect(props.runtimeRepair).toMatchObject({
-			providerCode: "codex_app_server_credential_unavailable",
-			resuming: false,
-			failure: {
-				message: "The provider did not start.",
-				detail: "agent_runtime_repair_required",
-			},
-		});
-		props.runtimeRepair?.resume();
+		view()?.run("resume");
 		await waitFor(() =>
 			expect(mocks.requestAgentSessionChatPane).toHaveBeenLastCalledWith(
 				expect.objectContaining({ command: { kind: "resume_runtime_repair" } }),

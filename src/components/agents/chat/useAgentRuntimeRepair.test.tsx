@@ -3,6 +3,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAgentRuntimeRepair } from "@/components/agents/chat/useAgentRuntimeRepair";
+import type { AgentRuntimeRepair } from "@/lib/agents/agentRuntimeRepair";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -12,15 +13,19 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	resumeAgentRuntimeRepair: mocks.resume,
 }));
 
-const repair = {
+const repair: AgentRuntimeRepair = {
 	operationId: "switch-1",
+	failureKind: "credential_unavailable",
 	providerCode: "codex_app_server_credential_unavailable",
 	routeAuthority: testDureBackendRouteAuthority("local", "backend-1"),
+	change: "account",
 };
-const park = (operationId = repair.operationId) =>
+const park = (patch: Partial<AgentRuntimeRepair> = {}) =>
 	useStore.setState({
-		agentRuntimeRepair: { "agent-1": { ...repair, operationId } },
+		agentRuntimeRepair: { "agent-1": { ...repair, ...patch } },
 	});
+const pane = { canSignIn: true, canChooseAccount: true };
+const render = () => renderHook(() => useAgentRuntimeRepair("agent-1", pane));
 
 beforeEach(() => {
 	mocks.resume.mockReset();
@@ -31,8 +36,7 @@ afterEach(() => useStore.setState({ agentRuntimeRepair: {} }));
 describe("an Agent's runtime change that did not start it", () => {
 	it("offers nothing while no change is parked", () => {
 		useStore.setState({ agentRuntimeRepair: {} });
-		const { result } = renderHook(() => useAgentRuntimeRepair("agent-1"));
-		expect(result.current).toBeUndefined();
+		expect(render().result.current).toBeUndefined();
 	});
 
 	it("resumes exactly the parked change and shows it running until it settles", async () => {
@@ -40,14 +44,17 @@ describe("an Agent's runtime change that did not start it", () => {
 		mocks.resume.mockImplementation(
 			() => new Promise<void>((resolve) => (settle = resolve)),
 		);
-		const { result } = renderHook(() => useAgentRuntimeRepair("agent-1"));
-		expect(result.current).toMatchObject({
-			providerCode: repair.providerCode,
+		const { result } = render();
+		expect(result.current?.presentation).toMatchObject({
+			change: "account",
+			cause: "sign_in",
+			steps: ["resume"],
 			resuming: false,
+			resumeFailed: false,
 		});
 		await act(async () => result.current!.resume());
 		expect(mocks.resume).toHaveBeenCalledWith("agent-1", repair);
-		expect(result.current!.resuming).toBe(true);
+		expect(result.current!.presentation.resuming).toBe(true);
 		await act(async () => {
 			settle();
 			useStore.setState({ agentRuntimeRepair: {} });
@@ -55,40 +62,61 @@ describe("an Agent's runtime change that did not start it", () => {
 		expect(result.current).toBeUndefined();
 	});
 
-	it("says why a Resume did not restart it, until the change it names goes", async () => {
+	it("says a Resume did not restart this change, with its code in the details", async () => {
+		mocks.resume.mockRejectedValue(
+			new DureBackendRequestError(
+				"backend_transport_failed",
+				"The backend did not answer.",
+				{ kind: "transport" },
+			),
+		);
+		const { result } = render();
+		await act(async () => result.current!.resume());
+		expect(result.current!.presentation).toMatchObject({
+			resuming: false,
+			resumeFailed: true,
+		});
+		expect(result.current!.presentation.details).toContain(
+			"backend_transport_failed · The backend did not answer.",
+		);
+	});
+
+	it("leaves a failed Resume with the change it was for", async () => {
 		mocks.resume.mockImplementation(async () => {
-			// The failed repair parked again under its own operation.
-			park("repair-2");
+			// The repair failed on its own account's sign-in and parked again.
+			park({ operationId: "repair-2", change: "restart" });
 			throw new DureBackendRequestError(
 				"agent_runtime_repair_required",
-				"The provider did not start on the account it used before.",
+				"the backend rejected the request",
 				{ kind: "operation", disposition: "terminal" },
 			);
 		});
-		const { result } = renderHook(() => useAgentRuntimeRepair("agent-1"));
+		const { result } = render();
 		await act(async () => result.current!.resume());
-		expect(result.current).toMatchObject({
-			resuming: false,
-			failure: {
-				message: "The provider did not start on the account it used before.",
-				detail: "agent_runtime_repair_required",
-			},
+		expect(result.current!.presentation).toMatchObject({
+			change: "restart",
+			resumeFailed: false,
+			steps: ["sign_in", "choose_account"],
 		});
-		act(() => useStore.setState({ agentRuntimeRepair: {} }));
-		act(() => park("switch-3"));
-		expect(result.current?.failure).toBeUndefined();
 	});
 
-	it("keeps no failure from a Resume whose change was no longer parked", async () => {
-		mocks.resume.mockImplementation(async () => {
-			// Another surface resumed it first: the record is gone.
-			useStore.setState({ agentRuntimeRepair: {} });
-			throw new Error("client_agent_runtime_transition_conflict");
-		});
-		const { result } = renderHook(() => useAgentRuntimeRepair("agent-1"));
-		await act(async () => result.current!.resume());
-		expect(result.current).toBeUndefined();
-		act(() => park("switch-2"));
-		expect(result.current?.failure).toBeUndefined();
+	it("offers Resume again once a new sign-in to that account started", () => {
+		park({ change: "restart" });
+		const { result } = render();
+		expect(result.current!.presentation.steps).toEqual([
+			"sign_in",
+			"choose_account",
+		]);
+		act(() => result.current!.noteSignIn());
+		expect(result.current!.presentation.steps).toEqual([
+			"resume",
+			"choose_account",
+		]);
+		// A later parked change starts without that sign-in.
+		act(() => park({ operationId: "repair-3", change: "restart" }));
+		expect(result.current!.presentation.steps).toEqual([
+			"sign_in",
+			"choose_account",
+		]);
 	});
 });

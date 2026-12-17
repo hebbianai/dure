@@ -436,11 +436,7 @@ describe("structured runtime projection recovery", () => {
 				signal: new AbortController().signal,
 			}),
 		).resolves.toBeUndefined();
-		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", {
-			operationId: "switch-1",
-			providerCode: "codex_app_server_credential_unavailable",
-			routeAuthority,
-		});
+		expect(observeRepair).toHaveBeenLastCalledWith("agent-1", parked);
 		expect(project).not.toHaveBeenCalled();
 
 		await expect(recover(source, observedGeneration(3))).resolves.toMatchObject(

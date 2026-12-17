@@ -7,6 +7,7 @@ import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwit
 import { AgentProjectMove } from "@/components/agents/AgentProjectMove";
 import { AgentRuntimeProfileSwitch } from "@/components/agents/AgentRuntimeProfileSwitch";
 import type { ChatTurnFailureRecovery } from "@/components/agents/chat/ChatTurnFailureActions";
+import type { ChatRuntimeRepairView } from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { StructuredAgentChatSurface } from "@/components/agents/chat/StructuredAgentChatSurface";
 import { useChatAttachmentTarget } from "@/components/agents/chat/useChatAttachmentTarget";
 import { useAgentAccountChoices } from "@/components/agents/useAgentAccountChoices";
@@ -165,24 +166,22 @@ function StructuredAgentViewContent({
 		send({ kind: "dismiss_conversation_failure" }, "conversation");
 	};
 
-	const runtimeRepair = presentation.runtimeRepair
-		? {
-				providerCode: presentation.runtimeRepair.providerCode,
-				resuming: presentation.runtimeRepair.resuming,
-				...(presentation.runtimeRepair.failure
-					? {
-							failure: {
-								message: presentation.runtimeRepair.failure.message,
-								...(presentation.runtimeRepair.failure.detail
-									? { detail: presentation.runtimeRepair.failure.detail }
-									: {}),
-							},
-						}
-					: {}),
-				resume: () =>
-					send({ kind: "resume_runtime_repair" }, "conversation"),
-			}
-		: undefined;
+	// The pane runs Resume and sign-in; another account is this surface's own
+	// account menu, whose choice the pane runs as a repair onto that account.
+	const runtimeRepair: ChatRuntimeRepairView | undefined =
+		presentation.runtimeRepair
+			? {
+					...presentation.runtimeRepair,
+					run: (step) => {
+						if (step === "choose_account") setAccountMenuOpen(true);
+						else
+							send(
+								{ kind: step === "resume" ? "resume_runtime_repair" : "sign_in" },
+								"conversation",
+							);
+					},
+				}
+			: undefined;
 	const recovery: ChatTurnFailureRecovery | undefined = presentation.recovery
 		? {
 				// The pane's own switch to the account the handoff policy chose
@@ -247,7 +246,9 @@ function StructuredAgentViewContent({
 				{supportsStructuredChat(agent.provider) &&
 					supportsAccounts(agent.provider) &&
 					toolbarControls.visible("account", {
-						mustShow: !!accountFailure,
+						mustShow:
+							!!accountFailure ||
+							!!presentation.runtimeRepair?.steps.includes("choose_account"),
 					}) &&
 					toolbarControls.slot(
 						"account",

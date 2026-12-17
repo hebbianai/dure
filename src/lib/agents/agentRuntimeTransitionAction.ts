@@ -25,6 +25,7 @@ import {
 import {
 	type AgentRuntimeRepair,
 	agentRuntimeRepair,
+	agentRuntimeRepairChange,
 } from "@/lib/agents/agentRuntimeRepair";
 import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agentRuntimeRepairCredentialPreparation";
 import {
@@ -428,13 +429,40 @@ export async function resumeAgentRuntimeRepair(
 			profileId: repair.routeAuthority.profileId,
 		})
 			.inspectExact(agentId, repair.routeAuthority)
-			.then(
-				(observed) =>
-					recordAgentRuntimeRepair(agentId, agentRuntimeRepair(observed)),
-				() => {},
-			);
+			.then((observed) => observeAgentRuntimeRepair(agentId, observed), () => {});
 		throw error;
 	}
+}
+
+/** Records whether an inspection shows a change parked for repair, then
+ * which change it was, from the backend's intent for that operation. */
+function observeAgentRuntimeRepair(
+	agentId: string,
+	observation: DureAgentRuntimeInspectResultV1 | undefined,
+) {
+	const repair = observation && agentRuntimeRepair(observation);
+	// The same change read again keeps the name its intent gave it.
+	const known = useStore.getState().agentRuntimeRepair[agentId];
+	if (repair && known?.operationId === repair.operationId && known.change) {
+		recordAgentRuntimeRepair(agentId, { ...repair, change: known.change });
+		return;
+	}
+	recordAgentRuntimeRepair(agentId, repair);
+	if (!repair || observation?.state !== "repair_required") return;
+	void createDureAgentRuntimeClient({ profileId: observation.backendProfileId })
+		.inspectTransitionIntent(observation)
+		.then(
+			(intent) => {
+				const current = useStore.getState().agentRuntimeRepair[agentId];
+				if (current?.operationId !== repair.operationId) return;
+				recordAgentRuntimeRepair(agentId, {
+					...current,
+					change: agentRuntimeRepairChange(intent),
+				});
+			},
+			// An older backend, or a change that moved on: it stays unnamed.
+			() => {},
+		);
 }
 
 function recordAgentRuntimeRepair(
@@ -494,7 +522,7 @@ export const recoverStructuredAgentRuntimeProjection =
 		project: (agentId, observation) => {
 			projectAgentRuntimeTransition(agentId, observation);
 		},
-		observeRepair: recordAgentRuntimeRepair,
+		observeRepair: observeAgentRuntimeRepair,
 		currentOwnerKey: (agentId) => {
 			const agent = getAgentById(agentId);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;
