@@ -36,6 +36,8 @@ export async function probeConversationRegistrationReview() {
 		...managedRehostAgentFixture(21),
 		id: "qa-conversation-peer",
 		name: "qa-linked-fork",
+		// The review names a running peer by the title its row shows.
+		displayName: "QA linked fork",
 		conversationId: source.conversationId,
 	};
 	const binding = source.runtimeBinding;
@@ -224,7 +226,7 @@ export async function probeConversationRegistrationReview() {
 		requestManagedRecovery(`agent:${source.id}`);
 		await waitFor(
 			"requested review missing",
-			() => available && container.textContent?.includes(peer.name) === true,
+			() => available && container.textContent?.includes(peer.displayName) === true,
 		);
 		if (creates || deadInput)
 			throw new Error("Review replaced the session or disabled input");
@@ -265,7 +267,7 @@ export async function probeConversationRegistrationReview() {
 		});
 		await waitFor(
 			"notice did not follow the newer registration",
-			() => !container.textContent?.includes(peer.name),
+			() => !container.textContent?.includes(peer.displayName),
 		);
 		container
 			.querySelector<HTMLButtonElement>(`[aria-label="${t("common.cancel")}"]`)
