@@ -19,7 +19,7 @@ function fakeClock() {
 /** A lead on its own account whose session is as `health` says, on a backend
  * that answers which Agents have the conversation with `holders`. */
 function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVERSATION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
-  transport = { kind: "local" }, switchErrors = [], listed = [], current } = {}) {
+  transport = { kind: "local" }, lookupError, switchErrors = [], listed = [], current } = {}) {
   const receipt = succeededNativeReceipt();
   const session = receipt.completed.find((entry) => entry.stage === "runtime_launch").evidence.session;
   const runtime = { schemaVersion: 1, state: "stable", receipt: { schemaVersion: 1, agentId: "lead", selectionRevision: 1,
@@ -39,6 +39,7 @@ function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVER
     sent.push(request);
     const missing = request.requiredCapabilities?.find((name) => name.endsWith(".v1") && !capabilities.includes(name));
     if (missing) throw new BackendTransportError("backend_transport_capability_missing", missing);
+    if (lookupError && request.operation === CONVERSATION_RESOLVE_CAPABILITY) throw lookupError;
     switch (request.operation) {
       case CONVERSATION_RESOLVE_CAPABILITY: return { result: { schemaVersion: 1, complete: holders.length <= 8,
         agents: holders.slice(0, 8).map((agentId) => ({ agentId, ended: false })) } };
@@ -224,6 +225,16 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const report = await f.resume("--agent", "lead", "--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
     expect(f.changes()).toEqual([]);
+  });
+
+  it("starts nothing when the lookup fails, and says why as other requests do", async () => {
+    const f = fixture({ lookupError: new BackendTransportError("backend_transport_unavailable") });
+    const report = await f.resume("--confirm-restart");
+    expect(report).toMatchObject({ ok: false, error: { code: "backend_transport_unavailable" } });
+    expect(f.operations()).toEqual([CONVERSATION_RESOLVE_CAPABILITY]);
+    const odd = fixture({ holders: ["not an id"] });
+    expect(await odd.resume("--confirm-restart")).toMatchObject({ ok: false, error: { code: "runs_response_invalid" } });
+    expect(odd.changes()).toEqual([]);
   });
 
   it("says when Hmux lost the session, instead of starting another Agent", async () => {

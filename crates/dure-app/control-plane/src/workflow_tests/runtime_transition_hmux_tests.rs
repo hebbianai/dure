@@ -5,6 +5,7 @@ mod delegate_checkout_tests;
 mod native_account_recovery_tests;
 mod native_binding_conversation_tests;
 mod native_close_retirement_tests;
+mod native_conversation_resume_tests;
 mod native_deferred_tests;
 mod native_publication_tests;
 mod native_run_rehost_tests;
@@ -103,7 +104,10 @@ async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_le
     let refused = agent_runtime_transition_apply::apply(&state, "resume-running", body.clone())
         .await
         .unwrap_err();
-    assert_eq!(refused.code, "agent_runtime_source_not_ended", "{refused:?}");
+    assert_eq!(
+        refused.code, "agent_runtime_source_not_ended",
+        "{refused:?}"
+    );
     let untouched = hmux.session(&source);
     assert!(untouched.same_generation(&original));
     assert_eq!(untouched.lifecycle, hmux_client::SessionLifecycle::Ready);

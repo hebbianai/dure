@@ -1147,7 +1147,7 @@ async fn publish_cli(
     report
 }
 
-async fn run_cli(
+pub(super) async fn run_cli(
     state: &ServiceState,
     root: &std::path::Path,
     args: &[&str],
@@ -1165,7 +1165,7 @@ async fn run_cli(
             "expected": {
                 "backendId": state.descriptor.backend_id, "generation": state.descriptor.generation,
                 "protocol": { "minimum": { "major": 1, "minor": 0 }, "maximum": { "major": 1, "minor": 0 } },
-                "capabilities": ["agent_runtime.native_rehost.reconcile", "agent_runtime.projection.inspect", "agent_runtime.hibernate", "agent_runtime.wake", "agent_runtime.transition", "account_recovery.v1", "agent_spawn.list"],
+                "capabilities": ["agent_runtime.native_rehost.reconcile", "agent_runtime.projection.inspect", "agent_runtime.hibernate", "agent_runtime.wake", "agent_runtime.transition", "agent_runtime.transition.only_if_ended.v1", "agent_runtime.conversation.resolve.v1", "account_recovery.v1", "agent_spawn.list"],
             }, "deadlineMs": 15000,
         }],
     })).unwrap()).unwrap();
@@ -1190,7 +1190,10 @@ async fn run_cli(
         .current_dir(client.path())
         .kill_on_drop(true);
     if let Some(runtime) = runtime {
+        // A Host this starts keeps its socket under HOME and outlives the
+        // command, so HOME outlives it too.
         command
+            .env("HOME", root)
             .env("DURE_HMUX_BIN", &state.hmux_identity.executable_path)
             .env("HMUX_RUNTIME", runtime)
             .env("HMUX_DISCOVERY_ROOT", &state.hmux_identity.discovery_root);
@@ -1218,19 +1221,19 @@ async fn run_cli(
     (output.status.success(), report)
 }
 
-struct PublicationServer {
+pub(super) struct PublicationServer {
     task: tokio::task::JoinHandle<()>,
     socket: PathBuf,
 }
 
-fn publication_state(mut state: ServiceState) -> Arc<ServiceState> {
+pub(super) fn publication_state(mut state: ServiceState) -> Arc<ServiceState> {
     // Match serving capacity; the direct-dispatch fixture reserves just one slot.
     state.request_slots = Arc::new(Semaphore::new(MAX_ACTIVE_REQUESTS));
     Arc::new(state)
 }
 
 impl PublicationServer {
-    fn start(state: Arc<ServiceState>) -> Self {
+    pub(super) fn start(state: Arc<ServiceState>) -> Self {
         assert!(state.is_mutation_authority());
         let socket = state.descriptor.socket_path.clone();
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -1259,7 +1262,7 @@ impl Drop for PublicationServer {
     }
 }
 
-fn publish_fixture_descriptor(state: &mut ServiceState) {
+pub(super) fn publish_fixture_descriptor(state: &mut ServiceState) {
     let identity = &state.hmux_identity;
     let descriptor = &mut state.descriptor;
     descriptor.hmux_executable_path = Some(identity.executable_path.clone());

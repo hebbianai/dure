@@ -301,18 +301,32 @@ All work without an open app and publish the new binding. A retained
 Run record alone does not prove reboot recovery is possible. A `retry_required` or `failed` launch whose
 Agent never got a runtime does not make its name ambiguous.
 
-When no Agent the backend holds can resume a conversation, for example after
-the Agent was removed, start a new one from its provider conversation ID:
+When you have only a provider conversation ID, continue the conversation from that:
 
 ```sh
-dure runs resume --conversation ID --provider claude --project PROJECT --json   # preview
+dure runs resume --conversation ID --provider claude --json                     # preview
+dure runs resume --conversation ID --provider claude --account ACCOUNT --json   # on another account
 ```
 
-Run the returned Apply command; it also retries after an uncertain response.
-The new Agent runs as a terminal session in the project's root folder, or with
+The preview says which of two things its Apply does. When an Agent has the
+conversation and its session has ended, the same Agent gets a new session and
+keeps its name, folder, manager, children, inbox and goal. A session that still
+runs is refused and left running. When no Agent has it, for example after the
+Agent was removed, a new one starts. Run the returned Apply command: it names
+what the preview found and is refused if that changed. `--new-agent` starts
+another Agent although one has the conversation. Several Agents on one
+conversation are refused and listed; continue one by its Agent ID.
+
+**To change an Agent's account, use `dure runs switch-account`, also for a lead,
+and don't stop the Agent first.** `dure stop` removes it, and a new Agent on its
+conversation has none of its children or Messages.
+
+A new Agent runs as a terminal session in the project's root folder, selected
+with `--project PROJECT` or `--path`, or with
 `--worktree PATH` in the project's existing Git worktree rooted at PATH. That
 folder must be where the conversation started; `dure runs resume <agent-id>`
-names it for a removed Agent. Pass `--account` for the account that owns it. A
+names it for a removed Agent. Pass `--account` for the account that owns it. The
+Apply command also retries after an uncertain response. A
 conversation another session still holds is refused and that session keeps
 running. A running local app lists the new Agent, as it does a `dure run`, and an
 earlier Agent's pane on the same conversation points to it; `dure runs open`
@@ -347,7 +361,8 @@ receipts; do not reset sessions or resend an uncertain message automatically.
 To stop and clean up an Agent, use `dure stop <agent-name-or-id> --yes --json`.
 The selected running Dure app routes the stop to the Agent's owning backend,
 then removes its registration and panes while preserving its workspace and
-conversation history. On a host without the app, or for a Run the app has not
+conversation history. To change an Agent's account, use `dure runs switch-account`
+instead and don't stop it. On a host without the app, or for a Run the app has not
 opened, the stop goes through the Run record by Agent ID, operation ID or Run
 name. For a headless Run on a remote backend, add `--backend ID` to select that
 backend's Run record. `dure hmux stop --name ... --yes --json` uses the same path.

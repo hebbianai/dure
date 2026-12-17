@@ -1,0 +1,268 @@
+//! `dure runs resume --conversation` by the real CLI, against a served backend
+//! and real Hmux: a lead whose session ended goes on as the same Agent, with
+//! its worker and the results it had not read (#2385).
+
+use super::native_account_recovery_tests::{
+    Adopted, NativeRecovery, current_generation, native_recovery_adopted, record_full_window,
+};
+use super::native_publication_tests::{
+    PublicationServer, publication_state, publish_fixture_descriptor, run_cli,
+};
+use super::*;
+use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
+use crate::workflow_tests::child_result_delivery_tests::{parent_message, spawn_child_linked_to};
+use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// Its provider exited, at its account's usage limit.
+    Exited,
+    /// Its Host and provider are gone, as after a reboot.
+    Rebooted,
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn an_exited_lead_at_its_limit_goes_on_with_its_worker_on_another_account() {
+    the_same_lead_goes_on("exited-to-b", End::Exited, Some(1)).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn an_exited_lead_goes_on_with_its_worker_on_its_own_account() {
+    the_same_lead_goes_on("exited-on-a", End::Exited, None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_lead_gone_after_a_reboot_goes_on_with_its_worker_on_another_account() {
+    the_same_lead_goes_on("rebooted-to-b", End::Rebooted, Some(1)).await;
+}
+
+/// `account` is the one asked for, of the two the fixture registers.
+async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
+    let NativeRecovery {
+        hmux,
+        mut state,
+        agent_id: lead,
+        source,
+        accounts,
+        ..
+    } = native_recovery_adopted(key, Some(CONVERSATION), Adopted::ByFirstBinding).await;
+    let wakes = FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed, DeliveryOutcome::Succeed]);
+    state.workflow_prompt_deliverer = Arc::new(wakes.clone());
+    publish_fixture_descriptor(&mut state);
+    let state = publication_state(state);
+    let mut run = existing_session_run_body();
+    run["session"] = serde_json::to_value(&source).unwrap();
+    invoke_orchestration(&state, "lead-inbox", "run.create", run).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": lead.as_str() } }),
+    )
+    .await;
+    let worker = current_generation(&state, &child.plan.agent_id).await;
+    let finished_turn = |turn: u32| {
+        child_result_delivery::interaction_id(
+            &child.operation_id,
+            &ChildParent::Agent {
+                agent_id: lead.clone(),
+                session: None,
+            },
+            &format!("turn_completed:{}:{turn}", worker.terminal_epoch),
+        )
+    };
+    let finishes_a_turn = || {
+        state_reporter::report(
+            &hmux,
+            &worker,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+        );
+    };
+    let mut deliveries = ChildResultDeliveries::new(&state);
+
+    // One result reached the lead, which never read it. The next one comes
+    // once the lead's session has ended.
+    finishes_a_turn();
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+    let before = hmux.session(&source);
+    if end == End::Exited {
+        state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
+        record_full_window(&state, now_ms().unwrap() + 60 * 60 * 1000);
+    } else {
+        kill(&before.host_process);
+    }
+    kill(&before.provider_process);
+    RealHmux::assert_exited(&before).await;
+    let lifecycle = match end {
+        End::Exited => hmux_client::SessionLifecycle::Exited,
+        End::Rebooted => hmux_client::SessionLifecycle::Ready,
+    };
+    assert_eq!(hmux.session(&source).lifecycle, lifecycle);
+    finishes_a_turn();
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(wakes.requests().len(), 1);
+
+    let server = PublicationServer::start(Arc::clone(&state));
+    let runtime = state.hmux_identity.runtime_executable_path.clone();
+    let mut command = vec![
+        "runs",
+        "resume",
+        "--conversation",
+        CONVERSATION,
+        "--provider",
+        "codex",
+        "--backend",
+        "fixture",
+        "--json",
+    ];
+    let target = account.map(|index| &accounts[index]);
+    if let Some(target) = target {
+        command.extend(["--account", target.name.as_str()]);
+    }
+    let (ok, preview) = run_cli(
+        &state,
+        &hmux.root,
+        &command,
+        None,
+        Some(std::path::Path::new(&runtime)),
+    )
+    .await;
+    assert!(ok, "{preview}");
+    let resume = &preview["conversationResume"];
+    assert_eq!(resume["state"], "preview", "{preview}");
+    assert_eq!(resume["agentId"], lead.as_str());
+    assert_eq!(
+        current_generation(&state, &lead).await,
+        source,
+        "a preview changes nothing"
+    );
+    let apply = resume["continuation"]["apply"].as_array().unwrap();
+    let apply: Vec<&str> = apply.iter().map(|word| word.as_str().unwrap()).collect();
+    // A restored session moves once it is idle, as its provider reports it.
+    let idle = async {
+        if end == End::Rebooted {
+            let restored = loop {
+                let current = current_generation(&state, &lead).await;
+                if current != source {
+                    break current;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            state_reporter::report_conversation(
+                &hmux,
+                &restored,
+                AgentRuntimeActivity::Waiting,
+                AgentRuntimeAttention::None,
+                false,
+                Some(CONVERSATION),
+            );
+        }
+    };
+    let ((ok, applied), ()) = tokio::join!(
+        run_cli(
+            &state,
+            &hmux.root,
+            &apply,
+            None,
+            Some(std::path::Path::new(&runtime)),
+        ),
+        idle,
+    );
+    assert!(ok, "{applied}");
+    assert_eq!(
+        applied["conversationResume"]["state"], "completed",
+        "{applied}"
+    );
+    drop(server);
+
+    let current = current_generation(&state, &lead).await;
+    assert_ne!(current.session_id, source.session_id);
+    assert_eq!(
+        hmux.session(&current).lifecycle,
+        hmux_client::SessionLifecycle::Ready
+    );
+    let selection = inspect(&state, &lead).await["receipt"].clone();
+    assert_eq!(selection["providerConversationRef"], CONVERSATION);
+    assert_eq!(
+        selection["executionProfile"],
+        serde_json::to_value(target.unwrap_or(&accounts[0]).execution_profile()).unwrap()
+    );
+
+    // The result that waited arrives once, and the unread one is still there.
+    let context = serde_json::to_value(
+        crate::exact_orchestration_context(&state, &current)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    for turn in [1, 2] {
+        assert_eq!(
+            parent_message(&state, &context, &finished_turn(turn)).await["common"]["title"],
+            "fix-12 finished a turn"
+        );
+    }
+    let queued_for: Vec<_> = state
+        .store
+        .queued_orchestration_wakes(
+            &[agent_orchestration::contract::UNREAD_WAKE_REASON],
+            i64::MAX,
+            0,
+            16,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|queued| queued.session)
+        .collect();
+    let inbox = super::super::inbox_digest_tests::worker_read(
+        &state,
+        &context,
+        "inbox",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
+    let opened = inbox["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["kind"]["kind"] == "interaction_opened")
+        .count();
+    assert_eq!(opened, 2, "{inbox}");
+    // The unread wake of the ended session stands for both for two minutes.
+    // Then the lead is woken where it runs now.
+    assert_eq!(wakes.requests().len(), 1);
+    assert_eq!(wakes.requests()[0].session, source);
+    assert_eq!(queued_for, std::slice::from_ref(&current));
+
+    hmux.stop(&current);
+    hmux.stop(&worker);
+}
+
+/// Ends one process this fixture's own Host recorded.
+fn kill(process: &hmux_client::ProcessDescriptor) {
+    assert_ne!(
+        hmux_client::probe_local_process_generation(process).unwrap(),
+        hmux_client::LocalProcessGenerationStatus::Absent
+    );
+    let pid = libc::pid_t::try_from(process.process_id).unwrap();
+    assert!(pid > 1);
+    // SAFETY: `kill` takes no pointers, and the process above is the exact
+    // generation the fixture started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+}

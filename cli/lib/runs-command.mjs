@@ -1,8 +1,8 @@
 import { resolve as resolvePath } from "node:path";
 import { parseArgs } from "node:util";
-import { backendRequestFailure } from "./backend-request-failure.mjs";
+import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { CommandExit } from "./process-exit.mjs";
 import { collectAgentSpawnQuery } from "./agent-spawn-query.mjs";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
@@ -418,7 +418,16 @@ async function collectConversationResume({ opts, base, failure, resolveBackend, 
       ...(!conversationResume.ok ? { error: conversationResume.error } : {}) });
     const refuse = (code, message, details = {}) => report({ ...asked, ok: false, state: "refused", execution: "refused",
       ...details, error: { code, message } });
-    const found = opts.newAgent ? undefined : await conversationAgents({ ...asked, backend, requestBackend });
+    let found;
+    // An ID no backend would take is refused below, as for a new Agent.
+    if (!opts.newAgent && isDureProviderConversationRefV1(opts.conversation)) {
+      try {
+        found = await conversationAgents({ ...asked, backend, requestBackend });
+      } catch (error) {
+        return failure(isBackendRequestError(error) ? backendRequestFailure(error, backend.profile)
+          : { code: error.code, message: error.message });
+      }
+    }
     const holder = found?.complete && found.agents.length === 1 ? found.agents[0] : undefined;
     // The Apply of a preview that found none starts a new Agent only while
     // none but that one has the conversation.
