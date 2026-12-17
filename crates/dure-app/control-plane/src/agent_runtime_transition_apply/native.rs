@@ -37,7 +37,7 @@ const STOP_RECONCILE_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_RECONCILE_INTERVAL: Duration = Duration::from_millis(25);
 
 mod stop;
-use stop::stop_exact;
+use stop::{stop_exact, stop_unreachable};
 
 pub(super) fn preflight_target(
     state: &ServiceState,
@@ -95,47 +95,50 @@ pub(super) async fn stop_source(
         authority.binding.provider_conversation_id.clone(),
     )
     .map_err(|_| SourceStopFailure::SourceRetained)?;
+    let operation_id = &transition.intent.operation_id;
+    let mut observed = observe_source(state, &transition.intent.source, authority).await?;
     if !transition.intent.source_stop_policy.requires_idle() {
-        let inspection =
-            inspect_source_or_detect_replacement(state, &transition.intent.source, authority)
-                .await?;
-        validate_source_observation(
-            &transition.intent.source,
-            &transition.intent.provider_conversation_ref,
-            &inspection,
-        )
-        .map_err(|_| SourceStopFailure::SourceRetained)?;
-        if !inspection.is_exited_exact() {
-            stop_exact(
-                state,
-                authority,
-                Some(conversation.clone()),
-                &workspace,
-                stop_identity(&transition.intent.operation_id, 0),
-                None,
-            )
-            .await
-            .map_err(SourceStopFailure::from)?;
+        match observed {
+            SourceObservation::Inspected(inspection) => {
+                validate_source_observation(
+                    &transition.intent.source,
+                    &transition.intent.provider_conversation_ref,
+                    &inspection,
+                )
+                .map_err(|_| SourceStopFailure::SourceRetained)?;
+                if !inspection.is_exited_exact() {
+                    stop_exact(
+                        state,
+                        authority,
+                        Some(conversation),
+                        &workspace,
+                        stop_identity(operation_id, 0),
+                        None,
+                    )
+                    .await
+                    .map_err(SourceStopFailure::from)?;
+                }
+            }
+            SourceObservation::Unreachable => {
+                stop_unreachable_source(state, transition, authority, conversation, &workspace)
+                    .await?;
+            }
         }
-        // Re-check after `stop_exact` too: if Hmux replaced the source between
-        // inspection and stop, `stop_exact` returns `AlreadyExited` and must
-        // never advance to `SourceStopped` while the replacement still runs.
-        ensure_exited_source_not_replaced(state, authority).await?;
-        return advance(
-            state,
-            transition,
-            AgentRuntimeTransitionAdvanceV1::SourceStopped,
-        )
-        .await
-        .map_err(SourceStopFailure::from);
+        return finish_source_stop(state, transition, authority).await;
     }
 
-    let mut inspection =
-        inspect_source_or_detect_replacement(state, &transition.intent.source, authority).await?;
     // The exact inspection has its own query timeout. This budget governs only
     // stop reconciliation after the first authoritative quiescence fence.
     let deadline = Instant::now() + STOP_RECONCILE_TIMEOUT;
     loop {
+        let inspection = match observed {
+            SourceObservation::Inspected(inspection) => inspection,
+            SourceObservation::Unreachable => {
+                stop_unreachable_source(state, transition, authority, conversation, &workspace)
+                    .await?;
+                break;
+            }
+        };
         validate_source_observation(
             &transition.intent.source,
             &transition.intent.provider_conversation_ref,
@@ -161,7 +164,7 @@ pub(super) async fn stop_source(
             return Err(SourceStopFailure::SourceRetained);
         }
         let stop_id = quiescent_stop_identity(
-            &transition.intent.operation_id,
+            operation_id,
             quiescence.runtime_revision(),
             quiescence.observed_through_output_seq(),
         );
@@ -177,12 +180,14 @@ pub(super) async fn stop_source(
         {
             Ok(()) => break,
             Err(ExactStopFailure::Refused) if Instant::now() < deadline => {
-                let refreshed = inspect_source_or_detect_replacement(
-                    state,
-                    &transition.intent.source,
-                    authority,
-                )
-                .await?;
+                let refreshed =
+                    match observe_source(state, &transition.intent.source, authority).await? {
+                        SourceObservation::Inspected(refreshed) => refreshed,
+                        unreachable => {
+                            observed = unreachable;
+                            continue;
+                        }
+                    };
                 validate_source_observation(
                     &transition.intent.source,
                     &transition.intent.provider_conversation_ref,
@@ -196,14 +201,23 @@ pub(super) async fn stop_source(
                 if refreshed_quiescence == quiescence {
                     return Err(SourceStopFailure::SourceRetained);
                 }
-                inspection = refreshed;
+                observed = SourceObservation::Inspected(refreshed);
             }
             Err(error) => return Err(error.into()),
         }
     }
-    // Re-check unconditionally before advancing to `SourceStopped` so a
-    // concurrent Hmux replacement that caused `stop_exact` to observe
-    // `AlreadyExited` retains the source instead of double-writing or wedging.
+    finish_source_stop(state, transition, authority).await
+}
+
+/// Advances a stopped source. Re-check first: if Hmux replaced the source
+/// between inspection and stop, the stop observes it exited, and the
+/// transition must never advance to `SourceStopped` while the replacement
+/// still runs.
+async fn finish_source_stop(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+) -> Result<AgentRuntimeTransitionRecordV1, SourceStopFailure> {
     ensure_exited_source_not_replaced(state, authority).await?;
     advance(
         state,
@@ -214,18 +228,53 @@ pub(super) async fn stop_source(
     .map_err(SourceStopFailure::from)
 }
 
-async fn inspect_source_or_detect_replacement(
+/// A source whose Host does not answer shows neither its conversation nor its
+/// idle state. Only a switch that recorded the conversation it continues may
+/// stop it, and only once its provider is provably gone; anything else stays
+/// unreachable, as an inspection would leave it.
+async fn stop_unreachable_source(
+    state: &ServiceState,
+    transition: &AgentRuntimeTransitionRecordV1,
+    authority: &AgentCheckpointBindingAuthorityV1,
+    conversation: ManagedStopConversationFence,
+    workspace: &std::path::Path,
+) -> Result<(), SourceStopFailure> {
+    if transition
+        .intent
+        .provider_conversation_ref
+        .as_option()
+        .is_none()
+    {
+        return Err(ExactStopFailure::Unreachable.into());
+    }
+    stop_unreachable(
+        state,
+        authority,
+        conversation,
+        workspace,
+        stop_identity(&transition.intent.operation_id, 0),
+    )
+    .await
+    .map_err(SourceStopFailure::from)
+}
+
+/// What a stop sees of its source: its exact inspection, or nothing, because
+/// its Host does not answer.
+enum SourceObservation {
+    Inspected(Box<HmuxSessionInspection>),
+    Unreachable,
+}
+
+async fn observe_source(
     state: &ServiceState,
     selection: &AgentRuntimeSelectionV1,
     authority: &AgentCheckpointBindingAuthorityV1,
-) -> Result<HmuxSessionInspection, SourceStopFailure> {
+) -> Result<SourceObservation, SourceStopFailure> {
     match inspect_native_source(state, selection, authority).await {
-        Ok(inspection) => Ok(inspection),
+        Ok(inspection) => Ok(SourceObservation::Inspected(Box::new(inspection))),
         Err(HmuxSessionInspectionFailure::DescriptorUnavailable) => {
             ensure_exited_source_not_replaced(state, authority).await?;
-            Err(source_inspection_failure(
-                HmuxSessionInspectionFailure::DescriptorUnavailable,
-            ))
+            Ok(SourceObservation::Unreachable)
         }
         Err(error) => Err(source_inspection_failure(error)),
     }
@@ -543,6 +592,8 @@ async fn sleep_until_retry(deadline: Instant) {
 enum ExactStopFailure {
     RequestInvalid,
     Refused,
+    /// Nothing answers for the source, and its provider may still run.
+    Unreachable,
     Failed(String),
 }
 
@@ -550,6 +601,11 @@ impl From<ExactStopFailure> for SourceStopFailure {
     fn from(error: ExactStopFailure) -> Self {
         match error {
             ExactStopFailure::RequestInvalid | ExactStopFailure::Refused => Self::SourceRetained,
+            ExactStopFailure::Unreachable => Self::Failed(
+                HmuxSessionInspectionFailure::DescriptorUnavailable
+                    .code()
+                    .into(),
+            ),
             ExactStopFailure::Failed(code) => Self::Failed(code),
         }
     }

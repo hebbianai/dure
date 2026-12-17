@@ -32,17 +32,7 @@ impl ManagedRehostSource {
     }
 
     fn validates(&self, request: &ManagedRehostRequest) -> bool {
-        let source = request.source();
-        self.descriptor.session_class == SessionClass::Managed
-            && self.descriptor.session_id == source.session_id()
-            && self.descriptor.workspace_id == source.workspace_id()
-            && source.expected_runner_principal() == Some(self.descriptor.runner_principal.as_str())
-            && source.expected_runner_instance() == Some(self.descriptor.runner_instance.as_str())
-            && source
-                .expected_channel_epoch()
-                .is_some_and(|epoch| epoch.to_string() == self.descriptor.channel_epoch)
-            && source.expected_host_instance_id() == Some(self.descriptor.host_instance_id.as_str())
-            && source.expected_terminal_epoch() == Some(self.descriptor.terminal_epoch.as_str())
+        crate::managed_stop::stop_request_names_generation(request.source(), &self.descriptor)
     }
 }
 

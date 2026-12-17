@@ -804,6 +804,46 @@ describe("Run account switching", () => {
     expect(text).not.toContain("After an uncertain response");
   });
 
+  it("says the switch waits for the old session, and needs no retry, when Hmux cannot confirm that it stopped", async () => {
+    const f = accountFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_stop_outcome_unknown", disposition: "retry_same" } });
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "waiting", execution: "admitted",
+      error: { remoteCode: "agent_runtime_stop_outcome_unknown" } } });
+    expect(runsCommandExitCode(report)).toBe(2);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Hmux could not confirm that the old session stopped, so the switch waits for it. " +
+      "Dure keeps trying on its own and finishes the switch once that session has stopped.");
+    expect(text).toContain(`Status: dure runtime get ${f.entry.agentId} --backend local --json`);
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("Retry:");
+  });
+
+  it.each([
+    ["admitted", undefined, "A runtime change (operation operation-1) is waiting to stop this Agent's old session. " +
+      "Dure goes on with it by itself; dure runtime get AGENT shows when it is done."],
+    ["source_stopped", undefined, "A runtime change (operation operation-1) is starting this Agent's new session."],
+    ["target_started", undefined, "A runtime change (operation operation-1) is recording this Agent's new session."],
+    // A hibernated Agent waits for a wake, not for a change to finish.
+    ["source_stopped", { state: "requested" },
+      "A runtime transition is in progress (operation operation-1, stage source_stopped)."],
+  ])("names what a switch refused during a %s change waits for", async (stage, deferredTarget, reason) => {
+    const f = accountFixture();
+    const observation = { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+      operationId: "operation-1", stage, ...(deferredTarget ? { deferredTarget } : {}) };
+    const refused = await collectRunAccountSwitch({ run: f.entry, account: "work", backend: f.backend,
+      requestBackend: f.requestBackend, observation });
+    expect(refused).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
+    expect(refused.error.message).toContain(reason.replace("AGENT", f.entry.agentId));
+  });
+
   it.each([
     ["a registered account", "work", { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }],
     ["the provider default", "default", { kind: "provider_default" }],

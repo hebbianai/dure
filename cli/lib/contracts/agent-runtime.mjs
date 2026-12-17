@@ -224,6 +224,13 @@ export function sameAgentRuntimeFence(left, right) {
     left.providerEpoch === right.providerEpoch;
 }
 
+/** What an unfinished runtime change waits for, by its stage. */
+const TRANSITION_WAITS_FOR = {
+  admitted: "waiting to stop this Agent's old session",
+  source_stopped: "starting this Agent's new session",
+  target_started: "recording this Agent's new session",
+};
+
 /** Explain why an observation offers no actionable source, without guessing liveness. */
 export function agentRuntimeSourceUnavailableReason(value) {
   switch (value?.state) {
@@ -239,7 +246,9 @@ export function agentRuntimeSourceUnavailableReason(value) {
       if (agentRuntimeRepairTarget(value)) {
         return `A runtime change, such as an account switch, did not start its provider (operation ${value.operationId}), so nothing is running. Preview restarting this Agent as it was before that change with dure runs resume ${value.agentId}.`;
       }
-      return `A runtime transition is in progress (operation ${value.operationId}, stage ${value.stage}). Inspect it with dure runtime get ${value.agentId} before another action.`;
+      return TRANSITION_WAITS_FOR[value.stage] && !record(value.deferredTarget)
+        ? `A runtime change (operation ${value.operationId}) is ${TRANSITION_WAITS_FOR[value.stage]}. Dure goes on with it by itself; dure runtime get ${value.agentId} shows when it is done.`
+        : `A runtime transition is in progress (operation ${value.operationId}, stage ${value.stage}). Inspect it with dure runtime get ${value.agentId} before another action.`;
     default:
       return "Inspect the Agent's current runtime with dure runtime get before choosing recovery.";
   }

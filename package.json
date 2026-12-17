@@ -177,6 +177,7 @@
     "test:hmux-schedule": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs schedule_run_uses_real_hmux",
     "test:hmux-runtime-transition": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_transition_uses_real_hmux",
     "test:hmux-native-close": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_close_",
+    "test:hmux-unanswering-source": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_unanswering_source_tests::",
     "test:hmux-pi": "node scripts/run-hmux-tests.mjs -- node scripts/qa/pi-provider-conformance.mjs",
     "test:hmux-pi-activity": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-pi-activity-smoke.mjs",
     "test:hmux-gemini": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-gemini-conformance-smoke.mjs",

@@ -157,6 +157,14 @@ export async function collectRunAccountSwitch({
         "Resume restarts this Agent on its previous account with the same conversation; switch again once it runs." },
       continuation: { ...prepared.continuation, resume: resumeCommand(run.agentId, backend) } };
   }
+  // The backend admitted the switch, but Hmux could not confirm that the old
+  // session stopped. The switch waits for it, and the backend retries on its
+  // own; nothing else needs to run.
+  if (report.error?.remoteCode === "agent_runtime_stop_outcome_unknown") {
+    return { ...applied, ok: false, state: "waiting", execution: "admitted", error: { ...report.error,
+      message: "Hmux could not confirm that the old session stopped, so the switch waits for it. Dure keeps " +
+        "trying on its own and finishes the switch once that session has stopped." } };
+  }
   if (!report.ok) return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
   const receipt = report.result.receipt;
   // The backend binds a stopped source's successor to that source's
@@ -232,6 +240,8 @@ const NEXT_STEPS = {
   preview: (_report, reference, account) => [`Apply: ${switchCommandLine(reference, account)}`],
   refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`,
     `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, "--when-idle")}`],
+  waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
+    "Running the switch again is not needed."],
   unconfirmed: (report, reference) => [
     `Status: ${runCommandLine(reference, "show")}`,
     `Retry: ${dureCommandLine(report.continuation.retry)}`,

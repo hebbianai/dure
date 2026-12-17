@@ -1383,7 +1383,7 @@ fn continue_reserved_managed_stop(
     let target_generation = found.manifest.generation();
     let catalog = LocalSessionCatalog::new(discovery_root);
     let (requested_outcome, stop_error) = match &found.manifest {
-        DiscoveryManifest::Ready(_) => {
+        DiscoveryManifest::Ready(ready) => {
             let session = LocalSession::from_manifest(found.manifest.clone())
                 .map_err(managed_stop_outcome_unknown)?;
             let stop_error = match session.managed_attach_authorization_proof() {
@@ -1420,11 +1420,19 @@ fn continue_reserved_managed_stop(
                         || request.expected_conversation().is_some()
                 })
             {
-                return Err(if error.is_definitive_managed_stop_refusal() {
-                    refuse_managed_stop_intent(&mut intent, request, error)
-                } else {
-                    managed_stop_outcome_unknown(error)
-                });
+                if error.is_definitive_managed_stop_refusal() {
+                    return Err(refuse_managed_stop_intent(&mut intent, request, error));
+                }
+                // The fences keep a stop from ending a provider that is busy
+                // or on another conversation, so a Host that cannot finish
+                // the stop is left alone while its provider may still run.
+                // Once the provider and its whole session are provably gone,
+                // nothing they protect runs: the stop retires the generation
+                // below like an explicit one, as when a Host never noticed
+                // its provider exit.
+                if managed_abandonment::require_provider_gone(ready).is_err() {
+                    return Err(managed_stop_outcome_unknown(error));
+                }
             }
             (ManagedStopOutcome::Stopped, stop_error)
         }
@@ -1442,8 +1450,9 @@ fn continue_reserved_managed_stop(
             acquisition,
             managed_abandonment::AbandonedReadyAcquisition::HostLifetimeOwned
         ) {
-            // Conversation/quiescence-fenced requests returned above. Explicit
-            // stop must also retire a Host that no longer answers its protocol.
+            // A fenced request reaches here only once its provider is gone.
+            // Either stop must also retire a Host that no longer answers its
+            // protocol.
             LocalSession::from_manifest(found.manifest.clone())
                 .map_err(managed_stop_outcome_unknown)?
                 .terminate_unresponsive_managed(&catalog, Duration::from_secs(1))
