@@ -1,5 +1,5 @@
-//! What removing an Agent would lose, counted from this store: the Agents a
-//! person put under it and the Messages it has not read.
+//! What an Agent has, from this store: the Agents a person put under it, the
+//! Messages it has not read, and, seen from a folder, the Agents it belongs to.
 use dure_app::{AgentIdV1, DomainStoreErrorV1};
 
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
@@ -22,6 +22,31 @@ impl crate::SqliteDomainStore {
         .into_iter()
         .map(|agent_id| {
             AgentIdV1::new(agent_id).map_err(|error| corrupt_identifier("managed agent_id", error))
+        })
+        .collect()
+    }
+
+    /// The Agents whose workspace is exactly this folder, with the name each
+    /// is recorded under, the oldest first. Removed ones stay recorded, so the
+    /// caller reads what each runtime is now.
+    pub async fn agents_in_folder(
+        &self,
+        folder: &str,
+    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT agents.agent_id, agents.display_name FROM agents \
+             JOIN workspaces ON workspaces.workspace_id = agents.workspace_id \
+             WHERE workspaces.root_path = ?1 ORDER BY agents.created_at_ms, agents.agent_id",
+        )
+        .bind(folder)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_in_folder", error))?
+        .into_iter()
+        .map(|(agent_id, name)| {
+            AgentIdV1::new(agent_id)
+                .map(|agent_id| (agent_id, name))
+                .map_err(|error| corrupt_identifier("folder agent_id", error))
         })
         .collect()
     }

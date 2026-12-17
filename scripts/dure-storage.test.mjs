@@ -19,13 +19,13 @@ function instance(name) {
 }
 
 /** A checkout as `storage.inspect` reports it (dure-git-checkout's wire shape). */
-function linked(name, buildOutputBytes, { hold = null, reason = null, sizeBytes = null, created = true } = {}) {
+function linked(name, buildOutputBytes, { hold = null, reason = null, sizeBytes = null, created = true, heldBy } = {}) {
   return {
     path: `/work/app/.worktrees/${name}`,
     branch: name,
     main: false,
     buildOutputBytes,
-    reclaim: created ? { instance: instance(name), branch: name, hold, sizeBytes } : null,
+    reclaim: created ? { instance: instance(name), branch: name, hold, sizeBytes, ...(heldBy ? { heldBy } : {}) } : null,
     reclaimReason: reason,
   };
 }
@@ -187,6 +187,22 @@ describe("dure storage", () => {
     const nested = structuredClone(inspected);
     nested.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "contains_checkout" });
     expect(formatStorage(nested)).toContain("     12.0 GiB  .worktrees/running  holds another checkout");
+  });
+
+  it.each([
+    [[["lead", true]], 0, "in use by lead (stopped); remove it with dure remove lead"],
+    [[["big plan", true]], 0, "in use by big plan (stopped); remove it with dure remove 'big plan'"],
+    [[["lead", false]], 0, "in use by lead"],
+    [[["lead", true], ["worker", true]], 0, "in use by lead (stopped), worker (stopped); remove each with dure remove"],
+    [[["lead", true], ["worker", false]], 0, "in use by lead (stopped), worker"],
+    [[["lead", true]], 3, "in use by lead (stopped), 3 more"],
+    [[], 0, "in use"],
+  ])("says who has a worktree in use: %j", (agents, more, label) => {
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: agents.map(([name, stopped]) => ({ name, stopped })), more } });
+    const line = formatStorage(held).split("\n").find((one) => one.includes(".worktrees/running"));
+    expect(line.slice(line.indexOf("in use"))).toBe(label);
   });
 
   it("prints the backend's answer unchanged with --json", async () => {

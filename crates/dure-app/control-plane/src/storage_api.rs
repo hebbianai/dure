@@ -6,7 +6,8 @@
 //! asked; one inspection walks at a time, at background priority, and stops
 //! when its request is dropped. A removal re-checks every worktree, keeps one
 //! that holds another checkout or a registered project, and runs plain
-//! `git worktree remove`, so branches and commits are kept.
+//! `git worktree remove`, so branches and commits are kept. A worktree in use
+//! says which Agents have it, so a person knows whom to remove (#2424).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
 use crate::{BackendDispatchError, BackendFailureDispositionV1, ServiceState, projects_catalog};
 
@@ -36,6 +38,9 @@ const MAX_RECLAIM_BATCH: usize = 4;
 /// slot behind a walk that may be stuck on a slow mount.
 static INSPECTION_WALKS: Semaphore = Semaphore::const_new(1);
 const WALK_WAIT: Duration = Duration::from_secs(2);
+
+/// Agents named for one worktree; `more` counts the rest.
+const MAX_HOLDERS: usize = 8;
 
 /// Stops the walk once its request is dropped, as on its response deadline.
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -162,13 +167,63 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
     // The permit goes with the walk, so a walk still stopping after its
     // request was dropped keeps the next one waiting.
-    let repositories = tokio::task::spawn_blocking(move || {
+    let mut repositories = tokio::task::spawn_blocking(move || {
         let _walk = walk;
         inspect_repositories(located, &protected, &cancel)
     })
     .await
     .map_err(|_| "storage_inspection_failed")?;
+    name_holders(state, &mut repositories).await;
     Ok(json!({ "schemaVersion": SCHEMA_VERSION, "repositories": repositories }))
+}
+
+/// Adds `heldBy` to each worktree in use that Agents have. One whose Agents
+/// can't be read, or that a session without an Agent uses, stays without it.
+async fn name_holders(state: &ServiceState, repositories: &mut [Value]) {
+    let in_use: Vec<&mut Value> = repositories
+        .iter_mut()
+        .filter_map(|repository| repository["storage"]["checkouts"].as_array_mut())
+        .flatten()
+        .filter(|checkout| checkout["reclaim"]["hold"] == "in_use")
+        .collect();
+    for checkout in in_use {
+        let Some(path) = checkout["path"].as_str() else {
+            continue;
+        };
+        if let Ok(holders) = holders(state, path).await
+            && !holders.is_empty()
+        {
+            let more = holders.len().saturating_sub(MAX_HOLDERS);
+            checkout["reclaim"]["heldBy"] = json!({
+                "agents": holders.into_iter().take(MAX_HOLDERS).collect::<Vec<_>>(),
+                "more": more,
+            });
+        }
+    }
+}
+
+/// The Agents that have this folder, without the removed ones, each with
+/// whether it was stopped and kept.
+async fn holders(state: &ServiceState, folder: &str) -> Result<Vec<Value>, String> {
+    let recorded = state
+        .store
+        .agents_in_folder(folder)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut holders = Vec::new();
+    for (agent_id, name) in recorded {
+        let stopped = match read_from(&state.store, &agent_id).await? {
+            AgentRuntimeObservedV1::Unmanaged => continue,
+            AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor() => continue,
+            AgentRuntimeObservedV1::Closed { close, .. } => {
+                close.state == dure_app::AgentRuntimeCloseStateV1::Stopped
+            }
+            AgentRuntimeObservedV1::Stable { .. }
+            | AgentRuntimeObservedV1::Transitioning { .. } => false,
+        };
+        holders.push(json!({ "name": name, "stopped": stopped }));
+    }
+    Ok(holders)
 }
 
 async fn reclaim(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {

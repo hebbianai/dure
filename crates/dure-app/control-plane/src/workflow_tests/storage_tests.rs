@@ -1,3 +1,6 @@
+use super::agent_stake_tests::{remove, stop_and_keep};
+use super::child_result_delivery_tests::{register_child_project, spawn_registered_child};
+use super::native_session_lookup_tests::bind_native;
 use super::*;
 
 async fn storage_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
@@ -149,4 +152,90 @@ async fn storage_is_inspected_per_repository_and_finished_worktrees_reclaimed_ov
     )
     .await;
     assert_eq!(repeated["result"]["outcomes"][0]["outcome"], "failed");
+}
+
+/// A worktree in use says who has it, and that a stopped Agent still does, so
+/// a person who wants the space back knows whom to remove (#2424).
+#[tokio::test]
+async fn a_worktree_in_use_names_the_agents_that_have_it() {
+    let (_root, mut state, _launcher, _prompt_deliverer) =
+        fixture(vec![LaunchOutcome::Succeed]).await;
+    make_fixture_mutation_authority(&mut state);
+    let _repository = register_child_project(&state).await;
+    let run = spawn_registered_child(
+        &state,
+        json!({
+            "agentName": "lead",
+            "worktree": { "kind": "dedicated", "branch": "lead" },
+        }),
+    )
+    .await;
+    let lead = run.plan.agent_id.clone();
+    let state = Arc::new(state);
+    let held = async || {
+        let inspected =
+            storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
+        let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];
+        assert_eq!(checkouts[0]["reclaim"], Value::Null, "{inspected}");
+        assert_eq!(checkouts[1]["reclaim"]["hold"], "in_use", "{inspected}");
+        checkouts[1]["reclaim"]["heldBy"].clone()
+    };
+    assert_eq!(
+        held().await,
+        json!({ "agents": [{ "name": "lead", "stopped": false }], "more": 0 })
+    );
+
+    stop_and_keep(&state, &lead).await;
+    assert_eq!(
+        held().await,
+        json!({ "agents": [{ "name": "lead", "stopped": true }], "more": 0 })
+    );
+
+    // More Agents in the same folder than one line names are counted.
+    let record = state.store.agent(&lead).await.unwrap().unwrap();
+    for index in 0..9 {
+        let agent_id = AgentIdV1::new(format!("agent-{index}")).unwrap();
+        state
+            .store
+            .upsert_agent(&dure_app::AgentRecordV1 {
+                agent_id: agent_id.clone(),
+                display_name: format!("helper-{index}"),
+                ..record.clone()
+            })
+            .await
+            .unwrap();
+        bind_native(&state, agent_id.clone(), agent_id.as_str(), "shared", None).await;
+        state
+            .store
+            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+                schema_version: 1,
+                agent_id,
+                provider_id: record.provider_id.clone(),
+                interaction_profile: AgentInteractionProfileV1::NativeCli,
+                execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                permission_mode: ProviderPermissionModeV1::Default,
+                model: None,
+                effort: None,
+                revision: 1,
+                selected_by_operation_id: None,
+                updated_at_ms: 1,
+            })
+            .await
+            .unwrap();
+    }
+    let many = held().await;
+    assert_eq!(many["agents"].as_array().unwrap().len(), 8);
+    assert_eq!(many["more"], 2);
+
+    // A removed Agent has nothing any more.
+    remove(&state, &lead).await;
+    let others = held().await;
+    assert_eq!(others["more"], 1);
+    assert!(
+        others["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|agent| agent["name"] != "lead")
+    );
 }

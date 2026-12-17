@@ -122,7 +122,7 @@ manager, children, unread Messages and goal. It is listed under Ended until
 someone removes it, and `dure runs resume AGENT --confirm-restart` starts it
 again on the same conversation. Its children go on, and their results wait in
 its inbox. Its worktree stays registered to it, so reclaiming the worktree needs
-`dure remove` first.
+`dure remove` first; `dure storage` says which Agent has one.
 
 `dure remove` stops the selected Agent through its owning runtime, then removes
 its registration and panes. Use it for a finished temporary worker you started.

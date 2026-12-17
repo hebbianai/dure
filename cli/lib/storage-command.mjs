@@ -2,6 +2,7 @@ import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
 /** Measuring every checkout reads every file of its build output; the backend
@@ -22,6 +23,9 @@ registered projects and, for each repository, the build output (target
 folders) of its main checkout and every linked worktree, largest first.
 --all lists every worktree. Measuring reads those folders, so it can take a
 while on a large host; nothing is measured in the background.
+
+A worktree in use names the agents that have it. A stopped agent keeps its worktree
+until dure remove AGENT removes it.
 
 A worktree Dure created for a Run is reclaimable when no session uses it, it
 has no uncommitted or untracked changes, Git has not locked it, its commits are
@@ -99,10 +103,25 @@ function checkoutLabel(storage, checkout) {
   return checkout.path.startsWith(root) && /^[\\/]./u.test(rest) ? rest.slice(1) : checkout.path;
 }
 
+/** Why a worktree stays. One in use says who has it, and what frees it once
+ * everyone who has it was stopped. `heldBy` is absent when the backend
+ * predates it or knows no agent there. */
+function holdLabel({ hold, heldBy }) {
+  const label = HOLD_LABELS[hold] ?? hold;
+  if (hold !== "in_use" || !Array.isArray(heldBy?.agents) || heldBy.agents.length === 0) return label;
+  const { agents, more = 0 } = heldBy;
+  const names = agents.map(({ name, stopped }) => (stopped ? `${name} (stopped)` : name));
+  const holders = `${label} by ${[...names, ...(more > 0 ? [`${more} more`] : [])].join(", ")}`;
+  if (more > 0 || !agents.every(({ stopped }) => stopped)) return holders;
+  return agents.length === 1
+    ? `${holders}; remove it with ${dureCommandLine(["remove", agents[0].name])}`
+    : `${holders}; remove each with dure remove`;
+}
+
 function checkoutState(checkout) {
   if (checkout.main) return "";
   if (!checkout.reclaim) return "not created by Dure";
-  if (checkout.reclaim.hold) return HOLD_LABELS[checkout.reclaim.hold] ?? checkout.reclaim.hold;
+  if (checkout.reclaim.hold) return holdLabel(checkout.reclaim);
   return `reclaimable · ${REASON_LABELS[checkout.reclaimReason] ?? "no session"}`;
 }
 
