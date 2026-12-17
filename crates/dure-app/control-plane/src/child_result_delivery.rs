@@ -140,6 +140,14 @@ impl ChildResultDeliveries {
         deliveries
     }
 
+    /// Lets every child that waits for its next try have it now.
+    #[cfg(test)]
+    pub(crate) fn retry_now(&mut self) {
+        for child in self.children.values_mut() {
+            child.retry_at_ms = 0;
+        }
+    }
+
     /// Forgets the reading of every chat conversation that changed. Streamed
     /// text alone changes no outcome. When changes were dropped, every chat
     /// child is read again.
@@ -214,6 +222,9 @@ struct LinkedChild {
     /// Whether what it reports was read yet, by this control plane or, for a
     /// Chat parent, by an earlier one.
     read: bool,
+    /// The marker of what an old Run already showed then ([`OLD_RUN_MS`]),
+    /// which stays no news however long its lead takes to be reached.
+    old_news: Option<String>,
     /// The marker of the last outcome the parent received, or that waits
     /// for it in a Chat parent's notice.
     delivered: Option<String>,
@@ -474,6 +485,7 @@ async fn refresh_children(
             parent: link.parent,
             created_at_ms: link.created_at_ms,
             read: part.is_some(),
+            old_news: None,
             delivered: None,
             heard_turn: None,
             waiting_in: None,
@@ -581,10 +593,20 @@ async fn deliver_outcome(
     };
     let (recipient, moved) = recipient(state, child, &parent).await?;
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
-    let old_news = moved
+    if moved
         && first_reading
         && now.saturating_sub(child.created_at_ms) > OLD_RUN_MS
-        && (observed.outcome == ChildOutcomeV1::TurnCompleted || observed.outcome.ends_run());
+        && matches!(
+            observed.outcome,
+            ChildOutcomeV1::TurnCompleted
+                | ChildOutcomeV1::SessionEnded
+                | ChildOutcomeV1::Exited
+                | ChildOutcomeV1::Stopped
+        )
+    {
+        child.old_news = Some(observed.marker.clone());
+    }
+    let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
     let Some(inbox) = AgentInbox::of(state, &recipient).await? else {
         // The parent is gone; no later outcome can reach it.
         child.finished = true;
@@ -1999,6 +2021,7 @@ mod tests {
             })),
             created_at_ms: 0,
             read: false,
+            old_news: None,
             delivered: None,
             heard_turn: None,
             waiting_in: None,

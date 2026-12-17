@@ -1838,6 +1838,55 @@ async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago(
 }
 
 #[tokio::test]
+async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    prepare_exact_session_run(&state).await;
+    let lead = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    fs::write(&lead, exited_parent_session().to_string()).unwrap();
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut pass = HostPass::default();
+    let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+    for back in [false, true, true] {
+        if back {
+            let _ = fs::remove_file(&lead);
+            deliveries.retry_now();
+        }
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        assert!(prompt_deliverer.requests().is_empty(), "{back}");
+    }
+    report_child_at(
+        &state,
+        &authority,
+        "4",
+        "ready",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_moved_lead_hears_an_old_run_that_still_works_or_waits_for_someone() {
     // What the Run shows when the control plane first reads it, and then.
     for (first, then) in [
