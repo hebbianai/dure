@@ -1,25 +1,36 @@
-import { Bell, BellRing, X } from "lucide-react";
-import { Fragment } from "react";
+import { Bell, BellRing, Inbox, X } from "lucide-react";
+import { Fragment, type RefObject, useRef } from "react";
 import {
 	ChatSystemRow,
 	ChatSystemSeparator,
 	ChatSystemText,
 } from "@/components/agents/chat/ChatSystemRow";
+import { ChatSenderLine } from "@/components/agents/chat/ChatSenderLine";
 import { useNoticeChildName } from "@/components/agents/chat/useNoticeChildName";
 import { IconButton } from "@/components/ui/icon-button";
-import type { AgentNoticeV1 } from "@/lib/agents/chat/agentConversationTypes";
+import type {
+	AgentChildResultsNoticeV1,
+	AgentNoticeV1,
+	AgentRemoteMessageNoticeV1,
+} from "@/lib/agents/chat/agentConversationTypes";
 import {
 	agentNoticeGroups,
 	agentNoticeOutcomeKey,
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
 import { listOf, t } from "@/lib/i18n";
+import {
+	framedMessagePreview,
+	remoteQuote,
+} from "@/lib/interactions/framedMessage";
+import { remoteSenderName } from "@/lib/interactions/remoteSender";
+import { useClipped } from "@/lib/ui/clipped";
 
 /** What a notice says at a glance, in this app's words: the child and what
  * became of it, or how many need a look and what became of each. Nothing a
  * child wrote is part of it. It wraps between its phrases, each whole
  * where it fits, rather than cutting off what became of a child. */
-function NoticeTitle({ notice }: { notice: AgentNoticeV1 }) {
+function NoticeTitle({ notice }: { notice: AgentChildResultsNoticeV1 }) {
 	const groups = agentNoticeGroups(notice, useNoticeChildName());
 	const phrases = groups.map(({ outcome, names }) => ({
 		key: outcome,
@@ -59,15 +70,66 @@ function NoticeTitle({ notice }: { notice: AgentNoticeV1 }) {
 	);
 }
 
+/** A message from an agent on another backend, in one line: who it is from,
+ * named as the app names it (a relayed sender is a claim, quoted), and the
+ * first line of what was written, never the frame the agent read. */
+function RemoteMessageLine({
+	notice,
+	markdown,
+	titleRef,
+}: {
+	notice: AgentRemoteMessageNoticeV1;
+	markdown: string;
+	titleRef?: RefObject<HTMLSpanElement | null>;
+}) {
+	const { sender } = notice;
+	const from = sender.remote
+		? remoteSenderName(sender.remote)
+		: t("agents.heldPrompts.labelSender", { label: sender.label });
+	return (
+		<ChatSenderLine
+			sender={t("agents.chat.notice.remoteMessage", { sender: from })}
+			title={framedMessagePreview(markdown).title}
+			titleRef={titleRef}
+		/>
+	);
+}
+
 /** The icon and colour of a notice: a filled bell when a child asks the
- * lead to act. */
+ * lead to act, and a message's inbox. */
 function noticeLook(notice: AgentNoticeV1) {
+	if (notice.kind === "remote_message")
+		return { attention: false, icon: Inbox };
 	const attention = agentNoticeTone(notice) === "attention";
 	return { attention, icon: attention ? BellRing : Bell };
 }
 
+/** What a notice says at a glance. */
+function NoticeLine({
+	notice,
+	markdown,
+	titleRef,
+}: {
+	notice: AgentNoticeV1;
+	markdown: string;
+	titleRef?: RefObject<HTMLSpanElement | null>;
+}) {
+	return notice.kind === "remote_message" ? (
+		<RemoteMessageLine
+			notice={notice}
+			markdown={markdown}
+			titleRef={titleRef}
+		/>
+	) : (
+		<NoticeTitle notice={notice} />
+	);
+}
+
 /** Dure's notice the agent read: one muted line in the agent's turn, never
- * the person's bubble, which opens onto what the agent was told. */
+ * the person's bubble, which opens onto what the agent was told. A message
+ * from an agent on another backend keeps its line to one line, and opens
+ * onto the whole of what that agent wrote, quoted as a wake's message is,
+ * whenever its first line is cut or more follows it. */
 export function ChatNotice({
 	notice,
 	markdown,
@@ -77,31 +139,53 @@ export function ChatNotice({
 	markdown: string;
 	rowKey: string;
 }) {
+	const message = notice.kind === "remote_message";
+	const titleRef = useRef<HTMLSpanElement>(null);
+	const cut = useClipped(titleRef, titleRef, message);
+	const behind = !message
+		? markdown
+		: cut || framedMessagePreview(markdown).text
+			? (remoteQuote(markdown)?.text ?? "")
+			: "";
+	const opened =
+		message && !behind ? null : <ChatSystemText markdown={behind} />;
 	return (
 		<ChatSystemRow
-			data-dure-notice
+			data-dure-notice={notice.kind}
 			{...noticeLook(notice)}
 			disclosureKey={`notice:${rowKey}`}
-			line={<NoticeTitle notice={notice} />}
+			line={
+				<NoticeLine notice={notice} markdown={markdown} titleRef={titleRef} />
+			}
 		>
-			<ChatSystemText markdown={markdown} />
+			{opened}
 		</ChatSystemRow>
 	);
 }
 
 /** Dure's notice waiting in the composer's queue: what it says, and only a
- * way to drop it. A person neither edits nor reorders it. */
+ * way to drop it, shown on hover and on keyboard focus. A person neither
+ * edits nor reorders it. Every queued notice wears the queued notice's bell,
+ * so a message waiting to reach the agent never looks delivered; a remote
+ * message's way to drop it is the queue's own Remove. */
 export function QueuedNotice({
 	notice,
+	preview,
 	onDismiss,
 }: {
 	notice: AgentNoticeV1;
+	/** The queued input's text, which a remote message's line quotes from. */
+	preview: string;
 	onDismiss: () => void;
 }) {
-	const { attention, icon: Icon } = noticeLook(notice);
+	const message = notice.kind === "remote_message";
+	const { attention, icon: Icon } = message
+		? { attention: false, icon: Bell }
+		: noticeLook(notice);
 	return (
 		<div
 			data-dure-notice
+			data-queued-notice={notice.kind}
 			className="group/queued flex items-center gap-1 text-[0.92em] text-muted-foreground"
 		>
 			<Icon
@@ -109,10 +193,12 @@ export function QueuedNotice({
 				className={`mr-0.5 size-3.5 shrink-0${attention ? " text-status-warn" : ""}`}
 			/>
 			<span className="min-w-0 flex-1">
-				<NoticeTitle notice={notice} />
+				<NoticeLine notice={notice} markdown={preview} />
 			</span>
 			<IconButton
-				title={t("agents.chat.notice.dismiss")}
+				title={t(
+					message ? "agents.chat.queuedRemove" : "agents.chat.notice.dismiss",
+				)}
 				className="size-5 opacity-0 group-hover/queued:opacity-100 focus-visible:opacity-100"
 				onClick={onDismiss}
 			>

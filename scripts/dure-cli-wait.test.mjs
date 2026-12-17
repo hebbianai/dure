@@ -293,8 +293,8 @@ test.each([
   expect(requests.map(request => request.operation)).toEqual([operation]);
 });
 
-test("a truncated name projection cannot certify an unambiguous target", async () => {
-  const { result, querySession } = observe([], { args: ["worker"], registry: { state: "truncated", agents: [{ name: "worker", runtimeBinding: hostGeneration() }] } });
+test("a partial name projection cannot certify an unambiguous target", async () => {
+  const { result, querySession } = observe([], { args: ["worker"], registry: { state: "partial", agents: [{ name: "worker", runtimeBinding: hostGeneration() }] } });
   expect(await result).toMatchObject({ state: "unknown", exitCode: 2 });
   expect(querySession).not.toHaveBeenCalled();
 });

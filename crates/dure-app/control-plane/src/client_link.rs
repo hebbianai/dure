@@ -19,6 +19,18 @@
 //! a row written without reading it.
 //! - `client_link.consents`: how this backend asks, every consent, and
 //!   whether it honours each now.
+//! - `client_link.consents.reset`: drops every consent and relay consent,
+//!   and empties the record of removed profiles: the repair for a record
+//!   this backend can't read (#2202).
+//!
+//! `dure profiles remove` records each profile it takes out
+//! (`backend-profile-removals.d/`, one file each, beside the catalog). No consent or
+//! relay given for a recorded profile holds, and the next change drops them
+//! the way a withdrawal does, then takes the profile out of the record: one
+//! added again under the same ID, pointing where it did and pinning what it
+//! did, starts with none, even when this backend was down meanwhile. A
+//! record this backend can't read holds every consent back until it is
+//! repaired.
 //! - `client_link.introduce`, `client_link.record_run`, `client_link.runs`
 //!   and `client_link.client`: this computer's CLI names an agent of this
 //!   computer, records a Run it starts on a remote backend, and introduces
@@ -61,6 +73,9 @@ use dure_app::{
     ClientLinkPromptPauseV1, ClientLinkRelayAskV1, ClientLinkRelayConsentV1, ClientLinkRelayEndV1,
     ClientLinkRelayPutV1, ClientLinkRelayRemoveV1, ClientLinkScopeV1,
 };
+use dure_backend_client::profile_removals::{
+    ProfileRemoval, clear_profile_removals, profile_removals, reset_profile_removals,
+};
 use dure_backend_client::{ProfileTransport, RuntimeConfig, read_catalog, selected_profile};
 use dure_presence::{Languages, Phrases, PresenceError, fill};
 use hmac::{Hmac, Mac as _};
@@ -90,8 +105,9 @@ pub(crate) use introduce::{CLIENT, INTRODUCE, RECORD_RUN, RUNS};
 #[cfg(test)]
 pub(crate) use link::{Boxed, LinkFailure, LinkPhase, RemoteOutbox};
 pub(crate) use link::{LinkTiming, Links, RemoteOutboxes, SshOutboxes, keep as keep_links};
+pub(crate) use message::framed_by_a_link;
 #[cfg(test)]
-pub(crate) use message::{EntryKey, Kind, frame, sender_label};
+pub(crate) use message::{EntryKey, Kind, frame, remote_sender};
 #[cfg(test)]
 pub(crate) use relay::Relayed;
 pub(crate) use relay::{RELAY_DELIVER, RemoteInboxes, SshInboxes};
@@ -101,6 +117,7 @@ pub(crate) const CONSENT_WAIT: &str = "client_link.consent.wait";
 pub(crate) const CONSENT_PUT: &str = "client_link.consent.put";
 pub(crate) const CONSENT_REMOVE: &str = "client_link.consent.remove";
 pub(crate) const CONSENTS: &str = "client_link.consents";
+pub(crate) const CONSENTS_RESET: &str = "client_link.consents.reset";
 pub(crate) const RELAY_ASK: &str = "client_link.relay.ask";
 pub(crate) const RELAY_PUT: &str = "client_link.relay.put";
 pub(crate) const RELAY_REMOVE: &str = "client_link.relay.remove";
@@ -229,6 +246,12 @@ enum Unanswered {
     Dropped,
     /// The person passed, and the consent couldn't be recorded.
     NotRecorded,
+    /// The person passed, and the record of removed profiles couldn't be
+    /// read meanwhile.
+    RemovalsUnreadable,
+    /// The person passed and the consent was kept, and the record of
+    /// removed profiles couldn't be brought up to it.
+    RemovalsUnwritable,
 }
 
 impl Unanswered {
@@ -239,6 +262,8 @@ impl Unanswered {
             Self::Dropped => consents_dropped(),
             Self::NotRecorded => BackendDispatchError::terminal("client_link_store_failed")
                 .with_message("the person passed the prompt, and the consent couldn't be recorded"),
+            Self::RemovalsUnreadable => removals_unreadable(),
+            Self::RemovalsUnwritable => removals_unwritable(),
         }
     }
 }
@@ -441,6 +466,8 @@ impl Prompt {
                     .map_err(|error| match error {
                         Changed::KeyUnavailable => Unanswered::KeyUnavailable(keys.place()),
                         Changed::Dropped => Unanswered::Dropped,
+                        Changed::RemovalsUnreadable => Unanswered::RemovalsUnreadable,
+                        Changed::RemovalsUnwritable => Unanswered::RemovalsUnwritable,
                         Changed::Failed(_) => Unanswered::NotRecorded,
                     }),
                 Err(error) => Err(Unanswered::Prompt(error)),
@@ -659,6 +686,13 @@ pub(crate) async fn invoke(
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     match operation {
+        // A consent can't be recorded while the record of removed profiles
+        // can't be read: refused before anyone is asked.
+        CONSENT_ASK | CONSENT_PUT | RELAY_ASK | RELAY_PUT
+            if profile_removals(&state.home).is_err() =>
+        {
+            Err(removals_unreadable())
+        }
         CONSENT_ASK => match &state.consent_asking {
             ConsentAsking::Presence(prompt) => prompt.ask(state, WIRE.parse(body)?).await,
             ConsentAsking::Terminal => Err(WIRE.request_invalid()),
@@ -717,6 +751,18 @@ pub(crate) async fn invoke(
                 "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
                 "removed": withdrawn.removed,
                 "othersStopped": withdrawn.others_stopped,
+            }))
+        }
+        CONSENTS_RESET => {
+            let request: BareBodyV1 = WIRE.parse(body)?;
+            WIRE.schema(request.schema_version)?;
+            let withdrawn = withdraw(state, Withdrawal::Everything).await;
+            state.client_links.consents_changed();
+            let withdrawn = withdrawn?;
+            withdraw_queued_inputs(state, &[] as &[&str]).await;
+            Ok(json!({
+                "schemaVersion": CLIENT_LINK_SCHEMA_VERSION_V1,
+                "removed": withdrawn.removed,
             }))
         }
         CONSENTS => {
@@ -866,8 +912,10 @@ pub(crate) fn honours(
 /// Why this backend doesn't honour `consent` now, or `None` when it does:
 /// - `unconfirmed`: it isn't sealed under the key now, or there is none;
 /// - `terminal`: a terminal gave it, and this backend asks at the prompt;
-/// - `moved`: the profile points elsewhere, pins another host key, or is
-///   gone.
+/// - `removals_unreadable`: this backend can't read its record of removed
+///   profiles, so it can't tell whether the profile was removed;
+/// - `moved`: the profile points elsewhere, pins another host key, is gone,
+///   or was removed since, even if added again as it was.
 pub(crate) fn lapse(
     state: &ServiceState,
     key: Option<&Key>,
@@ -881,9 +929,21 @@ pub(crate) fn lapse(
     {
         return Some("terminal");
     }
+    match profile_removals(&state.home) {
+        Err(_) => return Some("removals_unreadable"),
+        Ok(removals) if removed(&removals, &consent.profile_id) => return Some("moved"),
+        Ok(_) => {}
+    }
     let pointed = profile_now(state, &consent.profile_id)
         .is_ok_and(|(destination, pin)| consent.holds_for(&destination, &pin));
     (!pointed).then_some("moved")
+}
+
+/// Whether the record of removed profiles names `profile_id`.
+fn removed(removals: &[ProfileRemoval], profile_id: &str) -> bool {
+    removals
+        .iter()
+        .any(|removal| removal.profile_id == profile_id)
 }
 
 /// Whether this backend honours `relay` now: sealed under `key`, given in a
@@ -969,6 +1029,11 @@ enum Changed {
     /// The old key was retired, and the consents couldn't be kept under the
     /// new one: none holds now.
     Dropped,
+    /// The record of removed profiles can't be read; nothing changed.
+    RemovalsUnreadable,
+    /// The change was kept, and the record of removed profiles couldn't be
+    /// brought up to it: the profiles it names hold nothing until it can.
+    RemovalsUnwritable,
     Failed(BackendDispatchError),
 }
 
@@ -977,9 +1042,26 @@ impl Changed {
         match self {
             Self::KeyUnavailable => key_unavailable(keys.place()),
             Self::Dropped => consents_dropped(),
+            Self::RemovalsUnreadable => removals_unreadable(),
+            Self::RemovalsUnwritable => removals_unwritable(),
             Self::Failed(error) => error,
         }
     }
+}
+
+fn removals_unreadable() -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_removals_unreadable").with_message(
+        "this backend can't read its record of removed backend profiles, so no consent holds; \
+         `dure profiles messages --reset` drops every consent and relay and starts the record \
+         again",
+    )
+}
+
+fn removals_unwritable() -> BackendDispatchError {
+    BackendDispatchError::terminal("client_link_removals_unwritable").with_message(
+        "this backend changed the consents but couldn't update its record of removed backend \
+         profiles beside its profile catalog; consents for those profiles don't hold until it can",
+    )
 }
 
 fn key_unavailable(place: &str) -> BackendDispatchError {
@@ -1051,7 +1133,34 @@ async fn change_consents(
     keys: &ConsentKeys,
     change: impl FnOnce(&mut ConsentSet),
 ) -> Result<Change, Changed> {
+    change_consents_with(store, home, keys, Removals::Handle, change).await
+}
+
+/// What a change does with the record of removed profiles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removals {
+    /// Drops the consents and relays of each recorded profile, then takes
+    /// what it handled out of the record; refuses when it can't be read.
+    Handle,
+    /// The repair: reads none, and empties it once the change is kept. Only
+    /// for a change that drops every consent.
+    Reset,
+}
+
+/// [`change_consents`], doing `removals` with the record of removed
+/// profiles.
+async fn change_consents_with(
+    store: &SqliteDomainStore,
+    home: &Path,
+    keys: &ConsentKeys,
+    removals: Removals,
+    change: impl FnOnce(&mut ConsentSet),
+) -> Result<Change, Changed> {
     let _one = CHANGES.lock().await;
+    let removed_profiles = match removals {
+        Removals::Handle => profile_removals(home).map_err(|_| Changed::RemovalsUnreadable)?,
+        Removals::Reset => Vec::new(),
+    };
     let stored = on_the_key(keys, ConsentKeys::stored, Err(KeyError::Unavailable))
         .await
         .map_err(|_| Changed::KeyUnavailable)?;
@@ -1089,6 +1198,8 @@ async fn change_consents(
                 .any(|profile| profile.id == consent.profile_id)
         });
     }
+    set.consents
+        .retain(|consent| !removed(&removed_profiles, &consent.profile_id));
     set.drop_unpaired_relays();
     let held: Vec<String> = set
         .consents
@@ -1154,6 +1265,14 @@ async fn change_consents(
             .await
             .map_err(|_| Changed::Dropped)?;
     }
+    // Only once the change is kept: a profile still in the record holds
+    // nothing meanwhile.
+    let recorded = match removals {
+        Removals::Handle if removed_profiles.is_empty() => Ok(()),
+        Removals::Handle => clear_profile_removals(home, &removed_profiles),
+        Removals::Reset => reset_profile_removals(home),
+    };
+    recorded.map_err(|_| Changed::RemovalsUnwritable)?;
     Ok(Change {
         consents: sealed,
         relays: sealed_relays,
@@ -1329,7 +1448,14 @@ struct Withdrawn {
 #[derive(Clone, Copy)]
 enum Withdrawal<'a> {
     Profile(&'a str),
-    Relay { from: &'a str, to: &'a str },
+    Relay {
+        from: &'a str,
+        to: &'a str,
+    },
+    /// Every consent and relay consent, and the record of removed profiles
+    /// emptied: the repair for a record this backend can't read, which can't
+    /// say which profiles were removed (#2202).
+    Everything,
 }
 
 impl Withdrawal<'_> {
@@ -1348,7 +1474,27 @@ impl Withdrawal<'_> {
                 .map_err(|error| WIRE.store_error(error))?
                 .iter()
                 .any(|relay| relay.is_pair(from, to)),
+            Self::Everything => {
+                !store
+                    .client_link_consents()
+                    .await
+                    .map_err(|error| WIRE.store_error(error))?
+                    .is_empty()
+                    || !store
+                        .client_link_relay_consents()
+                        .await
+                        .map_err(|error| WIRE.store_error(error))?
+                        .is_empty()
+            }
         })
+    }
+
+    /// What it does with the record of removed profiles.
+    fn removals(self) -> Removals {
+        match self {
+            Self::Everything => Removals::Reset,
+            Self::Profile(_) | Self::Relay { .. } => Removals::Handle,
+        }
     }
 
     fn take_from(self, set: &mut ConsentSet) {
@@ -1357,6 +1503,10 @@ impl Withdrawal<'_> {
                 .consents
                 .retain(|consent| consent.profile_id != profile_id),
             Self::Relay { from, to } => set.relays.retain(|relay| !relay.is_pair(from, to)),
+            Self::Everything => {
+                set.consents.clear();
+                set.relays.clear();
+            }
         }
     }
 
@@ -1365,6 +1515,16 @@ impl Withdrawal<'_> {
         let _ = match self {
             Self::Profile(profile_id) => store.remove_client_link_consent(profile_id).await,
             Self::Relay { from, to } => store.remove_client_link_relay_consent(from, to).await,
+            Self::Everything => {
+                let profiles: Vec<String> = store
+                    .client_link_consents()
+                    .await
+                    .map(|rows| rows.into_iter().map(|consent| consent.profile_id).collect())
+                    .unwrap_or_default();
+                store
+                    .replace_client_link_consents(&[], &[], &profiles)
+                    .await
+            }
         };
     }
 }
@@ -1381,14 +1541,37 @@ async fn withdraw(
     // Its gate stays closed until the store has changed: once this returns,
     // nothing is being delivered or relayed under the consent, and nothing
     // will be. A relay holds both profiles' gates and its own.
-    let gate = match what {
-        Withdrawal::Profile(profile_id) => profile_id.to_owned(),
-        Withdrawal::Relay { from, to } => link::relay_gate_key(from, to),
+    let gates = match what {
+        Withdrawal::Profile(profile_id) => vec![profile_id.to_owned()],
+        Withdrawal::Relay { from, to } => vec![link::relay_gate_key(from, to)],
+        Withdrawal::Everything => every_gate(&state.store).await?,
     };
+    let gates: Vec<&str> = gates.iter().map(String::as_str).collect();
     state
         .client_links
-        .close_gates_while(&[&gate], withdraw_closed(state, what))
+        .close_gates_while(&gates, withdraw_closed(state, what))
         .await
+}
+
+/// The gate of every consent and relay consent the store has.
+async fn every_gate(store: &SqliteDomainStore) -> Result<Vec<String>, BackendDispatchError> {
+    let consents = store
+        .client_link_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    let relays = store
+        .client_link_relay_consents()
+        .await
+        .map_err(|error| WIRE.store_error(error))?;
+    Ok(consents
+        .into_iter()
+        .map(|consent| consent.profile_id)
+        .chain(
+            relays
+                .iter()
+                .map(|relay| link::relay_gate_key(&relay.from.profile_id, &relay.to.profile_id)),
+        )
+        .collect())
 }
 
 /// [`withdraw`], once its gate is closed.
@@ -1402,14 +1585,20 @@ async fn withdraw_closed(
         removed: had,
         others_stopped: true,
     };
-    match change_consents(&state.store, &state.home, keys, |set| what.take_from(set)).await {
-        Ok(change) => Ok(Withdrawn {
-            removed: had,
-            others_stopped: change.ended_retirement,
-        }),
+    let changed = change_consents_with(&state.store, &state.home, keys, what.removals(), |set| {
+        what.take_from(set);
+    })
+    .await;
+    let withdrawn = match changed {
+        Ok(change) => {
+            return Ok(Withdrawn {
+                removed: had,
+                others_stopped: change.ended_retirement,
+            });
+        }
         Err(Changed::Dropped) => {
             what.remove_row(&state.store).await;
-            Ok(stopped)
+            stopped
         }
         Err(Changed::KeyUnavailable) => {
             let _one = CHANGES.lock().await;
@@ -1421,10 +1610,41 @@ async fn withdraw_closed(
                 return Err(key_unavailable(keys.place()));
             }
             what.remove_row(&state.store).await;
-            Ok(stopped)
+            stopped
         }
-        Err(Changed::Failed(error)) => Err(error),
+        // Nothing holds while the record can't be read, and nothing can be
+        // sealed anew: as without a key, the key is retired, so a saved copy
+        // of the row never holds again, and the row goes alone. The record
+        // stays for the repair.
+        Err(Changed::RemovalsUnreadable) => {
+            let _one = CHANGES.lock().await;
+            let retired = on_the_key(keys, ConsentKeys::retire, Err(KeyError::Unavailable))
+                .await
+                .is_ok()
+                || keys.is_retired();
+            if !retired {
+                return Err(key_unavailable(keys.place()));
+            }
+            what.remove_row(&state.store).await;
+            return Ok(stopped);
+        }
+        // The withdrawal was kept; only the repair still owes the record.
+        Err(Changed::RemovalsUnwritable) if what.removals() == Removals::Handle => {
+            return Ok(Withdrawn {
+                removed: had,
+                others_stopped: false,
+            });
+        }
+        Err(Changed::RemovalsUnwritable) => return Err(removals_unwritable()),
+        Err(Changed::Failed(error)) => return Err(error),
+    };
+    // The repair empties the record once every row is gone, however they
+    // went, as one change.
+    if what.removals() == Removals::Reset {
+        let _one = CHANGES.lock().await;
+        reset_profile_removals(&state.home).map_err(|_| removals_unwritable())?;
     }
+    Ok(withdrawn)
 }
 
 /// A record the consent key seals: a profile's consent or a relay's.
@@ -1505,9 +1725,9 @@ fn refused(error: PresenceError) -> BackendDispatchError {
     }
 }
 
-/// Every consent, after forgetting those of removed profiles, which takes a
-/// change, with the key to check them under: what every reader of consents
-/// reads.
+/// Every consent, after forgetting those of profiles the catalog no longer
+/// has or the record of removed profiles names, which takes a change, with
+/// the key to check them under: what every reader of consents reads.
 async fn consents(state: &ServiceState) -> Result<(ConsentSet, Option<Key>), BackendDispatchError> {
     let key = read_key(&state.consent_keys).await.ok().flatten();
     let rows = state
@@ -1520,7 +1740,9 @@ async fn consents(state: &ServiceState) -> Result<(ConsentSet, Option<Key>), Bac
         .client_link_relay_consents()
         .await
         .map_err(|error| WIRE.store_error(error))?;
-    let Ok(catalog) = read_catalog(&state.home) else {
+    // A record that can't be read changes nothing here: every consent reads
+    // as lapsed by it, and the repair is the person's.
+    let Ok(removals) = profile_removals(&state.home) else {
         return Ok((
             ConsentSet {
                 consents: rows,
@@ -1529,13 +1751,22 @@ async fn consents(state: &ServiceState) -> Result<(ConsentSet, Option<Key>), Bac
             key,
         ));
     };
-    let removed = |consent: &ClientLinkConsentV1| {
-        !catalog
-            .profiles
-            .iter()
-            .any(|profile| profile.id == consent.profile_id)
-    };
-    if key.is_none() || !rows.iter().any(removed) {
+    // With no row at all, there is nothing a removal could still let hold:
+    // what waits is taken out even without a key.
+    if rows.is_empty() && relays.is_empty() && !removals.is_empty() {
+        let _one = CHANGES.lock().await;
+        clear_profile_removals(&state.home, &removals).map_err(|_| removals_unwritable())?;
+    }
+    let pending = !removals.is_empty() && !(rows.is_empty() && relays.is_empty());
+    let gone = read_catalog(&state.home).is_ok_and(|catalog| {
+        rows.iter().any(|consent| {
+            !catalog
+                .profiles
+                .iter()
+                .any(|profile| profile.id == consent.profile_id)
+        })
+    });
+    if key.is_none() || !(pending || gone) {
         return Ok((
             ConsentSet {
                 consents: rows,

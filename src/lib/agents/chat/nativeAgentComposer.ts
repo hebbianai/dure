@@ -25,7 +25,7 @@ type NativeAgentChatComposerReason =
 	| "hostOutdated"
 	| "unreported"
 	| "attention"
-	| "approval"
+	| "request"
 	| "unavailable";
 
 export type NativeAgentChatComposerState =
@@ -75,9 +75,9 @@ const COMPOSER_BY_DISPLAY_STATE: Readonly<
  * (`hostTurnRuns`), or a working turn the program itself reports as working
  * when the provider's prompt takes typed input during a turn and its Host
  * negotiates that (`agentInputWhileWorking`). The Host still decides
- * admission; this only explains why the composer is closed: an approval the
- * chat shows is answered there and any other wait for the person in the
- * terminal; during a turn it names what keeps the message out (the
+ * admission; this only explains why the composer is closed: an approval or
+ * question the chat shows answers is answered there and any other wait for
+ * the person in the terminal; during a turn it names what keeps the message out (the
  * provider, a Host older than the capability, or the program not saying it
  * works). A prompt that starts a turn waits to be seen before the next. The
  * provider queues each message sent during a turn after the ones before it,
@@ -89,7 +89,7 @@ export function nativeAgentChatComposerState({
 	sending,
 	pending,
 	inputWhileWorking = "idle_only",
-	approvalShown = false,
+	requestAnswersHere = false,
 }: {
 	runtime: ComposerRuntime | undefined;
 	state: AgentDisplayState;
@@ -100,7 +100,9 @@ export function nativeAgentChatComposerState({
 		"released" | "whileWorking" | "unconfirmed"
 	>[];
 	inputWhileWorking?: AgentInputWhileWorking;
-	approvalShown?: boolean;
+	/** A card above shows the approval or question the agent waits on, and
+	 * takes its answer. */
+	requestAnswersHere?: boolean;
 }): NativeAgentChatComposerState {
 	if (runtime?.lifecycle !== "running") {
 		return { kind: "disabled", reason: "unavailable" };
@@ -113,7 +115,7 @@ export function nativeAgentChatComposerState({
 	) {
 		return {
 			kind: "disabled",
-			reason: approvalShown ? "approval" : "attention",
+			reason: requestAnswersHere ? "request" : "attention",
 		};
 	}
 	// During a turn only the program's own word that it is working says its
@@ -214,7 +216,7 @@ const COMPOSER_REASON: Record<
 	},
 	unreported: { copy: "agents.nativeChat.reason.unreported" },
 	attention: { copy: "agents.nativeChat.reason.attention" },
-	approval: { copy: "agents.nativeChat.reason.approval" },
+	request: { copy: "agents.nativeChat.reason.request" },
 	unavailable: { copy: "agents.nativeChat.reason.unavailable" },
 };
 

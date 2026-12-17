@@ -761,6 +761,8 @@ mod tests {
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
             push_registration: None,
+            account: None,
+            device_id: None,
         }]
     }
 
@@ -1008,6 +1010,8 @@ mod tests {
                 conversation_watch: false,
                 prompt_while_working: false,
                 prompt_images: false,
+                paste_images: false,
+                last_conversation: false,
                 failure: None,
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),

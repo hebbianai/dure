@@ -554,6 +554,7 @@ export function ChatComposer({
 									<QueuedNotice
 										key={input.clientMessageId}
 										notice={input.notice}
+										preview={input.preview}
 										onDismiss={() =>
 											void session
 												.dequeueMessage(input.clientMessageId)

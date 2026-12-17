@@ -620,6 +620,7 @@ async fn send_message(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
+                chat_notice: false,
             },
         )
         .await

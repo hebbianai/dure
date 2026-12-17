@@ -45,6 +45,10 @@ import {
   cancelDeferredCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { recoverExitedManagedConversationPane } from "@/lib/sessions/managed/managedConversationLaunch";
+import {
+  managedAgentAwaitsFirstStart,
+  startManagedAgentFirstSession,
+} from "@/lib/sessions/launch/managedAgentFirstStart";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
@@ -66,7 +70,6 @@ import type {
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
@@ -123,7 +126,7 @@ export function NativeAgentPanel({
     terminalTitle,
     activity,
     exitedAtSignIn,
-    conversationPeers,
+    continuation,
     setAgentActivity,
     accounts,
     sshHosts,
@@ -393,7 +396,15 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  const continuingAgent = conversationPeers[0];
+  // A start that finds no credential in the Host's account profile opens its
+  // sign-in. That is not a successful create: the same action starts the
+  // Agent once the person has signed in there.
+  const signInOnMissingCredential = async (cause: unknown): Promise<never> => {
+    if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
+      await openRemoteLogin(currentAccount);
+    }
+    throw cause;
+  };
   // Attach failure and clean exit share this one action authority. The action
   // starts a new Host directly; presentation state never admits or rejects it.
   const attachRecovery: TerminalAttachRecovery = {
@@ -402,11 +413,11 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
-    ...(continuingAgent
+    ...(continuation
       ? {
           continuation: {
-            agentName: agentDisplayName(continuingAgent),
-            show: () => void revealAgent(continuingAgent.id),
+            agentName: continuation.name,
+            show: () => void revealAgent(continuation.agentId),
           },
         }
       : {}),
@@ -435,16 +446,20 @@ export function NativeAgentPanel({
         setAgentActivity(agent.id, "connecting");
         return conversationId;
       } catch (cause) {
-        if (remoteAgentHost && currentAccount && isRemoteCredentialUnavailable(cause)) {
-          await openRemoteLogin(currentAccount);
-        }
-        // Opening login is not a successful create; the same action remains
-        // available once the user authenticates in the selected remote profile.
-        throw cause;
+        return await signInOnMissingCredential(cause);
       } finally {
         setResuming(false);
       }
     },
+    // Reconnect of a session that was never created starts it (#2098).
+    ...(managedAgentAwaitsFirstStart(agent)
+      ? {
+          startSession: () =>
+            startManagedAgentFirstSession(agent.id).catch(
+              signInOnMissingCredential,
+            ),
+        }
+      : {}),
     context: paneContext,
   };
 

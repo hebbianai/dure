@@ -30,17 +30,29 @@
 //!   that answers this names attachments, so a client never asks one that
 //!   cannot (#1749).
 //!
+//! - **Following the transcript** (the same [`ConversationTranscriptRequest`],
+//!   request [`FOLLOW_REQUEST_VERSION`]): one exec channel held while the
+//!   phone's chat is shown and the agent works, answering one document after
+//!   another, each read on from the one before ([`follow_over_ssh`]). It may
+//!   run for as long as it keeps moving: the gateway writes at least one
+//!   document per quiet interval, so one that stops moving for
+//!   [`FollowLimits::idle`] was lost. Only a gateway whose transcript answers
+//!   name where their read ended serves it, so a client asks no other.
+//!
 //! A gateway that predates a request refuses it with a typed
 //! `UnsupportedProtocolVersion` ([`CatalogError::is_unsupported_protocol_version`]),
 //! which is how a client tells "update that server's Hmux" from a failure.
 
 use super::exchange::{self, Limit};
-use super::response::{FirstReading, decode_answer, read_answers_moving, read_documents};
+use super::response::{
+    FirstReading, decode_answer, read_answers_moving, read_documents, read_stream,
+};
 use super::{CatalogError, framed_document};
-use crate::SshExecConfig;
+use crate::{SshExecConfig, SshInterrupt};
 use hmux_session_protocol::{FrameLimits, SessionFence};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The request-document version that carries the transcript question. One
@@ -52,6 +64,10 @@ pub const IMAGE_REQUEST_VERSION: u16 = 13;
 
 /// The request-document version that carries the attached pictures question.
 pub const ATTACHMENTS_REQUEST_VERSION: u16 = 14;
+
+/// The request-document version that follows the transcript: the transcript
+/// question, answered as a stream.
+pub const FOLLOW_REQUEST_VERSION: u16 = 16;
 
 /// Which session, as the exact fence the client already listed, plus the
 /// hub's paging and cursor. `C` is the cursor type the answer handed out,
@@ -77,6 +93,16 @@ pub struct ConversationImagesRequest {
     pub expected_fence: SessionFence,
     pub expected_conversation_id: String,
     pub record: u64,
+}
+
+/// How long a followed transcript may take: to its first document, and then
+/// between documents, past which it was lost.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FollowLimits {
+    /// From dial to the first document.
+    pub first_bytes_within: Duration,
+    /// After it, the longest the stream may go without a document.
+    pub idle: Duration,
 }
 
 /// How large a message's images answer may be, and how long it may take.
@@ -107,6 +133,8 @@ enum Request<'a, C> {
     Images(&'a ConversationImagesRequest),
     #[serde(rename = "conversation_attachments")]
     Attachments(&'a ConversationImagesRequest),
+    #[serde(rename = "conversation_follow")]
+    Follow(&'a ConversationTranscriptRequest<C>),
 }
 
 impl<C: Serialize> Request<'_, C> {
@@ -116,6 +144,7 @@ impl<C: Serialize> Request<'_, C> {
                 Self::Transcript(_) => TRANSCRIPT_REQUEST_VERSION,
                 Self::Images(_) => IMAGE_REQUEST_VERSION,
                 Self::Attachments(_) => ATTACHMENTS_REQUEST_VERSION,
+                Self::Follow(_) => FOLLOW_REQUEST_VERSION,
             },
             request: self,
         })
@@ -127,6 +156,14 @@ pub fn transcript_request<C: Serialize>(
     request: &ConversationTranscriptRequest<C>,
 ) -> Result<Vec<u8>, CatalogError> {
     Request::Transcript(request).framed()
+}
+
+/// The framed follow request document: the transcript question, asked as a
+/// stream.
+pub fn follow_request<C: Serialize>(
+    request: &ConversationTranscriptRequest<C>,
+) -> Result<Vec<u8>, CatalogError> {
+    Request::Follow(request).framed()
 }
 
 /// The framed images request document.
@@ -197,6 +234,38 @@ pub fn transcript_over_ssh<C: Serialize, T: DeserializeOwned>(
         FrameLimits::default().max_frame_bytes,
     )?;
     decode(payload)
+}
+
+/// Follow a session's transcript over SSH, within `limits`: once the gateway
+/// took the question (its first document arrived), `opened` is handed what
+/// stops the stream from another thread; then `each` gets each document in
+/// `T` as it arrives, until the stream ends, `each` returns false, or it
+/// stops moving. A gateway that predates the request refuses it in place of a
+/// first document, so `opened` is never called
+/// ([`CatalogError::is_unsupported_protocol_version`]).
+pub fn follow_over_ssh<C: Serialize, T: DeserializeOwned>(
+    config: SshExecConfig,
+    question: &ConversationTranscriptRequest<C>,
+    limits: FollowLimits,
+    opened: impl FnOnce(Arc<SshInterrupt>),
+    mut each: impl FnMut(T) -> bool,
+) -> Result<(), CatalogError> {
+    let limit = Limit::total(limits.first_bytes_within)?;
+    let mut transport = exchange::send::<CatalogError>(config, &follow_request(question)?, limit)?;
+    let interrupt = Arc::clone(&transport.interrupt);
+    let mut opened = Some(opened);
+    read_stream(
+        &mut transport.reader,
+        FrameLimits::default().max_frame_bytes,
+        limits.idle,
+        |payload| {
+            let document = decode(Some(payload))?;
+            if let Some(opened) = opened.take() {
+                opened(Arc::clone(&interrupt));
+            }
+            Ok(each(document))
+        },
+    )
 }
 
 /// Ask one box for a message's images over SSH, within `limits`: one

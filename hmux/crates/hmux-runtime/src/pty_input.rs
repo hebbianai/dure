@@ -57,6 +57,12 @@ pub(crate) fn apply_pty_input(
     state.inspection_pace.saw_input(std::time::Instant::now());
     #[cfg(feature = "terminal-state-stream")]
     let started = std::time::Instant::now();
+    #[cfg(feature = "terminal-state-stream")]
+    let _fresh_prompt_write = admission.agent_prompt().and_then(|(target, _)| {
+        state
+            .agent_prompt_admission
+            .fresh_prompt_write(&state.host, &state.fence, target)
+    });
     loop {
         #[cfg(feature = "terminal-state-stream")]
         if let Some(refused) = wait_for_host_admission(state, &admission, started)? {
@@ -112,7 +118,8 @@ pub(crate) fn host_exiting(state: &ServerState) -> bool {
 /// the terminal's input is no longer the person's: no unsubmitted controller
 /// draft, no open question or approval the provider reported, and no dialog
 /// the program reports. Every accepted PTY write, runtime change and program
-/// status change wakes the waiter, and the Host fact is read again each time.
+/// status change wakes the waiter, and the Host fact is read again each time,
+/// and at least every `RECHECK_AFTER` for parts of it that lapse with time.
 /// The serialized writer reads the same fact before the first byte, so this
 /// wait only spares a sender an early refusal while a person finishes typing
 /// or answering.

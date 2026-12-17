@@ -4,33 +4,21 @@
 //!
 //! The transcript's file is followed through the process's one follow
 //! registry (`dure_agent_transcripts::follow`), the way the desktop's own
-//! conversation view follows it. The hub tells the phone only *that* the
-//! provider wrote to it, at most once a second ([`WATCH_PACE`]). The phone
-//! then asks with its cursor and is answered with what was appended
+//! conversation view follows it, and started by the rule a server's gateway
+//! follows by too (`dure_hub_conversation::follow_observed`). The hub tells
+//! the phone only *that* the provider wrote to it, at most once a second
+//! (`dure_hub_conversation::FOLLOW_PACE`). The phone then asks with its
+//! cursor and is answered with what was appended
 //! (`dure_hub_conversation::transcript_answer`), so no text rides the watch.
 //! The follow lasts as long as the stream: the phone holds one only while the
 //! chat is shown and the agent works.
 
 use super::conversation::{BoxRoute, ConversationSink, Refusal, SessionRequest, open_watch};
-use super::watch::{self, Change, Changes, WatchPace};
 use dure_agent_transcripts::TranscriptLocations;
-use dure_agent_transcripts::follow::{
-    self, FollowError, FollowMessage, FollowedConversation, HubFollow,
-};
-use dure_hub_conversation::ObservedAgent;
-use dure_hub_protocol::conversation::{
-    ConversationRefusal, HubConversationWatchEvent, encode_watch_event,
-};
+use dure_hub_conversation::{ObservedAgent, follow_observed};
+use dure_hub_protocol::conversation::{HubConversationWatchEvent, encode_watch_event};
+use dure_hub_protocol::watch::{self, Changes, WatchPace};
 use std::io::Write;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
-
-/// The pace a transcript watch is served at: the phone reads what was
-/// appended at most once a second, as the desktop's own view does.
-pub const WATCH_PACE: WatchPace = WatchPace {
-    coalesce: Duration::from_secs(1),
-    quiet: WatchPace::QUIET,
-};
 
 /// Serve one `ConversationWatchV1` stream until the transcript's follow ends
 /// or the phone goes away. `route` names the request's box the way `Attach`
@@ -43,8 +31,11 @@ pub fn serve_watch(
     pace: WatchPace,
 ) {
     match open_watch(sink, route, request) {
-        Ok(changes) => watch::serve(out, changes.as_ref(), pace, |signal| {
-            encode_watch_event(&HubConversationWatchEvent::signal(signal))
+        Ok(changes) => watch::serve(changes.as_ref(), pace, |signal| {
+            watch::tell(
+                out,
+                encode_watch_event(&HubConversationWatchEvent::signal(signal)),
+            )
         }),
         Err((code, detail)) => {
             let _ = watch::tell(
@@ -60,43 +51,10 @@ pub fn follow(
     locations: &TranscriptLocations,
     observed: &ObservedAgent,
 ) -> Result<Box<dyn Changes>, Refusal> {
-    let conversation = observed.conversation.as_ref().ok_or_else(|| {
-        (
-            ConversationRefusal::ConversationUnknown,
-            "The agent has not reported its conversation yet".to_string(),
-        )
-    })?;
-    let conversation = FollowedConversation {
-        provider: conversation.provider_id.clone(),
-        conversation_id: conversation.conversation_id.clone(),
-    };
-    follow::transcript_path(locations, &conversation)
-        .and_then(|path| follow::follow_for_hub(path, conversation))
-        .map(|follow| Box::new(follow) as Box<dyn Changes>)
-        .map_err(follow_refusal)
-}
-
-/// A follow that did not start, as the phone's refusal.
-fn follow_refusal(error: FollowError) -> Refusal {
-    let code = match error.code {
-        "transcript_follow_unsupported" => ConversationRefusal::UnsupportedRuntime,
-        // Not written yet, for a new conversation: the phone watches again.
-        "transcript_follow_not_found" => ConversationRefusal::TranscriptUnavailable,
-        _ => ConversationRefusal::Unavailable,
-    };
-    (code, error.message)
-}
-
-impl Changes for HubFollow {
-    fn next(&self, wait: Duration) -> Change {
-        match self.recv_timeout(wait) {
-            // Another file at the name is read whole by the phone's next ask:
-            // its cursor's position names the file it read.
-            Ok(FollowMessage::Changed | FollowMessage::Replaced) => Change::Changed,
-            Ok(FollowMessage::Ended) | Err(RecvTimeoutError::Disconnected) => Change::Ended,
-            Err(RecvTimeoutError::Timeout) => Change::Silent,
-        }
-    }
+    follow_observed(observed, |provider, conversation_id| {
+        locations.file(provider, conversation_id)
+    })
+    .map(|(_, follow)| Box::new(follow) as Box<dyn Changes>)
 }
 
 #[cfg(test)]
@@ -107,12 +65,13 @@ mod tests {
     };
     use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
     use dure_hub_protocol::conversation::{
-        HubAgentPromptResult, HubConversationImageResult, HubConversationTranscriptResult,
-        read_watch_event,
+        ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
+        HubConversationTranscriptResult, read_watch_event,
     };
-    use dure_hub_protocol::watch::WatchSignal;
+    use dure_hub_protocol::watch::{Change, WatchSignal};
     use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+    use std::time::Duration;
 
     /// Changes sent on a channel; the channel closing ends them.
     struct Sent(Mutex<Receiver<()>>);
@@ -265,15 +224,6 @@ mod tests {
         observed: ObservedAgent,
     }
 
-    impl FileConversation {
-        fn conversation(&self) -> FollowedConversation {
-            FollowedConversation {
-                provider: "claude".into(),
-                conversation_id: "conversation-1".into(),
-            }
-        }
-    }
-
     impl ConversationSink for FileConversation {
         fn transcript(&self, request: TranscriptRequest) -> HubConversationTranscriptResult {
             dure_hub_conversation::transcript_answer(
@@ -281,7 +231,7 @@ mod tests {
                 request.limit,
                 request.after.as_ref(),
                 dure_hub_protocol::conversation::MAX_TRANSCRIPT_BYTES,
-                None,
+                dure_hub_conversation::EntryReads::default(),
                 |provider, id, page| {
                     dure_provider_profile::transcript::activity_page_from_file(
                         &self.path, provider, id, page,
@@ -302,9 +252,8 @@ mod tests {
             unreachable!("the phone only reads the transcript")
         }
         fn watch(&self, _: SessionRequest) -> Result<Box<dyn Changes>, Refusal> {
-            follow::follow_for_hub(self.path.clone(), self.conversation())
-                .map(|follow| Box::new(follow) as Box<dyn Changes>)
-                .map_err(follow_refusal)
+            follow_observed(&self.observed, |_, _| Ok(self.path.clone()))
+                .map(|(_, follow)| Box::new(follow) as Box<dyn Changes>)
         }
     }
 
@@ -412,7 +361,8 @@ mod tests {
         assert_eq!(appended.outcome, TranscriptOutcome::Appended);
         assert_eq!(texts(&appended), ["Reading the build log"]);
 
-        // A tool call is appended too, and stays on the desktop.
+        // A tool call is appended too: it crosses by name and state, its
+        // input stays on the desktop (#2015).
         write(
             serde_json::json!({"type": "assistant", "message": {"id": "m2", "content": [
                 {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "build.log"}}
@@ -423,7 +373,32 @@ mod tests {
             WatchSignal::Changed
         );
         let tool_only = read(appended.cursor.clone());
-        assert_eq!(tool_only.outcome, TranscriptOutcome::Unchanged);
+        assert_eq!(tool_only.outcome, TranscriptOutcome::Appended);
+        assert!(tool_only.entries.is_empty());
+        assert_eq!(
+            tool_only
+                .tools
+                .iter()
+                .map(|tool| (
+                    tool.after_entries,
+                    tool.id.as_str(),
+                    tool.name.as_str(),
+                    tool.state
+                ))
+                .collect::<Vec<_>>(),
+            [(
+                0,
+                "t1",
+                "Read",
+                dure_hub_protocol::agent_chat::AgentChatToolState::Running
+            )]
+        );
+        assert!(
+            !serde_json::to_string(&tool_only)
+                .unwrap()
+                .contains("build.log"),
+            "the call's input stays on the desktop"
+        );
         let moved = |answer: &HubConversationTranscriptResult| {
             answer
                 .cursor
@@ -446,23 +421,6 @@ mod tests {
         assert_eq!(
             texts(&read(tool_only.cursor)),
             ["The linker flag was missing."]
-        );
-    }
-
-    #[test]
-    fn a_follow_that_did_not_start_says_why_in_the_phones_terms() {
-        let code = |code| follow_refusal(FollowError::new(code, "message")).0;
-        assert_eq!(
-            code("transcript_follow_unsupported"),
-            ConversationRefusal::UnsupportedRuntime
-        );
-        assert_eq!(
-            code("transcript_follow_not_found"),
-            ConversationRefusal::TranscriptUnavailable
-        );
-        assert_eq!(
-            code("transcript_follow_capacity"),
-            ConversationRefusal::Unavailable
         );
     }
 }

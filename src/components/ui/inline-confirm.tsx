@@ -20,9 +20,13 @@ export function InlineConfirmRow({
 	onCancel,
 	busy = false,
 	confirmVariant = "destructive",
+	wholeQuestion = false,
 	className,
 }: {
 	question: string;
+	/** Shows every line of the question, the row growing to fit, where each
+	 * sentence matters; otherwise it stops at two lines. */
+	wholeQuestion?: boolean;
 	/** Names the exact result, e.g. "Remove" — never a bare "OK". */
 	confirmLabel: string;
 	/** Destructive by default; an action that loses nothing, such as sending
@@ -58,7 +62,12 @@ export function InlineConfirmRow({
 			    semibold on one clipped line, which in a sidebar cut "Kill this
 			    session? This cannot be undone." to "Kill this session? Thi…" and
 			    outweighed the 13px rows around it (owner call 2026-09-14). */}
-			<span className="line-clamp-2 min-w-0 flex-1 text-meta leading-[15px] font-medium text-foreground">
+			<span
+				className={cn(
+					"min-w-0 flex-1 text-meta leading-[15px] font-medium text-foreground",
+					wholeQuestion ? "[overflow-wrap:anywhere]" : "line-clamp-2",
+				)}
+			>
 				{question}
 			</span>
 			<ConfirmationButton

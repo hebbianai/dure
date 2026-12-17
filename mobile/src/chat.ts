@@ -2,26 +2,32 @@
  * The chat view of one agent session, as pure logic (#361).
  *
  * The phone reads the agent's provider conversation through the paired
- * computer (`ConversationTranscriptV1`) and types into it through the Host's
- * prompt admission (`AgentPromptV1`): at an idle prompt, and during a turn
- * where the computer offers it ([`promptAdmission`]). It observes the running
- * agent; it never takes it over, and the terminal stays one tap away.
+ * computer (`ConversationTranscriptV1`), or from a server it reaches over
+ * SSH, and types into it through the Host's prompt admission
+ * (`AgentPromptV1`): at an idle prompt, and during a turn where the computer
+ * or the server's Host offers it ([`promptAdmission`]). It observes the
+ * running agent; it never takes it over, and the terminal stays one tap
+ * away.
  *
  * Everything here is a function of its input so it can be tested without a
  * DOM or a computer; `chatView.ts` draws it.
  */
 
 import type { ChatSummary } from "./chatSummaryRow";
-import type { AgentApprovalChoice, AgentApprovalRequest, ApprovalAnswerState } from "@/lib/agents/approvalRequest";
+import type { AgentApprovalChoice, AgentApprovalRequest } from "@/lib/agents/approvalRequest";
+import type { PendingAnswerState } from "@/lib/agents/pendingAnswer";
 import { splitPromptAttachments } from "@/lib/agents/attachmentPrompt";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import type { ProviderToolCall } from "@/lib/agents/chat/transcriptToolCalls";
 import { hostPromptTakesMessage, hostTurnRuns } from "@/lib/agents/hostPromptAdmission";
 import { hostWaitOf } from "@/lib/agents/inputReason";
+import { agentInputWhileWorking } from "@/lib/agents/providerInputWhileWorking";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import { presentImages } from "./chatImages";
 import type { AgentReadiness, PromptAdmission } from "./chatQueue";
+import { appendedCalls, callsAfterDropping, placeCalls, type ToolRun, transcriptCalls } from "./chatTools";
 import { isCommandError } from "./commandError";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, InboxWake } from "./conversationEntryWire";
 import { t } from "./i18n";
 import type {
   AgentPromptAnswer,
@@ -63,6 +69,24 @@ const SERVER_CHAT_CAPABILITIES = [
 ] as const;
 
 /**
+ * What a session on a server this phone reaches over SSH offers the chat
+ * besides a prompt at an idle agent: one during a turn (#2007), where the
+ * provider adapter declares its prompt takes typed input while it works and
+ * the session's Host negotiates `agent_prompt_while_working_v1`. The phone
+ * is that Host's client, so it reads the adapter table's projection itself,
+ * as the desktop composer does for its own Hosts; a computer's catalog says
+ * the same through `prompt_while_working` ([`hubChatOffers`]). The Host
+ * still admits or refuses each prompt.
+ */
+export function serverChatOffers(session: Pick<RemoteSession, "provider_id" | "capabilities">): {
+  readonly promptWhileWorking: boolean;
+} {
+  return {
+    promptWhileWorking: agentInputWhileWorking(session.provider_id, session.capabilities) === "accepted",
+  };
+}
+
+/**
  * What a computer's catalog row offers the chat besides a prompt at an idle
  * agent: one during a turn (`prompt_while_working`), and pictures with it
  * (`prompt_images`; `unavailable` lets a pasted picture say why it cannot go).
@@ -91,6 +115,17 @@ export function offersServerChat(session: RemoteSession): boolean {
   );
 }
 
+/**
+ * Whether a computer's row opens on a chat alone, with nothing to attach: a
+ * chat-owned agent's (#562), or an ended agent's whose computer reads its
+ * last conversation, read only (#844).
+ */
+export function opensChatOnly(
+  session: Pick<RemoteSession, "ready"> & Partial<Pick<HubProbeSession, "agent_chat" | "last_conversation">>,
+): boolean {
+  return session.agent_chat === true || (session.last_conversation === true && !session.ready);
+}
+
 /** How often an open chat asks again while nothing else has told it to. */
 export const CHAT_POLL_INTERVAL_MS = 15_000;
 
@@ -110,7 +145,7 @@ export function approvalButtons(request: AgentApprovalRequest): AgentApprovalCho
 }
 
 /** One answer from this phone, for the approval it names. */
-export interface ApprovalAnswer extends ApprovalAnswerState {
+export interface ApprovalAnswer extends PendingAnswerState {
   /** Why it did not land, as a locale key. */
   readonly problem?: string;
 }
@@ -166,8 +201,9 @@ export function attentionNotice(runtime: AgentRuntimeState | undefined): Attenti
  * When a prompt from the phone goes to the agent (#863), mirroring the Host's
  * admission: at an idle prompt or once the agent's turn ended with only
  * background work left running, as a new prompt; or during a turn when the
- * computer asks the Host to take it then (`whileWorking`, the catalog's
- * `prompt_while_working`) and the program itself reports it works — the Host
+ * computer or the phone itself asks the Host to take it then (`whileWorking`:
+ * the catalog's `prompt_while_working`, or [`serverChatOffers`] for a
+ * server) and the program itself reports it works — the Host
  * admits nothing else during a turn, so a dialog the program has open never
  * takes the text.
  *
@@ -202,6 +238,8 @@ export function refreshMark(runtime: AgentRuntimeState | undefined): string | un
 /** What the chat currently shows. */
 export interface ChatTranscript {
   readonly entries: readonly ConversationEntry[];
+  /** The tool calls between the entries, placed among them; absent when there are none. */
+  readonly tools?: readonly ProviderToolCall[];
   readonly cursor?: ConversationCursor;
   /** The entries start at the beginning of the conversation. */
   readonly historyComplete: boolean;
@@ -246,8 +284,18 @@ function sameEntries(
       entry.text === right[index].text &&
       Boolean(entry.truncated) === Boolean(right[index].truncated) &&
       JSON.stringify(entry.images ?? []) === JSON.stringify(right[index].images ?? []) &&
-      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null),
+      JSON.stringify(entry.summary ?? null) === JSON.stringify(right[index].summary ?? null) &&
+      JSON.stringify(entry.origin ?? null) === JSON.stringify(right[index].origin ?? null),
   );
+}
+
+function sameCalls(left: readonly ProviderToolCall[] = [], right: readonly ProviderToolCall[] = []): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** `calls` as a transcript holds them: none when there are none. */
+function shownCalls(calls: readonly ProviderToolCall[]): readonly ProviderToolCall[] | undefined {
+  return calls.length > 0 ? calls : undefined;
 }
 
 const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
@@ -260,11 +308,12 @@ const WAIT_REFUSALS: ReadonlySet<ConversationRefusal> = new Set([
 
 /**
  * Fold one transcript answer into what the chat shows. What was appended
- * joins the messages shown, keeping the newest `CHAT_TRANSCRIPT_LIMIT`.
+ * joins the messages and tool calls shown, keeping the newest
+ * `CHAT_TRANSCRIPT_LIMIT` messages and the calls made after them.
  *
- * `changed` is false when the messages are the ones already drawn — an
- * `unchanged` answer always, and a re-read that found nothing new — so the
- * view repaints nothing.
+ * `changed` is false when the messages and calls are the ones already drawn
+ * — an `unchanged` answer always, and a re-read that found nothing new — so
+ * the view repaints nothing.
  */
 export function applyTranscriptAnswer(
   previous: ChatTranscript | undefined,
@@ -274,6 +323,7 @@ export function applyTranscriptAnswer(
     case "transcript": {
       const transcript: ChatTranscript = {
         entries: answer.entries,
+        tools: shownCalls(transcriptCalls(answer)),
         historyComplete: answer.history_complete,
         ...(answer.cursor ? { cursor: answer.cursor } : {}),
         ...(answer.provider ? { provider: answer.provider } : {}),
@@ -283,7 +333,8 @@ export function applyTranscriptAnswer(
         !previous ||
         previous.conversationId !== transcript.conversationId ||
         previous.historyComplete !== transcript.historyComplete ||
-        !sameEntries(previous.entries, transcript.entries);
+        !sameEntries(previous.entries, transcript.entries) ||
+        !sameCalls(previous.tools, transcript.tools);
       return { kind: "show", transcript, changed };
     }
     case "appended": {
@@ -292,15 +343,20 @@ export function applyTranscriptAnswer(
       if (!previous) return { kind: "wait", wait: "unknown" };
       const joined = [...previous.entries, ...answer.entries];
       const entries = joined.slice(-CHAT_TRANSCRIPT_LIMIT);
+      const calls = callsAfterDropping(
+        appendedCalls(previous.entries, previous.tools ?? [], answer),
+        joined.length - entries.length,
+      );
       return {
         kind: "show",
         transcript: {
           ...previous,
           entries,
+          tools: shownCalls(calls),
           historyComplete: previous.historyComplete && entries.length === joined.length,
           ...(answer.cursor ? { cursor: answer.cursor } : {}),
         },
-        changed: answer.entries.length > 0,
+        changed: answer.entries.length > 0 || !sameCalls(previous.tools, calls),
       };
     }
     case "unchanged":
@@ -322,6 +378,35 @@ export function applyTranscriptAnswer(
     default:
       return { kind: "wait", wait: "unknown" };
   }
+}
+
+/** The same read of the same transcript: where one ended is where the other did. */
+function sameRead(left: ConversationCursor | undefined, right: ConversationCursor | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.terminal_epoch === right.terminal_epoch &&
+    left.conversation_id === right.conversation_id &&
+    left.transcript?.offset === right.transcript?.offset &&
+    left.transcript?.file === right.transcript?.file
+  );
+}
+
+/**
+ * An answer read on from the cursor `from` (#2006), onto what is shown. A
+ * whole answer shows whatever was read before. One that continues a read
+ * (`appended`, `unchanged`) shows only onto the read it continued: while a
+ * server's stream of answers and the chat's own reads both move the cursor,
+ * an answer to an older one would join its entries in the wrong place, so the
+ * chat reads again instead (`read`).
+ */
+export function applyAnswerFrom(
+  previous: ChatTranscript | undefined,
+  answer: ConversationTranscriptAnswer,
+  from: ConversationCursor | undefined,
+): TranscriptStep | { readonly kind: "read" } {
+  const continues = answer.outcome === "appended" || answer.outcome === "unchanged";
+  if (continues && !sameRead(previous?.cursor, from)) return { kind: "read" };
+  return applyTranscriptAnswer(previous, answer);
 }
 
 /**
@@ -449,6 +534,8 @@ export function sentPromptSettled(sent: SentPrompt, transcript: ChatTranscript):
 export interface ChatRow {
   /** A compaction, drawn as its folded row (`chatSummaryRow.ts`) instead of the rest. */
   readonly summary?: ChatSummary;
+  /** Dure's inbox wake, drawn as its row (`chatInboxWakeRow.ts`) instead of the prompt. */
+  readonly inboxWake?: InboxWake;
   readonly role: "user" | "agent";
   readonly text: string;
   readonly truncated: boolean;
@@ -521,29 +608,44 @@ export function sentPicturePaths(sent: SentPrompt, transcript: ChatTranscript): 
   return newest.map(({ path }) => path);
 }
 
+/** One line of the chat's log: a message, or a run of the tool calls made between two. */
+export type ChatLine = ChatRow | ToolRun;
+
 /**
- * Entries become rows one for one; empty messages are left out. A compaction
- * is a row whatever its text, which is then the command the person typed for
- * it (`ConversationEntry::summary`). A person's message shows the images it
- * names in place of their `[Image #N]` tokens (`presentImages`), and lists
- * the files a composer attached by path, whose reference lines leave its
- * text (`splitPromptAttachments`, the computer's own rule). A file the
- * computer names as a picture it shows carries it; any other shows by name.
+ * The chat's lines. Entries become rows one for one; empty messages are left
+ * out. A compaction is a row whatever its text, which is then the command the
+ * person typed for it (`ConversationEntry::summary`). Dure's inbox wake is its
+ * row, never the person's message (`ConversationEntry::origin`); a computer
+ * that sends no origin, or one of a kind this phone doesn't know, leaves the
+ * message as it was. A person's message shows the images it names in place of
+ * their `[Image #N]` tokens (`presentImages`), and lists the files a composer
+ * attached by path, whose reference lines leave its text
+ * (`splitPromptAttachments`, the computer's own rule). A file the computer
+ * names as a picture it shows carries it; any other shows by name. Between
+ * the rows, each run of the tool calls made there is one line (`placeCalls`).
  */
-export function chatRows(entries: readonly ConversationEntry[]): ChatRow[] {
-  return entries
-    .map((entry): ChatRow => {
-      const truncated = entry.truncated === true;
-      if (entry.summary) {
-        const command = entry.text.trim() === "" ? null : entry.text;
-        return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
-      }
-      if (entry.role !== "user") return { role: "agent", text: entry.text, truncated, images: [], files: [] };
-      const { body, attachments } = splitPromptAttachments(entry.text);
-      const { text, images } = presentImages(body, entry.images);
-      return { role: "user", text, truncated, images, files: attachedFiles(attachments, entry.attachments) };
-    })
-    .filter((row) => row.summary || row.text.trim() !== "" || row.images.length > 0 || row.files.length > 0);
+export function chatLines({ entries, tools = [] }: Pick<ChatTranscript, "entries" | "tools">): ChatLine[] {
+  return placeCalls(entries, tools, chatRow);
+}
+
+function chatRow(entry: ConversationEntry): ChatRow | undefined {
+  const truncated = entry.truncated === true;
+  if (entry.summary) {
+    const command = entry.text.trim() === "" ? null : entry.text;
+    return { summary: { ...entry.summary, command }, role: "user", text: entry.text, truncated, images: [], files: [] };
+  }
+  if (entry.origin?.kind === "inbox_wake") {
+    return { inboxWake: entry.origin, role: "user", text: entry.text, truncated, images: [], files: [] };
+  }
+  if (entry.role !== "user") {
+    return entry.text.trim() === "" ? undefined : { role: "agent", text: entry.text, truncated, images: [], files: [] };
+  }
+  const { body, attachments } = splitPromptAttachments(entry.text);
+  const { text, images } = presentImages(body, entry.images);
+  const files = attachedFiles(attachments, entry.attachments);
+  return text.trim() !== "" || images.length > 0 || files.length > 0
+    ? { role: "user", text, truncated, images, files }
+    : undefined;
 }
 
 /** A send now goes straight to the agent rather than into the queue. */

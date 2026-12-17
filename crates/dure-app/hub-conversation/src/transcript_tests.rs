@@ -1,15 +1,18 @@
-//! The transcript answer: the hub's reads by page, a reader that reads only
-//! whole (the gateway's), and the frame each side fits its answer to.
+//! The transcript answer: reads by page, a reader that reads only whole, and
+//! the frame each side fits its answer to.
 
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
+use dure_hub_protocol::agent_chat::AgentChatToolState;
 use dure_hub_protocol::conversation::{
-    ConversationImage, ConversationRole, MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES,
-    TranscriptOutcome,
+    ConversationImage, ConversationOrigin, ConversationRole, InboxMessage, InboxWake,
+    MAX_ENTRY_TEXT_BYTES, MAX_TRANSCRIPT_BYTES, TranscriptOutcome,
 };
+use dure_provider_transcript::hub::InboxWakes;
 use dure_provider_transcript::{
-    ConversationTurnRole, ProviderConversationTranscript, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptImageReference,
+    ConversationTurnRole, ProviderConversationTranscript, ProviderToolCall, ProviderToolResult,
+    ProviderToolState, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+    TranscriptEntryOrigin, TranscriptImageReference,
 };
 use hmux_client::{
     AgentRuntimeActivity, AgentRuntimeAttention, ProviderConversationIdentitySource,
@@ -27,7 +30,7 @@ fn answer(
         None,
         after.as_ref(),
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         read,
     )
 }
@@ -279,6 +282,103 @@ fn a_conversation_summary_is_appended_as_its_row() {
     );
 }
 
+/// An inbox that names one message for any wake.
+struct Inbox;
+
+impl InboxWakes for Inbox {
+    fn told(&self, _: &str, _: u64) -> Vec<InboxMessage> {
+        vec![InboxMessage {
+            interaction_id: "message.1".into(),
+            agent_name: Some("lead".into()),
+            title: "#1573 is merged".into(),
+            ..InboxMessage::default()
+        }]
+    }
+}
+
+/// Dure's wake typed during the turn is appended with its origin, which
+/// names the messages behind it where the side keeps an inbox, and only says
+/// one arrived where it keeps none (a server's gateway). Its prompt stays the
+/// text an older phone shows.
+#[test]
+fn an_inbox_wake_is_appended_with_what_the_sides_inbox_names() {
+    let prompt = dure_provider_transcript::inbox_wake::InboxWake::for_message("02cd4ff143f1");
+    let woken = page(&[(ConversationTurnRole::User, prompt.as_str())], Some(180));
+    let started = answer(&working_at("13"), None, |_, _, _| Ok(transcript()));
+    let appended = |reads: EntryReads<'_>| {
+        transcript_answer(
+            &working_at("20"),
+            None,
+            started.cursor.as_ref(),
+            MAX_TRANSCRIPT_BYTES,
+            reads,
+            |_, _, _| Ok(woken.clone()),
+        )
+    };
+
+    let named = appended(EntryReads {
+        inbox: Some(&Inbox),
+        ..EntryReads::default()
+    });
+    assert_eq!(named.outcome, TranscriptOutcome::Appended);
+    assert_eq!(named.entries[0].text, prompt);
+    let Some(ConversationOrigin::InboxWake(wake)) = &named.entries[0].origin else {
+        panic!("a wake");
+    };
+    assert_eq!(wake.messages, 1);
+    assert_eq!(wake.told[0].agent_name.as_deref(), Some("lead"));
+
+    let unnamed = appended(EntryReads::default());
+    assert_eq!(
+        unnamed.entries[0].origin,
+        Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 1,
+            told: Vec::new(),
+        }))
+    );
+}
+
+/// Only the entries an answer can keep ask the side's inbox about their
+/// wakes, newest first: a page may hold thousands, of which the phone asks
+/// for its newest, and the entries keep their order.
+#[test]
+fn only_the_newest_entries_ask_about_their_wakes() {
+    struct Counted(std::sync::Mutex<Vec<String>>);
+    impl InboxWakes for Counted {
+        fn told(&self, reference: &str, _: u64) -> Vec<InboxMessage> {
+            self.0.lock().expect("asked").push(reference.to_owned());
+            Vec::new()
+        }
+    }
+    let prompts: Vec<String> = ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]
+        .iter()
+        .map(|reference| dure_provider_transcript::inbox_wake::InboxWake::for_message(reference))
+        .collect();
+    let entries: Vec<_> = prompts
+        .iter()
+        .map(|prompt| (ConversationTurnRole::User, prompt.as_str()))
+        .collect();
+    let inbox = Counted(std::sync::Mutex::default());
+    let result = transcript_answer(
+        &idle_agent(),
+        Some(2),
+        None,
+        MAX_TRANSCRIPT_BYTES,
+        EntryReads {
+            inbox: Some(&inbox),
+            ..EntryReads::default()
+        },
+        |_, _, _| Ok(page(&entries, Some(300))),
+    );
+    assert_eq!(result.entries.len(), 2);
+    // Newest first, so a slow inbox leaves the oldest unnamed.
+    assert_eq!(
+        *inbox.0.lock().expect("asked"),
+        ["cccccccccccc", "bbbbbbbbbbbb"]
+    );
+    assert_eq!(result.entries[0].text, prompts[1]);
+}
+
 /// A message typed during the turn names its images as a whole read does:
 /// their records are the transcript's own offsets, whichever read found
 /// them.
@@ -303,12 +403,79 @@ fn an_appended_message_carries_its_images() {
     );
 }
 
-/// Tool calls and results are appended too, and stay on the desktop: no
-/// message is `unchanged`, at the new position.
+/// Records that hold neither a message nor a tool call (the provider's own
+/// bookkeeping) are `unchanged`, at the new position.
 #[test]
 fn appended_records_without_a_message_are_unchanged_at_their_end() {
     let result = read_on(|_, _, _| Ok(page(&[], Some(150))));
     assert_eq!(result.outcome, TranscriptOutcome::Unchanged);
+    assert_eq!(
+        result.cursor.and_then(|cursor| cursor.transcript),
+        Some(position(150))
+    );
+}
+
+fn tool_call(after_entries: usize, call_id: &str, state: ProviderToolState) -> ProviderToolCall {
+    ProviderToolCall {
+        after_entries,
+        call_id: call_id.into(),
+        name: "Bash".into(),
+        state,
+        input: serde_json::json!({"command": "cargo test"}),
+    }
+}
+
+/// A whole read carries the calls between its messages by name and state,
+/// never their input (#2015).
+#[test]
+fn a_transcript_carries_the_tool_calls_between_its_messages() {
+    let mut read = transcript();
+    read.tools = vec![tool_call(1, "call-1", ProviderToolState::Completed)];
+    let result = answer(&idle_agent(), None, |_, _, _| Ok(read.clone()));
+    assert_eq!(result.tools.len(), 1);
+    let tool = &result.tools[0];
+    assert_eq!(
+        (tool.after_entries, tool.id.as_str(), tool.name.as_str()),
+        (1, "call-1", "Bash")
+    );
+    assert_eq!(tool.state, AgentChatToolState::Completed);
+    assert!(
+        !serde_json::to_string(&result)
+            .unwrap()
+            .contains("cargo test")
+    );
+}
+
+/// While the agent works it often appends calls alone, or the results of
+/// calls the phone already shows: each is an appended answer, so the phone
+/// shows the call running and then how it ended.
+#[test]
+fn appended_calls_and_results_without_a_message_are_appended() {
+    let mut calls = page(&[], Some(150));
+    calls.tools = vec![tool_call(0, "call-2", ProviderToolState::Running)];
+    calls.results = vec![ProviderToolResult {
+        call_id: "call-1".into(),
+        state: ProviderToolState::Failed,
+    }];
+    let result = read_on(|_, _, _| Ok(calls.clone()));
+    assert_eq!(result.outcome, TranscriptOutcome::Appended);
+    assert!(result.entries.is_empty());
+    assert_eq!(
+        result
+            .tools
+            .iter()
+            .map(|tool| (tool.after_entries, tool.id.as_str(), tool.state))
+            .collect::<Vec<_>>(),
+        [(0, "call-2", AgentChatToolState::Running)]
+    );
+    assert_eq!(
+        result
+            .tool_results
+            .iter()
+            .map(|ended| (ended.id.as_str(), ended.state))
+            .collect::<Vec<_>>(),
+        [("call-1", AgentChatToolState::Failed)]
+    );
     assert_eq!(
         result.cursor.and_then(|cursor| cursor.transcript),
         Some(position(150))
@@ -354,7 +521,7 @@ fn an_appended_read_that_cannot_answer_reads_the_transcript_whole() {
         Some(1),
         started.cursor.as_ref(),
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         |_, _, asked| match asked {
             ActivityPage::After(_) => Ok(page(
                 &[
@@ -413,6 +580,39 @@ fn without_runtime_state_the_cursor_never_vouches_for_unchanged() {
     assert_eq!(result.outcome, TranscriptOutcome::Transcript);
 }
 
+/// An ended session is read from the conversation its host recorded: the
+/// whole transcript every time, with its last answer, and a cursor that
+/// names the ended generation and vouches for nothing.
+#[test]
+fn an_ended_session_reads_its_recorded_conversation_whole() {
+    let observed = ObservedAgent::ended("terminal-1", "codex", "conversation-9".into());
+    let first = answer(&observed, None, |provider, conversation, page| {
+        assert_eq!((provider, conversation), ("codex", "conversation-9"));
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(first.outcome, TranscriptOutcome::Transcript);
+    assert_eq!(first.provider.as_deref(), Some("codex"));
+    assert_eq!(first.conversation_id.as_deref(), Some("conversation-9"));
+    assert_eq!(first.final_response.as_deref(), Some("All green."));
+    assert_eq!(first.entries.len(), 2);
+    let cursor = first.cursor.clone().unwrap();
+    assert_eq!(cursor.terminal_epoch, "terminal-1");
+    assert_eq!(
+        (
+            cursor.turn_completed_count,
+            cursor.turn_open,
+            cursor.runtime_revision
+        ),
+        (0, false, 0)
+    );
+    let again = answer(&observed, first.cursor, |_, _, page| {
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(again.outcome, TranscriptOutcome::Transcript);
+}
+
 #[test]
 fn an_agent_without_a_conversation_has_nothing_to_read() {
     let observed = ObservedAgent::from_host("terminal-1", None, None);
@@ -433,10 +633,9 @@ fn a_transcript_the_reader_cannot_open_is_a_typed_refusal() {
     assert!(result.detail.unwrap().contains("not found"));
 }
 
-/// A reader that reads only whole (`hmux mobile-gateway`'s): its pages name
-/// no position, so the answers carry none, and the cursor the phone echoes
-/// back is answered `unchanged` without a read while the turns are the same,
-/// idle or working.
+/// A reader that reads only whole: its pages name no position, so the
+/// answers carry none, and the cursor the phone echoes back is answered
+/// `unchanged` without a read while the turns are the same, idle or working.
 #[test]
 fn a_whole_reads_answers_name_no_position() {
     let whole = |_: &str, _: &str, page: ActivityPage| {
@@ -452,7 +651,7 @@ fn a_whole_reads_answers_name_no_position() {
         Some(50),
         None,
         MAX_TRANSCRIPT_BYTES,
-        None,
+        EntryReads::default(),
         whole,
     );
     assert_eq!(first.outcome, TranscriptOutcome::Transcript);
@@ -496,9 +695,14 @@ fn the_answer_fits_the_frame_the_side_names() {
 
     let hub = answer(&idle_agent(), None, |_, _, _| Ok(heavy(Some(100))));
     assert_eq!(hub.entries.len(), 8);
-    let fitted = transcript_answer(&idle_agent(), None, None, small, None, |_, _, _| {
-        Ok(heavy(Some(100)))
-    });
+    let fitted = transcript_answer(
+        &idle_agent(),
+        None,
+        None,
+        small,
+        EntryReads::default(),
+        |_, _, _| Ok(heavy(Some(100))),
+    );
     assert!(!fitted.entries.is_empty() && fitted.entries.len() < 8);
     assert!(!fitted.history_complete);
 
@@ -512,7 +716,7 @@ fn the_answer_fits_the_frame_the_side_names() {
             None,
             started.cursor.as_ref(),
             max_bytes,
-            None,
+            EntryReads::default(),
             |_, _, asked| {
                 pages.push(asked.clone());
                 Ok(match asked {

@@ -36,6 +36,8 @@ pub struct ProviderPreflight {
     command: String,
     ready: bool,
     status: &'static str,
+    /// Can quote a shell's or a CLI's own output, and the app shows it.
+    #[serde(serialize_with = "dure_team::redact::serialize_redacted")]
     message: String,
     shell: String,
     cwd: String,
@@ -386,6 +388,8 @@ fn capture_login_environment(
         .args(["-lc", "env -0"])
         .current_dir(cwd)
         .stdin(Stdio::null());
+    // The person's programs run with what this captures.
+    hebbian_bounded_process::person_launch::restore(&mut command);
     apply_terminal_environment(&mut command, terminal_environment);
     let output = run_command(&mut command, timeout, MAX_ENVIRONMENT_OUTPUT)?;
     if !output.status.success() {
@@ -623,6 +627,7 @@ fn capture_interactive_path(
         .args(["-i", "-l", "-c", &script])
         .current_dir(cwd)
         .stdin(Stdio::null());
+    hebbian_bounded_process::person_launch::restore(&mut command);
     apply_terminal_environment(&mut command, terminal_environment);
     let output = run_command_in_new_session(&mut command, timeout, MAX_ENVIRONMENT_OUTPUT)?;
     interactive_path_from_output(&output.stdout).ok_or_else(|| {
@@ -1060,6 +1065,29 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_credential_in_the_message_never_reaches_the_app() {
+        let mut result = ProviderPreflight::base(
+            "qwen-code",
+            "qwen",
+            Path::new("/bin/zsh"),
+            Path::new("/"),
+            None,
+        );
+        result.message = concat!(
+            "login shell environment exited with exit status: 1: ",
+            "curl: http://alice:hunter2@proxy.test:3128 refused",
+        )
+        .to_string();
+        let json = serde_json::to_value(&result).unwrap();
+        let message = json["message"].as_str().unwrap();
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(
+            message.starts_with("login shell environment exited with exit status: 1"),
+            "{message}"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

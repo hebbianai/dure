@@ -64,8 +64,11 @@ export function usePaneChromeState({
 		: undefined;
 	const isAgentPane = component === "agent";
 	const hmuxBinding = isAgentPane ? agentBinding : paneBinding;
+	// Only a terminal pane shows a session. Other panes (e.g. a standalone Diff)
+	// may keep a sessionId as provenance, which must not retitle them.
+	const isTerminalPane = component === "terminal";
 	const sessionId =
-		hmuxBinding?.sessionId ?? (isAgentPane ? undefined : params?.sessionId);
+		hmuxBinding?.sessionId ?? (isTerminalPane ? params?.sessionId : undefined);
 	// 파일 뷰어 pane(이미지·영상 포함)도 숨길 수 있다 — 세션이 없으므로 파일
 	// 좌표를 기록해 두고 복원 시 다시 연다(hiddenFilePanesStore).
 	const projects = useStore((s) => s.projects);
@@ -130,7 +133,7 @@ export function usePaneChromeState({
 		includeSwitchCandidates ? s.agents : CLOSED_PANE_MENU_AGENTS,
 	);
 	const conversationPeers = useRunningConversationPeers(
-		includeSwitchCandidates ? agent?.id : undefined,
+		includeSwitchCandidates ? agent : undefined,
 	);
 	return {
 		spaces,

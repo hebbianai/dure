@@ -513,15 +513,28 @@ pub(super) fn app_root() -> Result<PathBuf, DureBackendTransportError> {
         })
 }
 
-/// Saved connection names, the computer each backend runs on, and what it
-/// lacks of what this app asks for; credentials and socket paths stay native.
+/// Saved connection names, the computer each backend runs on, the app SSH
+/// Host each one is the backend of, the update another computer made that
+/// its profile followed, and what it lacks of what this app asks for;
+/// credentials and socket paths stay native.
 #[tauri::command]
 pub fn dure_backend_profiles() -> Result<Value, DureBackendTransportError> {
     let root = app_root()?;
     let catalog = read_catalog(&root)?;
+    let (links, unread) = host_links::host_links_or_none(&root);
+    if let Some(error) = unread {
+        eprintln!(
+            "[backend] Listed profiles without Host links ({}): {}",
+            error.code, error.message
+        );
+    }
     Ok(json!({
         "schemaVersion": 1,
-        "profiles": catalog.profiles.iter().map(ProfileSummary::of).collect::<Vec<_>>(),
+        "profiles": catalog
+            .profiles
+            .iter()
+            .map(|profile| ProfileSummary::of(profile, &links))
+            .collect::<Vec<_>>(),
     }))
 }
 
@@ -532,12 +545,20 @@ struct ProfileSummary<'a> {
     default: bool,
     kind: &'static str,
     target: route_authority::DureBackendPresentationTargetV1,
+    /// The app SSH Host the profile was pinned for (`backend-hosts.json`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_id: Option<&'a str>,
+    /// The update another computer made to its backend that `dure backend
+    /// repin --if-updated` followed for the generation it pins now (#1995).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_automatic_repin: Option<&'a host_links::AutomaticRepin>,
     #[serde(flatten)]
     fit: profile_fit::ProfileFit,
 }
 
 impl<'a> ProfileSummary<'a> {
-    fn of(profile: &'a BackendProfile) -> Self {
+    fn of(profile: &'a BackendProfile, links: &'a [host_links::HostLink]) -> Self {
+        let link = links.iter().find(|link| link.profile_id == profile.id);
         Self {
             id: &profile.id,
             default: profile.default,
@@ -546,6 +567,9 @@ impl<'a> ProfileSummary<'a> {
                 ProfileTransport::Ssh { .. } => "ssh",
             },
             target: route_authority::target_for(profile),
+            host_id: link.map(|link| link.host_id.as_str()),
+            last_automatic_repin: link
+                .and_then(|link| link.automatic_repin_of(&profile.expected.generation)),
             fit: profile_fit::profile_fit(&profile.expected),
         }
     }
@@ -751,7 +775,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 4681,
         });
-        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile)).unwrap();
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &[])).unwrap();
         assert_eq!(summary["id"], "remote-build");
         assert_eq!(summary["default"], true);
         assert_eq!(summary["kind"], "ssh");
@@ -764,6 +788,61 @@ mod tests {
         assert!(missing.contains(&json!("backend.release.v1")));
         assert!(!missing.contains(&json!(PERSISTENT_CAPABILITY)));
         assert_eq!(summary.as_object().unwrap().len(), 6);
+    }
+
+    /// A profile pinned for an app SSH Host names that Host (#1949); one
+    /// linked to no Host names none.
+    #[test]
+    fn a_profile_summary_names_the_host_it_was_pinned_for() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let link = |profile_id: &str, host_id: &str| host_links::HostLink {
+            profile_id: profile_id.into(),
+            host_id: host_id.into(),
+            generation: None,
+            automatic_repin: None,
+        };
+        let links = [link("remote-other", "ssh-other"), link("remote-build", "ssh-build")];
+        let summary = serde_json::to_value(ProfileSummary::of(&selected.profile, &links)).unwrap();
+        assert_eq!(summary["hostId"], "ssh-build");
+        assert!(summary.get("lastAutomaticRepin").is_none());
+        let unlinked =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &links[..1])).unwrap();
+        assert!(unlinked.get("hostId").is_none());
+    }
+
+    /// A profile whose CLI followed another computer's update of its backend
+    /// says so, for the generation it pins now; a note an earlier pin left
+    /// says nothing (#1995).
+    #[test]
+    fn a_profile_summary_names_the_update_it_followed_for_its_generation() {
+        let selected = ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let followed = |generation: &str| host_links::HostLink {
+            profile_id: "remote-build".into(),
+            host_id: "ssh-build".into(),
+            generation: Some(generation.into()),
+            automatic_repin: Some(host_links::AutomaticRepin {
+                to_release: "0.2.141".into(),
+                at_ms: 1_765_000_000_000,
+            }),
+        };
+        let summary =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &[followed("remote-v1")]))
+                .unwrap();
+        assert_eq!(
+            summary["lastAutomaticRepin"],
+            json!({ "toRelease": "0.2.141", "atMs": 1_765_000_000_000_u64 })
+        );
+        let stale =
+            serde_json::to_value(ProfileSummary::of(&selected.profile, &[followed("remote-v0")]))
+                .unwrap();
+        assert!(stale.get("lastAutomaticRepin").is_none());
+        assert_eq!(stale["hostId"], "ssh-build");
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile

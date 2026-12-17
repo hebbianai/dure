@@ -10,6 +10,7 @@ import {
 	gitPaneParams,
 } from "@/lib/scm/gitPaneTarget";
 import type { RepositoryLocation } from "@/lib/scm/repositoryLocation";
+import type { StandaloneDiffSource } from "@/lib/scm/review/diffReviewCapability";
 import { newDiffReviewId } from "@/lib/scm/review/diffReviewTarget";
 import {
 	dockPanelParameters,
@@ -75,14 +76,15 @@ export function openDiffPanel(
 }
 
 /**
- * standalone 로컬 세션의 현재 관측 cwd를 review 후보로 한 번 캡처한다.
- * DiffPanel/backend가 실제 Git worktree root를 검증·정규화하며, 열린 pane은
- * 이후 sessionCwd 변경을 구독하지 않는다.
+ * Captures a standalone session's folder, on this computer or on its SSH
+ * Host, as the target of a read-only review, once. The review finds and
+ * checks the worktree root where git runs, and the open pane does not follow
+ * the session's later `cd`s.
  */
 export function openSessionDiffPanel(
 	desktopId: string,
 	sessionId: string,
-	cwd: string,
+	{ cwd, hostId }: StandaloneDiffSource,
 	name: string,
 ) {
 	const api = registry.get(desktopId);
@@ -95,7 +97,12 @@ export function openSessionDiffPanel(
 			current.params.sessionId === sessionId
 		);
 	});
-	const params = { cwd, sessionId, reviewId: newDiffReviewId() };
+	const params = {
+		cwd,
+		...(hostId ? { hostId } : {}),
+		sessionId,
+		reviewId: newDiffReviewId(),
+	};
 	openOrFocusPanel({
 		api,
 		panelId: existing?.id ?? createPaneId(),

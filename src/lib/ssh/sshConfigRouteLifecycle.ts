@@ -1,11 +1,16 @@
 import { t } from "@/lib/i18n";
+import { errorMessage } from "@/lib/payloadGuards";
+import { disposableListener } from "@/lib/platform/disposableListener";
+import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveSshConfigAlias } from "@/lib/ssh/sshConfigAliasRoute";
 import {
+	readLearnedSshRoute,
 	type SshConfigHostDraft,
 	sameSshHostPlace,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
 	createSshHostDurably,
+	recordLearnedSshRoute,
 	type SshHostCredentialUpdate,
 	type SshHostRegistrationResult,
 	updateSshHostCredentialsDurably,
@@ -29,6 +34,7 @@ export function sshConfigRouteAdoptionUpdate(
 			port: draft.port,
 			user: draft.user,
 			knownHostsName: draft.knownHostsName,
+			routeDigest: draft.routeDigest,
 			auth: host.auth,
 			keyPath: host.keyPath,
 		},
@@ -62,4 +68,23 @@ export async function registerSshConfigHostDurably(
 		),
 		created: false,
 	};
+}
+
+/** The app tells every window with this when a connection learns the route of
+ *  a Host saved before Dure kept one. */
+const SSH_ROUTE_LEARNED_EVENT = "dure://ssh/route-learned";
+
+/** Saves each route a connection learns with the Host it is about, for the
+ *  main window, which alone writes Hosts. Returns the stop. */
+export function startLearnedSshRouteRecording(): () => void {
+	return disposableListener(
+		listenWhenReady<unknown>(SSH_ROUTE_LEARNED_EVENT, ({ payload }) => {
+			const learned = readLearnedSshRoute(payload);
+			if (!learned) return;
+			// The digest itself is never logged.
+			void recordLearnedSshRoute(learned).catch((error) =>
+				console.error("[ssh route learned]", errorMessage(error)),
+			);
+		}),
+	);
 }

@@ -3,6 +3,7 @@
 //! anything the environment names.
 
 use super::alerts::AlertOwner;
+use super::chats::BackendChats;
 use crate::HmuxToolchainIdentity;
 use crate::host_pass::Nudges;
 use dure_hub_protocol::background_work::HubAgentBackgroundWorkResult;
@@ -10,12 +11,12 @@ use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
 };
+use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
-use dure_phone_hub::host::LocalBox;
-use dure_phone_hub::watch::Changes;
+use dure_phone_hub::host::{LocalBox, RecordedConversations};
 use hmux_client::{
     CatalogCensusWorker, ClientError, LocalSessionCatalog, SessionDescriptor,
     list_local_sessions_isolated,
@@ -25,6 +26,9 @@ use std::time::Duration;
 
 pub(super) struct BackendBox {
     pub(super) hmux: HmuxToolchainIdentity,
+    /// This backend's records, which keep the conversation each agent was on
+    /// after its Host ended.
+    pub(super) records: Arc<BackendChats>,
 }
 
 impl LocalBox for BackendBox {
@@ -46,6 +50,10 @@ impl LocalBox for BackendBox {
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64> {
         hebbian_process_sampler::process_start_time(process_id)
             .and_then(hebbian_process_sampler::process_start_unix_ms)
+    }
+
+    fn recorded_conversations(&self) -> Option<&dyn RecordedConversations> {
+        Some(self.records.as_ref())
     }
 }
 

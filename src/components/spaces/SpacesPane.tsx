@@ -21,6 +21,7 @@ import {
   withDesktopDockview,
 } from "@/lib/workspace/dock";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { useLocationAdd } from "@/components/spaces/useLocationAdd";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -72,7 +73,7 @@ import type { Provider } from "@/types";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { useSidebarScrollMemory } from "@/components/sidebar/useSidebarScrollMemory";
 import { useDiffReviewCapabilities } from "@/components/scm/useDiffReviewCapabilities";
-import { localStandaloneDiffCwd } from "@/lib/scm/review/diffReviewCapability";
+import { standaloneDiffSource } from "@/lib/scm/review/diffReviewCapability";
 import {
   detectedWorktreeSessionCount,
   selectDetectedWorktreeSessions,
@@ -141,18 +142,18 @@ export function SpacesPane() {
     () => spacesFilterChoices(spaces, spacesViewOptions.filters),
     [spaces, spacesViewOptions.filters],
   );
-  const standaloneDiffCwds = useMemo(
+  const standaloneDiffSources = useMemo(
     () =>
       spaces.flatMap((space) => {
-        const cwd = localStandaloneDiffCwd(space);
-        return cwd ? [cwd] : [];
+        const source = standaloneDiffSource(space);
+        return source ? [source] : [];
       }),
     [spaces],
   );
   const {
     capabilities: diffCapabilities,
     probe: probeDiffCapability,
-  } = useDiffReviewCapabilities(standaloneDiffCwds);
+  } = useDiffReviewCapabilities(standaloneDiffSources);
   // 검색어는 탭 왕복에 살아남는 모듈 스토어 소유(spacesPaneUiStore).
   const query = useSpacesPaneUi((state) => state.query);
   const setQuery = useSpacesPaneUi((state) => state.setQuery);
@@ -386,13 +387,11 @@ export function SpacesPane() {
     },
     [onSpaceClick, readAgents],
   );
-  const openUnopenedAgent = useCallback(
-    (agent: (typeof agents)[number]) => {
-      clearSelection();
-      openAgentPanel(readActiveDesktopId(), agent);
-    },
-    [],
-  );
+  // Resume also starts an Agent whose session was never created (#2098).
+  const openUnopenedAgent = useCallback((agent: (typeof agents)[number]) => {
+    clearSelection();
+    void resumeAgentPanel(readActiveDesktopId(), agent);
+  }, []);
   // 전용 워크트리 삭제 선택이 필요해 네이티브 confirm 대신 커스텀 다이얼로그.
   const killUnopenedAgent = requestAgentRemoval;
   // 지금 보이는 에피소드 시퀀스를 관측치로 기록한다 — 다음 에피소드가 행을

@@ -1,6 +1,9 @@
 use super::*;
 use crate::conversation::{ConversationError, ConversationRefusal, HUB_CONVERSATION_VERSION};
 
+/// The desktop's clock as it answers.
+const NOW: u64 = 1_793_600_120_000;
+
 fn item(id: usize, label: &str) -> HubBackgroundWorkItem {
     HubBackgroundWorkItem {
         id: format!("task-{id}"),
@@ -36,9 +39,11 @@ fn a_listed_answer_round_trips_through_its_frame() {
             ..HubBackgroundWorkCounts::default()
         },
         false,
+        NOW,
     );
     assert_eq!(result.hub_conversation_version, HUB_CONVERSATION_VERSION);
     assert_eq!(result.outcome, BackgroundWorkOutcome::Listed);
+    assert_eq!(result.now_unix_ms, Some(NOW));
     let framed = encode_background_work(&result).expect("encodes");
     assert_eq!(
         read_background_work(&mut framed.as_slice()).expect("reads"),
@@ -60,6 +65,7 @@ fn the_wire_shape_is_snake_case_and_omits_what_is_absent() {
             ..HubBackgroundWorkCounts::default()
         },
         false,
+        NOW,
     ))
     .unwrap();
     assert_eq!(
@@ -69,6 +75,7 @@ fn the_wire_shape_is_snake_case_and_omits_what_is_absent() {
             "outcome": "listed",
             "items": [{"id": "task-1", "kind": "shell", "started_unix_ms": 1_793_600_000_001u64}],
             "counts": {"subagents": 0, "workflows": 0, "shells": 1, "monitors": 0},
+            "now_unix_ms": NOW,
         })
     );
 }
@@ -84,6 +91,7 @@ fn listed_bounds_items_and_labels() {
             ..HubBackgroundWorkCounts::default()
         },
         false,
+        NOW,
     );
     assert_eq!(result.items.len(), MAX_BACKGROUND_WORK_ITEMS);
     assert!(result.truncated);
@@ -113,6 +121,7 @@ fn ended_items_take_the_room_running_items_leave() {
             ..HubBackgroundWorkCounts::default()
         },
         false,
+        NOW,
     );
     assert_eq!(result.items.len(), 40);
     assert_eq!(result.ended.len(), MAX_BACKGROUND_WORK_ITEMS - 40);
@@ -151,6 +160,7 @@ fn the_largest_list_fits_its_frame() {
             monitors: u32::MAX,
         },
         true,
+        u64::MAX,
     );
     assert_eq!(
         result.items.len() + result.ended.len(),
@@ -178,6 +188,7 @@ fn the_wire_names_how_and_when_an_item_ended() {
             ..HubBackgroundWorkCounts::default()
         },
         false,
+        NOW,
     ))
     .unwrap();
     assert_eq!(
@@ -191,7 +202,7 @@ fn the_wire_names_how_and_when_an_item_ended() {
 }
 
 #[test]
-fn an_older_desktops_answer_reads_as_nothing_ended() {
+fn an_older_desktops_answer_reads_as_nothing_ended_and_no_clock() {
     let older = serde_json::json!({
         "hub_conversation_version": HUB_CONVERSATION_VERSION,
         "outcome": "listed",
@@ -201,6 +212,7 @@ fn an_older_desktops_answer_reads_as_nothing_ended() {
     let framed = crate::frame::encode(&older, MAX_BACKGROUND_WORK_RESULT_BYTES).unwrap();
     let read = read_background_work(&mut framed.as_slice()).unwrap();
     assert!(read.ended.is_empty());
+    assert_eq!(read.now_unix_ms, None);
     assert_eq!(read.items[0].last_activity_unix_ms, None);
     assert_eq!(read.items[0].end, None);
 }
@@ -221,6 +233,7 @@ fn a_refusal_carries_its_code() {
     assert_eq!(result.outcome, BackgroundWorkOutcome::Refused);
     assert!(result.items.is_empty());
     assert!(result.ended.is_empty());
+    assert_eq!(result.now_unix_ms, None);
     let framed = encode_background_work(&result).unwrap();
     let back = read_background_work(&mut framed.as_slice()).unwrap();
     assert_eq!(back.code, Some(ConversationRefusal::SessionNotFound));
@@ -242,6 +255,7 @@ fn a_newer_version_is_refused() {
         Vec::new(),
         HubBackgroundWorkCounts::default(),
         false,
+        NOW,
     ))
     .unwrap();
     value["hub_conversation_version"] = serde_json::json!(HUB_CONVERSATION_VERSION + 1);

@@ -505,9 +505,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
 
     let generation_lock = owner_file(&root.join(format!("service.{generation}.lock")))?;
     if unsafe { libc::flock(generation_lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(ControlPlaneError::Invalid(
-            "control-plane generation is already running",
-        ));
+        return Err(ControlPlaneError::GenerationRunning);
     }
     let descriptor_target = if options.staged {
         DescriptorTarget::Staged(candidate_descriptor_path(&root, &generation))
@@ -730,6 +728,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
+        agent_read_changes: crate::agent_read::changes_topic(),
         client_outbox: crate::client_outbox::OutboxRuntime::default(),
         agent_runtime_recovery_wake: Notify::new(),
         native_recovery_watches: Default::default(),

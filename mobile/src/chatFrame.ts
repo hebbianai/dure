@@ -21,6 +21,8 @@
  *   field's own edge puts the caret in it, and neither Send nor another
  *   control in it takes the keyboard down.
  * - **Pulling the log down asks again.**
+ * - **A conversation that takes no message has no composer**: a line says
+ *   why in its place (`closed`).
  */
 
 import "./chatView.css";
@@ -75,6 +77,11 @@ export interface ChatFrameOptions {
   readonly composerControls?: readonly HTMLElement[];
   /** What is attached, inside the field on a row above the text. */
   readonly composerTray?: HTMLElement;
+  /**
+   * What stands where the composer stands, for a conversation that takes no
+   * message: an ended agent's (#844). With it the frame has no composer.
+   */
+  readonly closed?: HTMLElement;
   /** Pull-to-refresh asks this. */
   readonly refresh: () => void;
 }
@@ -160,7 +167,11 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
     send,
   );
   composer.append(field);
-  root.append(scroll, ...(options.aboveComposer ?? []), note, hint, composer);
+  root.append(
+    scroll,
+    ...(options.aboveComposer ?? []),
+    ...(options.closed ? [options.closed] : [note, hint, composer]),
+  );
 
   scroll.addEventListener("scroll", () => {
     if (!scroll.isConnected) return;

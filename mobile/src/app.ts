@@ -42,7 +42,10 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs } from "./hubs";
+import { heldServers } from "./hostAccounts";
+import {
+  forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
+} from "./hubs";
 import {
   actionIdFor,
   emptyForm,
@@ -95,6 +98,7 @@ import {
 } from "./servers";
 import { type RemoteSession, currentSession, sessionTitle } from "./sessions";
 import { type StructuredTerminalSurface, mountStructuredTerminal } from "./structuredTerminal";
+import { stagePastedImage } from "./terminalPaste";
 import type { ApprovalGate } from "./approvalGate";
 import { ownerGate } from "./ownerGate";
 import { createHomeKeyAnswering } from "./homeKeyAskAnswer";
@@ -123,13 +127,12 @@ import {
   yieldTrayDrawer,
 } from "./sessionScreen";
 import type { AgentRuntimeState } from "./agentRuntimeState";
-import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, type SessionView } from "./chat";
+import { CHAT_TRANSCRIPT_LIMIT, defaultSessionView, hubChatOffers, offersServerChat, opensChatOnly, type SessionView } from "./chat";
+import { serverChatChannel } from "./serverChatChannel";
 import { FALLBACK_TEXT } from "./chatCopy";
 import { queueKey, serverQueueKey } from "./chatQueue";
-import { askByRecord } from "./chatImages";
 import { type ChatController, type ChatViewOptions, createChatView } from "./chatView";
-import { AGENT_CHAT_PAGE } from "./agentChat";
-import { type AgentChatController, createAgentChatView, renderAgentChatScreen } from "./agentChatView";
+import { createChatOnlyScreens } from "./chatOnlyScreen";
 import { publishTranscriptLift } from "./transcriptLift";
 import {
   type SourceControlChanges,
@@ -866,9 +869,8 @@ export function startApp(root: HTMLElement): () => void {
    */
   let chat: ChatController | undefined;
   let chatKey: string | undefined;
-  /** The open chat-owned agent's chat, kept across renders of its screen. */
-  let agentChat: AgentChatController | undefined;
-  let agentChatKey: string | undefined;
+  /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
+  const chatOnly = createChatOnlyScreens({ copyText, holdBack: nativeBack.hold });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -913,6 +915,7 @@ export function startApp(root: HTMLElement): () => void {
     return {
       census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
       hubs: Object.values(state.hubSessions),
+      held: heldServers(state.hubs, state.servers, hubTitle),
       layout: mergeLayouts(state.hubLayouts),
     };
   }
@@ -1164,11 +1167,6 @@ export function startApp(root: HTMLElement): () => void {
       chat.dispose();
       chat = undefined;
       chatKey = undefined;
-    }
-    if (agentChat && agentChatKeyOf(state.screen) !== agentChatKey) {
-      agentChat.dispose();
-      agentChat = undefined;
-      agentChatKey = undefined;
     }
     if (!keeping) {
       surface?.dispose();
@@ -1448,7 +1446,7 @@ export function startApp(root: HTMLElement): () => void {
             {
               computers: sortHubs(state.hubs).map((hub) => ({
                 id: hub.id,
-                label: hubTitle(hub),
+                label: hubListLabel(hub),
                 endpoint: shownEndpoint(hub),
                 reach: hubReach(hub),
               })),
@@ -1461,15 +1459,12 @@ export function startApp(root: HTMLElement): () => void {
           ),
         );
         if (computers.forget) {
-          const hub = state.hubs.find((candidate) => candidate.id === computers.forget?.id);
+          const question = forgetQuestion(state.hubs.find((hub) => hub.id === computers.forget?.id));
           view.append(
             renderConfirmDialog(
               {
-                title: t("이 컴퓨터를 잊을까요?"),
-                description: t(
-                  "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.",
-                  { computer: hub ? hubTitle(hub) : "" },
-                ),
+                title: t(question.title),
+                description: t(question.description, question.values),
                 confirmLabel: t("잊기"),
                 busy: computers.forget.busy,
               },
@@ -1499,14 +1494,16 @@ export function startApp(root: HTMLElement): () => void {
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
-      case "agent-chat":
-        detail.append(renderAgentChat(state.screen));
+      case "agent-chat": {
+        const { returnTo } = state.screen;
+        detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
         break;
+      }
     }
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
-    agentChat?.setVisible(state.screen.kind === "agent-chat");
+    chatOnly.sync(state.screen.kind === "agent-chat" ? state.screen : undefined);
 
     if (state.screen.kind === "terminal" && state.panel !== "none") {
       nativeBack.bind(() => openTrayPanel("none"));
@@ -2060,10 +2057,7 @@ export function startApp(root: HTMLElement): () => void {
    * menu that is standing over a row still on screen.
    */
   function listedRows() {
-    return flattenRows({
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-    });
+    return flattenRows(homeListing());
   }
 
   /**
@@ -2817,9 +2811,9 @@ export function startApp(root: HTMLElement): () => void {
     returnTo: Screen,
     intent: "open" | "terminal" | "reconnect" = "open",
   ): Promise<void> {
-    // A chat-owned agent has no terminal: it opens on its chat, and a terminal
-    // open beside it is let go first.
-    if (source.kind === "hub" && (session as Partial<HubProbeSession>).agent_chat === true) {
+    // A chat-owned agent has no terminal, and an ended one's is gone: it opens
+    // on its chat, and a terminal open beside it is let go first.
+    if (source.kind === "hub" && opensChatOnly(session)) {
       const screen: Screen = { kind: "agent-chat", source, session, returnTo };
       leaveForHomeAction(() => setState({ banner: undefined, opening: undefined, screen }));
       return;
@@ -2960,6 +2954,7 @@ export function startApp(root: HTMLElement): () => void {
         return renderConfirm(
           {
             boxLabel: stage.offer.box_label,
+            ...(stage.offer.account ? { user: stage.offer.account.user } : {}),
             endpoint: shownEndpoint(stage.offer),
             reach: t(reachOf(stage.offer.relay_offered)),
             fingerprint: stage.offer.fingerprint,
@@ -4264,7 +4259,7 @@ export function startApp(root: HTMLElement): () => void {
     key: string,
   ): Pick<
     ChatViewOptions,
-    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch"
+    "fetch" | "send" | "promptWhileWorking" | "pictures" | "backgroundWork" | "answerApproval" | "readImage" | "watch" | "follow"
   > {
     const { source, session } = screenState;
     if (source.kind === "hub") {
@@ -4296,18 +4291,10 @@ export function startApp(root: HTMLElement): () => void {
         ...hubChatOffers(session as Partial<HubProbeSession>),
       };
     }
-    // The server is asked by the exact fence, so it is read from the screen
-    // each time: a reconnect after the agent's Host moved brings a new one.
-    const sessionNow = () =>
-      state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session;
-    return {
-      fetch: after => ipc.sshConversationTranscript(source.id, sessionNow(), after, CHAT_TRANSCRIPT_LIMIT),
-      readImage: askByRecord((conversationId, record, attached) =>
-        ipc.sshConversationImages(source.id, sessionNow(), conversationId, record, attached),
-      ),
-      send: (text, prompt) =>
-        ipc.sshAgentPrompt(source.id, sessionNow(), text, prompt.terminalEpoch, prompt.conversationId),
-    };
+    // The server is asked by the exact fence, read from the screen each time.
+    return serverChatChannel(source.id, () =>
+      state.screen.kind === "terminal" && chatKeyOf(state.screen) === key ? state.screen.session : session,
+    );
   }
 
   /** The chat of this session screen, created on first use and kept across renders. */
@@ -4341,39 +4328,6 @@ export function startApp(root: HTMLElement): () => void {
     return created;
   }
 
-  function agentChatKeyOf(screen: Screen): string | undefined {
-    return screen.kind === "agent-chat"
-      ? JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id])
-      : undefined;
-  }
-
-  /** The chat of this chat-owned agent, created on first use and kept across renders. */
-  function agentChatFor(screenState: Extract<Screen, { kind: "agent-chat" }>): AgentChatController {
-    const key = agentChatKeyOf(screenState);
-    if (agentChat && agentChatKey === key) return agentChat;
-    agentChat?.dispose();
-    const { source, session } = screenState;
-    const target = { boxId: source.boxId, agentId: session.session_id };
-    const watched = (session as Partial<HubProbeSession>).chat_watch === true;
-    agentChat = createAgentChatView({
-      fetch: (before) => ipc.hubAgentChatTimeline(source.id, target, before, AGENT_CHAT_PAGE),
-      act: (action) => ipc.hubAgentChatAction(source.id, target, action),
-      copyText,
-      watch: watched ? (onNotice) => ipc.hubAgentChatWatch(source.id, target, onNotice) : undefined,
-    });
-    agentChatKey = key;
-    return agentChat;
-  }
-
-  function renderAgentChat(screenState: Extract<Screen, { kind: "agent-chat" }>): HTMLElement {
-    return renderAgentChatScreen(
-      { title: sessionTitle(screenState.session), machine: screenState.source.label },
-      {
-        back: nativeBack.bind(() => setState({ screen: screenState.returnTo })),
-        chat: (container) => agentChatFor(screenState).mount(container),
-      },
-    );
-  }
 
   function switchSessionView(next: SessionView): void {
     if (state.screen.kind !== "terminal" || state.screen.view === undefined) return;
@@ -4664,12 +4618,10 @@ export function startApp(root: HTMLElement): () => void {
         writable: attached.role === "controller",
         grantedCapabilities: attached.granted_capabilities,
         pasteActive: () => state.screen.kind === "terminal" && liveAttachment(state.screen) === terminal.attachment_id,
-        stageClipboardImage: async file => {
-          const hubId = hubKnowing(Object.values(state.hubSessions), session.session_id) ??
-            (state.screen.kind === "terminal" && state.screen.source.kind === "hub" ? state.screen.source.id : undefined);
-          if (!hubId) throw new Error(t("terminal.paste.desktopRequired"));
-          return ipc.hubStageSessionFile(hubId, session.session_id, file);
-        },
+        stageClipboardImage: file => stagePastedImage(file, {
+          hubs: Object.values(state.hubSessions), session, terminalEpoch: terminal.terminal_epoch,
+          screen: state.screen.kind === "terminal" ? { kind: state.screen.source.kind, id: state.screen.source.id } : undefined,
+        }),
         onPasteText: text => { commandDraft += text; },
         onUnavailable: (detail, connectionLost) => {
           if (transcriptAttachment !== terminal.attachment_id ||
@@ -4900,7 +4852,7 @@ export function startApp(root: HTMLElement): () => void {
     approvalGate?.reset();
     homeApprovalGate?.reset();
     chat?.dispose();
-    agentChat?.dispose();
+    chatOnly.dispose();
     clearTimeout(hostRetryTimer);
     cancelHandover();
   };

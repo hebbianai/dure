@@ -16,6 +16,9 @@ const CONVERSATION: &str = "0b9c3c8e-7a51-4d4f-9a3e-5f0c2f3b1d01";
 /// A synthetic PNG: its signature and the header of a 960 × 540 image.
 const PNG_960_540: &str = "iVBORw0KGgoAAAANSUhEUgAAA8AAAAIcCAYAAAA=";
 
+#[path = "conversation_follow_tests.rs"]
+mod follow;
+
 struct AgentFixture {
     state: tempfile::TempDir,
     discovery_root: PathBuf,
@@ -80,12 +83,28 @@ impl AgentFixture {
         self.write_records(&records);
     }
 
+    /// Where the provider keeps the conversation: a Dure account profile.
+    fn transcript_path(&self) -> PathBuf {
+        self.home()
+            .join(".dure/accounts/claude-work/projects/-srv-project")
+            .join(format!("{CONVERSATION}.jsonl"))
+    }
+
+    /// Append records to the transcript, as the provider writes them.
+    fn append_records(&self, records: &[serde_json::Value]) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.transcript_path())
+            .unwrap();
+        for record in records {
+            writeln!(file, "{record}").unwrap();
+        }
+        file.flush().unwrap();
+    }
+
     /// Write the transcript, one record a line, and say where each starts.
     fn write_records(&self, records: &[serde_json::Value]) -> Vec<u64> {
-        let path = self
-            .home()
-            .join(".dure/accounts/claude-work/projects/-srv-project")
-            .join(format!("{CONVERSATION}.jsonl"));
+        let path = self.transcript_path();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut lines = String::new();
         let mut offsets = Vec::new();
@@ -272,9 +291,12 @@ fn a_server_session_is_read_by_its_fence_from_an_account_profile() {
         fixture.descriptor.terminal_epoch
     );
     assert_eq!(answer["cursor"]["conversation_id"], CONVERSATION);
-    // This box reads the transcript whole: the cursor names no position for
-    // the phone to ask what was appended after.
-    assert_eq!(answer["cursor"].get("transcript"), None, "{answer}");
+    // The cursor names where the read ended, so a working agent's next read
+    // takes only what was appended, and the phone may follow the transcript.
+    assert!(
+        answer["cursor"]["transcript"]["offset"].as_u64().unwrap() > 0,
+        "{answer}"
+    );
 
     // The shared native reader decodes the real gateway's bytes.
     let home = fixture.home();
@@ -485,6 +507,81 @@ fn the_same_turns_are_answered_unchanged_until_a_turn_completes() {
             .unwrap(),
         cursor["turn_completed_count"].as_u64().unwrap() + 1
     );
+}
+
+/// A server agent's tool calls reach the phone between the messages they
+/// were made between, by name and state only, as a paired computer's do
+/// (#2015): in a whole read and in what a working agent appends. What a call
+/// ran and what it gave back stay on the server.
+#[test]
+fn a_server_agents_tool_calls_cross_by_name_and_state_only() {
+    let fixture = AgentFixture::start();
+    fixture.write_records(&[
+        serde_json::json!({ "type": "user", "message": { "content": "Fix the build" } }),
+        serde_json::json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "toolu_1", "name": "Bash",
+              "input": { "command": "cat /srv/project/.env.secret" } }
+        ] } }),
+        serde_json::json!({ "type": "user", "message": { "content": [
+            { "type": "tool_result", "tool_use_id": "toolu_1", "is_error": true,
+              "content": "cat: no such file or directory" }
+        ] } }),
+        agent_record("The env file is missing."),
+    ]);
+    fixture.report(AgentRuntimeActivity::Working, false);
+    let whole = fixture.ask(None);
+    assert_eq!(whole["outcome"], "transcript", "{whole}");
+    assert_eq!(texts(&whole), ["Fix the build", "The env file is missing."]);
+    assert_eq!(
+        whole["tools"],
+        serde_json::json!([
+            { "after_entries": 1, "id": "toolu_1", "name": "Bash", "state": "failed" }
+        ]),
+        "{whole}"
+    );
+
+    fixture.append_records(&[serde_json::json!({
+        "type": "assistant",
+        "message": { "content": [{
+            "type": "tool_use", "id": "toolu_2", "name": "Read",
+            "input": { "file_path": "/srv/project/build.log" }
+        }] }
+    })]);
+    let appended = fixture.ask(Some(&whole["cursor"]));
+    assert_eq!(appended["outcome"], "appended", "{appended}");
+    assert!(appended["entries"].as_array().unwrap().is_empty());
+    assert_eq!(
+        appended["tools"],
+        serde_json::json!([
+            { "after_entries": 0, "id": "toolu_2", "name": "Read", "state": "running" }
+        ]),
+        "{appended}"
+    );
+
+    // The call's result appended alone ends it, and its output stays here.
+    fixture.append_records(&[serde_json::json!({
+        "type": "user",
+        "message": { "content": [{
+            "type": "tool_result", "tool_use_id": "toolu_2",
+            "content": "linker: cannot find -lssl"
+        }] }
+    })]);
+    let ended = fixture.ask(Some(&appended["cursor"]));
+    assert_eq!(ended["outcome"], "appended", "{ended}");
+    assert!(ended["entries"].as_array().unwrap().is_empty());
+    assert!(ended.get("tools").is_none(), "{ended}");
+    assert_eq!(
+        ended["tool_results"],
+        serde_json::json!([{ "id": "toolu_2", "state": "completed" }]),
+        "{ended}"
+    );
+
+    for answer in [&whole, &appended, &ended] {
+        let sent = answer.to_string();
+        for kept in [".env.secret", "no such file", "build.log", "-lssl"] {
+            assert!(!sent.contains(kept), "{kept} crossed: {sent}");
+        }
+    }
 }
 
 #[test]

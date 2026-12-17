@@ -8,9 +8,9 @@ import {
   normalizeSshConfigAlias,
   sameSshHostAddress,
   type SshConfigHostDraft,
-  type SshHostAddress,
   sshConfigHostDraft,
   sshConfigRoute,
+  sshHostAddressText,
 } from "@/lib/ssh/sshConfigRegistration";
 import {
   createSshHostDurably,
@@ -20,12 +20,25 @@ import {
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import { sshHostSecretId } from "@/lib/ssh/sshCredentialClaim";
 import { parseSshPort } from "@/lib/ssh/sshPort";
-import { resolveSshConfigAlias, type SshAliasDestination } from "@/lib/ssh/sshConfigAliasRoute";
+import {
+  readSshConfigAliasRoute,
+  type SshAliasDestination,
+  type SshAliasRoute,
+  type SshRouteChange,
+  sshAliasChange,
+  sshAliasProxyName,
+  sshAliasReach,
+  unfollowableAlias,
+} from "@/lib/ssh/sshConfigAliasRoute";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { errorMessage } from "@/lib/payloadGuards";
 import { remoteDirectoryInput, remoteDirectoryParent, remoteDirectoryQuery } from "@/lib/ssh/remoteDirectoryBrowser";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { askBackendSetup } from "@/lib/platform/backendActions";
+import { hostsCanHaveBackends } from "@/lib/platform/backendHostRows";
+import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { Badge } from "@/components/ui/badge";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { ErrorText } from "@/components/ui/error-text";
@@ -53,10 +66,40 @@ import {
 
 // ---------- add / edit ssh host dialog ----------
 
+/** What the dialog says when only the way to the saved server changed: the
+ *  ProxyJump by its hops, the rest by what kind of change it is. One that
+ *  names the proxy already stands for the line that names the route. */
+const ROUTE_CHANGE_SAYS: Record<
+  SshRouteChange,
+  {
+    readonly says: (alias: string, proxy: SshAliasDestination["proxy"]) => string;
+    readonly namesProxy: boolean;
+  }
+> = {
+  jump: {
+    says: (alias, proxy) =>
+      t("ssh.hostDialog.aliasViaJump", {
+        alias,
+        route: proxy ? sshAliasProxyName(proxy) : "ProxyJump",
+      }),
+    namesProxy: true,
+  },
+  command: {
+    says: (alias) => t("ssh.hostDialog.aliasViaCommand", { alias }),
+    namesProxy: true,
+  },
+  direct: {
+    says: (alias) => t("ssh.hostDialog.aliasDirect", { alias }),
+    namesProxy: false,
+  },
+  knownHostsFiles: {
+    says: (alias) => t("ssh.hostDialog.aliasKnownHostsFile", { alias }),
+    namesProxy: false,
+  },
+};
+
 /** 불러오기 목록 한 줄 — 어느 설정 파일에서 왔는지까지 보여준다. */
 type SshConfigOption = { key: string; label: string; draft: SshConfigHostDraft };
-
-const shownAddress = ({ user, host, port }: SshHostAddress) => `${user}@${host}:${port}`;
 
 export function AddSshHostDialog({
   existing,
@@ -85,6 +128,8 @@ export function AddSshHostDialog({
   const [keyPath, setKeyPath] = useState(seed?.keyPath ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Off until installs are smaller and agents isolated (#1949 slices 6, 9).
+  const [setUpBackend, setSetUpBackend] = useState(false);
   const [configOptions, setConfigOptions] = useState<SshConfigOption[]>([]);
   const [configPick, setConfigPick] = useState("");
   const hostInput = useRef<HTMLInputElement>(null);
@@ -95,8 +140,21 @@ export function AddSshHostDialog({
     alias !== undefined && existing && sshConfigRoute(existing).sshConfigAlias === alias
       ? existing
       : undefined;
-  const [aliasNow, setAliasNow] = useState<SshAliasDestination>();
-  const [knownHostsName, setKnownHostsName] = useState(seed?.knownHostsName);
+  // Where the alias goes now, and why connections can't, where they can't.
+  const [aliasRoute, setAliasRoute] = useState<{
+    route: SshAliasRoute;
+    refusal?: string;
+  }>();
+  const aliasNow =
+    aliasRoute?.route.kind === "follows" ? aliasRoute.route.destination : undefined;
+  const aliasProxy = sshAliasReach(aliasRoute?.route)?.proxy;
+  // A route this computer can't take is said under the route, before Add.
+  const aliasRefused =
+    aliasRoute?.route.kind === "refused" ? aliasRoute.refusal : undefined;
+  // Which machine the alias led to, and how it reached it.
+  const [aliasPlace, setAliasPlace] = useState<
+    Pick<SshHostConfig, "knownHostsName" | "routeDigest">
+  >({ knownHostsName: seed?.knownHostsName, routeDigest: seed?.routeDigest });
   const [failedSaves, setFailedSaves] = useState(0);
   const acceptedKeys = useDureAcceptedKeys(existing !== undefined);
 
@@ -105,22 +163,30 @@ export function AddSshHostDialog({
   // Otherwise connections wait until the new one has been saved here. A save
   // that failed may have found it changed again.
   useEffect(() => {
-    setAliasNow(undefined);
+    setAliasRoute(undefined);
     if (alias === undefined) return;
     let disposed = false;
-    void resolveSshConfigAlias(alias, following && { ...following, auth })
-      .then((now) => {
-        if (disposed || !now) return;
+    void readSshConfigAliasRoute(alias, following && { ...following, auth }).then(
+      (route) => {
+        if (disposed || !route) return;
+        if (route.kind !== "follows") {
+          const refusal = unfollowableAlias(alias, route).message;
+          setAliasRoute({ route, refusal });
+          if (route.kind !== "refused") setError(refusal);
+          return;
+        }
+        const now = route.destination;
         const shown = following && now.accepted ? following : now.address;
-        setAliasNow(now);
-        setKnownHostsName(shown.knownHostsName);
+        setAliasRoute({ route });
+        setAliasPlace({
+          knownHostsName: shown.knownHostsName,
+          routeDigest: shown.routeDigest,
+        });
         setHost(shown.host);
         setPort(String(shown.port));
         setUser(shown.user);
-      })
-      .catch((routeError) => {
-        if (!disposed) setError(errorMessage(routeError));
-      });
+      },
+    );
     return () => {
       disposed = true;
     };
@@ -192,19 +258,29 @@ export function AddSshHostDialog({
   // "0", and stored 99999 and -5 as written (owner report 2026-09-08).
   const parsedPort = parseSshPort(port);
 
+  // What changed where the saved Host's alias leads, while connections wait.
+  const aliasChange =
+    following && aliasNow && !aliasNow.accepted
+      ? sshAliasChange(following, aliasNow)
+      : undefined;
+  const routeChange =
+    aliasChange === "address" || aliasChange === "name" ? undefined : aliasChange;
+  const proxyNamed = routeChange !== undefined && ROUTE_CHANGE_SAYS[routeChange].namesProxy;
+
   const aliasSays = () => {
-    if (!alias || !following || !aliasNow || aliasNow.accepted) {
+    if (!alias || !following || !aliasNow || !aliasChange) {
       return t("ssh.hostDialog.aliasDecides", { alias: alias ?? "" });
     }
-    const previous = shownAddress(following);
-    if (!sameSshHostAddress(aliasNow.address, following)) {
-      return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    const previous = sshHostAddressText(following);
+    if (aliasChange === "address") return t("ssh.hostDialog.aliasMoved", { alias, previous });
+    if (aliasChange === "name") {
+      return t("ssh.hostDialog.aliasRenamed", {
+        alias,
+        name: aliasNow.address.knownHostsName ?? previous,
+        previous: following.knownHostsName ?? previous,
+      });
     }
-    return t("ssh.hostDialog.aliasRenamed", {
-      alias,
-      name: aliasNow.address.knownHostsName ?? previous,
-      previous: following.knownHostsName ?? previous,
-    });
+    return ROUTE_CHANGE_SAYS[aliasChange].says(alias, aliasNow.proxy);
   };
 
   // Saving another place takes back the key accepted in Dure for this Host.
@@ -217,12 +293,16 @@ export function AddSshHostDialog({
       next: {
         ...existing,
         ...source,
-        knownHostsName: alias !== undefined ? knownHostsName : undefined,
+        knownHostsName: alias !== undefined ? aliasPlace.knownHostsName : undefined,
         host: host.trim(),
         port: parsedPort.port,
         user: user.trim(),
       },
     });
+
+  // A new Host can have a backend set up, unless it signs in with a
+  // password, which only this app holds.
+  const offersBackend = !existing && auth !== "password" && hostsCanHaveBackends();
 
   const submit = async () => {
     if (!host.trim() || !user.trim() || !parsedPort.ok) return;
@@ -231,7 +311,7 @@ export function AddSshHostDialog({
     const data = {
       name: name.trim() || `${user.trim()}@${host.trim()}`,
       ...source,
-      ...(alias !== undefined && { knownHostsName }),
+      ...(alias !== undefined && aliasPlace),
       host: host.trim(),
       port: parsedPort.port,
       user: user.trim(),
@@ -248,14 +328,19 @@ export function AddSshHostDialog({
           next: data,
           password,
         });
-      } else if (alias) {
-        await registerSshConfigHostDurably({
-          ...data,
-          sshConfigAlias: alias,
-          followsSshConfig: true,
-        }, password);
       } else {
-        await createSshHostDurably(data, password);
+        const { host: added } = alias
+          ? await registerSshConfigHostDurably({
+              ...data,
+              sshConfigAlias: alias,
+              followsSshConfig: true,
+            }, password)
+          : await createSshHostDurably(data, password);
+        // Settings → Backends asks before it installs anything.
+        if (offersBackend && setUpBackend) {
+          askBackendSetup(added.id);
+          openSettingsPage("backends");
+        }
       }
       onClose();
     } catch (submitError) {
@@ -330,12 +415,20 @@ export function AddSshHostDialog({
               alias && (
                 <>
                   {aliasSays()}{" "}
+                  {aliasProxy && !proxyNamed && (
+                    <>
+                      {t("ssh.hostDialog.aliasRoute", {
+                        route: sshAliasProxyName(aliasProxy),
+                      })}{" "}
+                    </>
+                  )}
+                  {aliasRefused && <span className="my-1 block">{aliasRefused}</span>}
                   {following &&
                     aliasNow?.accepted &&
                     !sameSshHostAddress(aliasNow.address, following) && (
                       <>
                         {t("ssh.hostDialog.aliasReaches", {
-                          address: shownAddress(aliasNow.address),
+                          address: sshHostAddressText(aliasNow.address),
                         })}{" "}
                       </>
                     )}
@@ -427,6 +520,25 @@ export function AddSshHostDialog({
               </div>
             </FormField>
           )}
+          {offersBackend && (
+            <div className="flex items-start justify-between gap-4">
+              <label htmlFor={`${fieldId}-backend`} className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  {t("ssh.hostDialog.setupBackend")}
+                </span>
+                <span className="text-meta text-muted-foreground">
+                  {t("ssh.hostDialog.setupBackendHint")}
+                </span>
+              </label>
+              <Switch
+                id={`${fieldId}-backend`}
+                size="sm"
+                className="mt-0.5"
+                checked={setUpBackend}
+                onCheckedChange={setSetUpBackend}
+              />
+            </div>
+          )}
           {movesAcceptedKey && (
             <p className="text-meta text-muted-foreground">
               {t("ssh.hostDialog.forgetsKey")}
@@ -440,7 +552,9 @@ export function AddSshHostDialog({
           confirmLabel={existing ? t("common.save") : t("common.add")}
           busyLabel={t("common.saving")}
           busy={busy}
-          disabled={!host.trim() || !user.trim() || !parsedPort.ok}
+          disabled={
+            !host.trim() || !user.trim() || !parsedPort.ok || aliasRefused !== undefined
+          }
           onConfirm={() => void submit()}
         />
       </DialogContent>

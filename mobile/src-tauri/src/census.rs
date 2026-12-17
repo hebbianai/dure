@@ -43,6 +43,8 @@
 
 use crate::catalog::DiscoveredSession;
 use crate::relay::{RelayError, DEFAULT_LIST_BUDGET};
+use crate::server_store::ServerEntry;
+use dure_hub_protocol::offer::HostMachine;
 use hmux_ssh_transport::{SshTransportError, SSH_HANDSHAKE};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
@@ -416,6 +418,9 @@ impl CensusMemory {
 /// box ids a computer lists are its own sidebar's server ids, which are the ids
 /// it gave this phone. A computer that failed, or has not answered for
 /// [`COVERAGE_FRESH`], covers nothing, so the phone dials its servers itself.
+///
+/// A full Host's own hub covers the servers this phone reaches as the account
+/// it runs as (#2247): while it answers, that account's rows are its own.
 #[derive(Default)]
 pub struct HubCoverage {
     by_computer: Mutex<HashMap<String, Covered>>,
@@ -426,21 +431,46 @@ pub struct HubCoverage {
 struct Covered {
     asked: Instant,
     boxes: Vec<String>,
+    /// The account a full Host's own hub runs as.
+    account: Option<HostMachine>,
 }
 
 impl HubCoverage {
-    /// `computer`, asked at `asked`, answered listing `boxes`.
-    pub fn answered(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
-        self.record(computer, asked, boxes);
+    /// `computer`, asked at `asked`, answered listing `boxes`, as the account
+    /// `account` when it is a full Host's own hub.
+    pub fn answered(
+        &self,
+        computer: &str,
+        asked: Instant,
+        boxes: Vec<String>,
+        account: Option<&HostMachine>,
+    ) {
+        self.record(
+            computer,
+            asked,
+            Covered {
+                asked,
+                boxes,
+                account: account.cloned(),
+            },
+        );
     }
 
     /// `computer`, asked at `asked`, did not answer, or was forgotten: it
     /// covers nothing until a later ask answers.
     pub fn failed(&self, computer: &str, asked: Instant) {
-        self.record(computer, asked, Vec::new());
+        self.record(
+            computer,
+            asked,
+            Covered {
+                asked,
+                boxes: Vec::new(),
+                account: None,
+            },
+        );
     }
 
-    fn record(&self, computer: &str, asked: Instant, boxes: Vec<String>) {
+    fn record(&self, computer: &str, asked: Instant, covered: Covered) {
         let mut by_computer = self.lock();
         if by_computer
             .get(computer)
@@ -448,12 +478,29 @@ impl HubCoverage {
         {
             return;
         }
-        by_computer.insert(computer.to_string(), Covered { asked, boxes });
+        by_computer.insert(computer.to_string(), covered);
     }
 
-    /// Whether a computer that granted the server `server_id` lists its box.
-    pub fn covers(&self, server_id: &str, granted_by: &[String]) -> bool {
-        self.covers_at(server_id, granted_by, Instant::now())
+    /// Whether `server`'s rows come from a paired computer that answered
+    /// lately: one that granted it and lists its box, or a full Host's own hub
+    /// that runs as the account this phone logs in as there and listed its
+    /// sessions. A Host's hub whose own list failed answers with none, and
+    /// leaves the server to this phone.
+    pub fn covers(&self, server: &ServerEntry) -> bool {
+        let now = Instant::now();
+        self.covers_at(&server.id, &server.granted_by, now)
+            || self.holds_at(&server.username, &server.host_key_fingerprint, now)
+    }
+
+    fn holds_at(&self, user: &str, host_key_fingerprint: &str, now: Instant) -> bool {
+        self.lock().values().any(|covered| {
+            now.saturating_duration_since(covered.asked) < COVERAGE_FRESH
+                && !covered.boxes.is_empty()
+                && covered
+                    .account
+                    .as_ref()
+                    .is_some_and(|account| account.is_reached_as(user, host_key_fingerprint))
+        })
     }
 
     fn covers_at(&self, server_id: &str, granted_by: &[String], now: Instant) -> bool {
@@ -889,6 +936,7 @@ mod tests {
             "laptop",
             now,
             vec!["box-a".to_string(), "box-b".to_string()],
+            None,
         );
 
         assert!(coverage.covers_at("box-a", &granted(&["laptop"]), now));
@@ -909,10 +957,10 @@ mod tests {
     fn a_computer_that_failed_covers_nothing() {
         let coverage = HubCoverage::default();
         let now = Instant::now();
-        coverage.answered("laptop", now, vec!["box-a".to_string()]);
+        coverage.answered("laptop", now, vec!["box-a".to_string()], None);
         coverage.failed("laptop", now + Duration::from_millis(1));
 
-        assert!(!coverage.covers("box-a", &granted(&["laptop"])));
+        assert!(!coverage.covers_at("box-a", &granted(&["laptop"]), Instant::now()));
     }
 
     /// Asks finish out of order. Only a later ask's outcome replaces an
@@ -926,16 +974,45 @@ mod tests {
         let laptop = granted(&["laptop"]);
 
         coverage.failed("laptop", newer);
-        coverage.answered("laptop", older, vec!["box-a".to_string()]);
+        coverage.answered("laptop", older, vec!["box-a".to_string()], None);
         assert!(!coverage.covers_at("box-a", &laptop, newer));
 
         coverage.answered(
             "laptop",
             newer + Duration::from_millis(5),
             vec!["box-a".to_string()],
+            None,
         );
         assert!(coverage.covers_at("box-a", &laptop, newer));
-        coverage.answered("laptop", older, Vec::new());
+        coverage.answered("laptop", older, Vec::new(), None);
         assert!(coverage.covers_at("box-a", &laptop, newer));
+    }
+
+    /// A full Host's own hub that answered lately covers the server this
+    /// phone logs in to as the account it runs as, whoever granted it; another
+    /// account there it does not.
+    #[test]
+    fn a_hosts_own_hub_covers_the_servers_of_its_account() {
+        let coverage = HubCoverage::default();
+        let key = dure_hub_protocol::fingerprint::of_der(b"an ssh host key");
+        let account = HostMachine {
+            user: "dev".into(),
+            host_key_fingerprints: vec![key.clone()],
+        };
+        let now = Instant::now();
+        coverage.answered("build-box", now, vec!["this-laptop".into()], Some(&account));
+
+        assert!(coverage.holds_at("dev", &key, now));
+        assert!(!coverage.holds_at("root", &key, now));
+        assert!(!coverage.holds_at("dev", "SHA256:another", now));
+        assert!(!coverage.holds_at("dev", &key, now + COVERAGE_FRESH + Duration::from_secs(1)));
+        coverage.failed("build-box", now + Duration::from_millis(1));
+        assert!(!coverage.holds_at("dev", &key, now + Duration::from_millis(1)));
+
+        // A hub that answers with none of its sessions (its own list failed)
+        // leaves the server to this phone's census.
+        let later = now + Duration::from_millis(2);
+        coverage.answered("build-box", later, Vec::new(), Some(&account));
+        assert!(!coverage.holds_at("dev", &key, later));
     }
 }

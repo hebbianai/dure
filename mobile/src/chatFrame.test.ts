@@ -92,3 +92,18 @@ describe("the composer", () => {
 		expect(first).not.toBe(second);
 	});
 });
+
+describe("a conversation that takes no message", () => {
+	afterEach(() => document.body.replaceChildren());
+
+	it("stands its closed line where the composer stands, and has no composer", () => {
+		const closed = document.createElement("p");
+		closed.textContent = "This session ended";
+		const frame = createChatFrame({ top: document.createElement("p"), closed, refresh: () => {} });
+		document.body.append(frame.root);
+		expect(frame.root.lastElementChild).toBe(closed);
+		expect(frame.root.querySelector(".chat__composer")).toBeNull();
+		expect(frame.root.querySelector(".chat__note")).toBeNull();
+		expect(frame.root.querySelector(".chat__hint")).toBeNull();
+	});
+});

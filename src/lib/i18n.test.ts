@@ -13,6 +13,7 @@ import {
 	resolveText,
 	setLang,
 	t,
+	tAround,
 } from "./i18n";
 
 describe("i18n", () => {
@@ -29,6 +30,30 @@ describe("i18n", () => {
 	it("keeps the Korean source string when a translation is missing", () => {
 		setLang("en");
 		expect(t("아직 등록되지 않은 번역 키")).toBe("아직 등록되지 않은 번역 키");
+	});
+});
+
+describe("tAround", () => {
+	afterEach(() => setLang("ko"));
+
+	it("splits a message where its slot sits in the language shown", async () => {
+		setLang("en");
+		expect(
+			tAround("terminal.recovery.continuesBody", "name"),
+		).toEqual(["This conversation continues in ", "."]);
+		await ensureLangLoaded("ja");
+		setLang("ja");
+		expect(
+			tAround("terminal.recovery.continuesBody", "name"),
+		).toEqual(["この会話は ", " で続いています。"]);
+	});
+
+	it("leaves an empty end for a slot that ends the message", () => {
+		setLang("en");
+		expect(tAround("terminal.recovery.showAgent", "name")).toEqual([
+			"Show ",
+			"",
+		]);
 	});
 });
 

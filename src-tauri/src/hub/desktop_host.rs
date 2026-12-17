@@ -7,16 +7,22 @@
 //! the hosts were added with (`remote_hmux`), and chat agents through the
 //! app's backend transport.
 
+use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
+use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::{serialized_name, HubCatalogEntry};
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{ChatAgents, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
+use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::LocalSessions;
+use dure_phone_hub::session_file::{route_refusal, PasteTarget};
+use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
-    RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
+    CatalogError, RemoteCatalogSession, SshExecDialer, SshTransportError, SshTransportHalves,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -61,6 +67,149 @@ impl RemoteBoxes for ThisDesktop {
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
         let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
         opened(SshExecDialer::open_halves(config))
+    }
+
+    fn takes_pastes(&self) -> bool {
+        true
+    }
+
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &PasteTarget,
+        image: &PromptImageHeader,
+        picture: &[u8],
+    ) -> SessionFileResult {
+        paste_listed(host, target, image, picture, ROUND_TRIP_DEADLINE)
+    }
+}
+
+/// Paste a picture into the session `target` names on `host`, one of this
+/// app's own Hosts, within `within` (#1779). The session's exact fence is the
+/// row the phone pasted from, as this app last listed the box
+/// ([`remembered_boxes`]); a session it does not list is refused.
+pub(super) fn paste_listed(
+    host: &RemoteHost,
+    target: &PasteTarget,
+    image: &PromptImageHeader,
+    picture: &[u8],
+    within: Duration,
+) -> SessionFileResult {
+    match remembered_boxes().listed_fence(&host.id, target) {
+        Some(fence) => paste_within(host, &fence, image, picture, within),
+        None => SessionFileResult::refused(
+            "This computer does not list that session on the server now. Open it again",
+        ),
+    }
+}
+
+/// The box's gateway saves the picture and gives it to the session
+/// (`stage_session_file`). A gateway that predates that gets it as this app's
+/// own terminal paste for that session does: uploaded, then routed where the
+/// box's `hmux` can.
+///
+/// Building the connection refuses a Host whose key is not pinned.
+fn paste_within(
+    host: &RemoteHost,
+    fence: &SessionFence,
+    image: &PromptImageHeader,
+    picture: &[u8],
+    within: Duration,
+) -> SessionFileResult {
+    let until = Instant::now() + within;
+    let config = match crate::remote_hmux::hub_remote_gateway_config(host, true) {
+        Ok(config) => config,
+        Err(detail) => return SessionFileResult::refused(detail),
+    };
+    let mut framed = Vec::with_capacity(picture.len() + 4);
+    if let Err(detail) = prompt_image::write_image(&mut framed, picture) {
+        return SessionFileResult::refused(detail);
+    }
+    let request = StageSessionFileRequest {
+        expected_fence: fence.clone(),
+        image: image.clone(),
+    };
+    settle(
+        stage_session_file_over_ssh::<_, SessionFileResult>(config, &request, &framed, within),
+        || paste_by_upload(host, fence, image, picture, until),
+    )
+}
+
+/// The most of a gateway's own refusal a paste's answer carries.
+const GATEWAY_REASON_CHARS: usize = 200;
+
+/// What a paste comes to from the box gateway's answer: that answer; the
+/// app's upload and route (`by_upload`) for a gateway that predates pastes;
+/// otherwise a refusal naming what failed in a few words, never a command's
+/// output, so it fits the answer's frame.
+fn settle(
+    staged: Result<SessionFileResult, CatalogError>,
+    by_upload: impl FnOnce() -> SessionFileResult,
+) -> SessionFileResult {
+    match staged {
+        Ok(answer) => answer,
+        Err(error) if error.is_unsupported_protocol_version() => by_upload(),
+        Err(CatalogError::Refused { message, .. }) => SessionFileResult::refused(format!(
+            "The server did not take the picture: {}",
+            message
+                .chars()
+                .take(GATEWAY_REASON_CHARS)
+                .collect::<String>()
+        )),
+        Err(error) => SessionFileResult::refused(format!(
+            "The server did not take the picture ({})",
+            error.code()
+        )),
+    }
+}
+
+/// The paste for a box whose gateway predates pastes, answered by `until`.
+/// One that takes longer goes on by itself: the box may still keep the
+/// picture, unrouted, in its private temporary folder.
+fn paste_by_upload(
+    host: &RemoteHost,
+    fence: &SessionFence,
+    image: &PromptImageHeader,
+    picture: &[u8],
+    until: Instant,
+) -> SessionFileResult {
+    let Some(kind) = PromptImageType::from_media_type(&image.media_type) else {
+        return SessionFileResult::refused("Pictures can be PNG, JPEG, GIF or WebP");
+    };
+    let opts = match crate::remote_hmux::hub_remote_target(host)
+        .and_then(|target| target.checkout_options())
+    {
+        Ok(opts) => opts,
+        Err(detail) => return route_refusal(&detail),
+    };
+    let file_name = format!("pasted-image.{}", kind.extension());
+    let (picture, fence) = (picture.to_vec(), fence.clone());
+    answered_by(until, move || {
+        crate::dropped_files::paste_on_remote_box(
+            opts,
+            &file_name,
+            picture,
+            &fence.session_id,
+            &fence.workspace_id,
+            &fence.terminal_epoch,
+        )
+    })
+}
+
+/// The path `pasting` answers by `until`, or why not as a route refuses it.
+/// A paste that takes longer goes on by itself on its own thread.
+fn answered_by(
+    until: Instant,
+    pasting: impl FnOnce() -> Result<String, String> + Send + 'static,
+) -> SessionFileResult {
+    let (answered, answer) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let _ = answered.send(pasting());
+    });
+    match answer.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        Ok(Ok(path)) => SessionFileResult::Saved { path },
+        Ok(Err(detail)) => route_refusal(&detail),
+        Err(_) => SessionFileResult::refused("The server did not take the picture in time"),
     }
 }
 
@@ -114,6 +263,9 @@ fn remote_entry_from(
         conversation_watch: false,
         prompt_while_working: false,
         prompt_images: false,
+        // The hub offers pastes on these rows by its own host (`takes_pastes`).
+        paste_images: false,
+        last_conversation: false,
         // The remote catalog carries no failure capsule yet.
         failure: None,
         box_id: box_id.to_string(),
@@ -235,3 +387,7 @@ fn transport_failure(
         message: error.message().to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "desktop_host_tests.rs"]
+mod tests;

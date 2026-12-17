@@ -35,6 +35,7 @@ import type {
   PaneActionMenuSection,
 } from "@/components/workspace/PaneActionMenu";
 import type { PaneMaximizeToggle } from "@/components/workspace/PaneMaximizeButton";
+import type { RunningConversationPeer } from "@/components/sessions/useRunningConversationPeers";
 import { availableProviders } from "@/lib/agents/agentInstalls";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
@@ -132,7 +133,7 @@ export function buildPaneActionMenuSections({
   changePermissionMode?: () => void;
   closePane: () => void;
   /** Other running Agents that hold this pane's conversation. */
-  conversationPeers?: readonly Agent[];
+  conversationPeers?: readonly RunningConversationPeer[];
   conversionBusy: boolean;
   conversionTarget: "managed" | "standalone" | undefined;
   convertSession: () => void;
@@ -400,7 +401,7 @@ export function buildPaneActionMenuSections({
       id: "review-conversation",
       label: t("sessions.duplicates.review"),
       detail: t("sessions.duplicates.runningIn", {
-        names: conversationPeers.map(agentDisplayName).join(", "),
+        names: conversationPeers.map((peer) => peer.name).join(", "),
       }),
       icon: <MessagesSquare />,
       disabled: rehostBusy,

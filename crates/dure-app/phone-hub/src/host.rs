@@ -13,8 +13,11 @@
 use super::catalog::HubCatalogEntry;
 use super::layout::{ChatAgent, RemoteHost, SidebarLayout};
 use super::seats::{SessionKey, UnplacedAgent};
+use crate::session_file::PasteTarget;
+use dure_hub_protocol::prompt_image::PromptImageHeader;
+use dure_hub_protocol::session_file::SessionFileResult;
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
-use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +68,27 @@ pub trait LocalBox: Send + Sync {
     /// When process `process_id` started, on the wall clock provider records
     /// use. Unknown when this box cannot tell.
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
+
+    /// The conversations this box's host records for its agents, so a
+    /// session whose Host ended is still read (#844). A box whose host keeps
+    /// none serves no ended session's conversation, and its catalog offers
+    /// none (`HubCatalogEntry::last_conversation`).
+    fn recorded_conversations(&self) -> Option<&dyn RecordedConversations> {
+        None
+    }
+}
+
+/// The conversation each of this box's agents was on, as its host records
+/// it beside the agent's binding to an exact Host generation. The record
+/// outlives the Host: once a session ended, no Host reports its
+/// conversation, and this is where its last one is read from, read only.
+pub trait RecordedConversations: Send + Sync {
+    /// The provider conversation the host recorded for the one agent bound
+    /// to this exact Host `generation`: none when no one agent is, or its
+    /// record names none. An error, with why, when the records could not be
+    /// read within the host's own short deadline: then a person may ask
+    /// again.
+    fn recorded(&self, generation: &SessionFence) -> Result<Option<String>, String>;
 }
 
 /// The chat-owned agents this box lists (#562).
@@ -134,6 +158,12 @@ impl AgentRecovery for NoAgentRecovery {
     }
 }
 
+/// The inbox the host keeps its agents' messages in, if it keeps one: a
+/// terminal agent's chat names the messages behind Dure's inbox wake
+/// (`LocalConversations::naming_wakes_from`). A host without one names none,
+/// and the phone says only that a message arrived.
+pub use dure_hub_conversation::InboxWakes;
+
 /// The remote boxes this hub's host reaches, with the credentials they were
 /// added with. The hub never sees those: it is given rows and open streams.
 pub trait RemoteBoxes: Send + Sync {
@@ -143,6 +173,32 @@ pub trait RemoteBoxes: Send + Sync {
 
     /// Open one remote box's `hmux mobile-gateway`.
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String>;
+
+    /// Whether [`Self::paste`] saves a picture pasted into a session's
+    /// terminal on these boxes. The hub's catalog offers it on their rows
+    /// (`paste_images`) only then.
+    fn takes_pastes(&self) -> bool {
+        false
+    }
+
+    /// Save `picture`, pasted on a phone into the terminal of the session
+    /// `target` names on this box, and give it to that session (#1779): the
+    /// path the session's program reads it by, or why not. `image` announced
+    /// it, and the hub checked both. Whoever keeps the box's rows names the
+    /// session's exact fence from the row the phone pasted from.
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &PasteTarget,
+        image: &PromptImageHeader,
+        picture: &[u8],
+    ) -> SessionFileResult {
+        let _ = (target, image, picture);
+        SessionFileResult::refused(format!(
+            "This computer cannot paste into the sessions of {}",
+            host.name
+        ))
+    }
 }
 
 /// An open `hmux mobile-gateway` on a remote box, whatever carries it.

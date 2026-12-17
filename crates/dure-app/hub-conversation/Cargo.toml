@@ -6,29 +6,32 @@ edition = "2024"
 rust-version = "1.87"
 license = "Apache-2.0"
 publish = false
-description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat by"
+description = "The rules the Dure desktop hub and hmux mobile-gateway answer a phone's Chat and terminal pastes by"
 
 # Deliberately lean: the phone's wire documents, the provider transcript
-# reader's types and the Hmux Host's observation. The desktop links this, and
+# reader's types and its follow registry, and the Hmux Host's observation. The desktop links this, and
 # `hmux mobile-gateway` links it on every server the phone reads a conversation
 # from, so anything added here ships there too.
 [dependencies]
 # Without `tls`: the gateway speaks the documents over SSH and links no TLS
 # stack.
 dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false }
-dure-provider-transcript = { path = "../provider-transcript", features = ["hub"] }
+# `follow`: a phone follows a working agent's transcript through the
+# process's one registry, on the desktop and on a server alike.
+dure-provider-transcript = { path = "../provider-transcript", features = ["hub", "follow"] }
 # Only the Host's descriptors and the inspection's health: no local runtime.
 hmux-client = { path = "../../../hmux/crates/hmux-client", default-features = false }
 # A picture a message attached as a file goes back to the phone in base64
 # (`attached_picture`).
 base64 = "0.23"
-
-[target.'cfg(unix)'.dependencies]
-# The descriptor walk a picture attached as a file is opened by, and the
-# Dure home's read-only rule (libc only).
+# The descriptor walk a picture attached as a file is opened by (Unix), the
+# Dure home's read-only rule (Unix), and the private folder and disk floor a
+# pasted picture is saved by (`paste`).
 dure-private-files = { path = "../private-files" }
 
 [dev-dependencies]
 # Picture headers the reader's tests write (`prompt_image::test_pictures`).
 dure-hub-protocol = { path = "../../dure-hub-protocol", default-features = false, features = ["test-pictures"] }
+# A tool call's input in the answer's tests, which must not cross.
+serde_json = "1"
 tempfile = "3"

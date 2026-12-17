@@ -88,7 +88,7 @@ export function draftReleaseNotes({ tag, tagSha, sourceSha, proof, verification,
     ? "macOS Apple Silicon and Linux (x86_64, arm64)"
     : "macOS Apple Silicon";
   const signing = linux
-    ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
+    ? "The macOS app is Developer ID signed, notarized and stapled. The Linux AppImage and Debian packages, and the backend archives that dure backend install sends to Linux hosts, carry the same updater signature as the macOS archive; they are not signed by a Linux distribution."
     : "Developer ID signed; the app is notarized and stapled.";
   const compatibility = releaseCompatibilityNotes(releaseSource(sourceSha, { env }), publishedReleaseNotes(read))
     .map((note) => `- ${note}\n`)

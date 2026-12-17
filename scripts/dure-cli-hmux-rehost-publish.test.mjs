@@ -573,7 +573,8 @@ it("previews a name without an app using only the backend's source, then publish
 it.each([
   ["missing", []],
   ["ambiguous", [projectedAgent, { ...projectedAgent, id: "agent-2" }]],
-  ["truncated", [projectedAgent, ...Array.from({ length: 512 }, (_, i) => ({ id: `agent-${i}`, name: `other-${i}` }))]],
+  // An Agent it could not read may share the name.
+  ["partial", [projectedAgent, "unreadable"]],
 ])("keeps a %s name projection out of backend execution", async (_kind, agents) => {
   const { root, calls, runCommand } = await fixture();
   writeRegistry(root, agents);

@@ -1,9 +1,9 @@
 use super::*;
 
-const COLUMNS: usize = 40;
+pub(super) const COLUMNS: usize = 40;
 
 /// `rows` as the screen shows them, with Korean two columns wide.
-fn screen(rows: &[String]) -> Vec<Vec<RowCell>> {
+pub(super) fn screen(rows: &[String]) -> Vec<Vec<RowCell>> {
     rows.iter()
         .map(|row| {
             let mut cells = Vec::new();

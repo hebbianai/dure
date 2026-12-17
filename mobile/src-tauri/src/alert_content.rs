@@ -393,6 +393,8 @@ mod tests {
             conversation_watch: false,
             prompt_while_working: false,
             prompt_images: false,
+            paste_images: false,
+            last_conversation: false,
             failure: None,
             box_id: "this-laptop".into(),
             box_label: "Laptop".into(),

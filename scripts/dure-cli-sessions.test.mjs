@@ -9,10 +9,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { formatGroupHelp, formatSubcommandHelp } from "../cli/lib/command-help.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { collectSessionQuery } from "../cli/lib/session-query.mjs";
 import { sessionCursor } from "../cli/lib/session-cursor.mjs";
 import { collectSessionRead } from "../cli/lib/session-read.mjs";
+import { SESSIONS_COMMANDS } from "../cli/lib/sessions-commands-help.mjs";
 import {
   hmuxSession,
   hostGeneration,
@@ -125,16 +127,50 @@ describe("dure sessions list/show/read", () => {
   });
 
   it.each([
-    ["inspect", "--help"], ["inspect", "-h"],
-    ["sessions", "show", "--help"], ["sessions", "list", "--help"],
-    ["ls", "--help"], ["list", "-h"],
-  ])("shows help for %j without looking up a session or backend", (...args) => {
+    [["inspect", "--help"], "show"], [["inspect", "-h"], "show"], [["help", "inspect"], "show"],
+    [["sessions", "show", "--help"], "show"], [["sessions", "list", "--help"], "list"],
+    [["ls", "--help"], "list"], [["list", "-h"], "list"], [["ls", "help"], "list"], [["help", "ls"], "list"],
+    [["help", "sessions"], undefined], [["sessions"], undefined],
+  ])("shows help for %j without looking up a session or backend", (args, name) => {
     const root = temporaryRoot();
     const result = runCli(root, join(root, "absent-hmux"), args);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toContain("Usage: dure");
+    const help = name ? formatSubcommandHelp(SESSIONS_COMMANDS, name) : formatGroupHelp(SESSIONS_COMMANDS);
+    expect(result.stdout).toBe(`${help}\n`);
     expect(result.stderr).toBe("");
   });
+
+  // What each help says, in the words of the notes it must carry and must not.
+  it.each([
+    [["ls", "--help"], ["--alive", "Not with --backend or --cursor", "CPU and PROCS", "pagination.nextCursor"], ["inspect accepts a Session ID", "Recent lists"]],
+    [["inspect", "--help"], ["inspect accepts a Session ID", "CPU and PROCS", "FAILURE names"], ["Filtering options", "Recent lists"]],
+    [["sessions", "recent", "--help"], ["Recent lists provider history"], ["CPU and PROCS", "Filtering options"]],
+  ])("%j says what that subcommand needs and leaves the others' notes out", (args, says, omits) => {
+    const root = temporaryRoot();
+    const { stdout } = runCli(root, join(root, "absent-hmux"), args);
+    for (const text of says) expect(stdout).toContain(text);
+    for (const text of omits) expect(stdout).not.toContain(text);
+  });
+
+  it.each([["inspect", "--", "--help"], ["sessions", "show", "--", "-h"]])(
+    "reads %j's --help after -- as a session ID, not a request for help",
+    (...args) => {
+      const root = temporaryRoot();
+      const result = runCli(root, join(root, "absent-hmux"), args);
+      expect(result.stdout).not.toContain("Usage:");
+      expect(result.status).not.toBe(0);
+    },
+  );
+
+  it.each([["sessions", "--all-backends"], ["sessions", "--all-backends", "no-such-command"]])(
+    "refuses --all-backends on %j before reading the subcommand",
+    (...args) => {
+      const root = temporaryRoot();
+      const result = runCli(root, join(root, "absent-hmux"), args);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("--all-backends is only supported by dure ls.");
+    },
+  );
 
   it("reads fenced runtime facts without app server.json and separates client projection", () => {
     const root = temporaryRoot();

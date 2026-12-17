@@ -653,6 +653,8 @@ vi.mock("@tauri-apps/api/core", () => ({
             runtime_revision: 1,
           },
         });
+      case "ssh_agent_prompt":
+        return Promise.resolve({ state: "written_to_pty", record_id: "server-record-1" });
       case "ssh_conversation_images":
         // Each by its place, as the phone's reader gives them.
         return Promise.resolve([
@@ -1311,6 +1313,72 @@ describe("세션 출력 배선", () => {
     );
     expect(root.textContent).toContain(t("chat.fallback.updateServer"));
     expect(root.querySelector(".tray")).not.toBeNull();
+  });
+
+  describe("a message to a server's agent while it works (#2007)", () => {
+    /** The server's Host reports the agent mid-turn, and the program says it works. */
+    const working = (): Uint8Array =>
+      new TextEncoder().encode(
+        JSON.stringify({
+          kind: "control",
+          body: {
+            kind: "agent_runtime_state",
+            payload: {
+              terminal_epoch: "epoch-1",
+              revision: "2",
+              observed_through_output_seq: "1",
+              lifecycle: "running",
+              activity: "working",
+              attention: "none",
+              turn_completed_count: "1",
+              source: "provider_event",
+              program_status: { state: "working" },
+            },
+          },
+        }),
+      );
+    const listing = (capabilities: readonly string[]) => [{
+      server_id: "lab",
+      server_label: "Loopback lab",
+      outcome: { state: "listed" as const, sessions: [{ ...serverAgentSession(), capabilities: [...capabilities] }] },
+    }];
+    const sendFromChat = (root: HTMLElement, text: string) => {
+      const input = root.querySelector<HTMLTextAreaElement>(".chat__input");
+      if (!input) throw new Error("no chat composer");
+      input.value = text;
+      input.dispatchEvent(new Event("input"));
+      pick(root, ".chat__send").click();
+    };
+
+    it("sends at once, declaring that the provider's prompt takes it, where the server's Host does", async () => {
+      censusReports = listing([...serverAgentSession().capabilities, "agent_prompt_while_working_v1"]);
+      queuedRecords.push(working());
+      const root = await openTerminal();
+      await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+      await settle();
+
+      sendFromChat(root, "Also lint");
+      await vi.waitFor(() => expect(root.textContent).toContain(t("chat.sentWhileWorking")));
+      expect(invocations.find((entry) => entry.command === "ssh_agent_prompt")?.args).toMatchObject({
+        serverId: "lab",
+        session: { session_id: SESSION_ID },
+        text: "Also lint",
+        acceptsInputWhileWorking: true,
+      });
+    });
+
+    it("keeps the message on the phone where the server's Host predates it", async () => {
+      censusReports = listing(serverAgentSession().capabilities);
+      queuedRecords.push(working());
+      const root = await openTerminal();
+      await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+      await settle();
+
+      sendFromChat(root, "Also lint");
+      await settle();
+      expect(root.querySelector(".chat__row--queued")?.textContent).toContain("Also lint");
+      expect(invocations.map((entry) => entry.command)).not.toContain("ssh_agent_prompt");
+    });
   });
 
   it("keeps a shell on a server on the terminal only", async () => {
@@ -5283,6 +5351,45 @@ describe("페어링한 컴퓨터", () => {
     expect(asked?.args).toMatchObject({
       id: HUB_ID,
       input: { boxId: "this-laptop", agentId: "agent-chat-1" },
+    });
+    expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
+  });
+
+  /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
+  it("opens an ended agent on its last conversation without attaching a terminal", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{
+      ...remoteSession(),
+      session_name: "Ended agent",
+      lifecycle: "exited",
+      ready: false,
+      box_id: "this-laptop",
+      box_label: "맥북",
+      presentation: { displayState: "exited" },
+      last_conversation: true,
+    }];
+    hubLayouts = {
+      [HUB_ID]: {
+        placements: { [remoteSession().session_id]: { desktop: "Workspace", project: "dure", order: 0 } },
+        desktop_order: ["Workspace"],
+      },
+    };
+    const root = await launch();
+    root.querySelector<HTMLButtonElement>(".home__fold-toggle")?.click();
+    await settle();
+    [...root.querySelectorAll<HTMLButtonElement>(".list__open")]
+      .find((row) => row.textContent?.includes("Ended agent"))?.click();
+    await settle();
+
+    await vi.waitFor(() => expect(root.textContent).toContain("Run the tests"));
+    expect(root.querySelector(".agent-chat-screen")).not.toBeNull();
+    expect(root.querySelector(".chat__closed")?.textContent).toContain(t("chat.ended"));
+    expect(root.querySelector(".chat__input")).toBeNull();
+    expect(root.querySelector(".terminal")).toBeNull();
+    const asked = invocations.find((entry) => entry.command === "hub_conversation_transcript");
+    expect(asked?.args).toMatchObject({
+      id: HUB_ID,
+      input: { boxId: "this-laptop", sessionId: remoteSession().session_id, after: null },
     });
     expect(invocations.map((entry) => entry.command)).not.toContain("attach_hub_session");
   });

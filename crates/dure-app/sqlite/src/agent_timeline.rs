@@ -268,6 +268,56 @@ pub(crate) async fn row_time(
     .map_err(|error| map_sqlx("read_agent_timeline_row_time", error))
 }
 
+/// One row of a conversation's timeline as far as its activity time reads it
+/// (`dure_phone_hub::row_state::chat_activity_at`): the kind of row, a
+/// lifecycle row's state, and when it was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentTimelineMark {
+    pub kind: String,
+    pub state: Option<String>,
+    pub created_at_ms: i64,
+}
+
+/// The newest `limit` rows of one timeline of a conversation, newest first.
+pub(crate) async fn tail_marks(
+    pool: &SqlitePool,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    limit: u32,
+) -> Result<Vec<AgentTimelineMark>, DomainStoreErrorV1> {
+    let rows = sqlx::query(
+        r#"
+        SELECT json_extract(body_json, '$.type') AS kind,
+               json_extract(body_json, '$.state') AS state,
+               created_at_ms
+        FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+        ORDER BY sequence DESC
+        LIMIT ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await
+    .map_err(|error| map_sqlx("read_agent_timeline_tail_marks", error))?;
+    rows.into_iter()
+        .map(|row| {
+            let corrupt = |error| corrupt_row("agent_timeline_rows", error);
+            Ok(AgentTimelineMark {
+                kind: row
+                    .try_get::<Option<String>, _>("kind")
+                    .map_err(corrupt)?
+                    .unwrap_or_default(),
+                state: row.try_get("state").map_err(corrupt)?,
+                created_at_ms: row.try_get("created_at_ms").map_err(corrupt)?,
+            })
+        })
+        .collect()
+}
+
 /// Reads backwards from the newest row of the current timeline, so it costs
 /// the rows since the last finished turn.
 pub(crate) async fn latest_turn_completed(
@@ -1514,7 +1564,7 @@ async fn has_timeline_item(
     .fetch_one(&mut *connection)
     .await
     .map(|found| found > 0)
-    .map_err(|error| map_sqlx("continue_agent_history", error))
+    .map_err(|error| map_sqlx("read_agent_timeline_item", error))
 }
 
 /// A running turn, an open request or streaming text owns the timeline's tail.
@@ -1857,9 +1907,11 @@ async fn record_provider_gap_on(
 /// running: its newest session lifecycle row is `session_ready`, and no
 /// runtime replacement closed a turn after it. Such a replacement ended the
 /// old session whether or not its exit was recorded, so its replacement's
-/// start is written after it. The active-turn read and the clients'
-/// projections read only the session rows; no turn starts between that
-/// replacement and its start, since a turn needs the registered runtime.
+/// start is written after it. A start whose row the timeline already holds
+/// is a replay of the launch that wrote it, and adds nothing whatever time
+/// it carries. The active-turn read and the clients' projections read only
+/// the session rows; no turn starts between that replacement and its start,
+/// since a turn needs the registered runtime.
 async fn start_session_on(
     connection: &mut SqliteConnection,
     binding: &AgentInteractionBindingV1,
@@ -1891,7 +1943,9 @@ async fn start_session_on(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
-    if newest.as_deref() == Some("session_ready") {
+    if newest.as_deref() == Some("session_ready")
+        || has_timeline_item(connection, binding, &item.item_id).await?
+    {
         return Ok(false);
     }
     append_item_on(connection, binding, item).await

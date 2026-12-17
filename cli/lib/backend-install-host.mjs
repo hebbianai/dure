@@ -10,7 +10,6 @@ import {
   stopsAtLogout,
 } from "./host-lingering.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
-import { LINUX_DEB_DURE_CLI_PAYLOAD } from "./release-assets.mjs";
 
 // What `dure backend install` runs on the host and how it reads the answers.
 // Every script is fixed text. What the host prints is data: each string is
@@ -25,6 +24,9 @@ const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
  * that wrote the backup, by the token the client gave it. */
 const HOST_LOCK = "$HOME/.cache/dure-backend-install.lock";
 const RUN_TOKEN = /^[0-9a-f]{32}$/;
+/** A tar entry the install unpacks: relative path segments, nothing the
+ * host's shell would read. */
+const PAYLOAD_ENTRY = /^(\.\/)?[A-Za-z0-9_-][A-Za-z0-9._-]*(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 /** How the install's lock step exits while another computer holds the host
  * lock. flock's own errors exit otherwise, and read as a plain failure. */
 const HOST_BUSY_EXIT = 75;
@@ -215,12 +217,24 @@ export function assessHost(
   };
 }
 
-/** Room to stage the payload and install it, with the Claude chat runtime:
- * twice the package's installed size. Answers `neededKiB`, and a `refusal`
+/** Room the backend takes beside the payload when it first starts: its
+ * store, logs and the backup of the commands the install replaces. */
+const BACKEND_MARGIN_KIB = 64 * 1024;
+
+/** Room to install, by what the release's asset says it unpacks to. A backend
+ * payload (`payloadKiB`, its unpacked size) needs room to stage it beside its
+ * installed copy, with a margin; the Claude chat runtime the readiness step
+ * fetches afterwards is not counted: a host without room for it still gets its
+ * backend, and the readiness report names the runtime. A release from before
+ * the payloads gives its Debian package's installed size (`packageKiB`) and
+ * needs twice that, as it always did. Answers `neededKiB`, and a `refusal`
  * when the host's home has less free, or did not say how much. The install
- * refuses with it; `--check` reports both. */
-export function installSpace(freeKiB, installedSizeKiB) {
-  const neededKiB = 2 * installedSizeKiB;
+ * refuses with it; `dure backend check` reports both. */
+export function installSpace(freeKiB, { payloadKiB, packageKiB }) {
+  if ((payloadKiB === undefined) === (packageKiB === undefined)) {
+    throw new Error("backend_install_size_invalid");
+  }
+  const neededKiB = payloadKiB === undefined ? 2 * packageKiB : 2 * payloadKiB + BACKEND_MARGIN_KIB;
   if (freeKiB !== null && freeKiB >= neededKiB) return { neededKiB, refusal: null };
   const megabytes = (kibibytes) => Math.ceil(kibibytes / 1024);
   return {
@@ -236,8 +250,8 @@ export function installSpace(freeKiB, installedSizeKiB) {
 }
 
 /**
- * Steps the host runs in order, under `set -e`, with the package's data
- * archive on stdin. Each step names itself first, so a failure names the step
+ * Steps the host runs in order, under `set -e`, with a gzip tar on stdin that
+ * holds the Dure CLI payload at the tar entry `$2`. Each step names itself first, so a failure names the step
  * and what it printed. Steps that `rollsBack` can change the global commands;
  * a failure there restores what `backup` kept. A step with a `refusal` is
  * refused with its code when it exits with its exit, instead of failing.
@@ -252,7 +266,7 @@ const INSTALL_STEPS = Object.freeze([
   {
     name: "extract",
     rollsBack: false,
-    commands: [`tar -xzf - -C "$staging" ./${LINUX_DEB_DURE_CLI_PAYLOAD} 2>&1`],
+    commands: ['tar -xzf - -C "$staging" "$2" 2>&1'],
   },
   {
     name: "backup",
@@ -269,7 +283,7 @@ const INSTALL_STEPS = Object.freeze([
     name: "install",
     rollsBack: true,
     commands: [
-      `payload="$staging/${LINUX_DEB_DURE_CLI_PAYLOAD}/current"`,
+      'payload="$staging/$2/current"',
       '"$payload/bin/node" "$payload/bin/dure.mjs" install --global --json </dev/null 2>&1 9>&-',
     ],
   },
@@ -280,7 +294,7 @@ const INSTALL_STEPS = Object.freeze([
     rollsBack: true,
     commands: [
       "tries=0",
-      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${2:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
+      `while :; do tries=$((tries + 1)); status=0; answer=$("\${SHELL:-/bin/sh}" -lc "${ACTIVATE_COMMAND} --json\${3:+ --allow-downgrade}" </dev/null 2>&1 9>&-) || status=$?; if [ "$status" -ne 0 ] && [ "$tries" -lt ${ACTIVATE_TRIES} ]; then case "$answer" in *recovering*) sleep ${ACTIVATE_REST_SECONDS}; continue;; esac; fi; break; done`,
       'printf %s "$answer"',
       "echo",
       '[ "$status" -eq 0 ]',
@@ -296,8 +310,9 @@ const INSTALL_STEPS = Object.freeze([
 /**
  * One line for `/bin/sh -c '…'`, which the host's login shell passes on
  * unchanged: no single quote, backslash or newline. The staging directory
- * lives under the home, not a possibly noexec /tmp. `$1` is the run's token;
- * `$2`, when present, allows the activation to downgrade.
+ * lives under the home, not a possibly noexec /tmp. `$1` is the run's token,
+ * `$2` the payload's tar entry; `$3`, when present, allows the activation to
+ * downgrade.
  * What the install starts keeps no copy of the lock's descriptor.
  */
 export const HOST_INSTALL_SCRIPT = [
@@ -311,11 +326,13 @@ export const HOST_INSTALL_SCRIPT = [
   ...INSTALL_STEPS.flatMap((step) => [`echo "${STEP_MARKER}${step.name}"`, ...step.commands]),
 ].join("; ");
 
-/** The install for one run, by the token the client makes for it. One the
- * client allowed to downgrade activates even over a newer release. */
-export function hostInstallCommand(token, { allowDowngrade = false } = {}) {
+/** The install for one run, by the token the client makes for it, of the
+ * payload at tar entry `root` of what it sends. One the client allowed to
+ * downgrade activates even over a newer release. */
+export function hostInstallCommand(token, { root, allowDowngrade = false }) {
   if (!RUN_TOKEN.test(token ?? "")) throw new Error("backend_install_run_invalid");
-  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token}${allowDowngrade ? " allow-downgrade" : ""}`;
+  if (!PAYLOAD_ENTRY.test(root ?? "")) throw new Error("backend_install_root_invalid");
+  return `/bin/sh -c '${HOST_INSTALL_SCRIPT}' dure-backend-install ${token} ${root}${allowDowngrade ? " allow-downgrade" : ""}`;
 }
 
 /** Puts back every replaced path as the `backup` of run `token` kept it and

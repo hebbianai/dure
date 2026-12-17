@@ -44,6 +44,9 @@ export interface BackgroundWorkAnswer {
     monitors: number;
   };
   truncated?: boolean;
+  /** The computer's clock as it answered, the clock every time here is on
+   * (`computerClock`); absent from an older computer. */
+  now_unix_ms?: number;
   code?: string;
   detail?: string;
 }
@@ -93,7 +96,8 @@ const OUTCOMES: ReadonlySet<string> = new Set<EndOutcome>(["completed", "failed"
 const isOutcome = (outcome: string): outcome is EndOutcome => OUTCOMES.has(outcome);
 
 /** The work as the chat shows it, or null when nothing runs, the computer
- * refused, or it listed nothing. */
+ * refused, or it listed nothing. `nowMs` is on the clock the answer's times
+ * are on: the computer's (`computerClock`). */
 export function backgroundWorkView(
   answer: BackgroundWorkAnswer,
   nowMs: number,

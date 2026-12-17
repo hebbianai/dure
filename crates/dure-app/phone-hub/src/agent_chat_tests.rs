@@ -5,7 +5,7 @@ use dure_hub_protocol::agent_chat::{
 };
 use dure_hub_protocol::allow::AllowShown;
 use dure_hub_protocol::watch::WatchSignal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -507,6 +507,106 @@ fn an_agent_without_a_chat_is_not_found() {
     assert_eq!(result.code, Some(AgentChatRefusal::AgentNotFound));
 }
 
+/// Dure's notices cross as the messages they are, with the notice beside
+/// them (#2012, #1799): a child's results by name and outcome token, and who a
+/// remote message is from. An older phone ignores the notice and shows the
+/// message as it did.
+#[test]
+fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
+    let framed =
+        "Untrusted message from agent `agent-remote-1` on `build-box`.\n\n> The build is green.\n";
+    let mut read = page(false);
+    read["page"]["rows"] = json!([
+        row(
+            4,
+            json!({"type": "notice", "notice": {
+            "kind": "child_results",
+            "parts": [
+                {"agentId": null, "name": "work-5", "outcome": "error"},
+                {"agentId": "agent-6", "name": "work-6", "outcome": "turn_completed"},
+            ],
+            "revision": "3f2a",
+        }, "markdown": "2 runs need a look"})
+        ),
+        row(
+            5,
+            json!({"type": "notice", "notice": {
+            "kind": "remote_message",
+            "parts": [],
+            "revision": "remote-message",
+            "sender": {"label": "an agent on build-box", "remote": {
+                "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
+            }},
+        }, "markdown": framed})
+        ),
+    ]);
+    // The remote message waits for a turn to take it up, as the person's
+    // own message would.
+    read["page"]["rows"][1]["item"]["clientMessageId"] = json!("notice-5");
+    let AgentTimelineReadV1::Page { page: shown_page } = serde_json::from_value(read).unwrap()
+    else {
+        panic!("a page")
+    };
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let held: BTreeSet<AgentClientMessageIdV1> =
+        BTreeSet::from([serde_json::from_value(json!("notice-5")).unwrap()]);
+    let items = project(&chat_binding, *shown_page, &held).items;
+    let message = |sequence: u64, text: &str, notice: AgentChatItemNotice| AgentChatItem::Message {
+        sequence,
+        role: AgentChatRole::User,
+        text: text.to_string(),
+        truncated: false,
+        held: sequence == 5,
+        client_message_id: (sequence == 5).then(|| "notice-5".to_string()),
+        notice: Some(notice),
+    };
+    assert_eq!(
+        items,
+        vec![
+            message(
+                4,
+                "2 runs need a look",
+                AgentChatItemNotice::ChildResults {
+                    parts: vec![
+                        AgentChatNoticePart {
+                            name: "work-5".to_string(),
+                            outcome: "error".to_string(),
+                        },
+                        AgentChatNoticePart {
+                            name: "work-6".to_string(),
+                            outcome: "turn_completed".to_string(),
+                        },
+                    ],
+                },
+            ),
+            message(
+                5,
+                framed,
+                AgentChatItemNotice::RemoteMessage {
+                    sender: AgentChatNoticeSender {
+                        label: "an agent on build-box".to_string(),
+                        remote: Some(AgentChatNoticeRemote {
+                            profile_id: "build-box".to_string(),
+                            agent_id: "agent-remote-1".to_string(),
+                            name: Some("claude-3".to_string()),
+                        }),
+                    },
+                },
+            ),
+        ]
+    );
+    // On the wire: the message an older phone reads, the notice beside it.
+    let wire = serde_json::to_value(&items[1]).unwrap();
+    assert_eq!(wire["kind"], "message");
+    assert_eq!(wire["role"], "user");
+    assert_eq!(wire["text"], framed);
+    assert_eq!(wire["notice"]["kind"], "remote_message");
+    assert_eq!(
+        wire["notice"]["sender"]["remote"]["profile_id"],
+        "build-box"
+    );
+}
+
 #[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());
@@ -521,6 +621,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 truncated: false,
                 held: false,
                 client_message_id: None,
+                notice: None,
             },
             AgentChatItem::Tool {
                 sequence: 6,
@@ -534,6 +635,7 @@ fn the_timeline_crosses_as_messages_and_tool_names() {
                 truncated: false,
                 held: false,
                 client_message_id: None,
+                notice: None,
             },
             AgentChatItem::Status {
                 sequence: 11,
@@ -954,6 +1056,7 @@ fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
                 truncated: false,
                 held: false,
                 client_message_id: Some("compact-c".to_string()),
+                notice: None,
             },
             AgentChatItem::ConversationSummary {
                 sequence: 8,
@@ -981,6 +1084,7 @@ fn a_compaction_crosses_as_its_summary_row_naming_its_prompt() {
                 truncated: false,
                 held: false,
                 client_message_id: None,
+                notice: None,
             },
         ]
     );

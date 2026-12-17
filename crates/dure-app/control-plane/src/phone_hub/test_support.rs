@@ -5,6 +5,7 @@ use super::PhoneHubService;
 use super::home::{HostLock, HubHome};
 use dure_hub_protocol::catalog::HubCatalog;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
+use dure_hub_protocol::redemption::KnownAs;
 use dure_phone_hub::screen_link::screen::{self, Answers, AttachError, Attachment};
 use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
@@ -29,8 +30,13 @@ pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
-/// A real relay on loopback.
+/// A real relay on loopback. It stays up for the rest of the test process,
+/// so the hub tests run under the open-file limit the backend raises itself
+/// to when it starts (`open_files::raise_at_startup`), not the lower default
+/// a test process is given.
 pub(crate) fn relay() -> String {
+    static RAISED: std::sync::Once = std::sync::Once::new();
+    RAISED.call_once(dure_phone_hub::open_files::raise_at_startup);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let endpoint = listener.local_addr().unwrap().to_string();
     let relay = Arc::new(dure_relay::Relay::new());
@@ -113,12 +119,23 @@ impl Phone {
     /// The phone that redeems `code`, the answer of the operation that drew
     /// it, as `name`, through the relay; or what it read instead.
     pub(crate) async fn redeeming(code: &Value, name: &str) -> Result<Self, HelloError> {
+        Self::redeeming_as(code, name, None).await
+    }
+
+    /// [`Self::redeeming`], by a phone that says it is `known_as` at the
+    /// computer that drew the code.
+    pub(crate) async fn redeeming_as(
+        code: &Value,
+        name: &str,
+        known_as: Option<KnownAs>,
+    ) -> Result<Self, HelloError> {
         let (phone, name) = (Self(code.clone()), name.to_string());
         let token = phone
             .blocking(move |phone| {
                 let request = HubRequest::RedeemOfferV1 {
                     redemption_id: name.clone().into(),
                     device_label: name,
+                    known_as,
                 };
                 let transport = test_phone::through_relay(
                     phone.field("relayEndpoint"),

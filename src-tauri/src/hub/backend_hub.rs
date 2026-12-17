@@ -669,6 +669,7 @@ mod tests {
                 label: "Phone".into(),
                 redeemed: None,
                 alerts: None,
+                known_as: None,
             }])
         );
     }

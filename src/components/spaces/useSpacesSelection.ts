@@ -30,7 +30,10 @@ import { showErrorToast } from "@/lib/toast";
 import { useStore } from "@/store";
 import { switchProviderRowAccount } from "@/lib/terminal/terminalProviderAccountSwitch";
 import type { Agent, Provider } from "@/types";
-import { localStandaloneDiffCwd } from "@/lib/scm/review/diffReviewCapability";
+import {
+  availableStandaloneDiff,
+  standaloneDiffSource,
+} from "@/lib/scm/review/diffReviewCapability";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { forkAgent } from "@/lib/agents/fork";
 import { hmuxManagedPromotionAvailability } from "@/lib/hmux/conversion/hmuxManagedPromotionEligibility";
@@ -173,8 +176,8 @@ export function useSpacesSelection({
       if (!open) return;
       const space = stateRef.current.spaces.find((candidate) => candidate.key === key);
       if (!space) return;
-      const cwd = localStandaloneDiffCwd(space);
-      if (cwd) void probeDiffCapability(cwd);
+      const source = standaloneDiffSource(space);
+      if (source) void probeDiffCapability(source);
     },
     [probeDiffCapability],
   );
@@ -227,16 +230,15 @@ export function useSpacesSelection({
           if (agent) void openAgentDiffWindow(agent.id, agentDisplayName(agent));
           return;
         }
-        const cwd = localStandaloneDiffCwd(space);
-        if (
-          cwd &&
-          space.sessionId &&
-          stateRef.current.diffCapabilities.get(cwd)?.status === "available"
-        ) {
+        const source = availableStandaloneDiff(
+          space,
+          stateRef.current.diffCapabilities,
+        );
+        if (source && space.sessionId) {
           openSessionDiffPanel(
             space.desktopId,
             space.sessionId,
-            cwd,
+            source,
             space.title,
           );
         }

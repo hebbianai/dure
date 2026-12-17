@@ -580,7 +580,9 @@ The new Agent runs as a terminal session in the project's root folder, or with
 folder must be where the conversation started; `dure runs resume <agent-id>`
 names it for a removed Agent. Pass `--account` for the account that owns it. A
 conversation another session still holds is refused and that session keeps
-running.
+running. A running local app lists the new Agent, as it does a `dure run`, and an
+earlier Agent's pane on the same conversation points to it; `dure runs open`
+places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
@@ -921,9 +923,15 @@ exited.
 When the person stops trusting a key accepted in Dure, or removes or
 re-addresses its host, every profile pinned to that key loses it and stops
 connecting; the app's own connections to it close at once, and a terminal
-already attached through it stays open until it closes. Once the person
-has accepted a key for the host again, `profiles add` with the same ID and
-`--host` pins it. `dure profiles remove ID` removes a profile and the keys it
+already attached through it stays open until it closes. A profile left
+pinning no key is refused with `backend_transport_host_key_not_pinned`, and
+`dure profiles list` and `show` say so (`hostKeysPinned: false` in `--json`).
+Once the person has accepted a key for the host again, `profiles add` with
+the same ID and `--host` pins it. The app writes the pinned keys itself,
+so `profiles add` and `backend install` refuse with
+`backend_profiles_add_home_mismatch` when this CLI keeps its profiles in
+another Dure folder than the app's (a `DURE_ORCHESTRATION_HOME` pointing
+elsewhere). `dure profiles remove ID` removes a profile and the keys it
 pinned; it needs no app and never touches the host.
 
 `host add` imports an SSH config alias or registers explicit connection fields
@@ -937,13 +945,27 @@ address, port and user OpenSSH names. When the SSH config later leads to another
 address of the same server, a Host that logs in with an agent or key follows it:
 the user must be the same, and the server must present the host key it presented
 where the Host was saved (two cloned servers with one host key can't be told
-apart). Anything else, and every change for a Host with a saved password, is
-refused until the person opens the Host in Dure, checks the new address and
-saves it. That includes another `HostKeyAlias` at the same address. A change of
-only the jump host is not noticed when both servers' keys are trusted under the
-same known_hosts name; give each server its own `HostKeyAlias` there. The jump hosts Dure starts must already be in
+apart). Anything else, and any other address or known_hosts name for a Host
+with a saved password, is refused until the person opens the Host in Dure,
+checks the new address and saves it. That includes another `HostKeyAlias` at
+the same address. The Host is also saved with digests of the alias's route (its
+`ProxyJump` or `ProxyCommand` as `ssh -G` prints it) and of the known_hosts
+files the key is checked in. When only those change, a Host, also one with a
+saved password, goes on only to the same server: the one that presented its key
+where the Host was saved or, while the known_hosts files are the same ones, the
+one holding the only key of its type under the saved name. Otherwise Dure asks
+in the same way. The digest covers the `ProxyJump` text, not where a jump host's own alias
+leads. A Host saved before Dure kept the digest records it on its first
+connection that reaches the saved address at a key Dure pins for it; until
+then, a change of only the jump host is not noticed when both servers' keys
+are trusted under the same known_hosts name. The jump hosts Dure starts must already be in
 `known_hosts`, and nothing prompts. A `ProxyCommand` runs as
 written, so for that route the endpoint's own pinned key is the guarantee.
+Dure's connection to each jump host it starts sends a keepalive every 15 s and
+gives up after three go unanswered, unless the SSH config sets
+`ServerAliveInterval` or `ServerAliveCountMax` for that jump host, so a jump
+host that stops answering ends the connection in about a minute. A
+`ProxyCommand` gets no keepalives from Dure.
 Every connection checks the endpoint's key against `known_hosts`, under the
 alias's `HostKeyAlias` when it sets one. An alias OpenSSH cannot resolve, or
 one that goes through a proxy where the app cannot follow it (Windows for now),
@@ -1411,7 +1433,8 @@ Native failures preserve their delivery state; a missing receipt is not proof
 that nothing reached the terminal. Direct input is never automatically retried.
 `hmux_input_draft_pending` is different: it is a definite non-write because the
 terminal is the person's right now. They have unsubmitted input there, or the
-agent shows a question, approval prompt or other dialog only they should answer. Only their
+agent shows a question, approval prompt or other dialog only they should answer, or
+it has not taken the brief it was started with yet. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
 past it. Retry later or send a `--track` message; do not resend with
 `--ignore-draft` unless the user asks, since that text would answer the prompt.

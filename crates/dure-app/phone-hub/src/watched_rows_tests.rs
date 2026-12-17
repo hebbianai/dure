@@ -127,7 +127,7 @@ fn row(key: &str) -> HubCatalogEntry {
     session.session_id = key.into();
     session.workspace_id = WORKSPACE.into();
     session.terminal_epoch = EPOCH.into();
-    crate::catalog::entry_from(&session, BOX_ID, "Laptop")
+    crate::catalog::entry_from(&session, BOX_ID, "Laptop", None)
 }
 
 /// A layout that seats `keys`.
@@ -595,6 +595,114 @@ fn a_turn_the_screen_held_is_never_dated_again() {
     );
 }
 
+/// A layout the screen publishes, seating `key` dated at `activity_at`.
+fn seating_dated(key: &str, activity_at: u64) -> SidebarLayout {
+    let mut layout = seating(&[key]);
+    for seat in layout.placements.values_mut() {
+        seat.presentation = Some(SessionPresentation {
+            activity_at: Some(activity_at),
+            ..SessionPresentation::default()
+        });
+    }
+    layout
+}
+
+/// The time the screen last dated a row stays with it when the app quits:
+/// the hub serves it, never dates that turn again, and dates the next one. A
+/// result the person dismissed with the app open, keyed by that time, does
+/// not come back, and the row keeps its age.
+#[test]
+fn the_screens_last_time_stays_with_its_row_at_quit() {
+    let rows = Rows::new();
+    rows.read("a", 1, idle(0), T0);
+    rows.layout.publish(seating_dated("a", T0 - 60_000));
+    rows.read("a", 2, working(0), T0 + 1_000);
+    rows.read("a", 3, idle(1), T0 + 2_000);
+    rows.layout.publish(seating_dated("a", T0 + 2_500));
+    rows.read("a", 3, idle(1), T0 + 3_000);
+
+    rows.layout.set(seating_dated("a", T0 + 2_500).kept());
+    assert_eq!(
+        rows.served("a", T0 + 3_000).unwrap().activity_at,
+        Some(T0 + 2_500),
+        "the screen's last time"
+    );
+    rows.read("a", 4, idle(1), T0 + 15_000);
+    assert_eq!(
+        rows.served("a", T0 + 15_000).unwrap().activity_at,
+        Some(T0 + 2_500),
+        "the turn the screen dated is not dated again"
+    );
+    rows.read("a", 5, working(1), T0 + 30_000);
+    assert_eq!(
+        rows.served("a", T0 + 30_000).unwrap().activity_at,
+        Some(T0 + 30_000),
+        "the next turn dates the row"
+    );
+}
+
+/// What the screen published after the hub's last reading is what stays:
+/// the app may quit between two passes. A screen that held the row only
+/// between two readings leaves its time too.
+#[test]
+fn the_screens_time_published_after_the_last_reading_stays() {
+    let rows = Rows::new();
+    rows.layout.publish(seating_dated("a", T0));
+    rows.read("a", 1, idle(0), T0 + 1_000);
+    rows.layout.publish(seating_dated("a", T0 + 5_000));
+    rows.layout.set(seating_dated("a", T0 + 5_000).kept());
+    assert_eq!(
+        rows.served("a", T0 + 6_000).unwrap().activity_at,
+        Some(T0 + 5_000),
+        "served before any reading after the quit"
+    );
+    rows.read("a", 2, idle(0), T0 + 15_000);
+    assert_eq!(
+        rows.served("a", T0 + 15_000).unwrap().activity_at,
+        Some(T0 + 5_000)
+    );
+
+    rows.layout.publish(seating_dated("a", T0 + 20_000));
+    rows.layout.set(seating_dated("a", T0 + 20_000).kept());
+    rows.read("a", 3, idle(0), T0 + 30_000);
+    assert_eq!(
+        rows.served("a", T0 + 30_000).unwrap().activity_at,
+        Some(T0 + 20_000)
+    );
+}
+
+/// The screen's time holds for the Host generation the hub read then: a new
+/// generation starts with no time, as a first reading does.
+#[test]
+fn a_new_generation_forgets_the_screens_time() {
+    let rows = Rows::new();
+    rows.layout.publish(seating_dated("a", T0));
+    rows.read("a", 1, idle(0), T0 + 1_000);
+    rows.layout.set(seating_dated("a", T0).kept());
+    assert_eq!(rows.served("a", T0 + 1_000).unwrap().activity_at, Some(T0));
+
+    rows.asking(
+        "a",
+        1,
+        reading("terminal-2", "waiting", "none", 0),
+        None,
+        T0 + 2_000,
+    );
+    let mut row = row("a");
+    row.terminal_epoch = "terminal-2".into();
+    let mut served = vec![row];
+    rows.rows.serve(
+        &mut served,
+        &rows.layout.get_with_screen().1,
+        T0 + 2_000,
+        true,
+        &Recovery::default(),
+    );
+    let served = served.remove(0).presentation.unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.activity_at, None);
+}
+
 /// A screen that held the row only between two readings dated the turn it
 /// saw: the reading after it does not date it again.
 #[test]
@@ -635,6 +743,29 @@ fn a_catalog_serves_by_the_layout_it_read() {
         &Recovery::default(),
     );
     assert_eq!(served[0].presentation, None);
+}
+
+/// A phone that asks while no reader writes the rows wakes the readers, at
+/// each such ask; while one writes, an ask wakes nobody.
+#[test]
+fn a_phone_asking_while_nobody_reads_wakes_the_readers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let rows = Rows::new();
+    let woken = Arc::new(AtomicUsize::new(0));
+    rows.rows.wakes({
+        let woken = Arc::clone(&woken);
+        Arc::new(move || {
+            woken.fetch_add(1, Ordering::SeqCst);
+        })
+    });
+    rows.rows.asked(T0);
+    assert_eq!(woken.load(Ordering::SeqCst), 1);
+    rows.rows.joins(Writer::Rows);
+    rows.rows.asked(T0 + 1_000);
+    assert_eq!(woken.load(Ordering::SeqCst), 1, "a reader writes them");
+    rows.rows.leaves(Writer::Rows);
+    rows.rows.asked(T0 + 2_000);
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
 }
 
 /// A complete pass keeps only the agents it listed.
@@ -1107,4 +1238,177 @@ fn only_a_build_with_live_states_asks_what_recovery_does() {
     let on = listed_by(Some(&rows), vec![session("unseated")], true, asked.clone());
     assert_eq!(asked.times.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(signing(ours(on)), connecting_to_switch());
+}
+
+/// The chat agent `agent_id` as this box's catalog lists it.
+fn chat_session(agent_id: &str) -> dure_hub_protocol::agent_chat::HubChatSession {
+    dure_hub_protocol::agent_chat::HubChatSession {
+        agent_id: agent_id.into(),
+        provider_id: "claude".into(),
+        display_title: None,
+        presentation: None,
+        box_id: BOX_ID.into(),
+        box_label: "Laptop".into(),
+        watch: true,
+    }
+}
+
+/// A chat agent's activity as the backend's feed tells it.
+fn chat_activity(activity: &str, attention: &str) -> row_state::ChatActivity {
+    row_state::ChatActivity {
+        interaction_session_id: "conversation-1".into(),
+        timeline_epoch: "epoch-1".into(),
+        lifecycle: hmux_session_protocol::AgentRuntimeLifecycle::Running,
+        activity: activity.into(),
+        attention: attention.into(),
+        attention_id: (attention != "none").then(|| "request-1".into()),
+        turn_completed_sequence: "0".into(),
+    }
+}
+
+impl Rows {
+    /// The chat row of `agent_id` as this box's catalog serves it.
+    fn chat_served(
+        &self,
+        agent_id: &str,
+        states: bool,
+        recovery: &Recovery,
+    ) -> Option<SessionPresentation> {
+        let mut rows = vec![chat_session(agent_id)];
+        self.rows.serve_chats(
+            &mut rows,
+            &self.layout.get_with_screen().1,
+            states,
+            recovery,
+        );
+        rows.remove(0).presentation
+    }
+}
+
+/// A chat agent's row shows what its feed told: the state by the rule a
+/// Host's reading goes by, the time its timeline was last active, and when
+/// recovery continues it. It carries no approval, as on the desktop.
+#[test]
+fn a_chat_agents_row_shows_what_its_feed_told() {
+    let rows = Rows::new();
+    rows.rows.chat_joins(Writer::Rows);
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    let served = rows
+        .chat_served("chat-a", true, &Recovery::default())
+        .unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("working"));
+    assert_eq!(served.activity_at, Some(T0));
+
+    rows.rows.chat_read(
+        "chat-a",
+        &chat_activity("waiting", "approval_required"),
+        Some(T0 + 5_000),
+    );
+    let waits = Recovery {
+        continues_at_ms: [("chat-a".to_owned(), T0 + 3_600_000)].into(),
+        ..Recovery::default()
+    };
+    let served = rows.chat_served("chat-a", true, &waits).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("blocked"));
+    assert_eq!(served.activity_at, Some(T0 + 5_000));
+    assert_eq!(served.continues_at_ms, Some(T0 + 3_600_000));
+
+    // Only a Host raises these: a chat row says none of them, whatever its
+    // presentation held.
+    let mut kept = vec![chat_session("chat-a")];
+    kept[0].presentation = Some(SessionPresentation {
+        signed_out: Some(true),
+        switching_account: Some(true),
+        terminal_dialog: Some(true),
+        held_prompts: Some(2),
+        ..SessionPresentation::default()
+    });
+    rows.rows.serve_chats(
+        &mut kept,
+        &rows.layout.get_with_screen().1,
+        true,
+        &Recovery::default(),
+    );
+    let served = kept.remove(0).presentation.unwrap();
+    assert_eq!(
+        (
+            served.signed_out,
+            served.switching_account,
+            served.terminal_dialog,
+            served.held_prompts
+        ),
+        (None, None, None, None)
+    );
+
+    // Within one timeline the time never goes back, as a read that failed
+    // would have it; an agent whose provider exited is let go.
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), None);
+    assert_eq!(
+        rows.chat_served("chat-a", true, &Recovery::default())
+            .unwrap()
+            .activity_at,
+        Some(T0 + 5_000)
+    );
+    let mut exited = chat_activity("waiting", "none");
+    exited.lifecycle = hmux_session_protocol::AgentRuntimeLifecycle::Exited;
+    rows.rows.chat_read("chat-a", &exited, Some(T0 + 6_000));
+    assert_eq!(rows.chat_served("chat-a", true, &Recovery::default()), None);
+}
+
+/// A chat row is served only while a feed writes it, in a build with
+/// states, of an agent the feed told, and never on a row the screen holds.
+#[test]
+fn a_chat_row_is_served_only_while_a_feed_tells_it() {
+    let rows = Rows::new();
+    let none = Recovery::default();
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "no feed");
+
+    rows.rows.chat_joins(Writer::Alerts);
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    assert!(rows.chat_served("chat-a", true, &none).is_some());
+    assert_eq!(rows.chat_served("chat-a", false, &none), None, "no states");
+    assert_eq!(rows.chat_served("chat-b", true, &none), None, "never told");
+
+    rows.rows.chat_joins(Writer::Rows);
+    rows.rows.chat_leaves(Writer::Alerts);
+    assert!(
+        rows.chat_served("chat-a", true, &none).is_some(),
+        "another feed still writes it"
+    );
+    assert!(rows.rows.chats_written_by(Writer::Rows));
+    assert!(!rows.rows.chats_written_by(Writer::Alerts));
+
+    rows.rows.chat_left("chat-a");
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "it left");
+    rows.rows
+        .chat_read("chat-a", &chat_activity("working", "none"), Some(T0));
+    rows.rows
+        .chat_read("chat-b", &chat_activity("waiting", "none"), None);
+    rows.rows
+        .chat_listed(&BTreeSet::from(["chat-b".to_owned()]));
+    assert_eq!(rows.chat_served("chat-a", true, &none), None, "not listed");
+    let served = rows.chat_served("chat-b", true, &none).unwrap();
+    assert_eq!(served.display_state.as_deref(), Some("waiting"));
+    assert_eq!(served.activity_at, None, "no committed row marks activity");
+
+    rows.layout.publish(seating(&["chat-b"]));
+    assert_eq!(
+        rows.chat_served("chat-b", true, &none),
+        None,
+        "the screen's"
+    );
+
+    rows.rows.chat_leaves(Writer::Rows);
+    rows.layout.publish(seating(&[]));
+    rows.rows.chat_joins(Writer::Rows);
+    assert_eq!(
+        rows.chat_served("chat-b", true, &none),
+        None,
+        "what a feed told goes with the last one"
+    );
 }

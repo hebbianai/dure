@@ -12,13 +12,19 @@
 //! reads to the alert watch.
 //!
 //! The alert watch writes the same rows, of every reading it is handed
-//! (`RowsWriter`), and reads the pass for them while its own task is behind:
-//! the approvals a phone answers from its alerts come from there in every
-//! build. While the watch keeps up, a nudged read after a phone answered
-//! takes the request away at once; otherwise the next pass does.
+//! (`RowsWriter`), and reads the pass for them while its own task is behind.
+//! So an approval is in the rows before its alert goes, and a nudged read,
+//! which this reader leaves to the watch, refreshes them too: while the
+//! watch keeps up, the nudged read after a phone answered takes the request
+//! away at once; otherwise the next pass does.
 //!
 //! Both count time by the rows' own clock, which also dates each reading
 //! and the readers' first sight of a sign-out.
+//!
+//! The chat agents' rows come from the feed of their conversations
+//! (`chat_watch.rs`), with no probe: the alert watch's while the watch
+//! writes the rows, which writes them before its news waits, otherwise one
+//! this reader opens while it writes the rows.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -30,28 +36,17 @@ use dure_phone_hub::watched_rows::{self, Read, WatchedRows, Writer};
 use serde::Deserialize;
 
 use super::Alerting;
+use super::chat_watch::ChatFeed;
 use crate::ServiceState;
 use crate::host_pass::{Between, HostReader, HostReading};
 
-/// Turns the reader on in a debug build, until it ships (#1246 S4 PR 6).
-const QA_VARIABLE: &str = "DURE_QA_LIVE_STATES";
-
-/// What `phone_hub.status` lists while this build reads rows for its
-/// phones.
+/// What `phone_hub.status` lists: this backend reads rows for its phones.
 pub(crate) const FEATURE: &str = "live_states.v1";
 
 /// How long after a phone asked for the catalog the pass is widened for it.
 const ASKED_WIDENS_MS: u64 = 24 * 60 * 60 * 1_000;
 /// How long after a phone asked the working agents are read between passes.
 const ASKED_QUICK_MS: u64 = 2 * 60 * 1_000;
-
-/// Whether this build reads rows for its phones.
-pub(crate) fn offered() -> bool {
-    // Tests turn it on by hand, whatever the environment says.
-    cfg!(debug_assertions)
-        && !cfg!(test)
-        && std::env::var_os(QA_VARIABLE).is_some_and(|set| set == "1")
-}
 
 /// The Host's revision of a reading, which orders two of one generation.
 #[derive(Deserialize)]
@@ -162,20 +157,44 @@ impl RowsWriter {
 
 /// The reader. It runs in the pass's task and writes the hub's rows.
 pub(crate) struct LiveStates {
-    on: bool,
     rows: RowsWriter,
+    /// The chat agents' feed it opened, and the rows it writes, while the
+    /// alert watch does not write the rows.
+    chats: Option<(Arc<WatchedRows>, ChatFeed)>,
 }
 
 impl LiveStates {
     /// The reader of this backend's hub.
     pub(crate) fn new() -> Self {
-        Self::start(offered())
+        Self {
+            rows: RowsWriter::new(Writer::Rows),
+            chats: None,
+        }
     }
 
-    pub(super) fn start(on: bool) -> Self {
-        Self {
-            on,
-            rows: RowsWriter::new(Writer::Rows),
+    /// While it writes the rows, the chat agents' rows are written too: by
+    /// the alert watch's feed while the watch writes the rows (its reader
+    /// joins them earlier in the same pass), otherwise by a feed of its own,
+    /// for the rows it writes now. One that failed starts over at the next
+    /// pass.
+    fn read_chats(&mut self, state: &ServiceState, rows: Option<&Arc<WatchedRows>>) {
+        let Some(rows) = rows.filter(|rows| !rows.written_by(Writer::Alerts)) else {
+            self.chats = None;
+            return;
+        };
+        let current = self
+            .chats
+            .as_ref()
+            .is_some_and(|(writes, feed)| Arc::ptr_eq(writes, rows) && !feed.ended());
+        if !current {
+            self.chats = Some((
+                Arc::clone(rows),
+                ChatFeed::open(
+                    Arc::clone(&state.store),
+                    state.agent_conversations.notifications(),
+                    Some((Arc::clone(rows), Writer::Rows)),
+                ),
+            ));
         }
     }
 }
@@ -185,13 +204,13 @@ impl HostReader for LiveStates {
     /// alerts or asked for the catalog in the last day, and then reads every
     /// open terminal agent.
     fn widens(&mut self, state: &ServiceState) -> bool {
-        let alerting = self
-            .on
-            .then(|| state.phone_hub.alerting())
-            .flatten()
+        let alerting = state
+            .phone_hub
+            .alerting()
             .filter(|alerting| alerting.looked_at(ASKED_WIDENS_MS));
-        self.rows
-            .begin(alerting.as_ref().map(|alerting| &alerting.rows));
+        let rows = alerting.as_ref().map(|alerting| &alerting.rows);
+        self.rows.begin(rows);
+        self.read_chats(state, rows);
         self.rows.writes()
     }
 

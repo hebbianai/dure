@@ -21,6 +21,9 @@ const MAX_SUBSCRIPTIONS: usize = 64;
 /// Notices of profiles whose pinned host key was taken back that a worker
 /// may be behind by. One further behind connects again, as if named.
 const MAX_WITHDRAWAL_NOTICES: usize = 16;
+/// How often, at most, a subscription over SSH reads its profile's pinned
+/// copy of host keys again as data arrives (#2232).
+const COPY_RECHECK: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A subscription that watches every Agent of one backend. Each is one row:
 /// its operation, the capability that admits it, its topic, and what a
@@ -73,6 +76,16 @@ const MANAGER_CHANGES_FEED: BackendFeed = BackendFeed {
     every_backend: true,
 };
 
+/// Which Agents' read mark another client raised, such as another window
+/// where the person looked at the Agent (#2056).
+const READ_CHANGES_FEED: BackendFeed = BackendFeed {
+    operation: "agent_read.changes.subscribe",
+    capability: "agent_read.v1",
+    topic: "agent_read.changes",
+    reconnect: FeedReconnect::Resync,
+    every_backend: true,
+};
+
 /// The notices (`dure notify`) this app's own backend admits, for the window
 /// that shows the app's alerts. Each event names the subscriber it is for,
 /// so a reconnect needs no snapshot: a notice missed while it was away is
@@ -86,10 +99,11 @@ const NOTICES_FEED: BackendFeed = BackendFeed {
     every_backend: false,
 };
 
-const BACKEND_FEEDS: [BackendFeed; 4] = [
+const BACKEND_FEEDS: [BackendFeed; 5] = [
     ACTIVITY_FEED,
     RUNTIME_CHANGES_FEED,
     MANAGER_CHANGES_FEED,
+    READ_CHANGES_FEED,
     NOTICES_FEED,
 ];
 
@@ -574,11 +588,64 @@ struct SubscriptionWorker {
     channel: Box<dyn SubscriptionSink>,
     cancel: oneshot::Receiver<()>,
     withdrawn: broadcast::Receiver<Arc<[String]>>,
+    /// When the profile's pinned copy of host keys was last read.
+    copy_read: Instant,
     subscriptions: Weak<ActiveSubscriptions>,
     recovery: crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle,
 }
 
+/// Whether the profile `opened` was connected as pins other host keys now,
+/// as `now` reads it: a copy with other bytes, or none it can read. The
+/// copy's file identity alone doesn't count: one written again with the same
+/// keys pins what it did.
+fn pinned_copy_changed(
+    opened: &SelectedProfile,
+    now: Result<SelectedProfile, DureBackendTransportError>,
+) -> bool {
+    let Some(opened) = &opened.ssh_references else {
+        return false;
+    };
+    match now {
+        Ok(now) => {
+            now.ssh_references
+                .map(|references| references.known_hosts_file.digest)
+                != Some(opened.known_hosts_file.digest)
+        }
+        Err(_) => true,
+    }
+}
+
 impl SubscriptionWorker {
+    /// Whether the profile's pinned copy of host keys changed since this
+    /// subscription connected, read again at most every [`COPY_RECHECK`] as
+    /// data arrives. A copy that pins other keys now, or none, ends the link
+    /// opened under it, whoever changed it (an older CLI, or
+    /// `dure profiles remove`): the subscription connects again with the copy
+    /// as it is, or says why it can't. An idle one hears of a withdrawal in
+    /// Dure from [`connect_again_without_withdrawn_keys`]. The files are
+    /// read off the async workers.
+    async fn pinned_copy_changed(&mut self) -> bool {
+        if self.authority.selected.ssh_references.is_none()
+            || self.copy_read.elapsed() < COPY_RECHECK
+        {
+            return false;
+        }
+        self.copy_read = Instant::now();
+        let (root, config) = (self.root.clone(), self.config.clone());
+        let profile_id = self.authority.selected.profile.id.clone();
+        let now = tauri::async_runtime::spawn_blocking(move || {
+            super::selected_profile(&root, &config, Some(&profile_id))
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(DureBackendTransportError::new(
+                "backend_transport_state_unavailable",
+                "the backend profile could not be read again",
+            ))
+        });
+        pinned_copy_changed(&self.authority.selected, now)
+    }
+
     async fn run(mut self) {
         if self.reconnect_on_start && !self.connect_again().await {
             self.finish().await;
@@ -603,6 +670,12 @@ impl SubscriptionWorker {
                     break;
                 }
             };
+            if self.pinned_copy_changed().await {
+                if self.connect_again().await {
+                    continue;
+                }
+                break;
+            }
             let message = match frame.and_then(|source| {
                 subscription_event(
                     &source,
@@ -875,6 +948,7 @@ async fn open_subscription(
         channel: Box::new(channel),
         cancel,
         withdrawn,
+        copy_read: Instant::now(),
         subscriptions,
         recovery: state.recovery.clone(),
     }
@@ -1224,6 +1298,15 @@ mod tests {
         assert_eq!(manager_changes.capability(), "agent_manager.v1");
         assert!(manager_changes.accepts(Some("agent_manager.changes")));
         assert!(!manager_changes.accepts(Some("agent_runtime.changes")));
+        let read_changes = SubscriptionKind::of(
+            "agent_read.changes.subscribe",
+            &json!({ "schemaVersion": 1 }),
+        )
+        .unwrap();
+        assert_eq!(read_changes, SubscriptionKind::Feed(READ_CHANGES_FEED));
+        assert_eq!(read_changes.capability(), "agent_read.v1");
+        assert!(read_changes.accepts(Some("agent_read.changes")));
+        assert!(!read_changes.accepts(Some("agent_manager.changes")));
         // The notices of a backend that hosts a phone hub: not asked of every
         // backend a profile names.
         let notices = SubscriptionKind::of(
@@ -2095,6 +2178,43 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    /// A subscription over SSH connects again once its profile's pinned copy
+    /// holds other keys or none it can read; a copy written again with the
+    /// same keys, and a profile on this computer, leave it be (#2232).
+    #[test]
+    fn a_copy_that_pins_other_keys_ends_a_link_opened_under_it() {
+        let opened = dure_backend_client::test_support::ssh_selected(ProfileEndpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: 4681,
+        });
+        let mut rewritten = opened.clone();
+        let references = rewritten.ssh_references.as_mut().unwrap();
+        references.known_hosts_file.inode += 1;
+        references.known_hosts_file.changed_seconds += 1;
+        assert!(!pinned_copy_changed(&opened, Ok(rewritten.clone())));
+
+        rewritten
+            .ssh_references
+            .as_mut()
+            .unwrap()
+            .known_hosts_file
+            .digest = [1; 32];
+        assert!(pinned_copy_changed(&opened, Ok(rewritten)));
+        assert!(pinned_copy_changed(
+            &opened,
+            Err(DureBackendTransportError::new(
+                "backend_transport_host_key_not_pinned",
+                "the backend profile pins no host key",
+            ))
+        ));
+        let mut local = opened.clone();
+        local.ssh_references = None;
+        assert!(!pinned_copy_changed(
+            &local,
+            Err(DureBackendTransportError::new("x", "y"))
+        ));
     }
 
     #[tokio::test]

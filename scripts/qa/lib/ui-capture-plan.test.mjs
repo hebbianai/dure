@@ -6,6 +6,7 @@ import {
   UI_CAPTURE_FIXTURES,
   uiCaptureFileName,
   uiCaptureFixtureList,
+  uiCaptureViews,
 } from "./ui-capture-plan.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -61,5 +62,24 @@ describe("ui:capture fixtures", () => {
     expect(uiCaptureFileName(null, "dark")).toBe("dark.png");
     expect(uiCaptureFileName("before", "light")).toBe("before-light.png");
     expect(uiCaptureFileName("after", "dark")).toBe("after-dark.png");
+  });
+
+  it("capture each scene a page names, by its name, and a page of one once", () => {
+    expect(uiCaptureViews(UI_CAPTURE_FIXTURES.app)).toEqual([
+      { scene: null, theme: "light" },
+      { scene: null, theme: "dark" },
+    ]);
+    expect(uiCaptureViews(UI_CAPTURE_FIXTURES["ssh-config-routes"])).toContainEqual({
+      scene: "refused",
+      theme: "dark",
+    });
+    expect(uiCaptureFileName(null, "light", "few")).toBe("few-light.png");
+    expect(uiCaptureFileName("before", "dark", "few")).toBe("before-few-dark.png");
+    for (const [name, fixture] of Object.entries(UI_CAPTURE_FIXTURES)) {
+      const files = uiCaptureViews(fixture).map(({ scene, theme }) =>
+        uiCaptureFileName("after", theme, scene),
+      );
+      expect(new Set(files).size, name).toBe(files.length);
+    }
   });
 });

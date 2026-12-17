@@ -16,6 +16,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
 mod agent_operation_lock;
+mod agent_read;
 mod agent_runtime_api;
 mod agent_runtime_changes;
 mod agent_runtime_checkout;
@@ -158,11 +159,11 @@ use agent_orchestration::contract::{
 };
 use agent_orchestration::domain::{
     Audience, AudienceGrant, CapabilityRef, ChannelEpochRef, DecisionAnswer, HostInstanceRef,
-    IntegrationCapabilityReceipt, InteractionId, InteractionTarget, MembershipRef, MessagePurpose,
-    ParticipantRef, ProviderRef, Revision, RoleRef, RunTaskSpec, RunnerInstanceRef,
-    RunnerPrincipalRef, RuntimeRef, SessionIdentityRef, SessionRef, TargetReferenceRef,
-    TerminalEpochRef, WorkerEndpointFence, WorkerEndpointRef, WorkerSessionGeneration,
-    WorkflowKindRef, WorkspaceId,
+    IntegrationCapabilityReceipt, InteractionId, InteractionSender, InteractionTarget,
+    MembershipRef, MessagePurpose, ParticipantRef, ProviderRef, Revision, RoleRef, RunTaskSpec,
+    RunnerInstanceRef, RunnerPrincipalRef, RuntimeRef, SessionIdentityRef, SessionRef,
+    TargetReferenceRef, TerminalEpochRef, WorkerEndpointFence, WorkerEndpointRef,
+    WorkerSessionGeneration, WorkflowKindRef, WorkspaceId,
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
@@ -339,6 +340,9 @@ pub enum ControlPlaneError {
     /// The gateway was sent to a backend generation that no longer runs
     /// there: another generation of that backend replaced it.
     BackendReplaced,
+    /// The serve's generation already runs under another process, which
+    /// holds its lock (#2119).
+    GenerationRunning,
 }
 
 impl ControlPlaneError {
@@ -346,6 +350,7 @@ impl ControlPlaneError {
     pub fn exit_status(&self) -> i32 {
         match self {
             Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
             Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
         }
     }
@@ -359,6 +364,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Message(message) => formatter.write_str(message),
             Self::BackendReplaced => {
                 formatter.write_str("gateway backend generation does not match")
+            }
+            Self::GenerationRunning => {
+                formatter.write_str("control-plane generation is already running")
             }
         }
     }
@@ -794,6 +802,7 @@ struct ServiceState {
     child_hosts: Arc<child_result_delivery::ChildHosts>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
+    agent_read_changes: agent_change_feed::AgentChangeTopic,
     /// The client outbox's wake signal, read slots and waiting reads.
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
@@ -3524,6 +3533,18 @@ async fn open_exact_session_message(
     state: &ServiceState,
     body: ExactSessionMessageOpenBody,
 ) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
+    open_session_message(state, body, None).await
+}
+
+/// Opens a Message in a managed Session's inbox. Its sender is the one this
+/// backend `recorded` itself, an agent on another backend as a link read it
+/// (#1799), else the body's claim, resolved here: a request never names a
+/// recorded sender.
+pub(crate) async fn open_session_message(
+    state: &ServiceState,
+    body: ExactSessionMessageOpenBody,
+    recorded: Option<InteractionSender>,
+) -> Result<agent_orchestration::contract::OpenInteractionReceipt, BackendDispatchError> {
     if body.schema_version != agent_orchestration::domain::INTERACTION_SCHEMA_VERSION {
         return Err(BackendDispatchError::terminal(
             "orchestration_request_invalid",
@@ -3544,7 +3565,10 @@ async fn open_exact_session_message(
         .map_err(|_| BackendDispatchError::terminal("orchestration_request_invalid"))?;
     let worker_grant = worker_audience_grant(&context)
         .map_err(|error| error.with_disposition(BackendFailureDispositionV1::Terminal))?;
-    let sender = message_sender::resolve(state, body.sender).await?;
+    let sender = match recorded {
+        Some(sender) => Some(sender),
+        None => message_sender::resolve(state, body.sender).await?,
+    };
     let mut receipt = state
         .store
         .interaction_service()
@@ -4082,6 +4106,7 @@ async fn dispatch_authorized(
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
+        | client_link::CONSENTS_RESET
         | client_link::RELAY_ASK
         | client_link::RELAY_PUT
         | client_link::RELAY_REMOVE
@@ -4132,6 +4157,12 @@ async fn dispatch_authorized(
         }
         agent_manager::CHOOSE_OPERATION => {
             boxed_operation(|| agent_manager::choose(state, &request.body)).await
+        }
+        agent_read::MARKS_OPERATION => {
+            boxed_operation(|| agent_read::marks(state, &request.body)).await
+        }
+        agent_read::MARK_OPERATION => {
+            boxed_operation(|| agent_read::mark(state, &request.body)).await
         }
         "backend.scope" => {
             if request.body != json!({ "schemaVersion": 1 }) {
@@ -4275,6 +4306,7 @@ async fn dispatch_authorized(
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"
         | "agent_runtime.native.answer"
+        | "agent_runtime.native.answer_question"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.stop"
@@ -4705,6 +4737,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         }
         if request.operation == agent_manager::SUBSCRIBE_OPERATION {
             return agent_manager::handle_subscription(state, reader, request).await;
+        }
+        if request.operation == agent_read::SUBSCRIBE_OPERATION {
+            return agent_read::handle_subscription(state, reader, request).await;
         }
         // Off, it is an operation this backend does not know.
         if request.operation == phone_hub::notices::SUBSCRIBE_OPERATION

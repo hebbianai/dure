@@ -69,6 +69,8 @@ mod launch_features;
 #[cfg(test)]
 mod disposable_launch_home;
 mod launch_environment;
+#[cfg(any(target_os = "linux", test))]
+mod appimage_launcher;
 mod login_shell;
 mod login_identity;
 #[cfg(target_os = "macos")]
@@ -2089,6 +2091,10 @@ pub fn run() {
     // First, while this is the only thread: everything the app starts inherits
     // this environment, including the updater's relaunch.
     launch_environment::remove_terminal_scoped_variables();
+    // The AppImage launcher's values stay with the app's own libraries; the
+    // Hmux Hosts and the Dure CLI the app starts get the person's back.
+    #[cfg(target_os = "linux")]
+    appimage_launcher::record_person_environment();
     // Room for the phone hub's links beside everything else this app opens.
     // macOS starts an app with 256, which the hub alone can use up.
     dure_phone_hub::open_files::raise_at_startup();
@@ -2242,6 +2248,7 @@ pub fn run() {
             // Tauri has built the configured windows by now.
             full_window::main_opened(app.handle());
             ssh::accepted::tell_windows_of_changes(app.handle());
+            ssh::route::tell_windows_of_learned_routes(app.handle());
             dure_backend_transport::end_links_of_profiles_that_lose_a_key(app.handle());
             #[cfg(target_os = "macos")]
             {
@@ -2410,6 +2417,7 @@ pub fn run() {
             ssh::route::ssh_config_alias_route,
             ssh::refusal::ssh_host_refusal,
             ssh::trust::ssh_host_trusted_keys,
+            ssh::trust::profile_pin::ssh_profile_pin,
             ssh::trust::ssh_host_key_check,
             ssh::trust::ssh_host_key_given,
             ssh::accepted::listing::ssh_dure_accepted_keys,
@@ -2427,8 +2435,13 @@ pub fn run() {
             git_exec_bounded,
             dure_cli_install::dure_cli_install_status,
             dure_cli_install::install_dure_cli,
-            dure_cli_install::backend_update::dure_backend_update,
-            dure_cli_install::backend_update::dure_backend_repin,
+            dure_cli_install::backend_actions::dure_backend_setup_check,
+            dure_cli_install::backend_actions::dure_backend_setup,
+            dure_cli_install::backend_actions::dure_backend_update,
+            dure_cli_install::backend_actions::dure_backend_repin,
+            dure_cli_install::backend_actions::dure_backend_pin_again,
+            dure_cli_install::backend_actions::dure_backend_repin_if_updated,
+            dure_cli_install::backend_actions::dure_backend_profile_remove,
             run_shell,
             provision_worktree,
             provision_worktree_command,
@@ -2561,7 +2574,9 @@ pub fn run() {
             agent_set_reviewers,
             agent_scm_write,
             agent_branches,
+            diff_review_store::diff_review_target,
             diff_review_store::diff_review_target_create,
+            diff_review_store::diff_review_target_record,
             diff_review_store::diff_review_targets_reconcile,
             diff_review_store::diff_review_snapshot,
             plugin_catalog::dure_plugin_catalog,

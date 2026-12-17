@@ -322,8 +322,12 @@ beside the profiles. A profile added earlier starts following it after
 `dure profiles remove ID` takes an SSH profile out again: its entry, its references
 and route, and the host keys it pinned under the Dure home. It needs no app, connects
 to nothing, and never deletes the key file or a known_hosts file a profile names
-elsewhere; this computer's own backend profile stays. When the person stops trusting
-a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
+elsewhere; this computer's own backend profile stays. It first records the removal in
+`backend-profile-removals.d/`, so this computer's backend drops the profile's consent
+to messages and every relay to or from it, even if it was down meanwhile: added again
+under the same ID, the profile starts with none. While that record can't be read, no
+consent holds; `dure profiles messages --reset` drops them all and starts it again.
+When the person stops trusting a key accepted in Dure, or removes or re-addresses its Host, the app takes that key
 out of every profile pinned to it as well. Each such profile stops connecting until
 `dure profiles add` runs again with the same ID and pins a key the app trusts, which
 after a withdrawal only the person can accept again on the card. The app closes its
@@ -342,7 +346,8 @@ On a Linux SSH host (x86_64 or ARM64, 64-bit userland, glibc 2.34 or later),
 reads the host without changing it and refuses another system, musl or an older
 glibc, a 32-bit userland, too little free space, or a newer installed release
 (unless `--allow-downgrade`). It then installs this CLI's release there: the
-release's Linux package, checked against the release's recorded digest and Dure's
+release's Linux backend payload (the Dure CLI and its backend, without the desktop
+app), checked against the release's recorded digest and Dure's
 release signature, installed in the host user's home without root, and its
 backend activated in the user's login shell, whose environment it keeps. If activation fails, or the backend then running is not that
 build, the host's previous Dure commands are put back. Once the profile is pinned

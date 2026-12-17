@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { presentManagedRunInBackground } from "@/lib/cli/managedRunBackgroundPresentation";
 import type { DureNativeAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
+import { conversationRegistrationPeers } from "@/lib/sessions/recovery/conversationRegistrationPeers";
 import {
 	hmuxManagedBinding,
 	remoteHmuxManagedBinding,
@@ -208,6 +209,47 @@ describe("presentManagedRunInBackground", () => {
 			conversationId: "threads/2026-08-30:turn_1",
 		});
 		expect(getState().agents).toContainEqual(source);
+	});
+
+	it("points an exited Agent to the Run that resumed its conversation in the project root", async () => {
+		// dure runs resume --conversation started a new Agent on the exited
+		// Agent's conversation; its registration names that conversation.
+		const exited: Agent = {
+			id: "agent-exited",
+			name: run.agentName,
+			provider: "claude",
+			projectId: project.id,
+			worktreePath: project.path,
+			branch: "main",
+			sessionId: "exited-session",
+			sessionKind: "pty",
+			started: true,
+			conversationId: "conversation-1",
+			runtimeBinding: {
+				...hmuxManagedBinding("exited-session", "w0"),
+				backendProfileId: localRoute.profileId,
+			},
+		};
+		const { getState, deps } = makeDeps([exited]);
+
+		const agent = await presentManagedRunInBackground(
+			{
+				...run,
+				providerConversationRef: "conversation-1",
+				worktree: { kind: "project_root" },
+			},
+			{ projectPath: project.path, route: localRoute },
+			deps as never,
+		);
+
+		expect(agent).toMatchObject({
+			name: exited.name,
+			worktreePath: project.path,
+			conversationId: "conversation-1",
+		});
+		expect(conversationRegistrationPeers(getState().agents, exited.id)).toEqual(
+			[agent],
+		);
 	});
 
 	it("keeps the resumed workspace snapshot when the source is removed during inspection", async () => {

@@ -26,7 +26,7 @@ use dure_hub_protocol::frame;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HelloError, HubHelloAck, HubRequest};
 use dure_hub_protocol::offer;
-use dure_hub_protocol::redemption::{self, RedemptionId};
+use dure_hub_protocol::redemption::{self, KnownAs, RedemptionId};
 use dure_hub_protocol::relay::{
     RelayAnswer, RelayHello, RelayRole, RelayUnavailable, MAX_RELAY_FRAME_BYTES,
     RELAY_PROTOCOL_VERSION,
@@ -816,11 +816,13 @@ pub fn redeem_offer(
     secret: &str,
     redemption_id: RedemptionId,
     device_label: String,
+    known_as: Option<KnownAs>,
 ) -> Result<String, HubClientError> {
     let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
     let request = HubRequest::RedeemOfferV1 {
         redemption_id,
         device_label,
+        known_as,
     };
     handshake_for(&mut tls, secret, request).map_err(|error| match error {
         // A clean close, which only the computer can send.

@@ -2,14 +2,16 @@ import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
 import { agentPromptCommands } from "./agentPromptCommands";
+import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
+import type { HostAccount } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
-import type { ConversationEntry, ConversationImage } from "./conversationEntryWire";
+import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
 import type { AgentChatTimeline } from "./agentChatTimelineWire";
 
 export type SessionResolution =
@@ -63,6 +65,8 @@ export interface HubRow {
   box_label: string;
   endpoint: string;
   relay_offered: boolean;
+  /** A full Host's own hub's account, from its code (#2247); null for a computer. */
+  account?: HostAccount | null;
 }
 
 /**
@@ -71,13 +75,10 @@ export interface HubRow {
  * Carries no token. The confirm screen has no use for one, and what never
  * leaves is always easier to take back than what does.
  */
-export interface HubOfferPreview {
-  box_label: string;
-  endpoint: string;
+export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" | "relay_offered" | "account"> {
   /** `SHA256:` plus 43 characters. The screen never shortens it — a prefix
    *  would make the compared thing a part of the value. */
   fingerprint: string;
-  relay_offered: boolean;
 }
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
@@ -210,12 +211,12 @@ export interface ConversationCursor {
 }
 
 /** Rust `HubConversationTranscriptResult`. A refusal is an answer, not an error. */
-export interface ConversationTranscriptAnswer {
+export interface ConversationTranscriptAnswer extends ConversationToolsWire {
   /** `appended`: the entries follow the ones the echoed cursor's answer held. */
   outcome: "transcript" | "unchanged" | "appended" | "refused";
   provider?: string | null;
   conversation_id?: string | null;
-  /** Oldest first. Empty unless `outcome` is `transcript`. */
+  /** Oldest first. Empty unless `outcome` is `transcript` or `appended`. */
   entries: ConversationEntry[];
   final_response?: string | null;
   /** Nothing older was left out. */
@@ -636,11 +637,12 @@ export interface HubProbeSession extends RemoteSession {
    * Hosts that predate it and for agents that take input only when idle.
    */
   prompt_while_working?: boolean;
-  /**
-   * The computer takes pictures with a prompt for this session
-   * (`AgentPromptV2`). Missing from older computers.
-   */
+  /** The computer takes pictures with a prompt for this session (`AgentPromptV2`). Missing from older computers. */
   prompt_images?: boolean;
+  /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
+  paste_images?: boolean;
+  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
+  last_conversation?: boolean;
   box_id: string;
   box_label: string;
 }
@@ -703,25 +705,6 @@ export type DeviceIdentityStatus = {
 
 /** 어느 용도의 키인지. 서버가 강제 명령을 쓰면 둘을 따로 등록해야 한다. */
 export type KeyRole = "attach" | "list";
-
-/**
- * Open one watch stream on the computer: resolves once the computer took the
- * request, with the function that stops it; fails when the computer was not
- * reached.
- */
-async function hubWatch(
-  command: "hub_agent_chat_watch" | "hub_conversation_watch",
-  hubId: string,
-  input: AgentChatTarget | ConversationSession,
-  onNotice: (notice: WatchNotice) => void,
-): Promise<() => void> {
-  const channel = new Channel<WatchNotice>();
-  channel.onmessage = onNotice;
-  const watchId = await invoke<number>(command, { id: hubId, input, channel });
-  return () => {
-    void invoke<boolean>("hub_unwatch", { watchId }).catch(() => {});
-  };
-}
 
 export const ipc = {
   listServers: () => invoke<ServerListing>("list_servers"),
@@ -988,27 +971,6 @@ export const ipc = {
     }),
 
   /**
-   * Be told when a chat-owned agent's conversation changes
-   * (`AgentChatWatchV1`), while its chat is shown. Asked only where the row
-   * carries `chat_watch`. Resolves once the computer took the watch,
-   * with the function that stops it; fails when the computer was not reached.
-   */
-  hubAgentChatWatch: (hubId: string, target: AgentChatTarget, onNotice: (notice: WatchNotice) => void) =>
-    hubWatch("hub_agent_chat_watch", hubId, target, onNotice),
-
-  /**
-   * Be told when a terminal agent's transcript grows (`ConversationWatchV1`),
-   * while its chat is shown and it works; each notice reads what was
-   * appended. Asked only where the row carries `chat_watch`. Resolves and
-   * fails as `hubAgentChatWatch` does.
-   */
-  hubConversationWatch: (
-    hubId: string,
-    session: ConversationSession,
-    onNotice: (notice: WatchNotice) => void,
-  ) => hubWatch("hub_conversation_watch", hubId, session, onNotice),
-
-  /**
    * Send, interrupt or answer on a chat-owned agent. An error means nothing
    * reached the computer; once the request is out, a lost answer is the state
    * `unknown`.
@@ -1028,6 +990,7 @@ export const ipc = {
     invoke<BackgroundWorkAnswer>("hub_agent_background_work", { id: hubId, input: session }),
 
   ...agentPromptCommands,
+  ...watchCommands,
 
   /**
    * The newest messages of an agent session on a server, asked of the server
@@ -1076,8 +1039,6 @@ export const ipc = {
       want: want ?? null,
     }),
 
-  hubStageSessionFile: (id: string, sessionId: string, file: { fileName: string; dataB64: string }) =>
-    invoke<string[]>("hub_stage_session_file", { id, sessionId, file }),
   /**
    * 파일 하나의 패치를 노트북에 묻는다.
    *

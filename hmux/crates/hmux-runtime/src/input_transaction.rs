@@ -40,6 +40,11 @@ pub(crate) enum InputAdmission {
     DraftResolution {
         expected_draft_revision: u64,
     },
+    /// The Host's own Enter for a fresh brief whose Enter the program never
+    /// read (`brief_resubmit`), admitted only while it still waits on that
+    /// Enter alone (`SessionHost::brief_resubmit_admitted`).
+    #[cfg(all(unix, feature = "terminal-state-stream"))]
+    BriefResubmit,
 }
 
 /// The fenced writes one writable attachment may send, as the capabilities
@@ -234,9 +239,10 @@ impl InputAdmission {
     /// attached terminal, but also `hmux send-keys` and a `dure send` or
     /// `dure enter` that skips or falls back from its draft guard. A draft
     /// resolution is the person's own Enter on the line as it stands. Every
-    /// other admitted kind writes for a sender. An attention answer records
-    /// no submit (its keys are a write only), so it never reaches the Host
-    /// as one.
+    /// other admitted kind writes for a sender, a fresh agent's brief among
+    /// them, and the Host's own Enter for a brief writes for that sender, as
+    /// the brief's Enter. An attention answer records no submit (its keys are
+    /// a write only), so it never reaches the Host as one.
     pub(crate) fn submit_write(&self, text_before_submit: bool) -> SubmitWrite {
         match self {
             Self::Ordinary if text_before_submit => SubmitWrite::OrdinaryText,
@@ -244,9 +250,13 @@ impl InputAdmission {
             #[cfg(feature = "terminal-state-stream")]
             Self::DraftResolution { .. } => SubmitWrite::OrdinaryEnter,
             #[cfg(feature = "terminal-state-stream")]
+            Self::AgentPrompt(prompt) if prompt.target.is_fresh() => SubmitWrite::Brief,
+            #[cfg(feature = "terminal-state-stream")]
             Self::AgentPrompt(_) | Self::DraftGuarded { .. } | Self::AttentionResponse(_) => {
                 SubmitWrite::Admitted
             }
+            #[cfg(all(unix, feature = "terminal-state-stream"))]
+            Self::BriefResubmit => SubmitWrite::BriefResubmit,
         }
     }
 
@@ -260,6 +270,8 @@ impl InputAdmission {
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
             | Self::DraftResolution { .. } => None,
+            #[cfg(unix)]
+            Self::BriefResubmit => None,
         }
     }
 
@@ -343,18 +355,22 @@ impl InputAdmission {
                 expected_draft_revision,
             } => (!host.admit_draft_resolution(fence, *expected_draft_revision)?)
                 .then_some(OperationReceiptReason::DraftChanged),
+            #[cfg(unix)]
+            Self::BriefResubmit => (!host.brief_resubmit_admitted(fence)?)
+                .then_some(OperationReceiptReason::AgentRuntimeChanged),
             Self::Ordinary | Self::AgentPrompt(_) => None,
         })
     }
 
     /// Whether a pass of this write applies the provider's readable output
     /// before it decides: every pass before the first byte, since each one
-    /// decides again. A sender's write, a draft resolution and an attention's
-    /// answer always do: a program draws and reports a dialog in one go, and
-    /// those bytes may still sit in the PTY. Any other write does while the
-    /// Host sees a dialog (`terminal_dialog_open`, read only then): its keys
-    /// count as that dialog's answer, which a report of rest still in the PTY
-    /// would correct.
+    /// decides again. A sender's write, a draft resolution, an attention's
+    /// answer and the Host's own Enter for a brief always do: a program draws
+    /// and reports a dialog in one go, and those bytes may still sit in the
+    /// PTY. Any other write does while the Host sees a dialog
+    /// (`terminal_dialog_open`, read only then): its keys count as that
+    /// dialog's answer, which a report of rest still in the PTY would
+    /// correct.
     #[cfg(all(unix, feature = "terminal-state-stream"))]
     pub(crate) fn settles_before_write(
         &self,
@@ -368,6 +384,7 @@ impl InputAdmission {
                     | Self::DraftGuarded { .. }
                     | Self::DraftResolution { .. }
                     | Self::AttentionResponse(_)
+                    | Self::BriefResubmit
             ) || terminal_dialog_open())
     }
 
@@ -381,7 +398,8 @@ impl InputAdmission {
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. } => None,
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => None,
         }
     }
 
@@ -398,7 +416,8 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. } => false,
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => false,
         }
     }
 
@@ -436,7 +455,8 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. } => None,
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => None,
         }
     }
 
@@ -474,7 +494,8 @@ impl InputAdmission {
             Self::Ordinary
             | Self::AgentPrompt(_)
             | Self::DraftGuarded { .. }
-            | Self::DraftResolution { .. } => None,
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => None,
         }
     }
 
@@ -505,7 +526,8 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. } => AgentPromptAdmission::Eligible,
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => AgentPromptAdmission::Eligible,
         })
     }
 
@@ -549,7 +571,8 @@ impl InputAdmission {
             Self::Ordinary
             | Self::DraftGuarded { .. }
             | Self::AttentionResponse(_)
-            | Self::DraftResolution { .. } => (OperationReceiptReason::HostExiting, None),
+            | Self::DraftResolution { .. }
+            | Self::BriefResubmit => (OperationReceiptReason::HostExiting, None),
         }
     }
 }

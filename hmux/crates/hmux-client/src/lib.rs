@@ -229,8 +229,8 @@ pub use hmux_session_protocol::{
     AgentApprovalRequest,
 };
 pub use hmux_session_protocol::{
-    AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY, AgentQuestion, AgentQuestionOption,
-    AgentQuestionRequest,
+    AGENT_STATE_REPORT_QUESTION_REQUEST_CAPABILITY, AgentQuestion, AgentQuestionDialogDrawing,
+    AgentQuestionOption, AgentQuestionRequest,
 };
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_STARTUP_GATE_CAPABILITY, AgentStartupGate};
 pub use hmux_session_protocol::{AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY, AgentTurnFailure};

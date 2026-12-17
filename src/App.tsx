@@ -20,6 +20,7 @@ import { installAgentAttentionWatch } from "@/lib/agents/agentAttentionWatch";
 import { installAgentRestWatch } from "@/lib/agents/agentRestWatch";
 import { installStructuredAgentRuntimeWatch } from "@/lib/agents/structuredAgentRuntimeWatch";
 import { installAgentRecoveryWaitRuntime } from "@/lib/agents/agentRecoveryWaitRuntime";
+import { installAgentReadMarkSync } from "@/lib/agents/agentReadMarkSync";
 import { installAgentRunNameRuntime } from "@/lib/agents/agentRunNameRuntime";
 import { installAgentTracker } from "@/lib/agents/agentTracker";
 import { refreshInstalledProviders } from "@/lib/agents/agentInstalls";
@@ -50,6 +51,7 @@ import { installHmuxControlPlaneCensusRuntime } from "@/lib/hmux/identity/hmuxCo
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DesignModeLayer } from "@/components/design/DesignModeLayer";
 import { toggleDesignMode } from "@/lib/design/designModeRuntime";
+import { startLearnedSshRouteRecording } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { initializeSshCredentialLifecycle } from "@/lib/ssh/sshCredentialLifecycle";
 import {
   startRemotePortForwardLifecycle,
@@ -266,6 +268,7 @@ export default function App() {
   useEffect(() => startWindowSync(), []);
   useEffect(() => startRemotePortForwardLifecycle(), []);
   useEffect(() => (isMainWindow() ? startSavedPortForwardReopening() : undefined), []);
+  useEffect(() => (isMainWindow() ? startLearnedSshRouteRecording() : undefined), []);
   useEffect(() => {
     let stop: (() => void) | undefined;
     let disposed = false;
@@ -336,6 +339,10 @@ export default function App() {
   // What each backend's account recovery does without a person feeds the
   // watcher too, so every window reads a sign-out recovery is moving alike.
   useEffect(() => installAgentRecoveryWaitRuntime(), []);
+  // How far the person has read each agent's results, shared with the phone
+  // through each agent's backend (#2056): every window writes what it
+  // acknowledges and reads what the others did.
+  useEffect(() => installAgentReadMarkSync(), []);
   // turn 완료 뒤 credential 교체는 durable intent를 소비하는 메인 창 한 곳만
   // 실행한다. 보조 WebView는 rehost sync receipt만 적용한다.
   useEffect(() => {

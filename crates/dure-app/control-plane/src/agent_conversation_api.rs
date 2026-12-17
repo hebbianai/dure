@@ -46,6 +46,10 @@ pub const INTERRUPT_TURN_OPERATION: &str = "agent_conversation.interrupt_turn";
 /// Reads and subscriptions that show Dure's notices typed (#1795).
 pub const READ_V8_CAPABILITY: &str = "agent_conversation.read.v8";
 pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
+/// Reads and subscriptions that also show a message from an agent on
+/// another backend as Dure's notice (#1799).
+pub const READ_V9_CAPABILITY: &str = "agent_conversation.read.v9";
+pub const SUBSCRIBE_V9_CAPABILITY: &str = "agent_conversation.subscribe.v9";
 
 /// Whether a request for `operation` that requires `required_capabilities`
 /// may carry the person's mark (`inputOrigin`): turn input the conversation
@@ -62,31 +66,44 @@ pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> 
 }
 
 /// The form of a conversation read a client asked for: its page, its
-/// subscription and a read of its queue. A client that names v8 sees Dure's
-/// notices typed; every other one sees them exactly as v7 answered, a notice
-/// being the user message it was before.
+/// subscription and a read of its queue. A client sees typed the notices of
+/// each kind its form carries (`AgentNoticeKindV1::first_read_version`), and
+/// every other one exactly as an older form answered, a notice being the
+/// user message it was before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadForm {
     V7,
     V8,
+    V9,
 }
 
 impl ReadForm {
     pub fn of(required_capabilities: &[String]) -> Self {
-        if required_capabilities.iter().any(|capability| {
-            capability == READ_V8_CAPABILITY || capability == SUBSCRIBE_V8_CAPABILITY
-        }) {
+        let names = |read: &str, subscribe: &str| {
+            required_capabilities
+                .iter()
+                .any(|capability| capability == read || capability == subscribe)
+        };
+        if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
+            Self::V9
+        } else if names(READ_V8_CAPABILITY, SUBSCRIBE_V8_CAPABILITY) {
             Self::V8
         } else {
             Self::V7
         }
     }
 
-    pub fn shape(self, read: AgentTimelineReadV1) -> AgentTimelineReadV1 {
+    /// Its version of `agent_conversation.read`.
+    pub const fn version(self) -> u16 {
         match self {
-            Self::V8 => read,
-            Self::V7 => read.into_v7(),
+            Self::V7 => 7,
+            Self::V8 => 8,
+            Self::V9 => 9,
         }
+    }
+
+    pub fn shape(self, read: AgentTimelineReadV1) -> AgentTimelineReadV1 {
+        read.for_read(self.version())
     }
 }
 
@@ -647,7 +664,7 @@ where
     {
         let intent: AgentStartTurnIntentV1 = serde_json::from_value(body.clone())
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
-        let receipt = self.service.enqueue_turn(&intent, origin).await?;
+        let receipt = self.service.enqueue_turn(&intent, origin, None).await?;
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
@@ -659,6 +676,7 @@ where
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -669,7 +687,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, None).await {
+        match self.service.enqueue_turn(intent, None, from).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -764,7 +782,7 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent, None).await?;
+        self.service.enqueue_turn(&intent, None, None).await?;
         Ok(held(&intent, InputState::Queued))
     }
 
@@ -870,10 +888,7 @@ where
             return Err(AgentConversationApiErrorV1::RequestInvalid);
         }
         let page = self.service.read_queue(&request).await?;
-        let page = match form {
-            ReadForm::V8 => page,
-            ReadForm::V7 => page.into_v7(),
-        };
+        let page = page.for_read(form.version());
         Ok(json!({"schemaVersion": 1, "page": page}))
     }
 

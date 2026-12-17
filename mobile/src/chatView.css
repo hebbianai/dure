@@ -237,6 +237,12 @@
   list-style: none;
 }
 
+/* A row inside another's opened text has no icon: its words start at the
+   hairline's indent. */
+.chat__summary-line--bare {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .chat__summary > summary {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -251,8 +257,11 @@
   margin-top: 2px;
 }
 
+/* Whole where it fits; a part longer than the line wraps in itself. */
 .chat__summary-part {
-  white-space: nowrap;
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .chat__summary-chevron {
@@ -263,6 +272,75 @@
 
 .chat__summary[open] .chat__summary-chevron {
   transform: rotate(90deg);
+}
+
+/* A run of tool calls between two messages (`chatToolRun.ts`), in both chats:
+   the summary's quiet line, naming the call that runs in the voice of the
+   text and a failure in the error ink. Opened, each call by name and how it
+   went, never its input. */
+.chat__tools-live {
+  color: var(--foreground);
+}
+
+.chat__tools-failed,
+.chat__tools-call--failed .chat__tools-state {
+  color: var(--error);
+}
+
+.chat__tools-failed .chat__summary-chevron {
+  color: var(--muted-foreground);
+}
+
+.chat__tools-calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat__tools-call {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chat__tools-name {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat__tools-state {
+  flex-shrink: 0;
+}
+
+/* Dure's notice: a child that asks the lead to act rings in the attention
+   colour; a remote message's first line sits under who it is from, in two
+   lines at most, and gives way to the whole message when the row opens. */
+.chat__notice-icon--attention {
+  color: var(--status-warn);
+}
+
+.chat__notice-quote {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.chat__summary[open] .chat__notice-quote {
+  display: none;
+}
+
+/* A notice the agent has not taken up says so under its line. */
+.chat__notice > .chat__meta {
+  justify-content: flex-start;
+  margin-top: 0;
+  padding-left: 20px;
 }
 
 .chat__summary-text {
@@ -281,6 +359,18 @@
 .chat__summary-command {
   margin: 0;
   white-space: pre-wrap;
+}
+
+/* An inbox digest's messages (`chatInboxWakeRow.ts`), each a row of its own
+   under the digest's line, then how many more it stands for. */
+.chat__inbox-list > .chat__summary-line,
+.chat__inbox-list > .chat__summary > .chat__summary-line {
+  min-height: 0;
+  padding: 3px 0;
+}
+
+.chat__inbox-more {
+  margin: 3px 0 0;
 }
 
 .chat__truncated {
@@ -322,6 +412,14 @@
   background: var(--glass-chip);
   color: var(--foreground);
   font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+/* Edit and Cancel on a queued message wrap as one pair, right-aligned with
+   the caption, never one without the other. */
+.chat__meta-links {
+  display: flex;
+  flex: none;
+  gap: 8px;
 }
 
 /* Edit and Cancel on a queued message: words beside its caption, not chips,
@@ -507,6 +605,22 @@
 /* The keys already cover the home indicator. */
 html[data-keyboard="on"] .chat__composer {
   padding-bottom: 8px;
+}
+
+/* An ended agent's conversation takes no message (#844): one quiet line
+   stands where the composer stands, as on the desktop's Work view, with the
+   status line's type. */
+.chat__closed {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  text-align: center;
 }
 
 /* One field holds the text and, at its right end, the controls and Send.

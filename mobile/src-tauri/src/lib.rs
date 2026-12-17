@@ -31,7 +31,6 @@ pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
 mod hub_pairing;
-pub mod hub_session_file;
 pub mod hub_store;
 mod hub_transport;
 pub mod hub_watch;
@@ -51,7 +50,9 @@ pub mod push_key;
 mod push_sync;
 pub mod relay;
 pub mod server_conversation;
+mod server_follow;
 pub mod server_store;
+pub mod session_paste;
 pub mod shared_config;
 pub mod source_control;
 pub mod standalone;
@@ -713,6 +714,43 @@ async fn ssh_conversation_transcript(
     })?
 }
 
+/// Follow the transcript of an agent session on a server while its chat is
+/// shown and the agent works, asked of the server itself over this phone's
+/// SSH connection (#2006): one exec channel whose documents are the answers a
+/// transcript request would get, each read on from the one before, from
+/// `after`. Answers once the stream opened, with the id `hub_unwatch` stops
+/// it by; each answer, then `ended`, arrive on `channel`. The attach key, as
+/// for the transcript.
+#[tauri::command]
+async fn ssh_conversation_follow(
+    app: AppHandle,
+    server_id: String,
+    session: RemoteSession,
+    limit: Option<u32>,
+    after: Option<dure_hub_protocol::conversation::ConversationCursor>,
+    channel: tauri::ipc::Channel<server_follow::FollowNotice>,
+) -> Result<u64, CommandError> {
+    let (entry, keys) = target_for(&app, &server_id)?;
+    server_follow::hold(
+        app,
+        move |notice| channel.send(notice).is_ok(),
+        Box::new(move |opened, each| {
+            let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
+            let config =
+                relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
+            server_conversation::follow(
+                config,
+                &session,
+                limit,
+                after,
+                |interrupt| opened(server_follow::stop_channel(interrupt)),
+                each,
+            )
+        }),
+    )
+    .await
+}
+
 /// The images of one message a server's transcript answer named, asked of
 /// the server itself over this phone's SSH connection, from the conversation
 /// that answer was from (#951), or with `attached` its pictures attached as
@@ -744,9 +782,11 @@ async fn ssh_conversation_images(
     })?
 }
 
-/// Type one prompt into an agent on a server through its Host's idle-only
-/// admission, over this phone's SSH connection (#384). A refusal is an
-/// answer; an error means nothing was written.
+/// Type one prompt into an agent on a server through its Host's admission,
+/// over this phone's SSH connection (#384): at an idle prompt, and during a
+/// turn too where the provider's prompt takes typed input
+/// (`accepts_input_while_working`, #2007). A refusal is an answer; an error
+/// means nothing was written.
 #[tauri::command]
 async fn ssh_agent_prompt(
     app: AppHandle,
@@ -755,6 +795,7 @@ async fn ssh_agent_prompt(
     text: String,
     expected_terminal_epoch: String,
     expected_conversation_id: Option<String>,
+    accepts_input_while_working: bool,
 ) -> Result<dure_hub_protocol::conversation::HubAgentPromptResult, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -766,6 +807,7 @@ async fn ssh_agent_prompt(
             &text,
             &expected_terminal_epoch,
             expected_conversation_id.as_deref(),
+            accepts_input_while_working,
         )
     })
     .await
@@ -827,7 +869,7 @@ async fn take_session_census(app: AppHandle) -> Result<Vec<ServerReport>, Comman
         server_store::load(&store_path(&app)?)?
             .servers
             .into_iter()
-            .filter(|entry| !coverage.covers(&entry.id, &entry.granted_by))
+            .filter(|entry| !coverage.covers(entry))
             .collect()
     };
     let keys = key_root(&app)?;
@@ -1082,6 +1124,9 @@ pub struct HubOfferPreview {
     /// Whether the QR carried a relay address. Without one this phone only
     /// reaches the computer on the same network.
     pub relay_offered: bool,
+    /// For a full Host's own hub (#2247), the account the phone reaches
+    /// there, which the confirm screen names. None for a computer.
+    pub account: Option<dure_hub_protocol::offer::HostMachine>,
 }
 
 #[tauri::command]
@@ -1095,6 +1140,7 @@ fn hub_preview(scanned: String) -> Result<HubOfferPreview, CommandError> {
         endpoint: offer.endpoint,
         fingerprint: offer.fingerprint,
         relay_offered: offer.relay_endpoint.is_some(),
+        account: offer.host.machine,
     })
 }
 
@@ -1131,8 +1177,12 @@ async fn hub_probe(
     })??;
 
     let mut probe = remember_layout(&app, probe, generation);
-    app.state::<census::HubCoverage>()
-        .answered(&probe.id, asked, probe.covered.clone());
+    app.state::<census::HubCoverage>().answered(
+        &probe.id,
+        asked,
+        probe.covered.clone(),
+        probe.account.as_ref(),
+    );
     if let Some(payload) = direct_pairing_payload {
         let attempt = PairFromScanAttempt {
             scanned: payload,
@@ -1160,7 +1210,7 @@ async fn hub_open(app: AppHandle, id: String) -> Result<HubProbe, CommandError> 
     // not answer leaves its servers to the census ([`census::HubCoverage`]).
     let coverage = app.state::<census::HubCoverage>();
     match &opened {
-        Ok(probe) => coverage.answered(&id, asked, probe.covered.clone()),
+        Ok(probe) => coverage.answered(&id, asked, probe.covered.clone(), probe.account.as_ref()),
         Err(_) => coverage.failed(&id, asked),
     }
     opened
@@ -1220,9 +1270,13 @@ pub(crate) fn remember_push_registration(
     let Ok(mut document) = hub_store::load(&path) else {
         return;
     };
-    if hub_store::learn_push_registration(&mut document, &probe.id, probe.push_registration) {
+    let learned = hub_store::Learned {
+        push_registration: probe.push_registration,
+        device_id: &probe.device_id,
+    };
+    if hub_store::learn(&mut document, &probe.id, learned) {
         if let Err(error) = hub_store::save(&path, &document) {
-            eprintln!("Could not remember a computer's push registration: {error}");
+            eprintln!("Could not remember what a computer said of this phone: {error}");
         }
     }
 }
@@ -2676,6 +2730,7 @@ fn hub_list(app: AppHandle) -> Result<Vec<HubRow>, CommandError> {
             box_label: entry.box_label,
             endpoint: entry.endpoint,
             relay_offered: entry.relay_endpoint.is_some(),
+            account: entry.account,
         })
         .collect())
 }
@@ -2748,8 +2803,9 @@ fn connect_to(entry: &hub_store::HubEntry) -> Result<HubProbe, CommandError> {
         _ => None,
     };
     hub_client::fetch_catalog(&entry.endpoint, relay, &entry.fingerprint, &entry.token)
-        .map(|(ack, catalog)| {
-            describe(
+        .map(|(ack, catalog)| HubProbe {
+            account: entry.account.clone(),
+            ..describe(
                 &entry.id,
                 &entry.box_label,
                 entry.relay_endpoint.is_some(),
@@ -2779,6 +2835,8 @@ fn describe(
     HubProbe {
         id: id.to_string(),
         box_label: box_label.to_string(),
+        device_id: ack.device_id,
+        account: None,
         device_label: ack.device_label,
         relay_offered,
         sessions: catalog
@@ -2817,6 +2875,8 @@ fn describe(
                 approval_answer: entry.approval_answer,
                 prompt_while_working: entry.prompt_while_working,
                 prompt_images: entry.prompt_images,
+                paste_images: entry.paste_images,
+                last_conversation: entry.last_conversation,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -2909,6 +2969,8 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         approval_answer: false,
         prompt_while_working: false,
         prompt_images: false,
+        paste_images: false,
+        last_conversation: false,
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -2919,13 +2981,18 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
 }
 
 /// 목록 화면이 그리는 한 줄. **토큰도 지문도 나가지 않는다** — 화면이 쓸 일이
-/// 없고, 나가지 않는 것이 나가는 것보다 언제나 되돌리기 쉽다.
+/// 없고, 나가지 않는 것이 나가는 것보다 언제나 되돌리기 쉽다. A full Host's
+/// own hub's account does, with its host keys' fingerprints, as a server's
+/// host key does: the screen tells that account's rows by them.
 #[derive(Debug, Serialize)]
 pub struct HubRow {
     pub id: String,
     pub box_label: String,
     pub endpoint: String,
     pub relay_offered: bool,
+    /// For a full Host's own hub (#2247), the account it runs as, from its
+    /// code: which rows are that account's. None for a computer.
+    pub account: Option<dure_hub_protocol::offer::HostMachine>,
 }
 
 /// 폰 화면이 그리는 것.
@@ -2968,6 +3035,14 @@ pub struct HubProbe {
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
+    /// The device the computer knows this phone by, from its acknowledgement,
+    /// for [`remember_push_registration`]. The screen has no use for it.
+    #[serde(skip)]
+    pub device_id: String,
+    /// The account a full Host's own hub runs as, for
+    /// [`census::HubCoverage`]. The screen has it from the hub list.
+    #[serde(skip)]
+    pub account: Option<dure_hub_protocol::offer::HostMachine>,
     /// The boxes this computer listed sessions for, for
     /// [`census::HubCoverage`]. The screen has no use for it.
     #[serde(skip)]
@@ -3050,6 +3125,16 @@ pub struct HubProbeSession {
     /// (`HubCatalogEntry::prompt_images`, `AgentPromptV2`). False from an
     /// older computer and for every row it does not offer them for.
     pub prompt_images: bool,
+    /// The computer saves a picture pasted into this session's terminal
+    /// itself (`HubCatalogEntry::paste_images`, `StageSessionFileV2`). False
+    /// from an older computer, for a remote box's session and for a
+    /// chat-owned agent, which has no terminal.
+    pub paste_images: bool,
+    /// The session's Host ended, and the computer reads its agent's last
+    /// conversation, read only (`HubCatalogEntry::last_conversation`): the
+    /// row opens on that chat. False from an older computer, for a remote
+    /// box's session and for a chat-owned agent.
+    pub last_conversation: bool,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3370,6 +3455,7 @@ pub fn run() {
             discover_sessions,
             resolve_session_successor,
             ssh_conversation_transcript,
+            ssh_conversation_follow,
             ssh_conversation_images,
             ssh_agent_prompt,
             resolve_hub_session_successor,
@@ -3388,7 +3474,8 @@ pub fn run() {
             ssh_create_session,
             clipboard::read_terminal_clipboard,
             hub_file_diff,
-            hub_session_file::hub_stage_session_file,
+            session_paste::hub_stage_session_file,
+            session_paste::ssh_stage_session_file,
             hub_conversation::hub_conversation_transcript,
             hub_conversation::hub_agent_prompt,
             hub_conversation::hub_agent_background_work,
@@ -3629,6 +3716,8 @@ mod tests {
                 conversation_watch: false,
                 prompt_while_working: true,
                 prompt_images: true,
+                paste_images: true,
+                last_conversation: true,
                 failure: Some(failure.clone()),
                 box_id: "this-laptop".into(),
                 box_label: "Laptop".into(),
@@ -3665,6 +3754,10 @@ mod tests {
         assert!(!chat.prompt_while_working);
         assert!(session.prompt_images);
         assert!(!chat.prompt_images);
+        assert!(session.paste_images);
+        assert!(!chat.paste_images);
+        assert!(session.last_conversation);
+        assert!(!chat.last_conversation);
         let value = serde_json::to_value(session).expect("serializes");
         assert_eq!(value["presentation"]["agentId"], "agent-worker");
         assert_eq!(value["presentation"]["managerAgentId"], "agent-lead");

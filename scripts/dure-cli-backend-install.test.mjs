@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import {
   createReadStream,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   HOST_FACTS_SCRIPT,
@@ -27,6 +29,7 @@ import {
   updateSshBackend,
 } from "../cli/lib/backend-install.mjs";
 import {
+  backendProfileAddErrorReport,
   formatBackendProfileRepinReport,
   repinSshBackendProfile,
 } from "../cli/lib/backend-profile-add.mjs";
@@ -39,8 +42,10 @@ import {
   debInstalledSizeKiB,
 } from "../cli/lib/deb-archive.mjs";
 import {
+  BACKEND_PAYLOAD_ROOT,
   LINUX_DEB_DURE_CLI_PAYLOAD,
   RELEASE_REPOSITORY,
+  linuxBackendPayload,
   linuxDebPackage,
 } from "../cli/lib/release-assets.mjs";
 import { downloadVerifiedReleaseAsset } from "../cli/lib/release-download.mjs";
@@ -48,14 +53,20 @@ import {
   DURE_UPDATER_PUBLIC_KEY,
   verifyUpdaterSignature,
 } from "../cli/lib/updater-signature.mjs";
-import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
 import {
+  LINUX_BACKEND_PAYLOAD_ROOT,
+  LINUX_BACKEND_PAYLOADS,
   RELEASE_REPOSITORY as PUBLISHED_REPOSITORY,
   verifyUpdaterSignature as verifyPublishedSignature,
 } from "./lib/public-release-contract.mjs";
+import { LINUX_UPDATER_PACKAGES } from "./lib/beta-release-metadata.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 const VERSION = "0.2.88";
+const PAYLOAD = `Dure_backend_${VERSION}_linux_x86_64.tar.gz`;
+/** The backend's instance: its data scope, as `backend.scope` answers it. */
+const INSTANCE = `backend-scope-${"a1".repeat(24)}`;
+// What a release from before the backend payloads has instead.
 const DEB = `Dure_${VERSION}_amd64.deb`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
 const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
@@ -68,7 +79,8 @@ const TRUSTED_KEY = {
 const HOST = { id: "host-vm1", name: "VM", host: "vm.example.test", port: 22, user: "dure", auth: "auto" };
 const BUILD_ID = "0.2.88+8c934ba45c70709e";
 const INSTALL_ROOT = "/home/dure/.local/share/hebbian-ide-cli";
-const INSTALLED_KIB = 1000;
+const PAYLOAD_KIB = 1000;
+const INSTALLED_KIB = 1024;
 const SOURCE_BUILD_GUIDE = "https://docs.dureai.dev/en/cli-and-automation#add-a-remote-backend";
 
 const roots = [];
@@ -80,6 +92,11 @@ function scratch(prefix) {
   const root = mkdtempSync(join(tmpdir(), prefix));
   roots.push(root);
   return root;
+}
+
+/** A backend payload: one gzip member that unpacks to `kib` KiB. */
+function payloadArchive(kib = PAYLOAD_KIB) {
+  return gzipSync(Buffer.alloc(kib * 1024, 7));
 }
 
 /** One `ar` member: a 60-byte header and the data, padded to an even length. */
@@ -107,6 +124,7 @@ function controlArchive(installedSizeKiB, md5sumsBytes = 0) {
   return readFileSync(archive);
 }
 
+/** A Debian package, as a release from before the backend payloads has. */
 function debPackage(
   data,
   { dataName = "data.tar.gz", installedSizeKiB = INSTALLED_KIB, md5sumsBytes = 0 } = {},
@@ -138,10 +156,12 @@ function releaseKey() {
   return { key, signFor };
 }
 
-/** A GitHub that publishes one release with the package and its signature.
- * With `ranges`, the package's server answers a range request with that
- * range alone, as GitHub's does; `ranged` lists each range asked for. */
-function releaseServer({ bytes, signature, digest, status = 200, draft = false, ranges = false }) {
+/** A GitHub that publishes one release with one asset, by default the backend
+ * payload, and its signature; a release from before the payloads has its
+ * Debian package (`name: DEB`) instead. The asset's server answers a range
+ * request with that range alone, as GitHub's does, unless `ranges` is false;
+ * `ranged` lists each range asked for. */
+function releaseServer({ bytes, signature, digest, status = 200, draft = false, ranges = true, name = PAYLOAD }) {
   const ranged = [];
   const fetchImpl = async (url, init) => {
     if (url === `https://api.github.com/repos/hebbianai/dure/releases/tags/v${VERSION}`) {
@@ -149,20 +169,23 @@ function releaseServer({ bytes, signature, digest, status = 200, draft = false, 
       return Response.json({
         draft,
         assets: [
-          { name: DEB, size: bytes.length, digest: `sha256:${digest ?? createHash("sha256").update(bytes).digest("hex")}` },
-          { name: `${DEB}.sig`, size: signature.length, digest: "sha256:0" },
+          { name, size: bytes.length, digest: `sha256:${digest ?? createHash("sha256").update(bytes).digest("hex")}` },
+          { name: `${name}.sig`, size: signature.length, digest: "sha256:0" },
         ],
       });
     }
     const base = `https://github.com/hebbianai/dure/releases/download/v${VERSION}/`;
-    if (url === `${base}${DEB}`) {
-      const range = /^bytes=0-(\d+)$/.exec(init?.headers?.Range ?? "");
+    if (url === `${base}${name}`) {
+      const range = /^bytes=(\d+)-(\d+)$/.exec(init?.headers?.Range ?? "");
       if (range) ranged.push(init.headers.Range);
-      return ranges && range
-        ? new Response(bytes.subarray(0, Number(range[1]) + 1), { status: 206 })
-        : new Response(bytes);
+      if (!ranges || !range) return new Response(bytes);
+      const [start, end] = [Number(range[1]), Number(range[2])];
+      return new Response(bytes.subarray(start, end + 1), {
+        status: 206,
+        headers: { "Content-Range": `bytes ${start}-${end}/${bytes.length}` },
+      });
     }
-    if (url === `${base}${DEB}.sig`) return new Response(signature);
+    if (url === `${base}${name}.sig`) return new Response(signature);
     return new Response("missing", { status: 404 });
   };
   return { fetchImpl, ranged };
@@ -183,34 +206,42 @@ describe("the installer's fixed parts", () => {
     expect(DURE_UPDATER_PUBLIC_KEY).toBe(config.plugins.updater.pubkey);
   });
 
-  it("downloads the packages the release scripts publish, from the same repository", () => {
+  it("downloads the backend payloads the release scripts publish, from the same repository", () => {
     for (const arch of ["x86_64", "aarch64"]) {
-      const published = LINUX_UPDATER_PACKAGES.find((entry) => entry.platform === `linux-${arch}-deb`);
-      expect(linuxDebPackage(arch, VERSION)).toBe(published.file(VERSION));
+      const published = LINUX_BACKEND_PAYLOADS.find((entry) => entry.arch === arch);
+      expect(linuxBackendPayload(arch, VERSION)).toBe(published.file(VERSION));
     }
-    expect(linuxDebPackage("riscv64", VERSION)).toBeNull();
+    expect(LINUX_BACKEND_PAYLOADS).toHaveLength(2);
+    expect(linuxBackendPayload("riscv64", VERSION)).toBeNull();
     expect(RELEASE_REPOSITORY).toBe(PUBLISHED_REPOSITORY);
   });
 
   it("accepts and refuses exactly the signatures the release scripts do", () => {
     const root = scratch("dure-signature-");
-    const file = join(root, DEB);
-    writeFileSync(file, "package bytes");
+    const file = join(root, PAYLOAD);
+    writeFileSync(file, "payload bytes");
     const { key, signFor } = releaseKey();
-    const signature = signFor(readFileSync(file), DEB);
+    const signature = signFor(readFileSync(file), PAYLOAD);
     const otherKey = releaseKey().key;
     for (const verifyWith of [verifyUpdaterSignature, verifyPublishedSignature]) {
       expect(() => verifyWith(file, key, signature)).not.toThrow();
       expect(() => verifyWith(file, otherKey, signature)).toThrow("release_updater_signature_invalid");
     }
-    expect(verifyUpdaterSignature(file, key, signature)).toEqual({ timestamp: "1", file: DEB });
+    expect(verifyUpdaterSignature(file, key, signature)).toEqual({ timestamp: "1", file: PAYLOAD });
   });
 
-  it("looks for the CLI payload where Linux packaging puts it", () => {
+  it("unpacks the payload's top entry that Linux packaging writes", () => {
+    expect(BACKEND_PAYLOAD_ROOT).toBe(LINUX_BACKEND_PAYLOAD_ROOT);
+  });
+
+  it("falls back to the Debian packages the release scripts publish, and the payload's place in them", () => {
+    for (const arch of ["x86_64", "aarch64"]) {
+      const published = LINUX_UPDATER_PACKAGES.find((entry) => entry.platform === `linux-${arch}-deb`);
+      expect(linuxDebPackage(arch, VERSION)).toBe(published.file(VERSION));
+    }
+    expect(linuxDebPackage("riscv64", VERSION)).toBeNull();
     const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-    const packaging = readFileSync(new URL("./linux-release-packages.mjs", import.meta.url), "utf8");
-    expect(packaging).toContain('const DURE_CLI = "resources/dure-cli";');
-    expect(LINUX_DEB_DURE_CLI_PAYLOAD).toBe(`usr/lib/${config.productName}/resources/dure-cli`);
+    expect(LINUX_DEB_DURE_CLI_PAYLOAD).toBe(`usr/lib/${config.productName}/resources/${LINUX_BACKEND_PAYLOAD_ROOT}`);
   });
 });
 
@@ -236,34 +267,43 @@ describe("Debian package data", () => {
     expect(() => debDataArchive(join(root, "xz.deb"))).toThrow("deb_archive_compression_unsupported");
     expect(() => debDataArchive(join(root, "text.deb"))).toThrow("deb_archive_invalid");
   });
+
+  it("finds the control member in a package's head the way the whole package reads", () => {
+    const bytes = debPackage(randomBytes(200 * 1024), { installedSizeKiB: 4321 });
+    expect(debInstalledSizeFromHead(bytes.subarray(0, 64 * 1024))).toEqual({ sizeKiB: 4321 });
+    expect(debInstalledSizeFromHead(bytes.subarray(0, 100))).toEqual({
+      needBytes: expect.any(Number),
+    });
+    expect(() => debInstalledSizeFromHead(Buffer.from("not a package"))).toThrow(
+      "deb_archive_invalid",
+    );
+  });
 });
 
 describe("streaming to the host", () => {
-  it("sends exactly the file range on the command's stdin", async () => {
+  it("sends exactly the payload's bytes on the command's stdin", async () => {
     const root = scratch("dure-ssh-stream-");
-    const file = join(root, DEB);
-    const bytes = debPackage(Buffer.alloc(300_000, 7));
+    const file = join(root, PAYLOAD);
+    const bytes = payloadArchive(300);
     writeFileSync(file, bytes);
-    const { offset, size } = debDataArchive(file);
 
-    const exchange = await exchangeSshStdio(
-      ["cat"],
-      createReadStream(file, { start: offset, end: offset + size - 1 }),
-      { deadlineMs: 10_000, maxResponseBytes: 1024 * 1024 },
-    );
+    const exchange = await exchangeSshStdio(["cat"], createReadStream(file), {
+      deadlineMs: 10_000,
+      maxResponseBytes: 1024 * 1024,
+    });
 
     expect(exchange.kind).toBe("success");
-    expect(exchange.stdout).toEqual(bytes.subarray(offset, offset + size));
+    expect(exchange.stdout).toEqual(bytes);
   });
 });
 
 describe("verified release download", () => {
-  const bytes = debPackage(Buffer.from("payload"));
+  const bytes = payloadArchive(1);
 
   function download(server, key) {
     return downloadVerifiedReleaseAsset({
       version: VERSION,
-      name: DEB,
+      name: PAYLOAD,
       directory: scratch("dure-release-"),
       fetchImpl: server.fetchImpl,
       publicKey: key,
@@ -272,7 +312,7 @@ describe("verified release download", () => {
 
   it("keeps a package whose digest and signature both match", async () => {
     const { key, signFor } = releaseKey();
-    const asset = await download(releaseServer({ bytes, signature: signFor(bytes, DEB) }), key);
+    const asset = await download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) }), key);
 
     expect(readFileSync(asset.file)).toEqual(bytes);
     expect(asset.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
@@ -281,7 +321,7 @@ describe("verified release download", () => {
   it("refuses bytes the release did not record", async () => {
     const { key, signFor } = releaseKey();
     const error = await refusal(
-      download(releaseServer({ bytes, signature: signFor(bytes, DEB), digest: "0".repeat(64) }), key),
+      download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), digest: "0".repeat(64) }), key),
     );
     expect(error.code).toBe("release_asset_mismatch");
   });
@@ -289,9 +329,9 @@ describe("verified release download", () => {
   it("refuses a signature by another key or for another file", async () => {
     const { key, signFor } = releaseKey();
     const other = releaseKey();
-    const otherKey = await refusal(download(releaseServer({ bytes, signature: other.signFor(bytes, DEB) }), key));
+    const otherKey = await refusal(download(releaseServer({ bytes, signature: other.signFor(bytes, PAYLOAD) }), key));
     const otherFile = await refusal(
-      download(releaseServer({ bytes, signature: signFor(bytes, `Dure_${VERSION}_arm64.deb`) }), key),
+      download(releaseServer({ bytes, signature: signFor(bytes, `Dure_backend_${VERSION}_linux_aarch64.tar.gz`) }), key),
     );
 
     expect(otherKey.code).toBe("release_signature_invalid");
@@ -301,7 +341,7 @@ describe("verified release download", () => {
 
   it("stops reading a signature that is far larger than any signature", async () => {
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
     const oversized = async (url) =>
       url.endsWith(".sig") ? new Response(Buffer.alloc(1024 * 1024, 65)) : server.fetchImpl(url);
 
@@ -313,8 +353,8 @@ describe("verified release download", () => {
 
   it("says when this version has no published release", async () => {
     const { key, signFor } = releaseKey();
-    const missing = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), status: 404 }), key));
-    const draft = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, DEB), draft: true }), key));
+    const missing = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), status: 404 }), key));
+    const draft = await refusal(download(releaseServer({ bytes, signature: signFor(bytes, PAYLOAD), draft: true }), key));
 
     expect(missing.code).toBe("release_unavailable");
     expect(draft.code).toBe("release_unavailable");
@@ -432,23 +472,28 @@ function linuxHost({
   readiness = () => success(readinessOutput()),
   lingering = () => success("Linger=yes\n"),
   backendId = "dure-local",
+  instanceId = INSTANCE,
+  release = VERSION,
 } = {}) {
   const calls = [];
   const streamed = [];
   const knownHosts = [];
   const tokens = [];
+  const roots = [];
   const downgrades = [];
-  const sshExchange = async (argv, input) => {
+  const deadlines = {};
+  const sshExchange = async (argv, input, options) => {
     const command = argv.at(-1);
     const file = argv.find((arg) => arg.startsWith("UserKnownHostsFile="))?.slice(19);
     knownHosts.push(file === undefined ? null : readFileSync(file, "utf8"));
-    // The install names its run, then whether it may downgrade; the rollback
-    // and the check that follow must name the same run.
-    const [, token, downgrade] =
-      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32})( allow-downgrade)?$/s.exec(command) ?? [];
+    // The install names its run, the payload's tar entry, then whether it may
+    // downgrade; the rollback and the check that follow must name the same run.
+    const [, token, root, downgrade] =
+      /^\/bin\/sh -c '.*' dure-backend-install ([0-9a-f]{32}) (\S+)( allow-downgrade)?$/s.exec(command) ?? [];
     const allowDowngrade = downgrade !== undefined;
-    if (token !== undefined && command === hostInstallCommand(token, { allowDowngrade })) {
+    if (token !== undefined && command === hostInstallCommand(token, { root, allowDowngrade })) {
       tokens.push(token);
+      roots.push(root);
       downgrades.push(allowDowngrade);
       calls.push("install");
       const chunks = [];
@@ -471,8 +516,14 @@ function linuxHost({
       calls.push("descriptor");
       return success(json({ backendId, generation: GENERATION, socketPath: SOCKET_PATH }));
     }
-    calls.push("ping");
     const request = JSON.parse(input.toString("utf8"));
+    calls.push(request.operation === "backend.ping" ? "ping" : request.operation);
+    deadlines[request.operation] = options?.deadlineMs;
+    // A pin asks the backend it pinned for its instance and its release.
+    const results = {
+      "backend.scope": { schemaVersion: 1, scopeId: instanceId },
+      "backend.release": { schemaVersion: 1, version: release },
+    };
     return success(
       json({
         schemaVersion: 1,
@@ -486,21 +537,23 @@ function linuxHost({
           capabilities: CAPABILITIES,
           observedAtMs: Date.now(),
         },
-        result: { schemaVersion: 1, status: "ready" },
+        result: results[request.operation] ?? { schemaVersion: 1, status: "ready" },
       }),
     );
   };
-  return { calls, streamed, knownHosts, downgrades, sshExchange };
+  return { calls, streamed, knownHosts, roots, downgrades, deadlines, sshExchange };
 }
 
 describe("dure backend install", () => {
-  const data = Buffer.from("the package's data.tar.gz");
-  const bytes = debPackage(data);
+  const bytes = payloadArchive();
 
   const TRUSTED = { ...HOST, trust: { state: "trusted", keys: [TRUSTED_KEY] } };
   const UNTRUSTED = { ...HOST, trust: { state: "untrusted", advice: "Dure stopped trusting its key." } };
 
-  function machine(host, { fetchImpl, signer, allowDowngrade, lookupHost = async () => TRUSTED } = {}) {
+  function machine(
+    host,
+    { fetchImpl, signer, publicKey, allowDowngrade, lookupHost = async () => TRUSTED, release } = {},
+  ) {
     const root = scratch("dure-backend-install-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -512,47 +565,57 @@ describe("dure backend install", () => {
       { mode: 0o600 },
     );
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: (signer ?? signFor)(bytes, DEB) });
+    const published = release ?? { bytes, name: PAYLOAD };
+    const server = releaseServer({
+      ...published,
+      signature: (signer ?? signFor)(published.bytes, published.name),
+    });
     const environment = { DURE_HOME: root };
     const temporaryRoot = scratch("dure-backend-install-download-");
     const requests = [];
+    const given = {
+      environment,
+      loadCatalog: async () => loadBackendProfiles({ environment }),
+      lookupHost,
+      pinHostKeys: async () => null,
+      sshExchange: host.sshExchange,
+      packageVersion: VERSION,
+      allowDowngrade,
+      fetchImpl: async (url, init) => {
+        requests.push(url);
+        return (fetchImpl ?? server.fetchImpl)(url, init);
+      },
+      publicKey: publicKey ?? key,
+      temporaryRoot,
+    };
     return {
       requests,
       temporaryRoot,
       profiles: () => loadBackendProfiles({ environment }).profiles.map((profile) => profile.id),
-      run: () =>
-        installSshBackend(
-          { profileId: "vm-1", hostId: HOST.id },
-          {
-            environment,
-            loadCatalog: async () => loadBackendProfiles({ environment }),
-            lookupHost,
-            sshExchange: host.sshExchange,
-            packageVersion: VERSION,
-            allowDowngrade,
-            fetchImpl: async (url) => {
-              requests.push(url);
-              return (fetchImpl ?? server.fetchImpl)(url);
-            },
-            publicKey: key,
-            temporaryRoot,
-          },
-        ),
+      // The app SSH Host each profile is the backend of, or null before any.
+      hostLinks: () => {
+        const path = join(root, "backend-hosts.json");
+        return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).links : null;
+      },
+      run: () => installSshBackend({ profileId: "vm-1", hostId: HOST.id }, given),
+      // `dure backend check` on the same computer, host and release.
+      check: () => checkSshBackendInstall({ profileId: "vm-1", hostId: HOST.id }, given),
     };
   }
 
   it("reads the host, installs this release, pins it, then reports what is not ready yet", async () => {
     const host = linuxHost();
-    const { run, profiles, temporaryRoot } = machine(host);
+    const { run, profiles, hostLinks, temporaryRoot } = machine(host);
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
-    expect(host.streamed).toEqual([data]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
+    expect(host.streamed).toEqual([bytes]);
+    expect(host.roots).toEqual([BACKEND_PAYLOAD_ROOT]);
     expect(report).toMatchObject({
       kind: "dure.backend.install",
       hostId: HOST.id,
-      release: { version: VERSION, package: DEB },
+      release: { version: VERSION, package: PAYLOAD },
       previousRelease: null,
       cli: { buildId: BUILD_ID },
       profile: { id: "vm-1", expected: { generation: GENERATION } },
@@ -584,6 +647,8 @@ describe("dure backend install", () => {
         "(see dure accounts help).",
     );
     expect(profiles()).toEqual(["other", "vm-1"]);
+    // With the instance and release it pinned, for an automatic re-pin.
+    expect(hostLinks()).toEqual([{ profileId: "vm-1", hostId: HOST.id, generation: GENERATION, instanceId: INSTANCE, release: VERSION }]);
     expect(readdirSync(temporaryRoot)).toEqual([]);
   });
 
@@ -667,14 +732,101 @@ describe("dure backend install", () => {
   });
 
   it("refuses a host without room for the release before streaming it", async () => {
-    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(PAYLOAD_KIB) }) });
     const { run } = machine(host);
 
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_disk_insufficient");
-    expect(error.message).toContain("installing needs 2 MB");
+    // Twice the payload's 1000 KiB, and 64 MiB for the backend's own files.
+    expect(error.message).toContain("installing needs 66 MB");
     expect(error.message).toContain(SOURCE_BUILD_GUIDE);
+    expect(host.calls).toEqual(["facts"]);
+  });
+
+  it("asks for the room dure backend check says it needs, so the check says yes exactly when it installs", async () => {
+    // A payload that unpacks to one byte over 1000 KiB, so rounding counts.
+    const payload = gzipSync(Buffer.alloc(PAYLOAD_KIB * 1024 + 1, 7));
+    for (const { release, neededKiB } of [
+      // Twice the payload's 1001 KiB, and 64 MiB for the backend's own files.
+      { release: { bytes: payload, name: PAYLOAD }, neededKiB: 2 * (PAYLOAD_KIB + 1) + 64 * 1024 },
+      // A release from before the payloads: twice its package's installed size.
+      { release: { bytes: debPackage(payloadArchive(10)), name: DEB }, neededKiB: 2 * INSTALLED_KIB },
+    ]) {
+      for (const freeKiB of [neededKiB - 1, neededKiB]) {
+        const host = linuxHost({ facts: factsOutput({ freeKiB: String(freeKiB) }) });
+        const { run, check } = machine(host, { release });
+
+        const checked = await check();
+
+        expect(checked.release.package).toBe(release.name);
+        expect(checked.space).toEqual({ neededBytes: neededKiB * 1024, freeBytes: freeKiB * 1024 });
+        if (freeKiB < neededKiB) {
+          const error = await refusal(run());
+          expect(checked.refusal).toEqual({ code: error.code, message: error.message });
+          expect(error.code).toBe("backend_install_disk_insufficient");
+          expect(host.calls).toEqual(["facts", "facts"]);
+        } else {
+          expect(checked.refusal).toBeNull();
+          expect(await run()).toMatchObject({ kind: "dure.backend.install", release: checked.release });
+        }
+      }
+    }
+  });
+
+  it("installs a release from before the backend payloads from its Debian package", async () => {
+    const data = payloadArchive(10);
+    const host = linuxHost();
+    const { run, requests } = machine(host, { release: { bytes: debPackage(data), name: DEB } });
+
+    const report = await run();
+
+    expect(report.release).toMatchObject({ version: VERSION, package: DEB });
+    // Only the package's data member goes, unpacked where the package keeps the payload.
+    expect(host.streamed).toEqual([data]);
+    expect(host.roots).toEqual([`./${LINUX_DEB_DURE_CLI_PAYLOAD}`]);
+    expect(requests.filter((url) => url.includes("/releases/download/")).sort()).toEqual([
+      `https://github.com/hebbianai/dure/releases/download/v${VERSION}/${DEB}`,
+      `https://github.com/hebbianai/dure/releases/download/v${VERSION}/${DEB}.sig`,
+    ]);
+  });
+
+  it("refuses a payload whose trailer can't give its unpacked size, before streaming it", async () => {
+    for (const [bytes, detail, checked] of [
+      // Bytes that don't compress: the trailer records less than the archive,
+      // as a size cut by its 4 GiB modulo would. The check refuses it too.
+      [gzipSync(randomBytes(64 * 1024)), "so its unpacked size is unknown", "refused"],
+      // Two gzip members, which the release never writes: the last trailer
+      // gives the last member's size only. The check reads that trailer alone.
+      [Buffer.concat([payloadArchive(), payloadArchive(2)]), "it is not one gzip member", "cannot tell"],
+    ]) {
+      const host = linuxHost();
+      const { run, check } = machine(host, { release: { bytes, name: PAYLOAD } });
+
+      const error = await refusal(run());
+
+      expect(error.code).toBe("backend_install_package_unreadable");
+      expect(error.message).toContain(detail);
+      expect(host.calls).toEqual(["facts"]);
+      if (checked === "refused") {
+        expect((await refusal(check())).code).toBe("backend_install_package_unreadable");
+      }
+    }
+  });
+
+  it("refuses a payload that is not a gzip archive before streaming it", async () => {
+    const host = linuxHost();
+    const text = Buffer.from("a signed asset that is not an archive");
+    const { key, signFor } = releaseKey();
+    const { run } = machine(host, {
+      fetchImpl: releaseServer({ bytes: text, signature: signFor(text, PAYLOAD) }).fetchImpl,
+      publicKey: key,
+    });
+
+    const error = await refusal(run());
+
+    expect(error.code).toBe("backend_install_package_unreadable");
+    expect(error.message).toContain("not a gzip archive");
     expect(host.calls).toEqual(["facts"]);
   });
 
@@ -684,8 +836,17 @@ describe("dure backend install", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "lingering", "install", "descriptor", "ping", "readiness"]);
-    expect(host.streamed).toEqual([data]);
+    expect(host.calls).toEqual([
+      "facts",
+      "lingering",
+      "install",
+      "descriptor",
+      "ping",
+      "backend.scope",
+      "backend.release",
+      "readiness",
+    ]);
+    expect(host.streamed).toEqual([bytes]);
     expect(report.profile.expected.generation).toBe(GENERATION);
     expect(profiles()).toEqual(["other", "vm-1"]);
   });
@@ -696,7 +857,7 @@ describe("dure backend install", () => {
 
     await machine(host).run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
   });
 
   it("installs nothing on a host that ends the user's processes at logout and won't let the user linger", async () => {
@@ -749,7 +910,7 @@ describe("dure backend install", () => {
         ),
       }),
     });
-    const { run, profiles } = machine(host);
+    const { run, profiles, hostLinks } = machine(host);
 
     const error = await refusal(run());
 
@@ -758,6 +919,7 @@ describe("dure backend install", () => {
     expect(error.message).toContain("The host's previous Dure commands were restored.");
     expect(host.calls).toEqual(["facts", "install", "rollback"]);
     expect(profiles()).toEqual(["other"]);
+    expect(hostLinks()).toBeNull();
   });
 
   it("does not roll back a failure before anything was replaced", async () => {
@@ -842,7 +1004,7 @@ describe("dure backend install", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping"]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release"]);
     expect(report.readiness).toEqual({
       checked: false,
       missing: [],
@@ -864,11 +1026,11 @@ describe("dure backend install", () => {
 
 describe("progress with --json", () => {
   it("is one JSON line per stage, the package named while it downloads", () => {
-    expect(backendSetupProgress({ stage: "download", name: DEB })).toEqual({
+    expect(backendSetupProgress({ stage: "download", name: PAYLOAD })).toEqual({
       schemaVersion: 1,
       kind: "dure.backend.install.progress",
       stage: "download",
-      name: DEB,
+      name: PAYLOAD,
     });
     expect(JSON.stringify(backendSetupProgress({ stage: "check" }))).toBe(
       '{"schemaVersion":1,"kind":"dure.backend.install.progress","stage":"check"}',
@@ -879,9 +1041,10 @@ describe("progress with --json", () => {
 const OLD_GENERATION = "local-v1-ffffffffffffffffffffffffffffffff";
 const PINNED_KEY = "[vm.example.test]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n";
 
-/** A computer with profile vm-1, pinned to the backend the host ran before,
- * with its own known_hosts file. */
-function computer({ profile = {} } = {}) {
+/** A computer whose profile vm-1 pins, with its own known_hosts file, the
+ * backend the host ran before; with `link`, the profile is that Host's
+ * backend, and its link holds `link`. */
+function computer({ profile = {}, link } = {}) {
   const root = scratch("dure-backend-update-");
   const material = join(root, "backend-ssh");
   mkdirSync(material, { mode: 0o700 });
@@ -915,19 +1078,25 @@ function computer({ profile = {} } = {}) {
     })}\n`,
     { mode: 0o600 },
   );
+  if (link !== undefined) {
+    writeFileSync(
+      join(root, "backend-hosts.json"),
+      `${json({ schemaVersion: 1, kind: "dure.backend_hosts", links: [{ profileId: "vm-1", hostId: "vm-host", ...link }] })}\n`,
+      { mode: 0o600 },
+    );
+  }
   const environment = { DURE_HOME: root };
   return {
     environment,
     knownHostsPath,
+    link: () => JSON.parse(readFileSync(join(root, "backend-hosts.json"), "utf8")).links[0],
     profile: (id = "vm-1") =>
       loadBackendProfiles({ environment }).profiles.find((candidate) => candidate.id === id),
   };
 }
 
-describe("dure backend install --check", () => {
-  const bulky = randomBytes(200 * 1024);
-
-  function checker(host, { bytes = debPackage(bulky), ranges = true } = {}) {
+describe("dure backend check", () => {
+  function checker(host, { bytes = payloadArchive(), ranges = true, name = PAYLOAD } = {}) {
     const root = scratch("dure-backend-install-check-");
     writeFileSync(
       join(root, "backend-profiles.json"),
@@ -939,7 +1108,7 @@ describe("dure backend install --check", () => {
       { mode: 0o600 },
     );
     const environment = { DURE_HOME: root };
-    const server = releaseServer({ bytes, signature: "unused", ranges });
+    const server = releaseServer({ bytes, signature: "unused", ranges, name });
     const requests = [];
     return {
       server,
@@ -963,9 +1132,10 @@ describe("dure backend install --check", () => {
     };
   }
 
-  it("reads the host and the package's first bytes, and says the room the install needs", async () => {
+  it("reads the host and the payload's first two bytes and last four, and says the room the install needs", async () => {
     const host = linuxHost();
-    const { run, server, requests, entries } = checker(host);
+    const bytes = payloadArchive();
+    const { run, server, requests, entries } = checker(host, { bytes });
     const before = entries();
 
     const report = await run();
@@ -975,19 +1145,19 @@ describe("dure backend install --check", () => {
       apiVersion: "dure.backend-install/v1",
       kind: "dure.backend.install.check",
       hostId: HOST.id,
-      release: { version: VERSION, package: DEB },
-      space: { neededBytes: 2 * INSTALLED_KIB * 1024, freeBytes: 50000000 * 1024 },
+      release: { version: VERSION, package: PAYLOAD },
+      space: { neededBytes: (2 * PAYLOAD_KIB + 64 * 1024) * 1024, freeBytes: 50000000 * 1024 },
       stopsAtLogout: false,
       refusal: null,
     });
     // Nothing on the host changed, and nothing here was written.
     expect(host.calls).toEqual(["facts"]);
     expect(entries()).toEqual(before);
-    // Only the package's head was asked for, never the package whole.
-    expect(server.ranged).toEqual(["bytes=0-65535"]);
+    // Only the payload's gzip magic and trailer were asked for, never the payload whole.
+    expect(server.ranged).toEqual(["bytes=0-1", `bytes=${bytes.length - 4}-${bytes.length - 1}`]);
     expect(requests.filter((url) => url.endsWith(".sig"))).toEqual([]);
     expect(formatBackendInstallCheckReport(report)).toBe(
-      `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 2 MB there; 48829 MB free`,
+      `Dure ${VERSION} can be installed on SSH host ${HOST.id}\n  needs 66 MB there; 48829 MB free`,
     );
   });
 
@@ -1001,26 +1171,38 @@ describe("dure backend install --check", () => {
     expect(host.calls).toEqual(["facts"]);
     expect(formatBackendInstallCheckReport(report).split("\n")).toEqual([
       `Dure ${VERSION} can be installed on SSH host ${HOST.id}`,
-      "  needs 2 MB there; 48829 MB free",
+      "  needs 66 MB there; 48829 MB free",
       "  that host ends this user's processes at logout: the install first asks it to let this user linger, " +
         "which some hosts leave to an administrator (sudo loginctl enable-linger $USER)",
     ]);
   });
 
-  it("reads further when the control member ends past the first bytes", async () => {
-    const bytes = debPackage(bulky, { installedSizeKiB: 584 * 1024, md5sumsBytes: 100 * 1024 });
-    const { run, server } = checker(linuxHost(), { bytes });
+  it("fails as a failed download when the server sends the whole payload, not the range", async () => {
+    const { run } = checker(linuxHost(), { ranges: false });
+    const error = await refusal(run());
+    expect(error.code).toBe("release_download_failed");
+    expect(error.message).toContain("the server sent the whole asset, not the byte range asked for");
+  });
+
+  it("reads an older release's package head, and its installed size by the rule it always had", async () => {
+    const { run, server } = checker(linuxHost(), { bytes: debPackage(randomBytes(200 * 1024)), name: DEB });
+
+    const report = await run();
+
+    expect(report.release).toEqual({ version: VERSION, package: DEB });
+    expect(report.space.neededBytes).toBe(2 * INSTALLED_KIB * 1024);
+    expect(server.ranged).toEqual(["bytes=0-65535"]);
+  });
+
+  it("reads further in an older release's package when its control member ends past the first bytes", async () => {
+    const bytes = debPackage(randomBytes(200 * 1024), { installedSizeKiB: 584 * 1024, md5sumsBytes: 100 * 1024 });
+    const { run, server } = checker(linuxHost(), { bytes, name: DEB });
 
     const report = await run();
 
     expect(report.space.neededBytes).toBe(2 * 584 * 1024 * 1024);
     expect(server.ranged).toHaveLength(2);
     expect(server.ranged[1]).toMatch(/^bytes=0-1\d{5}$/);
-  });
-
-  it("reads the first bytes from a server that sends the whole package", async () => {
-    const { run } = checker(linuxHost(), { ranges: false });
-    expect((await run()).refusal).toBeNull();
   });
 
   it("makes the install's refusals before reading the release", async () => {
@@ -1043,25 +1225,29 @@ describe("dure backend install --check", () => {
   });
 
   it("says how much room is missing, with the numbers, by the install's own rule", async () => {
-    const host = linuxHost({ facts: factsOutput({ freeKiB: String(INSTALLED_KIB) }) });
+    const host = linuxHost({ facts: factsOutput({ freeKiB: String(PAYLOAD_KIB) }) });
     const { run } = checker(host);
 
     const report = await run();
 
     expect(report.space).toEqual({
-      neededBytes: 2 * INSTALLED_KIB * 1024,
-      freeBytes: INSTALLED_KIB * 1024,
+      neededBytes: (2 * PAYLOAD_KIB + 64 * 1024) * 1024,
+      freeBytes: PAYLOAD_KIB * 1024,
     });
     expect(report.refusal.code).toBe("backend_install_disk_insufficient");
-    expect(report.refusal.message).toContain("installing needs 2 MB");
+    expect(report.refusal.message).toContain("installing needs 66 MB");
     expect(formatBackendInstallCheckReport(report).split("\n")[0]).toBe(
       `Dure ${VERSION} can't be installed on SSH host ${HOST.id}: ${report.refusal.message}`,
     );
   });
 
-  it("reports a package it can't read as unreadable, and a missing one as missing", async () => {
-    const unreadable = checker(linuxHost(), { bytes: Buffer.alloc(70 * 1024, 1) });
-    expect((await refusal(unreadable.run())).code).toBe("backend_install_package_unreadable");
+  it("reports a payload that is not gzip as unreadable, and a missing one as missing", async () => {
+    for (const bytes of [Buffer.alloc(10, 1), Buffer.alloc(70 * 1024, 1)]) {
+      const unreadable = checker(linuxHost(), { bytes });
+      const error = await refusal(unreadable.run());
+      expect(error.code).toBe("backend_install_package_unreadable");
+      expect(error.message).toContain("not a gzip archive");
+    }
 
     const missing = checker(linuxHost());
     missing.server.fetchImpl = async () => Response.json({ draft: false, assets: [] });
@@ -1081,14 +1267,14 @@ describe("dure backend install --check", () => {
     expect(lookup.code).toBe("release_asset_missing");
   });
 
-  it("reports a connection that drops while it reads the package as a failed download", async () => {
+  it("reports a connection that drops while it reads the payload as a failed download", async () => {
     const { run, server } = checker(linuxHost());
     const fetchImpl = server.fetchImpl;
     server.fetchImpl = async (url, init) => {
-      if (!url.endsWith(DEB)) return fetchImpl(url, init);
+      if (!url.endsWith(PAYLOAD)) return fetchImpl(url, init);
       const body = new ReadableStream({
         start(controller) {
-          controller.enqueue(new Uint8Array(1000));
+          controller.enqueue(new Uint8Array(1));
           controller.error(new TypeError("terminated"));
         },
       });
@@ -1098,41 +1284,38 @@ describe("dure backend install --check", () => {
     expect((await refusal(run())).code).toBe("release_download_failed");
   });
 
-  it("takes a range only from the bytes it asked for", async () => {
-    const { run, server } = checker(linuxHost());
-    const fetchImpl = server.fetchImpl;
-    server.fetchImpl = async (url, init) =>
-      url.endsWith(DEB)
-        ? new Response(new Uint8Array(65536), {
-            status: 206,
-            headers: { "Content-Range": "bytes 65536-131071/204800" },
-          })
-        : fetchImpl(url, init);
+  it("takes a range only from the bytes it asked for, of the asset the release recorded", async () => {
+    for (const served of [
+      (start, end, size) => `bytes ${start + 2}-${end + 2}/${size}`,
+      // The same bytes of another asset, as when the release's was replaced meanwhile.
+      (start, end, size) => `bytes ${start}-${end}/${size + 1}`,
+    ]) {
+      const { run, server } = checker(linuxHost());
+      const fetchImpl = server.fetchImpl;
+      server.fetchImpl = async (url, init) => {
+        const response = await fetchImpl(url, init);
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get("content-range") ?? "");
+        if (range === null) return response;
+        const [start, end, size] = range.slice(1).map(Number);
+        return new Response(await response.arrayBuffer(), {
+          status: 206,
+          headers: { "Content-Range": served(start, end, size) },
+        });
+      };
 
-    expect((await refusal(run())).code).toBe("release_download_failed");
-  });
-
-  it("finds the control member in a package's head the way the whole package reads", () => {
-    const bytes = debPackage(bulky, { installedSizeKiB: 4321 });
-    expect(debInstalledSizeFromHead(bytes.subarray(0, 64 * 1024))).toEqual({ sizeKiB: 4321 });
-    expect(debInstalledSizeFromHead(bytes.subarray(0, 100))).toEqual({
-      needBytes: expect.any(Number),
-    });
-    expect(() => debInstalledSizeFromHead(Buffer.from("not a package"))).toThrow(
-      "deb_archive_invalid",
-    );
+      expect((await refusal(run())).code).toBe("release_download_failed");
+    }
   });
 });
 
 describe("dure backend update", () => {
-  const data = Buffer.from("the package's data.tar.gz");
-  const bytes = debPackage(data);
+  const bytes = payloadArchive();
 
   /** `computer()`, with `run` updating the host a profile reaches. */
   function updater(host, options) {
     const machine = computer(options);
     const { key, signFor } = releaseKey();
-    const server = releaseServer({ bytes, signature: signFor(bytes, DEB) });
+    const server = releaseServer({ bytes, signature: signFor(bytes, PAYLOAD) });
     return {
       ...machine,
       run: (profileId = "vm-1") =>
@@ -1158,8 +1341,8 @@ describe("dure backend update", () => {
 
     const report = await run();
 
-    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "readiness"]);
-    expect(host.streamed).toEqual([data]);
+    expect(host.calls).toEqual(["facts", "install", "descriptor", "ping", "backend.scope", "backend.release", "readiness"]);
+    expect(host.streamed).toEqual([bytes]);
     // Every connection checked the host key against that file's copy alone.
     expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
     expect(readFileSync(knownHostsPath, "utf8")).toBe(PINNED_KEY);
@@ -1168,7 +1351,7 @@ describe("dure backend update", () => {
       hostId: null,
       destination: "dure@vm.example.test:22",
       previousRelease: "0.2.80",
-      release: { version: VERSION, package: DEB },
+      release: { version: VERSION, package: PAYLOAD },
       replaced: true,
     });
     expect(profile().expected.generation).toBe(GENERATION);
@@ -1260,7 +1443,7 @@ describe("dure backend update", () => {
     const error = await refusal(run());
 
     expect(error.code).toBe("backend_install_backend_mismatch");
-    expect(host.calls).toEqual(["facts", "install", "rollback", "descriptor", "ping"]);
+    expect(host.calls).toEqual(["facts", "install", "rollback", "descriptor", "ping", "backend.scope", "backend.release"]);
     expect(profile().expected.generation).toBe(GENERATION);
   });
 
@@ -1288,11 +1471,152 @@ describe("dure backend update", () => {
 });
 
 describe("dure backend repin", () => {
-  const repin = (host, machine, profileId = "vm-1") =>
+  const repin = (host, machine, profileId = "vm-1", options = {}) =>
     repinSshBackendProfile(
-      { profileId },
+      { profileId, ...options },
       { environment: machine.environment, sshExchange: host.sshExchange },
     );
+  const OTHER_INSTANCE = `backend-scope-${"b2".repeat(24)}`;
+
+  it("records on the profile's Host link which instance and release it pinned, and clears an earlier update", async () => {
+    const machine = computer({
+      link: { lastAutomaticRepin: { fromRelease: "0.2.80", toRelease: "0.2.81", atMs: 1 }, laterField: true },
+    });
+
+    await repin(linuxHost(), machine);
+
+    expect(machine.link()).toEqual({
+      profileId: "vm-1", hostId: "vm-host", laterField: true, generation: GENERATION, instanceId: INSTANCE, release: VERSION,
+    });
+  });
+
+  it.each([
+    ["a newer release", "0.2.87", `updated from Dure 0.2.87 to ${VERSION}`],
+    ["the same release", VERSION, `the same install on Dure ${VERSION}`],
+  ])("pins the same instance on %s by itself with --if-updated, and records that update", async (_, pinned, said) => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: pinned } });
+
+    const report = await repin(linuxHost(), machine, "vm-1", { ifUpdated: true });
+
+    expect(report.update).toEqual({ fromRelease: pinned, toRelease: VERSION, atMs: expect.any(Number) });
+    expect(machine.profile().expected.generation).toBe(GENERATION);
+    expect(machine.link()).toEqual({
+      profileId: "vm-1", hostId: "vm-host", generation: GENERATION, instanceId: INSTANCE, release: VERSION,
+      lastAutomaticRepin: report.update,
+    });
+    expect(formatBackendProfileRepinReport(report).split("\n")[0]).toBe(
+      `Pinned backend profile vm-1 to the backend now running on dure@vm.example.test:22, ${said}`,
+    );
+  });
+
+  it.each([
+    ["another install", { instanceId: OTHER_INSTANCE, release: "0.2.87" }, {}, "backend_profiles_repin_other_install"],
+    ["an older release", { instanceId: INSTANCE, release: "0.2.89" }, {}, "backend_profiles_repin_older_release"],
+    ["a pin with no record", { generation: undefined }, {}, "backend_profiles_repin_unrecorded"],
+    // A pin since, by an older Dure or one whose record failed, left it stale.
+    ["a record of an earlier pin", { generation: "local-v1-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", instanceId: INSTANCE, release: "0.2.87" }, {}, "backend_profiles_repin_unrecorded"],
+    ["an instance that can't be read", { instanceId: INSTANCE, release: "0.2.87" }, { instanceId: "not-a-scope" }, "backend_profiles_repin_unchecked"],
+  ])("refuses %s with --if-updated, and writes nothing", async (_, link, backend, code) => {
+    const machine = computer({ link: { generation: OLD_GENERATION, ...link } });
+    const before = machine.link();
+
+    const error = await refusal(repin(linuxHost(backend), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe(code);
+    expect(error.message).toContain("Nothing was written.");
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+    expect(machine.link()).toEqual(before);
+  });
+
+  it("names both releases when the backend there is older than the one pinned", async () => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.89" } });
+
+    const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.message).toContain(`: it runs Dure ${VERSION}, and this profile pinned 0.2.89.`);
+    // For the app to name them too.
+    expect(backendProfileAddErrorReport(error).error).toEqual({
+      code: "backend_profiles_repin_older_release",
+      message: error.message,
+      releases: { running: VERSION, pinned: "0.2.89" },
+    });
+  });
+
+  it("puts back no profile that was removed while it was pinned again", async () => {
+    const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" } });
+    const host = linuxHost();
+    const catalogPath = join(machine.environment.DURE_HOME, "backend-profiles.json");
+    const removeWhileItReads = async (argv, input, options) => {
+      const answer = await host.sshExchange(argv, input, options);
+      if (host.calls.at(-1) === "backend.release") {
+        const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+        catalog.profiles = catalog.profiles.filter(({ id }) => id !== "vm-1");
+        writeFileSync(catalogPath, `${json(catalog)}\n`, { mode: 0o600 });
+      }
+      return answer;
+    };
+
+    const error = await refusal(
+      repin({ ...host, sshExchange: removeWhileItReads }, machine, "vm-1", { ifUpdated: true }),
+    );
+
+    expect(error.code).toBe("backend_profiles_selection_not_found");
+    expect(machine.profile()).toBeUndefined();
+    expect(machine.profile("other")).toBeDefined();
+  });
+
+  it("follows no update for a profile that already pins the backend there, and keeps the one it followed", async () => {
+    const followed = { fromRelease: "0.2.87", toRelease: VERSION, atMs: 1 };
+    const machine = computer({
+      profile: { expected: { ...computer().profile().expected, generation: GENERATION } },
+      link: { generation: GENERATION, instanceId: INSTANCE, release: VERSION, lastAutomaticRepin: followed },
+    });
+
+    const report = await repin(linuxHost(), machine, "vm-1", { ifUpdated: true });
+
+    expect(report.update).toBeUndefined();
+    expect(machine.link().lastAutomaticRepin).toEqual(followed);
+  });
+
+  it("gives the instance and release reads the probe's own deadline", async () => {
+    const host = linuxHost();
+
+    // A profile's own deadline is long: `profiles add` writes 185 s.
+    const machine = computer({
+      profile: { deadlineMs: 185_000 },
+      link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" },
+    });
+
+    await repin(host, machine, "vm-1", { ifUpdated: true });
+
+    // Bounded as the ping is, not by the profile's longer request deadline.
+    expect(host.deadlines["backend.scope"]).toBe(host.deadlines["backend.ping"]);
+    expect(host.deadlines["backend.release"]).toBe(host.deadlines["backend.ping"]);
+  });
+
+  it("refuses with --if-updated a profile that pins no host key, before it connects anywhere (#2232)", async () => {
+    const host = linuxHost();
+    const machine = computer({
+      link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: "0.2.87" },
+    });
+    // The person stopped trusting the one key the profile pinned.
+    writeFileSync(machine.knownHostsPath, "# no key\n", { mode: 0o600 });
+
+    const error = await refusal(repin(host, machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe("backend_transport_host_key_not_pinned");
+    expect(host.calls).toEqual([]);
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
+
+  it("refuses with --if-updated a profile that is no Host's backend", async () => {
+    const machine = computer();
+
+    const error = await refusal(repin(linuxHost(), machine, "vm-1", { ifUpdated: true }));
+
+    expect(error.code).toBe("backend_profiles_repin_unrecorded");
+    expect(machine.profile().expected.generation).toBe(OLD_GENERATION);
+  });
 
   it("pins the backend now running there with only the profile's own known_hosts file, and installs nothing", async () => {
     const host = linuxHost();
@@ -1300,8 +1624,9 @@ describe("dure backend repin", () => {
 
     const report = await repin(host, machine);
 
-    expect(host.calls).toEqual(["descriptor", "ping"]);
-    expect(host.knownHosts).toEqual([PINNED_KEY, PINNED_KEY]);
+    expect(host.calls).toEqual(["descriptor", "ping", "backend.scope", "backend.release"]);
+    // Every connection, the instance and release reads too, trusts only the profile's own key.
+    expect(host.knownHosts).toEqual(host.calls.map(() => PINNED_KEY));
     expect(readFileSync(machine.knownHostsPath, "utf8")).toBe(PINNED_KEY);
     expect(report).toMatchObject({
       kind: "dure.backend_profiles.repin",

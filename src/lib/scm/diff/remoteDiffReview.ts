@@ -6,7 +6,7 @@
 // does not change an open review. Untracked files are intent-to-add on a
 // private index copy, as locally; the real remote index is never written.
 
-import type { DiffFileStat } from "@/lib/ipc";
+import type { CapturedReviewTargetV1, DiffFileStat } from "@/lib/ipc";
 import { parseRawNumstat } from "@/lib/scm/diff/rawNumstat";
 import {
 	REMOTE_GIT_BASE_REF,
@@ -17,15 +17,6 @@ import {
 	remoteGitScriptCommand,
 	sectionHeader,
 } from "@/lib/scm/remoteGitScript";
-
-/** What opening a review captured, in `ReviewTargetRecordV1`'s names. */
-interface RemoteReviewTarget {
-	worktreePath: string;
-	worktreeGitDir: string;
-	baseRef: string;
-	baseCommitSha: string;
-	headCommitSha: string;
-}
 
 /** One read of a captured review: the files and the patch, from the same
  * private index. */
@@ -52,8 +43,19 @@ printf '@diff %s\\n' "$(wc -l < "$out")"
 cat "$out"
 `;
 
+/** Prints the root of the worktree holding `$1`, as `git rev-parse
+ * --show-toplevel` does locally, with the same hardened git the review runs. */
+const ROOT_SCRIPT = `${REMOTE_GIT_PRELUDE}${REMOTE_GIT_ROOT}printf '%s\\n' "$root"
+`;
+
 /** A full Git object id, SHA-1 or SHA-256. */
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The command that prints the root of the worktree holding `path`, or
+ * fails when it is in none: whether a folder can be reviewed at all. */
+export function remoteWorktreeRootCommand(path: string): string {
+	return remoteGitScriptCommand("dure-diff-review-root", ROOT_SCRIPT, [path]);
+}
 
 /** The command that captures a review of the worktree holding `path`. */
 export function remoteReviewTargetCommand(path: string): string {
@@ -64,7 +66,7 @@ export function remoteReviewTargetCommand(path: string): string {
 
 /** The command that reads a captured review. */
 export function remoteReviewSnapshotCommand(
-	target: RemoteReviewTarget,
+	target: CapturedReviewTargetV1,
 ): string {
 	return remoteGitScriptCommand("dure-diff-review", SNAPSHOT_SCRIPT, [
 		target.worktreePath,
@@ -79,7 +81,9 @@ function section(output: RemoteGitOutput, name: string): string[] {
 	return output.tokens(header.count);
 }
 
-export function parseRemoteReviewTarget(stdout: string): RemoteReviewTarget {
+export function parseRemoteReviewTarget(
+	stdout: string,
+): CapturedReviewTargetV1 {
 	const output = new RemoteGitOutput(stdout);
 	const [
 		worktreePath = "",

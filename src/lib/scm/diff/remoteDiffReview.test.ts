@@ -17,6 +17,7 @@ import {
 	parseRemoteReviewTarget,
 	remoteReviewSnapshotCommand,
 	remoteReviewTargetCommand,
+	remoteWorktreeRootCommand,
 } from "./remoteDiffReview";
 
 // Inherited GIT_DIR / GIT_INDEX_FILE pointers must never reach the fixture
@@ -320,5 +321,26 @@ describe("remote diff review", () => {
 			files: [],
 			diff: "",
 		});
+	});
+});
+
+describe("remote worktree root probe", () => {
+	it("prints the worktree root from a folder inside it, base branch or not", () => {
+		const dir = repo("topic");
+		mkdirSync(join(dir, "src"));
+
+		expect(run(remoteWorktreeRootCommand(join(dir, "src")))).toBe(
+			git(dir, "rev-parse", "--show-toplevel"),
+		);
+	});
+
+	it("names a missing folder and a folder outside Git", () => {
+		const outside = temporary("dure-remote-diff-review-plain-");
+		expect(
+			refusal(remoteWorktreeRootCommand(join(outside, "missing"))),
+		).toContain("git_read:directory_missing");
+		expect(refusal(remoteWorktreeRootCommand(outside))).toContain(
+			"git_read:not_versioned",
+		);
 	});
 });

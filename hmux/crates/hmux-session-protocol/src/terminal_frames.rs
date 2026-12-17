@@ -354,8 +354,7 @@ impl AgentApprovalDialog {
     /// whole request.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        is_dialog_text(&self.name)
-            && self.name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
+        is_dialog_name(&self.name)
             && self
                 .drawing
                 .as_ref()
@@ -415,6 +414,12 @@ const DIALOG_TEXT_MAX_BYTES: usize = 4096;
 
 fn is_dialog_line(text: &str) -> bool {
     text.len() <= DIALOG_TEXT_MAX_BYTES && !text.chars().any(char::is_control)
+}
+
+/// A name a program can give its dialog: one bounded line with something to
+/// read.
+pub(crate) fn is_dialog_name(name: &str) -> bool {
+    is_dialog_text(name) && name.len() <= AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES
 }
 
 fn is_dialog_text(text: &str) -> bool {

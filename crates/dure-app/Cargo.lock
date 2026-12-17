@@ -661,8 +661,7 @@ name = "dure-agent-transcripts"
 version = "0.1.0"
 dependencies = [
  "dure-provider-profile",
- "notify",
- "serde",
+ "dure-provider-transcript",
  "serde_json",
  "tempfile",
 ]
@@ -808,6 +807,7 @@ dependencies = [
  "dure-private-files",
  "dure-provider-transcript",
  "hmux-client",
+ "serde_json",
  "tempfile",
 ]
 
@@ -872,6 +872,7 @@ dependencies = [
 name = "dure-private-files"
 version = "0.1.0"
 dependencies = [
+ "fs2",
  "libc",
  "tempfile",
 ]
@@ -919,6 +920,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dure-hub-protocol",
+ "notify",
  "ruzstd",
  "same-file",
  "serde",
@@ -1395,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "dirs",
  "fs2",
@@ -1416,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -1429,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -1438,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -1447,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -3287,7 +3289,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.131"
+version = "0.2.136"
 dependencies = [
  "prost",
 ]

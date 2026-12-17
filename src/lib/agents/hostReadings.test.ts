@@ -21,6 +21,10 @@ import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import { sessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import { hostTurnMoved } from "@/lib/sessions/runtime/hostTurnActivity";
+import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { observedConversationActivity } from "@/lib/agents/chat/observedRuntimeFacts";
+import { structuredAgentHmuxState } from "@/lib/agents/structuredAgentRuntime";
+import type { DureAgentActivityV1 } from "@/lib/ipc/dureAgentActivity";
 import { validateAgentRuntimeState } from "@/lib/terminal/structuredTerminalRecordAdapter";
 
 /** One reading in the Host's own shape (`AgentRuntimeStateProjection`). */
@@ -63,6 +67,25 @@ interface Step {
 	readonly shows: Shows;
 }
 
+/** One committed row of a chat agent's timeline, as the table holds it. */
+interface TimelineMark {
+	readonly type: string;
+	readonly role?: string;
+	readonly state?: string;
+	readonly createdAtMs: number;
+}
+
+interface ChatStep {
+	readonly activity: Omit<DureAgentActivityV1, "agentId">;
+	readonly rows: readonly TimelineMark[];
+	readonly shows: { readonly displayState: string; readonly activityAt: number | null };
+}
+
+interface ChatCase {
+	readonly name: string;
+	readonly steps: readonly ChatStep[];
+}
+
 interface Case {
 	readonly name: string;
 	readonly desktopDiffers?: string;
@@ -78,7 +101,11 @@ const table = JSON.parse(
 		),
 		"utf8",
 	),
-) as { readonly hostReadingsVersion: number; readonly cases: readonly Case[] };
+) as {
+	readonly hostReadingsVersion: number;
+	readonly cases: readonly Case[];
+	readonly chatCases: readonly ChatCase[];
+};
 
 /** A Host reading as this app's wire delivers it
  * (`src-tauri/src/hmux/wire/observer.rs`), then as this app reads it: the
@@ -253,4 +280,67 @@ describe("the shared table of Host readings", () => {
 			),
 		).toBe(true);
 	});
+});
+
+/** A chat agent's timeline page as its conversation holds it on the
+ * desktop: these committed rows, with nothing still streaming and no request
+ * open, which only the desktop counts. */
+function chatPage(rows: readonly TimelineMark[]): AgentTimelinePageV1 {
+	return {
+		rows: rows.map((row, index) => ({
+			sequence: String(index + 1),
+			item: {
+				itemId: `item-${index + 1}`,
+				createdAtMs: row.createdAtMs,
+				body:
+					row.type === "message"
+						? { type: "message", role: row.role ?? "user", markdown: "" }
+						: row.type === "lifecycle"
+							? { type: "lifecycle", state: row.state ?? "" }
+							: { type: row.type },
+			},
+		})),
+		liveText: [],
+		pendingRequests: [],
+	} as unknown as AgentTimelinePageV1;
+}
+
+describe("the shared table's chat agents", () => {
+	// A chat agent has no Host: the desktop reads the feed's activity as one
+	// (`structuredAgentHmuxState`) through the same watcher, and dates its row
+	// by its timeline (`observedConversationActivity`). The hub's half is
+	// `row_state_tests.rs`.
+	it.each(table.chatCases.map((item) => [item.name, item] as const))(
+		"%s: the desktop shows what the table says",
+		(_name, item) => {
+			let previous = new Map<string, AgentDisplayState>();
+			item.steps.forEach((step, index) => {
+				const activity: DureAgentActivityV1 = { agentId: "agent-1", ...step.activity };
+				const resolved = deriveAttentionResolution(
+					previous,
+					[
+						{
+							agentId: "agent-1",
+							sessionId: "session-1",
+							seatKey: "seat-1",
+							tiers: { hmux: structuredAgentHmuxState(activity), hmuxObserved: true },
+						},
+					],
+					{},
+					{ nowMs: START_MS + index },
+				);
+				previous = new Map(Object.entries(resolved.displayStates));
+				const presentation = sessionPresentation({
+					displayState: resolved.displayStates["agent-1"],
+				});
+				expect(
+					{
+						displayState: presentation.displayState ?? "",
+						activityAt: observedConversationActivity(chatPage(step.rows)).at ?? null,
+					},
+					`step ${index}`,
+				).toEqual(step.shows);
+			});
+		},
+	);
 });

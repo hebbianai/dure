@@ -31,7 +31,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
                 },
             )],
         ),
-        None,
+        EntryReads::default(),
     );
     assert_eq!(entry.role, ConversationRole::User);
     // The phone decides which tokens stand for an image it shows; an
@@ -53,7 +53,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
 
     let reply = conversation_entry(
         ProviderTranscriptEntry::new(ConversationTurnRole::Agent, "All green.".into(), Vec::new()),
-        None,
+        EntryReads::default(),
     );
     assert_eq!(reply.role, ConversationRole::Agent);
     assert!(reply.images.is_empty());
@@ -65,7 +65,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
     );
     // An automatic compaction: a row of its own, and nothing an older phone
     // draws.
-    let automatic = conversation_entry(summary, None);
+    let automatic = conversation_entry(summary, EntryReads::default());
     assert_eq!(
         (
             automatic.role,
@@ -90,7 +90,7 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         Some(CompactionTrigger::Manual),
     );
     assert!(take_command(&mut summary, "/compact"));
-    let typed = conversation_entry(summary, None);
+    let typed = conversation_entry(summary, EntryReads::default());
     assert_eq!(
         (typed.role, typed.text.as_str()),
         (ConversationRole::User, "/compact")
@@ -99,6 +99,78 @@ fn an_entry_carries_its_words_as_written_and_its_images_by_reference() {
         typed
             .summary
             .is_some_and(|summary| summary.text == "Summary")
+    );
+}
+
+/// An inbox that names one message for every wake, and records what it was
+/// asked.
+struct OneMessageInbox(std::sync::Mutex<Vec<(String, u64)>>);
+
+impl InboxWakes for OneMessageInbox {
+    fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage> {
+        self.0
+            .lock()
+            .expect("asked")
+            .push((reference.to_owned(), messages));
+        vec![InboxMessage {
+            interaction_id: "message.1".into(),
+            agent_id: Some("agent-lead".into()),
+            agent_name: Some("lead".into()),
+            title: "#1573 is merged".into(),
+            text: "Details.".into(),
+            ..InboxMessage::default()
+        }]
+    }
+}
+
+/// Dure's inbox wake keeps its prompt as the text an older phone shows, and
+/// its origin says what it is: with the messages behind it where the side
+/// keeps an inbox, and with none where it keeps none. A person's message is
+/// never asked about.
+#[test]
+fn an_inbox_wake_is_dures_entry_with_the_messages_its_side_names() {
+    let prompt = crate::inbox_wake::InboxWake::for_message("02cd4ff143f1");
+    let wake =
+        || ProviderTranscriptEntry::new(ConversationTurnRole::User, prompt.clone(), Vec::new());
+
+    let unnamed = conversation_entry(wake(), EntryReads::default());
+    assert_eq!(
+        (unnamed.role, unnamed.text.as_str()),
+        (ConversationRole::User, prompt.as_str())
+    );
+    assert_eq!(
+        unnamed.origin,
+        Some(ConversationOrigin::InboxWake(InboxWake {
+            messages: 1,
+            told: Vec::new(),
+        }))
+    );
+
+    let inbox = OneMessageInbox(std::sync::Mutex::default());
+    let reads = EntryReads {
+        inbox: Some(&inbox),
+        ..EntryReads::default()
+    };
+    let named = conversation_entry(wake(), reads);
+    let Some(ConversationOrigin::InboxWake(told)) = named.origin else {
+        panic!("a wake");
+    };
+    assert_eq!((told.messages, told.told.len()), (1, 1));
+    assert_eq!(told.told[0].agent_name.as_deref(), Some("lead"));
+    assert_eq!(named.text, prompt);
+
+    let person = conversation_entry(
+        ProviderTranscriptEntry::new(
+            ConversationTurnRole::User,
+            format!("Why did this arrive?\n{prompt}"),
+            Vec::new(),
+        ),
+        reads,
+    );
+    assert_eq!(person.origin, None);
+    assert_eq!(
+        *inbox.0.lock().expect("asked"),
+        [("02cd4ff143f1".to_owned(), 1)]
     );
 }
 
@@ -113,7 +185,7 @@ fn a_summary_time_reads_from_the_providers_rfc_3339() {
                 Some(recorded_at.into()),
                 None,
             ),
-            None,
+            EntryReads::default(),
         )
         .summary
         .and_then(|summary| summary.at_ms)
@@ -146,7 +218,13 @@ fn names_the_pictures_attached_as_files_only_inside_the_folder_it_is_given() {
             "/home/a/.dure/chat-attachments/native-2/Screen Shot.PNG",
         ],
     );
-    let named = conversation_entry(entry.clone(), Some(root));
+    let named = conversation_entry(
+        entry.clone(),
+        EntryReads {
+            attachments_under: Some(root),
+            ..EntryReads::default()
+        },
+    );
     // Each by its line's place: a file that is no picture keeps its place.
     assert_eq!(
         named.attachments,
@@ -162,7 +240,11 @@ fn names_the_pictures_attached_as_files_only_inside_the_folder_it_is_given() {
         ]
     );
     // A side that does not answer for them names none.
-    assert!(conversation_entry(entry, None).attachments.is_empty());
+    assert!(
+        conversation_entry(entry, EntryReads::default())
+            .attachments
+            .is_empty()
+    );
 }
 
 #[test]
@@ -274,4 +356,30 @@ fn one_place_of_a_record_answers_its_bytes_or_unavailable() {
         place_answer(None),
         HubConversationImageResult::unavailable()
     );
+}
+
+/// A call reaches the phone by its place, id, name and state; its input
+/// stays on the computer.
+#[test]
+fn a_tool_call_reaches_the_phone_without_its_input() {
+    let call = ProviderToolCall {
+        after_entries: 3,
+        call_id: "toolu_1".into(),
+        name: "Bash".into(),
+        state: ProviderToolState::Failed,
+        input: json!({"command": "cat ~/.ssh/id_ed25519"}),
+    };
+    let tool = conversation_tool(call);
+    assert_eq!(tool.after_entries, 3);
+    assert_eq!(tool.id, "toolu_1");
+    assert_eq!(tool.name, "Bash");
+    assert_eq!(tool.state, AgentChatToolState::Failed);
+    assert!(!serde_json::to_string(&tool).unwrap().contains("ssh"));
+
+    let ended = conversation_tool_result(ProviderToolResult {
+        call_id: "toolu_0".into(),
+        state: ProviderToolState::Canceled,
+    });
+    assert_eq!(ended.id, "toolu_0");
+    assert_eq!(ended.state, AgentChatToolState::Canceled);
 }

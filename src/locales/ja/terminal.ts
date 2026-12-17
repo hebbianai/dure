@@ -24,6 +24,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.title": "セッションが切断されました",
 	"terminal.recovery.continuesBody": "この会話は {name} で続いています。",
 	"terminal.recovery.showAgent": "{name} を表示",
+	"terminal.recovery.sameNameAgent": "同じ名前の別のエージェント",
 	"terminal.recovery.signInTitle": "サインインが必要です",
 	"terminal.recovery.signInBody": "{account} はサインアウトされているか、サインインの有効期限が切れているため、セッションはサインイン画面で停止しました。再度サインインするかアカウントを切り替えてから再開してください。",
 	"terminal.recovery.signInBodyUnnamed": "このアカウントはサインアウトされているか、サインインの有効期限が切れているため、セッションはサインイン画面で停止しました。再度サインインするかアカウントを切り替えてから再開してください。",

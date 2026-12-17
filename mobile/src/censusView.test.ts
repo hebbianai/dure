@@ -592,6 +592,32 @@ describe("ended fold", () => {
     expect(setFoldOpen).toHaveBeenLastCalledWith("ended:Workspace", false);
   });
 
+  /**
+   * An ended agent's row opens its last conversation where its computer reads
+   * it (#844); on a computer that predates that, it stays shut as before. It
+   * keeps the look of a row whose terminal cannot be attached.
+   */
+  it("opens an ended agent on its last conversation where its computer reads it", () => {
+    const open = vi.fn();
+    const ended = (offers: boolean) =>
+      renderHomeScreen(
+        model({
+          hubs: hub([{ ...hubSession("gone", { ready: false, lifecycle: "exited" }), last_conversation: offers }]),
+          layout: placed(["gone"]),
+          foldsOpen: ["ended:Workspace"],
+        }),
+        { ...noActions, open },
+      ).querySelector<HTMLButtonElement>(".list__open");
+
+    const offered = ended(true);
+    expect(offered?.disabled).toBe(false);
+    expect(offered?.closest(".session-row--unattachable")).not.toBeNull();
+    offered?.click();
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ session: expect.objectContaining({ session_id: "gone" }) }));
+
+    expect(ended(false)?.disabled).toBe(true);
+  });
+
   it("draws no fold while nothing ended, and no empty screen when everything did", () => {
     const live = renderHomeScreen(model({ hubs: hub([hubSession("live")]), layout: placed(["live"]) }), noActions);
     expect(live.querySelector(".home__fold")).toBeNull();

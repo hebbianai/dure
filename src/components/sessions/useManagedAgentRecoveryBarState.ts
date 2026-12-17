@@ -25,7 +25,7 @@ export function useManagedAgentRecoveryBarState({
 	const agent = useStore((state) =>
 		state.agents.find((candidate) => candidate.id === agentId),
 	);
-	const conversationPeers = useRunningConversationPeers(agentId);
+	const conversationPeers = useRunningConversationPeers(agent);
 	const metadata = useStore((state) =>
 		binding
 			? state.hmuxSessionMetadata[

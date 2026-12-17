@@ -161,6 +161,66 @@ describe("observeDureSessionWorktrees", () => {
     );
   });
 
+  /** A registry in the app's line-v1 layout with these agent lines. */
+  const lineRegistry = (agentLines) =>
+    `${[
+      '{"layout":"line-v1","version":3,"updatedAt":1,"sshHosts":[],"projects":[],',
+      '"clientPresentation":null,',
+      '"agents":[',
+      ...agentLines.map((line, index) => (index < agentLines.length - 1 ? `${line},` : line)),
+      "]}",
+    ].join("\n")}\n`;
+
+  it("never reads an Agent it couldn't read as gone, and keeps its worktree", () => {
+    const listed = make("worktrees", "listed");
+    const unlisted = make("worktrees", "unlisted");
+    const stateRoot = make("partial-dure-state");
+    // The second Agent's record is cut off: it may be the one using `unlisted`.
+    writeFileSync(
+      join(stateRoot, "agents.json"),
+      lineRegistry([JSON.stringify({ worktree: listed }), '{"worktree":"' + unlisted.slice(0, 5)]),
+    );
+
+    const observation = observeDureSessionWorktrees([listed, unlisted], {
+      root: stateRoot,
+    });
+
+    expect(observation).toEqual({
+      status: "incomplete",
+      reason: "session-registry-partial",
+    });
+    expect(worktreeSessionReason(observation, unlisted)).toBe(
+      "session-observation-incomplete",
+    );
+    expect(worktreeSessionReason(observation, listed)).toBe(
+      "session-observation-incomplete",
+    );
+  });
+
+  it("reads every Agent of a registry past 512 KiB and 512 Agents", () => {
+    const used = make("worktrees", "used");
+    const free = make("worktrees", "free");
+    const stateRoot = make("large-dure-state");
+    const agentLines = Array.from({ length: 600 }, (_, index) =>
+      JSON.stringify({
+        id: `agent-${index}`,
+        worktree: index === 599 ? used : join(stateRoot, `elsewhere-${index}`),
+        displayName: "x".repeat(900),
+      }),
+    );
+    const text = lineRegistry(agentLines);
+    expect(Buffer.byteLength(text)).toBeGreaterThan(512 * 1024);
+    writeFileSync(join(stateRoot, "agents.json"), text);
+
+    const observation = observeDureSessionWorktrees([used, free], {
+      root: stateRoot,
+    });
+
+    expect(observation.status).toBe("complete");
+    expect(worktreeSessionReason(observation, used)).toBe("session-referenced");
+    expect(worktreeSessionReason(observation, free)).toBeNull();
+  });
+
   it("does not reinterpret a changing session census as empty", () => {
     const worktree = make("worktrees", "candidate");
     let sample = 0;

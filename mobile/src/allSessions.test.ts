@@ -7,6 +7,7 @@ import {
   hubKnowing,
   mergeLayouts,
   notificationsMutedFor,
+  pasteRoutes,
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
@@ -285,6 +286,73 @@ describe("hubKnowing", () => {
   /** 아무도 모르면 없다. SSH 로만 닿는 상자가 그렇다. */
   it("아무 허브도 모르면 없다", () => {
     expect(hubKnowing([], "s-1")).toBeUndefined();
+  });
+});
+
+describe("pasteRoutes", () => {
+  const listing = (session: HubProbeSession) => [
+    { hubId: "SHA256:a", hubLabel: "MacBook", reachable: true, sessions: [session] },
+  ];
+  const pasted = (hubs: ReturnType<typeof listing> | [], screen?: { kind: "hub" | "ssh"; id: string }) => ({
+    hubs,
+    session: remote("s-1"),
+    terminalEpoch: "terminal-3",
+    ...(screen ? { screen } : {}),
+  });
+
+  it("goes to the computer that saves the paste itself, at the attached terminal", () => {
+    const hubs = listing(hubSession("s-1", { paste_images: true, workspace_id: "ws-9" }));
+
+    const saved = [
+      {
+        via: "hub",
+        hubId: "SHA256:a",
+        at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" },
+      },
+    ];
+    expect(pasteRoutes(pasted(hubs, { kind: "hub", id: "SHA256:b" }))).toEqual(saved);
+    // A screen that came over this phone's SSH still asks its own server first.
+    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+      ...saved,
+    ]);
+  });
+
+  /** A server the phone reached itself comes first; a computer that lists it stages it if that server is too old. */
+  it("asks the screen's server first, then a computer that lists the session", () => {
+    expect(pasteRoutes(pasted(listing(hubSession("s-1")), { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+      { via: "hub", hubId: "SHA256:a" },
+    ]);
+    expect(pasteRoutes(pasted([], { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+    ]);
+  });
+
+  /** A computer this phone cannot reach now keeps its rows on screen, but takes no paste. */
+  it("skips a computer this phone cannot reach now", () => {
+    const hubs = [
+      { hubId: "SHA256:a", hubLabel: "MacBook", reachable: false, sessions: [hubSession("s-1", { paste_images: true, workspace_id: "ws-9" })] },
+    ];
+
+    expect(pasteRoutes(pasted(hubs, { kind: "ssh", id: "server-1" }))).toEqual([
+      { via: "server", serverId: "server-1" },
+    ]);
+    // The computer the screen came from still carries it.
+    expect(pasteRoutes(pasted(hubs, { kind: "hub", id: "SHA256:a" }))).toEqual([
+      { via: "hub", hubId: "SHA256:a", at: { boxId: "this-laptop", workspaceId: "ws-9", terminalEpoch: "terminal-3" } },
+    ]);
+  });
+
+  /** An older computer, or a session on a server it reaches: staged by the session's id. */
+  it("stages by the session's id on a computer that lists it or that the screen came from", () => {
+    expect(pasteRoutes(pasted(listing(hubSession("s-1")), { kind: "hub", id: "SHA256:b" }))).toEqual([
+      { via: "hub", hubId: "SHA256:a" },
+    ]);
+    expect(pasteRoutes(pasted([], { kind: "hub", id: "SHA256:b" }))).toEqual([
+      { via: "hub", hubId: "SHA256:b" },
+    ]);
+    expect(pasteRoutes(pasted([]))).toEqual([]);
   });
 });
 

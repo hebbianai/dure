@@ -1485,6 +1485,11 @@ fn registry_without_agent(raw: &[u8], agent_id: &str) -> Result<String, String> 
             }
         }
     }
+    // Rewritten as one line, it is no longer in the layout its marker names
+    // (src/lib/persistence/agentRegistryLayout.ts): readers parse it whole.
+    if let Some(fields) = registry.as_object_mut() {
+        fields.remove("layout");
+    }
     serde_json::to_string(&registry)
         .map_err(|error| format!("Could not serialize the stale owner registry: {error}"))
 }
@@ -2207,6 +2212,26 @@ mod tests {
         assert!(
             canonicalizations <= COUNT,
             "list ownership lookup canonicalized {canonicalizations} agent paths for {COUNT} registry entries"
+        );
+    }
+
+    #[test]
+    fn a_registry_rewritten_without_an_agent_names_no_layout_it_no_longer_has() {
+        let raw = concat!(
+            r#"{"layout":"line-v1","version":3,"updatedAt":1,"projects":[],"#, "\n",
+            r#""clientPresentation":{"spaces":[{"panes":[{"agentId":"gone"},{"agentId":"kept"}]}]},"#, "\n",
+            r#""agents":["#, "\n",
+            r#"{"id":"gone","name":"gone"},"#, "\n",
+            r#"{"id":"kept","name":"kept"}"#, "\n",
+            "]}\n",
+        );
+        let rewritten: serde_json::Value =
+            serde_json::from_str(&registry_without_agent(raw.as_bytes(), "gone").unwrap()).unwrap();
+        assert!(rewritten.get("layout").is_none());
+        assert_eq!(rewritten["agents"], serde_json::json!([{"id": "kept", "name": "kept"}]));
+        assert_eq!(
+            rewritten["clientPresentation"]["spaces"][0]["panes"],
+            serde_json::json!([{"agentId": "kept"}])
         );
     }
 }

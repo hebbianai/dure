@@ -3,7 +3,12 @@ import {
 	createTerminalPaste,
 	MAX_PASTE_IMAGE_BYTES,
 	readTerminalClipboard,
+	stagePastedImage,
 } from "./terminalPaste";
+import { t } from "./i18n";
+
+const invoked = vi.hoisted(() => vi.fn(async () => ["/tmp/agent-ide-drop-1/0-pasted-image.png"]));
+vi.mock("./invokeCommand", () => ({ invoke: invoked }));
 
 const image = () => {
 	const bytes = new Uint8Array([137, 80, 78, 71]);
@@ -126,5 +131,80 @@ describe("attachment-owned paste", () => {
 			if (previous) Object.defineProperty(navigator, "clipboard", previous);
 			else Reflect.deleteProperty(navigator, "clipboard");
 		}
+	});
+});
+
+describe("staging a pasted picture", () => {
+	const file = { fileName: "pasted-image.png", dataB64: "iVBORw==" };
+	const session = {
+		session_id: "s-1",
+		session_name: null,
+		workspace_id: "ws-1",
+		session_class: "managed",
+		lifecycle: "ready",
+		provider_id: "claude",
+		runner_principal: "me",
+		runner_instance: "runner",
+		channel_epoch: "1",
+		host_instance_id: "host",
+		terminal_epoch: "terminal-1",
+		capabilities: [],
+		ready: true,
+	};
+	const hubs = (pasteImages: boolean) => [
+		{
+			hubId: "SHA256:a",
+			hubLabel: "MacBook",
+			reachable: true,
+			sessions: [{ ...session, box_id: "this-laptop", box_label: "MacBook", paste_images: pasteImages }],
+		},
+	];
+
+	it("asks the computer that saves it for the session at the attached terminal", async () => {
+		invoked.mockClear();
+		await expect(
+			stagePastedImage(file, { hubs: hubs(true), session, terminalEpoch: "terminal-2" }),
+		).resolves.toEqual(["/tmp/agent-ide-drop-1/0-pasted-image.png"]);
+		expect(invoked).toHaveBeenLastCalledWith("hub_stage_session_file", {
+			id: "SHA256:a",
+			sessionId: "s-1",
+			file,
+			at: { boxId: "this-laptop", workspaceId: "ws-1", terminalEpoch: "terminal-2" },
+		});
+	});
+
+	it("asks the screen's server, and a computer only when that server is too old", async () => {
+		invoked.mockClear();
+		invoked.mockRejectedValueOnce({ code: "session_file_server_update_required", message: "old" });
+		const pasted = { hubs: hubs(false), session, terminalEpoch: "terminal-2", screen: { kind: "ssh" as const, id: "server-1" } };
+		await expect(stagePastedImage(file, pasted)).resolves.toEqual([
+			"/tmp/agent-ide-drop-1/0-pasted-image.png",
+		]);
+		expect(invoked.mock.calls).toEqual([
+			["ssh_stage_session_file", { serverId: "server-1", session, terminalEpoch: "terminal-2", file }],
+			["hub_stage_session_file", { id: "SHA256:a", sessionId: "s-1", file, at: null }],
+		]);
+
+		// A server that needs updating says so when nothing is left to try.
+		invoked.mockClear();
+		invoked.mockRejectedValueOnce({ code: "session_file_server_update_required", message: "old" });
+		await expect(stagePastedImage(file, { ...pasted, hubs: [] })).rejects.toThrow(
+			t("terminal.paste.updateServer"),
+		);
+
+		// Any other refusal is the answer.
+		invoked.mockClear();
+		const refused = { code: "session_file_refused", message: "No such session" };
+		invoked.mockRejectedValueOnce(refused);
+		await expect(stagePastedImage(file, pasted)).rejects.toEqual(refused);
+		expect(invoked).toHaveBeenCalledOnce();
+	});
+
+	it("says a computer is needed when nothing would take it", async () => {
+		invoked.mockClear();
+		await expect(
+			stagePastedImage(file, { hubs: [], session, terminalEpoch: "terminal-2" }),
+		).rejects.toThrow(t("terminal.paste.desktopRequired"));
+		expect(invoked).not.toHaveBeenCalled();
 	});
 });

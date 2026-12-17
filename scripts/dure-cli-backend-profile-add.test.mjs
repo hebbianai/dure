@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -16,10 +17,13 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { backendInstallErrorReport } from "../cli/lib/backend-install.mjs";
+import { AppControlClientError } from "../cli/lib/app-control-client.mjs";
 import {
   addSshBackendProfile,
   backendProfileAddErrorReport,
+  formatBackendProfileAddReport,
   lookupAppSshHost,
+  pinAppSshHostKeys,
 } from "../cli/lib/backend-profile-add.mjs";
 import {
   BACKEND_PROFILES_KIND,
@@ -132,6 +136,8 @@ function dependencies(root, remote, overrides = {}) {
     environment,
     loadCatalog: async () => loadBackendProfiles({ environment }),
     lookupHost: async () => REGISTERED,
+    // An app before profile_pins_v1: this CLI writes the copy (#2231's path).
+    pinHostKeys: async () => null,
     sshExchange: remote.sshExchange,
     ...overrides,
   };
@@ -259,6 +265,7 @@ describe("dure profiles add", () => {
     expect(report).toMatchObject({
       kind: "dure.backend_profiles.add",
       hostId: HOST.id,
+      hostLinked: true,
       replaced: false,
       profile: expected,
     });
@@ -267,7 +274,7 @@ describe("dure profiles add", () => {
       DURE_HOME: root,
     });
     expect(shown.status).toBe(0);
-    expect(JSON.parse(shown.stdout).profile).toEqual(report.profile);
+    expect(JSON.parse(shown.stdout).profile).toEqual({ ...report.profile, hostKeysPinned: true });
 
     const written = loadBackendProfiles({ environment: { DURE_HOME: root } }).profiles.find(
       (profile) => profile.id === "vm-1",
@@ -407,6 +414,105 @@ describe("dure profiles add", () => {
     expect(profiles[0].default).toBe(true);
   });
 
+  it("links the profile to the Host it was pinned for, and moves that link to the next one", async () => {
+    const root = seededHome();
+    const linksOf = () =>
+      JSON.parse(readFileSync(join(root, "backend-hosts.json"), "utf8"));
+    await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+
+    expect(linksOf()).toEqual({
+      schemaVersion: 1,
+      kind: "dure.backend_hosts",
+      links: [{ profileId: "vm-1", hostId: HOST.id }],
+    });
+    expect(statSync(join(root, "backend-hosts.json")).mode & 0o777).toBe(0o600);
+
+    // A Host has one backend: the profile pinned for it last.
+    await addSshBackendProfile({ profileId: "vm-2", hostId: HOST.id }, dependencies(root, remoteHost()));
+    expect(linksOf().links).toEqual([{ profileId: "vm-2", hostId: HOST.id }]);
+    expect(
+      loadBackendProfiles({ environment: { DURE_HOME: root } }).profiles.map((profile) => profile.id),
+    ).toEqual(["other", "vm-1", "vm-2"]);
+  });
+
+  it("adds the profile and says so when its Host's link can't be written", async () => {
+    const root = seededHome();
+    // A later release's catalog this CLI can't read.
+    writeFileSync(
+      join(root, "backend-hosts.json"),
+      `${JSON.stringify({ schemaVersion: 2, kind: "dure.backend_hosts", links: [] })}\n`,
+      { mode: 0o600 },
+    );
+
+    const report = await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remoteHost()),
+    );
+
+    expect(report).toMatchObject({ hostLinked: false, profile: { id: "vm-1" } });
+    expect(formatBackendProfileAddReport(report).split("\n")[1]).toBe(
+      `  not recorded as the backend of SSH host ${HOST.id}: it is found by its address`,
+    );
+    // Removing it finishes too, leaving the link file as it was.
+    const removed = runCli(["profiles", "remove", "vm-1", "--json"], { DURE_HOME: root });
+    expect(removed.status).toBe(0);
+    expect(JSON.parse(removed.stdout).removed).toMatchObject({ profile: true, pinnedKeys: true, hostLink: false });
+  });
+
+  it("takes no Host's link away when the profile itself can't be written", async () => {
+    const root = seededHome();
+    const linksOf = () => JSON.parse(readFileSync(join(root, "backend-hosts.json"), "utf8")).links;
+    await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+    // While vm-2 is pinned, someone saves a vm-2 that reaches another host.
+    const remote = remoteHost();
+    const pinged = () => remote.calls.some((argv) => argv[1] !== "-G" && argv.at(-1) !== "/bin/sh -s");
+    const catalogPath = join(root, "backend-profiles.json");
+    const lookupHost = async () => {
+      if (pinged()) {
+        const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
+        if (!catalog.profiles.some((profile) => profile.id === "vm-2")) {
+          catalog.profiles.push(sshBackendProfile({ id: "vm-2", host: "elsewhere.example.test" }));
+          writeFileSync(catalogPath, `${JSON.stringify(catalog)}\n`, { mode: 0o600 });
+        }
+      }
+      return REGISTERED;
+    };
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-2", hostId: HOST.id },
+        dependencies(root, remote, { lookupHost }),
+      ),
+    );
+
+    expect(error.code).toBe("backend_profiles_add_profile_exists");
+    expect(linksOf()).toEqual([{ profileId: "vm-1", hostId: HOST.id }]);
+  });
+
+  it("refuses a Host ID the app never makes before contacting anything", async () => {
+    const root = seededHome();
+    const before = snapshot(root);
+    const remote = remoteHost();
+    let asked = false;
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: "host.vm1" },
+        dependencies(root, remote, {
+          lookupHost: async () => {
+            asked = true;
+            return REGISTERED;
+          },
+        }),
+      ),
+    );
+
+    expect(error.code).toBe("backend_profiles_add_host_invalid");
+    expect(asked).toBe(false);
+    expect(remote.calls).toHaveLength(0);
+    expect(snapshot(root)).toEqual(before);
+  });
+
   it("files the keys the app trusts under the address and port the profile dials", async () => {
     const root = seededHome();
     const rsa = { keyType: "ssh-rsa", blob: "AAAAB3NzaC1yc2EAAAADfixture", fingerprint: TRUSTED_KEY.fingerprint };
@@ -541,10 +647,11 @@ describe("dure profiles add", () => {
     expect(remote.calls).toHaveLength(0);
   });
 
-  it("takes --check only on dure backend install, which reads without changing anything", () => {
+  it("takes --check on no host command: dure backend check checks", () => {
     const root = seededHome();
     const before = snapshot(root);
     for (const args of [
+      ["backend", "install", "vm-1", "--host", HOST.id, "--check"],
       ["profiles", "add", "vm-1", "--host", HOST.id, "--check"],
       ["backend", "update", "vm-1", "--check"],
       ["backend", "repin", "vm-1", "--check"],
@@ -554,6 +661,12 @@ describe("dure profiles add", () => {
       expect(result.status, args.join(" ")).not.toBe(0);
       expect(result.stderr, args.join(" ")).toContain("Usage:");
     }
+    expect(snapshot(root)).toEqual(before);
+    // The check is a command of its own: here it asks the app for the Host,
+    // which isn't running.
+    const check = runCli(["backend", "check", "vm-1", "--host", HOST.id, "--json"], { DURE_HOME: root });
+    expect(check.status).toBe(2);
+    expect(JSON.parse(check.stdout).kind).toBe("dure.backend.install.error");
     expect(snapshot(root)).toEqual(before);
   });
 
@@ -706,13 +819,15 @@ describe("dure profiles add", () => {
       profileId: "vm-1",
       trust: { kind: "known_hosts", reference: "known-hosts-profile:vm-1" },
     };
-    // The profile still opens its copy, which names no key for ssh to take.
-    const material = resolveBackendSshReferencesFromEnvironment(references, { DURE_HOME: root }).pin();
+    // The profile pins no key now, so nothing dials with it (#2232).
+    let refused;
     try {
-      expect(readFileSync(material.knownHostsFile, "utf8")).not.toContain(TRUSTED_KEY.blob);
-    } finally {
-      material.dispose();
+      resolveBackendSshReferencesFromEnvironment(references, { DURE_HOME: root });
+    } catch (error) {
+      refused = error;
     }
+    expect(refused?.code).toBe("backend_transport_host_key_not_pinned");
+    expect(refused.message).toContain("dure profiles add vm-1 --host");
 
     const report = await addSshBackendProfile(
       { profileId: "vm-1", hostId: HOST.id },
@@ -736,6 +851,337 @@ describe("dure profiles add", () => {
 
     expect(error.code).toBe("backend_profiles_profile_id_invalid");
     expect(remote.calls).toHaveLength(0);
+  });
+});
+
+describe("dure profiles add, where the app pins the keys (#2232)", () => {
+  const copyOf = (root) => join(root, "backend-ssh", "vm-1.known_hosts");
+  const PINNED = { keyType: TRUSTED_KEY.keyType, fingerprint: TRUSTED_KEY.fingerprint };
+
+  /** The app's side of `/ssh/hosts/pin`: it writes `copy` as the profile's
+   * copy, as src-tauri/src/ssh/trust/profile_pin.rs does, and answers. */
+  function appPinning(root, { copy = `${KNOWN_HOST}\n`, answer } = {}) {
+    const requests = [];
+    const pinHostKeys = async (request) => {
+      requests.push(request);
+      mkdirSync(join(root, "backend-ssh"), { recursive: true, mode: 0o700 });
+      writeFileSync(copyOf(root), copy, { mode: 0o600 });
+      return answer ?? { changed: true, keys: [PINNED] };
+    };
+    return { requests, pinHostKeys };
+  }
+
+  it("has the app write the copy from the keys it verified the backend with", async () => {
+    const root = seededHome();
+    const app = appPinning(root);
+    const remote = remoteHost();
+    let lookups = 0;
+
+    const report = await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remote, {
+        pinHostKeys: app.pinHostKeys,
+        lookupHost: async () => {
+          lookups += 1;
+          return REGISTERED;
+        },
+      }),
+    );
+
+    expect(report).toMatchObject({ kind: "dure.backend_profiles.add", replaced: false });
+    expect(app.requests).toEqual([
+      {
+        hostId: HOST.id,
+        profileId: "vm-1",
+        name: "vm.example.test",
+        fingerprints: [TRUSTED_KEY.fingerprint],
+      },
+    ]);
+    // Once to start and once before each dial; none around the pin.
+    expect(lookups).toBe(1 + remote.calls.length);
+    expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+    const references = JSON.parse(readFileSync(join(root, "backend-ssh-references.json"), "utf8"));
+    expect(references.references).toContainEqual({
+      reference: "known-hosts-profile:vm-1",
+      kind: "known_hosts_file",
+      path: copyOf(root),
+    });
+  });
+
+  it("writes no copy itself when the app refuses, and says what the profile pins", async () => {
+    const root = seededHome();
+    const keysChanged = async () => {
+      throw new AppControlClientError(
+        "ssh_host_keys_changed",
+        "The keys Dure trusts for vm.example.test changed since they were read, so nothing was pinned.",
+      );
+    };
+    const before = snapshot(root);
+
+    const added = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), { pinHostKeys: keysChanged }),
+      ),
+    );
+
+    expect(added.code).toBe("backend_profiles_add_host_key_changed");
+    expect(added.message).toContain("changed while Dure connected to it: the profile was not added");
+    expect(existsSync(copyOf(root))).toBe(false);
+    expect(snapshot(root)).toEqual(before);
+
+    // A refresh the app refuses keeps the copy the profile had.
+    await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remoteHost(), { pinHostKeys: appPinning(root).pinHostKeys }),
+    );
+    const pinned = snapshot(root);
+    const refreshed = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), { pinHostKeys: keysChanged }),
+      ),
+    );
+    expect(refreshed.message).toContain("profile vm-1 still pins 1 host key");
+    expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+    expect(snapshot(root)).toEqual(pinned);
+
+    // Any other refusal keeps the app's own code.
+    const removing = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), {
+          pinHostKeys: async () => {
+            throw new AppControlClientError("ssh_host_not_found", "The SSH Host is being removed, so nothing was pinned.");
+          },
+        }),
+      ),
+    );
+    expect(removing.code).toBe("ssh_host_not_found");
+    expect(removing.message).toContain("Profile vm-1 still pins 1 host key.");
+  });
+
+  it("says a refresh left pinning nothing when an app before profile_pins_v1 went away mid-pin", async () => {
+    const root = seededHome();
+    await addSshBackendProfile({ profileId: "vm-1", hostId: HOST.id }, dependencies(root, remoteHost()));
+    const pinned = statSync(copyOf(root)).ino;
+    // The app quits once this CLI's new copy is in place, so the second ask
+    // fails and the copy is taken away (#2231's path).
+    const lookupHost = async () => {
+      if (existsSync(copyOf(root)) && statSync(copyOf(root)).ino !== pinned) {
+        throw new AppControlClientError("client_unavailable", "The Dure app is not running.");
+      }
+      return REGISTERED;
+    };
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), { lookupHost }),
+      ),
+    );
+
+    expect(error.code).toBe("client_unavailable");
+    expect(existsSync(copyOf(root))).toBe(false);
+    expect(error.message).toContain(
+      "Profile vm-1 now pins no host key, so it won't connect until it is added again.",
+    );
+  });
+
+  it("asks through the app's control route, with its token, and the app's refusal there reaches the add", async () => {
+    const root = seededHome();
+    const requests = [];
+    let refuse = false;
+    // The app's control server: `/ssh/hosts/pin` answers only its token, and
+    // the app writes the copy as src-tauri/src/ssh/trust/profile_pin.rs does.
+    const server = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push({ method: request.method, url: request.url, authorization: request.headers.authorization, body: JSON.parse(body) });
+        response.setHeader("content-type", "application/json");
+        if (request.headers.authorization !== "Bearer control-token" || request.url !== "/ssh/hosts/pin") {
+          response.statusCode = 401;
+          response.end(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "no" } }));
+          return;
+        }
+        if (refuse) {
+          response.end(JSON.stringify({
+            ok: false,
+            error: { code: "ssh_host_keys_changed", message: "The keys Dure trusts for vm.example.test changed since they were read, so nothing was pinned." },
+          }));
+          return;
+        }
+        mkdirSync(join(root, "backend-ssh"), { recursive: true, mode: 0o700 });
+        writeFileSync(copyOf(root), `${KNOWN_HOST}\n`, { mode: 0o600 });
+        response.end(JSON.stringify({ ok: true, pin: { changed: true, keys: [PINNED] } }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const descriptor = {
+      port: server.address().port,
+      token: "control-token",
+      capabilities: ["ssh_hosts.get_v1"],
+      capabilityFeatures: { "ssh_hosts.get_v1": ["trusted_keys_v1", "profile_pins_v1"] },
+    };
+    const add = () =>
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), {
+          pinHostKeys: (request) => pinAppSshHostKeys(request, { descriptor }),
+        }),
+      );
+    try {
+      const report = await add();
+      expect(report).toMatchObject({ kind: "dure.backend_profiles.add", replaced: false });
+      expect(requests).toEqual([
+        {
+          method: "POST",
+          url: "/ssh/hosts/pin",
+          authorization: "Bearer control-token",
+          body: {
+            hostId: HOST.id,
+            profileId: "vm-1",
+            name: "vm.example.test",
+            fingerprints: [TRUSTED_KEY.fingerprint],
+          },
+        },
+      ]);
+      expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+
+      refuse = true;
+      const refused = await refusal(add());
+      expect(refused.code).toBe("backend_profiles_add_host_key_changed");
+      expect(refused.message).toContain("profile vm-1 still pins 1 host key");
+      expect(readFileSync(copyOf(root), "utf8")).toBe(`${KNOWN_HOST}\n`);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("refuses an app that pinned other keys than the ones asked for", async () => {
+    const root = seededHome();
+    const other = { keyType: "ssh-ed25519", fingerprint: `SHA256:${"o".repeat(43)}` };
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remoteHost(), {
+          pinHostKeys: appPinning(root, { answer: { changed: true, keys: [other] } }).pinHostKeys,
+        }),
+      ),
+    );
+
+    expect(error.code).toBe("client_response_invalid");
+    expect(loadBackendProfiles({ environment: { DURE_HOME: root } }).profiles.map(({ id }) => id)).toEqual([
+      "other",
+    ]);
+  });
+
+  it("does not report a profile added whose key the app stopped trusting just after it pinned it", async () => {
+    const root = seededHome();
+    const app = appPinning(root);
+    const remote = remoteHost();
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remote, {
+          pinHostKeys: async (request) => {
+            const answer = await app.pinHostKeys(request);
+            // The person stops trusting the key at once: the app takes it out.
+            writeFileSync(copyOf(root), `# Dure stopped trusting ssh-ed25519 ${TRUSTED_KEY.fingerprint}\n`);
+            return answer;
+          },
+        }),
+      ),
+    );
+
+    expect(error.code).toBe("backend_profiles_add_host_key_changed");
+    expect(error.message).toContain(
+      "profile vm-1 now pins no host key, so it won't connect until it is added again",
+    );
+  });
+
+  it("refuses a CLI whose Dure home isn't the app's, before asking anything, and names both", async () => {
+    const root = seededHome();
+    const elsewhere = mkdtempSync(join(tmpdir(), "dure-profile-add-elsewhere-"));
+    roots.push(elsewhere);
+    const remote = remoteHost();
+    let asked = false;
+    const lookupHost = async () => {
+      asked = true;
+      return REGISTERED;
+    };
+
+    const error = await refusal(
+      addSshBackendProfile(
+        { profileId: "vm-1", hostId: HOST.id },
+        dependencies(root, remote, {
+          environment: { DURE_HOME: elsewhere, DURE_ORCHESTRATION_HOME: root },
+          lookupHost,
+        }),
+      ),
+    );
+
+    expect(error.code).toBe("backend_profiles_add_home_mismatch");
+    expect(error.message).toContain(root);
+    expect(error.message).toContain(elsewhere);
+    expect(error.message).toContain("DURE_ORCHESTRATION_HOME");
+    expect(asked).toBe(false);
+    expect(remote.calls).toHaveLength(0);
+
+    // One folder under two names is one folder.
+    const linked = join(elsewhere, "linked");
+    symlinkSync(root, linked);
+    await addSshBackendProfile(
+      { profileId: "vm-1", hostId: HOST.id },
+      dependencies(root, remoteHost(), {
+        environment: { DURE_HOME: root, DURE_ORCHESTRATION_HOME: linked },
+      }),
+    );
+  });
+
+  it("leaves the pin to this CLI only for an app without profile_pins_v1", async () => {
+    const descriptor = (features) => ({
+      port: 4242,
+      token: "control-token",
+      capabilities: ["ssh_hosts.get_v1"],
+      capabilityFeatures: { "ssh_hosts.get_v1": features },
+    });
+    const request = {
+      hostId: HOST.id,
+      profileId: "vm-1",
+      name: "vm.example.test",
+      fingerprints: [TRUSTED_KEY.fingerprint],
+    };
+    const asked = [];
+    const fetchImpl = async (url, init) => {
+      asked.push({ url, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true, pin: { changed: false, keys: [PINNED] } }));
+    };
+
+    await expect(
+      pinAppSshHostKeys(request, { descriptor: descriptor(["trusted_keys_v1"]), fetchImpl }),
+    ).resolves.toBeNull();
+    expect(asked).toEqual([]);
+    await expect(
+      pinAppSshHostKeys(request, {
+        descriptor: descriptor(["trusted_keys_v1", "profile_pins_v1"]),
+        fetchImpl,
+      }),
+    ).resolves.toEqual({ changed: false, keys: [PINNED] });
+    expect(asked).toEqual([{ url: "http://127.0.0.1:4242/ssh/hosts/pin", body: request }]);
+
+    const unreadable = await refusal(
+      pinAppSshHostKeys(request, {
+        descriptor: descriptor(["trusted_keys_v1", "profile_pins_v1"]),
+        fetchImpl: async () => new Response(JSON.stringify({ ok: true, pin: { keys: [PINNED] } })),
+      }),
+    );
+    expect(unreadable.code).toBe("client_response_invalid");
   });
 });
 
@@ -776,17 +1222,30 @@ describe("dure profiles remove", () => {
       apiVersion: "dure.backend-profiles/v1",
       kind: "dure.backend_profiles.remove",
       profileId: "vm-1",
-      removed: { profile: true, references: true, route: true, pinnedKeys: true },
+      removed: { profile: true, references: true, route: true, hostLink: true, pinnedKeys: true },
     });
     expect(
       loadBackendProfiles({ environment: environmentOf(root) }).profiles.map((profile) => profile.id),
     ).toEqual(["other"]);
     expect(readJson(join(root, "backend-ssh-references.json")).references).toEqual([]);
     expect(readJson(join(root, "backend-ssh-routes.json")).routes).toEqual([]);
+    expect(readJson(join(root, "backend-hosts.json")).links).toEqual([]);
+    // Recorded, so this computer's backend drops its consents and relays
+    // even if it is added again as it was (#2202): before it went and once it
+    // was gone, each a file of its own.
+    const removals = readdirSync(join(root, "backend-profile-removals.d"));
+    expect(removals.length).toBeGreaterThanOrEqual(1);
+    for (const name of removals) expect(name).toMatch(/^vm-1-\d+\.json$/);
     expect(existsSync(copy)).toBe(false);
     // The person's key file is theirs: only the reference to it goes.
     expect(readFileSync(keyPath, "utf8")).toBe("private key fixture\n");
-    for (const file of ["backend-profiles.json", "backend-ssh-references.json", "backend-ssh-routes.json"]) {
+    for (const file of [
+      "backend-profiles.json",
+      "backend-ssh-references.json",
+      "backend-ssh-routes.json",
+      "backend-hosts.json",
+      "backend-profile-removals.d",
+    ]) {
       expect(statSync(join(root, file)).mode & 0o077).toBe(0);
     }
     expect(readdirSync(root).filter((name) => name.includes(".tmp"))).toEqual([]);
@@ -794,6 +1253,22 @@ describe("dure profiles remove", () => {
     const shown = runCli(["profiles", "show", "vm-1", "--json"], environmentOf(root));
     expect(shown.status).toBe(2);
     expect(JSON.parse(shown.stdout).error.code).toBe("backend_profiles_selection_not_found");
+  });
+
+  it("removes nothing while its record of removals can't be read, and names the repair", async () => {
+    const root = seededHome();
+    await addedProfile(root);
+    mkdirSync(join(root, "backend-profile-removals.d"), { mode: 0o700 });
+    writeFileSync(join(root, "backend-profile-removals.d", "vm-1-1.json"), "{not a record", { mode: 0o600 });
+    const before = snapshot(root);
+
+    const refused = runCli(["profiles", "remove", "vm-1", "--json"], environmentOf(root));
+
+    expect(refused.status).not.toBe(0);
+    const { error } = JSON.parse(refused.stdout);
+    expect(error.code).toBe("backend_profiles_removals_unreadable");
+    expect(`${error.message} ${error.nextStep ?? ""}`).toContain("dure profiles messages --reset");
+    expect(snapshot(root)).toEqual(before);
   });
 
   it("says so in a sentence, and refuses a profile it does not have", async () => {
@@ -827,6 +1302,7 @@ describe("dure profiles remove", () => {
       profile: false,
       references: true,
       route: true,
+      hostLink: true,
       pinnedKeys: true,
     });
     expect(existsSync(join(root, "backend-ssh", "vm-1.known_hosts"))).toBe(false);
@@ -1044,11 +1520,12 @@ process.stdout.write(JSON.stringify({
         kind: "dure.backend_profiles.add",
         profile: { id: "vm-1", expected: { generation: GENERATION } },
       });
-      // Once to connect, again before each of its two dials (the
-      // descriptor and the ping), and on each side of the copy's write, so a
-      // key the person stopped trusting meanwhile is never used or pinned.
+      // Once to connect, again before each of its four dials (the
+      // descriptor, the ping, and the instance and release the pin records),
+      // and on each side of the copy's write, so a key the person stopped
+      // trusting meanwhile is never used or pinned.
       expect(requests).toEqual(
-        Array.from({ length: 5 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
+        Array.from({ length: 7 }, () => ({ url: "/ssh/hosts/get", body: { hostId: HOST.id } })),
       );
       const tested = await run(["profiles", "test", "vm-1", "--json"], environment);
       expect(JSON.parse(tested.stdout)).toMatchObject({

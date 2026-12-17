@@ -1117,6 +1117,10 @@ CREATE TABLE IF NOT EXISTS review_targets (
 )
 "#;
 
+/// The app SSH Host whose worktree a review is, none for this computer
+/// (#2002).
+const ADD_REVIEW_TARGET_SSH_HOST: &str = "ALTER TABLE review_targets ADD COLUMN ssh_host_id TEXT";
+
 const CREATE_REVIEW_TARGET_LIFECYCLE: &str = r#"
 CREATE TABLE IF NOT EXISTS review_target_lifecycle (
     review_id TEXT PRIMARY KEY REFERENCES review_targets(review_id) ON DELETE CASCADE,
@@ -2109,6 +2113,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::agent_person_inputs::CREATE_PERSON_INPUTS,
     crate::agent_queue::CREATE_QUEUE,
     crate::agent_queue::QUEUED_ORDER,
+    crate::agent_read_marks::CREATE_READ_MARKS,
     CREATE_SESSION_BINDINGS,
     crate::session_checkout::CREATE_BINDINGS,
     crate::agent_runtime_checkout::roots::CREATE_ROOTS,
@@ -2135,6 +2140,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_OPERATION_EVENTS,
     CREATE_OPERATION_RECEIPTS,
     CREATE_REVIEW_TARGETS,
+    ADD_REVIEW_TARGET_SSH_HOST,
     CREATE_REVIEW_TARGET_LIFECYCLE,
     CREATE_PLUGIN_APPLY_EVENTS,
     CREATE_PLUGIN_APPLY_RECEIPTS,
@@ -2219,6 +2225,7 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     crate::child_result_notices::CREATE_ALL[0],
     crate::child_result_notices::CREATE_ALL[1],
     crate::client_link_consents::CREATE_RELAY_CONSENTS,
+    crate::remote_message_notices::CREATE_ALL[0],
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3612,6 +3619,73 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     78,
                     &[crate::agent_person_inputs::CREATE_PERSON_INPUTS],
                     "migrate_v77_to_v78",
+                )
+                .await?;
+            }
+            78 => {
+                // A Message's sender can be an agent on another backend, as
+                // a link to that backend read it (#1799). The table keeps its
+                // shape; the version tells an older host, which cannot read
+                // such a sender, to refuse this store instead.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    78,
+                    79,
+                    &[],
+                    "migrate_v78_to_v79",
+                )
+                .await?;
+            }
+            79 => {
+                // Who a message from an agent on another backend is from,
+                // while it waits in a Chat's queue (#1799). An older host
+                // cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    79,
+                    80,
+                    &crate::remote_message_notices::CREATE_ALL,
+                    "migrate_v79_to_v80",
+                )
+                .await?;
+            }
+            80 => {
+                // A diff review records the SSH Host it was captured on, so
+                // a review of a Host's worktree keeps its base across app
+                // restarts (#2002). An older host cannot read the store.
+                let statements =
+                    if table_column_exists(pool, "review_targets", "ssh_host_id").await? {
+                        vec![]
+                    } else {
+                        vec![ADD_REVIEW_TARGET_SSH_HOST]
+                    };
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    80,
+                    81,
+                    &statements,
+                    "migrate_v80_to_v81",
+                )
+                .await?;
+            }
+            81 => {
+                // How far the person has read each Agent's results, which
+                // the desktop and the phone share (#2056). An older host
+                // cannot read the store.
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    81,
+                    82,
+                    &[crate::agent_read_marks::CREATE_READ_MARKS],
+                    "migrate_v81_to_v82",
                 )
                 .await?;
             }

@@ -572,10 +572,12 @@ impl OwnedProcessSession {
                     };
                 }
             }
-            let has_descendants = self
-                .session_members()?
-                .into_iter()
-                .any(|process| process != self.leader);
+            // A killed descendant is adopted by whatever reaps orphans here.
+            // If that never reaps it, it stays a member that cannot act, and
+            // must not keep the provider from ever being reaped.
+            let has_descendants = self.session_members()?.into_iter().any(|process| {
+                process != self.leader && member_can_act(process, process_exit_finished)
+            });
             if has_descendants {
                 empty_snapshots = 0;
             } else {
@@ -704,12 +706,25 @@ pub(crate) fn observe_process_session_presence(
         session_leader,
         process_ids,
         process_session,
-        |process| {
-            u32::try_from(process)
-                .map_err(|_| io::Error::other("process id is out of range"))
-                .and_then(hmux_client::local_process_exit_finished)
-        },
+        process_exit_finished,
     )
+}
+
+/// Whether a session member can still act. A member that finished its exit
+/// only waits for its parent, or for whatever adopted it, to reap it: it cannot
+/// run or fork, and its files are closed. A member whose exit state cannot be
+/// read can still act.
+fn member_can_act(
+    process: libc::pid_t,
+    exit_finished: impl FnOnce(libc::pid_t) -> io::Result<bool>,
+) -> bool {
+    !exit_finished(process).unwrap_or(false)
+}
+
+fn process_exit_finished(process: libc::pid_t) -> io::Result<bool> {
+    u32::try_from(process)
+        .map_err(|_| io::Error::other("process id is out of range"))
+        .and_then(hmux_client::local_process_exit_finished)
 }
 
 fn observe_process_session_presence_with(
@@ -728,7 +743,8 @@ fn observe_process_session_presence_with(
             }
             match session_of(process) {
                 Ok(session)
-                    if session == session_leader && !exit_finished(process).unwrap_or(false) =>
+                    if session == session_leader
+                        && member_can_act(process, &mut exit_finished) =>
                 {
                     return Ok(ProcessSessionPresence::Live);
                 }
@@ -1452,6 +1468,89 @@ mod tests {
         assert_eq!(
             observe_process_session_presence(leader).unwrap(),
             ProcessSessionPresence::Absent
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    const ADOPTING_FIXTURE_ENV: &str = "HMUX_TEST_NEVER_REAPING_ADOPTER";
+
+    /// A descendant killed with its provider is adopted by whatever reaps
+    /// orphans, such as a container's first process or a QA supervisor. One
+    /// that never reaps leaves it a member that cannot act; the provider's
+    /// cleanup still completes, so its Host can reap the provider (#2380).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descendant_its_adopter_never_reaps_does_not_hold_cleanup_open() {
+        let fixture = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "process_session::tests::never_reaping_adopter_fixture",
+                "--nocapture",
+            ])
+            .env(ADOPTING_FIXTURE_ENV, "1")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&fixture.stdout);
+        assert!(
+            fixture.status.success() && report.contains("1 passed"),
+            "the isolated fixture failed or did not run: {}\n{report}{}",
+            fixture.status,
+            String::from_utf8_lossy(&fixture.stderr)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run in its own process by the test above, which it makes the orphans' adopter"]
+    fn never_reaping_adopter_fixture() {
+        assert!(
+            std::env::var_os(ADOPTING_FIXTURE_ENV).is_some(),
+            "this fixture changes its own process and runs only in isolation"
+        );
+        let enable: libc::c_ulong = 1;
+        // SAFETY: PR_SET_CHILD_SUBREAPER reads one integer and changes only an
+        // attribute of this fixture process, which never reaps adopted orphans.
+        assert_eq!(
+            unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, enable) },
+            0
+        );
+        let (provider, descendant) = TestProvider::with_descendant();
+
+        let termination = provider
+            .session()
+            .terminate(None)
+            .expect("termination must be observable");
+
+        // The leader's children move to their adopter once it has finished
+        // exiting, so wait for that before reading the descendant's parent.
+        let leader = libc::id_t::try_from(provider.leader).unwrap();
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this direct child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader,
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+        let stat = fs::read_to_string(format!("/proc/{descendant}/stat"))
+            .expect("the adopted descendant stays unreaped");
+        let parent = stat[stat.rfind(')').unwrap() + 2..]
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        assert_eq!(parent, std::process::id().to_string(), "adopted here");
+        assert!(process_exit_finished(descendant).unwrap());
+        assert!(
+            termination.complete,
+            "a member that only waits to be reaped held cleanup open: {:?}",
+            termination.failed_stages
         );
     }
 

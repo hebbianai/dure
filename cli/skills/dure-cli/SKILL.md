@@ -314,7 +314,9 @@ The new Agent runs as a terminal session in the project's root folder, or with
 folder must be where the conversation started; `dure runs resume <agent-id>`
 names it for a removed Agent. Pass `--account` for the account that owns it. A
 conversation another session still holds is refused and that session keeps
-running.
+running. A running local app lists the new Agent, as it does a `dure run`, and an
+earlier Agent's pane on the same conversation points to it; `dure runs open`
+places its pane.
 
 Keep the returned status/retry commands if a response is uncertain. Inspect first,
 then retry the exact request instead of repeating a name-based resume. Wake must

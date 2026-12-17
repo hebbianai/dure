@@ -15,6 +15,7 @@ mod agent_plugin_cli_invocation;
 mod agent_plugin_cli_plan;
 mod agent_provider_registry;
 mod agent_queue;
+mod agent_read_mark;
 mod agent_recovery;
 mod agent_runtime_close;
 mod agent_runtime_rehost;
@@ -106,6 +107,7 @@ pub use agent_provider_registry::{
     agent_provider_launch_prompt_is_valid,
 };
 pub use agent_queue::*;
+pub use agent_read_mark::*;
 pub use agent_recovery::*;
 pub use agent_runtime_close::*;
 pub use agent_runtime_rehost::*;
@@ -174,8 +176,8 @@ pub use domain_store::{
     MIN_SUPPORTED_STORE_SCHEMA_VERSION, OperationEventBodyV1, OperationEventIdV1, OperationEventV1,
     OperationIdV1, OperationReceiptStateV1, OperationReceiptV1, ProjectIdV1, ProjectRecordV1,
     ReviewIdV1, ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    ReviewTargetSweepReceiptV1, SessionBindingRecordV1, StoreSchemaInfoV1, WorkspaceIdV1,
-    WorkspaceRecordV1, fold_operation_events,
+    ReviewTargetSweepReceiptV1, SessionBindingRecordV1, SshHostIdV1, StoreSchemaInfoV1,
+    WorkspaceIdV1, WorkspaceRecordV1, fold_operation_events,
 };
 pub use dure_app_protocol::{
     AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1, GIT_CHECKOUT_SCHEMA_VERSION_V1,

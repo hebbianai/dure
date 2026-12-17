@@ -26,17 +26,18 @@ use super::agent_chat_request::takes_phone_allow;
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
 use super::shown_text::{shown_provider_words, shown_token};
-use super::watch::{self, Change, Changes, WatchPace};
 use dure_app::{
     AgentClientMessageIdV1, AgentCompactionTriggerV1, AgentConversationSummaryV1,
-    AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1,
-    AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1, AgentPendingRequestKindV1,
-    AgentPendingRequestV1, AgentTimelineItemBodyV1, AgentTimelineLifecycleStateV1,
-    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadV1, AgentTimelineTextKindV1,
-    AgentTimelineToolStateV1, AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
+    AgentInputOriginV1, AgentInputReceiptV1, AgentInteractionBindingV1, AgentNoticeKindV1,
+    AgentNoticeV1, AgentPendingAnswerReceiptV1, AgentPendingAnswerStateV1,
+    AgentPendingRequestKindV1, AgentPendingRequestV1, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelinePageV1,
+    AgentTimelineReadV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, waiting_prompts,
 };
 use dure_hub_protocol::agent_chat::{
-    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatLatestFailure, AgentChatOption,
+    AgentChatAnswer, AgentChatDelivery, AgentChatItem, AgentChatItemNotice, AgentChatLatestFailure,
+    AgentChatNoticePart, AgentChatNoticeRemote, AgentChatNoticeSender, AgentChatOption,
     AgentChatPending, AgentChatPendingKind, AgentChatQuestion, AgentChatQueued, AgentChatRefusal,
     AgentChatRefusalReason, AgentChatRole, AgentChatStatus, AgentChatTimeline, AgentChatToolState,
     AgentChatTurn, HubAgentChatActionResult, HubAgentChatTimelineResult, HubAgentChatWatchEvent,
@@ -45,6 +46,7 @@ use dure_hub_protocol::agent_chat::{
 use dure_hub_protocol::conversation::normalize_agent_prompt;
 use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::HubRequest;
+use dure_hub_protocol::watch::{self, Change, Changes, WatchPace};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
@@ -316,8 +318,11 @@ pub fn serve_watch(
     pace: WatchPace,
 ) {
     match admitted(sink, route).and_then(|sink| sink.watch(agent_id)) {
-        Ok(changes) => watch::serve(out, &changes, pace, |signal| {
-            encode_watch_event(&HubAgentChatWatchEvent::signal(signal))
+        Ok(changes) => watch::serve(&changes, pace, |signal| {
+            watch::tell(
+                out,
+                encode_watch_event(&HubAgentChatWatchEvent::signal(signal)),
+            )
         }),
         Err((code, detail)) => {
             let _ = watch::tell(
@@ -862,6 +867,27 @@ fn project(
                     role,
                     text: markdown,
                     truncated: false,
+                    notice: None,
+                });
+            }
+            // Dure's notice (#2012, #1799): the phone draws the desktop's
+            // notice row, and an older phone the message it was.
+            AgentTimelineItemBodyV1::Notice { notice, markdown } => {
+                if markdown.trim().is_empty() {
+                    continue;
+                }
+                items.push(AgentChatItem::Message {
+                    sequence: at,
+                    held: row
+                        .item
+                        .client_message_id
+                        .as_ref()
+                        .is_some_and(|id| held.contains(id)),
+                    client_message_id: prompt,
+                    role: AgentChatRole::User,
+                    text: markdown,
+                    truncated: false,
+                    notice: chat_notice(&notice),
                 });
             }
             AgentTimelineItemBodyV1::Tool {
@@ -1182,3 +1208,38 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 #[cfg(test)]
 #[path = "agent_chat_tests.rs"]
 mod tests;
+
+/// Dure's notice in the terms the phone words itself: what became of each
+/// child, by the name it was started under and its outcome's token, or who a
+/// remote message is from. None for a remote message without its sender,
+/// which the store never keeps.
+fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
+    Some(match notice.kind {
+        AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
+            parts: notice
+                .parts
+                .iter()
+                .map(|part| AgentChatNoticePart {
+                    name: part.name.clone(),
+                    outcome: serde_json::to_value(part.outcome)
+                        .ok()
+                        .and_then(|token| token.as_str().map(str::to_owned))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+        },
+        AgentNoticeKindV1::RemoteMessage => {
+            let sender = notice.sender.as_ref()?;
+            AgentChatItemNotice::RemoteMessage {
+                sender: AgentChatNoticeSender {
+                    label: sender.label.clone(),
+                    remote: sender.remote.as_ref().map(|remote| AgentChatNoticeRemote {
+                        profile_id: remote.profile_id.clone(),
+                        agent_id: remote.agent_id.clone(),
+                        name: remote.name.clone(),
+                    }),
+                },
+            }
+        }
+    })
+}

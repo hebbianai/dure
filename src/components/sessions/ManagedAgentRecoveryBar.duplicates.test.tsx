@@ -39,6 +39,8 @@ const peer = {
 	...managedRehostAgentFixture(1),
 	id: "agent-peer",
 	name: "linked-fork",
+	// The notice names a peer by the title its row shows.
+	displayName: "Linked fork",
 	conversationId: source.conversationId,
 };
 const availability = vi.fn();
@@ -88,7 +90,9 @@ function review() {
 }
 
 const notice = () =>
-	screen.queryByText(t("sessions.duplicates.notice", { names: peer.name }));
+	screen.queryByText(
+		t("sessions.duplicates.notice", { names: peer.displayName }),
+	);
 
 describe("duplicate conversation registration review", () => {
 	it.each(["waiting", "exited", undefined] as const)(

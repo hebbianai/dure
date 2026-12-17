@@ -1,3 +1,4 @@
+import { ClampedText } from "@/components/ui/clamped-text";
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
 import { Titled } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -25,13 +26,16 @@ import {
   readSshConfigHostDragData,
   serializeSshHostDraft,
   sshConfigHostDraft,
+  sshHostAddressText,
 } from "@/lib/ssh/sshConfigRegistration";
+import { sshAliasRowNote } from "@/lib/ssh/sshConfigAliasRoute";
 import { errorMessage } from "@/lib/payloadGuards";
 import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle";
 import { openTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { AddSshHostDialog, AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { RemotePortsDialog } from "@/components/ssh/RemotePortsDialog";
 import { useRemotePortsSupported } from "@/components/ssh/useRemotePorts";
+import { useSshConfigAliasRoutes } from "@/components/ssh/useSshConfigAliasRoutes";
 import { SshHostKeyMark } from "@/components/ssh/SshHostKeyMark";
 import { useDureAcceptedKeys } from "@/lib/ssh/dureAcceptedKeys";
 import {
@@ -51,7 +55,9 @@ import {
   executeSshHostRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import {
+  forgetSshHostBackendProfile,
   planSshHostRemoval,
+  sshHostHasBackendProfile,
   sshHostRemovalSessionCount,
   type SshHostRemovalPlan,
 } from "@/lib/agents/sshHostRemovalPlan";
@@ -184,7 +190,17 @@ export function SshPane() {
   const [confirmingRemoveHost, setConfirmingRemoveHost] =
     useState<SshHostRemovalPlan | null>(null);
   const [removingHost, setRemovingHost] = useState(false);
+  /** The armed Host, once its backend profile, which goes with it, is known. */
+  const [removalHasBackend, setRemovalHasBackend] = useState<string | null>(null);
+  const armRemoval = (hostId: string) => {
+    setConfirmingRemoveHost(planSshHostRemoval(hostId));
+    setRemovalHasBackend(null);
+    void sshHostHasBackendProfile(hostId).then((has) => {
+      if (has) setRemovalHasBackend(hostId);
+    });
+  };
   const [scan, setScan] = useState<SshConfigScan | null>(null);
+  const aliasRoutes = useSshConfigAliasRoutes(scan);
   const [dropActive, setDropActive] = useState(false);
 
   /** ~/.ssh/config 스캔 — 읽기 전용이라 실패하면 폴더만 안 보이면 된다. */
@@ -392,15 +408,24 @@ export function SshPane() {
             const sessionCount = sshHostRemovalSessionCount(plan);
             const cleansUp =
               plan.projectIds.length + plan.agents.length + sessionCount > 0;
+            const keepsBackend = removalHasBackend === plan.hostId;
             return (
               <InlineConfirmRow
                 key={h.id}
+                // A Host with a backend: no sentence may be cut, whatever
+                // its name's length, so the row grows instead.
+                wholeQuestion={keepsBackend}
                 question={[
                   // A key accepted in Dure goes with its Host: the question
                   // says so in its first words, inside the two-line clamp.
                   acceptedKeys.has(h.id)
                     ? t("ssh.removeHost.confirmWithKey", { name: h.name })
-                    : t("ssh.removeHost.confirm", { name: h.name }),
+                    : keepsBackend
+                      ? t("ssh.removeHost.confirmNamed", { name: h.name })
+                      : t("ssh.removeHost.confirm", { name: h.name }),
+                  // Its backend stays, said next. This computer's profile
+                  // for it goes with the Host.
+                  ...(keepsBackend ? [t("ssh.removeHost.keepsBackend")] : []),
                   ...(cleansUp
                     ? [
                         t("ssh.removeHost.cleanupSummary", {
@@ -419,6 +444,12 @@ export function SshPane() {
                     setRemovingHost(true);
                     try {
                       await executeSshHostRemoval(plan);
+                      const left = await forgetSshHostBackendProfile(plan);
+                      if (left)
+                        await messageDialog(
+                          t("ssh.removeHost.profileLeft", { error: left.message }),
+                          { title: t("ssh.removeHost.failedTitle"), kind: "warning" },
+                        );
                     } catch (error) {
                       await messageDialog(
                         t("ssh.removeHost.cleanupFailed", {
@@ -446,7 +477,7 @@ export function SshPane() {
                       "group/ssh group/label flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
                       "hover:bg-glass-tint-hover",
                     )}
-                    data-ssh-host={`${h.user}@${h.host}:${h.port}`}
+                    data-ssh-host={sshHostAddressText(h)}
                     // 행이 포커스를 못 받으면 키보드 사용자는 터미널을 열 수도,
                     // 우클릭 메뉴(편집·제거·원격 프로젝트 추가)를 부를 수도 없다.
                     // 사이드바의 다른 클릭 가능한 행들과 같은 계약이다.
@@ -520,7 +551,7 @@ export function SshPane() {
                   <ContextMenuSeparator />
                   <ContextMenuItem
                     variant="destructive"
-                    onClick={() => setConfirmingRemoveHost(planSshHostRemoval(h.id))}
+                    onClick={() => armRemoval(h.id)}
                   >
                     <Trash2 />
                     <span className="text-xs">{t("ssh.removeHost.action")}</span>
@@ -566,13 +597,19 @@ export function SshPane() {
                 file.hosts.map((h) => {
                   const draft = draftFor(h);
                   const registered = findRegisteredHost(sshHosts, draft);
+                  // Where the alias goes, beside the address the row stands for.
+                  const note = sshAliasRowNote(h.alias, aliasRoutes.get(h.alias), registered ?? draft);
                   return (
                     <ContextMenu key={`${file.path}:${h.alias}`}>
                       <ContextMenuTrigger asChild>
                         <div
                           draggable
-                          className="group/ssh flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none"
-                          data-ssh-host={`${draft.user}@${draft.host}:${draft.port}`}
+                          className={cn(
+                            "group/ssh flex w-full cursor-pointer flex-col justify-center gap-1.5 rounded-md px-2 hover:bg-glass-tint-hover focus-visible:inset-ring-1 focus-visible:inset-ring-ring focus-visible:outline-none",
+                            // A second line under the alias says where it goes.
+                            note.detail ? "py-2" : "h-8",
+                          )}
+                          data-ssh-host={sshHostAddressText(draft)}
                           role="button"
                           tabIndex={0}
                           onKeyDown={(event) => {
@@ -587,36 +624,61 @@ export function SshPane() {
                               SSH_CONFIG_HOST_DRAG_TYPE,
                               serializeSshHostDraft(draft),
                             );
-                            e.dataTransfer.setData(
-                              "text/plain",
-                              `${draft.user}@${draft.host}:${draft.port}`,
-                            );
+                            e.dataTransfer.setData("text/plain", sshHostAddressText(draft));
                             e.dataTransfer.effectAllowed = "copy";
                           }}
                           onDragEnd={() => setDropActive(false)}
                         >
-                          <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
-                          <OverflowRevealText text={h.alias}
-                            className="min-w-0 text-xs leading-none text-sidebar-foreground" />
-                          {registered && (
-                            // This config destination also has a registered projection.
-                            <span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
-                              {t("ssh.hosts.registered")}
+                          <span className="flex w-full min-w-0 items-center gap-2">
+                            <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
+                            <OverflowRevealText text={h.alias}
+                              // Something stands after the name.
+                              inline={registered !== undefined || note.refusal !== undefined}
+                              className="min-w-0 text-xs leading-none text-sidebar-foreground" />
+                            {registered && (
+                              // This config destination also has a registered projection.
+                              <span className="shrink-0 text-[10px] leading-4 text-muted-foreground">
+                                {t("ssh.hosts.registered")}
+                              </span>
+                            )}
+                            {note.refusal ? (
+                              // A state, so it never truncates. Its tooltip says
+                              // why, on hover and on keyboard focus; a press
+                              // reaches the row, which explains it too.
+                              <Titled title={note.refusal}>
+                                <button
+                                  type="button"
+                                  className="ml-auto shrink-0 rounded-sm text-[10px] leading-4 text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                                >
+                                  {t("ssh.aliasRoute.unsupported")}
+                                </button>
+                              </Titled>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
+                                title={t("ssh.hosts.openTerminal")}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void openDetected(h);
+                                }}
+                              >
+                                {t("ssh.hosts.connect")}
+                              </Button>
+                            )}
+                          </span>
+                          {note.detail && (
+                            // Under the name, as the file tab's recent files
+                            // put a file's folder: 22px is the glyph and its gap.
+                            // It wraps rather than cut the hop names, which are
+                            // what a person checks before trusting a route.
+                            <span className="flex w-full min-w-0 pl-[22px]">
+                              <ClampedText words={note.detail} lines={2}
+                                className="min-w-0 flex-1 text-meta text-sidebar-foreground/70" />
                             </span>
                           )}
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="-my-0.5 ml-auto h-auto px-1 py-0 text-muted-foreground opacity-0 group-hover/ssh:opacity-100 [.group\/ssh:focus-within_:where(&)]:opacity-100"
-                            title={t("ssh.hosts.openTerminal")}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              void openDetected(h);
-                            }}
-                          >
-                            {t("ssh.hosts.connect")}
-                          </Button>
                         </div>
                       </ContextMenuTrigger>
                       <ContextMenuContent className="w-56">

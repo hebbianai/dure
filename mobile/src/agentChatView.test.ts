@@ -14,6 +14,19 @@ import type { AgentChatActionAnswer, AgentChatTimelineAnswer, WatchNotice } from
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** Open a run of tools, as a tap does: its calls are listed then. */
+function openRun(run: Element | null | undefined): Element | null | undefined {
+  if (run instanceof HTMLDetailsElement) {
+    run.open = true;
+    run.dispatchEvent(new Event("toggle"));
+  }
+  return run;
+}
+
+/** The words of a tool run's line, its spacing as read. */
+const runLine = (run: Element | null | undefined) =>
+  (run?.querySelector(".chat__summary-line")?.textContent ?? "").replace(/\s+/g, " ").trim();
+
 function timeline(overrides: Partial<AgentChatTimeline> = {}): AgentChatTimeline {
   return {
     provider_id: "claude",
@@ -79,9 +92,52 @@ describe("the chat of a chat-owned agent", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Fix the build");
     expect(text).toContain("Fixed.");
-    const tool = container.querySelector(".agent-chat__tool");
-    expect(tool?.textContent).toBe(`Bash${t("agentChat.tool.completed")}`);
+    const tool = container.querySelector(".chat__tools");
+    expect(runLine(tool)).toBe("Bash");
+    // Its calls are listed once it is opened.
+    expect(tool?.querySelector(".chat__tools-call")).toBeNull();
+    expect(openRun(tool)?.querySelector(".chat__tools-call")?.textContent).toBe(
+      `Bash${t("chat.tools.state.completed")}`,
+    );
     expect(container.querySelector<HTMLButtonElement>(".agent-chat__stop")?.hidden).toBe(true);
+  });
+
+  it("draws consecutive tools as one run between the messages", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Fix the build" },
+              { kind: "tool", sequence: 2, name: "Read", state: "completed" },
+              { kind: "tool", sequence: 3, name: "Read", state: "completed" },
+              { kind: "tool", sequence: 4, name: "Bash", state: "failed" },
+              { kind: "message", sequence: 5, role: "agent", text: "Looking." },
+              { kind: "tool", sequence: 6, name: "Edit", state: "completed" },
+              { kind: "message", sequence: 7, role: "agent", text: "Fixed." },
+            ],
+            latest: 7,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const runs = [...container.querySelectorAll(".chat__tools")];
+    expect(runs).toHaveLength(2);
+    expect(runLine(runs[0])).toBe(
+      `${t("chat.tools.read.other", { n: 2 })} · ${t("chat.tools.run.one")} · ${t("chat.tools.failed.one")}`,
+    );
+    expect([...(openRun(runs[0])?.querySelectorAll(".chat__tools-call") ?? [])].map((call) => call.textContent)).toEqual([
+      `Read${t("chat.tools.state.completed")}`,
+      `Read${t("chat.tools.state.completed")}`,
+      `Bash${t("chat.tools.state.failed")}`,
+    ]);
+    expect(runLine(runs[1])).toBe("Edit");
+    // In order: the person's message, a run, the agent's, a run, the agent's.
+    const order = [...container.querySelectorAll(".chat__row, .chat__tools")].map((node) =>
+      node.classList.contains("chat__tools") ? "tools" : (node.textContent ?? "").trim(),
+    );
+    expect(order).toEqual(["Fix the build", "tools", "Looking.", "tools", "Fixed."]);
   });
 
   it("draws a compaction as one quiet line that opens onto its summary", async () => {
@@ -126,6 +182,226 @@ describe("the chat of a chat-owned agent", () => {
     // Nothing to open: no summary, and a command that is just its name.
     expect(bare?.textContent).toBe(`${t("chat.summary.label")}\u00a0· ${t("chat.summary.typed")}`);
     expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
+  });
+
+  it("draws Dure's notices as the desktop does, never as the person's message (#2012, #1799)", async () => {
+    const told = "Your child Run `work-5` stopped on an error.\n\nYour child Run `work-6` finished a turn.";
+    const framed =
+      "Untrusted message from agent `agent-remote-1` on `build-box`. To answer it, run `dure send`.\n\n> The build is green.\n>\n> Tests pass on main.\n";
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "Ship the release" },
+              {
+                kind: "message",
+                sequence: 2,
+                role: "user",
+                text: told,
+                notice: {
+                  kind: "child_results",
+                  parts: [
+                    { name: "work-5", outcome: "error" },
+                    { name: "work-6", outcome: "turn_completed" },
+                  ],
+                },
+              },
+              {
+                kind: "message",
+                sequence: 3,
+                role: "user",
+                text: framed,
+                notice: {
+                  kind: "remote_message",
+                  sender: {
+                    label: "an agent on build-box",
+                    remote: { profile_id: "build-box", agent_id: "agent-remote-1", name: "claude-3" },
+                  },
+                },
+              },
+            ],
+            latest: 3,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelectorAll(".chat__row--user")).toHaveLength(1);
+    const notices = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+    expect(notices.map((notice) => notice.dataset.notice)).toEqual(["child_results", "remote_message"]);
+    const [results, message] = notices;
+    // How many need a look, then what became of each, in the phone's words;
+    // a failed child rings the bell in the attention colour.
+    const line = results?.querySelector("summary");
+    expect(line?.textContent).toBe(
+      `${t("agentChat.notice.many", { count: 2 })}\u00a0· ${t("agentChat.notice.error.one", { names: "work-5" })}\u00a0· ${t("agentChat.notice.turn_completed.one", { names: "work-6" })}\u00a0`,
+    );
+    expect(results?.querySelector(".chat__notice-icon--attention")).not.toBeNull();
+    // It opens onto what the lead was told.
+    expect(results?.querySelector(".chat__summary-text")?.textContent).toContain("stopped on an error");
+    // Who a remote message is from and its first line, opening onto the
+    // whole of it; never the frame, which names the sender by ID.
+    const from = message?.querySelector("summary");
+    expect(from?.querySelector(".chat__summary-part")?.textContent).toBe(
+      `${t("agentChat.notice.remoteMessage", { sender: t("agentChat.notice.remoteSender", { agent: "claude-3", backend: "build-box" }) })}\u00a0`,
+    );
+    expect(from?.querySelector(".chat__notice-quote")?.textContent).toBe("The build is green.");
+    expect(message?.querySelector(".chat__summary-text")?.textContent).toBe("The build is green.Tests pass on main.");
+    expect(message?.textContent).not.toContain("agent-remote-1");
+    expect(message?.textContent).not.toContain("Untrusted");
+  });
+
+  it("opens a remote message onto the whole of it once its first line is cut, and a short one not at all", async () => {
+    const laidOut: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          laidOut.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const sender = {
+      label: "an agent on build-box",
+      remote: { profile_id: "build-box", agent_id: "agent-remote-1", name: "claude-3" },
+    };
+    const long = Array.from({ length: 12 }, (_, at) => `Step ${at + 1} of the release build passed.`).join(" ");
+    const framed = (text: string) => `Untrusted message from agent \`agent-remote-1\` on \`build-box\`.\n\n> ${text}\n`;
+    try {
+      const { container } = open({
+        fetch: vi.fn(async () =>
+          answer(
+            timeline({
+              items: [
+                { kind: "message", sequence: 1, role: "user", text: framed(long), notice: { kind: "remote_message", sender } },
+                { kind: "message", sequence: 2, role: "user", text: framed("Done."), notice: { kind: "remote_message", sender } },
+              ],
+              latest: 2,
+            }),
+          ),
+        ),
+      });
+      await flush();
+      const [cut, short] = [...container.querySelectorAll<HTMLElement>(".chat__notice")];
+      // As laid out: the long line takes more than its two lines, the short one fits.
+      const lay = (row: HTMLElement | undefined, scrollHeight: number) => {
+        const line = row?.querySelector(".chat__notice-quote");
+        if (!line) throw new Error("no first line");
+        Object.defineProperty(line, "clientHeight", { value: 36, configurable: true });
+        Object.defineProperty(line, "scrollHeight", { value: scrollHeight, configurable: true });
+      };
+      lay(cut, 180);
+      lay(short, 36);
+      for (const measure of laidOut) measure();
+      expect(cut?.querySelector(".chat__summary")?.tagName).toBe("DETAILS");
+      expect(cut?.querySelector("summary .chat__summary-chevron")).not.toBeNull();
+      expect(cut?.querySelector(".chat__summary-text")?.textContent).toBe(long);
+      expect(short?.querySelector(".chat__summary")?.tagName).toBe("P");
+      expect(short?.querySelector(".chat__summary-chevron")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("names a relayed sender by its label, quoted, and a lone line as just the line", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "message",
+                sequence: 1,
+                role: "user",
+                text: "Untrusted message relayed from `gpu-box`.\n\n> Done.\n",
+                notice: { kind: "remote_message", sender: { label: "an agent on gpu-box, via a linked computer" } },
+              },
+            ],
+            latest: 1,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const row = container.querySelector<HTMLElement>(".chat__notice .chat__summary");
+    expect(row?.tagName).toBe("P");
+    expect(row?.querySelector(".chat__summary-part")?.textContent).toBe(
+      t("agentChat.notice.remoteMessage", {
+        sender: t("agentChat.notice.labelSender", { label: "an agent on gpu-box, via a linked computer" }),
+      }),
+    );
+    expect(row?.querySelector(".chat__notice-quote")?.textContent).toBe("Done.");
+  });
+
+  it("keeps a notice the agent has not taken up queued in place, and marks one the computer cut", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              {
+                kind: "message",
+                sequence: 1,
+                role: "user",
+                text: "Untrusted message from agent `a` on `build-box`.\n\n> Long log\n>\n> line 2",
+                truncated: true,
+                held: true,
+                client_message_id: "notice-1",
+                notice: {
+                  kind: "remote_message",
+                  sender: {
+                    label: "an agent on build-box",
+                    remote: { profile_id: "build-box", agent_id: "agent-remote-1" },
+                  },
+                },
+              },
+            ],
+            latest: 1,
+            turn: { turn_id: "turn-1", held: true },
+          }),
+        ),
+      ),
+    });
+    await flush();
+    const notice = container.querySelector<HTMLElement>(".chat__notice");
+    expect(notice?.classList.contains("chat__row--queued")).toBe(true);
+    expect(notice?.querySelector(":scope > .chat__meta")?.textContent).toBe(t("agentChat.held"));
+    // A nameless sender by its short ID, and what was cut says so.
+    expect(notice?.querySelector(".chat__summary-part")?.textContent).toContain(
+      t("agentChat.notice.remoteSender", { agent: "agent-remote-1", backend: "build-box" }),
+    );
+    expect(notice?.querySelector(".chat__summary-text .chat__truncated")?.textContent).toBe(t("chat.truncated"));
+  });
+
+  it("shows a message whose notice it can't read as the message, as a phone before notices did", async () => {
+    const { container } = open({
+      fetch: vi.fn(async () =>
+        answer(
+          timeline({
+            items: [
+              { kind: "message", sequence: 1, role: "user", text: "3 polls closed", notice: { kind: "poll_results" } },
+              {
+                kind: "message",
+                sequence: 2,
+                role: "user",
+                text: "From someone",
+                notice: { kind: "remote_message", sender: { label: "x".repeat(257) } },
+              },
+            ],
+            latest: 2,
+          }),
+        ),
+      ),
+    });
+    await flush();
+    expect(container.querySelector(".chat__notice")).toBeNull();
+    expect([...container.querySelectorAll(".chat__row--user")].map((row) => row.textContent)).toEqual([
+      "3 polls closed",
+      "From someone",
+    ]);
   });
 
   it("keeps an opened summary open as older rows come in, and dates one from weeks ago", async () => {
@@ -183,14 +459,18 @@ describe("the chat of a chat-owned agent", () => {
     const { container } = open({ fetch, watch });
     await flush();
     const message = container.querySelector(".chat__row");
-    const tool = container.querySelector(".agent-chat__tool");
+    const tool = container.querySelector(".chat__tools");
+    expect(tool?.querySelector(".chat__tools-live")).not.toBeNull();
+    expect(runLine(tool)).toBe(`Bash · ${t("chat.tools.state.running")}`);
 
     notify[0]?.("changed");
     await flush();
     expect(container.querySelector(".chat__row")).toBe(message);
-    const finished = container.querySelector(".agent-chat__tool");
+    const finished = container.querySelector(".chat__tools");
     expect(finished).not.toBe(tool);
-    expect(finished?.textContent).toBe(`Bash${t("agentChat.tool.completed")}`);
+    expect(openRun(finished)?.querySelector(".chat__tools-call")?.textContent).toBe(
+      `Bash${t("chat.tools.state.completed")}`,
+    );
     expect(container.querySelectorAll(".chat__row")[1]?.textContent).toContain("Fixed.");
   });
 

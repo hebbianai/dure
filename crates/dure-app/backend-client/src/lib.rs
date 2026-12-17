@@ -14,7 +14,10 @@
 
 mod connection;
 mod error;
+pub mod host_links;
+pub mod pinned_keys;
 mod profile;
+pub mod profile_removals;
 pub mod route_authority;
 mod ssh;
 pub mod ssh_references;

@@ -5,6 +5,7 @@ import type { SshConfigScan, SshHostConfig } from "@/types";
 import type {
 	CliHostKeyDependencies,
 	CliHostLookupDependencies,
+	CliHostPinDependencies,
 	CliHostPortsDependencies,
 } from "./cliHostRegistration";
 
@@ -392,6 +393,112 @@ describe("CLI read of one registered SSH Host", () => {
 		await expect(
 			lookup({ hostId: "host-vm1" }, { claim: vi.fn(async () => false) }),
 		).resolves.toBeNull();
+	});
+});
+
+describe("CLI pin of a backend profile's host keys", () => {
+	const host: SshHostConfig = {
+		id: "host-vm1",
+		name: "VM",
+		host: "vm.example.test",
+		port: 2222,
+		user: "dure",
+		auth: "key",
+		secretId: "secret-not-for-the-cli",
+	};
+	const fingerprint = `SHA256:${"k".repeat(43)}`;
+	const asked = {
+		hostId: "host-vm1",
+		profileId: "vm-1",
+		name: "[vm.example.test]:2222",
+		fingerprints: [fingerprint],
+	};
+
+	async function pin(
+		params: Record<string, unknown>,
+		overrides: Partial<CliHostPinDependencies> = {},
+	) {
+		const { handleCliHostPin } = await import("./cliHostRegistration");
+		return handleCliHostPin(params, "pin", {
+			isMainWindow: () => true,
+			claim: vi.fn(async () => true),
+			hosts: () => [host],
+			pin: vi.fn(async () => ({
+				state: "pinned" as const,
+				changed: true,
+				keys: [{ keyType: "ssh-ed25519", fingerprint }],
+			})),
+			...overrides,
+		});
+	}
+
+	it("asks the app to pin the keys the CLI verified, for that Host", async () => {
+		const pinned = vi.fn(async () => ({
+			state: "pinned" as const,
+			changed: false,
+			keys: [{ keyType: "ssh-ed25519", fingerprint }],
+		}));
+		await expect(pin(asked, { pin: pinned })).resolves.toEqual({
+			ok: true,
+			pin: { changed: false, keys: [{ keyType: "ssh-ed25519", fingerprint }] },
+		});
+		expect(pinned).toHaveBeenCalledWith(host, {
+			profileId: "vm-1",
+			name: "[vm.example.test]:2222",
+			fingerprints: [fingerprint],
+		});
+	});
+
+	it("passes on the app's refusal with its code", async () => {
+		const refused = vi.fn(async () => ({
+			state: "refused" as const,
+			code: "ssh_host_keys_changed",
+			message: "The keys Dure trusts for vm.example.test changed since they were read, so nothing was pinned.",
+		}));
+		await expect(pin(asked, { pin: refused })).resolves.toEqual({
+			ok: false,
+			error: {
+				code: "ssh_host_keys_changed",
+				message: "The keys Dure trusts for vm.example.test changed since they were read, so nothing was pinned.",
+			},
+		});
+		const failed = vi.fn(async () => {
+			throw new Error("ssh_profile_pin_task_failed: gone");
+		});
+		await expect(pin(asked, { pin: failed })).resolves.toEqual({
+			ok: false,
+			error: { code: "ssh_profile_pin_failed", message: "ssh_profile_pin_task_failed: gone" },
+		});
+	});
+
+	it("refuses a malformed request before asking the app", async () => {
+		const asks = vi.fn();
+		for (const params of [
+			{ ...asked, profileId: "../vm-1" },
+			{ ...asked, fingerprints: [] },
+			{ ...asked, fingerprints: ["SHA256:short"] },
+			{ ...asked, fingerprints: [undefined] },
+			{ ...asked, fingerprints: Array(65).fill(fingerprint) },
+			{ ...asked, name: "" },
+			{ ...asked, keys: ["db.example ssh-ed25519 AAAA"] },
+		]) {
+			await expect(pin(params, { pin: asks })).resolves.toMatchObject({
+				ok: false,
+				error: { code: "invalid_request" },
+			});
+		}
+		await expect(pin({ ...asked, hostId: "host-missing" }, { pin: asks })).resolves.toMatchObject({
+			ok: false,
+			error: { code: "ssh_host_not_found" },
+		});
+		expect(asks).not.toHaveBeenCalled();
+	});
+
+	it("lets only the claiming main window answer", async () => {
+		const asks = vi.fn();
+		await expect(pin(asked, { isMainWindow: () => false, pin: asks })).resolves.toBeNull();
+		await expect(pin(asked, { claim: vi.fn(async () => false), pin: asks })).resolves.toBeNull();
+		expect(asks).not.toHaveBeenCalled();
 	});
 });
 

@@ -5,37 +5,65 @@
 //! the computer's own sessions, and `hmux mobile-gateway`, for a server it
 //! reaches over SSH. Both read the provider transcript with this crate, so
 //! both answer from here, alike: an entry and the images its message names,
-//! a message's images read within the phone's bound, and the answer for one
-//! of them. Which conversation is read is the Host's to say; each side
-//! observes its own Host and passes what it observed.
+//! a tool call by its name and state, a message's images read within the
+//! phone's bound, and the answer for one of them. Which conversation is read
+//! is the Host's to say; each side observes its own Host and passes what it
+//! observed.
 
 use crate::{
-    CompactionTrigger, ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderTranscriptAttachment,
-    ProviderTranscriptEntry, TranscriptEntryOrigin, TranscriptFileReference, TranscriptImage,
+    CompactionTrigger, ConversationTurnRole, MAX_RECORD_IMAGE_BYTES, ProviderToolCall,
+    ProviderToolResult, ProviderToolState, ProviderTranscriptAttachment, ProviderTranscriptEntry,
+    TranscriptEntryOrigin, TranscriptFileReference, TranscriptImage,
     transcript_record_images_within,
 };
+use dure_hub_protocol::agent_chat::AgentChatToolState;
 use dure_hub_protocol::conversation::{
-    ConversationAttachment, ConversationEntry, ConversationImage, ConversationRefusal,
-    ConversationRole, ConversationSummary, HubConversationImageResult,
+    ConversationAttachment, ConversationEntry, ConversationImage, ConversationOrigin,
+    ConversationRefusal, ConversationRole, ConversationSummary, ConversationTool,
+    ConversationToolResult, HubConversationImageResult, InboxMessage, InboxWake,
     MAX_CONVERSATION_IMAGE_BYTES, MAX_ENTRY_IMAGES,
 };
 use std::path::{Component, Path, PathBuf};
 
+/// What a side reads beside the transcript to name an entry's parts. One
+/// that reads neither names neither.
+#[derive(Clone, Copy, Default)]
+pub struct EntryReads<'a> {
+    /// The chat attachments folder of a side that answers for the pictures
+    /// a person attached as files (`ConversationAttachmentV1`): an entry
+    /// names those inside it.
+    pub attachments_under: Option<&'a Path>,
+    /// The inbox of a side that keeps its agents' messages: a wake's entry
+    /// names the messages it told its agent about.
+    pub inbox: Option<&'a dyn InboxWakes>,
+}
+
+/// The inbox messages an agent's wakes told it about, as the side that
+/// keeps them names them.
+pub trait InboxWakes: Send + Sync {
+    /// The messages the wake whose prompt names `reference` told its agent
+    /// about: the one it names first, then the others written with it,
+    /// oldest first, at most `messages`, the count the prompt stands for.
+    /// Empty when the side has none of them.
+    fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage>;
+}
+
 /// One message as the phone reads it: the words as the provider wrote them,
 /// `[Image #N]` tokens included, and the images the person attached, by
 /// reference. The pictures they attached as files are named only by a side
-/// that answers for them, inside the chat attachments folder it passes
-/// (`attachments_under`). The provider's summary of a compacted
-/// conversation, which nobody said, is an entry whose `summary` the phone
-/// draws as one row. Its text is the command the person typed for it, or
-/// empty, which is what an older phone shows: the person's command, and
-/// nothing for an automatic compaction.
+/// that answers for them ([`EntryReads::attachments_under`]). The provider's
+/// summary of a compacted conversation, which nobody said, is an entry whose
+/// `summary` the phone draws as one row. Its text is the command the person
+/// typed for it, or empty, which is what an older phone shows: the person's
+/// command, and nothing for an automatic compaction. Dure's inbox wake keeps
+/// its prompt as the text an older phone shows, and its `origin` names the
+/// messages behind it where the side keeps them ([`EntryReads::inbox`]).
 #[must_use]
 pub fn conversation_entry(
-    entry: ProviderTranscriptEntry,
-    attachments_under: Option<&Path>,
+    mut entry: ProviderTranscriptEntry,
+    reads: EntryReads<'_>,
 ) -> ConversationEntry {
-    let (entry, summary) = match entry.origin {
+    let (entry, summary, origin) = match entry.origin.take() {
         Some(TranscriptEntryOrigin::ConversationSummary {
             recorded_at,
             trigger,
@@ -52,10 +80,24 @@ pub fn conversation_entry(
                 automatic: trigger == Some(CompactionTrigger::Auto),
                 at_ms: recorded_at.as_deref().and_then(unix_ms),
             }),
+            None,
         ),
-        _ => (entry, None),
+        Some(TranscriptEntryOrigin::InboxWake {
+            reference,
+            messages,
+        }) => {
+            let told = reads
+                .inbox
+                .map_or_else(Vec::new, |inbox| inbox.told(&reference, messages));
+            (
+                entry,
+                None,
+                Some(ConversationOrigin::InboxWake(InboxWake { messages, told })),
+            )
+        }
+        None => (entry, None, None),
     };
-    let attachments = attachments_under.map_or_else(Vec::new, |root| {
+    let attachments = reads.attachments_under.map_or_else(Vec::new, |root| {
         pictures_inside(&entry.attached_files, root)
     });
     ConversationEntry {
@@ -82,6 +124,38 @@ pub fn conversation_entry(
             })
             .collect(),
         summary,
+        origin,
+    }
+}
+
+/// One tool call as the phone reads it: where it was made among the
+/// messages, the provider's id and name for it, and its state. Its input
+/// stays here (the privacy ruling of #359).
+#[must_use]
+pub fn conversation_tool(call: ProviderToolCall) -> ConversationTool {
+    ConversationTool {
+        after_entries: u32::try_from(call.after_entries).unwrap_or(u32::MAX),
+        id: call.call_id,
+        name: call.name,
+        state: tool_state(call.state),
+    }
+}
+
+/// How a call an earlier read holds ended, as the phone reads it.
+#[must_use]
+pub fn conversation_tool_result(result: ProviderToolResult) -> ConversationToolResult {
+    ConversationToolResult {
+        id: result.call_id,
+        state: tool_state(result.state),
+    }
+}
+
+fn tool_state(state: ProviderToolState) -> AgentChatToolState {
+    match state {
+        ProviderToolState::Running => AgentChatToolState::Running,
+        ProviderToolState::Completed => AgentChatToolState::Completed,
+        ProviderToolState::Failed => AgentChatToolState::Failed,
+        ProviderToolState::Canceled => AgentChatToolState::Canceled,
     }
 }
 

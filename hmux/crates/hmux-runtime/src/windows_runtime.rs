@@ -1864,6 +1864,19 @@ impl WindowsServerState {
             | StructuredUpstream::ViewportIntent { .. }
             | StructuredUpstream::Unauthorized(_) => None,
         };
+        // Counted from before its wait, so a guarded write refuses while the
+        // brief is on its way and its sender retries after it.
+        let _fresh_prompt_write = match &upstream {
+            StructuredUpstream::Input { admission, .. } => {
+                admission.agent_prompt().and_then(|(target, _)| {
+                    self.agent_prompt_admission
+                        .fresh_prompt_write(&self.host, &self.fence, target)
+                })
+            }
+            StructuredUpstream::ViewportIntent { .. } | StructuredUpstream::Unauthorized(_) => {
+                None
+            }
+        };
         let input_admission = match &upstream {
             StructuredUpstream::Input {
                 record_id,

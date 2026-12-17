@@ -69,25 +69,40 @@ let prompt = "";
 // agent's first message, or after the error when the turn fails.
 // `&compacted` puts two compactions before the turn, and `&summary-open`
 // opens the last one's row once the turn's steps have run.
+// `&inbox=named|unnamed|older` puts Dure's inbox wakes before the turn, as a
+// computer that names their messages, one that names none, or one that sends
+// no origin (`chatFixture.ts`); `&inbox-open` opens every wake's row and
+// scrolls to the first once the turn's steps have run.
 // `&attach=<n>` pastes n synthetic pictures into the field, made ready as the
 // app makes them (and sent by `&say`); `&pictures=unavailable` is a computer
 // that takes none; `&history-pictures` puts earlier messages with attached
 // files above, which the computer names as pictures it shows with `=shown`
 // (`=missing`: one of them it cannot show); `&lost=<text>` is a message with two pictures queued before
 // the app closed, whose pictures were not kept.
+// `&server=<label>` draws an agent on a server this phone reaches over SSH:
+// the agent and that server in the header and no picture button, as a
+// server's chat takes none; with `&takes=never` its Host takes no message
+// during a turn.
+const server = query.get("server");
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
 let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
 let session = model.hubs[0].sessions[0];
+// A server's agent that takes a message during a turn is a Claude Code one.
+if (server !== null) session = { ...session, provider_id: "claude", launch_program: "claude" };
 const chatFixture = createChatFixture({
 	stepMs: Number(query.get("step") ?? 2_500),
 	history: Number(query.get("history") ?? 0),
 	end: query.get("end") === "failed" ? "failed" : "done",
 	held: Number(query.get("held") ?? 0),
 	work: query.get("work") === "many" ? "many" : query.get("work") === "few" ? "few" : "none",
+	tools: query.get("tools") === "many" ? "many" : query.get("tools") === "few" ? "few" : "none",
 	whileWorking: query.get("takes") !== "never",
 	compacted: query.has("compacted"),
 	historyPictures: query.has("history-pictures")
 		? ((["shown", "missing"] as const).find((kind) => kind === query.get("history-pictures")) ?? "named")
+		: undefined,
+	inbox: query.has("inbox")
+		? ((["unnamed", "older"] as const).find((kind) => kind === query.get("inbox")) ?? "named")
 		: undefined,
 });
 const lost = query.get("lost");
@@ -100,7 +115,7 @@ const chat = createChatView({
 	queueKey: "session-qa",
 	terminalEpoch: "terminal-qa",
 	...chatFixture.options,
-	pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered",
+	...(server === null ? { pictures: query.get("pictures") === "unavailable" ? "unavailable" : "offered" } : {}),
 	// Only the scene that seeds a stored message reads storage, so no scene leaves one for the next.
 	...(lost !== null ? { storage: localStorage } : {}),
 	copyText: async () => true,
@@ -149,8 +164,10 @@ function draw() {
 	root.replaceChildren(
 		renderSessionScreen(
 			{
-				machineLabel: "QA Mac",
-				trail: ["Dure", "QA"],
+				machineLabel: server ?? "QA Mac",
+				// No computer places a server's sessions, so its header names
+				// the agent and the server instead.
+				trail: server === null ? ["Dure", "QA"] : [],
 				session,
 				attached: { role: "controller" } as AttachedSession,
 				panel,
@@ -267,6 +284,23 @@ if (view === "chat" && query.has("summary-open")) {
 		row.open = true;
 		row.scrollIntoView({ block: "start" });
 	}, Number(query.get("step") ?? 2_500) * 8);
+}
+if (view === "chat" && query.has("inbox-open")) {
+	setTimeout(() => {
+		const rows = document.querySelectorAll<HTMLDetailsElement>("details.chat__summary");
+		for (const row of rows) row.open = true;
+		rows[0]?.scrollIntoView({ block: "start" });
+	}, Number(query.get("step") ?? 2_500) * 8);
+}
+if (view === "chat" && query.has("tools-open")) {
+	// Once the turn's steps have run: the newest run of tool calls opened.
+	setTimeout(() => {
+		const runs = document.querySelectorAll<HTMLDetailsElement>("details.chat__tools");
+		const run = runs[runs.length - 1];
+		if (!run) return;
+		run.open = true;
+		run.scrollIntoView({ block: "center" });
+	}, Number(query.get("step") ?? 2_500) * 6);
 }
 const draft = query.get("draft");
 if (view === "chat" && draft !== null) {

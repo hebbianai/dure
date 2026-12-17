@@ -69,6 +69,22 @@ pub fn seat(layout: &mut SidebarLayout, agents: Vec<UnplacedAgent>) {
     if !layout.is_published() {
         return;
     }
+    seat_all(layout, agents);
+}
+
+/// The seats [`seat`] would give `agents`, for rows that no screen ever
+/// arranged, such as a full Host's own hub's (#2247): what each row is
+/// called, whose agent it is and who manages it. It is a sidebar of its
+/// own, which rows are presented from and no catalog carries, so a phone
+/// keeps the layout it remembers.
+#[must_use]
+pub fn names(agents: Vec<UnplacedAgent>) -> SidebarLayout {
+    let mut names = SidebarLayout::default();
+    seat_all(&mut names, agents);
+    names
+}
+
+fn seat_all(layout: &mut SidebarLayout, agents: Vec<UnplacedAgent>) {
     for agent in agents {
         if layout.placements.contains_key(&agent.key) {
             continue;

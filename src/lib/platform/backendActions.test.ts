@@ -8,12 +8,18 @@ import {
 	type BackendAction,
 	type BackendActionFailure,
 	type BackendActionRun,
+	type BackendActionSubject,
 	backendActionFailure,
+	backendActionFailureIsFact,
 	backendActionWaits,
+	hostRunKey,
+	noteBackendSetupChecked,
 	offeredBackendAction,
 	shownBackendAction,
 	shownBackendStatusKind,
 	startBackendAction,
+	startBackendPinAgain,
+	startBackendSetup,
 	useBackendActionStore,
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
@@ -22,6 +28,11 @@ import type { BackendStatus } from "@/lib/platform/backendStatus";
 vi.mock("@/lib/ipc/dureBackendActions", () => ({
 	updateDureBackend: vi.fn(),
 	repinDureBackend: vi.fn(),
+	pinDureBackendAgain: vi.fn(),
+}));
+vi.mock("@/lib/ssh/sshHostTrust", () => ({
+	askOnSshKeyCard: vi.fn(),
+	sshKeyCardAnswered: vi.fn(),
 }));
 vi.mock("@/lib/platform/backendCompatibilityStore", async () => {
 	const { create } = await import("zustand");
@@ -34,7 +45,7 @@ vi.mock("@/lib/platform/backendCompatibilityStore", async () => {
 	};
 });
 
-beforeEach(() => useBackendActionStore.setState({ runs: {} }));
+beforeEach(() => useBackendActionStore.setState({ runs: {}, stopsAtLogout: {} }));
 
 const run = (id: string) => useBackendActionStore.getState().runs[id];
 const remote = { host: "vm.example.test", port: 22, user: "dure" };
@@ -50,7 +61,10 @@ function pendingUpdate(stages: BackendUpdateProgress[]) {
 	let finish: (outcome: BackendActionOutcome) => void = () => {};
 	let report: (progress: BackendUpdateProgress) => void = () => {};
 	const update = vi.fn(
-		(_id: string, onStage: (progress: BackendUpdateProgress) => void) => {
+		(
+			_subject: BackendActionSubject,
+			onStage: (progress: BackendUpdateProgress) => void,
+		) => {
 			report = onStage;
 			for (const stage of stages) onStage(stage);
 			return new Promise<BackendActionOutcome>((resolve) => {
@@ -68,7 +82,7 @@ function pendingUpdate(stages: BackendUpdateProgress[]) {
 describe("updating a backend from Settings", () => {
 	it("shows the stage under way, then the release, and checks the backends again", async () => {
 		const { update, finish } = pendingUpdate([
-			{ stage: "download", name: "Dure_0.2.121_amd64.deb" },
+			{ stage: "download", name: "Dure_backend_0.2.121_linux_x86_64.tar.gz" },
 			{ stage: "install" },
 		]);
 		const recheck = vi.fn();
@@ -229,8 +243,17 @@ describe("the run a row shows", () => {
 	it("gives way to the status once the backend is read anew", () => {
 		for (const status of [
 			behind("vm-1", "0.2.118"),
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.121" },
-			{ profileId: "vm-1", remote, kind: "unreachable" },
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "current",
+				version: "0.2.121",
+			},
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "unreachable",
+			},
 		] satisfies BackendStatus[])
 			expect(shownBackendAction(status, ended)).toBeUndefined();
 	});
@@ -244,7 +267,11 @@ describe("the run a row shows", () => {
 		} as const;
 		expect(
 			shownBackendAction(
-				{ profileId: "vm-1", remote, kind: "unreachable" },
+				{
+					profileId: "vm-1",
+					remote,
+					kind: "unreachable",
+				},
 				running,
 			),
 		).toBe(running);
@@ -262,6 +289,8 @@ describe("what a refusal means", () => {
 		["update", "backend_install_ssh_failed", "connection"],
 		["update", "release_signature_invalid", "release"],
 		["update", "backend_install_downgrade_refused", "newer"],
+		["update", "backend_install_lingering_refused", "lingering"],
+		["setup", "backend_install_lingering_refused", "lingering"],
 		["update", "backend_install_host_failed", "other"],
 		["update", "backend_profiles_repin_other_backend", "other"],
 		["update", "backend_update_failed", "other"],
@@ -273,6 +302,18 @@ describe("what a refusal means", () => {
 		["repin", "backend_install_host_is_mac", "other"],
 		["repin", "backend_update_failed", "other"],
 		["repin", "constructor", "other"],
+		["pinAgain", "backend_update_running", "running"],
+		["pinAgain", "backend_update_cli_unavailable", "cli"],
+		["pinAgain", "backend_profiles_add_ssh_failed", "connection"],
+		["pinAgain", "backend_profiles_add_no_backend", "noBackend"],
+		["pinAgain", "backend_profiles_add_host_key_unknown", "hostKey"],
+		["pinAgain", "backend_profiles_add_host_key_changed", "keysChanged"],
+		["pinAgain", "backend_profiles_add_host_key_certified_only", "certified"],
+		["pinAgain", "backend_profiles_add_password_auth", "password"],
+		["pinAgain", "backend_profiles_add_key_unavailable", "keyFile"],
+		["pinAgain", "backend_profiles_add_profile_exists", "other"],
+		["pinAgain", "backend_profiles_repin_other_backend", "other"],
+		["pinAgain", "constructor", "other"],
 	] satisfies [BackendAction, string, BackendActionFailure][])(
 		"%s: %s is %s, and its row says so",
 		(action, code, failure) => {
@@ -281,6 +322,37 @@ describe("what a refusal means", () => {
 			expect(t(key)).not.toBe(key);
 		},
 	);
+});
+
+describe("whether agents on a Host stop at logout", () => {
+	const stops = (hostId: string) =>
+		useBackendActionStore.getState().stopsAtLogout[hostId] === true;
+
+	it("is the latest check's word, until a Set up there starts", async () => {
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
+		expect(stops("ssh-gpu")).toBe(true);
+		expect(stops("ssh-build")).toBe(false);
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: false });
+		expect(stops("ssh-gpu")).toBe(false);
+
+		noteBackendSetupChecked("ssh-gpu", { refusal: null, stopsAtLogout: true });
+		noteBackendSetupChecked("ssh-build", { refusal: null, stopsAtLogout: true });
+		// The install asks the host first: the host may let the user linger
+		// and still refuse the install, as busy, so the run speaks for it.
+		const setup = pendingUpdate([]);
+		void startBackendSetup("ssh-gpu", "gpu", setup.update, vi.fn());
+		expect(stops("ssh-gpu")).toBe(false);
+		expect(stops("ssh-build")).toBe(true);
+		setup.finish({
+			kind: "refused",
+			code: "backend_install_lingering_refused",
+			message: "",
+		});
+		await vi.waitFor(() =>
+			expect(run(hostRunKey("ssh-gpu"))).toMatchObject({ failure: "lingering" }),
+		);
+		expect(stops("ssh-gpu")).toBe(false);
+	});
 });
 
 describe("which refusals are only waiting", () => {
@@ -312,6 +384,17 @@ describe("which action a backend offers", () => {
 			expect(offeredBackendAction(status(kind))).toBeNull();
 	});
 
+	it("Pin again… for a profile that pins no host key only where it is linked to a Host", () => {
+		const notPinned = (hostId: string | null): BackendStatus => ({
+			profileId: "vm-1",
+			remote,
+			kind: "notPinned",
+			hostId,
+		});
+		expect(offeredBackendAction(notPinned("ssh-vm"))).toBe("pinAgain");
+		expect(offeredBackendAction(notPinned(null))).toBeNull();
+	});
+
 	it("the one under way; none once it succeeded or met a refusal it can't get past", () => {
 		const run = (fields: object) =>
 			({ action: "repin", basis: "replaced:", ...fields }) as BackendActionRun;
@@ -337,6 +420,29 @@ describe("which action a backend offers", () => {
 				run({ phase: "failed", failure: "connection", detail: "" }),
 			),
 		).toBe("repin");
+	});
+
+	it("offers no Set up on a host the backend doesn't run on, and Set up again after a failure", () => {
+		const run = (fields: object) =>
+			({ basis: "absent", ...fields }) as BackendActionRun;
+		for (const failure of ["mac", "system"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(true);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBeNull();
+		}
+		for (const failure of ["room", "connection", "hostKey"] as const) {
+			expect(backendActionFailureIsFact(failure)).toBe(false);
+			expect(
+				offeredBackendAction(
+					undefined,
+					run({ action: "setup", phase: "failed", failure, detail: "" }),
+				),
+			).toBe("setup");
+		}
 	});
 });
 
@@ -380,7 +486,12 @@ describe("ended runs", () => {
 		watchReads([replaced]);
 		expect(run("vm-1")).toMatchObject({ phase: "done" });
 		watchReads([
-			{ profileId: "vm-1", remote, kind: "current", version: "0.2.124" },
+			{
+				profileId: "vm-1",
+				remote,
+				kind: "current",
+				version: "0.2.124",
+			},
 		]);
 		expect(run("vm-1")).toBeUndefined();
 		watchReads([replaced]);
@@ -443,7 +554,10 @@ describe("re-pinning a backend from Settings", () => {
 			progress: null,
 		});
 		await started;
-		expect(repin).toHaveBeenCalledWith("vm-1", expect.any(Function));
+		expect(repin).toHaveBeenCalledWith(
+			{ profileId: "vm-1" },
+			expect.any(Function),
+		);
 		expect(run("vm-1")).toEqual({
 			action: "repin",
 			basis: "replaced:",
@@ -488,5 +602,171 @@ describe("re-pinning a backend from Settings", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+});
+
+describe("pinning a backend that pins no host key again", () => {
+	const notPinned: BackendStatus = {
+		profileId: "vm-1",
+		remote,
+		kind: "notPinned",
+		hostId: "ssh-vm",
+	};
+	const host = {
+		id: "ssh-vm",
+		name: "VM",
+		host: "vm.example.test",
+		port: 22,
+		user: "dure",
+		auth: "auto" as const,
+	};
+	const fingerprint = `SHA256:${"k".repeat(43)}`;
+	const pinned = async () => ({ kind: "done", version: null }) as const;
+
+	it("pins at once from a key the app already trusts, and asks nothing", async () => {
+		const pin = vi.fn(pinned);
+		const onCard = vi.fn();
+		const answered = vi.fn();
+		const recheck = vi.fn();
+		await startBackendPinAgain(notPinned, host, onCard, {
+			ask: async () => ({ state: "trusted" }),
+			answered,
+			pin,
+			recheck,
+		});
+		expect(pin).toHaveBeenCalledWith(
+			{ profileId: "vm-1", hostId: "ssh-vm" },
+			expect.any(Function),
+		);
+		expect(onCard).not.toHaveBeenCalled();
+		expect(answered).not.toHaveBeenCalled();
+		expect(run("vm-1")).toEqual({
+			action: "pinAgain",
+			basis: "notPinned:",
+			phase: "done",
+			version: null,
+		});
+		expect(recheck).toHaveBeenCalledTimes(1);
+	});
+
+	it("waits on the Host's key card, and pins only once the person accepts the key", async () => {
+		let answer: (value: "accepted" | "declined") => void = () => {};
+		const answered = vi.fn(
+			() =>
+				new Promise<"accepted" | "declined">((resolve) => {
+					answer = resolve;
+				}),
+		);
+		let seenWhilePinning: BackendActionRun | undefined;
+		const pin = vi.fn(async () => {
+			seenWhilePinning = run("vm-1");
+			return pinned();
+		});
+		const onCard = vi.fn();
+		const started = startBackendPinAgain(notPinned, host, onCard, {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		await vi.waitFor(() => expect(onCard).toHaveBeenCalledTimes(1));
+		expect(answered).toHaveBeenCalledWith("ssh-vm", fingerprint);
+		expect(run("vm-1")).toEqual({
+			action: "pinAgain",
+			basis: "notPinned:",
+			phase: "running",
+			progress: { stage: "key", name: "VM" },
+		});
+		expect(pin).not.toHaveBeenCalled();
+		answer("accepted");
+		await started;
+		expect(pin).toHaveBeenCalledTimes(1);
+		// While it pins, the row no longer says it waits on the card.
+		expect(seenWhilePinning).toMatchObject({ phase: "running", progress: null });
+		expect(run("vm-1")).toMatchObject({ phase: "done" });
+	});
+
+	it("ends a run whose own step failed, instead of leaving it under way", async () => {
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered: async () => {
+				throw new Error("can't hear key trust changes");
+			},
+			pin: vi.fn(pinned),
+			recheck: vi.fn(),
+		});
+		expect(run("vm-1")).toMatchObject({
+			action: "pinAgain",
+			phase: "failed",
+			failure: "other",
+			detail: "can't hear key trust changes",
+		});
+		expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
+	});
+
+	it("leaves everything as it was when the person declines the key", async () => {
+		const pin = vi.fn(pinned);
+		const recheck = vi.fn();
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask: async () => ({ state: "waiting", fingerprint }),
+			answered: async () => "declined",
+			pin,
+			recheck,
+		});
+		expect(pin).not.toHaveBeenCalled();
+		expect(recheck).not.toHaveBeenCalled();
+		expect(run("vm-1")).toBeUndefined();
+		expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
+	});
+
+	it("lets the CLI refuse where no card asks, so a key the app doesn't trust is never pinned", async () => {
+		for (const state of ["declined", "otherwise", "unread"] as const) {
+			useBackendActionStore.setState({ runs: {} });
+			await startBackendPinAgain(notPinned, host, vi.fn(), {
+				ask: async () => ({ state }),
+				answered: vi.fn(),
+				pin: async () => ({
+					kind: "refused",
+					code: "backend_profiles_add_host_key_unknown",
+					message: "no key is trusted for that SSH host",
+				}),
+				recheck: vi.fn(),
+			});
+			expect(run("vm-1")).toMatchObject({
+				action: "pinAgain",
+				phase: "failed",
+				failure: "hostKey",
+				detail: "no key is trusted for that SSH host",
+			});
+			// A refusal it can get past: Pin again… stays on the row.
+			expect(offeredBackendAction(notPinned, run("vm-1"))).toBe("pinAgain");
+		}
+	});
+
+	it("runs once at a time for a backend", async () => {
+		let answer: (value: "accepted" | "declined") => void = () => {};
+		const pin = vi.fn(pinned);
+		const ask = vi.fn(async () => ({ state: "waiting", fingerprint }) as const);
+		const answered = () =>
+			new Promise<"accepted" | "declined">((resolve) => {
+				answer = resolve;
+			});
+		const first = startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask,
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		await startBackendPinAgain(notPinned, host, vi.fn(), {
+			ask,
+			answered,
+			pin,
+			recheck: vi.fn(),
+		});
+		expect(ask).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => expect(run("vm-1")?.phase).toBe("running"));
+		answer("accepted");
+		await first;
+		expect(pin).toHaveBeenCalledTimes(1);
 	});
 });

@@ -33,19 +33,24 @@
 //!   provider transcript reader returns only the images of the person's own
 //!   message, each bounded to `MAX_CONVERSATION_IMAGE_BYTES`. A message's
 //!   images are read once for all of its thumbnails (`record_images`).
+//! - **An ended session** has no Host to observe. Its transcript and images
+//!   are read, read only, from the conversation the box's host recorded for
+//!   its agent on that last Host generation (`RecordedConversations`, #844);
+//!   on a box whose host records none it is refused as before.
 //!
 //! Sessions on remote hosts are refused `remote_unsupported` for now: their
 //! transcript lives on the remote machine.
 
 use super::allow::{Asked, takes_allow};
 use super::attached_pictures::AttachedPictures;
-use super::host::LocalBox;
+use super::host::{InboxWakes, LocalBox, RecordedConversations};
 use super::record_images::{RecordImages, RecordKey};
-use super::watch::Changes;
+use super::session_route::{ROUTES_FILES, route_files};
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
+use dure_hub_conversation::paste::NotRouted;
 use dure_hub_conversation::{
-    ObservedAgent, health_refusal, serves_conversation, transcript_answer,
+    EntryReads, ObservedAgent, health_refusal, serves_conversation, transcript_answer,
 };
 use dure_hub_protocol::allow::{ALLOW_ONCE, AllowShown};
 use dure_hub_protocol::background_work::{
@@ -55,9 +60,10 @@ use dure_hub_protocol::background_work::{
 };
 use dure_hub_protocol::conversation::{
     ConversationCursor, ConversationRefusal, HubAgentPromptResult, HubConversationImageResult,
-    HubConversationTranscriptResult, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
+    HubConversationTranscriptResult, InboxMessage, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
+use dure_hub_protocol::watch::Changes;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
 use dure_provider_profile::background_work::{
     BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkList,
@@ -66,21 +72,45 @@ use dure_provider_profile::background_work::{
 use dure_provider_profile::transcript::hub;
 use hmux_client::{
     AgentApprovalChoice, ClientError, LocalSessionCatalog, ProviderConversationIdentitySeed,
-    SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionLifecycle,
-    SessionSelector, TerminalSurfaceAttachment,
+    SessionClass, SessionDescriptor, SessionFence, SessionHealth, SessionInspection,
+    SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
 use hmux_session_protocol::AgentApprovalRequest;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// How long the Host has to admit and confirm one prompt. The phone's
 /// connection waits longer than this (`server::CONNECTION_TIMEOUT`).
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long one transcript answer spends naming the messages behind its
+/// wakes, from its first ask. A wake left when it is spent says only that a
+/// message arrived, so a slow inbox delays an answer by this and one read at
+/// most.
+const WAKES_WITHIN: Duration = Duration::from_secs(2);
+
+/// The host's inbox, asked by one answer until [`WAKES_WITHIN`] after its
+/// first ask.
+struct InboxWithin<'a> {
+    inbox: &'a dyn InboxWakes,
+    until: OnceLock<Instant>,
+}
+
+impl InboxWakes for InboxWithin<'_> {
+    fn told(&self, reference: &str, messages: u64) -> Vec<InboxMessage> {
+        let until = *self.until.get_or_init(|| Instant::now() + WAKES_WITHIN);
+        if Instant::now() < until {
+            self.inbox.told(reference, messages)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 /// Whether the catalog offers a chat for a local session: one this desktop
-/// serves whose manifest still says it runs. An exited session would only be
-/// refused.
+/// serves whose manifest still says it runs. An exited one takes no prompt;
+/// at most its last conversation is read ([`offers_last_conversation`]).
 #[must_use]
 pub fn offers_conversation(
     session_class: &SessionClass,
@@ -88,6 +118,21 @@ pub fn offers_conversation(
     lifecycle: &SessionLifecycle,
 ) -> bool {
     *lifecycle == SessionLifecycle::Ready && serves_conversation(session_class, provider_id)
+}
+
+/// Whether the catalog offers an ended local session's last conversation,
+/// read only (#844): a chat this desktop served while it ran, whose Host
+/// ended, on a box whose host records the conversations its agents were on.
+#[must_use]
+pub fn offers_last_conversation(
+    session_class: &SessionClass,
+    provider_id: &str,
+    lifecycle: &SessionLifecycle,
+    recorded: Option<&dyn RecordedConversations>,
+) -> bool {
+    recorded.is_some()
+        && *lifecycle == SessionLifecycle::Exited
+        && serves_conversation(session_class, provider_id)
 }
 
 /// Whether the catalog offers a session's background work: a chat this
@@ -130,21 +175,17 @@ pub fn offers_approval_answer(
 
 /// Whether the catalog offers pictures with a prompt (`AgentPromptV2`): a
 /// chat this desktop serves, on a computer that routes a picture to where
-/// the session's program reads it ([`ROUTES_PICTURES`]). Its agents read a
-/// picture by path, as they read a paste into the desktop's composer
-/// (`prompt_images`).
+/// the session's program reads it (`session_route::ROUTES_FILES`). Its
+/// agents read a picture by path, as they read a paste into the desktop's
+/// composer (`prompt_images`).
 #[must_use]
 pub fn offers_prompt_images(
     session_class: &SessionClass,
     provider_id: &str,
     lifecycle: &SessionLifecycle,
 ) -> bool {
-    ROUTES_PICTURES && offers_conversation(session_class, provider_id, lifecycle)
+    ROUTES_FILES && offers_conversation(session_class, provider_id, lifecycle)
 }
-
-/// Whether this computer routes a saved picture to where a session's
-/// program reads it (`hmux_client::session_files`, Unix only).
-pub(crate) const ROUTES_PICTURES: bool = cfg!(unix);
 
 /// Whether the catalog offers a prompt during a turn: a chat this desktop
 /// serves whose provider takes typed input while it works, on a Host that
@@ -310,9 +351,14 @@ pub fn answer_background_work(
     }
 }
 
-/// The desktop's list in the phone's wire shape.
+/// The desktop's list in the phone's wire shape, with the desktop's clock
+/// as it answers (`now_unix_ms`), the clock the provider's records date the
+/// items by.
 #[must_use]
-pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkResult {
+pub fn hub_background_work(
+    list: BackgroundWorkList,
+    now_unix_ms: u64,
+) -> HubAgentBackgroundWorkResult {
     let wire = |items: Vec<BackgroundWorkItem>| items.into_iter().map(hub_item).collect();
     HubAgentBackgroundWorkResult::listed(
         wire(list.items),
@@ -324,6 +370,7 @@ pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkRe
             monitors: list.counts.monitors,
         },
         list.truncated,
+        now_unix_ms,
     )
 }
 
@@ -493,7 +540,7 @@ fn admit<'a>(
 }
 
 /// The identifier shape Hmux accepts (`hmux::validate_identifier`).
-fn bounded_identifier(value: &str) -> bool {
+pub(crate) fn bounded_identifier(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
@@ -592,20 +639,19 @@ fn delivered_text(
     if request.attachments.is_empty() {
         return Ok(request.text.clone());
     }
-    let routed = route_attachments(catalog, request).map_err(|error| {
-        // The code alone: an SSH hop's error carries its whole stderr.
-        match error.split(':').next().unwrap_or_default() {
-            "session_file_session_changed"
-            | "session_file_process_changed"
-            | "session_file_ssh_changed" => identity_changed(),
-            code => HubAgentPromptResult::refused(
-                ConversationRefusal::Unavailable,
-                format!(
-                    "The pictures could not be given to the session ({})",
-                    code.chars().take(120).collect::<String>()
-                ),
-            ),
-        }
+    let routed = route_files(
+        catalog,
+        &request.workspace_id,
+        &request.session_id,
+        &request.expected_terminal_epoch,
+        request.attachments.clone(),
+    )
+    .map_err(|not_routed| match not_routed {
+        NotRouted::Changed => identity_changed(),
+        NotRouted::Failed(code) => HubAgentPromptResult::refused(
+            ConversationRefusal::Unavailable,
+            format!("The pictures could not be given to the session ({code})"),
+        ),
     })?;
     Ok(
         dure_provider_profile::transcript::prompt_attachments::prompt_with_attachments(
@@ -613,34 +659,6 @@ fn delivered_text(
             &routed,
         ),
     )
-}
-
-/// The pictures' paths as the session's program reads them, the route a
-/// paste into its terminal takes (`hmux_client::session_files`).
-#[cfg(unix)]
-fn route_attachments(
-    catalog: &LocalSessionCatalog,
-    request: &PromptRequest,
-) -> Result<Vec<String>, String> {
-    hmux_client::session_files::route_files(
-        catalog,
-        &SessionSelector::new(
-            request.session_id.clone(),
-            Some(request.workspace_id.clone()),
-        ),
-        &request.expected_terminal_epoch,
-        request.attachments.clone(),
-    )
-}
-
-/// Off Unix no route is known: a picture's path could name another machine's
-/// file once the terminal runs SSH, so none is given ([`ROUTES_PICTURES`]).
-#[cfg(not(unix))]
-fn route_attachments(
-    _catalog: &LocalSessionCatalog,
-    _request: &PromptRequest,
-) -> Result<Vec<String>, String> {
-    Err("session_file_route_unsupported".into())
 }
 
 fn identity_changed() -> HubAgentPromptResult {
@@ -867,6 +885,9 @@ pub struct LocalConversations {
     attachments: Option<PathBuf>,
     /// What this run keeps to answer for them.
     attached: AttachedPictures,
+    /// The inbox the host keeps its agents' messages in: a wake's entry
+    /// names the messages behind it. None names none.
+    inbox: Option<Arc<dyn InboxWakes>>,
 }
 
 impl LocalConversations {
@@ -877,7 +898,15 @@ impl LocalConversations {
             record_images: RecordImages::new(super::record_images::KEPT_FOR),
             attachments: None,
             attached: AttachedPictures::new(),
+            inbox: None,
         }
+    }
+
+    /// Name the messages behind Dure's inbox wakes from `inbox`.
+    #[must_use]
+    pub fn naming_wakes_from(mut self, inbox: Arc<dyn InboxWakes>) -> Self {
+        self.inbox = Some(inbox);
+        self
     }
 
     /// Name and read the pictures a person attached as files inside `root`,
@@ -924,17 +953,53 @@ impl LocalConversations {
         workspace_id: &str,
         session_id: &str,
     ) -> Result<(ObservedAgent, SessionDescriptor), Refusal> {
-        let (catalog, descriptor) = self.session(workspace_id, session_id)?;
-        let inspection = hmux_client::inspect_local_session(&catalog, descriptor);
-        if let Some((code, detail)) = health_refusal(inspection.health) {
-            return Err((code, detail.to_string()));
+        observed(self.inspect(workspace_id, session_id)?)
+    }
+
+    /// What a read of the session's conversation is answered from: the
+    /// Host's observation while it runs, or, once the session ended, the
+    /// conversation this box's host recorded for its agent there (#844).
+    /// Only reads ask this: a prompt, an approval answer, a watch and
+    /// background work need a running Host, and refuse an ended one.
+    fn observe_to_read(
+        &self,
+        workspace_id: &str,
+        session_id: &str,
+    ) -> Result<ObservedAgent, Refusal> {
+        let inspection = self.inspect(workspace_id, session_id)?;
+        if inspection.health == SessionHealth::Exited
+            && let Some(records) = self.local.recorded_conversations()
+        {
+            let ended = &inspection.descriptor;
+            let generation = generation_of(ended).map_err(|refusal| {
+                (
+                    refusal,
+                    "The session reported an unreadable generation".to_string(),
+                )
+            })?;
+            return match records.recorded(&generation) {
+                Ok(Some(conversation)) => Ok(ObservedAgent::ended(
+                    &ended.terminal_epoch,
+                    &ended.provider_id,
+                    conversation,
+                )),
+                Ok(None) => Err((
+                    ConversationRefusal::ConversationUnknown,
+                    "This computer recorded no conversation for this ended session".to_string(),
+                )),
+                Err(detail) => Err((
+                    ConversationRefusal::Unavailable,
+                    format!("Could not read this computer's records now ({detail})"),
+                )),
+            };
         }
-        let observed = ObservedAgent::from_host(
-            &inspection.descriptor.terminal_epoch,
-            inspection.provider_conversation_identity.as_deref(),
-            inspection.agent_runtime_state.as_ref(),
-        );
-        Ok((observed, inspection.descriptor))
+        observed(inspection).map(|(observed, _)| observed)
+    }
+
+    /// One bounded inspection of the session's Host.
+    fn inspect(&self, workspace_id: &str, session_id: &str) -> Result<SessionInspection, Refusal> {
+        let (catalog, descriptor) = self.session(workspace_id, session_id)?;
+        Ok(hmux_client::inspect_local_session(&catalog, descriptor))
     }
 
     fn session(
@@ -990,23 +1055,42 @@ impl LocalConversations {
         if descriptor.terminal_epoch != expected_terminal_epoch {
             return Err(identity_changed());
         }
-        let Ok(channel_epoch) = descriptor.channel_epoch.parse() else {
-            return Err(HubAgentPromptResult::refused(
-                ConversationRefusal::Unavailable,
-                "The session reported an unreadable generation",
-            ));
-        };
-        let fence = SessionFence {
-            workspace_id: descriptor.workspace_id.clone(),
-            session_id: descriptor.session_id.clone(),
-            runner_principal: descriptor.runner_principal.clone(),
-            runner_instance: descriptor.runner_instance.clone(),
-            channel_epoch,
-            host_instance_id: descriptor.host_instance_id.clone(),
-            terminal_epoch: expected_terminal_epoch.to_string(),
-        };
+        let fence = generation_of(&descriptor).map_err(|code| {
+            HubAgentPromptResult::refused(code, "The session reported an unreadable generation")
+        })?;
         Ok((catalog, descriptor, fence))
     }
+}
+
+/// The exact Host generation a catalog row names: what a write is fenced to,
+/// and what an ended session's record is kept for.
+fn generation_of(descriptor: &SessionDescriptor) -> Result<SessionFence, ConversationRefusal> {
+    Ok(SessionFence {
+        workspace_id: descriptor.workspace_id.clone(),
+        session_id: descriptor.session_id.clone(),
+        runner_principal: descriptor.runner_principal.clone(),
+        runner_instance: descriptor.runner_instance.clone(),
+        channel_epoch: descriptor
+            .channel_epoch
+            .parse()
+            .map_err(|_| ConversationRefusal::Unavailable)?,
+        host_instance_id: descriptor.host_instance_id.clone(),
+        terminal_epoch: descriptor.terminal_epoch.clone(),
+    })
+}
+
+/// What one inspection proves of a running Host's agent, with the session
+/// as it found it; an inspection that observed no healthy Host is refused.
+fn observed(inspection: SessionInspection) -> Result<(ObservedAgent, SessionDescriptor), Refusal> {
+    if let Some((code, detail)) = health_refusal(inspection.health) {
+        return Err((code, detail.to_string()));
+    }
+    let observed = ObservedAgent::from_host(
+        &inspection.descriptor.terminal_epoch,
+        inspection.provider_conversation_identity.as_deref(),
+        inspection.agent_runtime_state.as_ref(),
+    );
+    Ok((observed, inspection.descriptor))
 }
 
 impl ConversationSink for LocalConversations {
@@ -1014,17 +1098,26 @@ impl ConversationSink for LocalConversations {
         // The one bounded handshake that tells whether a turn completed. When
         // nothing did and the agent is idle, it is the whole cost of the
         // answer: the provider file is not read.
-        match self.observe(&request.workspace_id, &request.session_id) {
-            Ok((observed, _)) => transcript_answer(
-                &observed,
-                request.limit,
-                request.after.as_ref(),
-                MAX_TRANSCRIPT_BYTES,
-                self.attachments_root(),
-                |provider, conversation_id, page| {
-                    self.transcripts.activity(provider, conversation_id, page)
-                },
-            ),
+        match self.observe_to_read(&request.workspace_id, &request.session_id) {
+            Ok(observed) => {
+                let inbox = self.inbox.as_deref().map(|inbox| InboxWithin {
+                    inbox,
+                    until: OnceLock::new(),
+                });
+                transcript_answer(
+                    &observed,
+                    request.limit,
+                    request.after.as_ref(),
+                    MAX_TRANSCRIPT_BYTES,
+                    EntryReads {
+                        attachments_under: self.attachments_root(),
+                        inbox: inbox.as_ref().map(|inbox| inbox as &dyn InboxWakes),
+                    },
+                    |provider, conversation_id, page| {
+                        self.transcripts.activity(provider, conversation_id, page)
+                    },
+                )
+            }
             Err((code, detail)) => HubConversationTranscriptResult::refused(code, detail),
         }
     }
@@ -1039,8 +1132,8 @@ impl ConversationSink for LocalConversations {
             record: request.record,
         };
         let images = self.record_images.get(&key, || {
-            let (observed, _) = self
-                .observe(&request.workspace_id, &request.session_id)
+            let observed = self
+                .observe_to_read(&request.workspace_id, &request.session_id)
                 .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
             hub::record_images(
                 observed.conversation_ids(),
@@ -1070,8 +1163,8 @@ impl ConversationSink for LocalConversations {
             record: request.record,
         };
         self.attached.answer(root, key, request.index, || {
-            let (observed, _) = self
-                .observe(&request.workspace_id, &request.session_id)
+            let observed = self
+                .observe_to_read(&request.workspace_id, &request.session_id)
                 .map_err(|(code, detail)| HubConversationImageResult::refused(code, detail))?;
             hub::record_images(
                 observed.conversation_ids(),
@@ -1095,7 +1188,7 @@ impl ConversationSink for LocalConversations {
 
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {
         match Self::background_work(self, &request.workspace_id, &request.session_id) {
-            Ok(list) => hub_background_work(list),
+            Ok(list) => hub_background_work(list, watched_rows::wall_clock()),
             Err((code, detail)) => HubAgentBackgroundWorkResult::refused(code, detail),
         }
     }
@@ -1254,6 +1347,38 @@ mod tests {
     };
     use std::sync::Mutex;
 
+    /// An inbox that counts its asks and names one message each time.
+    #[derive(Default)]
+    struct CountedInbox(Mutex<usize>);
+
+    impl InboxWakes for CountedInbox {
+        fn told(&self, _: &str, _: u64) -> Vec<InboxMessage> {
+            *self.0.lock().unwrap() += 1;
+            vec![InboxMessage::default()]
+        }
+    }
+
+    /// One answer's time to name its wakes starts at its first ask, after
+    /// the transcript was read, and once spent the host's inbox is not asked
+    /// again.
+    #[test]
+    fn an_answer_asks_the_inbox_only_within_its_time() {
+        let inbox = CountedInbox::default();
+        let fresh = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::new(),
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(fresh.told("aaaaaaaaaaaa", 1).len(), 1);
+        assert!(*fresh.until.get().unwrap() > Instant::now() + WAKES_WITHIN / 2);
+        let spent = InboxWithin {
+            inbox: &inbox,
+            until: OnceLock::from(Instant::now()),
+        };
+        assert!(spent.told("aaaaaaaaaaaa", 1).is_empty());
+        assert_eq!(*inbox.0.lock().unwrap(), 1);
+    }
+
     #[derive(Default)]
     struct Recorder {
         transcripts: Mutex<Vec<TranscriptRequest>>,
@@ -1281,7 +1406,7 @@ mod tests {
 
         fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {
             self.background.lock().unwrap().push(request);
-            hub_background_work(shell_list())
+            hub_background_work(shell_list(), NOW)
         }
 
         fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
@@ -1522,9 +1647,10 @@ mod tests {
 
     #[test]
     fn the_list_crosses_as_its_wire_shape() {
-        let result = hub_background_work(shell_list());
+        let result = hub_background_work(shell_list(), NOW);
         assert_eq!(result.outcome, BackgroundWorkOutcome::Listed);
         assert_eq!(result.counts.shells, 1);
+        assert_eq!(result.now_unix_ms, Some(NOW));
         assert_eq!(
             result.items,
             vec![HubBackgroundWorkItem {
@@ -1558,7 +1684,7 @@ mod tests {
                 ended_unix_ms: 1_793_600_090_000,
             }),
         }];
-        let result = hub_background_work(list);
+        let result = hub_background_work(list, NOW);
         assert_eq!(
             result.items[0].last_activity_unix_ms,
             Some(1_793_600_060_000)
@@ -1822,6 +1948,9 @@ mod tests {
             &SessionLifecycle::Ready
         ));
     }
+
+    /// The desktop's clock as it answers.
+    const NOW: u64 = 1_793_600_120_000;
 
     fn shell_list() -> BackgroundWorkList {
         BackgroundWorkList {

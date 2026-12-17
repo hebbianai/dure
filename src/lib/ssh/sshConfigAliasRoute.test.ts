@@ -12,7 +12,17 @@ vi.mock("@/lib/ipc", () => ({
 }));
 
 import { t } from "@/lib/i18n";
-import { canFollowAlias, resolveSshConfigAlias } from "./sshConfigAliasRoute";
+import type { SshAliasProxy } from "@/lib/ipc";
+import {
+	canFollowAlias,
+	readSshConfigAliasRoute,
+	resolveSshConfigAlias,
+	type SshAliasRoute,
+	type SshRouteChange,
+	sshAliasChange,
+	sshAliasProxyName,
+	sshAliasRowNote,
+} from "./sshConfigAliasRoute";
 
 const address = {
 	host: "10.0.0.5",
@@ -24,13 +34,32 @@ const report = {
 	...address,
 	accepted: true,
 	lost: null,
-	route: null,
+	proxy: null,
 	refusal: null,
 };
+const bastion: SshAliasProxy = { kind: "jump", hops: ["bastion", "ops@second:2200"] };
 
 beforeEach(() => {
 	mocks.backendSupports.mockReset().mockResolvedValue(true);
 	mocks.sshConfigAliasRoute.mockReset();
+});
+
+describe("sshAliasChange", () => {
+	const now = (over: object, routeChange?: SshRouteChange) => ({
+		address: { ...address, ...over },
+		...(routeChange ? { routeChange } : {}),
+		accepted: false,
+		proxy: null,
+	});
+
+	it("names what differs, the address first", () => {
+		expect(sshAliasChange(address, now({ host: "10.0.0.9" }, "jump"))).toBe("address");
+		expect(sshAliasChange(address, now({ knownHostsName: "db-b" }))).toBe("name");
+		// Only the way there, as the backend tells it.
+		for (const change of ["jump", "command", "direct", "knownHostsFiles"] as const) {
+			expect(sshAliasChange(address, now({}, change))).toBe(change);
+		}
+	});
 });
 
 describe("resolveSshConfigAlias", () => {
@@ -40,15 +69,19 @@ describe("resolveSshConfigAlias", () => {
 	});
 	afterEach(() => warn.mockRestore());
 
-	it("returns the address a route the backend follows leads to", async () => {
+	it("returns the address a route the backend follows leads to, and the proxy on the way", async () => {
 		mocks.sshConfigAliasRoute.mockResolvedValue({
 			...report,
-			route: "ProxyJump bastion",
+			proxy: bastion,
+			routeDigest: "route.files",
+			routeChange: "jump",
 		});
 		const saved = { ...address, auth: "auto" as const };
 		await expect(resolveSshConfigAlias("db.corp", saved)).resolves.toEqual({
-			address,
+			address: { ...address, routeDigest: "route.files" },
+			routeChange: "jump",
 			accepted: true,
+			proxy: bastion,
 		});
 		expect(mocks.sshConfigAliasRoute).toHaveBeenCalledWith("db.corp", saved);
 	});
@@ -64,15 +97,15 @@ describe("resolveSshConfigAlias", () => {
 			code: "ssh_config_route_unsupported",
 			answer: {
 				...report,
-				route: "ProxyJump bastion",
-				refusal: "it connects through ProxyJump bastion",
+				proxy: bastion,
+				refusal: "it connects through ProxyJump bastion,ops@second:2200",
 			},
 			message: () =>
 				t("ssh.hostDialog.aliasUnsupported", {
 					alias: "db.corp",
-					route: "ProxyJump bastion",
+					route: "ProxyJump bastion → ops@second:2200",
 				}),
-			detail: "it connects through ProxyJump bastion",
+			detail: "it connects through ProxyJump bastion,ops@second:2200",
 		},
 		{
 			code: "ssh_config_route_unavailable",
@@ -102,6 +135,114 @@ describe("resolveSshConfigAlias", () => {
 		mocks.backendSupports.mockResolvedValue(false);
 		await expect(resolveSshConfigAlias("db.corp")).resolves.toBeUndefined();
 		expect(mocks.sshConfigAliasRoute).not.toHaveBeenCalled();
+	});
+});
+
+describe("readSshConfigAliasRoute", () => {
+	it("tells a route connections follow from one they can't, without throwing", async () => {
+		mocks.sshConfigAliasRoute.mockResolvedValue({ ...report, proxy: bastion });
+		await expect(readSshConfigAliasRoute("db.corp")).resolves.toEqual({
+			kind: "follows",
+			destination: { address, accepted: true, proxy: bastion },
+		});
+		mocks.sshConfigAliasRoute.mockResolvedValue({
+			...report,
+			proxy: { kind: "command" },
+			refusal: "it connects through ProxyCommand",
+		});
+		await expect(readSshConfigAliasRoute("db.corp")).resolves.toEqual({
+			kind: "refused",
+			address: { host: "10.0.0.5", port: 2200, user: "ops" },
+			proxy: { kind: "command" },
+			detail: "it connects through ProxyCommand",
+		});
+		mocks.sshConfigAliasRoute.mockRejectedValue("`ssh -G db.corp` failed");
+		await expect(readSshConfigAliasRoute("db.corp")).resolves.toEqual({
+			kind: "unresolved",
+			detail: "`ssh -G db.corp` failed",
+		});
+	});
+});
+
+describe("the route an alias names", () => {
+	it("uses OpenSSH's own words, with the jump hosts in the order they are taken", () => {
+		expect(sshAliasProxyName(bastion)).toBe("ProxyJump bastion → ops@second:2200");
+		expect(sshAliasProxyName({ kind: "command" })).toBe("ProxyCommand");
+	});
+});
+
+describe("what an SSH config row says beside its alias", () => {
+	const listed = { host: "10.0.0.5", port: 2200, user: "ops" };
+	const follows = (
+		over: Partial<typeof address> = {},
+		proxy: SshAliasProxy | null = null,
+	): SshAliasRoute => ({
+		kind: "follows",
+		destination: { address: { ...address, ...over }, accepted: true, proxy },
+	});
+	const via = (route: string) => t("ssh.aliasRoute.via", { route });
+	/** The row's line as it reads, its words joined. */
+	const line = (route: SshAliasRoute | undefined, at = listed) =>
+		sshAliasRowNote("db.corp", route, at).detail?.join(" ");
+
+	it("says nothing of a direct route to the address the row stands for", () => {
+		expect(sshAliasRowNote("db.corp", follows(), listed)).toEqual({});
+		// Nor before the route is read, or of one OpenSSH could not resolve.
+		expect(sshAliasRowNote("db.corp", undefined, listed)).toEqual({});
+		expect(
+			sshAliasRowNote("db.corp", { kind: "unresolved", detail: "no ssh" }, listed),
+		).toEqual({});
+	});
+
+	it("names the proxy on the way", () => {
+		expect(line(follows({}, bastion))).toBe(via("ProxyJump bastion → ops@second:2200"));
+		expect(line(follows({}, { kind: "command" }))).toBe(via("ProxyCommand"));
+	});
+
+	it("keeps each host whole where the line wraps, and each arrow with the hop it leads to", () => {
+		const chain = { kind: "jump" as const, hops: ["jump-1.corp", "ssh://eu-gate", "db"] };
+		const words = sshAliasRowNote("db.corp", follows({ host: "db-2.corp" }, chain), listed).detail;
+		expect(words).toEqual(
+			expect.arrayContaining([
+				"ops@db-2.corp:2200",
+				"ProxyJump",
+				"jump-1.corp",
+				"→ ssh://eu-gate",
+				"→ db",
+			]),
+		);
+		// The message's own words stand around them, in this window's language.
+		expect(words?.join(" ")).toBe(
+			`ops@db-2.corp:2200 ${via("ProxyJump jump-1.corp → ssh://eu-gate → db")}`,
+		);
+	});
+
+	it("names the address, port or account OpenSSH resolves where it is another", () => {
+		for (const over of [{ host: "10.0.0.9" }, { port: 22 }, { user: "root" }]) {
+			const reached = { ...listed, ...over };
+			expect(line(follows(over))).toBe(`${reached.user}@${reached.host}:${reached.port}`);
+		}
+		expect(line(follows({ host: "10.0.0.9" }, bastion))).toBe(
+			`ops@10.0.0.9:2200 ${via("ProxyJump bastion → ops@second:2200")}`,
+		);
+		// The same address, written another way, is not another one.
+		expect(line(follows({ host: "DB.Example" }), { ...listed, host: "db.example" })).toBeUndefined();
+	});
+
+	it("says why this computer cannot follow a route it refuses", () => {
+		const refused: SshAliasRoute = {
+			kind: "refused",
+			address: listed,
+			proxy: bastion,
+			detail: "it connects through ProxyJump bastion,ops@second:2200",
+		};
+		expect(line(refused)).toBe(via("ProxyJump bastion → ops@second:2200"));
+		expect(sshAliasRowNote("db.corp", refused, listed).refusal).toBe(
+			t("ssh.hostDialog.aliasUnsupported", {
+				alias: "db.corp",
+				route: "ProxyJump bastion → ops@second:2200",
+			}),
+		);
 	});
 });
 

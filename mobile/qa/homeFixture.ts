@@ -1,6 +1,7 @@
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
 import { queueKey } from "../src/chatQueue";
+import { hostGroupId } from "../src/hostAccounts";
 import { loadHomeViewOptions } from "../src/homeViewPreferences";
 
 const names = [
@@ -59,19 +60,21 @@ sessions[11] = {
 };
 // Ended agents fold into the Space's closed "Ended" at the bottom: two whose
 // sessions the computer lists as exited, a lead and the worker it managed,
-// and one the desktop reports Exited while its session still stands.
+// and one the desktop reports Exited while its session still stands. The
+// computer reads the last conversation of the two that exited (#844).
 const ended = (index: number, patch: Partial<HubProbeSession> = {}) => {
 	sessions[index] = {
 		...sessions[index],
 		ready: false,
 		lifecycle: "exited",
+		last_conversation: true,
 		...patch,
 		presentation: { ...sessions[index].presentation, displayState: "exited", ...patch.presentation },
 	};
 };
 ended(6, { presentation: { agentId: "qa-lead" } });
 ended(7, { presentation: { agentId: "qa-worker", managerAgentId: "qa-lead" } });
-ended(9, { ready: true, lifecycle: "ready" });
+ended(9, { ready: true, lifecycle: "ready", last_conversation: false });
 // Needs you: an approval the computer carried and answers from the phone, and
 // an agent waiting for an answer. The other blocked rows wait without content.
 sessions[5] = {
@@ -452,21 +455,159 @@ function keptPresentation({
 	) as Presentation;
 }
 
+/** The state words a hub writes itself: only those every phone knows
+ * (`row_state.rs`). */
+const HUB_STATES: ReadonlySet<string> = new Set([
+	"working",
+	"waiting",
+	"connecting",
+	"exited",
+	"error",
+	"input",
+	"blocked",
+]);
+
+/** What a hub that reads its agents' Hosts serves on a row no screen holds,
+ * as `serve` in `crates/dure-app/phone-hub/src/watched_rows.rs` does (#1246
+ * S4): what it keeps, plus the Host's state with the flags beside it, the
+ * activity time, the approval the agent waits on and when recovery
+ * continues it. Still no prompt line or change counts: only the screen
+ * knows those. A row it has no such state for is as it keeps it. */
+function hubPresentation(presentation: Presentation): Presentation {
+	const kept = keptPresentation(presentation);
+	if (!presentation.displayState || !HUB_STATES.has(presentation.displayState)) return kept;
+	const {
+		displayState,
+		signedOut,
+		switchingAccount,
+		terminalDialog,
+		heldPrompts,
+		activityAt,
+		approval,
+		continuesAtMs,
+	} = presentation;
+	const read = {
+		displayState,
+		signedOut,
+		switchingAccount,
+		terminalDialog,
+		heldPrompts,
+		activityAt,
+		approval,
+		continuesAtMs,
+	};
+	return {
+		...kept,
+		...Object.fromEntries(Object.entries(read).filter(([, value]) => value !== undefined)),
+	};
+}
+
+/** What the hub serves of rows no screen holds. */
+export interface HubServes {
+	/** With the screen attached, how many of the last rows it does not seat,
+	 * so the hub serves them. Without a screen, the hub serves every row. */
+	readonly rows?: number;
+	/** The hub reads its agents' Hosts (`live_states.v1`), so it serves their
+	 * states. */
+	readonly live?: boolean;
+	/** Which of the rows the hub serves, by its place among them, has a Host
+	 * the hub could not read: it is as the hub keeps it. */
+	readonly silent?: number;
+}
+
 /**
  * `model` as its phone reads it, at most `agents` rows of it, from a hub
  * whose desktop is attached as its screen or, with `screen` false, not: then
- * each row has only what the hub keeps without one.
+ * each row has only what the hub keeps without one, and with `hub.live`
+ * what the hub reads of its Host too. With a screen, `hub.rows` of the last
+ * rows are ones it does not seat, served likewise.
  */
-export function asServed(model: CensusModel, screen: boolean, agents?: number): CensusModel {
+export function asServed(
+	model: CensusModel,
+	screen: boolean,
+	agents?: number,
+	hub: HubServes = {},
+): CensusModel {
 	return {
 		...model,
-		hubs: model.hubs.map((hub) => ({
-			...hub,
-			sessions: hub.sessions.slice(0, agents).map((row) =>
-				screen || !row.presentation
-					? row
-					: { ...row, presentation: keptPresentation(row.presentation) },
-			),
-		})),
+		hubs: model.hubs.map((served) => {
+			const sessions = served.sessions.slice(0, agents);
+			const first = screen ? sessions.length - (hub.rows ?? 0) : 0;
+			return {
+				...served,
+				sessions: sessions.map((row, index) => {
+					if (index < first || !row.presentation) return row;
+					const presentation =
+						hub.live && index - first !== hub.silent
+							? hubPresentation(row.presentation)
+							: keptPresentation(row.presentation);
+					return { ...row, presentation };
+				}),
+			};
+		}),
+	};
+}
+
+/** Which side of a full Host's own hub's scene home shows (#2247): `on` with
+ * the computer and the Host answering, `off` with the computer off, `down`
+ * with the Host's hub out of reach and this phone's own SSH server bringing
+ * that account's rows. */
+export type HostScenario = "on" | "off" | "down";
+
+const HOST_HUB = { hubId: "build", label: "Build box" };
+
+/** The tab of the Host's own group (`&desktop=host`). */
+export const HOST_TAB = hostGroupId(HOST_HUB);
+
+/** `model`, with a full Host's own hub paired beside its computer: two of the
+ * Host's agents the computer's sidebar placed, and two it never saw, which
+ * sit in the Host's own group. */
+export function withHost(model: CensusModel, scenario: HostScenario | null): CensusModel {
+	if (!scenario) return model;
+	const titles = ["Run the nightly build", "Profile the renderer", "Bisect the flaky test", "Update dependencies"];
+	const hostSessions: HubProbeSession[] = titles.map((title, index) => ({
+		...sessions[index + 20],
+		session_id: `host-${index}`,
+		session_name: title,
+		box_id: "this-laptop",
+		box_label: "",
+		presentation: {
+			...sessions[index + 20].presentation,
+			agentId: `host-agent-${index}`,
+			displayState: index === 1 ? "waiting" : "working",
+			activityAt: Date.now() - (index + 2) * 240_000,
+		},
+	}));
+	const host = {
+		hubId: HOST_HUB.hubId,
+		hubLabel: HOST_HUB.label,
+		reachable: scenario !== "down",
+		sessions: hostSessions,
+		account: { user: "dev", host_key_fingerprints: ["SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM"] },
+	};
+	return {
+		...model,
+		hubs: [
+			...model.hubs.map((hub) => ({ ...hub, reachable: scenario !== "off" && hub.reachable })),
+			host,
+		],
+		census:
+			scenario === "down"
+				? hostSessions.map((session) => ({
+						serverId: "srv-build",
+						serverLabel: "dev@build",
+						reachable: true,
+						session: { ...session, presentation: undefined },
+					}))
+				: model.census,
+		held: new Map([["srv-build", HOST_HUB]]),
+		layout: {
+			...model.layout,
+			placements: {
+				...model.layout.placements,
+				"host-0": { desktop: "Dure", project: "Dure", order: -2, branch: "main" },
+				"host-1": { desktop: "Dure", project: "Dure", order: -1, branch: "main" },
+			},
+		},
 	};
 }

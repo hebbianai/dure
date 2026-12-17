@@ -86,6 +86,7 @@ pub(crate) async fn pending_on(
     .map_err(|error| map_sqlx("read_queued_turns", error))?;
     let has_more = rows.len() > 64;
     let notices = crate::child_result_notices::waiting_notices_on(connection, session).await?;
+    let from_remote = crate::remote_message_notices::waiting_on(connection, session).await?;
     let inputs = rows
         .into_iter()
         .take(64)
@@ -102,7 +103,7 @@ pub(crate) async fn pending_on(
                     text.chars().take(PREVIEW_CHARS).collect(),
                 ),
                 None => (
-                    None,
+                    from_remote.get(&client_message_id).cloned(),
                     row.try_get("preview")
                         .map_err(|error| map_sqlx("read_queued_turns", error))?,
                 ),
@@ -284,6 +285,16 @@ async fn record_state_on(
     ).bind(intent.interaction_session_id.as_str()).bind(intent.client_message_id.as_str())
         .bind(receipt.timeline_cursor.sequence).bind(encode(&receipt)?)
         .execute(&mut *connection).await.map_err(|error| map_sqlx("record_queued_turn", error))?;
+    // Who a link's input is from matters only while it waits: a turn that
+    // takes it records its notice, and withdrawn it is gone.
+    if state != AgentQueuedTurnStateV1::Queued {
+        crate::remote_message_notices::drop_on(
+            connection,
+            &intent.interaction_session_id,
+            &intent.client_message_id,
+        )
+        .await?;
+    }
     Ok(receipt)
 }
 
@@ -320,10 +331,11 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         })
     }
 
-    fn enqueue_agent_turn<'a>(
+    fn enqueue_agent_turn_from<'a>(
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+        from: Option<&'a dure_app::AgentNoticeSenderV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
         Box::pin(async move {
             intent.validate()?;
@@ -369,6 +381,15 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             )
             .await?;
             crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
+            if let Some(from) = from {
+                crate::remote_message_notices::put_on(
+                    &mut tx,
+                    &intent.interaction_session_id,
+                    &intent.client_message_id,
+                    from,
+                )
+                .await?;
+            }
             tx.commit()
                 .await
                 .map_err(|error| map_sqlx("enqueue_agent_turn", error))?;
@@ -416,11 +437,31 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             // Withdrawn as it reads now, before what waits in it is heard.
             receipt.intent =
                 crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent).await?;
+            // A remote message's notice never changes while it waits: the
+            // revision a person saw is its own, and no child's.
+            let seen = request.notice_revision.as_deref();
+            let seen = match crate::remote_message_notices::notice_on(
+                &mut tx,
+                &request.interaction_session_id,
+                &request.client_message_id,
+            )
+            .await?
+            {
+                Some(notice) if seen.is_some_and(|seen| seen != notice.revision) => {
+                    return Err(DomainStoreErrorV1::IdentityConflict {
+                        entity: "agent_notice",
+                        id: request.client_message_id.to_string(),
+                        reason: "the notice changed since that revision".into(),
+                    });
+                }
+                Some(_) => None,
+                None => seen,
+            };
             crate::child_result_notices::withdraw_notice_on(
                 &mut tx,
                 &request.interaction_session_id,
                 &request.client_message_id,
-                request.notice_revision.as_deref(),
+                seen,
             )
             .await?;
             let binding = binding_on(&mut tx, &request.interaction_session_id)
@@ -524,6 +565,19 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             if let Some((_, text)) = &taken {
                 queued.input.clone_from(text);
             }
+            // A link's input is Dure's notice of who it is from, read before
+            // it leaves the queue; the agent's input is the framed message.
+            let taken = match taken {
+                Some((notice, _)) => Some(notice),
+                None => {
+                    crate::remote_message_notices::notice_on(
+                        &mut tx,
+                        session,
+                        &queued.client_message_id,
+                    )
+                    .await?
+                }
+            };
             record_state_on(
                 &mut tx,
                 &binding,
@@ -538,7 +592,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
                 ..queued
             };
             let prepared = match taken {
-                Some((notice, _)) => {
+                Some(notice) => {
                     let body = AgentTimelineItemBodyV1::Notice {
                         notice,
                         markdown: intent.input.clone(),

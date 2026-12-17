@@ -933,7 +933,9 @@ fn a_guarded_send_refused_by_unsent_input_is_not_counted_as_held() {
 
 /// Only an ordinary write with no text before its Enter can answer a dialog
 /// the program reports open; text, or anything admitted for a sender, stays
-/// a prompt (#880).
+/// a prompt (#880). A fresh agent's brief is a sender's write of its own
+/// kind, whose Enter the Host follows (#2360), and the Host's own Enter for
+/// it writes for that sender.
 #[test]
 fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
     assert_eq!(
@@ -944,20 +946,31 @@ fn only_an_ordinary_enter_without_text_can_answer_a_dialog() {
         InputAdmission::Ordinary.submit_write(true),
         SubmitWrite::OrdinaryText
     );
-    for admitted in [
-        admission(&existing_prompt(b"inbox message", "conversation-1")),
-        admission(&fresh_prompt(b"brief")),
-        guarded_admission(&draft_guarded(b"lane report", true)),
-        InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
-            expected_attention_id: "attention-1".into(),
-            key: Some("1".into()),
-            arrived_at: std::time::Instant::now(),
-        }),
+    for (admitted, write) in [
+        (
+            admission(&existing_prompt(b"inbox message", "conversation-1")),
+            SubmitWrite::Admitted,
+        ),
+        (admission(&fresh_prompt(b"brief")), SubmitWrite::Brief),
+        (
+            guarded_admission(&draft_guarded(b"lane report", true)),
+            SubmitWrite::Admitted,
+        ),
+        (
+            InputAdmission::AttentionResponse(hmux_host::terminal_replay::AttentionResponse {
+                expected_attention_id: "attention-1".into(),
+                key: Some("1".into()),
+                arrived_at: std::time::Instant::now(),
+            }),
+            SubmitWrite::Admitted,
+        ),
+        #[cfg(unix)]
+        (InputAdmission::BriefResubmit, SubmitWrite::BriefResubmit),
     ] {
         for text_before_submit in [false, true] {
             assert_eq!(
                 admitted.submit_write(text_before_submit),
-                SubmitWrite::Admitted,
+                write,
                 "{admitted:?}"
             );
         }

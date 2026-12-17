@@ -28,7 +28,7 @@
 // **폰이 읽으려고** 존재하므로 쓰는 쪽과 읽는 쪽이 한 정의를 봐야 한다. 여기
 // 남는 것은 켜져 있는 허브에서 그 문서를 만드는 일뿐.
 pub use dure_hub_protocol::offer::{
-    HubOffer, OfferError, OfferGrant, decode, encode, is_fingerprint, is_hub_offer,
+    HostPairing, HubOffer, OfferError, OfferGrant, decode, encode, is_fingerprint, is_hub_offer,
 };
 
 /// 켜져 있는 허브와 방금 만든 `grant` 로 제안 하나를 만든다.
@@ -55,6 +55,7 @@ pub fn offer_for(
         relay_endpoint: relay.map(|(endpoint, _)| endpoint.to_string()),
         server_id: relay.map(|(_, server_id)| server_id.to_string()),
         direct_pairing_payload: Some(direct_pairing_payload.to_string()),
+        host: HostPairing::default(),
     }
 }
 
@@ -76,6 +77,7 @@ mod tests {
             relay_endpoint: Some("relay.example:8787".into()),
             server_id: Some("server-1".into()),
             direct_pairing_payload: Some(direct_pairing().into()),
+            host: HostPairing::default(),
         }
     }
 
@@ -138,13 +140,13 @@ mod tests {
     /// 아직 오지 않은 판의 QR 을 스캔한 앱은 "이 앱의 코드가 아니다" 가 아니라
     /// "앱이 낡았다" 를 말해야 한다 — 전자는 사용자를 QR 을 다시 만들러 보낸다.
     ///
-    /// 이 빌드가 읽는 판(1, 2, 3, 4)이 늘 때마다 여기 숫자도 올라간다. 그게 의도다:
+    /// 이 빌드가 읽는 판(1, 2, 3, 4, 5)이 늘 때마다 여기 숫자도 올라간다. 그게 의도다:
     /// 판을 더하면서 이 시험을 보게 되고, 그때 "옛 앱에게 무엇으로 보이는가" 를
     /// 다시 생각하게 된다.
     #[test]
     fn a_newer_payload_version_says_the_app_is_old_rather_than_the_code_wrong() {
         assert_eq!(
-            decode("dure-hub:5?o=abc").unwrap_err(),
+            decode("dure-hub:6?o=abc").unwrap_err(),
             OfferError::NewerVersion
         );
     }

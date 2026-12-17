@@ -1,4 +1,4 @@
-// `dure backend install --check` against a real sshd: this checkout's CLI
+// `dure backend check` against a real sshd: this checkout's CLI
 // reads this machine as an SSH host through its own loopback sshd, with the
 // keys a stand-in app trusts for the Host, and says whether this release
 // would install there. Everything lives in one disposable folder: HOME,
@@ -6,8 +6,10 @@
 // sshd gives the login (`SetEnv`), so the host side reads nothing of yours.
 //
 // On macOS the check refuses the Mac before it reads the release. On Linux it
-// reads the release this checkout's package.json names from GitHub (only the
-// package's first bytes) and says how much room the install needs. It never
+// reads the release this checkout's package.json names from GitHub (only a
+// few bytes of its backend payload, or of the Debian package of a release
+// from before the payloads) and says how much room the install needs. It
+// never
 // installs: the smoke fails if anything appears in its DURE_HOME, which starts
 // with no backend profiles at all.
 //
@@ -164,7 +166,7 @@ try {
   const result = await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [cli, "backend", "install", "qa-check", "--host", host.id, "--check", "--json"],
+      [cli, "backend", "check", "qa-check", "--host", host.id, "--json"],
       {
         stdio: ["ignore", "pipe", "pipe"],
         env: {

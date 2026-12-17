@@ -143,6 +143,7 @@ mod tests {
             host_key_fingerprints: vec!["SHA256:fixture-pin-that-no-server-offers".into()],
             ssh_config_alias: None,
             known_hosts_name: None,
+            route_digest: None,
         }));
         server.join().unwrap();
         assert!(matches!(result, GitAvailability::Unknown { .. }));
