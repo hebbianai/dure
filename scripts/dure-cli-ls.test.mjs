@@ -1445,7 +1445,7 @@ describe("dure ls and dure inspect say that Claude stands at its folder question
     const { providerId: _provider, ...generation } = launch.session;
     const { terminalEpoch } = generation;
     // The Session that this Run launched, as its Host shows it.
-    const hmux = installHmuxStub(root, [hmuxSession(1, {
+    const session = hmuxSession(1, {
       session_id: generation.sessionId, workspace_id: generation.workspaceId, runner_principal: generation.runnerPrincipal,
       runner_instance: generation.runnerInstance, channel_epoch: generation.channelEpoch,
       host_instance_id: generation.hostInstanceId, terminal_epoch: terminalEpoch,
@@ -1453,7 +1453,10 @@ describe("dure ls and dure inspect say that Claude stands at its folder question
       agentRuntimeState: { terminal_epoch: terminalEpoch, revision: "1", observed_through_output_seq: "11",
         lifecycle: "running", activity: "waiting", attention: "input_required", attention_id: "attention-1",
         input_reason: "terminal_dialog", source: "process_lifecycle", turn_completed_count: "0" },
-    })], { capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    });
+    const answers = (payload) => installHmuxStub(root, payload, {
+      capabilities: ["bounded_session_catalog_query_v1", "exact_session_probe_runtime_state_v1"] });
+    const hmux = answers([session]);
     writeRegistry(root, [{ ...localAgent("agent-local"), sessionId: generation.sessionId,
       runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...generation } }]);
     const { profile, socketPath } = managedLocalCatalog(root, ["sessions.list", "agent_spawn.list", "agent_spawn.status"]);
@@ -1473,7 +1476,7 @@ describe("dure ls and dure inspect say that Claude stands at its folder question
       const table = await runSessionCliAsync(root, hmux, ["ls"]);
       expect(rowOf(table.stdout, generation.sessionId)[8]).toBe("folder_question");
       expect(table.stdout).toContain("dure runs open agent-local --space SPACE --backend local");
-      const shown = await runSessionCliAsync(root, hmux, ["inspect", generation.sessionId, "--workspace", generation.workspaceId, "--json"]);
+      const shown = await runSessionCliAsync(root, answers(session), ["inspect", generation.sessionId, "--workspace", generation.workspaceId, "--json"]);
       expect(JSON.parse(shown.stdout).session.folderQuestion).toMatchObject({ agentId: "agent-local" });
     } finally {
       await new Promise((resolve) => backend.server.close(resolve));
