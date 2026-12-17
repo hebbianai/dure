@@ -6,7 +6,7 @@
 //! first-class request to `hmux mobile-gateway`.
 
 use crate::{ChannelCompletion, SshExecConfig, SshTransportError};
-use hmux_client::{SessionRetirementPolicy, SessionRetirementReceipt};
+use hmux_client::{SessionFailureDescriptor, SessionRetirementPolicy, SessionRetirementReceipt};
 use hmux_session_protocol::{
     ErrorCode, FrameBody, FrameLimits, InputReceipt, InputReceiptState, PROTOCOL_V1, SessionFence,
     WireFrame,
@@ -52,6 +52,15 @@ const GATEWAY_CATALOG_VERSION_V1: u16 = 1;
 const GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY: u16 = 2;
 const GATEWAY_CATALOG_VERSION_SESSION_FACTS: u16 = 3;
 const GATEWAY_CATALOG_VERSION_GATEWAY_BUILD: u16 = 4;
+/// A listing that also carries each session's [`RemoteSessionFailure`].
+///
+/// Its own request version, answered by a catalog version of its own: catalog
+/// v4 went out to readers that deny unknown fields, so a field added there
+/// would stop every one of them from listing that box at all.
+pub const FAILURE_LISTING_REQUEST_VERSION: u16 = 17;
+/// The catalog that answers [`FAILURE_LISTING_REQUEST_VERSION`]: v4 plus each
+/// session's `failure`.
+pub const FAILURE_CATALOG_VERSION: u16 = 5;
 const MAX_CATALOG_SESSIONS: usize = 1_024;
 pub const MAX_REMOTE_SESSION_INPUT_BYTES: usize = 48 * 1024;
 const LENGTH_PREFIX_BYTES: usize = 4;
@@ -103,6 +112,35 @@ pub struct RemoteCatalogSession {
     /// supplies it; v3 compatibility catalogs and v1 create receipts omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_build_id: Option<String>,
+    /// The Host's record of this session's unexpected exit. Catalog v5
+    /// supplies it; older catalogs, and a session that ended because someone
+    /// stopped it, have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<RemoteSessionFailure>,
+}
+
+/// What a Host recorded when a session's provider exited on its own, as far
+/// as a client needs it to say why: the code picks the words
+/// (`provider_exited_at_sign_in` means sign in again), the terminal epoch says
+/// whether it describes the session's current process, and the time orders it.
+/// The summary prose, the exit details and the correlation id stay on the box.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteSessionFailure {
+    pub code: String,
+    pub terminal_epoch: String,
+    /// Unix milliseconds, as the Host's decimal string.
+    pub occurred_unix_ms: String,
+}
+
+impl From<&SessionFailureDescriptor> for RemoteSessionFailure {
+    fn from(failure: &SessionFailureDescriptor) -> Self {
+        Self {
+            code: failure.code.clone(),
+            terminal_epoch: failure.terminal_epoch.clone(),
+            occurred_unix_ms: failure.occurred_unix_ms.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -389,6 +427,38 @@ struct SessionInputDocument {
     receipt: InputReceipt,
 }
 
+/// One way to ask a gateway for its sessions: the request version that asks
+/// and the catalog version that must answer it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Listing {
+    request_version: u16,
+    catalog_version: u16,
+}
+
+/// The listing [`list_sessions_over_ssh`] asks for.
+const POLICY_LISTING: Listing = Listing {
+    request_version: GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY,
+    catalog_version: GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
+};
+
+/// The listings [`list_sessions_with_facts_over_ssh`] asks for, newest first.
+/// A gateway that refuses one by its version is asked the next, so a box whose
+/// `hmux` predates the newest still lists, with the facts it has.
+const FACT_LISTINGS: [Listing; 3] = [
+    Listing {
+        request_version: FAILURE_LISTING_REQUEST_VERSION,
+        catalog_version: FAILURE_CATALOG_VERSION,
+    },
+    Listing {
+        request_version: GATEWAY_REQUEST_VERSION_GATEWAY_BUILD,
+        catalog_version: GATEWAY_CATALOG_VERSION_GATEWAY_BUILD,
+    },
+    Listing {
+        request_version: GATEWAY_REQUEST_VERSION_SESSION_FACTS,
+        catalog_version: GATEWAY_CATALOG_VERSION_SESSION_FACTS,
+    },
+];
+
 /// Lists every session visible through one pinned SSH gateway.
 ///
 /// The timeout includes connection admission, authentication, channel opening
@@ -397,49 +467,39 @@ pub fn list_sessions_over_ssh(
     ssh: SshExecConfig,
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
-    list_sessions_over_ssh_version(
-        ssh,
-        Limit::total(timeout)?,
-        GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY,
-        GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
-    )
+    list_sessions_over_ssh_version(ssh, Limit::total(timeout)?, POLICY_LISTING)
 }
 
-/// Lists sessions together with the remote installation's selected build and
-/// per-session liveness facts. Retry the compatibility listing only after a
-/// typed unsupported-version refusal, never after auth or trust failures.
+/// Lists sessions together with the remote installation's selected build,
+/// per-session liveness facts and each session's failure record. Steps down to
+/// an older listing only after a typed unsupported-version refusal, never after
+/// auth or trust failures, and every attempt shares the one deadline.
 pub fn list_sessions_with_facts_over_ssh(
     ssh: SshExecConfig,
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     let limit = Limit::total(timeout)?;
-    let session_facts_ssh = ssh.clone();
-    match list_sessions_over_ssh_version(
-        ssh,
-        limit,
-        GATEWAY_REQUEST_VERSION_GATEWAY_BUILD,
-        GATEWAY_CATALOG_VERSION_GATEWAY_BUILD,
-    ) {
-        Err(error) if error.is_unsupported_protocol_version() => list_sessions_over_ssh_version(
-            session_facts_ssh,
-            limit,
-            GATEWAY_REQUEST_VERSION_SESSION_FACTS,
-            GATEWAY_CATALOG_VERSION_SESSION_FACTS,
-        ),
-        result => result,
+    let (oldest, newer) = FACT_LISTINGS
+        .split_last()
+        .expect("FACT_LISTINGS names at least one listing");
+    for listing in newer {
+        match list_sessions_over_ssh_version(ssh.clone(), limit, *listing) {
+            Err(error) if error.is_unsupported_protocol_version() => {}
+            result => return result,
+        }
     }
+    list_sessions_over_ssh_version(ssh, limit, *oldest)
 }
 
 fn list_sessions_over_ssh_version(
     ssh: SshExecConfig,
     limit: Limit,
-    gateway_request_version: u16,
-    gateway_catalog_version: u16,
+    listing: Listing,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     let request =
-        encode_request_with_listing_version(GatewayRequest::ListSessions, gateway_request_version)?;
+        encode_request_with_listing_version(GatewayRequest::ListSessions, listing.request_version)?;
     let mut transport = exchange::send::<CatalogError>(ssh, &request, limit)?;
-    read_catalog(&mut transport.reader, gateway_catalog_version)
+    read_catalog(&mut transport.reader, listing.catalog_version)
 }
 
 /// What the box answered about one session's directory.
@@ -804,7 +864,7 @@ fn ask_gateway(
 }
 
 fn encode_request(request: GatewayRequest) -> Result<Vec<u8>, CatalogError> {
-    encode_request_with_listing_version(request, GATEWAY_REQUEST_VERSION_GATEWAY_BUILD)
+    encode_request_with_listing_version(request, FACT_LISTINGS[0].request_version)
 }
 
 fn encode_request_with_listing_version(
@@ -1121,6 +1181,14 @@ fn decode_catalog_document(payload: &[u8]) -> Result<CatalogDocument, CatalogErr
     let document = serde_json::from_slice::<CatalogDocument>(payload).map_err(|error| {
         CatalogError::Response(format!("could not decode a catalog document: {error}"))
     })?;
+    if document.gateway_catalog_version < FAILURE_CATALOG_VERSION
+        && document.session.failure.is_some()
+    {
+        return Err(CatalogError::Response(format!(
+            "a gateway_catalog_version {} document carried a failure record",
+            document.gateway_catalog_version
+        )));
+    }
     match document.gateway_catalog_version {
         GATEWAY_CATALOG_VERSION_V1 => {
             let value = serde_json::from_slice::<serde_json::Value>(payload).map_err(|error| {
@@ -1171,7 +1239,7 @@ fn decode_catalog_document(payload: &[u8]) -> Result<CatalogDocument, CatalogErr
                 ));
             }
         }
-        GATEWAY_CATALOG_VERSION_GATEWAY_BUILD => {
+        GATEWAY_CATALOG_VERSION_GATEWAY_BUILD | FAILURE_CATALOG_VERSION => {
             let valid_build_id = document
                 .gateway_build_id
                 .as_deref()
@@ -1183,9 +1251,10 @@ fn decode_catalog_document(payload: &[u8]) -> Result<CatalogDocument, CatalogErr
                             .all(|byte| byte.is_ascii_alphanumeric() || b"._+-".contains(&byte))
                 });
             if !valid_build_id || document.session.host_liveness.is_none() {
-                return Err(CatalogError::Response(
-                    "a gateway_catalog_version 4 document carried invalid gateway facts".into(),
-                ));
+                return Err(CatalogError::Response(format!(
+                    "a gateway_catalog_version {} document carried invalid gateway facts",
+                    document.gateway_catalog_version
+                )));
             }
         }
         version => {
@@ -1319,16 +1388,22 @@ mod tests {
     }
 
     #[test]
-    fn listing_requests_the_gateway_build_catalog_and_keeps_the_v4_fallback() {
+    fn listing_requests_the_failure_catalog_first_and_keeps_each_older_fallback() {
         let encoded = encode_request(GatewayRequest::ListSessions).unwrap();
         let length = u32::from_be_bytes(encoded[..4].try_into().unwrap()) as usize;
         assert_eq!(length, encoded.len() - 4);
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&encoded[4..]).unwrap(),
             serde_json::json!({
-                "gateway_request_version": 6,
+                "gateway_request_version": 17,
                 "request": "list_sessions"
             })
+        );
+        // Newest first, each answered by its own catalog version, so a box
+        // whose gateway refuses one by version is asked the next.
+        assert_eq!(
+            FACT_LISTINGS.map(|listing| (listing.request_version, listing.catalog_version)),
+            [(17, 5), (6, 4), (4, 3)]
         );
 
         let compatible = encode_request_with_listing_version(
@@ -1743,6 +1818,59 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("invalid gateway facts"));
+    }
+
+    /// Catalog v5 is v4 plus each session's failure record, which an exit
+    /// someone asked for leaves out. No older version may carry one: their
+    /// readers never asked for it.
+    #[test]
+    fn catalog_v5_carries_the_failure_record_and_no_older_version_does() {
+        let failed = |version: u16| {
+            let mut value =
+                serde_json::from_slice::<serde_json::Value>(&document_with_session_facts("s")[4..])
+                    .unwrap();
+            value["gateway_catalog_version"] = version.into();
+            value["session"]["failure"] = serde_json::json!({
+                "code": "provider_exited_at_sign_in",
+                "terminal_epoch": "terminal-epoch",
+                "occurred_unix_ms": "1700000000000",
+            });
+            value
+        };
+        let decoded = decode_catalog_document(&serde_json::to_vec(&failed(5)).unwrap()).unwrap();
+        require_catalog_version(&decoded, FAILURE_CATALOG_VERSION).unwrap();
+        let session = session_from_catalog_document(decoded);
+        assert_eq!(
+            session.failure,
+            Some(RemoteSessionFailure {
+                code: "provider_exited_at_sign_in".into(),
+                terminal_epoch: "terminal-epoch".into(),
+                occurred_unix_ms: "1700000000000".into(),
+            })
+        );
+        assert_eq!(session.gateway_build_id.as_deref(), Some("build-current"));
+
+        let mut stopped = failed(5);
+        stopped["session"]
+            .as_object_mut()
+            .unwrap()
+            .remove("failure");
+        let stopped = decode_catalog_document(&serde_json::to_vec(&stopped).unwrap()).unwrap();
+        assert_eq!(session_from_catalog_document(stopped).failure, None);
+
+        for version in [3, 4] {
+            let error =
+                match decode_catalog_document(&serde_json::to_vec(&failed(version)).unwrap()) {
+                    Ok(_) => panic!("catalog v{version} carried a failure record"),
+                    Err(error) => error,
+                };
+            assert!(error.to_string().contains("failure record"), "{error}");
+        }
+
+        // Only the three fields a client reads cross: the prose stays on the box.
+        let mut with_summary = failed(5);
+        with_summary["session"]["failure"]["summary"] = "Managed provider exited.".into();
+        assert!(decode_catalog_document(&serde_json::to_vec(&with_summary).unwrap()).is_err());
     }
 
     #[test]
