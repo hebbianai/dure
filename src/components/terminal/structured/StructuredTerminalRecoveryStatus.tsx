@@ -274,6 +274,15 @@ export function StructuredTerminalRecoveryStatus({
 		void recoveryAction().catch(() => {});
 	}, [error, automaticResumeReady, recoveryAction, replacing]);
 
+	// Who holds the conversation replaces what the last refusal said about it.
+	// When that Agent ends too, the pane can resume again.
+	const continues = continuation !== undefined;
+	useEffect(() => {
+		if (!continues) return;
+		setResumeState("idle");
+		setActionFailure(undefined);
+	}, [continues]);
+
 	const errorDetails = [
 		attachRecovery?.context,
 		attachRecovery?.worktree

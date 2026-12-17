@@ -9,8 +9,17 @@ import {
 	proveContinuation,
 	useContinuationProofs,
 } from "@/lib/sessions/recovery/conversationContinuationProof";
+import {
+	recordContinuation,
+	useContinuedConversations,
+} from "@/lib/sessions/recovery/continuedConversations";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+
+const awaitsRunName = (agent: Agent) =>
+	agent.canonicalSpawn !== undefined &&
+	agent.nameSupplied === undefined &&
+	!agent.displayName?.trim();
 
 /** Moves a conversation's name, and what a person left unsent in it, to the
  * Agent that continues it, once its Host proves that it does. The main window
@@ -41,16 +50,24 @@ export function installConversationContinuationRuntime(
 			if (continuationProof(proofs, next) !== "proven") continue;
 			const endedIds = new Set(ended.map(({ id }) => id));
 			for (const endedId of endedIds) carryUnsentToContinuation(endedId, next);
-			useStore.setState((current) => {
-				const named = withConversationNameMoved(
-					current.agents,
+			const { agents: before } = useStore.getState();
+			const named = withConversationNameMoved(
+				before,
+				endedIds,
+				next.id,
+				useContinuedConversations.getState().nextAgentIds,
+			);
+			// Recorded before the names change, because that change runs this again:
+			// a continuation moves a name once. A Run's own name is read from its
+			// backend after it started; until then it may still have one to move.
+			if (named !== before || !ended.some(awaitsRunName)) {
+				recordContinuation(
 					endedIds,
 					next.id,
+					new Set(before.map(({ id }) => id)),
 				);
-				return named === current.agents
-					? current
-					: { agents: named as Agent[] };
-			});
+			}
+			if (named !== before) useStore.setState({ agents: named as Agent[] });
 		}
 	};
 	run();

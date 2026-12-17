@@ -118,7 +118,7 @@ function verifyEnded(phase, transcript) {
     return;
   }
   assert.equal(transcript.none, false, `${phase}: the ended conversation says there is no record`);
-  assert.ok(transcript.endedLine?.startsWith("This session ended"),
+  assert.ok(transcript.endedLine?.startsWith("Session ended"),
     `${phase}: no line says the session ended (${transcript.endedLine})`);
   assert.ok(transcript.shows.length > 0 && transcript.shows.every(Boolean),
     `${phase}: the conversation misses a message (${transcript.shows})`);

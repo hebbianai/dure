@@ -21,8 +21,10 @@ import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
 import { useStore } from "@/store";
 import {
+	hmuxSessionSummaryFixture,
 	agentFixture,
 	managedAgentFixture,
 	managedBindingFixture,
@@ -313,6 +315,8 @@ beforeEach(() => {
 	useWindowSidebarStore.getState().setTab("work");
 	mocks.read.mockReset();
 	mocks.switchCredential.mockReset();
+	mocks.resume.mockReset();
+	mocks.revealAgent.mockReset();
 	mocks.read.mockResolvedValue(transcript);
 	mocks.follow.mockReset();
 	mocks.follow.mockResolvedValue(() => {});
@@ -1257,6 +1261,42 @@ describe("Work detail", () => {
 		await within(conversation).findByText("Fix the flaky test");
 		expect(mocks.read).toHaveBeenCalledTimes(1);
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it("offers the sign-in first when the provider ended at its sign-in screen, as the pane does", async () => {
+		act(() => {
+			useStore.setState({
+				sessionAgentRuntimeState: {},
+				hmuxSessionMetadata: {
+					[hmuxSessionMetadataKey("workspace-1", "s-d")]: {
+						...hmuxSessionSummaryFixture({ sessionId: "s-d", lifecycle: "exited" }),
+						failure: { code: "provider_exited_at_sign_in", message: "signed out" },
+					} as never,
+				},
+			});
+			useAgentAttention.setState({
+				displayStates: {
+					...useAgentAttention.getState().displayStates,
+					d: "exited",
+				},
+			});
+		});
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		const conversation = screen.getByRole("region", {
+			name: t("work.conversation.label"),
+		});
+		await within(conversation).findByText("Fix the flaky test");
+		expect(within(conversation).getByRole("status").textContent).toBe(
+			t("terminal.recovery.signInBodyUnnamed"),
+		);
+		act(() =>
+			within(conversation)
+				.getByRole("button", { name: t("agents.chat.recovery.signIn") })
+				.click(),
+		);
+		expect(mocks.revealAgent).toHaveBeenCalledWith("d");
+		expect(mocks.resume).not.toHaveBeenCalled();
 	});
 
 	it("names the running Agent an ended agent's conversation continues in, and selects it", async () => {

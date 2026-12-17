@@ -414,6 +414,13 @@ it("takes Resume away once a click learns that another session holds the convers
 		t("terminal.recovery.continuesBody", { name: "claude-1" }),
 	);
 	expect(resumeButton()).toBeNull();
+
+	// That Agent ends too: nothing holds the conversation any more.
+	await act(async () => view.rerender(ended(false)));
+	expect(screen.getByRole("status").textContent).toBe(
+		t("sessions.recovery.ended"),
+	);
+	expect(resumeButton()).toBeTruthy();
 });
 
 it("keeps Resume for a refusal that a retry can fix", async () => {

@@ -15,6 +15,7 @@ import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat"
 import { setLang, t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { useContinuedConversationNotes } from "@/lib/sessions/recovery/continuedConversationNotes";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import {
 	type ContinuationProof,
 	useContinuationProofs,
@@ -25,6 +26,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { AccountProfile, Agent } from "@/types";
@@ -127,6 +129,8 @@ beforeEach(() => {
 	});
 	useContinuationProofs.setState({ proofs: {} });
 	useContinuedConversationNotes.setState({ agentIds: new Set() });
+	useContinuedConversations.setState({ nextAgentIds: {} });
+	useHiddenPanes.setState({ hidden: {} });
 	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
 	registerDockview(SPACE, dock);
 	dock.addPanel({
@@ -261,6 +265,32 @@ describe("a pane whose conversation moved to another account", () => {
 		expect(shown()[0]).toEqual(["pane:lead", "lead"]);
 	});
 
+	it("stays hidden, under the Agent it shows now", async () => {
+		useHiddenPanes.getState().markHidden("lead", SPACE, "pane:lead");
+		followPane();
+		continueIt();
+		await act(async () => {});
+		expect(shown()[0]).toEqual(["pane:lead", "claude-1"]);
+		expect(useHiddenPanes.getState().hidden).toEqual({
+			"claude-1": expect.objectContaining({ paneId: "pane:lead" }),
+		});
+	});
+
+	it("drops its note with the next turn although nothing showed it", async () => {
+		followPane();
+		continueIt();
+		await act(async () => {});
+		const noted = () =>
+			useContinuedConversationNotes.getState().agentIds.has("claude-1");
+		expect(noted()).toBe(true);
+		act(() =>
+			useStore.setState({
+				sessionAgentRuntimeState: { "session-claude-1": runtime("working") },
+			}),
+		);
+		expect(noted()).toBe(false);
+	});
+
 	it("does not show an Agent twice that is already open", async () => {
 		dock.addPanel({
 			id: "pane:resumed",
@@ -286,14 +316,17 @@ describe("a Work column whose conversation moved", () => {
 		});
 	});
 
-	it("leaves a person with the ended record they opened", async () => {
-		continueIt();
-		const first = renderHook(() => useFollowConversationInWork(lead));
-		await act(async () => {});
-		first.unmount();
-		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+	it("leaves a person with an ended record the app moved on from before", async () => {
+		// Opened from the Ended list, or restored as they left it at a relaunch:
+		// nothing has been observed yet when the column mounts.
+		useContinuedConversations.setState({ nextAgentIds: { lead: "claude-1" } });
+		useWorkViewStore.setState({ selected: "lead", pinned: ["lead", "claude-1"] });
 		renderHook(() => useFollowConversationInWork(lead));
+		continueIt();
 		await act(async () => {});
-		expect(useWorkViewStore.getState().selected).toBe("lead");
+		expect(useWorkViewStore.getState()).toMatchObject({
+			selected: "lead",
+			pinned: ["lead", "claude-1"],
+		});
 	});
 });

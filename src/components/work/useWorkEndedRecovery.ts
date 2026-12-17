@@ -1,4 +1,7 @@
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { useExitedAtSignIn } from "@/components/sessions/useExitedAtSignIn";
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
@@ -14,7 +17,12 @@ import type { Agent } from "@/types";
 export function useWorkEndedRecovery(
 	agent: Agent,
 	paneId: string | undefined,
-): TerminalAttachRecovery {
+): { readonly recovery: TerminalAttachRecovery; readonly signInRequired: boolean } {
+	const signInRequired = useExitedAtSignIn(agent);
+	const accountId = agentCredentialReferenceId(agent);
+	const accountName = useStore(
+		(state) => state.accounts.find(({ id }) => id === accountId)?.name,
+	);
 	const continuation = useConversationContinuation(agent);
 	const select = useWorkViewStore((state) => state.select);
 	const closeColumn = useWorkViewStore((state) => state.closeColumn);
@@ -23,10 +31,16 @@ export function useWorkEndedRecovery(
 	);
 	const conversationId = managedConversationId(agent) ?? "";
 	const panelId = paneId ?? `agent:${agent.id}`;
-	return {
+	const recovery: TerminalAttachRecovery = {
 		ownerKey: JSON.stringify([agent.id, agent.sessionId, conversationId]),
 		intent: "resume",
 		worktree: managedAgentWorktreeRecovery(agent, project),
+		// Signing in runs in a terminal of the agent's pane, which says the same
+		// and has the account choice beside it.
+		signIn: {
+			...(accountName ? { accountName } : {}),
+			signIn: () => void revealAgent(agent.id),
+		},
 		context: agentPaneContext({
 			agentId: agent.id,
 			paneId: panelId,
@@ -46,4 +60,5 @@ export function useWorkEndedRecovery(
 		resume: () =>
 			recoverManagedConversationPane(agent.id, panelId, conversationId),
 	};
+	return { recovery, signInRequired };
 }

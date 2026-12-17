@@ -1,5 +1,5 @@
 import type { hasPositiveAgentRuntimeObservation } from "@/lib/agents/agentRuntimeLiveness";
-import { normalizeAgentDisplayName } from "@/lib/agents/agentDisplayName";
+import { MAX_AGENT_DISPLAY_NAME_LENGTH } from "@/lib/agents/agentDisplayName";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
 import {
 	conversationRegistrationPeers,
@@ -47,56 +47,69 @@ export function sharedConversations(
 	return [...byConversation.values()].filter((sharing) => sharing.length > 1);
 }
 
-const earlierName = (title: string, number: number) => `${title} (${number})`;
+/** The title an ended record is left with: "name (1)". A long name gives way
+ * to its number, which is what tells the two apart. */
+function earlierName(title: string, number: number): string {
+	const suffix = ` (${number})`;
+	return title.slice(0, MAX_AGENT_DISPLAY_NAME_LENGTH - suffix.length) + suffix;
+}
 
-/** Whether `title` is what an earlier record of the Agent titled `current`
- * was left with. */
-function isEarlierName(title: string, current: string | undefined): boolean {
-	return (
-		current !== undefined &&
-		title.startsWith(`${current} (`) &&
-		/^\d+\)$/.test(title.slice(current.length + 2))
-	);
+/** The ended Agent whose name is the conversation's: the one nobody went on
+ * after yet. Earlier ones passed theirs on when they ended. */
+function lastToHoldTheName(
+	agents: readonly Agent[],
+	endedIds: ReadonlySet<string>,
+	continuingId: string,
+	nextAgentIds: Readonly<Record<string, string>>,
+): Agent | undefined {
+	return agents
+		.filter(({ id }) => {
+			const next = nextAgentIds[id];
+			return (
+				endedIds.has(id) &&
+				id !== continuingId &&
+				(next === undefined || !endedIds.has(next)) &&
+				next !== continuingId
+			);
+		})
+		.reverse()
+		.find((agent) => chosenAgentTitle(agent) !== undefined);
 }
 
 /** A conversation keeps the name a person gave it, whatever the Agent that
  * continues it was started as (`claude-1`). `agents` with that name moved from
- * the newest ended Agent of the conversation to `continuingId`, and the ended
+ * the last ended Agent of the conversation to `continuingId`, and the ended
  * one left with the next free "name (1)", so two Agents never show the same
- * one. A title the continuing Agent was given since stays. Returns `agents`
+ * one. `nextAgentIds` are the continuations already acted on: a name moves
+ * once, so what a person calls the Agent afterwards stays. Returns `agents`
  * itself when nothing moves. */
 export function withConversationNameMoved(
 	agents: readonly Agent[],
 	endedIds: ReadonlySet<string>,
 	continuingId: string,
+	nextAgentIds: Readonly<Record<string, string>>,
 ): readonly Agent[] {
-	const continuing = agents.find((agent) => agent.id === continuingId);
-	if (!continuing || continuing.displayName?.trim()) return agents;
-	// Agents are listed oldest first, so the newest ended one comes first here.
-	const given = agents
-		.filter((agent) => endedIds.has(agent.id) || agent === continuing)
-		.map((agent) => ({ agent, title: chosenAgentTitle(agent) }))
-		.reverse();
-	const source = given.find(
-		({ agent, title }) =>
-			agent !== continuing &&
-			title !== undefined &&
-			// An earlier record's name is not the conversation's.
-			!given.some((other) => isEarlierName(title, other.title)),
+	const continuing = agents.find(({ id }) => id === continuingId);
+	const source = lastToHoldTheName(agents, endedIds, continuingId, nextAgentIds);
+	const title = source && chosenAgentTitle(source);
+	if (!continuing || !title) return agents;
+	// A name the continuing Agent was given since is its own, unless it only
+	// has the number it was left with when it ended before (A, B, then A).
+	const wentBack = nextAgentIds[continuingId] !== undefined;
+	if (continuing.displayName?.trim() && !wentBack) return agents;
+	const taken = new Set(
+		agents.filter(({ id }) => id !== continuingId).map(chosenAgentTitle),
 	);
-	if (!source?.title) return agents;
-	const { title } = source;
-	const taken = new Set(agents.map(chosenAgentTitle));
 	let number = 1;
 	while (taken.has(earlierName(title, number))) number += 1;
-	return agents.map((agent) =>
-		agent === continuing
-			? {
-					...agent,
-					displayName: normalizeAgentDisplayName(agent.name, title),
-				}
-			: agent === source.agent
-				? { ...agent, displayName: earlierName(title, number) }
-				: agent,
-	);
+	return agents.map((agent) => {
+		if (agent === source) {
+			return { ...agent, displayName: earlierName(title, number) };
+		}
+		if (agent !== continuing) return agent;
+		return title === agent.name
+			? // Its own Run name is the one the person gave.
+				{ ...agent, displayName: undefined, nameSupplied: true }
+			: { ...agent, displayName: title };
+	});
 }

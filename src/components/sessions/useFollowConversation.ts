@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { followConversationInPane } from "@/lib/workspace/pane/followConversationInPane";
 import { useStore } from "@/store";
@@ -45,6 +46,7 @@ export function useFollowConversationInPane(
 			followConversationInPane({
 				api: containerApi,
 				panelApi: api,
+				endedAgentId: agent.id,
 				agentId: successor,
 			})
 		) {
@@ -53,16 +55,18 @@ export function useFollowConversationInPane(
 	}, [agent, successor, api, containerApi]);
 }
 
-/** A Work column follows as a pane does. It only follows what happens while
- * it is open: a person who opens the ended record wants to read that one.
- * Mount it per Agent. */
+/** A Work column follows as a pane does, but only what is news: a person who
+ * opens an ended record, or left one open, after the app moved on from it
+ * wants to read that one. Mount it per Agent. */
 export function useFollowConversationInWork(agent: Agent): void {
 	const successor = useCertainSuccessor(agent);
 	const followColumn = useWorkViewStore((state) => state.followColumn);
-	const [openedOn] = useState(successor);
+	const [known] = useState(
+		() => useContinuedConversations.getState().nextAgentIds[agent.id],
+	);
 	useEffect(() => {
-		if (!successor || successor === openedOn) return;
+		if (!successor || known !== undefined) return;
 		followColumn(agent.id, successor);
 		noteFollowed(agent, successor);
-	}, [agent, successor, openedOn, followColumn]);
+	}, [agent, successor, known, followColumn]);
 }

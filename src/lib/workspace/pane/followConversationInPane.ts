@@ -10,17 +10,19 @@ import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 
-/** Shows `agentId` in the pane that showed the Agent whose conversation it
- * continues. Only the pane's reference changes: its place, its size and the
- * focus stay. An Agent has one pane, so one that is open elsewhere is not
+/** Shows `agentId` in the pane that showed `endedAgentId`, whose conversation
+ * it continues. Only the pane's reference changes: its place, its size, the
+ * focus and whether it is hidden stay. An Agent has one pane, so one that is open elsewhere is not
  * shown twice. Returns whether the pane shows it now. */
 export function followConversationInPane({
 	api,
 	panelApi,
+	endedAgentId,
 	agentId,
 }: {
 	api: DockviewApi;
 	panelApi: Pick<IDockviewPanel["api"], "id" | "updateParameters">;
+	endedAgentId: string;
 	agentId: string;
 }): boolean {
 	const desktopId = registeredDesktopIdFor(api);
@@ -47,5 +49,9 @@ export function followConversationInPane({
 				`desktop ${desktopId} changed while ${panelApi.id} followed its conversation`,
 			),
 	});
+	const panes = useHiddenPanes.getState();
+	if (panes.hidden[endedAgentId]?.paneId === panelApi.id) {
+		panes.followHidden(endedAgentId, agentId);
+	}
 	return true;
 }
