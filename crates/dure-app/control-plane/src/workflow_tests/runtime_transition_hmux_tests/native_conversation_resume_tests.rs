@@ -10,7 +10,9 @@ use super::native_publication_tests::{
 };
 use super::*;
 use crate::child_result_delivery::{self, ChildParent, ChildResultDeliveries};
-use crate::workflow_tests::child_result_delivery_tests::{parent_message, spawn_child_linked_to};
+use crate::workflow_tests::child_result_delivery_tests::{
+    parent_message, register_child_project, spawn_child_linked_to, spawn_registered_child,
+};
 use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention, AgentTurnFailure};
 use std::time::Duration;
 
@@ -252,6 +254,211 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
 
     hmux.stop(&current);
     hmux.stop(&worker);
+}
+
+/// A lead started with `dure run` that no app ever showed: its backend was
+/// never told its conversation, which only its Host knows.
+struct UnseenLead {
+    hmux: RealHmux,
+    state: Arc<ServiceState>,
+    lead: AgentIdV1,
+    session: WorkflowSessionGenerationV1,
+    _repository: TempDir,
+}
+
+impl UnseenLead {
+    async fn start() -> Self {
+        let (root, mut state, _, _) = fixture(Vec::new()).await;
+        write_fixture_executable(
+            root.path().join("codex-fixture"),
+            "#!/bin/sh\nexec sleep 300\n",
+        );
+        make_fixture_mutation_authority(&mut state);
+        let hmux = RealHmux::install(root, &mut state);
+        state.workflow_prompt_deliverer =
+            Arc::new(FakePromptDeliverer::new(vec![DeliveryOutcome::Succeed]));
+        publish_fixture_descriptor(&mut state);
+        let state = publication_state(state);
+        let repository = register_child_project(&state).await;
+        let started = spawn_registered_child(
+            &state,
+            json!({ "idempotencyKey": "unseen-lead", "agentName": "lead" }),
+        )
+        .await;
+        let lead = started.plan.agent_id;
+        let session = current_generation(&state, &lead).await;
+        Self {
+            hmux,
+            state,
+            lead,
+            session,
+            _repository: repository,
+        }
+    }
+
+    /// Its provider tells the Host which conversation it runs.
+    fn names_its_conversation(&self) {
+        state_reporter::report_conversation(
+            &self.hmux,
+            &self.session,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+            Some(CONVERSATION),
+        );
+    }
+
+    async fn recorded(&self) -> Option<String> {
+        self.state
+            .store
+            .agent_checkpoint_binding_authority(&self.lead)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+    }
+
+    async fn exits(&self) {
+        let before = self.hmux.session(&self.session);
+        kill(&before.provider_process);
+        RealHmux::assert_exited(&before).await;
+    }
+
+    /// What an agent or a script runs: it reads no preview.
+    async fn resume(&self, options: &[&str]) -> (bool, Value) {
+        let mut command = vec![
+            "runs",
+            "resume",
+            "--conversation",
+            CONVERSATION,
+            "--provider",
+            "codex",
+            "--project",
+            "child-result-project",
+            "--confirm-restart",
+            "--backend",
+            "fixture",
+            "--json",
+        ];
+        command.extend(options);
+        run_cli(
+            &self.state,
+            &self.hmux.root,
+            &command,
+            None,
+            Some(std::path::Path::new(
+                &self.state.hmux_identity.runtime_executable_path,
+            )),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_lead_no_app_showed_is_known_once_it_heard_one_worker() {
+    let unseen = UnseenLead::start().await;
+    let UnseenLead {
+        hmux, state, lead, ..
+    } = &unseen;
+    let mut run = existing_session_run_body();
+    run["session"] = serde_json::to_value(&unseen.session).unwrap();
+    invoke_orchestration(state, "lead-inbox", "run.create", run).await;
+    unseen.names_its_conversation();
+    assert_eq!(unseen.recorded().await, None);
+    let child = spawn_registered_child(
+        state,
+        json!({ "parentAgent": { "agentId": lead.as_str() } }),
+    )
+    .await;
+    let worker = current_generation(state, &child.plan.agent_id).await;
+    state_reporter::report(
+        hmux,
+        &worker,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    child_result_delivery::tick(state, &mut ChildResultDeliveries::new(state))
+        .await
+        .unwrap();
+    assert_eq!(unseen.recorded().await.as_deref(), Some(CONVERSATION));
+
+    unseen.exits().await;
+    let server = PublicationServer::start(Arc::clone(state));
+    let (ok, resumed) = unseen.resume(&[]).await;
+    drop(server);
+    assert!(ok, "{resumed}");
+    let resumed = &resumed["conversationResume"];
+    assert_eq!(resumed["state"], "completed", "{resumed}");
+    assert_eq!(resumed["agentId"], lead.as_str());
+    let current = current_generation(state, lead).await;
+    assert_ne!(current.session_id, unseen.session.session_id);
+    hmux.stop(&current);
+    hmux.stop(&worker);
+}
+
+/// Nothing looked at its Host after it named the conversation, but the record
+/// of an exited session keeps what that Host verified.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_lead_that_exited_before_its_conversation_was_recorded_goes_on_as_itself() {
+    let unseen = UnseenLead::start().await;
+    let UnseenLead {
+        hmux, state, lead, ..
+    } = &unseen;
+    unseen.names_its_conversation();
+    unseen.exits().await;
+    assert_eq!(unseen.recorded().await, None);
+    let server = PublicationServer::start(Arc::clone(state));
+    let (ok, resumed) = unseen.resume(&[]).await;
+    drop(server);
+    assert!(ok, "{resumed}");
+    let resumed = &resumed["conversationResume"];
+    assert_eq!(resumed["state"], "completed", "{resumed}");
+    assert_eq!(resumed["agentId"], lead.as_str());
+    assert_eq!(unseen.recorded().await.as_deref(), Some(CONVERSATION));
+    let current = current_generation(state, lead).await;
+    assert_ne!(current.session_id, unseen.session.session_id);
+    hmux.stop(&current);
+}
+
+/// After a reboot nothing knows which conversation it ran.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_lead_lost_in_a_reboot_before_its_conversation_was_recorded_is_named_not_replaced() {
+    let unseen = UnseenLead::start().await;
+    let UnseenLead {
+        hmux, state, lead, ..
+    } = &unseen;
+    unseen.names_its_conversation();
+    let before = hmux.session(&unseen.session);
+    kill(&before.host_process);
+    kill(&before.provider_process);
+    RealHmux::assert_exited(&before).await;
+    assert_eq!(unseen.recorded().await, None);
+    let launched = hmux.requests().len();
+    let server = PublicationServer::start(Arc::clone(state));
+    let (ok, refused) = unseen.resume(&[]).await;
+    assert!(!ok, "{refused}");
+    assert_eq!(refused["error"]["code"], "conversation_agent_unrecorded");
+    assert_eq!(
+        refused["conversationResume"]["candidates"],
+        json!([{ "agentId": lead, "ended": false }])
+    );
+    assert_eq!(hmux.requests().len(), launched);
+
+    // Someone who means another Agent gets one.
+    let (ok, started) = unseen.resume(&["--new-agent"]).await;
+    drop(server);
+    assert!(ok, "{started}");
+    let started = &started["conversationResume"];
+    assert_eq!(started["state"], "completed", "{started}");
+    assert_ne!(started["agentId"], lead.as_str());
+    assert_eq!(hmux.requests().len(), launched + 1);
+    let another = AgentIdV1::new(started["agentId"].as_str().unwrap()).unwrap();
+    hmux.stop(&current_generation(state, &another).await);
 }
 
 /// Ends one process this fixture's own Host recorded.

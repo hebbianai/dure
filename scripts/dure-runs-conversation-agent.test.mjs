@@ -18,8 +18,8 @@ function fakeClock() {
 
 /** A lead on its own account whose session is as `health` says, on a backend
  * that answers which Agents have the conversation with `holders`. */
-function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVERSATION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
-  transport = { kind: "local" }, lookupError, switchErrors = [], listed = [], current } = {}) {
+function fixture({ health = "exited", ran, holders = ["lead"], capabilities = [CONVERSATION_RESOLVE_CAPABILITY, ONLY_IF_ENDED, "account_recovery.v1"],
+  transport = { kind: "local" }, replayed = false, held, lookupError, switchErrors = [], listed = [], current } = {}) {
   const receipt = succeededNativeReceipt();
   const session = receipt.completed.find((entry) => entry.stage === "runtime_launch").evidence.session;
   const runtime = { schemaVersion: 1, state: "stable", receipt: { schemaVersion: 1, agentId: "lead", selectionRevision: 1,
@@ -48,6 +48,8 @@ function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVER
         policy: { accounts: [{ name: "Second", profile: account }] } } };
       case "agent_runtime.native_rehost.reconcile":
         runtime.receipt.selectionRevision += 1;
+        runtime.receipt.authority.authority.binding.sessionId = "session-2";
+        runtime.receipt.providerConversationRef = CONVERSATION;
         return { result: { schemaVersion: 1, receipt: structuredClone(runtime.receipt) } };
       case "agent_runtime.transition": {
         const code = switchErrors.shift();
@@ -68,15 +70,19 @@ function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVER
       // A restarted or switched Agent runs in another session, which answers.
       const now = switched || native.some((line) => line[1] === "managed-rehost-start") ? "healthy" : health;
       if (now === "unreadable") return { kind: "timeout" };
-      return { kind: "success", stdout: JSON.stringify({ health: now, ...HOST }) };
+      return { kind: "success", stdout: JSON.stringify({ health: now, ...HOST,
+        ...(ran ? { providerConversationIdentity: { conversation_id: ran } } : {}) }) };
     }
     if (argv[1] === "capabilities") return { kind: "success", stdout: JSON.stringify({ schemaVersion: 1,
       capabilities: ["managed_rehost_host_absent_start_v1"] }) };
     const source = { sessionId: value("--session"), workspaceId: value("--workspace") };
     if (argv[1] === "managed-rehost-resolve") return { kind: "success", stdout: JSON.stringify({
-      schema: "hmux-managed-rehost-resolution-v1", schemaVersion: 1, state: "not_found", source }) };
-    if (argv[1] === "managed-rehost-start") return { kind: "success", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1",
-      schemaVersion: 1, operationId: value("--operation-id"), replayed: false, sourceStopReceipt: source,
+      schema: "hmux-managed-rehost-resolution-v1", schemaVersion: 1, ...(held
+        ? { state: "resolved", operationIds: ["held-1"], sourceGeneration: source,
+          currentGeneration: { ...source, sessionId: "session-2" } }
+        : { state: "not_found", source }) }) };
+    if (argv[1] === "managed-rehost-start" || argv[1] === "managed-rehost-reconcile") return { kind: "success", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1",
+      schemaVersion: 1, operationId: value("--operation-id"), replayed, sourceStopReceipt: source,
       replacementReceipt: { sessionId: "session-2", workspaceId: source.workspaceId } }) };
     throw new Error(`Unexpected native command: ${argv.join(" ")}`);
   });
@@ -85,7 +91,7 @@ function fixture({ health = "exited", holders = ["lead"], capabilities = [CONVER
   const resume = (...args) => collectRunsCommand({ requestBackend, resolveBackend: async () => backend, command: "hmux", run,
     settle: { now: clock.now, sleep: clock.pause }, now: clock.now, pause: clock.pause, currentDirectory: () => "/elsewhere",
     loadRegistry: () => ({ state: "available", agents: listed }),
-    opts: parseRunsOptions(["resume", "--conversation", CONVERSATION, "--provider", "claude", ...args]) });
+    errorOutput: () => {}, opts: parseRunsOptions(["resume", "--conversation", CONVERSATION, "--provider", "claude", ...args]) });
   const operations = () => sent.map(({ operation }) => operation);
   return { resume, sent, native, operations, runtime,
     changes: () => [...operations().filter((operation) => /transition|reconcile|spawn/.test(operation)),
@@ -130,7 +136,7 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const f = fixture({ health: "healthy" });
     const report = await f.resume(...args, "--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, state: "refused", error: { code: "rehost_source_running" } });
-    expect(result(report).error.message).toContain("dure runs switch-account lead --account");
+    expect(formatRunsCommand(report)).toContain(`Change its account: dure runs switch-account lead --account ${args[1] ?? "ACCOUNT"}`);
     expect(runsCommandExitCode(report)).toBe(2);
     expect(f.changes()).toEqual([]);
   });
@@ -169,7 +175,41 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
         bindingRevision: 1, historyComplete: true, createdAtMs: 1, updatedAtMs: 1 } } } }) });
     const report = await f.resume("--account", "acc-2");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_chat_not_stopped" } });
-    expect(result(report).error.message).toContain("dure runs switch-account lead --account acc-2");
+    expect(formatRunsCommand(report)).toContain("Change its account: dure runs switch-account lead --account acc-2");
+  });
+
+  it("answers a repeated Apply that the Agent already runs, and starts nothing again", async () => {
+    const f = fixture({ health: "healthy" });
+    for (const args of [["--agent", "lead"], ["--agent", "lead", "--account", "default"]]) {
+      const report = await f.resume(...args, "--confirm-restart");
+      expect(result(report)).toMatchObject({ ok: true, state: "unchanged" });
+      expect(formatRunsCommand(report)).toContain("It already runs as asked, so nothing was started.");
+      expect(runsCommandExitCode(report)).toBe(0);
+    }
+    // Asked for another account, it is not there yet.
+    expect(result(await f.resume("--agent", "lead", "--account", "acc-2", "--confirm-restart")))
+      .toMatchObject({ ok: false, error: { code: "rehost_source_running" } });
+    expect(f.changes()).toEqual([]);
+  });
+
+  it("says to continue a hibernated Agent first when another account is asked for", async () => {
+    const f = fixture({ current: (runtime) => ({ schemaVersion: 1, state: "transitioning", agentId: "lead",
+      projectionContext: runtime.projectionContext, operationId: "sleep-1", stage: "source_stopped", journalRevision: 3,
+      targetInteractionProfile: "native_cli", targetExecutionProfile: { kind: "provider_default" },
+      deferredTarget: { state: "waiting" } }) });
+    expect(result(await f.resume())).toMatchObject({ ok: true, state: "preview", agentId: "lead" });
+    const report = await f.resume("--account", "acc-2", "--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
+    expect(formatRunsCommand(report)).toContain("Continue it on its own account first: dure runs resume lead");
+    expect(f.changes()).toEqual([]);
+  });
+
+  it("prints next commands for the backend that was chosen", async () => {
+    const f = fixture({ health: "healthy" });
+    expect(formatRunsCommand(await f.resume("--account", "acc-2", "--backend", "devbox")))
+      .toContain("dure runs switch-account lead --account acc-2 --backend devbox");
+    const several = fixture({ holders: ["lead", "lead-2"] });
+    expect(formatRunsCommand(await several.resume("--backend", "devbox"))).toContain("dure runs resume lead-2 --backend devbox");
   });
 
   it("names the Agent as the app lists it, and applies to its exact ID", async () => {
@@ -214,9 +254,10 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(f.changes()).toEqual([]);
     });
 
-  it("takes the Agent's own project and folder", async () => {
+  it.each([["--project", "project-1", "--worktree", "/repo/.worktrees/lead"], ["--path", "/repo"], ["--path", "/repo/src/lib"],
+    ["--path", "/repo/.worktrees/lead/src"]])("takes the Agent's own project and folder (%s %s)", async (...args) => {
     const f = fixture();
-    const report = await f.resume("--project", "project-1", "--worktree", "/repo/.worktrees/lead");
+    const report = await f.resume(...args);
     expect(result(report)).toMatchObject({ ok: true, state: "preview", agentId: "lead" });
   });
 
@@ -235,6 +276,33 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const odd = fixture({ holders: ["not an id"] });
     expect(await odd.resume("--confirm-restart")).toMatchObject({ ok: false, error: { code: "runs_response_invalid" } });
     expect(odd.changes()).toEqual([]);
+  });
+
+  it("refuses an Agent that went on in another conversation before it ended", async () => {
+    const f = fixture({ ran: "conversation-after-clear" });
+    const report = await f.resume("--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(result(report).error.message).toContain("conversation-after-clear");
+    expect(f.changes()).toEqual([]);
+  });
+
+  it("knows an Agent the backend recorded no conversation of by its exited session, and keeps it", async () => {
+    const unrecorded = { ran: CONVERSATION, holders: [], current: (runtime) => {
+      const now = structuredClone(runtime);
+      if (now.receipt.selectionRevision === 1) delete now.receipt.providerConversationRef;
+      return now;
+    } };
+    const same = fixture(unrecorded);
+    expect(result(await same.resume("--agent", "lead", "--confirm-restart"))).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
+    expect(same.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "rehost"]);
+    // The backend learns the conversation from the restart, and can then move it.
+    const moved = fixture(unrecorded);
+    const report = await moved.resume("--agent", "lead", "--account", "acc-2", "--confirm-restart");
+    expect(result(report)).toMatchObject({ ok: true, state: "completed", agentId: "lead", account: "Second" });
+    expect(moved.changes()).toEqual(["agent_runtime.native_rehost.reconcile", "agent_runtime.transition", "rehost"]);
+    const other = fixture({ ...unrecorded, ran: "another" });
+    expect(result(await other.resume("--agent", "lead", "--confirm-restart")))
+      .toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
   });
 
   it("says when Hmux lost the session, instead of starting another Agent", async () => {
@@ -268,6 +336,16 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(switches.map(({ body }) => body.onlyIfEnded)).toEqual([undefined, undefined]);
       expect(switches[1].body.expectedSourceRevision).toBe(2);
     });
+
+    it.each([["that Hmux already held", { held: true }], ["that someone else started", { replayed: true }]])(
+      "never stops a session from a restart %s", async (_case, options) => {
+        const f = fixture({ health: "stale_transport", ...options, switchErrors: ["agent_runtime_source_not_ended"] });
+        const report = await f.resume("--account", "acc-2", "--confirm-restart");
+        expect(result(report)).toMatchObject({ ok: false, state: "restored" });
+        const switches = f.sent.filter(({ operation }) => operation === "agent_runtime.transition");
+        expect(switches.map(({ body }) => body.onlyIfEnded)).toEqual([true]);
+        expect(formatRunsCommand(report)).toContain("It runs again on its own account. It did not move to account Second.");
+      });
 
     it("says that it runs on its own account when the move did not happen", async () => {
       const f = fixture({ health: "stale_transport", switchErrors: ["agent_runtime_provider_preflight_failed"] });

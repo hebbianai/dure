@@ -5,7 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { appAdoptsBackgroundRuns, registerAgentRunInBackground, runReceiptSummary } from "./run-presentation.mjs";
-import { withAgentId } from "./run-reference.mjs";
+import { runCommandLine, withAgentId } from "./run-reference.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
@@ -24,16 +24,19 @@ const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict"
  * points to it. `agentLookup` says why it is a new Agent: `none` has the
  * conversation, the caller asked for one (`not_asked`), or the backend cannot
  * say (`unsupported`). `heldBy` are the Agents that have the conversation by
- * the time of an Apply whose preview found none: only this Run's own, which an
- * earlier try of the same Apply started, may be among them. */
+ * the time of a request for one new Agent: only this Run's own, which an
+ * earlier try of the same request started, may be among them. `mayHaveIt(folder)`
+ * names the ended Agents of that folder whose conversation nobody knows, or the
+ * one that turns out to have it: then that is the answer, as `holder`. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
-  agentLookup = "none", heldBy = [], confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
+  agentLookup = "none", heldBy = [], mayHaveIt, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
   resolveAccount = resolveAgentRunAccount, register = registerAgentRunInBackground,
 }) {
   const requestId = idempotencyKey ?? `resume-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
   const name = agentName ?? defaultAgentRunName(`${providerId}-resume`, requestId);
-  const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested" };
+  const base = { providerId, conversationId, agentName: name, agentLookup, execution: "not_requested",
+    ...(backendProfileId ? { backendProfileId } : {}) };
   const failure = (error, details = {}) => ({ ...base, ok: false, state: "unavailable", ...details, error });
   if (!isDureProviderConversationRefV1(conversationId) || !isDureDomainIdV1(requestId)) {
     return failure({ code: "runs_request_invalid", message: "The conversation ID or retry key is not a valid identifier." });
@@ -57,10 +60,11 @@ export async function collectRunConversationResume({
     return failure(preview.error ?? { code: "agent_spawn_receipt_unavailable" });
   }
   const planned = preview.receipt;
+  const refuse = (code, message, agents) => failure({ code, message },
+    { state: "refused", execution: "refused", candidates: agents });
   if (heldBy.some((agentId) => agentId !== planned.plan.agentId)) {
-    return failure({ code: "conversation_agent_changed", message: "Another Agent has this conversation now, so no new " +
-      "one was started. Preview again to continue it there." }, { state: "refused", execution: "refused",
-      candidates: heldBy.map((agentId) => ({ agentId })) });
+    return refuse("conversation_agent_changed", "Another Agent has this conversation, so no new one was started. " +
+      "Continue it there, or add --new-agent.", heldBy.map((agentId) => ({ agentId })));
   }
   const backendId = backend.profile.id;
   // The Apply names the resolved project and account, so a retry cannot
@@ -69,9 +73,19 @@ export async function collectRunConversationResume({
   const resolvedAccount = executionProfile.kind === "credential_reference" ? executionProfile.reference_id : "default";
   const plannedWorktree = planned.plan.request.worktree;
   const resolvedWorktree = plannedWorktree.kind === "existing_checkout" ? plannedWorktree.instance.canonicalPath : null;
+  // A replayed start needs no second answer: it already runs.
+  const unrecorded = agentLookup === "none" && mayHaveIt && planned.state !== "succeeded" ? await mayHaveIt({ projectId: resolvedProject,
+    ...(resolvedWorktree === null ? {} : { worktreePath: resolvedWorktree }) }) : undefined;
+  if (unrecorded?.holder) return { ...base, holder: unrecorded.holder };
+  if (unrecorded && (unrecorded.agents.length > 0 || !unrecorded.complete)) {
+    return refuse("conversation_agent_unrecorded", "An Agent that worked in this folder ended and nothing recorded its " +
+      "conversation, so this may be its conversation. No new Agent was started. Continue that one, or add --new-agent " +
+      "if it isn't.", unrecorded.agents);
+  }
   const prepared = {
     ...base, ok: true, state: "preview", agentId: planned.plan.agentId, operationId: planned.operationId,
     projectId: resolvedProject, worktreePath: resolvedWorktree, account: resolvedAccount,
+    ...(unrecorded?.elsewhere ? { unrecordedElsewhere: unrecorded.elsewhere } : {}),
     continuation: {
       requestId,
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId,
@@ -115,6 +129,10 @@ export async function collectRunConversationResume({
     error: { code, message: `The new Agent's launch is ${receipt.state}. Inspect status before retrying this Apply.` } };
 }
 
+/** Said wherever a backend older than the lookup starts a new Agent. */
+export const UNKNOWN_HOLDER = "This backend can't say whether an Agent has this conversation. To keep one that does, with " +
+  "its manager, children and inbox, use dure runs switch-account AGENT --account ACCOUNT instead.";
+
 export function formatRunConversationResume(report) {
   const head = `${report.providerId} conversation ${report.conversationId}: ${report.state}`;
   return withAgentId([
@@ -122,8 +140,7 @@ export function formatRunConversationResume(report) {
     ...(report.agentId ? [`Agent: ${report.agentName} in project ${report.projectId}` +
       (report.worktreePath ? `, worktree ${report.worktreePath}` : "")] : []),
     ...(report.state === "preview" ? [
-      ...(report.agentLookup === "unsupported" ? ["This backend can't say whether an Agent has this conversation. To keep " +
-        "one that does, with its manager, children and inbox, use dure runs switch-account AGENT --account ACCOUNT instead."] : []),
+      ...(report.agentLookup === "unsupported" ? [UNKNOWN_HOLDER] : []),
       `Apply starts a new terminal Agent on this conversation in ${report.worktreePath
         ? `the worktree ${report.worktreePath}` : "the project's root folder"}, with account ` +
         `${report.account}. It refuses a conversation another session still holds and never stops that session.`,
@@ -132,7 +149,9 @@ export function formatRunConversationResume(report) {
     ...(report.registration?.state === "failed"
       ? [`Registration: failed (${report.registration.error.code}); the app lists this Agent once it is opened.`] : []),
     ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ${report.error.message ?? "Resume failed"}`] : []),
-    ...(report.candidates ?? []).map(({ agentId }) => `  ${dureCommandLine(["runs", "resume", agentId])}`),
+    ...(report.candidates ?? []).map(({ agentId }) => `  ${runCommandLine({ selector: agentId, backendId: report.backendProfileId }, "resume")}`),
+    ...(report.unrecordedElsewhere ? [`Not checked: ${report.unrecordedElsewhere} ${report.providerId} Agents that worked in ` +
+      "other folders, whose conversation was never recorded."] : []),
     ...(report.continuation && report.state !== "completed" ? [
       `${report.state === "preview" ? "Apply" : "Retry"}: ${dureCommandLine(report.continuation.apply)}`,
       `Status: ${dureCommandLine(report.continuation.status)}`,

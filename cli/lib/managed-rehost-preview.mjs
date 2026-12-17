@@ -106,8 +106,9 @@ async function heldManagedRehost({ sessionId, workspaceId, command, run }) {
  * What Hmux observes of the selected source's exact generation: `absent` when
  * its Host no longer answers, `exited`, `missing` when Hmux has no record of
  * it, `running`, or `unobserved`. An absent or missing one carries the
- * conversation to continue, null when none was recorded. For the others the
- * native rehost asks the Host itself.
+ * conversation to continue, null when none was recorded; an exited one the
+ * conversation its record says it ran, null when an older Hmux didn't say. For
+ * the others the native rehost asks the Host itself.
  */
 async function observeSourceHost({ source, sessionId, workspaceId, conversationId, command, run }) {
   const session = await readSourceSession({ command, run, sessionId, workspaceId });
@@ -116,17 +117,17 @@ async function observeSourceHost({ source, sessionId, workspaceId, conversationI
   const decision = classifySourceSession(session, { source, conversationId }, { includeExited: true });
   if (decision.outcome === "running") return { state: "running" };
   if (decision.outcome !== "restore" && decision.reason !== "no_conversation_id") return { state: "unobserved" };
-  return session.health === "exited" ? { state: "exited" }
+  return session.health === "exited"
+    ? { state: "exited", conversationId: session.providerConversationIdentity?.conversation_id ?? null }
     : { state: "absent", conversationId: decision.conversationId ?? null };
 }
 
 /** Why a restart that must not end a running session is not admitted. */
 function notEnded(state, agentId) {
   return state === "running"
-    ? { code: "rehost_source_running", message: `${agentId} still runs, so nothing was stopped or started. To change its ` +
-      `account, use dure runs switch-account ${agentId} --account ACCOUNT; don't stop it first.` }
+    ? { code: "rehost_source_running", message: `${agentId} still runs, so nothing was stopped or started.` }
     : { code: "rehost_source_unobserved", message: `Hmux can't show whether ${agentId}'s session has ended, so nothing was ` +
-      `stopped or started. Check it with dure runs show ${agentId}.` };
+      "stopped or started." };
 }
 
 /** The client owns the name; the backend supplies the source. This does not admit an operation.
@@ -285,7 +286,7 @@ export async function collectManagedRehostPreview({
     return failure({ code: "rehost_conversation_unknown",
       message: "This Agent's Hmux Host is gone, for example after a reboot, and no provider conversation ID was " +
         "saved, so it cannot be resumed exactly. Nothing was started. Open its pane to choose a conversation, or " +
-        "start one with dure runs resume --conversation ID --provider ID." }, { agentId, observation });
+        "start one with dure runs resume --conversation ID --provider ID --new-agent." }, { agentId, observation });
   }
   if (hostAbsent && !await supportsHostAbsentStart({ command, run })) {
     return failure({ code: "rehost_runtime_update_required",
@@ -298,6 +299,7 @@ export async function collectManagedRehostPreview({
   const retry = ["hmux", "rehost", "retry", ...identity, "--confirm-restart", "--json"];
   return {
     ...base, ok: true, state: "preview", agentId, backend: report.backend, observation,
+    ...(sourceHost?.state === "exited" && sourceHost.conversationId ? { ranConversationId: sourceHost.conversationId } : {}),
     continuation: {
       operationId, sourceSessionId, sourceWorkspaceId,
       ...(hostAbsent ? { sourceHost: "absent", expectedConversationId: hostAbsent.conversationId } : {}),

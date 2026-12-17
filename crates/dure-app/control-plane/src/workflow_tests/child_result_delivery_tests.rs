@@ -39,7 +39,7 @@ pub(super) async fn spawn_child_linked_to(
 }
 
 /// The repository children run in, registered as their project.
-async fn register_child_project(state: &ServiceState) -> TempDir {
+pub(super) async fn register_child_project(state: &ServiceState) -> TempDir {
     let repository = crate::workspace_git::tests::repository().await;
     register_project(
         &state.projects_catalog_path,
@@ -59,7 +59,10 @@ async fn register_child_project(state: &ServiceState) -> TempDir {
 
 /// Starts a native child in the registered project, with the given fields
 /// (its parent, and any other) on its request.
-async fn spawn_registered_child(state: &ServiceState, fields: Value) -> AgentSpawnJournalReceiptV1 {
+pub(super) async fn spawn_registered_child(
+    state: &ServiceState,
+    fields: Value,
+) -> AgentSpawnJournalReceiptV1 {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),

@@ -1165,7 +1165,7 @@ pub(super) async fn run_cli(
             "expected": {
                 "backendId": state.descriptor.backend_id, "generation": state.descriptor.generation,
                 "protocol": { "minimum": { "major": 1, "minor": 0 }, "maximum": { "major": 1, "minor": 0 } },
-                "capabilities": ["agent_runtime.native_rehost.reconcile", "agent_runtime.projection.inspect", "agent_runtime.hibernate", "agent_runtime.wake", "agent_runtime.transition", "agent_runtime.transition.only_if_ended.v1", "agent_runtime.conversation.resolve.v1", "account_recovery.v1", "agent_spawn.list"],
+                "capabilities": ["agent_runtime.native_rehost.reconcile", "agent_runtime.projection.inspect", "agent_runtime.hibernate", "agent_runtime.wake", "agent_runtime.transition", "agent_runtime.transition.only_if_ended.v1", "agent_runtime.conversation.resolve.v1", "account_recovery.v1", "agent_spawn.list", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.status"],
             }, "deadlineMs": 15000,
         }],
     })).unwrap()).unwrap();

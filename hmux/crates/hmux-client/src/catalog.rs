@@ -1627,9 +1627,23 @@ mod tests {
         session_id: &str,
         capability_token: &str,
     ) {
+        publish_exited_on(root, workspace_id, session_id, capability_token, None);
+    }
+
+    #[cfg(feature = "local-runtime")]
+    fn publish_exited_on(
+        root: &DiscoveryRoot,
+        workspace_id: &str,
+        session_id: &str,
+        capability_token: &str,
+        conversation: Option<&str>,
+    ) {
         use hmux_host::local_discovery::{DiscoveryManifest, ExitedManifest};
         use hmux_host::provider_epoch::{ExitTombstone, ProviderExitKind};
-        use hmux_session_protocol::{Exit, SessionFence};
+        use hmux_session_protocol::{
+            Exit, ProviderConversationIdentityProjection, ProviderConversationIdentitySource,
+            SessionFence,
+        };
         publish_ready(root, workspace_id, session_id, capability_token);
         let key = DiscoveryKey::new(workspace_id, session_id, "runner-1", 4).unwrap();
         let session = root.open_session(key).unwrap();
@@ -1637,22 +1651,32 @@ mod tests {
         let DiscoveryManifest::Ready(ready) = session.read_manifest().unwrap() else {
             panic!("fixture must be ready before exit");
         };
+        let fence = SessionFence {
+            workspace_id: workspace_id.into(),
+            session_id: session_id.into(),
+            runner_principal: "runner".into(),
+            runner_instance: "runner-1".into(),
+            channel_epoch: 4,
+            host_instance_id: ready.common.host_instance_id.clone(),
+            terminal_epoch: ready.terminal_epoch.clone(),
+        };
         session
             .publish_exited(
                 &lock,
                 ExitedManifest {
                     common: ready.common.clone(),
                     tombstone: Box::new(ExitTombstone {
-                        provider_conversation_identity: None,
-                        fence: SessionFence {
-                            workspace_id: workspace_id.into(),
-                            session_id: session_id.into(),
-                            runner_principal: "runner".into(),
-                            runner_instance: "runner-1".into(),
-                            channel_epoch: 4,
-                            host_instance_id: ready.common.host_instance_id.clone(),
-                            terminal_epoch: ready.terminal_epoch.clone(),
-                        },
+                        provider_conversation_identity: conversation.map(|conversation| {
+                            Box::new(ProviderConversationIdentityProjection {
+                                fence: fence.clone(),
+                                revision: 1,
+                                observed_through_output_seq: ready.ready_output_seq,
+                                provider_id: ready.common.provider_id.clone(),
+                                conversation_id: conversation.into(),
+                                source: ProviderConversationIdentitySource::ProviderEvent,
+                            })
+                        }),
+                        fence,
                         provider_process: ready.provider_process.clone(),
                         exit: Exit {
                             final_output_seq: ready.ready_output_seq,
@@ -1670,6 +1694,35 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[cfg(feature = "local-runtime")]
+    #[test]
+    fn inspecting_an_exited_session_says_which_conversation_it_ran() {
+        let temp = TempDir::new().unwrap();
+        let root = DiscoveryRoot::create(temp.path().join("hmux")).unwrap();
+        publish_exited_on(
+            &root,
+            "workspace",
+            "session-1",
+            "token-1",
+            Some("conversation-1"),
+        );
+        // An older Host's record names none.
+        publish_exited_for(&root, "workspace", "session-2", "token-2");
+        let catalog = LocalSessionCatalog::new(temp.path().join("hmux"));
+        let conversation = |session_id: &str| {
+            let descriptor = catalog
+                .find(&SessionSelector::new(session_id, Some("workspace".into())))
+                .unwrap();
+            let inspection = crate::inspect_local_session(&catalog, descriptor);
+            assert_eq!(inspection.health, crate::SessionHealth::Exited);
+            inspection
+                .provider_conversation_identity
+                .map(|identity| identity.conversation_id)
+        };
+        assert_eq!(conversation("session-1").as_deref(), Some("conversation-1"));
+        assert_eq!(conversation("session-2"), None);
     }
 
     #[cfg(feature = "local-runtime")]

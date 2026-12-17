@@ -344,7 +344,11 @@ pub fn inspect_local_session(
     descriptor: SessionDescriptor,
 ) -> SessionInspection {
     let observation = match descriptor.lifecycle {
-        SessionLifecycle::Exited => Some(SessionProbeStatus::Exited.into()),
+        // No Host answers any more; its record still says what it ran.
+        SessionLifecycle::Exited => Some(SessionProbeObservation {
+            provider_conversation_identity: exited_conversation(catalog, &descriptor),
+            ..SessionProbeStatus::Exited.into()
+        }),
         SessionLifecycle::Ready => {
             bounded_probe_observation(try_probe_local_session_observation_until(
                 catalog,
@@ -354,6 +358,24 @@ pub fn inspect_local_session(
         }
     };
     inspection_from_observation(descriptor, observation)
+}
+
+fn exited_conversation(
+    catalog: &LocalSessionCatalog,
+    descriptor: &SessionDescriptor,
+) -> Option<Box<ProviderConversationIdentityDescriptor>> {
+    let session = catalog
+        .open(&SessionSelector::new(
+            descriptor.session_id.clone(),
+            Some(descriptor.workspace_id.clone()),
+        ))
+        .ok()?;
+    session
+        .descriptor()
+        .same_generation(descriptor)
+        .then(|| session.exited_conversation_identity())
+        .flatten()
+        .map(Box::new)
 }
 
 pub(crate) fn inspection_from_probe(

@@ -1,15 +1,27 @@
 use super::child_result_delivery_tests::chat_coordinator;
-use super::native_session_lookup_tests::seed_native_owner;
+use super::native_session_lookup_tests::{seed_native_agent, seed_native_owner};
 use super::*;
 
 const OPERATION: &str = "agent_runtime.conversation.resolve.v1";
 
 async fn resolve(state: &Arc<ServiceState>, provider: &str, conversation: &str) -> Value {
-    let body = json!({
+    resolve_in(state, provider, conversation, None).await
+}
+
+async fn resolve_in(
+    state: &Arc<ServiceState>,
+    provider: &str,
+    conversation: &str,
+    folder: Option<Value>,
+) -> Value {
+    let mut body = json!({
         "schemaVersion": 1,
         "providerId": provider,
         "providerConversationRef": conversation,
     });
+    if let Some(folder) = folder {
+        body["folder"] = folder;
+    }
     let found = request_over_test_connection(Arc::clone(state), OPERATION, OPERATION, body).await;
     assert_eq!(found["kind"], BACKEND_RESPONSE_KIND, "{found}");
     found["result"].clone()
@@ -88,6 +100,178 @@ async fn a_stopped_agent_still_has_its_conversation_and_a_removed_one_does_not()
         resolve(&state, "codex", conversation).await,
         answer(json!([]))
     );
+}
+
+/// A terminal Agent this backend runs whose conversation nobody recorded.
+async fn seed_unrecorded(state: &ServiceState, agent: &str) {
+    seed_native_agent(state, agent, &format!("session-{agent}"), agent, None).await;
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: AgentIdV1::new(agent).unwrap(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_whose_conversation_nobody_recorded_is_named_where_it_worked() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    seed_native_owner(&state, "agent-known", "session-known", "workspace-known").await;
+    seed_unrecorded(&state, "agent-unrecorded").await;
+    let state = Arc::new(state);
+    let folder = |path: &str| json!({ "projectId": "lookup-project", "worktreePath": path });
+    let here = resolve_in(
+        &state,
+        "claude",
+        "conversation-2",
+        Some(folder("/work/lookup")),
+    )
+    .await;
+    assert_eq!(here["agents"], json!([]));
+    assert_eq!(
+        here["unrecorded"],
+        json!({
+            "agents": [{ "agentId": "agent-unrecorded", "ended": false }],
+            "complete": true,
+            "elsewhere": 0,
+        })
+    );
+    let elsewhere = resolve_in(
+        &state,
+        "claude",
+        "conversation-2",
+        Some(folder("/work/other")),
+    )
+    .await;
+    assert_eq!(
+        elsewhere["unrecorded"],
+        json!({ "agents": [], "complete": true, "elsewhere": 1 })
+    );
+    let another_provider = resolve_in(
+        &state,
+        "codex",
+        "conversation-2",
+        Some(folder("/work/lookup")),
+    )
+    .await;
+    assert_eq!(
+        another_provider["unrecorded"],
+        json!({ "agents": [], "complete": true, "elsewhere": 0 })
+    );
+    // Without a folder the answer is the one asked for.
+    assert!(
+        resolve(&state, "claude", "conversation-2")
+            .await
+            .get("unrecorded")
+            .is_none()
+    );
+    for index in 0..8 {
+        seed_unrecorded(&state, &format!("agent-more-{index}")).await;
+    }
+    let many = resolve_in(
+        &state,
+        "claude",
+        "conversation-2",
+        Some(folder("/work/lookup")),
+    )
+    .await;
+    assert_eq!(many["unrecorded"]["agents"].as_array().unwrap().len(), 8);
+    assert_eq!(many["unrecorded"]["complete"], false);
+}
+
+/// The coordinator's recorded conversation.
+async fn recorded(state: &ServiceState) -> Option<String> {
+    state
+        .store
+        .agent_checkpoint_binding_authority(&AgentIdV1::new("coordinator-1").unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .binding
+        .provider_conversation_id
+}
+
+/// The coordinator's Host answers, naming this conversation.
+fn host_names(state: &ServiceState, conversation: &str) {
+    let session = existing_session_run_body()["session"].clone();
+    let generation = json!({
+        "session_id": session["sessionId"],
+        "workspace_id": session["workspaceId"],
+        "runner_principal": session["runnerPrincipal"],
+        "runner_instance": session["runnerInstance"],
+        "channel_epoch": session["channelEpoch"],
+        "host_instance_id": session["hostInstanceId"],
+        "terminal_epoch": session["terminalEpoch"],
+        "provider_id": session["providerId"],
+    });
+    let mut identity = generation.clone();
+    identity["conversation_id"] = json!(conversation);
+    let mut descriptor = generation;
+    for (field, value) in json!({
+        "schema_version": 1,
+        "session_class": "managed",
+        "lifecycle": "ready",
+        "health": "healthy",
+        "output_seq": "4",
+        "providerConversationIdentity": identity,
+    })
+    .as_object()
+    .unwrap()
+    {
+        descriptor[field] = value.clone();
+    }
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join("session-coordinator-session.json"),
+        descriptor.to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn each_look_at_a_sessions_host_records_the_conversation_it_names() {
+    let (_root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    assert_eq!(recorded(&state).await, None);
+    invoke_orchestration(&state, "enroll", "run.create", existing_session_run_body()).await;
+    assert_eq!(recorded(&state).await, None, "its Host named none yet");
+    let look = |request_id: &'static str| {
+        invoke_orchestration(
+            &state,
+            request_id,
+            "dispatch.context.get.exact-session",
+            json!({ "schemaVersion": 1, "session": existing_session_run_body()["session"] }),
+        )
+    };
+    host_names(&state, "conversation-1");
+    // An Agent another operation is changing is left for the next look, which
+    // answers all the same.
+    let changing = state
+        .agent_operations
+        .acquire(&AgentIdV1::new("coordinator-1").unwrap())
+        .await;
+    look("while-changing").await;
+    assert_eq!(recorded(&state).await, None);
+    drop(changing);
+    look("first-named").await;
+    assert_eq!(recorded(&state).await.as_deref(), Some("conversation-1"));
+    // Claude's `/clear` goes on in another conversation.
+    host_names(&state, "conversation-2");
+    look("after-clear").await;
+    assert_eq!(recorded(&state).await.as_deref(), Some("conversation-2"));
 }
 
 #[tokio::test]

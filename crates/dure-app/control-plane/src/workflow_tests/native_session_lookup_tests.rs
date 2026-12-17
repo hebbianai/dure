@@ -9,6 +9,17 @@ pub(super) async fn seed_native_owner(
     session: &str,
     workspace: &str,
 ) {
+    seed_native_agent(state, agent, session, workspace, Some("conversation-1")).await;
+}
+
+/// [`seed_native_owner`] on the given recorded conversation, or none.
+pub(super) async fn seed_native_agent(
+    state: &ServiceState,
+    agent: &str,
+    session: &str,
+    workspace: &str,
+    conversation: Option<&str>,
+) {
     let agent_id = seed_agent(state, agent).await;
     state
         .store
@@ -18,7 +29,7 @@ pub(super) async fn seed_native_owner(
                 agent_id,
                 runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
                 session_id: session.into(),
-                provider_conversation_id: Some("conversation-1".into()),
+                provider_conversation_id: conversation.map(str::to_owned),
                 credential_reference_id: None,
                 binding_generation: 1,
                 bound_at_ms: 3,

@@ -315,7 +315,9 @@ runs is refused and left running. When no Agent has it, for example after the
 Agent was removed, a new one starts. Run the returned Apply command: it names
 what the preview found and is refused if that changed. `--new-agent` starts
 another Agent although one has the conversation. Several Agents on one
-conversation are refused and listed; continue one by its Agent ID.
+conversation are refused and listed; continue one by its Agent ID. So is an
+Agent of the same folder that ended without anyone recording its conversation,
+because it may be this one: continue that Agent, or pass `--new-agent`.
 
 **To change an Agent's account, use `dure runs switch-account`, also for a lead,
 and don't stop the Agent first.** `dure stop` removes it, and a new Agent on its

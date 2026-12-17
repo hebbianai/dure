@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { posix, win32 } from "node:path";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostNamed } from "./managed-rehost-named.mjs";
 import { collectManagedRehostPreview, recoveryGuidance } from "./managed-rehost-preview.mjs";
@@ -15,19 +16,29 @@ const RESTORED_IDLE_MS = 120_000;
 const BACKEND_DECIDES = new Set(["rehost_preview_local_only", "rehost_source_unobserved"]);
 
 /** Whether the name and folder options ask for something other than this
- * Agent in the folder it works in. An SSH backend's paths compare as given. */
+ * Agent in the folder it works in. `--path` names a project by any folder in
+ * it. An SSH backend's paths compare as given. */
 function asksForAnother({ name, projectId, projectPath, worktreePath, remote }, observation) {
   const canonical = (path) => {
     if (remote || typeof path !== "string") return path;
     try { return realpathSync.native(path); } catch { return path; }
+  };
+  const within = (root, path) => {
+    if (typeof root !== "string") return false;
+    const paths = /^(?:[A-Za-z]:|\\\\)/u.test(root) ? win32 : posix;
+    const relative = paths.relative(root, path);
+    return !paths.isAbsolute(relative) && relative.split(paths.sep)[0] !== "..";
   };
   const project = observation.projectionContext?.project;
   const workspace = canonical(observation.projectionContext?.workspace?.rootPath);
   return name !== undefined ||
     (projectId !== undefined && projectId !== project?.projectId) ||
     (worktreePath !== undefined && canonical(worktreePath) !== workspace) ||
-    (projectPath !== undefined && ![workspace, canonical(project?.rootPath)].includes(canonical(projectPath)));
+    (projectPath !== undefined && ![workspace, canonical(project?.rootPath)].some((root) => within(root, canonical(projectPath))));
 }
+
+/** The session a stable terminal Agent is bound to. */
+const boundSession = (observation) => observation?.receipt?.authority?.authority?.binding?.sessionId;
 
 /** Continue a conversation in the Agent that has it (#2385): the same Agent
  * gets a new session, on its own account or the one asked for, and keeps its
@@ -35,20 +46,25 @@ function asksForAnother({ name, projectId, projectPath, worktreePath, remote }, 
  * stopped for it. This composes the owners of both steps: the restart that
  * `runs resume AGENT` runs, and the account switch, each only for a source
  * that has ended. `agent` is the Agent, with its `selector` when the app's
- * list names it; `asked` are the options only another Agent could follow. */
+ * list names it; `asked` are the options only another Agent could follow. With
+ * `retry` (the Apply that names this Agent) an Agent that already runs as
+ * asked is the answer, not a refusal. */
 export async function collectConversationAgentResume({
-  conversationId, providerId, agent, asked, account, confirmRestart, backend, requestBackend, native, wait = {},
+  conversationId, providerId, agent, asked, account, retry = false, confirmRestart, backend, backendProfileId,
+  requestBackend, native, wait = {},
 }) {
   const { agentId } = agent;
   const backendId = backend.profile.id;
   const base = { providerId, conversationId, agentId, ...(agent.selector ? { selector: agent.selector } : {}),
-    keepsAgent: true, execution: "not_requested", continuation: {
+    ...(backendProfileId ? { backendProfileId } : {}), keepsAgent: true, execution: "not_requested", continuation: {
       apply: ["runs", "resume", "--conversation", conversationId, "--provider", providerId, "--agent", agentId,
         ...(account === undefined ? [] : ["--account", account]), "--confirm-restart", "--backend", backendId, "--json"],
       status: ["runtime", "get", agentId, "--backend", backendId, "--json"],
     } };
-  const refuse = (error, details = {}) =>
-    ({ ...base, ok: false, state: "refused", execution: "refused", ...details, error });
+  // `next` is what helps instead: a `runs` action on this Agent.
+  const refuse = (error, next) =>
+    ({ ...base, ok: false, state: "refused", execution: "refused", ...(next ? { next } : {}), error });
+  const switchInstead = ["switch-account", "--account", account ?? "ACCOUNT"];
   const restart = (collect) => collect({ opts: { rest: ["rehost", agentId], confirmRestart }, agentId, onlyIfEnded: true,
     resolveBackend: async () => backend, requestBackend, ...native });
   const switchTo = (options) => collectRunAccountSwitch({ run: { agentId, providerId }, account, backend, requestBackend,
@@ -62,20 +78,35 @@ export async function collectConversationAgentResume({
       "its own name, in its own folder. Nothing was started. Leave out --name and the folder options, or add --new-agent " +
       "to start another Agent on the conversation." });
   }
+  // Its session's own record is newer than what the backend recorded.
+  if (planned.ranConversationId && planned.ranConversationId !== conversationId) {
+    return refuse({ code: "conversation_agent_changed", message: `${agentId} went on in another conversation before it ended ` +
+      `(${planned.ranConversationId}), so it doesn't have this one any more. Nothing was started. Add --new-agent to continue ` +
+      "this one in another Agent." });
+  }
+  // Only its session's record names this conversation: the restart on its own
+  // account tells the backend, which can then move it.
+  const unrecorded = observation.state === "stable" && !observation.receipt.providerConversationRef;
+  const known = unrecorded ? { ...observation, receipt: { ...observation.receipt, providerConversationRef: conversationId } }
+    : observation;
   // Whether another account was asked for, by the owner that compares them.
-  const move = account === undefined ? undefined : await switchTo({ observation, confirmRestart: false, onlyIfEnded: true });
-  if (move && !move.ok) return refuse(move.error);
+  const move = account === undefined ? undefined : await switchTo({ observation: known, confirmRestart: false, onlyIfEnded: true });
+  // An Agent that is hibernated or between two runtimes moves once it runs.
+  if (move && !move.ok) return refuse(move.error, planned.ok && continuation.kind ? ["resume"] : undefined);
   const moves = move !== undefined && move.state !== "unchanged";
-  if (!planned.ok && !(moves && BACKEND_DECIDES.has(planned.error.code))) return refuse(planned.error);
+  if (!planned.ok && !(moves && BACKEND_DECIDES.has(planned.error.code))) {
+    const running = planned.error.code === "rehost_source_running";
+    if (running && retry && !moves) return { ...base, moves, ok: true, state: "unchanged", execution: "not_needed" };
+    return refuse(planned.error, running ? switchInstead
+      : planned.error.code === "rehost_source_unobserved" ? ["show"] : undefined);
+  }
   if (moves && continuation?.kind === "runtime_recover") {
     return refuse({ code: "conversation_chat_not_stopped", message: `${agentId} is a Chat Agent that was not stopped, so ` +
-      "nothing was started. This moves the same Agent to another account once it is idle: " +
-      dureCommandLine(["runs", "switch-account", agentId, "--account", account]) });
+      "nothing was started. An account switch moves the same Agent once it is idle." }, switchInstead);
   }
   // Hmux proves a Host gone, or finishes a restart it already holds, only on
-  // the Agent's own account. The session that starts is this command's own,
-  // so it may then move.
-  const restores = moves && Boolean(continuation?.sourceHost === "absent" || continuation?.retained);
+  // the Agent's own account.
+  const restores = moves && Boolean(unrecorded || continuation?.sourceHost === "absent" || continuation?.retained);
   const details = moves ? { account: move.accountLabel ?? move.account, moves, restores } : { moves };
   if (!confirmRestart) return { ...base, ...details, ok: true, state: "preview", recovery: planned };
   let switching = { observation, onlyIfEnded: true };
@@ -89,7 +120,12 @@ export async function collectConversationAgentResume({
     }
     const restored = await restart(collectManagedRehostPreview);
     if (!restored.observation) return { ...base, ...details, ok: false, state: "restored", error: restored.error };
-    switching = { observation: restored.observation, whenIdle: { timeoutMs: RESTORED_IDLE_MS, environment: {}, ...wait } };
+    // Only the session this command itself just started may be stopped again,
+    // once it is idle. Any other one runs for someone else.
+    const own = recovery.receipt?.replayed === false && !recovery.continuation.retained &&
+      boundSession(restored.observation) === recovery.receipt.replacementReceipt.sessionId;
+    switching = { observation: restored.observation, ...(own
+      ? { whenIdle: { timeoutMs: RESTORED_IDLE_MS, environment: {}, ...wait } } : { onlyIfEnded: true }) };
   }
   const accountSwitch = await switchTo({ ...switching, confirmRestart });
   return { ...base, ...details, ok: accountSwitch.ok, accountSwitch, execution: accountSwitch.execution,
@@ -98,15 +134,16 @@ export async function collectConversationAgentResume({
 }
 
 /** What the preview knows of the session that ends here. */
-function sourceLine({ recovery, moves }) {
-  if (!recovery.ok) return "Only its backend can tell whether its session has ended. Apply refuses one that still runs.";
-  return recoveryGuidance(recovery.continuation) ?? (moves ? "Its session has ended, and it moves." : "Its session has ended.");
-}
+const sourceLine = ({ recovery }) => recovery.ok
+  ? recoveryGuidance(recovery.continuation) ?? "Its session has ended."
+  : "Only its backend can tell whether its session has ended. Apply refuses one that still runs.";
+
+const NEXT_LABELS = { "switch-account": "Change its account", resume: "Continue it on its own account first", show: "Check it" };
 
 export function formatConversationAgentResume(report) {
   const reference = { agentId: report.agentId, name: report.selector ?? report.agentId,
     selector: report.selector ?? report.agentId, backendId: report.backendProfileId };
-  const { accountSwitch, recovery } = report;
+  const { accountSwitch, recovery, next } = report;
   return withAgentId([
     `${report.providerId} conversation ${report.conversationId}: ${report.state}`,
     `Agent: ${reference.name} has this conversation and keeps it`,
@@ -117,6 +154,7 @@ export function formatConversationAgentResume(report) {
       ...(report.restores ? ["It is restored on its own account first, and moves once it is idle."] : []),
       `Apply: ${dureCommandLine(report.continuation.apply.filter((word) => word !== "--json"))}`,
     ] : []),
+    ...(report.state === "unchanged" ? ["It already runs as asked, so nothing was started."] : []),
     ...(report.state === "restored"
       ? [`It runs again on its own account. It did not move to account ${report.account}.`] : []),
     // The steps that ran say how they went and what continues exactly them.
@@ -124,8 +162,10 @@ export function formatConversationAgentResume(report) {
       ...(report.error ? [`${report.error.remoteCode ?? report.error.code}: ` +
         namedMessage(report.error.message ?? "Resume failed", reference)] : []),
       ...(report.state !== "preview" && recovery?.continuation ? formatRunRecovery(recovery, reference) : []),
+      ...(report.restores && !report.ok
+        ? [`It has not moved to account ${report.account}. Once it runs again: ` +
+          runCommandLine(reference, "switch-account", "--account", report.account)] : []),
     ]),
-    ...(report.state === "restored" && !accountSwitch
-      ? [`Move it: ${runCommandLine(reference, "switch-account", "--account", report.account)}`] : []),
+    ...(next ? [`${NEXT_LABELS[next[0]]}: ${runCommandLine(reference, ...next)}`] : []),
   ], report).join("\n");
 }
