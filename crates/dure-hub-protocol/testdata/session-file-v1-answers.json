@@ -1,0 +1,48 @@
+[
+  {
+    "name": "saved",
+    "answer": {
+      "kind": "saved",
+      "path": "/tmp/agent-ide-drop-81-18f1a041a1d24a10-0/0-pasted-image.png"
+    },
+    "v1": {
+      "kind": "saved",
+      "path": "/tmp/agent-ide-drop-81-18f1a041a1d24a10-0/0-pasted-image.png"
+    }
+  },
+  {
+    "name": "refused",
+    "answer": {
+      "kind": "refused",
+      "detail": "This computer serves no such session"
+    },
+    "v1": {
+      "kind": "refused",
+      "detail": "This computer serves no such session"
+    }
+  },
+  {
+    "name": "rate limited",
+    "answer": {
+      "kind": "refused",
+      "detail": "This phone has pasted as many pictures as this computer takes for now. Try again in 10 seconds",
+      "code": "rate_limited"
+    },
+    "v1": {
+      "kind": "refused",
+      "detail": "This phone has pasted as many pictures as this computer takes for now. Try again in 10 seconds"
+    }
+  },
+  {
+    "name": "a code a later build adds",
+    "answer": {
+      "kind": "refused",
+      "detail": "Not now",
+      "code": "a_later_code"
+    },
+    "v1": {
+      "kind": "refused",
+      "detail": "Not now"
+    }
+  }
+]

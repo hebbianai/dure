@@ -86,6 +86,14 @@ pub enum HubRequest {
         registration: Option<crate::push::PushRegistration>,
     },
     /// A version-closed operation: old hubs cannot reinterpret a file as another write.
+    ///
+    /// A file pasted into a session's terminal, named by the session alone,
+    /// as one frame of its name and base64 bytes (`session_file::read_file`)
+    /// after the greeting. Every phone up to 0.1.12 sends it, for a picture
+    /// from the clipboard. The computer takes it as it takes
+    /// [`Self::StageSessionFileV2`]'s picture, at the session's current
+    /// terminal, and answers without a refusal code
+    /// (`session_file::SessionFileResult::for_v1`).
     StageSessionFileV1 {
         session_id: String,
     },

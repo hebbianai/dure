@@ -615,7 +615,13 @@ fn pasted_into(
         media_type: "image/png".into(),
         bytes: picture.len() as u64,
     };
-    boxes.paste(&host, &pasted_target(), &image, picture)
+    boxes.paste(
+        &host,
+        &pasted_target(),
+        &image,
+        picture,
+        std::time::Instant::now() + crate::roundtrip::ROUND_TRIP_DEADLINE,
+    )
 }
 
 /// The backend's hub hands a remote box's paste to the screen, picture and
@@ -676,13 +682,27 @@ fn a_screen_that_does_not_paste_is_not_asked_to() {
     let hub = Hub::hosting();
     let (desktop, _reached) = desktop();
     let (_screen, _) = hub.attach(desktop);
-    let boxes = ScreenBoxes::new(Arc::clone(&hub.link));
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link)).on("Laptop");
     assert!(!boxes.takes_pastes());
     let picture = dure_hub_protocol::prompt_image::test_pictures::png(64, 64);
-    let refused = pasted_into(&boxes, &picture);
-    assert!(
-        matches!(&refused, dure_hub_protocol::session_file::SessionFileResult::Refused { detail, .. }
-            if detail.contains("up to date")),
-        "{refused:?}"
+    assert_eq!(
+        pasted_into(&boxes, &picture),
+        dure_hub_protocol::session_file::SessionFileResult::refused(
+            "Update Dure on Laptop to paste into this server's terminal, then paste again"
+        )
+    );
+}
+
+/// With no screen at all, the phone is told to open Dure on the computer.
+#[test]
+fn with_no_screen_a_servers_paste_asks_for_dure_open() {
+    let hub = Hub::hosting();
+    let boxes = ScreenBoxes::new(Arc::clone(&hub.link)).on("Laptop");
+    let picture = dure_hub_protocol::prompt_image::test_pictures::png(64, 64);
+    assert_eq!(
+        pasted_into(&boxes, &picture),
+        dure_hub_protocol::session_file::SessionFileResult::refused(
+            "Open Dure on Laptop to paste into this server's terminal, then paste again"
+        )
     );
 }

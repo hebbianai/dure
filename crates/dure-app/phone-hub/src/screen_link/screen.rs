@@ -340,6 +340,31 @@ pub(super) fn read_question<Q: DeserializeOwned>(stream: UnixStream) -> Option<(
     Some((question, stream))
 }
 
+/// Refuse a [`wire::OLDER_SESSION_FILE`] question with `detail`: a hub that
+/// predates saving pastes itself still asks the screen to save an older
+/// phone's file, which no screen does now (#1779). The question is read off
+/// without being kept, so the hub reads the answer and the phone hears why.
+pub fn refuse_older_session_file(stream: UnixStream, detail: &str) {
+    use dure_hub_protocol::session_file::{MAX_RESULT_BYTES, SessionFileResult};
+    use std::io::Read as _;
+    let mut stream = UntilStream::new(stream, Instant::now() + ROUND_TRIP_DEADLINE);
+    let mut prefix = [0_u8; 4];
+    if stream.read_exact(&mut prefix).is_err() {
+        return;
+    }
+    let length = u64::from(u32::from_be_bytes(prefix));
+    if length > wire::MAX_OLDER_SESSION_FILE_BYTES as u64 {
+        return;
+    }
+    let read = io::copy(&mut (&mut stream).take(length), &mut io::sink());
+    if read.ok() != Some(length) {
+        return;
+    }
+    if let Ok(framed) = frame::encode(&SessionFileResult::refused(detail), MAX_RESULT_BYTES) {
+        let _ = stream.write_all(&framed);
+    }
+}
+
 /// Answer one round trip: read its question, ask for the answer within the time
 /// the hub gives, and write it. The question is the JSON the main window gets.
 pub fn answer_round_trip<T: ScreenKind>(

@@ -10,7 +10,9 @@ use dure_hub_protocol::conversation::{
 use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::prompt_image::{PromptImageHeader, write_image};
-use dure_hub_protocol::session_file::{MAX_RESULT_BYTES, SessionFileResult};
+use dure_hub_protocol::session_file::{
+    MAX_RESULT_BYTES, SessionFile, SessionFileResult, released_phone, write_file,
+};
 use std::time::{Duration, Instant};
 
 /// With no app running, a phone paired with the backend's hub lists this
@@ -276,6 +278,60 @@ async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
     assert!(
         matches!(&stale, SessionFileResult::Refused { detail, .. } if detail.contains("changed")),
         "{stale:?}"
+    );
+    hosted.end().await;
+}
+
+/// With no app running, a picture an older phone pastes into the agent's
+/// terminal (`StageSessionFileV1`, every phone up to 0.1.12) is saved by the
+/// backend itself too (#1779), routed to the session's current terminal and
+/// named as its bytes show, whatever the phone called it. The answer is one
+/// that phone reads. A session the backend does not list keeps nothing.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn phone_hub_saves_an_older_phones_terminal_paste_from_real_hmux_with_no_app() {
+    use base64::Engine as _;
+    let hosted = hosted(|root| {
+        format!(
+            "#!/bin/sh\nexec cat > '{}'\n",
+            root.join("typed-into-claude").display()
+        )
+    })
+    .await;
+    let entry = hosted.entry().await;
+    let paste = |session_id: &str| {
+        let pasting = hosted.phone.clone();
+        let request = HubRequest::StageSessionFileV1 {
+            session_id: session_id.to_string(),
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut stream = pasting.connect(request);
+            write_file(
+                &mut stream,
+                &SessionFile {
+                    file_name: "Screenshot 2026-12-18.jpg".into(),
+                    data_b64: base64::engine::general_purpose::STANDARD.encode(PICTURE),
+                },
+            )
+            .unwrap();
+            released_phone::read(&mut stream).expect("the released phone reads the answer")
+        })
+    };
+    let pasted = paste(&entry.session_id).await.unwrap();
+    let released_phone::Answer::Saved { path } = pasted else {
+        panic!("the paste was not saved: {pasted:?}");
+    };
+    let pasted = Path::new(&path);
+    let folder = pasted.parent().unwrap();
+    assert_eq!(folder.parent().unwrap(), std::env::temp_dir(), "{path}");
+    assert_eq!(pasted.file_name().unwrap(), "0-pasted-image.png");
+    assert_eq!(fs::read(pasted).unwrap(), PICTURE);
+    fs::remove_file(pasted).unwrap();
+    fs::remove_dir(folder).unwrap();
+    let elsewhere = paste("not-listed-here").await.unwrap();
+    assert!(
+        matches!(&elsewhere, released_phone::Answer::Refused { detail } if detail.contains("no such session")),
+        "{elsewhere:?}"
     );
     hosted.end().await;
 }

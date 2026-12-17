@@ -466,7 +466,7 @@ impl Hosting {
             layout: self.kept.layout(),
             chats,
             local,
-            remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link))),
+            remotes: Arc::new(ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label())),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
             live_states: true,
