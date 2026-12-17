@@ -77,7 +77,16 @@ pub(super) async fn stop_and_keep(state: &ServiceState, agent_id: &AgentIdV1) {
 
 /// Stops the Agent for good, as removing it does.
 pub(super) async fn remove(state: &ServiceState, agent_id: &AgentIdV1) {
-    let intent = terminal_close(state, agent_id).await;
+    // One that was stopped and kept is removed by the close it has.
+    let intent = match state
+        .store
+        .effective_agent_runtime_close(agent_id)
+        .await
+        .unwrap()
+    {
+        Some(close) => close.intent,
+        None => terminal_close(state, agent_id).await,
+    };
     state
         .store
         .admit_agent_runtime_removal(
