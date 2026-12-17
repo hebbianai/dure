@@ -6,6 +6,7 @@ import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
+import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, currentRunPresentationPlan,
@@ -591,7 +592,7 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
         expect(report).toMatchObject({ ok: false, error: { code: "rehost_source_session_missing" } });
         const { agent, project } = f.runtime.projectionContext;
         expect(report.error.message).toContain("dure runs resume --conversation conversation-before-reboot " +
-          `--provider ${agent.providerId} --project ${project.projectId}`);
+          `--provider ${agent.providerId} --new-agent --project ${project.projectId}`);
       }
       expect(f.started).toEqual([]);
     });
@@ -684,6 +685,32 @@ describe("Run account switching", () => {
       const report = await collectRunsCommand(f);
       expect(report.accountSwitch).not.toHaveProperty("accountAgentRan");
       expect(formatRunsCommand(report)).not.toContain("one-time provider notice");
+    }
+  });
+
+  it("switches a running Agent whose conversation the backend never recorded, on the one its session names", async () => {
+    const unrecorded = (health, conversation) => {
+      const f = accountFixture();
+      const source = f.runtime.receipt.authority.authority;
+      Object.assign(source, { hostInstanceId: "host-1", terminalEpoch: "terminal-1" });
+      f.runtime.receipt.providerConversationRef = null;
+      const answer = f.requestBackend.getMockImplementation();
+      f.requestBackend.mockImplementation(async (profile, request) => {
+        const answered = await answer(profile, request);
+        return request.operation === "agent_runtime.transition" ? { result: { schemaVersion: 1,
+          receipt: { ...answered.result.receipt, providerConversationRef: "conversation-1" } } } : answered;
+      });
+      const run = async () => ({ kind: "success", stdout: JSON.stringify({ health, host_instance_id: "host-1", terminal_epoch: "terminal-1",
+        ...(conversation ? { providerConversationIdentity: { conversation_id: conversation } } : {}) }) });
+      return { ...f, command: "hmux", run };
+    };
+    const named = unrecorded("healthy", "conversation-1");
+    expect(await collectRunsCommand(named)).toMatchObject({ ok: true, accountSwitch: { state: "preview", conversationId: "conversation-1" } });
+    expect(await collectRunsCommand({ ...named, opts: { ...named.opts, confirmRestart: true } }))
+      .toMatchObject({ ok: true, accountSwitch: { state: "completed", conversationId: "conversation-1" } });
+    // A session that names none, or that ended, has nothing to keep.
+    for (const f of [unrecorded("healthy"), unrecorded("exited", "conversation-1")]) {
+      expect(await collectRunsCommand(f)).toMatchObject({ ok: false, error: { code: "account_switch_source_unavailable" } });
     }
   });
 
@@ -2338,7 +2365,174 @@ describe("Resume from a provider conversation ID", () => {
     const text = formatRunsCommand(report);
     expect(text).toContain("Apply: dure runs resume --conversation");
     expect(text).toContain("never stops that session");
+    // This backend is older than the lookup of a conversation's Agent.
+    expect(text).toContain("This backend can't say whether an Agent has this conversation.");
+    expect(text).toContain("dure runs switch-account AGENT --account ACCOUNT");
     expect(runsCommandExitCode(report)).toBe(0);
+  });
+
+  /** The same on a backend that names the Agents that have a conversation.
+   * `unrecorded` are the Agents of the folder it starts in whose conversation
+   * the backend never recorded, by what Hmux says of their session: its health
+   * and the conversation it runs or ran. */
+  function heldFixture(holders, { unrecorded = {}, elsewhere = [], running = [], answers = true, ...options } = {}) {
+    const f = conversationFixture(options);
+    f.backend.profile.expected.capabilities.push(CONVERSATION_RESOLVE_CAPABILITY);
+    const spawn = f.requestBackend.getMockImplementation();
+    const session = (agentId) => ({ sessionId: `session-of-${agentId}`, workspaceId: "workspace-1" });
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation !== CONVERSATION_RESOLVE_CAPABILITY) return spawn(profile, request);
+      return { result: { schemaVersion: 1, complete: true,
+        agents: holders.map((agentId) => ({ agentId, session: null, ended: false })),
+        ...(request.body.folder ? { unrecorded: { complete: true, agents: [
+          ...Object.keys(unrecorded).map((agentId) => ({ agentId, session: session(agentId), inFolder: true })),
+          ...elsewhere.map((agentId) => ({ agentId, session: session(agentId), inFolder: false }))] } } : {}) } };
+    });
+    const sessions = [...Object.entries(unrecorded).filter(([, state]) => state).map(([agentId, [health, conversation]]) =>
+      ({ ...session(agentId), health, conversation })),
+    ...running.map((sessionId) => ({ sessionId, workspaceId: "workspace-1", health: "healthy", conversation: "this" }))];
+    const run = async () => answers ? { kind: "success", stdout: JSON.stringify({ schema: "hmux-conversation-sessions-v1",
+      schemaVersion: 1, complete: true, sessions }) } : { kind: "timeout" };
+    return { ...f, command: "hmux", run, operations: () => f.requestBackend.mock.calls.map((call) => call[1].operation) };
+  }
+
+  it("starts a new Agent when none has the conversation, and applies only while that is so", async () => {
+    const f = heldFixture([]);
+    const preview = await collectRunsCommand(f);
+    expect(preview).toMatchObject({ ok: true, conversationResume: { state: "preview", agentLookup: "none" } });
+    const { apply } = preview.conversationResume.continuation;
+    expect(apply.slice(6, 8)).toEqual(["--agent", "none"]);
+    expect(formatRunsCommand(preview)).not.toContain("can't say whether");
+    const opts = parseRunsOptions(apply.slice(1));
+    expect(await collectRunsCommand({ ...f, opts })).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+
+    const taken = heldFixture(["lead"]);
+    const refused = await collectRunsCommand({ ...taken, opts });
+    expect(refused).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(formatRunsCommand(refused)).toContain(`dure runs resume --conversation ${CONVERSATION} --provider claude --agent lead`);
+    expect(taken.operations()).not.toContain("agent_spawn.apply");
+
+    // After a lost response the Agent it started has the conversation itself.
+    const own = heldFixture([f.planned.plan.agentId], { previewState: "succeeded" });
+    expect(await collectRunsCommand({ ...own, opts })).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+  });
+
+  it("refuses, and names, the ended Agents of the same folder whose conversation nobody knows", async () => {
+    const f = heldFixture([], { unrecorded: { "lead-gone": ["stale_transport", "unknown"], "lead-old": ["exited", "unknown"],
+      "lead-lost": null, "lead-running": ["healthy", "unknown"], "worker-1": ["exited", "another"] }, elsewhere: ["lead-elsewhere"] });
+    for (const confirmRestart of [false, true]) {
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart } });
+      expect(report).toMatchObject({ ok: false, error: { code: "conversation_agent_unrecorded" },
+        conversationResume: { candidates: [{ agentId: "lead-gone" }, { agentId: "lead-old" }, { agentId: "lead-lost" }] } });
+      const text = formatRunsCommand(report);
+      expect(text).toContain(`dure runs resume --conversation ${CONVERSATION} --provider claude --agent lead-gone`);
+      expect(text).toContain("Continue it only if you know that it ran this one; otherwise add --new-agent.");
+      expect(text).toContain("Not checked: 2 other claude Agents whose conversation nothing recorded.");
+      expect(runsCommandExitCode(report)).toBe(2);
+    }
+    const lookup = f.requestBackend.mock.calls.map(([, request]) => request).find(({ body }) => body.folder);
+    expect(lookup.body.folder).toEqual({ projectId: "dure" });
+    expect(f.operations()).not.toContain("agent_spawn.apply");
+    // Someone who means a new one gets it.
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } }))
+      .toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+  });
+
+  it("only mentions such Agents elsewhere, and starts beside finished workers it knows ran something else", async () => {
+    const workers = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`worker-${index}`, ["exited", "another"]]));
+    const f = heldFixture([], { unrecorded: workers, elsewhere: ["lead-a", "lead-b"] });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: true, conversationResume: { state: "completed", notChecked: 2 } });
+    expect(formatRunsCommand(report)).toContain("Not checked: 2 other claude Agents whose conversation nothing recorded.");
+  });
+
+  it("repeats a start by its retry key without taking its own Agent for another one", async () => {
+    const f = conversationFixture();
+    const own = heldFixture([f.planned.plan.agentId], { previewState: "succeeded" });
+    const opts = { ...own.opts, confirmRestart: true };
+    expect(await collectRunsCommand({ ...own, opts })).toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+    const taken = heldFixture(["lead"]);
+    expect(await collectRunsCommand({ ...taken, opts })).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(taken.operations()).not.toContain("agent_spawn.apply");
+  });
+
+  it("on an older backend, names the Agent the app lists with the conversation, and otherwise says on stderr what it can't know", async () => {
+    const errors = [];
+    const f = conversationFixture();
+    const agent = { id: "lead", name: "planner", provider: "claude", conversationId: CONVERSATION };
+    const run = (agents, options = {}) => collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true, ...options },
+      loadRegistry: () => ({ state: "available", agents }), errorOutput: (text) => errors.push(text) });
+    expect(await run([agent])).toMatchObject({ ok: false, error: { code: "conversation_agent_changed" },
+      conversationResume: { candidates: [{ agentId: "lead" }] } });
+    expect(f.requestBackend.mock.calls.map(([, { operation }]) => operation)).not.toContain("agent_spawn.apply");
+    errors.length = 0;
+    expect(await run([{ ...agent, conversationId: "another" }])).toMatchObject({ ok: true });
+    expect(errors).toEqual([expect.stringContaining("This backend can't say whether an Agent has this conversation.")]);
+    errors.length = 0;
+    expect(await run([agent], { newAgent: true })).toMatchObject({ ok: true });
+    expect(errors.join()).not.toContain("This backend can't say");
+  });
+
+  it("starts another Agent beside the one that has the conversation only with --new-agent", async () => {
+    const f = heldFixture(["lead"]);
+    const opts = { ...f.opts, newAgent: true };
+    const preview = await collectRunsCommand({ ...f, opts });
+    expect(preview.conversationResume.continuation.apply).toContain("--new-agent");
+    expect(await collectRunsCommand({ ...f, opts: { ...opts, confirmRestart: true } })).toMatchObject({ ok: true,
+      conversationResume: { state: "completed", agentId: f.planned.plan.agentId } });
+  });
+
+  it("never starts a second session beside one that runs the conversation, unless it is its own", async () => {
+    const f = heldFixture([], { running: ["session-9"] });
+    for (const newAgent of [false, true]) {
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: false, error: { code: "conversation_session_running" } });
+      expect(report.error.message).toContain("session-9");
+    }
+    expect(f.operations()).not.toContain("agent_spawn.apply");
+    // An earlier try started it and could not record its Agent: the retry does.
+    const own = heldFixture([], { running: [f.planned.plan.launch.sessionId] });
+    expect(await collectRunsCommand({ ...own, opts: { ...own.opts, confirmRestart: true } }))
+      .toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+  });
+
+  it("says on stderr and in the preview when Hmux here didn't answer", async () => {
+    const errors = [];
+    const f = heldFixture([], { answers: false });
+    const preview = await collectRunsCommand({ ...f, errorOutput: (text) => errors.push(text) });
+    expect(preview).toMatchObject({ ok: true, conversationResume: { agentLookup: "none" } });
+    expect(preview.conversationResume.continuation.apply.slice(6, 8)).toEqual(["--agent", "none"]);
+    expect(errors).toEqual([expect.stringContaining("Hmux on this computer didn't say which sessions run this conversation")]);
+    expect(formatRunsCommand(preview)).toContain(errors[0]);
+    errors.length = 0;
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true }, errorOutput: (text) => errors.push(text) }))
+      .toMatchObject({ ok: true });
+    expect(errors).toEqual([expect.stringContaining("so one may still run it")]);
+  });
+
+  it("starts the Agent asked for with --new-agent also when the lookup fails", async () => {
+    const f = heldFixture([]);
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === CONVERSATION_RESOLVE_CAPABILITY) throw new BackendTransportError("backend_transport_unavailable");
+      return answer(profile, request);
+    });
+    expect(await collectRunsCommand(f)).toMatchObject({ ok: false, error: { code: "backend_transport_unavailable" } });
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, confirmRestart: true } }))
+      .toMatchObject({ ok: true, conversationResume: { state: "completed" } });
+  });
+
+  it("takes --agent and --new-agent only with --conversation, and not both", async () => {
+    expect(() => parseRunsOptions(["resume", "lead", "--new-agent"])).toThrow(expect.objectContaining({ code: "runs_request_invalid" }));
+    expect(() => parseRunsOptions(["resume", "lead", "--agent", "lead"])).toThrow(expect.objectContaining({ code: "runs_request_invalid" }));
+    const f = heldFixture([]);
+    expect(await collectRunsCommand({ ...f, opts: { ...f.opts, newAgent: true, agent: "lead" } }))
+      .toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
+    // A backend that can't say never confirms what a newer one's preview found.
+    const older = conversationFixture();
+    expect(await collectRunsCommand({ ...older, opts: { ...older.opts, agent: "none", confirmRestart: true } }))
+      .toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(older.requestBackend).not.toHaveBeenCalled();
   });
 
   it("passes a given name on to the retry, and lets the retry key make up the same name again", async () => {

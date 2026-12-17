@@ -120,6 +120,10 @@ pub(super) async fn dispatch(
                 })?;
             Ok(boxed_operation(|| agent_runtime_session_lookup::resolve(state, body)).await?)
         }
+        agent_runtime_conversation_lookup::OPERATION => {
+            boxed_operation(|| agent_runtime_conversation_lookup::resolve(state, &request.body))
+                .await
+        }
         "agent_runtime.native_rehost.reconcile" => {
             let body: agent_runtime_native_rehost::request::RequestV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {

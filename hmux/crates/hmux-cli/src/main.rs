@@ -17,6 +17,7 @@ mod build_prune;
 mod capabilities;
 mod command_bridge;
 mod command_bridge_executable;
+mod conversation_sessions;
 #[cfg(unix)]
 mod doctor;
 mod exact_probe_batch;
@@ -272,6 +273,9 @@ enum SessionCommand {
     /// Show one exact Hmux session descriptor.
     Show(session_inspection::ExactSessionArgs),
 
+    /// Say which sessions run, or last ran, one exact provider conversation.
+    Conversation(conversation_sessions::ConversationSessionsArgs),
+
     /// Perform one bounded observer handshake without opening a terminal.
     Probe(session_inspection::ExactSessionArgs),
 
@@ -406,6 +410,7 @@ fn execute_session_command(
         SessionCommand::RouteFiles(args) => session_file_route::execute(args, catalog),
         SessionCommand::List(args) => session_list::execute(args, catalog, json),
         SessionCommand::Show(args) => session_inspection::show(args, catalog, json),
+        SessionCommand::Conversation(args) => conversation_sessions::execute(args, catalog, json),
         SessionCommand::Probe(args) => session_inspection::probe(args, catalog, json),
         SessionCommand::ProbeBatch(args) => exact_probe_batch::execute(args, catalog, json),
         SessionCommand::Snapshot(args) => session_inspection::snapshot(args, catalog),

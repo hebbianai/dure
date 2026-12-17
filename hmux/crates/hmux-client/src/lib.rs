@@ -11,6 +11,7 @@ mod catalog_census;
 mod connection;
 mod control_plane;
 mod controller;
+mod conversation_sessions;
 mod discovery_roots;
 mod error;
 #[cfg(feature = "local-runtime")]
@@ -123,6 +124,9 @@ pub use controller::{
     ControllerAttachment, ControllerEvent, ControllerInputReceipt, ControllerInterrupt,
     ControllerMutationHandle, ControllerNegotiation, ControllerReceiptReason,
     ControllerReceiptState, ControllerResizeReceipt, LocalSessionController,
+};
+pub use conversation_sessions::{
+    ConversationSession, SessionConversationMatch, sessions_of_conversation,
 };
 pub use discovery_roots::{DEFAULT_DISCOVERY_RELATIVE_PATH, DURE_HOME_ENV};
 pub use error::{ClientError, HostErrorCode, RetryDirective};

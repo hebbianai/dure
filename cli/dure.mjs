@@ -2597,7 +2597,7 @@ async function confirmAgentStop(selector) {
       rl.close();
       resolve("");
     });
-    void rl.question(`Stop the provider for session '${selector}'? [y/N] `).then(resolve);
+    void rl.question(`Stop and remove '${selector}'? To change its account, use dure runs switch-account instead. [y/N] `).then(resolve);
   });
   rl.close();
   if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
@@ -4282,7 +4282,7 @@ async function main() {
       conversationId: opts.conversationId,
       account: opts.account,
       expectedOperationId: opts.expectedOperationId,
-      credentialGeneration: opts.credentialGeneration,
+      credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });

@@ -638,6 +638,7 @@ async fn advance_locked(
                 expected_source_revision: Some(record.source_selection_revision()),
                 expected_operation_id: None,
                 source_stop_policy: AgentRuntimeSourceStopPolicyV1::Preserve,
+                only_if_ended: false,
                 target_execution_profile: Some(target.execution_profile()),
                 target_launch_selection: None,
             },
