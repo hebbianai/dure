@@ -580,7 +580,9 @@ The new Agent runs as a terminal session in the project's root folder, or with
 folder must be where the conversation started; `dure runs resume <agent-id>`
 names it for a removed Agent. Pass `--account` for the account that owns it. A
 conversation another session still holds is refused and that session keeps
-running.
+running. A running local app lists the new Agent, as it does a `dure run`, and an
+earlier Agent's pane on the same conversation points to it; `dure runs open`
+places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
