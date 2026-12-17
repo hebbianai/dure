@@ -1797,6 +1797,163 @@ async fn a_run_that_recorded_only_its_leads_session_reports_where_the_lead_runs_
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+#[tokio::test]
+async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    prepare_exact_session_run(&state).await;
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut pass = HostPass::default();
+    let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert!(prompt_deliverer.requests().is_empty());
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    }
+    report_child_at(
+        &state,
+        &authority,
+        "4",
+        "ready",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+/// A lead hears of its child in its terminal, reads it there or not, moves
+/// into Chat, and a new control plane starts. Returns what its conversation
+/// was given.
+async fn heard_in_chat_after_the_terminal(read: bool) -> Vec<String> {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    // The Run recorded only the Session its lead ran in.
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+    if read {
+        parent_reads_inbox(&state, &context, "read-before-chat").await;
+    }
+
+    let binding = move_child_to_chat(&state, &coordinator).await;
+    let commands = Arc::new(RecordingCommands::default());
+    state
+        .agent_conversation_runtimes
+        .register(binding.clone(), commands.clone())
+        .unwrap();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    let queued = state
+        .store
+        .read_queued_agent_turns(&binding.interaction_session_id, 0)
+        .await
+        .unwrap()
+        .inputs;
+    commands
+        .inputs()
+        .into_iter()
+        .chain(queued.into_iter().map(|input| input.preview))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_lead_that_moved_into_chat_hears_again_only_what_it_had_not_read() {
+    assert_eq!(heard_in_chat_after_the_terminal(true).await, [""; 0]);
+    let unread = heard_in_chat_after_the_terminal(false).await;
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert!(unread[0].contains("fix-12"), "{unread:?}");
+}
+
+#[tokio::test]
+async fn a_session_two_agents_ran_in_names_no_lead() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    coordinator_moved_session(&state).await;
+    // Another Agent ran in the earlier Session too, so nobody can say which
+    // of them started the Run.
+    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
+    let mut shared = state
+        .store
+        .agent_checkpoint_binding_authority(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    let other = AgentIdV1::new("other-lead").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: other.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            display_name: "Other lead".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    shared.binding.agent_id = other;
+    shared.binding.session_id = EARLIER_SESSION.into();
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&shared)
+        .await
+        .unwrap();
+    let mut exited = exited_parent_session();
+    exited["session_id"] = json!(EARLIER_SESSION);
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{EARLIER_SESSION}.json")),
+        exited.to_string(),
+    )
+    .unwrap();
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+}
+
 /// The coordinator's one Message about the child's first finished turn, or
 /// none while it waits.
 async fn hears_the_first_turn(

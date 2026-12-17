@@ -22,7 +22,6 @@ use dure_app::{
 };
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
-use crate::agent_spawn_parents::session_lead;
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
@@ -87,9 +86,8 @@ pub(crate) enum AgentInbox {
 
 impl AgentInbox {
     /// Where the recipient receives Messages now, or `None` once it never can
-    /// again. A Session stands for the Agent that ran in it, which an account
-    /// switch or a rehost moves to another one; a plain shell that exited is
-    /// gone. An Agent is reached on the runtime it runs on now; while it is stopped or changing runtime it
+    /// again. A Session that exited is gone. An Agent is reached on the
+    /// runtime it runs on now; while it is stopped or changing runtime it
     /// can't receive yet, except a Chat Agent that hibernated, whose
     /// conversation takes it and wakes. An Agent this backend doesn't manage
     /// is reached in the Session the Run recorded beside it, as a Session
@@ -99,15 +97,12 @@ impl AgentInbox {
         recipient: &ChildParent,
     ) -> Result<Option<Self>, BackendDispatchError> {
         let (agent_id, recorded_session) = match recipient {
-            ChildParent::Session(session) => match session_lead(&state.store, session).await? {
-                Some(agent_id) => (agent_id, Some(session.clone())),
-                None => return session_inbox(state, session).await,
-            },
-            ChildParent::Agent { agent_id, session } => (agent_id.clone(), session.clone()),
+            ChildParent::Session(session) => return session_inbox(state, session).await,
+            ChildParent::Agent { agent_id, session } => (agent_id, session),
         };
         let observed = {
-            let _guard = state.agent_operations.acquire(&agent_id).await;
-            read_locked(state, &agent_id).await?
+            let _guard = state.agent_operations.acquire(agent_id).await;
+            read_locked(state, agent_id).await?
         };
         match observed {
             AgentRuntimeObservedV1::Stable { authority, .. } => match *authority {
@@ -128,7 +123,7 @@ impl AgentInbox {
                 }
             },
             AgentRuntimeObservedV1::Unmanaged => match recorded_session {
-                Some(session) => session_inbox(state, &session).await,
+                Some(session) => session_inbox(state, session).await,
                 // A removed Agent, or one this backend never ran, has no inbox.
                 None => Ok(None),
             },

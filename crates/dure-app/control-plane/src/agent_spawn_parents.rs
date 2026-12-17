@@ -139,10 +139,24 @@ pub(crate) async fn run_parents(
     })
 }
 
-/// The lead a Session stands for: the one Agent recorded on it, also after
-/// that Agent went on in another Session. None for a plain shell, or when
-/// several Agents ran in it and there is no telling which is meant.
+/// The lead of a Run that recorded only a Session: the one Agent other than
+/// its own recorded on it, also after that Agent went on in another Session.
 pub(crate) async fn session_lead(
+    store: &SqliteDomainStore,
+    session: &AgentSpawnParentV1,
+    child: &AgentIdV1,
+) -> Result<Option<AgentIdV1>, String> {
+    let recorded = store
+        .recorded_session_agents(std::slice::from_ref(session))
+        .await
+        .map_err(store_error)?;
+    let owners: Vec<_> = recorded.into_iter().map(|(_, agent_id)| agent_id).collect();
+    Ok(sole_lead(&owners, child).cloned())
+}
+
+/// The one Agent recorded on a Session, which a caller that names only the
+/// Session is.
+pub(crate) async fn session_agent(
     store: &SqliteDomainStore,
     session: &AgentSpawnParentV1,
 ) -> Result<Option<AgentIdV1>, String> {
