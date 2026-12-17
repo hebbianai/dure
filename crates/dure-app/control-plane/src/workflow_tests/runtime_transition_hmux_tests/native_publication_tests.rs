@@ -17,12 +17,7 @@ async fn native_rehost_publication_uses_real_hmux() {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated real Hmux; verifies exact Resume during Admitted and stuck writer-conflict account switch recovery (#2381)"]
-async fn exact_resume_and_writer_conflict_recovery_use_real_hmux() {
-    exact_resume_during_admitted_transition_uses_real_hmux().await;
-    stuck_writer_conflict_account_switch_recovers_on_real_hmux().await;
-}
-
+#[ignore = "requires isolated real Hmux; verifies exact Resume during Admitted (#2381)"]
 async fn exact_resume_during_admitted_transition_uses_real_hmux() {
     use hmux_client::{
         ManagedCreateAdvanceResolution, ManagedCreateRequest, ManagedSessionCreator,
@@ -201,6 +196,8 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
     hmux.stop(&target_gen);
 }
 
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; verifies stuck writer-conflict account switch recovery (#2381)"]
 async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
     use hmux_client::{
         AgentRuntimeActivity, AgentRuntimeAttention, ManagedCreateAdvanceResolution,
@@ -219,11 +216,24 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             config_log.display(),
         ),
     );
-    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+    let settings_file = root.path().join("managed-claude-settings.json");
+    fs::write(&settings_file, b"{}\n").unwrap();
+    fs::set_permissions(&settings_file, fs::Permissions::from_mode(0o600)).unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
         "claude",
         provider.to_str().unwrap(),
-        false,
+        dure_app::ProviderRuntimeIntegrationV1::SettingsFile {
+            path: settings_file.to_str().unwrap().into(),
+        },
+        None,
     ));
+    state.credential_profiles = Arc::new(
+        provider_credential_profile::ProviderCredentialProfileRegistry::with_platform_home(
+            root.path().to_path_buf(),
+            std::env::var_os("HOME").map(PathBuf::from),
+            Arc::clone(&state.store),
+        ),
+    );
     let accounts = root.path().join("accounts");
     fs::create_dir(&accounts).unwrap();
     fs::set_permissions(&accounts, fs::Permissions::from_mode(0o700)).unwrap();
