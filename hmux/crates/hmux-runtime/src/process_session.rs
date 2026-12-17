@@ -852,24 +852,10 @@ fn process_is_stopped_or_zombie(process: libc::pid_t) -> io::Result<bool> {
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn process_is_stopped_or_zombie(process: libc::pid_t) -> io::Result<bool> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let expected = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>())
-        .map_err(|_| io::Error::other("process info buffer is too large"))?;
-    // SAFETY: info points to an initialized writable buffer of `expected`
-    // bytes, and proc_pidinfo writes a proc_bsdinfo for the requested process.
-    let actual = unsafe {
-        libc::proc_pidinfo(
-            process,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            expected,
-        )
-    };
-    if actual == expected {
-        // SAFETY: proc_pidinfo initialized the complete structure above.
-        let info = unsafe { info.assume_init() };
-        return Ok(matches!(info.pbi_status, libc::SSTOP | libc::SZOMB));
+    let process_id =
+        u32::try_from(process).map_err(|_| io::Error::other("process id is out of range"))?;
+    if let Some(state) = hebbian_process_sampler::process_state(process_id) {
+        return Ok(state.stopped || state.zombie);
     }
     match process_session(process) {
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(true),
@@ -998,11 +984,17 @@ mod tests {
         }
 
         fn with_descendant() -> (Self, libc::pid_t) {
+            Self::with_background_job("sleep 30")
+        }
+
+        /// A provider shell that runs `job` in the background, in its own
+        /// process group, and the job's process id.
+        fn with_background_job(job: &str) -> (Self, libc::pid_t) {
             let mut command = std::process::Command::new("/bin/sh");
             command
                 .args([
                     "-c",
-                    "set -m; sleep 30 & child=$!; echo \"$child\"; wait \"$child\"",
+                    &format!("set -m; {job} & child=$!; echo \"$child\"; wait \"$child\""),
                 ])
                 .stdout(Stdio::piped());
             let mut child = Self::spawn_child(command);
@@ -1116,6 +1108,51 @@ mod tests {
         guard.commit();
 
         wait_for_stopped(provider.leader, true);
+    }
+
+    /// A setuid program the person starts, such as `ps` from a shell's
+    /// startup files, runs as root in their own session. proc_pidinfo refuses
+    /// its details, and a stop that froze it once retried forever without
+    /// killing anything (hebbianai/dure#2396).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_session_running_a_setuid_program_terminates_completely() {
+        let (provider, setuid) =
+            TestProvider::with_background_job("/usr/bin/top -l 0 -s 3600 -n 0 >/dev/null 2>&1");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-o", "uid=", "-p", &setuid.to_string()])
+                .output()
+                .expect("ps must run");
+            if String::from_utf8_lossy(&output.stdout).trim() == "0" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "/usr/bin/top did not start as root; this test needs a setuid program"
+            );
+            thread::sleep(PROCESS_STATE_POLL_INTERVAL);
+        }
+
+        let termination = provider
+            .session()
+            .terminate(None)
+            .expect("a session with a setuid member must be observable");
+
+        assert!(
+            termination.complete && termination.failed_stages.is_empty(),
+            "termination left stages unproven: {:?}",
+            termination.failed_stages
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while matches!(process_session(setuid), Ok(session) if session == provider.leader) {
+            assert!(
+                Instant::now() < deadline,
+                "the setuid member {setuid} must be killed"
+            );
+            thread::sleep(PROCESS_STATE_POLL_INTERVAL);
+        }
     }
 
     #[test]

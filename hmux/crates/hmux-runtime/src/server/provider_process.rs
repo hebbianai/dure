@@ -192,6 +192,12 @@ pub(crate) fn wait_for_provider(
                             Some(Instant::now() + DIRECT_CHILD_KILL_RETRY_INTERVAL);
                     }
                 }
+                // A cleanup that completed has killed the provider. Looking
+                // now saves waiting for the exit watch, which on macOS sleeps
+                // STOPPED_PROVIDER_EXIT_RECHECK after the freeze stopped it.
+                if cleanup_complete && !direct_child_exit_observed {
+                    direct_child_exit_observed = observe_direct_child_exit(process_id)?;
+                }
             }
 
             if cleanup_complete && direct_child_exit_observed {

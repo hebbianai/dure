@@ -300,24 +300,59 @@ pub fn process_start_time(pid: u32) -> Option<u64> {
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[must_use]
 pub fn process_start_time(pid: u32) -> Option<u64> {
+    process_state(pid)?.start_time
+}
+
+/// How the kernel shows one process: when it started, in
+/// [`process_start_time`]'s unit, and whether it is stopped or a zombie.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessState {
+    pub start_time: Option<u64>,
+    pub stopped: bool,
+    pub zombie: bool,
+}
+
+/// One process's [`ProcessState`], `None` when it can't be read.
+///
+/// `proc_pidinfo` answers only for a process whose effective user is the
+/// caller's. A setuid program the person starts, such as `ps`, `top` or
+/// `sudo`, runs as root in their own session, and a stop that froze one could
+/// never prove that session and end it (hebbianai/dure#2396). For such a
+/// process the process table answers instead, as it does for `ps`.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[must_use]
+pub fn process_state(pid: u32) -> Option<ProcessState> {
+    let asked = libc::c_int::try_from(pid).ok()?;
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a writable proc_bsdinfo of `size` bytes, which
+    // proc_pidinfo fills for the requested process when it returns `size`.
     let result = unsafe {
         libc::proc_pidinfo(
-            pid as libc::c_int,
+            asked,
             libc::PROC_PIDTBSDINFO,
             0,
             (&mut info as *mut libc::proc_bsdinfo).cast(),
             size,
         )
     };
-    if result != size {
-        return None;
+    if result == size {
+        return Some(ProcessState {
+            start_time: info
+                .pbi_start_tvsec
+                .checked_mul(1_000_000)
+                .and_then(|seconds| seconds.checked_add(info.pbi_start_tvusec))
+                .filter(|value| *value != 0),
+            stopped: info.pbi_status == libc::SSTOP,
+            zombie: info.pbi_status == libc::SZOMB,
+        });
     }
-    info.pbi_start_tvsec
-        .checked_mul(1_000_000)?
-        .checked_add(info.pbi_start_tvusec)
-        .filter(|value| *value != 0)
+    #[cfg(target_os = "macos")]
+    if io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+        return listing::table_state(pid).ok().flatten();
+    }
+    None
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
@@ -488,6 +523,68 @@ mod tests {
         let error = classify_process_session_id(Err(io::Error::from_raw_os_error(libc::EPERM)))
             .unwrap_err();
         assert_eq!(error.raw_os_error(), Some(libc::EPERM));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_running_as_another_user_still_has_its_start_time() {
+        // launchd runs as root. proc_pidinfo refuses its details to a person
+        // as it refuses a setuid program they started (hebbianai/dure#2396).
+        let launchd = listing::list(usize::MAX)
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|process| process.pid == 1)
+            .expect("launchd is listed");
+        assert!(launchd.start_time.is_some());
+        assert_eq!(
+            process_state(1),
+            Some(ProcessState {
+                start_time: launchd.start_time,
+                stopped: false,
+                zombie: false,
+            })
+        );
+        assert_eq!(process_start_time(1), launchd.start_time);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_process_table_shows_a_process_as_proc_pidinfo_does() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let process = libc::pid_t::try_from(pid).unwrap();
+        let wait_for = |condition: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !condition() {
+                assert!(Instant::now() < deadline, "process {pid} did not change");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        let running = process_state(pid).expect("a child of ours is read");
+        assert!(running.start_time.is_some() && !running.stopped && !running.zombie);
+        assert_eq!(listing::table_state(pid).unwrap(), Some(running));
+
+        // SAFETY: the child is unreaped, so its pid names it.
+        assert_eq!(unsafe { libc::kill(process, libc::SIGSTOP) }, 0);
+        wait_for(&|| process_state(pid).is_some_and(|state| state.stopped));
+        assert_eq!(listing::table_state(pid).unwrap(), process_state(pid));
+
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::kill(process, libc::SIGKILL) }, 0);
+        wait_for(&|| {
+            listing::list(usize::MAX)
+                .unwrap()
+                .0
+                .iter()
+                .any(|listed| listed.pid == pid && listed.zombie)
+        });
+        assert_eq!(listing::table_state(pid).unwrap(), None);
+        child.wait().unwrap();
     }
 
     #[test]

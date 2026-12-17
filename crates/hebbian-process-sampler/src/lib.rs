@@ -31,6 +31,8 @@ pub use os::{
     ProcessResources, foreground_process_argv, process_argv, process_cwd, process_resources,
     process_start_time, process_start_unix_ms,
 };
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use os::{ProcessState, process_state};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
