@@ -1,5 +1,6 @@
 import type { RecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import type { AgentResultRead } from "@/lib/agents/agentReadMarks";
 import type { AgentHostWait } from "@/lib/agents/inputReason";
 import {
 	HUB_AGENT_SETTING_KINDS,
@@ -102,6 +103,12 @@ export interface SessionPresentation
 	 * terminal; a reply would be held too. Absent otherwise and from older
 	 * desktops. */
 	readonly heldPrompts?: number;
+	/** How far the person has read the Agent's finished turns, by its
+	 * backend's read mark (#2056): read here counts on the phone, whose Has a
+	 * result leaves it out (`resultRead`). Absent while this desktop does not
+	 * know the mark, where the backend keeps none, and from older desktops:
+	 * the phone then goes by its own record. */
+	readonly read?: AgentResultRead;
 }
 
 /** The Agent a row shows and who manages it, as the relation owner says. */
@@ -124,6 +131,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly recoveryPinned?: boolean;
 	readonly switchingAccount?: boolean;
 	readonly hostWait?: AgentHostWait;
+	readonly read?: AgentResultRead;
 };
 
 /** Whether the phone may change each kind on the row's Agent: only where
@@ -195,5 +203,6 @@ export function sessionPresentation(
 		...(row.hostWait?.reason === "held_prompts"
 			? { heldPrompts: row.hostWait.count }
 			: {}),
+		...(row.read ? { read: row.read } : {}),
 	};
 }

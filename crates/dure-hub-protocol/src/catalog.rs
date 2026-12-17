@@ -263,6 +263,32 @@ pub struct SessionPresentation {
     /// older phone shows the plain input wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_prompts: Option<u64>,
+    /// How far the person has read the agent's finished turns, by the
+    /// backend's read mark (#2056): read on the desktop counts on the phone.
+    /// The phone's Has a result leaves out a result the person has read.
+    /// Absent while the computer does not know the mark, where its backend
+    /// keeps none, and from older desktops: the phone then goes by its own
+    /// record. An older phone ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<SessionRead>,
+}
+
+/// How far the person has read an agent's turns, in the count its runtime
+/// numbers them in now (`SessionPresentation::read`): turns, never times, so
+/// neither clock plays a part.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRead {
+    /// The count: the Host's terminal epoch, or `<interaction
+    /// session>:<timeline epoch>` for a chat agent.
+    pub terminal_epoch: String,
+    /// How many turns the agent has finished in it.
+    pub turns: u64,
+    /// How many of those the person has read: 0 for the result the agent
+    /// showed as the count began, before its first turn in it. Absent while
+    /// nothing in this count was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_through: Option<u64>,
 }
 
 /// What the Host recorded about a provider that exited on its own: only
@@ -540,6 +566,38 @@ mod tests {
                 .unwrap()
                 .get("pinned")
                 .is_none()
+        );
+    }
+
+    /// The read mark is optional both ways: an older desktop sends none, and
+    /// an older phone reading a newer catalog ignores it.
+    #[test]
+    fn the_read_mark_is_optional_in_both_directions() {
+        let mut current = catalog();
+        current.sessions[0].presentation = Some(SessionPresentation {
+            read: Some(SessionRead {
+                terminal_epoch: "terminal-1".into(),
+                turns: 4,
+                read_through: Some(3),
+            }),
+            ..Default::default()
+        });
+        let encoded = encode(&current).unwrap();
+        assert_eq!(read(&mut encoded.as_slice()).unwrap(), current);
+        let wire = serde_json::to_value(&current.sessions[0].presentation).unwrap();
+        assert_eq!(
+            wire["read"],
+            serde_json::json!({ "terminalEpoch": "terminal-1", "turns": 4, "readThrough": 3 })
+        );
+        let older: SessionPresentation =
+            serde_json::from_str(r#"{"activityAt":1700000000000}"#).unwrap();
+        assert_eq!(older.read, None);
+        let unread: SessionRead =
+            serde_json::from_str(r#"{"terminalEpoch":"terminal-2","turns":1}"#).unwrap();
+        assert_eq!(unread.read_through, None);
+        assert_eq!(
+            serde_json::to_value(unread).unwrap(),
+            serde_json::json!({ "terminalEpoch": "terminal-2", "turns": 1 })
         );
     }
 

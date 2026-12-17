@@ -17,6 +17,8 @@
 		"agent_goal.put": "agent_goal.v1",
 		"agent_manager.choose": "agent_manager.v1",
 		"agent_manager.links": "agent_manager.v1",
+		"agent_read.mark": "agent_read.v1",
+		"agent_read.marks": "agent_read.v1",
 		"agent_recovery.pin.get": "account_recovery.boundary.v1",
 		"agent_recovery.pin.put": "account_recovery.boundary.v1",
 		"agent_recovery.read": "account_recovery.v1",
