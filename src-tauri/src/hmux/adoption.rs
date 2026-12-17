@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use hebbian_process_sampler::process_state;
 use hebbian_process_sampler::{
     AgentProvider, SharedProcessSampler, process_argv, process_cwd, process_start_time,
 };
@@ -282,9 +284,14 @@ fn descendants_from(records: &[ProcessRecord], root_pid: u32) -> Vec<u32> {
 fn open_paths_for_processes(processes: &[u32]) -> Result<Vec<PathBuf>, String> {
     let mut paths = HashSet::new();
     for pid in processes {
-        let Some(start_time) = process_start_time(*pid) else {
-            // A process-table snapshot can contain a short-lived provider child
-            // that exits before open-file inspection reaches it.
+        // A process-table snapshot can contain a short-lived provider child
+        // that exits before open-file inspection reaches it. One that runs as
+        // another user, such as a setuid `sudo` or `ps` the provider started,
+        // holds none of the person's conversation files and lsof can't read it.
+        let Some(start_time) = process_state(*pid)
+            .filter(|state| state.inspectable)
+            .and_then(|state| state.start_time)
+        else {
             continue;
         };
         let inspection = bounded_command_output(
@@ -847,6 +854,31 @@ mod tests {
         assert!(child.wait().unwrap().success());
 
         assert_eq!(open_paths_for_processes(&[pid]).unwrap(), Vec::<PathBuf>::new());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_descendant_running_as_another_user_is_not_inspected() {
+        // `top` is setuid root; lsof can't read the files of a root process.
+        let mut child = Command::new("/usr/bin/top")
+            .args(["-l", "2", "-s", "60", "-n", "0"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while process_state(pid).is_some_and(|state| state.inspectable) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "/usr/bin/top did not start as root; this test needs a setuid program"
+            );
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let inspected = open_paths_for_processes(&[pid]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(inspected.unwrap(), Vec::<PathBuf>::new());
     }
 
     #[test]

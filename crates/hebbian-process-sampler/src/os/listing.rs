@@ -57,8 +57,8 @@ pub(crate) fn list(limit: usize) -> io::Result<(Vec<Listed>, bool)> {
 }
 
 /// One live process's entry in the process table, by pid: what `ps -p` reads,
-/// for a process of any user. `None` when the table has no such process or it
-/// is a zombie.
+/// for a process of any user, so none of the rest of it is taken as readable.
+/// `None` when the table has no such process or it is a zombie.
 #[cfg(target_os = "macos")]
 pub(crate) fn table_state(pid: u32) -> io::Result<Option<crate::os::ProcessState>> {
     imp::table_state(pid)
@@ -139,6 +139,7 @@ mod imp {
                 start_time: process.start_time,
                 stopped: entry[P_STAT] == SSTOP,
                 zombie: false,
+                inspectable: false,
             }))
     }
 

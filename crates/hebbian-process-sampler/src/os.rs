@@ -311,6 +311,10 @@ pub struct ProcessState {
     pub start_time: Option<u64>,
     pub stopped: bool,
     pub zombie: bool,
+    /// Whether this user may read the rest of it: its open files, arguments
+    /// and working directory. Not for a process that runs as another user,
+    /// such as a setuid program the person started.
+    pub inspectable: bool,
 }
 
 /// One process's [`ProcessState`], `None` when it can't be read.
@@ -346,6 +350,7 @@ pub fn process_state(pid: u32) -> Option<ProcessState> {
                 .filter(|value| *value != 0),
             stopped: info.pbi_status == libc::SSTOP,
             zombie: info.pbi_status == libc::SZOMB,
+            inspectable: true,
         });
     }
     #[cfg(target_os = "macos")]
@@ -543,6 +548,7 @@ mod tests {
                 start_time: launchd.start_time,
                 stopped: false,
                 zombie: false,
+                inspectable: false,
             })
         );
         assert_eq!(process_start_time(1), launchd.start_time);
@@ -567,12 +573,21 @@ mod tests {
 
         let running = process_state(pid).expect("a child of ours is read");
         assert!(running.start_time.is_some() && !running.stopped && !running.zombie);
-        assert_eq!(listing::table_state(pid).unwrap(), Some(running));
+        assert!(running.inspectable);
+        let table = |pid| {
+            listing::table_state(pid)
+                .unwrap()
+                .map(|state| ProcessState {
+                    inspectable: true,
+                    ..state
+                })
+        };
+        assert_eq!(table(pid), Some(running));
 
         // SAFETY: the child is unreaped, so its pid names it.
         assert_eq!(unsafe { libc::kill(process, libc::SIGSTOP) }, 0);
         wait_for(&|| process_state(pid).is_some_and(|state| state.stopped));
-        assert_eq!(listing::table_state(pid).unwrap(), process_state(pid));
+        assert_eq!(table(pid), process_state(pid));
 
         // SAFETY: as above.
         assert_eq!(unsafe { libc::kill(process, libc::SIGKILL) }, 0);

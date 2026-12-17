@@ -1118,7 +1118,7 @@ mod tests {
     #[test]
     fn a_session_running_a_setuid_program_terminates_completely() {
         let (provider, setuid) =
-            TestProvider::with_background_job("/usr/bin/top -l 0 -s 3600 -n 0 >/dev/null 2>&1");
+            TestProvider::with_background_job("/usr/bin/top -l 2 -s 60 -n 0 >/dev/null 2>&1");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let output = std::process::Command::new("/bin/ps")
