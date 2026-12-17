@@ -6,10 +6,17 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
         record.deferred_target,
         Some(AgentRuntimeDeferredTargetV1::Requested { .. })
     ));
-    // Native Resume publishes its already-ready successor in one CAS. The
-    // dormant journal records no target attempt, wake grant or invented failure.
-    let dormant_successor =
-        record.state == AgentRuntimeTransitionStateV1::Superseded && record.target_is_deferred();
+    // Native Resume publishes its already-ready successor in one CAS. Neither
+    // an admitted journal superseded before source-stop nor a dormant journal
+    // records a target attempt, wake grant, or invented failure.
+    let admitted_successor = record.state == AgentRuntimeTransitionStateV1::Superseded
+        && record.deferred_target.is_none()
+        && record.target_failure.is_none()
+        && !successor
+        && record.journal_revision == 2;
+    let dormant_successor = record.state == AgentRuntimeTransitionStateV1::Superseded
+        && record.target_is_deferred()
+        && !admitted_successor;
     let minimum_revision = match record.state {
         AgentRuntimeTransitionStateV1::Admitted => 1,
         AgentRuntimeTransitionStateV1::SourceRetained => 2,
@@ -28,6 +35,7 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
                 3
             }
         }
+        AgentRuntimeTransitionStateV1::Superseded if admitted_successor => 2,
         AgentRuntimeTransitionStateV1::Superseded if dormant_successor => 3,
         AgentRuntimeTransitionStateV1::Committed | AgentRuntimeTransitionStateV1::Superseded => {
             if successor {
