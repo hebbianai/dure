@@ -5,8 +5,9 @@
 //! a backend by its profile. This app signs in to both, as it does for its own
 //! views (`desktop_host`).
 
-use super::desktop_host::{gateway_within, remembered_boxes};
+use super::desktop_host::{gateway_within, paste_listed, remembered_boxes};
 use dure_hub_protocol::catalog::HubCatalogEntry;
+use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::host::RemoteBoxes;
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
@@ -41,9 +42,15 @@ impl ScreenAnswers {
 
 impl Answers for ScreenAnswers {
     fn serves(&self) -> Vec<String> {
-        [wire::REMOTE_ATTACH, wire::CHAT_REQUEST, wire::CHAT_WATCH, wire::SSH_KEY_ANSWER]
-            .map(String::from)
-            .into()
+        [
+            wire::REMOTE_ATTACH,
+            wire::REMOTE_PASTE,
+            wire::CHAT_REQUEST,
+            wire::CHAT_WATCH,
+            wire::SSH_KEY_ANSWER,
+        ]
+        .map(String::from)
+        .into()
     }
 
     fn answer(&self, serves: &str, stream: UnixStream) {
@@ -51,6 +58,18 @@ impl Answers for ScreenAnswers {
             wire::REMOTE_ATTACH => {
                 remote_boxes::answer_attach(stream, |host_id, writable, within| {
                     gateway_within(&self.remote_host(host_id)?, writable, within)
+                });
+            }
+            // Only for one of this app's own Hosts and a session it lists,
+            // whatever the hub checked: `remote_host` reads the layout this app
+            // published, `paste_listed` its rows, and building the connection
+            // refuses a Host whose key is not pinned.
+            wire::REMOTE_PASTE => {
+                remote_boxes::answer_paste(stream, |host_id, target, image, picture, within| {
+                    match self.remote_host(host_id) {
+                        Ok(host) => paste_listed(&host, target, image, picture, within),
+                        Err(detail) => SessionFileResult::refused(detail),
+                    }
                 });
             }
             wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
@@ -112,6 +131,53 @@ mod tests {
         fn subscribe(&self, _: &str, _: Value, _: Duration) -> Result<ChatChanges, BackendFailure> {
             unreachable!("no chat is watched")
         }
+    }
+
+    /// A paste is answered only for a Host this app shows, whatever the hub
+    /// checked. A session it does not list is refused by `paste_listed`, and
+    /// a Host whose key is not pinned when its connection is built
+    /// (`remote_hmux`'s `an_unpinned_catalog_target_fails_before_authentication`).
+    #[test]
+    fn a_paste_for_a_host_this_app_does_not_show_is_refused() {
+        use dure_hub_protocol::{frame, session_file::MAX_RESULT_BYTES};
+        use std::io::Write as _;
+        let screen = ScreenAnswers {
+            layout: Arc::new(LayoutState::default()),
+            chats: Arc::new(NoChats),
+            widths: Box::new(|_| {}),
+            key_answers: Box::new(NoKeyAnswers),
+        };
+        // A PNG's signature and the header of a 64×64 image.
+        let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        picture.extend_from_slice(&64_u32.to_be_bytes());
+        picture.extend_from_slice(&64_u32.to_be_bytes());
+        picture.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let question = wire::RemotePasteRequest {
+            host_id: "elsewhere".into(),
+            target: dure_phone_hub::session_file::PasteTarget {
+                workspace_id: "workspace".into(),
+                session_id: "session".into(),
+                expected_terminal_epoch: "terminal".into(),
+            },
+            image: dure_hub_protocol::prompt_image::PromptImageHeader {
+                media_type: "image/png".into(),
+                bytes: picture.len() as u64,
+            },
+            within_ms: 5_000,
+        };
+        let (mut hub_end, screen_end) = UnixStream::pair().unwrap();
+        hub_end
+            .write_all(&frame::encode(&question, wire::MAX_REQUEST_BYTES).unwrap())
+            .unwrap();
+        hub_end
+            .write_all(&frame::encode_bytes(&picture, picture.len()).unwrap())
+            .unwrap();
+        screen.answer(wire::REMOTE_PASTE, screen_end);
+        let answer: SessionFileResult = frame::read(&mut hub_end, MAX_RESULT_BYTES).unwrap();
+        assert_eq!(
+            answer,
+            SessionFileResult::refused("Dure does not show this server right now")
+        );
     }
 
     /// A server that takes the connection and never speaks holds the hub for as

@@ -344,6 +344,14 @@ impl HubLink {
         state.held == 0 && state.is_current(screen)
     }
 
+    /// Whether the screen attached now answers `serves`.
+    pub(crate) fn serves(&self, serves: &str) -> bool {
+        self.state()
+            .current
+            .as_ref()
+            .is_some_and(|screen| screen.serves.contains(serves))
+    }
+
     /// Ask the screen for a stream that answers `serves`, to be used until
     /// `until`. None when no screen will: the question was not handed over.
     pub fn open(&self, serves: &str, until: Instant) -> Option<RequestStream> {

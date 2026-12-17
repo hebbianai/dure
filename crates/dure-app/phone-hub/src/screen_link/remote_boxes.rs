@@ -1,5 +1,6 @@
 //! The remote boxes of a hub the backend hosts: the screen reaches them, with
-//! the credentials they were added with in the app.
+//! the credentials they were added with in the app, for their rows, an Attach
+//! and a pasted picture.
 //!
 //! The hub's half is [`ScreenBoxes`]. It names a box by its id in the screen's
 //! layout and is given rows, or a stream that carries the box's gateway. The
@@ -8,13 +9,16 @@
 
 use super::hub::{HubLink, Unanswered};
 use super::screen::read_question;
-use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemoteRows};
+use super::wire::{self, RemoteAttachAnswer, RemoteAttachRequest, RemotePasteRequest, RemoteRows};
 use crate::attach::copy_gateway;
 use crate::host::{RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use crate::session_file::PasteTarget;
 use dure_hub_protocol::catalog::HubCatalogEntry;
 use dure_hub_protocol::frame;
+use dure_hub_protocol::prompt_image::{self, MAX_PROMPT_IMAGE_BYTES, PromptImageHeader};
+use dure_hub_protocol::session_file::{self, SessionFileResult};
 use hmux_client::transport::{FrameWriter, TransportError, TransportInterrupt};
 use std::io::{self, Write as _};
 use std::net::Shutdown;
@@ -23,6 +27,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const NO_SCREEN: &str = "This computer's hub reaches remote servers only while Dure is open";
+/// The longest picture frame a paste carries to the screen.
+const MAX_PICTURE_FRAME: usize = MAX_PROMPT_IMAGE_BYTES as usize;
 const NO_ANSWER: &str = "Dure did not answer for this server";
 
 fn unanswered(why: Unanswered) -> String {
@@ -54,6 +60,50 @@ impl RemoteBoxes for ScreenBoxes {
         }
     }
 
+    /// A screen whose Dure predates pastes on a server takes none, and its
+    /// rows then offer none.
+    fn takes_pastes(&self) -> bool {
+        self.link.serves(wire::REMOTE_PASTE)
+    }
+
+    /// Asked of the screen, which re-checks that the box is one of its own
+    /// Hosts and the session one of its rows, and reaches the box with the
+    /// credentials it was added with.
+    fn paste(
+        &self,
+        host: &RemoteHost,
+        target: &PasteTarget,
+        image: &PromptImageHeader,
+        picture: &[u8],
+    ) -> SessionFileResult {
+        let asked = self.link.ask::<SessionFileResult>(
+            wire::REMOTE_PASTE,
+            Instant::now() + ROUND_TRIP_DEADLINE,
+            |within_ms| {
+                let mut framed = frame::encode(
+                    &RemotePasteRequest {
+                        host_id: host.id.clone(),
+                        target: target.clone(),
+                        image: image.clone(),
+                        within_ms,
+                    },
+                    wire::MAX_REQUEST_BYTES,
+                )?;
+                framed.extend(frame::encode_bytes(picture, MAX_PICTURE_FRAME)?);
+                Ok(framed)
+            },
+            session_file::MAX_RESULT_BYTES,
+        );
+        match asked {
+            Ok((answer, _)) => answer,
+            // No screen, or one whose Dure predates pastes on a server.
+            Err(Unanswered::NotAsked) => SessionFileResult::refused(
+                "Pasting into a server's terminal needs Dure open, and up to date, on this computer",
+            ),
+            Err(Unanswered::Lost) => SessionFileResult::refused(NO_ANSWER),
+        }
+    }
+
     fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
         let (answer, stream) = self
             .link
@@ -78,6 +128,35 @@ impl RemoteBoxes for ScreenBoxes {
                 .and_then(|(socket, open)| RemoteGateway::over(socket, open))
                 .map_err(|error| error.to_string()),
         }
+    }
+}
+
+/// Answer one remote paste: read the question and the picture after it, check
+/// the picture again, and `paste` it on the box within the time the hub
+/// gives. `paste` is given the host's id and the session as the hub sent
+/// them, to re-check against the screen's own Hosts and rows.
+pub fn answer_paste(
+    stream: UnixStream,
+    paste: impl FnOnce(&str, &PasteTarget, &PromptImageHeader, &[u8], Duration) -> SessionFileResult,
+) {
+    let Some((request, mut stream)) = read_question::<RemotePasteRequest>(stream) else {
+        return;
+    };
+    let headers = std::slice::from_ref(&request.image);
+    let read = prompt_image::check_headers(headers)
+        .and_then(|kinds| prompt_image::read_image(&mut stream, &request.image, kinds[0]));
+    let answer = match read {
+        Ok(picture) => paste(
+            &request.host_id,
+            &request.target,
+            &request.image,
+            &picture,
+            Duration::from_millis(request.within_ms),
+        ),
+        Err(error) => SessionFileResult::refused(error.to_string()),
+    };
+    if let Ok(framed) = frame::encode(&answer, session_file::MAX_RESULT_BYTES) {
+        let _ = stream.write_all(&framed);
     }
 }
 
