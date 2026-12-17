@@ -149,7 +149,7 @@ fn an_early_start_report_does_not_end_the_questions_hold() {
         FreshAgentPromptDelivery::Held(_)
     ));
     let _ = surface.detach();
-    let (sender, send_finished) = send_that_waits(&fixture, "the question");
+    let (sender, send_finished) = send_that_waits(&fixture, "the question", false);
     wait_until_raised(&fixture, true, GRACE + Duration::from_secs(4));
     assert!(
         send_finished.try_recv().is_err(),
