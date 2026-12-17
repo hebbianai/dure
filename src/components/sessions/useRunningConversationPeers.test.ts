@@ -6,7 +6,7 @@ import { setLang, t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
-import { useConversationContinuation } from "./useConversationContinuation";
+import { useRunningConversationPeers } from "./useRunningConversationPeers";
 
 // dure runs resume --conversation without --name: a made-up handle, no
 // chosen title, the same conversation and folder as the Agent it continues.
@@ -45,10 +45,10 @@ function show(agents: Agent[]) {
 			},
 		}),
 	);
-	return renderHook(() => useConversationContinuation(agents[0])).result;
+	return renderHook(() => useRunningConversationPeers(agents[0])).result;
 }
 
-describe("useConversationContinuation", () => {
+describe("useRunningConversationPeers", () => {
 	beforeEach(() => setLang("en"));
 	afterEach(() => {
 		setLang("ko");
@@ -57,25 +57,24 @@ describe("useConversationContinuation", () => {
 
 	it("names the running Agent by the title its row shows", () => {
 		const result = show([ended, { ...resumed, displayName: "Resumed" }]);
-		expect(result.current).toEqual({ agentId: "resumed", name: "Resumed" });
+		expect(result.current).toEqual([{ agentId: "resumed", name: "Resumed" }]);
 	});
 
 	it("says another Agent with the same name when both rows show one title", () => {
 		// Titled from the shared folder, never from the handles nobody sees.
 		const result = show([ended, resumed]);
-		expect(result.current).toEqual({
-			agentId: "resumed",
-			name: t("terminal.recovery.sameNameAgent"),
-		});
+		expect(result.current).toEqual([
+			{ agentId: "resumed", name: t("terminal.recovery.sameNameAgent") },
+		]);
 		// Titled by the conversation both Agents read.
 		act(() => {
 			publishConversationTitle("ended", "Fix the flaky test");
 			publishConversationTitle("resumed", "Fix the flaky test");
 		});
-		expect(result.current?.name).toBe(t("terminal.recovery.sameNameAgent"));
+		expect(result.current[0]?.name).toBe(t("terminal.recovery.sameNameAgent"));
 	});
 
-	it("is undefined while nothing else runs the conversation", () => {
-		expect(show([ended]).current).toBeUndefined();
+	it("is empty while nothing else runs the conversation", () => {
+		expect(show([ended]).current).toEqual([]);
 	});
 });

@@ -18,7 +18,7 @@ import {
 } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
-import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { Button } from "@/components/ui/button";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
@@ -276,7 +276,7 @@ function WorkQuietLine({
  * here. */
 function WorkEndedSession({ agent }: { agent: Agent }) {
 	const activityAt = useAgentActivityAt(agent);
-	const continuation = useConversationContinuation(agent);
+	const continuation = useRunningConversationPeers(agent)[0];
 	const select = useWorkViewStore((state) => state.select);
 	if (continuation) {
 		const { agentId, name } = continuation;

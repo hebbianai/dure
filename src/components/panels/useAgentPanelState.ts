@@ -5,7 +5,7 @@
 import { useCallback, useRef, useState } from "react";
 import { useAgentRuntimeLaunchSelectionHydration } from "@/components/panels/useAgentRuntimeLaunchSelectionHydration";
 import { useStructuredAgentRuntimeInvalidation } from "@/components/panels/useStructuredAgentRuntimeInvalidation";
-import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import {
@@ -362,7 +362,8 @@ export function useNativeAgentPanelState(agent: Agent) {
 				)
 			: false,
 	);
-	const continuation = useConversationContinuation(agent);
+	// The running Agent that continues this conversation, if any.
+	const continuation = useRunningConversationPeers(agent)[0];
 	return {
 		agentCwd,
 		terminalTitle,
