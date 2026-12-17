@@ -13,7 +13,10 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
-import { isConversationHeldElsewhere } from "@/lib/hmux/managed/managedCreateResolution";
+import {
+	isConversationHeldElsewhere,
+	ManagedCreateRejectedError,
+} from "@/lib/hmux/managed/managedCreateResolution";
 import { t } from "@/lib/i18n";
 import { type Conversation, listConversations } from "@/lib/ipc";
 import { startFreshManagedAgentPane } from "@/lib/sessions/managed/managedAgentFreshStart";
@@ -247,7 +250,12 @@ export function ManagedAgentRecoveryBar({
 	const refreshHost = async () => {
 		await runRecovery(async () => {
 			const result = await invokePaneAction(panelId, "refresh");
-			if (!result.ok) throw new Error(result.error.message);
+			if (!result.ok) {
+				throw new ManagedCreateRejectedError(
+					result.error.code,
+					result.error.message,
+				);
+			}
 			showToast(t("workspace.refresh.success"), { paneId: panelId });
 		});
 	};

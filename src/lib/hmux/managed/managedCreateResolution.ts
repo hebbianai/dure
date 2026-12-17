@@ -60,7 +60,7 @@ export class ManagedCreateRejectedError extends Error {
 }
 
 /** Hmux's refusal of a second writer: a live session holds the conversation. */
-const CONVERSATION_WRITER_CONFLICT_CODE =
+export const CONVERSATION_WRITER_CONFLICT_CODE =
 	"hmux_managed_conversation_writer_conflict";
 
 /** Whether a resume was refused because another live session holds the

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
+import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
 import { useStore } from "@/store";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
@@ -9,6 +10,7 @@ import {
 	useContinuationProofs,
 } from "./conversationContinuationProof";
 import { installConversationContinuationRuntime } from "./conversationContinuationRuntime";
+import { useContinuedConversations } from "./continuedConversations";
 
 const agentOn = (id: string, patch: Partial<Agent> = {}) =>
 	managedAgentFixture({
@@ -37,6 +39,7 @@ let stop: (() => void) | undefined;
 beforeEach(() => {
 	vi.useFakeTimers();
 	useContinuationProofs.setState({ proofs: {} });
+	useContinuedConversations.setState({ nextAgentIds: {} });
 	useStore.setState({
 		agents: [lead],
 		agentActivity: { lead: "exited" },
@@ -122,6 +125,49 @@ describe("installConversationContinuationRuntime", () => {
 		stop = installConversationContinuationRuntime(proves("conversation-1"));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(names()).toEqual(["ai quant lead (1)", "ai quant lead"]);
+	});
+
+	it("moves a Run's own name that its backend reports late, once", async () => {
+		const canonicalSpawn = {
+			schemaVersion: 1 as const,
+			backendProfileId: "local",
+			operationId: "operation-1",
+		};
+		const run = agentOn("lead", { name: "lead-auth", canonicalSpawn });
+		useStore.setState({ agents: [run] });
+		stop = installConversationContinuationRuntime(proves("conversation-1"));
+		useStore.setState({
+			agents: [
+				run,
+				{
+					...resumed,
+					name: "lead-auth",
+					nameSupplied: undefined,
+					canonicalSpawn: { ...canonicalSpawn, operationId: "operation-2" },
+				},
+			],
+			agentActivity: { lead: "exited", "claude-1": "waiting" },
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(names()).toEqual([undefined, undefined]);
+		useStore.setState((state) => ({
+			agents: state.agents.map((agent) =>
+				agent.id === "lead" ? { ...agent, nameSupplied: true } : agent,
+			),
+		}));
+		expect(useStore.getState().agents.map(chosenAgentTitle)).toEqual([
+			"lead-auth (1)",
+			"lead-auth",
+		]);
+		expect(useContinuedConversations.getState().nextAgentIds).toEqual({
+			lead: "claude-1",
+		});
+		// Any later change finds it done.
+		useStore.setState((state) => ({ agentActivity: { ...state.agentActivity } }));
+		expect(useStore.getState().agents.map(chosenAgentTitle)).toEqual([
+			"lead-auth (1)",
+			"lead-auth",
+		]);
 	});
 
 	it("moves nothing while the ended Agent's conversation is unproven", async () => {

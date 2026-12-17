@@ -85,53 +85,45 @@ describe("sharedConversations", () => {
 
 describe("withConversationNameMoved", () => {
 	const titles = (agents: readonly Agent[]) => agents.map(chosenAgentTitle);
+	const move = (
+		agents: readonly Agent[],
+		ended: string[],
+		continuing: string,
+		acted: Record<string, string> = {},
+	) => withConversationNameMoved(agents, new Set(ended), continuing, acted);
 
 	it("keeps the name a person gave, whatever --name a script passed", () => {
-		const moved = withConversationNameMoved(
-			[lead, resumed],
-			new Set(["lead"]),
-			"claude-1",
-		);
+		const moved = move([lead, resumed], ["lead"], "claude-1");
 		expect(titles(moved)).toEqual(["ai quant lead (1)", "ai quant lead"]);
 		// The registry name, worktree and session stay each Agent's own.
 		expect(moved.map(({ name }) => name)).toEqual(["lead", "claude-1"]);
 	});
 
-	it("moves nothing a second time, also after a restart", () => {
-		const moved = withConversationNameMoved(
-			[lead, resumed],
-			new Set(["lead"]),
-			"claude-1",
+	it("moves a name once: what a person calls the Agent afterwards stays", () => {
+		const moved = move([lead, resumed], ["lead"], "claude-1");
+		const acted = { lead: "claude-1" };
+		expect(move(moved, ["lead"], "claude-1", acted)).toBe(moved);
+		// They cleared the name to get the automatic title back.
+		const cleared = moved.map((agent) =>
+			agent.id === "claude-1" ? { ...agent, displayName: undefined } : agent,
 		);
-		expect(
-			withConversationNameMoved(moved, new Set(["lead"]), "claude-1"),
-		).toBe(moved);
+		expect(move(cleared, ["lead"], "claude-1", acted)).toBe(cleared);
 	});
 
-	it("tells two Agents apart that were started under one --name", () => {
+	it("tells two Agents apart that were started under one --name, before the backend says it was given", () => {
 		const first = onSession("first", { name: "lead-auth", nameSupplied: true });
-		const second = onSession("second", { name: "lead-auth", nameSupplied: true });
-		const moved = withConversationNameMoved(
-			[first, second],
-			new Set(["first"]),
-			"second",
-		);
+		const second = onSession("second", { name: "lead-auth" });
+		const moved = move([first, second], ["first"], "second");
 		expect(titles(moved)).toEqual(["lead-auth (1)", "lead-auth"]);
-		expect(
-			withConversationNameMoved(moved, new Set(["first"]), "second"),
-		).toBe(moved);
 	});
 
 	it("follows the conversation through more than one Agent", () => {
-		const once = withConversationNameMoved(
-			[lead, resumed],
-			new Set(["lead"]),
-			"claude-1",
-		);
-		const twice = withConversationNameMoved(
+		const once = move([lead, resumed], ["lead"], "claude-1");
+		const twice = move(
 			[...once, onSession("claude-2")],
-			new Set(["lead", "claude-1"]),
+			["lead", "claude-1"],
 			"claude-2",
+			{ lead: "claude-1" },
 		);
 		expect(titles(twice)).toEqual([
 			"ai quant lead (1)",
@@ -140,21 +132,36 @@ describe("withConversationNameMoved", () => {
 		]);
 	});
 
+	it("gives the name back when the first Agent goes on again", () => {
+		const once = move([lead, resumed], ["lead"], "claude-1");
+		const back = move(once, ["claude-1"], "lead", { lead: "claude-1" });
+		expect(titles(back)).toEqual(["ai quant lead", "ai quant lead (1)"]);
+	});
+
 	it("keeps a name the continuing Agent was given since", () => {
 		const agents = [lead, { ...resumed, displayName: "quant, take two" }];
-		expect(
-			withConversationNameMoved(agents, new Set(["lead"]), "claude-1"),
-		).toBe(agents);
+		expect(move(agents, ["lead"], "claude-1")).toBe(agents);
+	});
+
+	it("takes a person's own number for part of the name", () => {
+		const numbered = { ...lead, displayName: "release (2)" };
+		expect(titles(move([numbered, resumed], ["lead"], "claude-1"))).toEqual([
+			"release (2) (1)",
+			"release (2)",
+		]);
+	});
+
+	it("keeps a long name's number, which tells the two apart", () => {
+		const long = { ...lead, displayName: "q".repeat(120) };
+		const [ended, continuing] = titles(
+			move([long, resumed], ["lead"], "claude-1"),
+		);
+		expect(continuing).toBe("q".repeat(120));
+		expect(ended).toBe(`${"q".repeat(116)} (1)`);
 	});
 
 	it("has nothing to move when nobody named the ended Agent", () => {
 		const agents = [onSession("claude-resume-1a2b"), resumed];
-		expect(
-			withConversationNameMoved(
-				agents,
-				new Set(["claude-resume-1a2b"]),
-				"claude-1",
-			),
-		).toBe(agents);
+		expect(move(agents, ["claude-resume-1a2b"], "claude-1")).toBe(agents);
 	});
 });

@@ -288,10 +288,12 @@ function WorkContinuedNote({ agent }: { agent: Agent }) {
 /** In the composer's place once the session has ended: the end bar its pane
  * shows, so the two never disagree. */
 function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) {
+	const { recovery, signInRequired } = useWorkEndedRecovery(agent, paneId);
 	return (
 		<StructuredTerminalRecoveryStatus
 			error="session_exited"
-			attachRecovery={useWorkEndedRecovery(agent, paneId)}
+			attachRecovery={recovery}
+			signInRequired={signInRequired}
 		/>
 	);
 }
