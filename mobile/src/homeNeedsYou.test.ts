@@ -630,11 +630,13 @@ describe("the Needs you section on home", () => {
 
 	/** #2014: the person signs in again where the agent runs, so a server's
 	 * agent names the server; one on the computer keeps the computer's words,
-	 * and an exit that needs no sign-in reads the same on both. */
+	 * and an exit that needs no sign-in reads the same on both. The name is
+	 * kept whole with the letters joined to it, and nothing invisible rides
+	 * along in the text a person copies. */
 	it.each([
-		["en", "Exited at sign-in. Sign in again on Build box"],
-		["ko", "로그인 화면에서 종료됨. Build box에서 다시 로그인하세요"],
-	] as const)("names the server an agent signs in again on, in %s", (language, words) => {
+		["en", "Exited at sign-in. Sign in again on build-server-seoul-02", "build-server-seoul-02"],
+		["ko", "로그인 화면에서 종료됨. build-server-seoul-02에서 다시 로그인하세요", "build-server-seoul-02에서"],
+	] as const)("names the server an agent signs in again on, in %s", (language, words, whole) => {
 		saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language });
 		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
 		const onServer = (code: string): Partial<HubProbeSession> => ({
@@ -642,7 +644,7 @@ describe("the Needs you section on home", () => {
 			lifecycle: "exited",
 			terminal_epoch: "epoch-gone",
 			box_id: "build-box",
-			box_label: "Build box",
+			box_label: "build-server-seoul-02",
 			failure: exit(code),
 		});
 		try {
@@ -658,8 +660,17 @@ describe("the Needs you section on home", () => {
 			const ask = (id: string) =>
 				document.querySelector(`[data-needs-you="${id}"] .needs-you__ask`)?.textContent;
 			expect(ask("server-signed-out")).toBe(words);
+			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])
+				expect(ask("server-signed-out")).not.toContain(hidden);
+			const kept = (id: string) =>
+				[...document.querySelectorAll(`[data-needs-you="${id}"] .needs-you__whole`)].map(
+					(node) => node.textContent,
+				);
+			expect(kept("server-signed-out")).toEqual([whole]);
 			expect(ask("server-crashed")).toBe(t("home.needsYou.unexpectedExit"));
+			expect(kept("server-crashed")).toEqual([]);
 			expect(ask("signed-out")).toBe(t("home.needsYou.signInExit"));
+			expect(kept("signed-out")).toEqual([]);
 		} finally {
 			saveSettingsPreferences(DEFAULT_SETTINGS_PREFERENCES);
 		}
