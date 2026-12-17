@@ -5,7 +5,6 @@ import path from "node:path";
 import { sendTrackedMessage, readMessageTracking, queryTrackedMessage } from "../cli/lib/tracked-message.mjs";
 import { collectWait, parseWaitArguments } from "../cli/lib/wait-command.mjs";
 import { formatDelivery } from "../cli/lib/send-command.mjs";
-import { exitedTargetFailure, sessionExitedError } from "../cli/lib/send-target-exited.mjs";
 import { deferredWake, inboxReadWakeNotice } from "../cli/lib/deferred-wake.mjs";
 import { BACKEND_TRANSPORT_API_VERSION, BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { parseBackendProfiles } from "../cli/lib/backend-profiles.mjs";
@@ -208,23 +207,6 @@ test("an older backend's bare generation conflict still names the destination Se
   const request = vi.fn(async () => { throw new BackendTransportError("backend_transport_remote_error", { details: { code: "orchestration_generation_conflict", disposition: "terminal" } }); });
   const error = await sendTrackedMessage({ sessionId: "session", workspaceId: "workspace" }, "hello", { ...options, request }).catch((caught) => caught);
   expect(error.message).toBe("The message context of Session session is unavailable (orchestration_generation_conflict). Nothing was sent; check the target with dure ls --alive.");
-});
-
-test("an exited target names Agents with similar names and the live listing", () => {
-  const agent = (id, name, sessionId) => ({ id, name, project: "app", sessionId });
-  const target = agent("1", "android-release", "session-1");
-  const registry = { agents: [target, agent("2", "android-release-2", "session-2"), agent("3", "docs", "session-3"), agent("4", "ios-release", "session-4")] };
-  const error = sessionExitedError("session-1");
-  const failure = exitedTargetFailure(error, registry, target);
-  expect(failure).toMatchObject({ code: "dure_send_session_exited", sessionId: "session-1", deliveryState: "not_sent" });
-  expect(failure.message).toContain("app/android-release matched Session session-1, which has exited. Nothing was sent.");
-  expect(failure.message).toContain("app/android-release-2, app/ios-release");
-  expect(failure.message).not.toContain("docs");
-  expect(failure.message).toContain("dure ls --alive");
-  expect(exitedTargetFailure(error, registry, "session-1").message).toBe(
-    "Session session-1 has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive");
-  const other = new Error("other failure");
-  expect(exitedTargetFailure(other, registry, target)).toBe(other);
 });
 
 test("a deferred wake explains why no prompt was written, without implying a resend", () => {

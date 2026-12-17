@@ -8,7 +8,7 @@ import { createOrchestrationRequest, isOrchestrationResponse } from "./contracts
 import { orchestrationFailureDetail } from "./orchestration-failure.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-failure.mjs";
-import { sessionExitedError } from "./send-target-exited.mjs";
+import { sessionExitedError } from "./send-target-session.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
 

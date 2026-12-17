@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
-import { sessionExitedError } from "../cli/lib/send-target-exited.mjs";
+import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import {
   hmuxSession,
@@ -35,10 +35,13 @@ function agentRuntime(plan, session, current) {
       project: { projectId: plan.authority.projectId, rootPath: "/repo" } } };
 }
 
-/** A registry Agent `lead` whose registered Session answers input as
- * `predecessor` says, an hmux stub that knows the live successor, and an SSH
- * backend stub whose Agent projection names `current`. */
-function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false } = {}) {
+const HOST_REFUSED = "connect to Hmux Host failed: Connection refused (os error 61)";
+
+/** A registry Agent `lead` on `conversation-1`, beside `others`, whose
+ * registered Session answers input as `predecessor` says, an hmux stub that
+ * knows the live successor, and an SSH backend stub whose Agent projection
+ * names `current`. */
+function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = false, others = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "dure-send-successor-"));
   roots.push(root);
   const receipt = succeededNativeReceipt();
@@ -46,11 +49,15 @@ function fixture({ predecessor = "exited", current = SUCCESSOR, backendDown = fa
   const session = receipt.completed.find((stage) => stage.stage === "runtime_launch").evidence.session;
   const { sessionId, workspaceId, runnerPrincipal, runnerInstance, channelEpoch, hostInstanceId, terminalEpoch } = session;
   writeRegistry(root, [{ id: plan.agentId, name: "lead", displayName: "lead", project: "fixture", sessionId, kind: "pty",
+    conversationId: "conversation-1",
     runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", sessionId, workspaceId,
-      stopFence: { runnerPrincipal, runnerInstance, channelEpoch, hostInstanceId, terminalEpoch } } }]);
+      stopFence: { runnerPrincipal, runnerInstance, channelEpoch, hostInstanceId, terminalEpoch } } }, ...others]);
   const successor = hmuxSession(1, { session_id: SUCCESSOR, workspace_id: plan.workspaceId });
   const refusal = {
     exited: { code: "hmux_session_exited", message: "An exited Hmux session can only be inspected", deliveryState: "not_written" },
+    // A Host gone without recording an exit: its socket refuses the connection.
+    unreachable: { code: "hmux_endpoint_unavailable", message: HOST_REFUSED, deliveryState: "not_written" },
+    unreachableUnknown: { code: "hmux_endpoint_unavailable", message: HOST_REFUSED, deliveryState: "unknown" },
     draft: { code: "hmux_input_draft_pending", message: "Unsubmitted user input remains", deliveryState: "not_written" },
     unknown: { code: "hmux_session_exited", message: "Hmux session exited during input", deliveryState: "unknown" },
   }[predecessor];
@@ -107,11 +114,18 @@ if (args.includes("capabilities")) {
 
 const after = (args, flag) => args.slice(args.indexOf(flag));
 
-describe("dure send <name> after the registered Session exited", () => {
+/** What the refusal says about the registered Session `sessionId`. */
+const refusedSession = {
+  exited: (sessionId) => `fixture/lead matched Session ${sessionId}, which has exited. Nothing was sent.`,
+  unreachable: (sessionId) => `fixture/lead matched Session ${sessionId}, which can't be reached ` +
+    `through its Hmux Host (${HOST_REFUSED}). Nothing was sent.`,
+};
+
+describe.each(["exited", "unreachable"])("dure send <name> when the registered Session is %s", (predecessor) => {
   it.each([[[]], [["--no-enter", "--ignore-draft"]], [["--draft-wait", "4"]]])(
     "delivers to the Agent's current Session with the same options: %j",
     (options) => {
-      const f = fixture();
+      const f = fixture({ predecessor });
       const result = f.send(["hello", ...options, "--json"]);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: true,
@@ -134,20 +148,38 @@ describe("dure send <name> after the registered Session exited", () => {
     },
   );
 
-  it("names the exited registration when the backend names no other Session", () => {
-    const f = fixture();
-    const unmoved = fixture({ current: f.sessionId });
-    for (const [scenario, run] of [["unmoved", unmoved], ["backend down", fixture({ backendDown: true })]]) {
+  it("names the registration when the backend names no other Session", () => {
+    const f = fixture({ predecessor });
+    const unmoved = fixture({ predecessor, current: f.sessionId });
+    for (const [scenario, run] of [["unmoved", unmoved], ["backend down", fixture({ predecessor, backendDown: true })]]) {
       const result = run.send(["hello"]);
       expect(result.status, scenario).not.toBe(0);
       expect(result.stderr, scenario).toBe(
-        `fixture/lead matched Session ${run.sessionId}, which has exited. Nothing was sent.\n` +
+        `${refusedSession[predecessor](run.sessionId)}\n` +
         "Find a live Agent with: dure ls --alive\n");
       expect(run.inputs(), scenario).toHaveLength(1);
     }
     expect(unmoved.backendRequests()).toHaveLength(1);
   });
 
+  it("names an Agent the app's list records on the same conversation, before similar names", () => {
+    const agent = (id, name, conversationId) => ({ id: `agent-${id}`, name, displayName: name, project: "fixture",
+      sessionId: `session-${id}`, kind: "pty", ...(conversationId ? { conversationId } : {}) });
+    const f = fixture({ predecessor, backendDown: true, others: [
+      agent("continued", "claude-1", "conversation-1"), agent("named", "lead-2"), agent("other", "docs", "conversation-2")] });
+    const result = f.send(["hello", "--json"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toBe(`${refusedSession[predecessor](f.sessionId)}\n` +
+      "Agents with the same conversation: fixture/claude-1\n" +
+      "Agents with similar names: fixture/lead-2\n" +
+      "Find a live Agent with: dure ls --alive\n");
+    expect(JSON.parse(result.stdout).error).toMatchObject({
+      code: `dure_send_session_${predecessor}`, deliveryState: "not_sent" });
+    expect(f.inputs()).toHaveLength(1);
+  });
+});
+
+describe("dure send <name> when its registered Session takes input or refuses it otherwise", () => {
   it("never asks the backend while the registered Session is live", () => {
     const f = fixture({ predecessor: "live" });
     const result = f.send(["hello", "--json"]);
@@ -158,13 +190,58 @@ describe("dure send <name> after the registered Session exited", () => {
     expect(f.backendRequests()).toEqual([]);
   });
 
-  it.each(["draft", "unknown"])("keeps a %s refusal on the registered Session", (predecessor) => {
+  it.each(["draft", "unknown", "unreachableUnknown"])("keeps a %s refusal on the registered Session", (predecessor) => {
     const f = fixture({ predecessor });
     const result = f.send(["hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).not.toContain("now runs in Session");
     expect(f.inputs()).toHaveLength(1);
     expect(f.backendRequests()).toEqual([]);
+  });
+});
+
+describe("sessionUnavailableFailure", () => {
+  const agent = (id, name, sessionId, conversationId) => ({ id, name, project: "app", sessionId, ...(conversationId ? { conversationId } : {}) });
+  const target = agent("1", "android-release", "session-1");
+  const registry = { agents: [target, agent("2", "android-release-2", "session-2"), agent("3", "docs", "session-3"), agent("4", "ios-release", "session-4")] };
+
+  it("names Agents with similar names and the live listing", () => {
+    const error = sessionExitedError("session-1");
+    const failure = sessionUnavailableFailure(error, registry, target);
+    expect(failure).toMatchObject({ code: "dure_send_session_exited", sessionId: "session-1", deliveryState: "not_sent" });
+    expect(failure.message).toBe("app/android-release matched Session session-1, which has exited. Nothing was sent.\n" +
+      "Agents with similar names: app/android-release-2, app/ios-release\nFind a live Agent with: dure ls --alive");
+    expect(sessionUnavailableFailure(error, registry, "session-1").message).toBe(
+      "Session session-1 has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive");
+    const other = new Error("other failure");
+    expect(sessionUnavailableFailure(other, registry, target)).toBe(other);
+  });
+
+  it("names a Session whose Host can't be reached without saying it exited", () => {
+    const error = hmuxSessionUnavailable("session-1", { code: "hmux_endpoint_unavailable", message: HOST_REFUSED, deliveryState: "not_written" });
+    const failure = sessionUnavailableFailure(error, registry, "session-1");
+    expect(failure).toMatchObject({ code: "dure_send_session_unreachable", sessionId: "session-1", deliveryState: "not_sent" });
+    expect(failure.message).toBe(`Session session-1 can't be reached through its Hmux Host (${HOST_REFUSED}). ` +
+      "Nothing was sent.\nFind a live Agent with: dure ls --alive");
+    expect(failure.message).not.toContain("exited");
+  });
+
+  it("names an Agent on the same conversation once, ahead of similar names", () => {
+    const own = { ...target, conversationId: "conversation-1" };
+    const continued = agent("5", "android-release-new", "session-5", "conversation-1");
+    const failure = sessionUnavailableFailure(sessionExitedError("session-1"), { agents: [own, continued, ...registry.agents.slice(1)] }, own);
+    expect(failure.message.split("\n").slice(1, 3)).toEqual([
+      "Agents with the same conversation: app/android-release-new",
+      "Agents with similar names: app/android-release-2, app/ios-release"]);
+  });
+
+  it.each([
+    ["Hmux's exit verdict", { code: "hmux_session_exited", deliveryState: "not_written" }, "dure_send_session_exited"],
+    ["a Host that can't be reached", { code: "hmux_endpoint_unavailable", deliveryState: "not_written" }, "dure_send_session_unreachable"],
+    ["a refusal that may have written", { code: "hmux_endpoint_unavailable", deliveryState: "unknown" }, undefined],
+    ["another refusal", { code: "hmux_input_draft_pending", deliveryState: "not_written" }, undefined],
+  ])("reads %s from Hmux", (_label, error, code) => {
+    expect(hmuxSessionUnavailable("session-1", { message: "detail", ...error })?.code).toBe(code);
   });
 });
 
