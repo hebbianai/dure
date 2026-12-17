@@ -7,8 +7,8 @@ use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
 use crate::timeline_bridge_test_support::{
-    ConversationService, conversation_fixture, newest_page, told_failure, turn_boundaries,
-    turn_ends,
+    ConversationService, conversation_fixture, newest_page, replace_runtime_during_a_turn,
+    session_starts, told_activity, told_failure, turn_boundaries, turn_ends,
 };
 
 const SESSION: &str = "f4be7e67-9d77-492b-9f6e-a0bc4bf968a1";
@@ -151,28 +151,40 @@ async fn attached() -> (
     PiTimelineBridge<crate::SqliteDomainStore>,
 ) {
     let (temporary, service, binding) = conversation_fixture("pi", SESSION).await;
-    let endpoint = temporary.path().join("pi.sock");
+    let (pi, bridge) = attached_as(&temporary, &service, &binding, "pi.sock").await;
+    (temporary, service, binding, pi, bridge)
+}
+
+/// A bridge that `binding`'s runtime attaches to a fake Pi listening on
+/// `socket`, in the conversation [`attached`] holds.
+async fn attached_as(
+    temporary: &TempDir,
+    service: &Arc<ConversationService>,
+    binding: &AgentInteractionBindingV1,
+    socket: &str,
+) -> (FakePi, PiTimelineBridge<crate::SqliteDomainStore>) {
+    let endpoint = temporary.path().join(socket);
     let transcript = temporary.path().join("session.jsonl");
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
-    let (client, _events) = PiSessionClient::connect(&endpoint, temporary.path(), &binding)
+    let (client, _events) = PiSessionClient::connect(&endpoint, temporary.path(), binding)
         .await
         .unwrap();
-    let journal = ProviderTimelineJournal::new(Arc::clone(&service), &binding)
+    let journal = ProviderTimelineJournal::new(Arc::clone(service), binding)
         .await
         .unwrap();
     let bridge = PiTimelineBridge {
         binding: binding.clone(),
         client,
-        service: Arc::clone(&service),
+        service: Arc::clone(service),
         journal,
         projection: Mutex::default(),
         established: AtomicBool::new(true),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     };
-    (temporary, service, binding, pi, bridge)
+    (pi, bridge)
 }
 
 async fn sync(bridge: &PiTimelineBridge<crate::SqliteDomainStore>) {
@@ -246,6 +258,41 @@ async fn a_failed_turn_is_the_conversations_error() {
         "pi-turn-entry-0"
     );
     assert_eq!(failed.item.item_id, page.rows.last().unwrap().item.item_id);
+}
+
+/// A Pi Chat agent whose session ended inside a turn reads waiting, not
+/// error, as soon as its relaunched runtime is up: the relaunch's session
+/// start follows the turn its replacement closed. Before, Pi started a
+/// conversation's session once, and the relaunch replayed that row, so the
+/// agent read error until its next turn. A repeated start from the same
+/// runtime adds no row.
+#[tokio::test]
+async fn a_relaunch_reads_waiting_once_pi_is_up_after_the_turn_it_closed() {
+    let (temporary, service, binding, _pi, bridge) = attached().await;
+    bridge.journal.start_session().await.unwrap();
+    let replacement = replace_runtime_during_a_turn(&service, &binding, "pi-relaunched").await;
+    let page = newest_page(&service, &replacement).await;
+    assert!(told_failure(&page).is_some(), "until Pi is back up");
+
+    let (_relaunched_pi, relaunched) =
+        attached_as(&temporary, &service, &replacement, "relaunched.sock").await;
+    relaunched.journal.start_session().await.unwrap();
+
+    let page = newest_page(&service, &replacement).await;
+    assert_eq!(
+        told_activity(&page),
+        json!({"activity": "waiting", "attention": "none"})
+    );
+    assert_eq!(turn_ends(&page), ["TurnFailed runtime_replaced"]);
+    assert_eq!(session_starts(&page), 2);
+    let (_reattached_pi, reattached) =
+        attached_as(&temporary, &service, &replacement, "reattached.sock").await;
+    reattached.journal.start_session().await.unwrap();
+    assert_eq!(
+        session_starts(&newest_page(&service, &replacement).await),
+        2,
+        "the same runtime starts its session once"
+    );
 }
 
 /// A turn someone stopped is canceled, not a failure to look at.
