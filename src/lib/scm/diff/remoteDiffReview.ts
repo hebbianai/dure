@@ -43,8 +43,19 @@ printf '@diff %s\\n' "$(wc -l < "$out")"
 cat "$out"
 `;
 
+/** Prints the root of the worktree holding `$1`, as `git rev-parse
+ * --show-toplevel` does locally, with the same hardened git the review runs. */
+const ROOT_SCRIPT = `${REMOTE_GIT_PRELUDE}${REMOTE_GIT_ROOT}printf '%s\\n' "$root"
+`;
+
 /** A full Git object id, SHA-1 or SHA-256. */
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** The command that prints the root of the worktree holding `path`, or
+ * fails when it is in none: whether a folder can be reviewed at all. */
+export function remoteWorktreeRootCommand(path: string): string {
+	return remoteGitScriptCommand("dure-diff-review-root", ROOT_SCRIPT, [path]);
+}
 
 /** The command that captures a review of the worktree holding `path`. */
 export function remoteReviewTargetCommand(path: string): string {

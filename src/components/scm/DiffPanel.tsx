@@ -60,7 +60,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
     defaultDiffFileTree,
     defaultDiffView,
     markdownReviewNotes,
-  } = useDiffPanelState(legacyAgentId);
+  } = useDiffPanelState(legacyAgentId, props.params.hostId);
   const target = useMemo(
     () => resolveDiffReviewTarget({ agentId: legacyAgentId, cwd: standaloneCwd }, legacyAgent),
     [legacyAgentId, standaloneCwd, legacyAgent],
@@ -271,53 +271,58 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 
   return (
     <div className="flex h-full flex-col bg-glass-pane">
-      <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
-        <GitCommitHorizontal className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="truncate font-mono text-xs text-muted-foreground">
-          {stat ? `${stat.baseRef} @ ${stat.mergeBase.slice(0, 8)} → ${revisionLabel}` : "…"}
-        </span>
-        <Titled title={resolvedWorktreePath || shownWorktreePath}>
-          <span
-            className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/70"
-            aria-label={resolvedWorktreePath || shownWorktreePath}
+      {/* A refused read leaves nothing for this line to name or toggle, and
+          the refusal carries its own Refresh: the line returns with the next
+          read that succeeds. */}
+      {readFailure === null && (
+        <div className="flex h-7 shrink-0 items-center gap-2 border-b px-2">
+          <GitCommitHorizontal className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate font-mono text-xs text-muted-foreground">
+            {stat ? `${stat.baseRef} @ ${stat.mergeBase.slice(0, 8)} → ${revisionLabel}` : "…"}
+          </span>
+          <Titled title={resolvedWorktreePath || shownWorktreePath}>
+            <span
+              className="min-w-0 truncate font-mono text-[10px] text-muted-foreground/70"
+              aria-label={resolvedWorktreePath || shownWorktreePath}
+            >
+              {resolvedWorktreePath}
+            </span>
+          </Titled>
+          {stat && (
+            <span className="ml-1 shrink-0 font-mono text-xs">
+              <span className="text-vcs-added">+{totals.added}</span>{" "}
+              <span className="text-vcs-deleted">−{totals.deleted}</span>
+              {totals.binary > 0 && (
+                <span className="text-muted-foreground"> · {totals.binary} BIN</span>
+              )}
+            </span>
+          )}
+          <IconButton
+            className="ml-auto size-5 rounded hover:bg-accent"
+            onClick={() => setDiffView((v) => (v === "inline" ? "split" : "inline"))}
+            title={diffView === "inline" ? t("panels.diff.sideBySideView") : t("panels.diff.inlineView")}
+            pressed={diffView === "split"}
           >
-            {resolvedWorktreePath}
-          </span>
-        </Titled>
-        {stat && (
-          <span className="ml-1 shrink-0 font-mono text-xs">
-            <span className="text-vcs-added">+{totals.added}</span>{" "}
-            <span className="text-vcs-deleted">−{totals.deleted}</span>
-            {totals.binary > 0 && (
-              <span className="text-muted-foreground"> · {totals.binary} BIN</span>
-            )}
-          </span>
-        )}
-        <IconButton
-          className="ml-auto size-5 rounded hover:bg-accent"
-          onClick={() => setDiffView((v) => (v === "inline" ? "split" : "inline"))}
-          title={diffView === "inline" ? t("panels.diff.sideBySideView") : t("panels.diff.inlineView")}
-          pressed={diffView === "split"}
-        >
-          {diffView === "inline" ? <Columns2 className="size-3.5" /> : <Rows2 className="size-3.5" />}
-        </IconButton>
-        <IconButton
-          className="size-5 rounded hover:bg-accent"
-          onClick={() => setShowFileList((v) => !v)}
-          title={showFileList ? t("panels.diff.fileList.hide") : t("panels.diff.fileList.show")}
-          pressed={showFileList}
-        >
-          {showFileList ? <PanelLeftClose className="size-3.5" /> : <PanelLeftOpen className="size-3.5" />}
-        </IconButton>
-        <IconButton
-          className="size-5 rounded hover:bg-accent"
-          onClick={refresh}
-          title={t("common.refresh")}
-          showTooltip={false}
-        >
-          {busy ? <DureLoader decorative /> : <RefreshCw className="size-3.5" />}
-        </IconButton>
-      </div>
+            {diffView === "inline" ? <Columns2 className="size-3.5" /> : <Rows2 className="size-3.5" />}
+          </IconButton>
+          <IconButton
+            className="size-5 rounded hover:bg-accent"
+            onClick={() => setShowFileList((v) => !v)}
+            title={showFileList ? t("panels.diff.fileList.hide") : t("panels.diff.fileList.show")}
+            pressed={showFileList}
+          >
+            {showFileList ? <PanelLeftClose className="size-3.5" /> : <PanelLeftOpen className="size-3.5" />}
+          </IconButton>
+          <IconButton
+            className="size-5 rounded hover:bg-accent"
+            onClick={refresh}
+            title={t("common.refresh")}
+            showTooltip={false}
+          >
+            {busy ? <DureLoader decorative /> : <RefreshCw className="size-3.5" />}
+          </IconButton>
+        </div>
+      )}
 
       {error && (
         <pre className="shrink-0 overflow-auto border-b px-3 py-2 font-mono text-[11px] whitespace-pre-wrap text-destructive">
