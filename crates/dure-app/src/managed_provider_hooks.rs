@@ -271,9 +271,9 @@ pub fn managed_hook_integration_v1(
                 // fails quietly: its usage text never reaches the terminal.
                 // The hook opens the inbox as the provider starts, since a
                 // resumed conversation fires no session-start hook. It runs
-                // apart from the provider, retrying for about a minute: a
-                // restart's Session is bound to its agent only after this
-                // launch has begun. It reads nothing typed for the provider,
+                // apart from the provider, retrying for a few minutes at
+                // most: a restart's Session is bound to its agent only after
+                // this launch has begun. It reads nothing typed for the provider,
                 // and the lifecycle's output, which carries the Session's
                 // capabilities, never reaches the terminal.
                 (false, Some(orchestration)) => format!(

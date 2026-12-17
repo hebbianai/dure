@@ -126,6 +126,14 @@ impl HmuxSessionInspection {
             .map(AgentRuntimeState::turn_completed_count)
     }
 
+    /// Whether the provider itself has reported its state from this process,
+    /// as a turn's start or end does, rather than the Host inferring it.
+    pub(crate) fn provider_reported(&self) -> bool {
+        self.agent_runtime_state
+            .as_ref()
+            .is_some_and(|state| state.source.as_deref() == Some("provider_event"))
+    }
+
     /// The Host's count of the changes to what it publishes about the agent.
     pub(crate) fn runtime_revision(&self) -> Option<&str> {
         self.agent_runtime_state
@@ -443,6 +451,11 @@ pub(crate) struct AgentRuntimeState {
     observed_through_output_seq: String,
     #[serde(default = "zero_u64_string")]
     turn_completed_count: String,
+    /// Who the Host learned this state from, as its token: `provider_event`
+    /// is the provider's own report from this process. Kept as a token like
+    /// `turn_failure`, so a source this backend does not know reads as none.
+    #[serde(default)]
+    source: Option<String>,
     pub(crate) lifecycle: AgentRuntimeLifecycle,
     pub(crate) activity: AgentRuntimeActivity,
     pub(crate) attention: AgentRuntimeAttention,
@@ -746,6 +759,23 @@ mod tests {
             host_instance_id: "host-instance-1",
             terminal_epoch: "terminal-epoch-1",
         }
+    }
+
+    #[test]
+    fn only_the_providers_own_report_counts_as_reported() {
+        let parsed = |value: serde_json::Value| {
+            serde_json::from_value::<HmuxSessionInspection>(value).unwrap()
+        };
+        assert!(parsed(inspection()).provider_reported());
+        let mut inferred = inspection();
+        inferred["agentRuntimeState"]["source"] = json!("process_lifecycle");
+        assert!(!parsed(inferred).provider_reported());
+        let mut unknown = inspection();
+        unknown["agentRuntimeState"]["source"] = json!("a_later_source");
+        assert!(!parsed(unknown).provider_reported());
+        let mut none = inspection();
+        none["agentRuntimeState"] = json!(null);
+        assert!(!parsed(none).provider_reported());
     }
 
     /// The managed class implies semantic idle observation, so a managed

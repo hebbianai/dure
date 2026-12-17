@@ -87,9 +87,10 @@ function runLifecycle(command, args, environment) {
   });
 }
 
-/** The waits between a launch's attempts to open its inbox, about a minute
- * in all: a restart's new Session is bound to its agent only after its launch
- * has started, so the first attempts can come too early. */
+/** The waits between a launch's attempts to open its inbox, 60.5 s in all;
+ * with each attempt capped at 25 s, a launch gives up within about four and a
+ * half minutes. A restart's new Session is bound to its agent only after its
+ * launch has started, so the first attempts can come too early. */
 const LAUNCH_RETRY_MS = Object.freeze([500, 1_000, 2_000, 4_000, 8_000, 15_000, 30_000]);
 const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -127,6 +128,9 @@ export async function enrollAntigravitySession(input, environment, run = runLife
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   if (process.argv[2] === "--enroll-launch") {
+    // Ctrl-C while agy starts is for agy: the inbox still opens. agy's exit
+    // still ends this process (hang-up), and the attempts are bounded.
+    process.on("SIGINT", () => {});
     // From the launcher, beside agy: no hook input, and none of the
     // lifecycle's output, which carries the Session's capabilities. Run by
     // hand, it says in one line when the inbox did not open.
