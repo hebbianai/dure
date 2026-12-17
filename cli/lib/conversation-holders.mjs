@@ -64,10 +64,13 @@ async function localSessions({ providerId, conversationId, backend, native: { co
  * older one; a session's own word, from Hmux on this computer, goes first.
  * `agents` are the Agents that have it and weren't removed, `complete` whether
  * that is all of them. `running` are the sessions that run it now, each with
- * the Agents bound to it. Nobody can answer for an Agent that ended before
- * anything recorded its conversation, such as one lost in a reboot:
- * `mayHaveIt(folder)` names those that worked `here`, in that folder, and
- * counts those `elsewhere`; `mayBe(agentId)` says whether one Agent is such. */
+ * the terminal Agents bound to it. `hmuxAnswered` is false when Hmux on this
+ * computer should know and didn't say.
+ *
+ * Nobody can answer for an Agent whose conversation nothing recorded and whose
+ * session doesn't say, such as one lost in a reboot. `mayHaveIt(folder)` names
+ * those that worked `here`, in that folder, and don't visibly run, and counts
+ * the `others`; `mayBe(agentId)` says whether one Agent is such. */
 export async function conversationHolders({ providerId, conversationId, backend, requestBackend, native }) {
   const recorded = await recordedAgents({ providerId, conversationId, backend, requestBackend });
   if (!recorded) return null;
@@ -75,40 +78,38 @@ export async function conversationHolders({ providerId, conversationId, backend,
   const said = (session) => session && sessions?.get(sessionKey(session));
   const agents = new Set(recorded.agents.filter(({ session }) => said(session)?.conversation !== "another")
     .map(({ agentId }) => agentId));
-  const observe = async (agentId) => {
+  /** The receipt and terminal of an Agent that runs on a terminal now. */
+  const onTerminal = async (agentId) => {
     const observed = await collectAgentRuntimeCommand({ args: ["get", agentId], resolveBackend: async () => backend, requestBackend });
     if (!observed.ok) throw Object.assign(new Error(observed.error.message), { code: observed.error.code });
-    return observed.result;
-  };
-  const removed = async (agentId) => {
-    const { state, closedBy } = await observe(agentId);
-    return state === "closed" && closedBy === "agent_removal";
+    const { state, receipt } = observed.result;
+    return state === "stable" && receipt.authority?.interactionProfile === "native_cli"
+      ? { receipt, terminal: receipt.authority.authority } : undefined;
   };
   const running = [];
   for (const session of sessions?.values() ?? []) {
     if (session.conversation !== "this") continue;
     const owners = [];
     for (const agentId of await sessionAgentIds({ sessionId: session.sessionId, backend, requestBackend }) ?? []) {
-      if (agents.has(agentId) || !await removed(agentId)) owners.push(agentId);
+      // A removed Agent, or one that moved into Chat, left its binding behind.
+      if (agents.has(agentId) || (await onTerminal(agentId))?.terminal.binding.sessionId === session.sessionId) owners.push(agentId);
     }
     for (const agentId of owners) agents.add(agentId);
     if (session.health === "healthy") running.push({ sessionId: session.sessionId, agentIds: owners });
   }
-  const unanswered = (session) => {
-    const answer = said(session);
-    return !answer || (answer.conversation === "unknown" && answer.health !== "healthy");
-  };
+  const unanswered = (session) => (said(session)?.conversation ?? "unknown") === "unknown";
+  const runs = (session) => said(session)?.health === "healthy";
   const mayHaveIt = async (folder) => {
     const { unrecorded } = await recordedAgents({ providerId, conversationId, folder, backend, requestBackend });
-    const ended = unrecorded.agents.filter(({ session }) => unanswered(session));
-    return { here: ended.filter(({ inFolder }) => inFolder).map(({ agentId }) => agentId),
-      elsewhere: ended.filter(({ inFolder }) => !inFolder).length };
+    const unknown = unrecorded.agents.filter(({ session }) => unanswered(session));
+    const here = unknown.filter(({ session, inFolder }) => inFolder && !runs(session)).map(({ agentId }) => agentId);
+    return { here, others: unknown.length - here.length };
   };
   const mayBe = async (agentId) => {
-    const receipt = (await observe(agentId)).receipt;
-    const terminal = receipt?.authority?.interactionProfile === "native_cli" ? receipt.authority.authority : undefined;
-    return receipt?.providerId === providerId && terminal !== undefined && !receipt.providerConversationRef &&
-      unanswered({ sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId });
+    const { receipt, terminal } = await onTerminal(agentId) ?? {};
+    const session = terminal && { sessionId: terminal.binding.sessionId, workspaceId: terminal.runtimeWorkspaceId };
+    return receipt?.providerId === providerId && !receipt.providerConversationRef && unanswered(session) && !runs(session);
   };
-  return { agents: [...agents], complete: recorded.complete, running, mayHaveIt, mayBe };
+  return { agents: [...agents], complete: recorded.complete, running, mayHaveIt, mayBe,
+    hmuxAnswered: sessions !== null || backend.profile.transport?.kind !== "local" };
 }

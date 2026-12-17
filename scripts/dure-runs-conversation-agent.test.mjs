@@ -60,7 +60,10 @@ function fixture({ health = "exited", ran = "this", holders = ["lead"], sessions
         if (removed.includes(request.body.agentId)) return { result: { schemaVersion: 1, state: "closed", stage: "stopped",
           agentId: request.body.agentId, closedBy: "agent_removal", operationId: "close-1",
           source: { selectionRevision: 1, interactionProfile: "native_cli" }, projectionContext: runtime.projectionContext } };
-        return { result: JSON.parse(JSON.stringify(observed()).replaceAll('"lead"', JSON.stringify(request.body.agentId))) };
+        const { agentId } = request.body;
+        const bound = sessions.find((session) => session.agentId === agentId)?.sessionId ?? "session-1";
+        return { result: agentId === "lead" ? observed() : JSON.parse(JSON.stringify(observed())
+          .replaceAll('"lead"', JSON.stringify(agentId)).replaceAll('"session-1"', JSON.stringify(bound))) };
       }
       case "provider_recovery.get": return { result: { schemaVersion: 1, profiles: [account],
         policy: { accounts: [{ name: "Second", profile: account }] } } };
@@ -192,8 +195,8 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     }
   });
 
-  it("names the switch for a Chat Agent that was not stopped", async () => {
-    const f = fixture({ current: (runtime) => ({ ...runtime, receipt: { ...runtime.receipt, authority: {
+  it("names the switch for a Chat Agent that was not stopped, and takes its own Hmux session for its own", async () => {
+    const f = fixture({ ran: "unknown", sessions: [{ sessionId: "relay-1", health: "healthy" }], current: (runtime) => ({ ...runtime, receipt: { ...runtime.receipt, authority: {
       interactionProfile: "structured_protocol", binding: { schemaVersion: 1, interactionSessionId: "chat-1", agentId: "lead",
         providerId: "claude", executionProfile: { kind: "provider_default" }, providerConversationRef: CONVERSATION,
         runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" }, timelineEpoch: "timeline-1",
@@ -201,6 +204,18 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const report = await f.resume("--account", "acc-2");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_chat_not_stopped" } });
     expect(formatRunsCommand(report)).toContain("Change its account: dure runs switch-account lead --account acc-2");
+    expect(result(await f.resume())).toMatchObject({ ok: true, state: "preview", agentId: "lead" });
+  });
+
+  it("does not take the terminal an Agent left for Chat as its conversation", async () => {
+    const f = fixture({ holders: [], current: (runtime) => ({ ...runtime, receipt: { ...runtime.receipt,
+      providerConversationRef: "conversation-9", authority: { interactionProfile: "structured_protocol", binding: { schemaVersion: 1,
+        interactionSessionId: "chat-1", agentId: "lead", providerId: "claude", executionProfile: { kind: "provider_default" },
+        providerConversationRef: "conversation-9", runtime: { runtimeGeneration: "runtime-1", providerEpoch: "provider-1" },
+        timelineEpoch: "timeline-1", bindingRevision: 1, historyComplete: true, createdAtMs: 1, updatedAtMs: 1 } } } }) });
+    expect(result(await f.resume("--agent", "lead", "--confirm-restart")))
+      .toMatchObject({ ok: false, error: { code: "conversation_agent_changed" } });
+    expect(f.changes()).toEqual([]);
   });
 
   it("answers a repeated Apply that the Agent already runs, and starts nothing again", async () => {
@@ -257,7 +272,8 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const f = fixture({ transport: { kind: "ssh" } });
     const report = await f.resume("--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "rehost_preview_local_only" } });
-    expect(result(report).error.message).toContain("Run dure runs resume lead on that host");
+    expect(result(report).error.message).toContain(
+      `Run this on that host: dure runs resume --conversation ${CONVERSATION} --provider claude --agent lead`);
     expect(f.changes()).toEqual([]);
   });
 
@@ -279,10 +295,7 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
     const report = await other.resume("--agent", "lead", "--confirm-restart");
     expect(result(report)).toMatchObject({ ok: false, error: { code: "conversation_session_running" } });
     expect(result(report).error.message).toContain("session-9");
-    const nobodys = fixture({ holders: [], ran: "another", sessions: [{ sessionId: "session-9", health: "healthy" }] });
-    expect(result(await nobodys.resume("--project", "project-1", "--confirm-restart")))
-      .toMatchObject({ ok: false, error: { code: "conversation_session_running" } });
-    expect([...other.changes(), ...nobodys.changes()]).toEqual([]);
+    expect(other.changes()).toEqual([]);
   });
 
   it.each([["--name", "other"], ["--project", "project-2"], ["--worktree", "/repo/.worktrees/other"], ["--path", "/other"]])(
@@ -357,6 +370,10 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
 
   it("takes the person's word for an Agent lost in a reboot before anything recorded its conversation", async () => {
     const f = fixture(notRecorded(undefined, { health: "stale_transport", ran: "unknown" }));
+    // It says that this is all it goes by, and never that the Agent has it.
+    const text = formatRunsCommand(await f.resume("--agent", "lead"));
+    expect(text).toContain("Nothing recorded which conversation it ran: this goes by your word that it was this one.");
+    expect(text).not.toContain("has this conversation");
     const report = await f.resume("--agent", "lead", "--confirm-restart");
     expect(result(report)).toMatchObject({ ok: true, state: "completed", agentId: "lead" });
     const started = f.native.find((argv) => argv[1] === "managed-rehost-start");

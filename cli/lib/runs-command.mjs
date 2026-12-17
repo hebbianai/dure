@@ -431,7 +431,7 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       execution: "refused", candidates: candidates(agentIds), error: { code, message } });
     let holders;
     // An ID no backend would take is refused below, as for a new Agent.
-    if (!opts.newAgent && isDureProviderConversationRefV1(opts.conversation)) {
+    if (isDureProviderConversationRefV1(opts.conversation)) {
       try {
         holders = await conversationHolders({ ...asked, backend, requestBackend, native });
       } catch (error) {
@@ -442,17 +442,20 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     // The Apply of a preview that found none, and any request with a retry key,
     // is for one new Agent. It starts only while no other Agent has the
     // conversation, so a retry never continues or starts something else.
-    const oneNewAgent = Boolean(holders) && (opts.agent === NO_AGENT || opts.idempotencyKey !== undefined);
+    const oneNewAgent = Boolean(opts.newAgent) ||
+      Boolean(holders) && (opts.agent === NO_AGENT || opts.idempotencyKey !== undefined);
     // An older backend can't say who has it, but the app's Agent list may.
     const listed = holders !== null ? [] : loadRegistry().agents.filter((agent) =>
       agent.conversationId === opts.conversation && agent.provider === opts.provider).map((agent) => agent.id);
     let holder;
+    let claimed = false;
     if (opts.agent !== undefined && !oneNewAgent) {
       if (!holders && !listed.includes(opts.agent)) return refuse("conversation_agent_changed", "This backend can't say " +
         "which Agent has this conversation. Nothing was started. Preview again.");
       // Naming an Agent chooses among several, and says whose conversation it
       // is when nothing else can.
-      if (holders && !holders.agents.includes(opts.agent) && (holders.agents.length > 0 || !await holders.mayBe(opts.agent))) {
+      claimed = Boolean(holders) && !holders.agents.includes(opts.agent);
+      if (claimed && (holders.agents.length > 0 || !await holders.mayBe(opts.agent))) {
         return refuse("conversation_agent_changed", `${opts.agent} doesn't have this conversation any more. Nothing was ` +
           "started. Preview again.", holders.agents);
       }
@@ -467,17 +470,12 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     // Local paths resolve from here; an SSH backend resolves its own absolute paths.
     const folder = (path) => path === undefined || remote ? path : resolvePath(currentDirectory(), path);
     if (holder) {
-      return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined,
+      return report(await collectConversationAgentResume({ ...asked, ...chosenBackend, retry: opts.agent !== undefined, claimed,
         agent: withSelector(loadRegistry(), { agentId: holder }),
         runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder))
           .map(({ sessionId }) => sessionId),
         asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
         account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend, native, wait }));
-    }
-    if (holders?.agents.length === 0 && holders.running.length > 0) {
-      return refuse("conversation_session_running", "A session here still runs this conversation " +
-        `(${holders.running.map(({ sessionId }) => sessionId).join(", ")}) and no Agent here has it, so nothing was started. ` +
-        "See dure ls, or run this again after it exits.");
     }
     if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",
@@ -485,14 +483,17 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     }
     const worktreePath = folder(opts.worktree);
     const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");
+    const agentLookup = opts.newAgent ? "not_asked" : holders === null ? "unsupported"
+      : holders?.hmuxAnswered === false ? "unanswered" : "none";
     // Said on stderr too, as a script reads no preview.
-    if (holders === null) errorOutput(UNKNOWN_HOLDER);
+    if (UNKNOWN_HOLDER[agentLookup]) errorOutput(UNKNOWN_HOLDER[agentLookup]);
     return report(await collectRunConversationResume({
-      ...asked, ...chosenBackend, agentLookup: holders === null ? "unsupported" : holders ? "none" : "not_asked",
-      heldBy: candidates(holders?.agents ?? listed), mayHaveIt: holders && (async (place) => {
-        const { here, elsewhere } = await holders.mayHaveIt(place);
-        return { here: candidates(here), elsewhere };
-      }),
+      ...asked, ...chosenBackend, agentLookup, running: holders?.running ?? [],
+      heldBy: opts.newAgent ? [] : candidates(holders?.agents ?? listed),
+      mayHaveIt: !opts.newAgent && holders ? async (place) => {
+        const { here, others } = await holders.mayHaveIt(place);
+        return { here: candidates(here), others };
+      } : undefined,
       projectId: opts.project, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,

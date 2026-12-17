@@ -1,14 +1,14 @@
-//! Which managed sessions here run, or last ran, one exact provider
+//! Which sessions here run, or last ran, one exact provider
 //! conversation. A live Host says which one it runs, and an exited session's
 //! record keeps the one its Host verified last. A Host that died with its
 //! provider left nothing to say, so that session is reported as unknown.
 
 use crate::{
-    LocalSessionCatalog, ProviderConversationIdentityDescriptor, SessionClass, SessionDescriptor,
-    SessionHealth, SessionSelector, inspect_local_sessions,
+    LocalSessionCatalog, ProviderConversationIdentityDescriptor, SessionDescriptor, SessionHealth,
+    SessionSelector, inspect_local_sessions,
 };
 use serde::Serialize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -27,8 +27,8 @@ pub struct ConversationSession {
     pub conversation: SessionConversationMatch,
 }
 
-/// Every managed session of `provider_id` in `descriptors`, with what is known
-/// of its conversation. A live Host not reached within `total_budget` is
+/// Every session of `provider_id` in `descriptors`, with what is known of its
+/// conversation. A Host or a record not reached within `total_budget` is
 /// unknown too, so a caller never reads its silence as another conversation.
 #[must_use]
 pub fn sessions_of_conversation(
@@ -41,15 +41,16 @@ pub fn sessions_of_conversation(
 ) -> Vec<ConversationSession> {
     let candidates = descriptors
         .into_iter()
-        .filter(|session| {
-            session.session_class == SessionClass::Managed && session.provider_id == provider_id
-        })
+        .filter(|session| session.provider_id == provider_id)
         .collect();
+    let started = Instant::now();
     inspect_local_sessions(catalog, candidates, maximum_workers, total_budget)
         .into_iter()
         .map(|inspection| {
             let identity = if inspection.health == SessionHealth::Exited {
-                exited_conversation(catalog, &inspection.descriptor)
+                (started.elapsed() < total_budget)
+                    .then(|| exited_conversation(catalog, &inspection.descriptor))
+                    .flatten()
             } else {
                 inspection
                     .provider_conversation_identity

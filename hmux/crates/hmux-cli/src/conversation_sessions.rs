@@ -10,7 +10,7 @@ use hmux_client::{
 };
 use std::time::{Duration, Instant};
 
-pub(crate) const CONVERSATION_SESSIONS_CAPABILITY: &str = "conversation_sessions_v1";
+pub(crate) const CAPABILITY: &str = "conversation_sessions_v1";
 
 #[derive(Args, Debug)]
 pub(crate) struct ConversationSessionsArgs {
@@ -18,13 +18,13 @@ pub(crate) struct ConversationSessionsArgs {
     pub(crate) conversation_id: String,
     #[arg(long)]
     pub(crate) provider: String,
-    /// Total wall-clock budget shared by the census and the live Hosts. A Host
-    /// not reached inside it is reported as `unknown`.
+    /// Total wall-clock budget shared by the census, the live Hosts and the
+    /// records of exited ones. What it does not reach is reported as `unknown`.
     #[arg(long, default_value_t = 5_000, value_parser = clap::value_parser!(u64).range(0..=60_000))]
     pub(crate) probe_budget_ms: u64,
 }
 
-/// Answers for every managed session of the provider: `this` conversation,
+/// Answers for every session of the provider: `this` conversation,
 /// `another` one, or `unknown`, with its health.
 pub(crate) fn execute(
     args: ConversationSessionsArgs,

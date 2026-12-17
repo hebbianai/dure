@@ -55,15 +55,16 @@ export const conversationAgentArgs = ({ conversationId, providerId, agentId, acc
  * list names it; `asked` are the options only another Agent could follow.
  * `runningElsewhere` are the sessions that run the conversation now and aren't
  * this Agent's. With `retry` (the Apply that names this Agent) an Agent that
- * already runs as asked is the answer, not a refusal. */
+ * already runs as asked is the answer, not a refusal. `claimed` says that only
+ * the caller's word makes it this Agent's conversation. */
 export async function collectConversationAgentResume({
-  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, confirmRestart, backend, backendProfileId,
+  conversationId, providerId, agent, asked, account, runningElsewhere = [], retry = false, claimed = false, confirmRestart, backend, backendProfileId,
   requestBackend, native, wait = {},
 }) {
   const { agentId } = agent;
   const backendId = backend.profile.id;
   const base = { providerId, conversationId, agentId, ...(agent.selector ? { selector: agent.selector } : {}),
-    ...(backendProfileId ? { backendProfileId } : {}), keepsAgent: true, execution: "not_requested", continuation: {
+    ...(backendProfileId ? { backendProfileId } : {}), keepsAgent: true, ...(claimed ? { claimed } : {}), execution: "not_requested", continuation: {
       apply: [...conversationAgentArgs({ conversationId, providerId, agentId, account }),
         "--confirm-restart", "--backend", backendId, "--json"],
       status: ["runtime", "get", agentId, "--backend", backendId, "--json"],
@@ -85,8 +86,9 @@ export async function collectConversationAgentResume({
       "its own name, in its own folder. Nothing was started. Leave out --name and the folder options, or add --new-agent " +
       "to start another Agent on the conversation." });
   }
-  // Hmux may still hold a restart of this Agent whose session isn't its yet.
-  if (runningElsewhere.length > 0 && !continuation?.retained) {
+  // Hmux may still hold a restart of this Agent whose session isn't its yet,
+  // and a Chat Agent's own session is not bound as a terminal's is.
+  if (runningElsewhere.length > 0 && !continuation?.retained && continuation?.kind !== "runtime_recover") {
     return refuse({ code: "conversation_session_running", message: `Another session still runs this conversation ` +
       `(${runningElsewhere.join(", ")}), so nothing was started.` });
   }
@@ -100,9 +102,14 @@ export async function collectConversationAgentResume({
   // An Agent that is hibernated or between two runtimes moves once it runs.
   if (move && !move.ok) return refuse(move.error, planned.ok && continuation.kind ? ["resume"] : undefined);
   const moves = move !== undefined && move.state !== "unchanged";
-  if (!planned.ok && !(moves && BACKEND_DECIDES.has(planned.error.code))) {
+  if (!planned.ok && !(moves && !unrecorded && BACKEND_DECIDES.has(planned.error.code))) {
     const running = planned.error.code === "rehost_source_running";
     if (running && retry && !moves) return { ...base, moves, ok: true, state: "unchanged", execution: "not_needed" };
+    if (planned.error.code === "rehost_preview_local_only") {
+      return refuse({ ...planned.error, message: `${agentId}'s terminal runs on its backend's host, and only Hmux there can ` +
+        "restart it. Nothing was started. Run this on that host: " +
+        dureCommandLine(conversationAgentArgs({ conversationId, providerId, agentId, account })) });
+    }
     return refuse(planned.error, running ? switchInstead
       : planned.error.code === "rehost_source_unobserved" ? ["show"] : undefined);
   }
@@ -152,7 +159,9 @@ export function formatConversationAgentResume(report) {
   const { accountSwitch, recovery, next } = report;
   return withAgentId([
     `${report.providerId} conversation ${report.conversationId}: ${report.state}`,
-    `Agent: ${reference.name} has this conversation and keeps it`,
+    report.claimed
+      ? `Agent: ${reference.name}. Nothing recorded which conversation it ran: this goes by your word that it was this one.`
+      : `Agent: ${reference.name} has this conversation and keeps it`,
     ...(report.state === "preview" ? [
       sourceLine(report),
       `Apply gives the same Agent a new session on ${report.moves ? `account ${report.account}` : "its own account"}. ` +
