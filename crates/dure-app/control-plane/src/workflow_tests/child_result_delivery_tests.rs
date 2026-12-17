@@ -450,20 +450,9 @@ async fn a_terminal_child_is_inspected_again_only_once_the_host_pass_reads_it_ch
     assert_eq!(prompt_deliverer.requests().len(), 2);
 }
 
-#[tokio::test]
-async fn a_child_whose_parent_exited_is_not_reported() {
-    let (_root, state, _launcher, prompt_deliverer) =
-        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
-    prepare_exact_session_run(&state).await;
-    let (child, _repository) = spawn_linked_child(&state).await;
-    let authority = state
-        .store
-        .agent_checkpoint_binding_authority(&child.plan.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
-    let parent = json!({
+/// What the Host reports once the coordinator's Session has exited.
+fn exited_parent_session() -> Value {
+    json!({
         "schema_version": 1,
         "session_id": PARENT_SESSION,
         "workspace_id": PARENT_WORKSPACE,
@@ -477,13 +466,28 @@ async fn a_child_whose_parent_exited_is_not_reported() {
         "terminal_epoch": "coordinator-terminal",
         "output_seq": "4",
         "health": "exited",
-    });
+    })
+}
+
+#[tokio::test]
+async fn a_child_whose_parent_exited_is_not_reported() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
     fs::write(
         state
             .hmux_identity
             .discovery_root
             .join(format!("session-{PARENT_SESSION}.json")),
-        parent.to_string(),
+        exited_parent_session().to_string(),
     )
     .unwrap();
     let mut deliveries = ChildResultDeliveries::new(&state);
@@ -1663,24 +1667,7 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
     let (context, _) = prepare_exact_session_run(&state).await;
     // The fixture's coordinator runs in its terminal Session.
-    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
-    state
-        .store
-        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-            schema_version: 1,
-            agent_id: coordinator.clone(),
-            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
-            interaction_profile: AgentInteractionProfileV1::NativeCli,
-            execution_profile: AgentExecutionProfileV1::ProviderDefault,
-            permission_mode: ProviderPermissionModeV1::Default,
-            model: None,
-            effort: None,
-            revision: 1,
-            selected_by_operation_id: None,
-            updated_at_ms: 1,
-        })
-        .await
-        .unwrap();
+    let coordinator = manage_coordinator(&state).await;
     let (child, _repository) = spawn_child_linked_to(
         &state,
         json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
@@ -1716,6 +1703,573 @@ async fn a_parent_agent_moved_into_its_terminal_reads_outcomes_in_its_session_in
         .await
         .unwrap();
     assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+/// Gives the fixture's coordinator the runtime record of an Agent this
+/// backend manages.
+async fn manage_coordinator(state: &ServiceState) -> AgentIdV1 {
+    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
+    state
+        .store
+        .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
+            schema_version: 1,
+            agent_id: coordinator.clone(),
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    coordinator
+}
+
+/// The Session the fixture's coordinator ran in before it moved, by an
+/// account switch or a rehost, to [`PARENT_SESSION`].
+pub(super) const EARLIER_SESSION: &str = "coordinator-earlier-session";
+
+/// Records that the coordinator ran in [`EARLIER_SESSION`] and runs in
+/// [`PARENT_SESSION`] now, the way each committed runtime change does.
+pub(super) async fn coordinator_moved_session(state: &ServiceState) {
+    let coordinator = manage_coordinator(state).await;
+    let current = state
+        .store
+        .agent_checkpoint_binding_authority(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    for (step, session_id) in [(1, EARLIER_SESSION), (2, PARENT_SESSION)] {
+        let mut next = current.clone();
+        next.binding.session_id = session_id.into();
+        next.binding.binding_generation += step;
+        state
+            .store
+            .upsert_agent_checkpoint_binding_authority(&next)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_recorded_only_its_leads_session_reports_where_the_lead_runs_now() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let earlier = AgentSpawnParentV1 {
+        session_id: EARLIER_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    };
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    // The Message keeps the ID of the parent the Run recorded, so a backend
+    // that sent it before the lead moved doesn't send it again.
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &ChildParent::Session(earlier),
+        &format!("turn_completed:{}:1", authority.terminal_epoch),
+    );
+    assert_eq!(
+        parent_message(&state, &context, &id).await["common"]["title"],
+        "fix-12 finished a turn"
+    );
+    let wakes = prompt_deliverer.requests();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0].session.session_id, PARENT_SESSION);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_moved_lead_hears_what_an_old_run_does_next_not_what_it_did_weeks_ago() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    prepare_exact_session_run(&state).await;
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut pass = HostPass::default();
+    let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+    for _ in 0..2 {
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        assert!(prompt_deliverer.requests().is_empty());
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    }
+    report_child_at(
+        &state,
+        &authority,
+        "4",
+        "ready",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    coordinator_moved_session(&state).await;
+    prepare_exact_session_run(&state).await;
+    let lead = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    fs::write(&lead, exited_parent_session().to_string()).unwrap();
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut pass = HostPass::default();
+    let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+    for back in [false, true, true] {
+        if back {
+            let _ = fs::remove_file(&lead);
+            deliveries.minutes_later(31);
+        }
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+        host_pass_reads_child(&state, &mut pass, &authority, true).await;
+        assert!(prompt_deliverer.requests().is_empty(), "{back}");
+    }
+    report_child_at(
+        &state,
+        &authority,
+        "4",
+        "ready",
+        "waiting",
+        ("none", None),
+        "2",
+    );
+    host_pass_reads_child(&state, &mut pass, &authority, true).await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_moved_lead_hears_an_old_run_that_still_works_or_waits_for_someone() {
+    // What the Run shows when the control plane first reads it, and then.
+    for (first, then) in [
+        (
+            ("working", ("none", None), "0"),
+            ("waiting", ("none", None), "1"),
+        ),
+        (
+            ("working", ("approval_required", Some("approval-1")), "1"),
+            ("working", ("approval_required", Some("approval-1")), "1"),
+        ),
+    ] {
+        let (_root, state, _launcher, prompt_deliverer) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed])
+                .await;
+        coordinator_moved_session(&state).await;
+        prepare_exact_session_run(&state).await;
+        let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+        let (child, _repository) =
+            spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+        let authority = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut pass = HostPass::default();
+        let mut deliveries = ChildResultDeliveries::with_runs_from(&state, 1).await;
+        for (revision, (activity, attention, turns)) in [("3", first), ("4", then)] {
+            report_child_at(
+                &state, &authority, revision, "ready", activity, attention, turns,
+            );
+            host_pass_reads_child(&state, &mut pass, &authority, true).await;
+            child_result_delivery::tick(&state, &mut deliveries)
+                .await
+                .unwrap();
+        }
+        assert_eq!(prompt_deliverer.requests().len(), 1, "{first:?}");
+    }
+}
+
+/// A lead that heard of its child in its terminal, read it there or not, and
+/// moved into Chat before a new control plane started.
+struct MovedIntoChat {
+    _root: TempDir,
+    _repository: TempDir,
+    state: ServiceState,
+    child: AgentCheckpointBindingAuthorityV1,
+    binding: AgentInteractionBindingV1,
+    commands: Arc<RecordingCommands>,
+    deliveries: ChildResultDeliveries,
+}
+
+impl MovedIntoChat {
+    async fn after(read: bool) -> Self {
+        let (root, state, _launcher, prompt_deliverer) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed])
+                .await;
+        let coordinator = manage_coordinator(&state).await;
+        let (context, _) = prepare_exact_session_run(&state).await;
+        // The Run recorded only the Session its lead ran in.
+        let (child, repository) = spawn_linked_child(&state).await;
+        let child = state
+            .store
+            .agent_checkpoint_binding_authority(&child.plan.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+        report_child(&state, &child, "ready", "waiting", ("none", None), "1");
+        child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+            .await
+            .unwrap();
+        assert_eq!(prompt_deliverer.requests().len(), 1);
+        if read {
+            parent_reads_inbox(&state, &context, "read-before-chat").await;
+        }
+        let binding = move_child_to_chat(&state, &coordinator).await;
+        let commands = Arc::new(RecordingCommands::default());
+        state
+            .agent_conversation_runtimes
+            .register(binding.clone(), commands.clone())
+            .unwrap();
+        let deliveries = ChildResultDeliveries::new(&state);
+        Self {
+            _root: root,
+            _repository: repository,
+            state,
+            child,
+            binding,
+            commands,
+            deliveries,
+        }
+    }
+
+    /// What the conversation was given or holds, after another pass.
+    async fn hears(&mut self) -> Vec<String> {
+        child_result_delivery::tick(&self.state, &mut self.deliveries)
+            .await
+            .unwrap();
+        let queued = self
+            .state
+            .store
+            .read_queued_agent_turns(&self.binding.interaction_session_id, 0)
+            .await
+            .unwrap()
+            .inputs;
+        self.commands
+            .inputs()
+            .into_iter()
+            .chain(queued.into_iter().map(|input| input.preview))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_lead_that_moved_into_chat_hears_again_only_what_it_had_not_read() {
+    let mut read = MovedIntoChat::after(true).await;
+    let mut unread = MovedIntoChat::after(false).await;
+    for _ in 0..3 {
+        assert_eq!(read.hears().await, [""; 0]);
+        let heard = unread.hears().await;
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].contains("fix-12"), "{heard:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_dialog_over_a_turn_the_lead_read_in_its_terminal_stays_in_its_chat() {
+    let mut lead = MovedIntoChat::after(true).await;
+    assert_eq!(lead.hears().await, [""; 0]);
+    let path = lead
+        .state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{}.json", lead.child.binding.session_id));
+    report_child_at(
+        &lead.state,
+        &lead.child,
+        "4",
+        "ready",
+        "waiting",
+        ("input_required", Some("dialog-1")),
+        "1",
+    );
+    let mut report: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    report["agentRuntimeState"]["input_reason"] = json!("terminal_dialog");
+    fs::write(&path, report.to_string()).unwrap();
+    let mut pass = HostPass::default();
+    host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+    let first = lead.hears().await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    for _ in 0..6 {
+        host_pass_reads_child(&lead.state, &mut pass, &lead.child, true).await;
+        assert_eq!(lead.hears().await, first);
+    }
+}
+
+#[tokio::test]
+async fn a_session_two_agents_ran_in_names_no_lead() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    coordinator_moved_session(&state).await;
+    // Another Agent ran in the earlier Session too, so nobody can say which
+    // of them started the Run.
+    let coordinator = AgentIdV1::new("coordinator-1").unwrap();
+    let mut shared = state
+        .store
+        .agent_checkpoint_binding_authority(&coordinator)
+        .await
+        .unwrap()
+        .unwrap();
+    let other = AgentIdV1::new("other-lead").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: other.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: ProviderIdV1::new("provider.codex").unwrap(),
+            display_name: "Other lead".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    shared.binding.agent_id = other;
+    shared.binding.session_id = EARLIER_SESSION.into();
+    state
+        .store
+        .upsert_agent_checkpoint_binding_authority(&shared)
+        .await
+        .unwrap();
+    let mut exited = exited_parent_session();
+    exited["session_id"] = json!(EARLIER_SESSION);
+    fs::write(
+        state
+            .hmux_identity
+            .discovery_root
+            .join(format!("session-{EARLIER_SESSION}.json")),
+        exited.to_string(),
+    )
+    .unwrap();
+    let earlier = json!({ "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE });
+    let (child, _repository) = spawn_child_linked_to(&state, json!({ "parent": earlier })).await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+}
+
+/// The coordinator's one Message about the child's first finished turn, or
+/// none while it waits.
+async fn hears_the_first_turn(
+    state: &ServiceState,
+    deliveries: &mut ChildResultDeliveries,
+    prompt_deliverer: &FakePromptDeliverer,
+) -> usize {
+    child_result_delivery::tick(state, deliveries)
+        .await
+        .unwrap();
+    prompt_deliverer.requests().len()
+}
+
+/// `gone` is what the Host reports of the lead's Session meanwhile.
+async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    let (_, session) = prepare_exact_session_run(&state).await;
+    let parent = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    // Without a report of its own, the fixture's Host says the Session runs.
+    fs::write(&parent, gone.to_string()).unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+
+    // The lead is brought back. Nothing asks for it: the commit announces it.
+    fs::remove_file(&parent).unwrap();
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+    assert_eq!(
+        prompt_deliverer.requests()[0].session.session_id,
+        session["sessionId"]
+    );
+}
+
+#[tokio::test]
+async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
+    a_lead_hears_its_children_once_it_runs_again(exited_parent_session()).await;
+}
+
+#[tokio::test]
+async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_runs_again() {
+    let mut rebooted = exited_parent_session();
+    rebooted["lifecycle"] = json!("ready");
+    rebooted["health"] = json!("stale_transport");
+    a_lead_hears_its_children_once_it_runs_again(rebooted).await;
+}
+
+#[tokio::test]
+async fn a_lead_whose_host_missed_a_probe_hears_its_child_a_moment_later() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    prepare_exact_session_run(&state).await;
+    let lead = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    let mut busy = exited_parent_session();
+    busy["lifecycle"] = json!("ready");
+    busy["health"] = json!("unprobed");
+    fs::write(&lead, busy.to_string()).unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It stays silent for long, as after a reboot, and is brought back. The
+    // new Host misses a probe too, which starts the wait over.
+    for _ in 0..12 {
+        deliveries.minutes_later(31);
+        assert_eq!(
+            hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+            0
+        );
+    }
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It answers again. Nothing about its runtime changed, so nothing is
+    // announced: the next try has to come soon by itself.
+    fs::remove_file(&lead).unwrap();
+    deliveries.minutes_later(1);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_end_them() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": "coordinator-1" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+
+    // Another Agent's change is not this lead's.
+    let coordinator = manage_coordinator(&state).await;
+    crate::agent_runtime_changes::announce(&state, &child.plan.agent_id).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
 }
 
 /// A Chat lead in a long turn, with linked children.
@@ -2698,4 +3252,34 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
         .unwrap();
     assert_eq!(lead.queue(&state).await, queue);
     assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        Vec::new(),
+    )
+    .await;
+    let busy = BusyLead::start(&state, &["fix-1", "fix-2"]).await;
+    busy.provider.lack_steering();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let approval = ("approval_required", Some("approval-1"));
+    busy.report(&state, 0, "working", approval, "0");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(busy.queue(&state).await.len(), 1);
+
+    // The person stops the lead, and answers the child. It finishes that
+    // turn and takes up the next.
+    busy.lead.stop(&state).await;
+    for (activity, turns) in [("waiting", "1"), ("working", "1")] {
+        busy.report(&state, 0, activity, ("none", None), turns);
+        deliveries.minutes_later(6);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    assert_eq!(busy.queue(&state).await, []);
 }

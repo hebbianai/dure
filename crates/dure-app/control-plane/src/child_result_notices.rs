@@ -57,6 +57,11 @@ pub(crate) struct NoticeOutcome {
     /// The ID the outcome took alone, before notices were merged. An outcome
     /// an earlier backend delivered under it counts as heard.
     pub(crate) earlier_input_id: String,
+    /// The ID its Message took in the terminal the parent ran in before. One
+    /// the parent read there counts as heard.
+    pub(crate) terminal_message_id: String,
+    /// Its parent isn't told, and it counts as heard.
+    pub(crate) old_news: bool,
 }
 
 /// Applies the changes to the children's parts in the notice of `binding`'s
@@ -309,7 +314,7 @@ impl<'a> Notice<'a> {
             return Ok(());
         }
         let delivered_alone = match &outcome {
-            Some(outcome) => self.delivered_alone(&outcome.earlier_input_id).await?,
+            Some(outcome) => outcome.old_news || self.delivered_alone(outcome).await?,
             None => false,
         };
         let holder = self.waiting.clone().unwrap_or_else(|| self.next_id.clone());
@@ -569,12 +574,20 @@ impl<'a> Notice<'a> {
             .map_err(failed)
     }
 
-    /// Whether an earlier backend delivered the outcome on its own.
-    async fn delivered_alone(&self, earlier_input_id: &str) -> Result<bool, BackendDispatchError> {
-        let Ok(id) = AgentClientMessageIdV1::new(earlier_input_id) else {
-            return Ok(false);
-        };
-        Ok(self.input_state(&id).await? != InputState::Undelivered)
+    /// Whether the parent heard the outcome on its own: from an earlier
+    /// backend, or in its terminal before it moved into Chat. What it left
+    /// unread there it hears here.
+    async fn delivered_alone(&self, outcome: &NoticeOutcome) -> Result<bool, BackendDispatchError> {
+        if let Ok(id) = AgentClientMessageIdV1::new(&outcome.earlier_input_id)
+            && self.input_state(&id).await? != InputState::Undelivered
+        {
+            return Ok(true);
+        }
+        self.state
+            .store
+            .orchestration_message_read(&outcome.terminal_message_id)
+            .await
+            .map_err(|_| BackendDispatchError::from("child_result_message_unavailable"))
     }
 
     /// What a notice of the waiting parts of the children `include` names

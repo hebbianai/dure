@@ -1,6 +1,6 @@
 use super::child_result_delivery_tests::{
-    ChatConversation, PARENT_SESSION, PARENT_WORKSPACE, move_child_to_chat, report_child,
-    spawn_linked_child,
+    ChatConversation, EARLIER_SESSION, PARENT_SESSION, PARENT_WORKSPACE, coordinator_moved_session,
+    move_child_to_chat, report_child, spawn_child_linked_to, spawn_linked_child,
 };
 use super::*;
 use dure_app::{AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1};
@@ -488,4 +488,34 @@ async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_res
             state: AgentTimelineLifecycleStateV1::TurnFailed,
             detail: Some("runtime_replaced".into()),
         }));
+}
+
+#[tokio::test]
+async fn a_lead_finds_the_children_it_started_before_it_moved_to_another_session() {
+    let earlier =
+        json!({ "parent": { "sessionId": EARLIER_SESSION, "workspaceId": PARENT_WORKSPACE } });
+    let coordinator = json!({ "parentAgent": { "agentId": "coordinator-1" } });
+    // A Run of an older client recorded only the Session; a newer one the
+    // Agent, beside the Session it ran in then.
+    let mut both = earlier.clone();
+    both["parentAgent"] = coordinator["parentAgent"].clone();
+    for recorded in [earlier.clone(), both] {
+        let (_root, state, _launcher, _prompt_deliverer) =
+            fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+        coordinator_moved_session(&state).await;
+        let (child, _repository) = spawn_child_linked_to(&state, recorded.clone()).await;
+        // A terminal lead names the Session it runs in now, a Chat lead its
+        // Agent; each reads itself as the parent, as its client checks.
+        for asked in [parent_session(), coordinator.clone(), earlier.clone()] {
+            let listed = children(&state, asked.clone()).await.unwrap();
+            let runs = listed["runs"].as_array().unwrap();
+            assert_eq!(runs.len(), 1, "{recorded} {asked}");
+            assert_eq!(runs[0]["operationId"], json!(child.operation_id));
+            for (field, value) in asked.as_object().unwrap() {
+                assert_eq!(&runs[0][field], value, "{recorded}");
+            }
+        }
+        let other = json!({ "parent": { "sessionId": "another-session", "workspaceId": PARENT_WORKSPACE } });
+        assert_eq!(children(&state, other).await.unwrap()["runs"], json!([]));
+    }
 }

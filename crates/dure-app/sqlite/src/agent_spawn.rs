@@ -144,7 +144,8 @@ pub enum AgentSpawnListing<'a> {
     Selected(&'a str),
     /// Runs that recorded this exact Session as their parent.
     ChildrenOfSession(&'a AgentSpawnParentV1),
-    /// Runs that recorded this Agent as their parent.
+    /// Runs that recorded this Agent as their parent, or, without naming an
+    /// Agent, a Session that no Agent but this one and the Run's own ran in.
     ChildrenOfAgent(&'a AgentIdV1),
 }
 
@@ -174,7 +175,14 @@ pub(crate) async fn list_receipts(
                       OR json_extract(receipt_json, '$.plan.request.agentName') = ?2)
                  AND (?3 IS NULL OR (json_extract(receipt_json, '$.plan.request.parent.sessionId') = ?3
                       AND json_extract(receipt_json, '$.plan.request.parent.workspaceId') = ?4))
-                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5)
+                 AND (?5 IS NULL OR json_extract(receipt_json, '$.plan.request.parentAgent.agentId') = ?5
+                      OR (json_extract(receipt_json, '$.plan.request.parentAgent.agentId') IS NULL
+                          AND json_extract(receipt_json, '$.plan.request.parent.sessionId') IS NOT NULL
+                          AND ?5 = (SELECT CASE COUNT(*) WHEN 1 THEN MIN(history.agent_id) END
+                                    FROM agent_runtime_session_history AS history
+                                    WHERE history.session_id = json_extract(receipt_json, '$.plan.request.parent.sessionId')
+                                      AND history.runtime_workspace_id = json_extract(receipt_json, '$.plan.request.parent.workspaceId')
+                                      AND history.agent_id <> json_extract(receipt_json, '$.plan.agentId'))))
                ORDER BY operation_id LIMIT 65"#,
         )
         .bind(after.map(OperationIdV1::as_str))
