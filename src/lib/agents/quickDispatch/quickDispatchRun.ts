@@ -224,6 +224,14 @@ function quickDispatchFailureCode(cause: unknown): string {
 	return "quick_dispatch_failed";
 }
 
+function isPromptDeliveryUncertain(cause: unknown): boolean {
+	return (
+		typeof cause === "object" &&
+		cause !== null &&
+		(cause as { code?: unknown }).code === "agent_run_prompt_uncertain"
+	);
+}
+
 /** Same-intent spawn retries within one pipeline run. The idempotency key
  *  makes re-applying safe; the bound makes a permanently failing backend
  *  (e.g. a host that dies on every spawn, 2026-08-31) terminate in a
@@ -459,6 +467,7 @@ async function runIntent(
 				code: quickDispatchFailureCode(cause),
 				message: cause instanceof Error ? cause.message : String(cause),
 				atMs: deps.nowMs(),
+				...(isPromptDeliveryUncertain(cause) ? { doNotReplay: true as const } : {}),
 			});
 		} catch (journalCause) {
 			console.error(

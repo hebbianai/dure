@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	beginQuickDispatchIntent,
+	canRetryQuickDispatchFailure,
 	claimQuickDispatchStart,
 	completeQuickDispatchIntent,
 	failQuickDispatchIntent,
@@ -372,6 +373,40 @@ describe("quick-dispatch intent journal", () => {
 					resolvedSetupCommand: null,
 				}),
 			).toThrow();
+		});
+	});
+
+	describe("canRetryQuickDispatchFailure and doNotReplay persistence", () => {
+		it("round-trips doNotReplay failures and rejects retry for prompt-uncertain codes", () => {
+			const intent = beginQuickDispatchIntent(input);
+			failQuickDispatchIntent(intent.intentId, {
+				code: "agent_spawn_prompt_behind_workspace_trust",
+				message: "trust the folder in its terminal",
+				atMs: 123,
+				doNotReplay: true,
+			});
+			const [stored] = readQuickDispatchIntents();
+			expect(stored.failure).toEqual({
+				code: "agent_spawn_prompt_behind_workspace_trust",
+				message: "trust the folder in its terminal",
+				atMs: 123,
+				doNotReplay: true,
+			});
+			expect(canRetryQuickDispatchFailure(stored.failure)).toBe(false);
+			expect(
+				canRetryQuickDispatchFailure({
+					code: "agent_spawn_prompt_behind_workspace_trust",
+					message: "older persisted entry without flag",
+					atMs: 123,
+				}),
+			).toBe(false);
+			expect(
+				canRetryQuickDispatchFailure({
+					code: "agent_run_transport_failed",
+					message: "transient",
+					atMs: 123,
+				}),
+			).toBe(true);
 		});
 	});
 });
