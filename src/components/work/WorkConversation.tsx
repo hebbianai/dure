@@ -153,6 +153,7 @@ function WorkNativeConversation({
 	) : (
 		<>
 			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+			<ContinuedConversationNote agent={agent} />
 			{held}
 		</>
 	);
