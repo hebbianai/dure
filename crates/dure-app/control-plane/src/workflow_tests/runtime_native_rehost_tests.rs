@@ -5284,8 +5284,8 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
 #[tokio::test]
 async fn repair_required_writer_conflict_with_source_close_falls_through_to_replacement() {
     let agent_id = AgentIdV1::new("repair-with-source-close-agent").unwrap();
-    let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
-        vec![LaunchOutcome::Succeed],
+    let (root, mut state, launcher, _, _) = fixture_with_source_launch_authority(
+        vec![LaunchOutcome::Fail("fixture_retryable_launch_failed")],
         vec![DeliveryOutcome::Succeed],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::BypassApprovals,
@@ -5399,7 +5399,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
     );
     write_ready_hmux_session(&state, &live_session, "conversation-1");
 
-    let receipt = agent_runtime_transition_apply::apply(
+    let error = agent_runtime_transition_apply::apply(
         &state,
         "reopen-replacement-attempt-1",
         agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
@@ -5418,16 +5418,22 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
         },
     )
     .await
-    .expect("stopped-source RepairRequired must fall through to replacement::admit_replacement");
-    let receipt_json = serde_json::to_value(receipt).unwrap();
-    assert_eq!(receipt_json["selectionRevision"], 2);
+    .unwrap_err();
     assert_eq!(
-        receipt_json["transitionLineage"]["predecessorOperationId"],
-        repair_operation.as_str()
+        error.code, "fixture_retryable_launch_failed",
+        "stopped-source RepairRequired must fall through to replacement::admit_replacement and reach target launch: {error:?}"
     );
-    let replacement_op = receipt_json["transitionLineage"]["operationId"]
-        .as_str()
-        .expect("replacement transition receipt must carry transitionLineage.operationId");
+    assert_eq!(launcher.requests().len(), 1);
+    let replacement = state
+        .store
+        .active_agent_runtime_transition(&agent_id)
+        .await
+        .unwrap()
+        .expect("replacement transition must have been admitted");
+    assert_eq!(
+        replacement.predecessor_operation_id.as_ref(),
+        Some(&repair_operation)
+    );
     let prior = state
         .store
         .agent_runtime_transition(&repair_operation)
@@ -5436,11 +5442,8 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
         .unwrap();
     assert_eq!(prior.state, AgentRuntimeTransitionStateV1::Superseded);
     assert_eq!(
-        prior
-            .superseded_by_operation_id
-            .as_ref()
-            .map(OperationIdV1::as_str),
-        Some(replacement_op)
+        prior.superseded_by_operation_id.as_ref(),
+        Some(&replacement.intent.operation_id)
     );
 }
 
