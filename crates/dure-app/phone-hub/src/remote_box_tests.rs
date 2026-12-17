@@ -43,8 +43,22 @@ impl RemoteBoxes for OneRemoteBox {
     }
 }
 
+/// A host that lists [`REMOTE_BOX`]'s rows and nothing more: it opens no
+/// gateway and takes no paste.
+pub(crate) struct RowsOnly;
+
+impl RemoteBoxes for RowsOnly {
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<Vec<HubCatalogEntry>, String> {
+        rows_of(&host.id)
+    }
+
+    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+        Err("no gateway here".to_string())
+    }
+}
+
 /// This box, with no session of its own.
-struct NoSessions;
+pub(crate) struct NoSessions;
 
 impl LocalBox for NoSessions {
     fn catalog(&self) -> Result<LocalSessionCatalog, ClientError> {

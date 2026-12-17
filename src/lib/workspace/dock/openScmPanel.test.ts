@@ -11,6 +11,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
+import { terminalPaneHostId } from "@/lib/terminal/paneHostIdentity";
 
 vi.mock("@/lib/ipc/telemetry", () => ({ track: vi.fn() }));
 
@@ -105,7 +106,7 @@ describe("openSessionDiffPanel", () => {
 		openSessionDiffPanel(
 			desktopId,
 			"standalone-1",
-			"/repo/.worktrees/feature/subdir ",
+			{ cwd: "/repo/.worktrees/feature/subdir " },
 			"Codex",
 		);
 		const pane = api.activePanel!;
@@ -117,7 +118,25 @@ describe("openSessionDiffPanel", () => {
 			sessionId: "standalone-1",
 			reviewId: expect.stringMatching(/^review-/),
 		});
+		expect(pane.params).not.toHaveProperty("hostId");
+		expect(terminalPaneHostId(pane.params ?? {})).toBeUndefined();
 		expect(pane.group).not.toBe(api.getPanel("sibling")!.group);
+	});
+	it("names the SSH Host a remote session's review reads on, as the pane's owner", () => {
+		openSessionDiffPanel(
+			desktopId,
+			"standalone-ssh",
+			{ cwd: "/srv/work/src", hostId: "host-a" },
+			"Shell",
+		);
+		const pane = api.activePanel!;
+		expect(pane.params).toMatchObject({
+			cwd: "/srv/work/src",
+			hostId: "host-a",
+			sessionId: "standalone-ssh",
+		});
+		// The pane closes with its Host, as every pane that names one does.
+		expect(terminalPaneHostId(pane.params ?? {})).toBe("host-a");
 	});
 	it("retargets only when the user explicitly opens Diff again", () => {
 		const pane = api.addPanel({
@@ -130,7 +149,12 @@ describe("openSessionDiffPanel", () => {
 				preserved: true,
 			},
 		});
-		openSessionDiffPanel(desktopId, "standalone-1", "/repo/new", "Shell");
+		openSessionDiffPanel(
+			desktopId,
+			"standalone-1",
+			{ cwd: "/repo/new" },
+			"Shell",
+		);
 		expect(api.activePanel).toBe(pane);
 		expect(pane.params).toMatchObject({
 			cwd: "/repo/new",
@@ -143,7 +167,7 @@ describe("openSessionDiffPanel", () => {
 	});
 	it("does nothing without a captured working directory", () => {
 		const before = api.toJSON();
-		openSessionDiffPanel(desktopId, "standalone-1", "  ", "Shell");
+		openSessionDiffPanel(desktopId, "standalone-1", { cwd: "  " }, "Shell");
 		expect(api.toJSON()).toEqual(before);
 	});
 	it.each([null, "", 12, "agent-other"])(
@@ -160,7 +184,12 @@ describe("openSessionDiffPanel", () => {
 				},
 			});
 			const before = { ...pane.params };
-			openSessionDiffPanel(desktopId, "standalone-1", "/after", "Shell");
+			openSessionDiffPanel(
+				desktopId,
+				"standalone-1",
+				{ cwd: "/after" },
+				"Shell",
+			);
 			expect(api.activePanel?.id).toMatch(/^pane-/);
 			expect(api.activePanel).not.toBe(pane);
 			expect(pane.params).toEqual(before);
@@ -190,7 +219,7 @@ const targets = [
 		legacyId: "diff:session:target",
 		params: { sessionId: "target", cwd: "/repo", reviewId: "review-before" },
 		open: (spaceId = desktopId) =>
-			openSessionDiffPanel(spaceId, "target", "/repo", "Target"),
+			openSessionDiffPanel(spaceId, "target", { cwd: "/repo" }, "Target"),
 	},
 ] as const;
 

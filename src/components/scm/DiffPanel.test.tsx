@@ -214,13 +214,20 @@ describe("DiffPanel durable target", () => {
     // An unnamed refusal leads with our sentence; the backend's words follow.
     expect(alert.textContent).toContain(t("scm.gitRead.failed"));
     expect(alert.textContent).toContain("read denied");
-    expect(screen.getByLabelText("/repo/b")).toBeTruthy();
     expect(screen.queryByTestId("diff-editor")).toBeNull();
     expect(screen.queryByRole("button", { name: /b\.ts/ })).toBeNull();
+    // Nor does the branch line stay behind as a bare "…" with its toggles:
+    // the refusal carries the one Refresh, and the line returns with the
+    // next read that succeeds.
+    expect(screen.queryByLabelText("/repo/b")).toBeNull();
+    expect(screen.queryByText("…")).toBeNull();
+    expect(screen.getAllByRole("button", { name: t("common.refresh") })).toHaveLength(1);
     diffReviewSnapshot.mockResolvedValueOnce(snapshot("c"));
-    fireEvent.click(screen.getAllByRole("button", { name: t("common.refresh") })[0]);
+    fireEvent.click(screen.getByRole("button", { name: t("common.refresh") }));
     expect((await screen.findByTestId("diff-editor")).textContent).toContain("+c");
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("/repo/c")).toBeTruthy();
+    expect(screen.getByText(`c @ ${"c".repeat(8)} → ${"c".repeat(8)}`)).toBeTruthy();
   });
 
   it("names a folder that is not a repository without git's own words", async () => {
@@ -370,7 +377,7 @@ describe("DiffPanel durable target", () => {
   });
 });
 
-describe("DiffPanel on an SSH agent", () => {
+describe("DiffPanel on an SSH Host", () => {
   const base = "c".repeat(40);
   const head = "d".repeat(40);
   const patch = [
@@ -426,6 +433,39 @@ describe("DiffPanel on an SSH agent", () => {
     expect(agent).toMatchObject({ id: "agent-ssh" });
     expect(text).toContain("src/app.ts");
     expect(text).toContain("Keep the old name");
+  });
+
+  it("reads a standalone terminal's folder on its own Host, read-only", async () => {
+    render(
+      <DiffPanel
+        {...panelProps({
+          cwd: "/srv/work/feature/src",
+          hostId: "host-a",
+          sessionId: "shell-1",
+          reviewId: "review-ssh-standalone",
+        })}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "src/app.ts" }));
+    expect((await screen.findByTestId("diff-editor")).textContent).toContain("+new");
+    expect(sshExecOnce).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining(" dure-diff-review-target '/srv/work/feature/src'"),
+      "git_read",
+    );
+    expect(recordDiffReviewTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reviewId: "review-ssh-standalone",
+        sshHostId: "host-a",
+        sourceSessionId: "shell-1",
+        feedbackAgentId: undefined,
+      }),
+    );
+    expect(createDiffReviewTarget).not.toHaveBeenCalled();
+    expect(diffReviewSnapshot).not.toHaveBeenCalled();
+    // No Agent receives comments from a plain terminal's review.
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 
   it("says the Host could not be reached instead of an empty diff", async () => {

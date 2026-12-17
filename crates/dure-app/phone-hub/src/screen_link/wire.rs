@@ -39,6 +39,9 @@ pub const MAX_CHAT_ANSWER_BYTES: usize = MAX_CATALOG_BYTES;
 /// The kinds that are not a round trip. A round trip is served under its
 /// [`RoundTrip::PREFIX`](crate::roundtrip::RoundTrip::PREFIX).
 pub const REMOTE_ATTACH: &str = "remote-attach";
+/// A picture pasted into a terminal on a remote box (#1779): the screen
+/// reaches the box and the box saves it.
+pub const REMOTE_PASTE: &str = "remote-paste";
 pub const CHAT_REQUEST: &str = "chat-request";
 pub const CHAT_WATCH: &str = "chat-watch";
 /// A phone's answer to a server key that waits on the person.
@@ -186,6 +189,19 @@ pub struct RoundTripRequest<Q> {
 pub struct RemoteAttachRequest {
     pub host_id: String,
     pub writable: bool,
+    pub within_ms: u64,
+}
+
+/// A [`REMOTE_PASTE`] question: the box by its id in the screen's layout,
+/// the session as the phone named it, and the picture's header. The screen
+/// names the session's exact fence from the box's rows it keeps. The picture
+/// follows as one raw frame (`prompt_image::write_image`). The answer is one
+/// `SessionFileResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePasteRequest {
+    pub host_id: String,
+    pub target: crate::session_file::PasteTarget,
+    pub image: dure_hub_protocol::prompt_image::PromptImageHeader,
     pub within_ms: u64,
 }
 

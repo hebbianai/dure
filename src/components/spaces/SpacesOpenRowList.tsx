@@ -21,8 +21,10 @@ import {
 	leadWorkersFoldKey,
 	nestLeadWorkers,
 } from "@/lib/spaces/spacesHierarchy";
-import type { DiffReviewCapability } from "@/lib/scm/review/diffReviewCapability";
-import { localStandaloneDiffCwd } from "@/lib/scm/review/diffReviewCapability";
+import {
+	availableStandaloneDiff,
+	type DiffReviewCapability,
+} from "@/lib/scm/review/diffReviewCapability";
 import type {
 	SpacesGrouping,
 	SpacesVisibleField,
@@ -198,12 +200,7 @@ export function SpacesOpenRowList({
 					showSpaces={showSpaces}
 					canViewDiff={
 						space.kind === "agent" ||
-						(() => {
-							const cwd = localStandaloneDiffCwd(space);
-							return Boolean(
-								cwd && diffCapabilities.get(cwd)?.status === "available",
-							);
-						})()
+						availableStandaloneDiff(space, diffCapabilities) !== undefined
 					}
 					pickedRun={runs.get(space.key)}
 					isContextTarget={contextMenuKey === space.key}

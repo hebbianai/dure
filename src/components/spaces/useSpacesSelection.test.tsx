@@ -6,6 +6,8 @@ import type { MouseEvent } from "react";
 import { useSpacesSelection } from "@/components/spaces/useSpacesSelection";
 import type { SpaceRow } from "@/components/spaces/useSpaces";
 import { t } from "@/lib/i18n";
+import { standaloneDiffKey } from "@/lib/scm/review/diffReviewCapability";
+import { openSessionDiffPanel } from "@/lib/workspace/dock/openScmPanel";
 import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => {
@@ -327,5 +329,82 @@ describe("useSpacesSelection picking", () => {
       "c",
       "e",
     ]);
+  });
+});
+
+describe("useSpacesSelection standalone Diff", () => {
+  const remote = {
+    key: "pane-remote-shell",
+    desktopId: "desktop-1",
+    sessionId: "session-remote",
+    kind: "term",
+    cwd: "/srv/work/src",
+    hostId: "host-a",
+    title: "Shell",
+    managedPromotion: "hidden",
+  } as SpaceRow;
+
+  beforeEach(() => vi.clearAllMocks());
+
+  function selection(
+    diffCapabilities: Parameters<typeof useSpacesSelection>[0]["diffCapabilities"],
+    probeDiffCapability = vi.fn(),
+  ) {
+    return renderHook(() =>
+      useSpacesSelection({
+        spaces: [remote],
+        selectionOrder: [remote.key],
+        diffCapabilities,
+        probeDiffCapability,
+        onRequestAgentRemoval: vi.fn(),
+      }),
+    );
+  }
+
+  it("asks the terminal's Host about its folder when its menu opens", () => {
+    const probe = vi.fn();
+    const hook = selection(new Map(), probe);
+
+    act(() => hook.result.current.onContextMenuOpenChange(remote.key, true));
+
+    expect(probe).toHaveBeenCalledExactlyOnceWith({
+      cwd: "/srv/work/src",
+      hostId: "host-a",
+    });
+  });
+
+  it("opens the review on the terminal's Host once its folder can be read there", () => {
+    const hook = selection(
+      new Map([
+        [
+          standaloneDiffKey({ cwd: "/srv/work/src", hostId: "host-a" }),
+          { status: "available", worktreePath: "/srv/work" },
+        ],
+      ]),
+    );
+
+    hook.result.current.menuHandlers.onViewDiff(remote.key);
+
+    expect(openSessionDiffPanel).toHaveBeenCalledExactlyOnceWith(
+      "desktop-1",
+      "session-remote",
+      { cwd: "/srv/work/src", hostId: "host-a" },
+      "Shell",
+    );
+  });
+
+  it("does not open a remote review on a local answer for the same path", () => {
+    const hook = selection(
+      new Map([
+        [
+          standaloneDiffKey({ cwd: "/srv/work/src" }),
+          { status: "available", worktreePath: "/srv/work" },
+        ],
+      ]),
+    );
+
+    hook.result.current.menuHandlers.onViewDiff(remote.key);
+
+    expect(openSessionDiffPanel).not.toHaveBeenCalled();
   });
 });

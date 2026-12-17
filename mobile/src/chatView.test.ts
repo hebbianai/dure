@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import type { PromptPicture } from "./promptPictures";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
+import { relativeTime } from "./relativeTime";
 import type { ConversationImage, InboxMessage } from "./conversationEntryWire";
 import type {
   AgentPromptAnswer,
@@ -56,6 +57,7 @@ const TRANSCRIPT: ConversationTranscriptAnswer = {
 };
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+const MINUTE = 60_000;
 
 /** A send whose answer the test gives when it chooses. */
 function heldSend() {
@@ -1331,6 +1333,62 @@ describe("background work line", () => {
     controller?.setVisible(true);
     await flush();
     expect(container.querySelector<HTMLElement>(".chat__background")?.hidden ?? true).toBe(true);
+  });
+
+  /** The computer's clock when it answered, and the row times it sent. */
+  const COMPUTER_NOW = 1_793_600_000_000;
+  const stamped = (nowUnixMs: number | undefined) => ({
+    ...(nowUnixMs === undefined ? {} : { now_unix_ms: nowUnixMs }),
+    hub_conversation_version: 1,
+    outcome: "listed" as const,
+    items: [{ id: "b1", kind: "shell", label: "Watch CI", started_unix_ms: COMPUTER_NOW - 5 * MINUTE }],
+    ended: [
+      {
+        id: "a1",
+        kind: "subagent",
+        label: "Port the parser",
+        started_unix_ms: COMPUTER_NOW - 4 * MINUTE,
+        end: { outcome: "failed", ended_unix_ms: COMPUTER_NOW - 3 * MINUTE },
+      },
+    ],
+    counts: { subagents: 0, workflows: 0, shells: 1, monitors: 0 },
+  });
+  const whens = (container: HTMLElement) =>
+    [...container.querySelectorAll(".chat__background-when")].map((each) => each.textContent);
+  const onComputer = (elapsedMinutes: number) => [
+    t("chat.backgroundWork.runningFor", { elapsed: `${5 + elapsedMinutes}m` }),
+    t("chat.backgroundWork.failedAgo", {
+      age: relativeTime(COMPUTER_NOW - 3 * MINUTE, COMPUTER_NOW + elapsedMinutes * MINUTE),
+    }),
+  ];
+
+  for (const [clock, skew] of [
+    ["ahead of", 7 * MINUTE],
+    ["behind", -7 * MINUTE],
+  ] as const) {
+    it(`counts the times on the computer's clock with the phone's clock minutes ${clock} it`, async () => {
+      let phone = COMPUTER_NOW + skew;
+      const { container } = open({ backgroundWork: async () => stamped(COMPUTER_NOW), now: () => phone });
+      controller?.observe(working());
+      controller?.setVisible(true);
+      await flush();
+      await flush();
+      expect(whens(container)).toEqual(onComputer(0));
+      // Between asks the times go on with the phone's clock, from the computer's reading.
+      phone += 2 * MINUTE;
+      controller?.observe(working());
+      expect(whens(container)).toEqual(onComputer(2));
+    });
+  }
+
+  it("counts on the phone's own clock for a computer that does not send its clock", async () => {
+    const phone = COMPUTER_NOW + 7 * MINUTE;
+    const { container } = open({ backgroundWork: async () => stamped(undefined), now: () => phone });
+    controller?.observe(working());
+    controller?.setVisible(true);
+    await flush();
+    await flush();
+    expect(whens(container)).toEqual(onComputer(7));
   });
 
   it("hides the line again when the ask fails", async () => {
