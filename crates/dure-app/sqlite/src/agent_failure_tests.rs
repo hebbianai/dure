@@ -226,6 +226,44 @@ fn start_session(item_id: &str, created_at_ms: i64) -> AgentTimelineMutationV1 {
     AgentTimelineMutationV1::StartSession { item }
 }
 
+/// A launch starts its session once (#2084). A start the timeline already
+/// holds is that launch's replay: it adds nothing, even after a row another
+/// launch's start would follow, and whatever time it carries, which a launch
+/// that stamps its start when it is up gives each replay anew.
+#[tokio::test]
+async fn a_replayed_session_start_adds_nothing() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("replayed-start.sqlite")).await;
+    store
+        .apply_agent_provider_event(&provider_event(1, vec![start_session("ready-1", 120)]))
+        .await
+        .unwrap();
+    store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![session_lifecycle(
+                "provider-exited",
+                AgentTimelineLifecycleStateV1::SessionExited,
+                150,
+            )],
+        ))
+        .await
+        .unwrap();
+    let exited = tail(&store).await;
+
+    let replayed = store
+        .apply_agent_provider_event(&provider_event(3, vec![start_session("ready-1", 160)]))
+        .await
+        .unwrap();
+
+    assert!(!replayed.timeline_changed);
+    let page = tail(&store).await;
+    assert_eq!(
+        page.rows, exited.rows,
+        "the launch's exit stays its newest row"
+    );
+}
+
 /// A turn its runtime's replacement closed holds the conversation in error
 /// only until the replacement's session is ready (#1992), whether the provider
 /// it replaced recorded its exit or ended without a word (a killed Host). Either

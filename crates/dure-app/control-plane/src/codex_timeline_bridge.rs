@@ -30,6 +30,7 @@ use crate::codex_app_server_protocol::provider_catalog_from_model_list;
 use crate::json_rpc_socket_client::{
     JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming, JsonRpcSocketIncomingV1,
 };
+use crate::provider_timeline_journal::session_start;
 use crate::provider_turn_settings::ProviderTurnSettings;
 
 mod commands;
@@ -224,28 +225,13 @@ where
         Ok(())
     }
 
+    /// Records that Codex is up for this runtime ([`session_start`]), then
+    /// the models it offers.
     pub(crate) async fn record_session_ready(&self) -> Result<(), AgentProviderCommandErrorV1> {
-        // The logical session outlives replaceable empty Codex threads, so its
-        // lifecycle row must replay with identical identity and content.
         self.commit(
             "thread/ready",
             &json!({ "threadId": self.thread_id }),
-            vec![AgentTimelineMutationV1::Append {
-                item: AgentTimelineItemDraftV1 {
-                    item_id: timeline_item_id(
-                        "session-ready",
-                        self.binding.interaction_session_id.as_str(),
-                    )?,
-                    turn_id: None,
-                    client_message_id: None,
-                    provider_message_id: None,
-                    body: AgentTimelineItemBodyV1::Lifecycle {
-                        state: AgentTimelineLifecycleStateV1::SessionReady,
-                        detail: None,
-                    },
-                    created_at_ms: self.binding.created_at_ms,
-                },
-            }],
+            vec![session_start(&self.binding.runtime)?],
         )
         .await?;
 
@@ -585,13 +571,112 @@ fn now_ms() -> Result<i64, AgentProviderCommandErrorV1> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use dure_app::{AgentTimelineCursorV1, AgentTimelineEpochV1, ProviderPermissionModeV1};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::UnixListener;
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
-    use crate::timeline_bridge_test_support::{conversation_fixture, newest_page};
+    use crate::timeline_bridge_test_support::{
+        conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
+        told_activity, told_failure, turn_ends,
+    };
+
+    /// A bridge `binding`'s runtime attaches to a Codex app server on
+    /// `socket_path` that refuses every request, as one with no model list
+    /// does. Its incoming half and server stay alive as long as the bridge.
+    async fn refusing_codex(
+        socket_path: &Path,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        binding: &AgentInteractionBindingV1,
+    ) -> (
+        CodexTimelineBridge<crate::SqliteDomainStore>,
+        JsonRpcSocketIncoming,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = UnixListener::bind(socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                let Message::Text(source) = message else {
+                    continue;
+                };
+                let request: Value = serde_json::from_str(&source).unwrap();
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let reply = json!({
+                    "id": id,
+                    "error": { "code": -32601, "message": "method unavailable" },
+                });
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let bridge = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            None,
+            ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+            Arc::clone(service),
+        )
+        .await
+        .unwrap();
+        (bridge, incoming, server)
+    }
+
+    /// A Codex Chat agent whose session ended inside a turn reads waiting,
+    /// not error, as soon as its relaunched runtime is up: the relaunch's
+    /// session start follows the turn its replacement closed. Before, Codex
+    /// started a conversation's session once, and the relaunch replayed that
+    /// row, so the agent read error until its next turn. A repeated start
+    /// from the same runtime adds no row.
+    #[tokio::test]
+    async fn a_relaunch_reads_waiting_once_codex_is_up_after_the_turn_it_closed() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let (first, _first_incoming, _first_server) =
+            refusing_codex(&temporary.path().join("first.sock"), &service, &binding).await;
+        first.record_session_ready().await.unwrap();
+        let replacement =
+            replace_runtime_during_a_turn(&service, &binding, "codex-relaunched").await;
+        let page = newest_page(&service, &replacement).await;
+        assert!(told_failure(&page).is_some(), "until Codex is back up");
+
+        let (relaunched, _incoming, _server) = refusing_codex(
+            &temporary.path().join("relaunched.sock"),
+            &service,
+            &replacement,
+        )
+        .await;
+        relaunched.record_session_ready().await.unwrap();
+
+        let page = newest_page(&service, &replacement).await;
+        assert_eq!(
+            told_activity(&page),
+            json!({"activity": "waiting", "attention": "none"})
+        );
+        assert_eq!(turn_ends(&page), ["TurnFailed runtime_replaced"]);
+        assert_eq!(session_starts(&page), 2);
+        let (reattached, _reattached_incoming, _reattached_server) = refusing_codex(
+            &temporary.path().join("reattached.sock"),
+            &service,
+            &replacement,
+        )
+        .await;
+        reattached.record_session_ready().await.unwrap();
+        assert_eq!(
+            session_starts(&newest_page(&service, &replacement).await),
+            2,
+            "the same runtime starts its session once"
+        );
+    }
 
     #[tokio::test]
     async fn large_history_and_runtime_catalog_commit_through_the_bounded_event_contract() {

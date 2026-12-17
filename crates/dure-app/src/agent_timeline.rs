@@ -932,7 +932,9 @@ pub enum AgentTimelineMutationV1 {
     /// `item`, a `SessionReady` lifecycle row, unless the timeline already
     /// reads as running: its newest session lifecycle row is `SessionReady`.
     /// A runtime that learns it is up from more than one event then starts
-    /// the session once per launch, from whichever event comes first.
+    /// the session once per launch, from whichever event comes first. A
+    /// launch names its start with an item ID of its own, so a start the
+    /// timeline already holds is that launch's replay and adds nothing.
     StartSession {
         item: AgentTimelineItemDraftV1,
     },

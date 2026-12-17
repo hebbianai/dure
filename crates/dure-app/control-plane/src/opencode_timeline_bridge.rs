@@ -171,18 +171,7 @@ impl<S: AgentTimelineStore + 'static> OpenCodeTimelineBridge<S> {
         self.journal.append_once(window.items).await?;
         self.journal.settle_history().await?;
         self.sync_pending(&mut projection).await?;
-        self.journal
-            .append_once(vec![item(
-                &format!("session-ready:{}", self.session.as_str()),
-                None,
-                None,
-                AgentTimelineItemBodyV1::Lifecycle {
-                    state: AgentTimelineLifecycleStateV1::SessionReady,
-                    detail: None,
-                },
-                self.binding.created_at_ms,
-            )?])
-            .await?;
+        self.journal.start_session().await?;
         // Catalog discovery cannot revoke an otherwise attached conversation.
         if let Ok(catalog) = self.client.catalog().await {
             if let Ok(item) = item(
