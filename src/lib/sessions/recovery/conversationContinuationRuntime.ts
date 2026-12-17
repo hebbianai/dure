@@ -1,8 +1,10 @@
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import {
 	continuingAgents,
+	conversationNameMove,
 	sharedConversations,
 	withConversationNameMoved,
+	withViewCarried,
 } from "@/lib/sessions/recovery/conversationContinuation";
 import {
 	checkConversationWriter,
@@ -79,19 +81,18 @@ export function installConversationContinuationRuntime(
 			const endedIds = new Set(ended.map(({ id }) => id));
 			for (const endedId of endedIds) carryUnsentToContinuation(endedId, next);
 			const { agents: before } = useStore.getState();
-			const named = withConversationNameMoved(
-				before,
-				endedIds,
-				next.id,
-				useContinuedConversations.getState().continued,
-			);
-			// Recorded before the names change, because that change runs this again:
-			// a continuation moves a name once.
+			const { continued } = useContinuedConversations.getState();
+			const move = conversationNameMove(before, endedIds, next.id, continued);
+			const viewed = withViewCarried(before, endedIds, next.id, continued);
+			const named = move ? withConversationNameMoved(viewed, move) : viewed;
+			// Recorded before the Agents change, because that change runs this
+			// again: a continuation moves a name once.
 			recordContinuation(
 				endedIds,
 				next.id,
 				new Set(before.map(({ id }) => id)),
 				(id) => ended.some((agent) => agent.id === id && awaitsRunName(agent)),
+				move,
 			);
 			if (named !== before) useStore.setState({ agents: named as Agent[] });
 		}

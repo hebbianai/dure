@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { chosenAgentTitle } from "@/lib/workspace/pane/paneTitle";
 import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 import {
+	recordContinuation,
+	useContinuedConversations,
+} from "./continuedConversations";
+import {
 	continuingAgents,
+	conversationNameMove,
 	sharedConversations,
 	withConversationNameMoved,
+	withViewCarried,
 } from "./conversationContinuation";
 
 const onSession = (id: string, patch: Partial<Agent> = {}) =>
@@ -96,27 +102,30 @@ describe("sharedConversations", () => {
 
 describe("withConversationNameMoved", () => {
 	const titles = (agents: readonly Agent[]) => agents.map(chosenAgentTitle);
+	/** One step of the main window's service: who ended, who goes on. */
 	const move = (
 		agents: readonly Agent[],
 		ended: string[],
 		continuing: string,
-		acted: Record<string, string> = {},
 		awaited: string[] = [],
-	) =>
-		withConversationNameMoved(
-			agents,
-			new Set(ended),
+	): readonly Agent[] => {
+		const endedIds = new Set(ended);
+		const { continued } = useContinuedConversations.getState();
+		const name = conversationNameMove(agents, endedIds, continuing, continued);
+		recordContinuation(
+			endedIds,
 			continuing,
-			Object.fromEntries(
-				Object.entries(acted).map(([id, nextAgentId]) => [
-					id,
-					{
-						nextAgentId,
-						...(awaited.includes(id) ? { nameAwaited: true as const } : {}),
-					},
-				]),
-			),
+			new Set(agents.map(({ id }) => id)),
+			(id) => awaited.includes(id),
+			name,
 		);
+		return name ? withConversationNameMoved(agents, name) : agents;
+	};
+	const renamed = (agents: readonly Agent[], id: string, displayName?: string) =>
+		agents.map((agent) => (agent.id === id ? { ...agent, displayName } : agent));
+	const without = (agents: readonly Agent[], id: string) =>
+		agents.filter((agent) => agent.id !== id);
+	beforeEach(() => useContinuedConversations.setState({ continued: {} }));
 
 	it("keeps the name a person gave, whatever --name a script passed", () => {
 		const moved = move([lead, resumed], ["lead"], "claude-1");
@@ -127,13 +136,10 @@ describe("withConversationNameMoved", () => {
 
 	it("moves a name once: what a person calls the Agent afterwards stays", () => {
 		const moved = move([lead, resumed], ["lead"], "claude-1");
-		const acted = { lead: "claude-1" };
-		expect(move(moved, ["lead"], "claude-1", acted)).toBe(moved);
+		expect(move(moved, ["lead"], "claude-1")).toBe(moved);
 		// They cleared the name to get the automatic title back.
-		const cleared = moved.map((agent) =>
-			agent.id === "claude-1" ? { ...agent, displayName: undefined } : agent,
-		);
-		expect(move(cleared, ["lead"], "claude-1", acted)).toBe(cleared);
+		const cleared = renamed(moved, "claude-1");
+		expect(move(cleared, ["lead"], "claude-1")).toBe(cleared);
 	});
 
 	it("tells two Agents apart that were started under one --name, before the backend says it was given", () => {
@@ -145,13 +151,8 @@ describe("withConversationNameMoved", () => {
 
 	it("follows the conversation through more than one Agent", () => {
 		const once = move([lead, resumed], ["lead"], "claude-1");
-		const twice = move(
-			[...once, onSession("claude-2")],
-			["lead", "claude-1"],
-			"claude-2",
-			{ lead: "claude-1" },
-		);
-		expect(titles(twice)).toEqual([
+		const both = [...once, onSession("claude-2")];
+		expect(titles(move(both, ["lead", "claude-1"], "claude-2"))).toEqual([
 			"ai quant lead (1)",
 			"ai quant lead (2)",
 			"ai quant lead",
@@ -160,54 +161,106 @@ describe("withConversationNameMoved", () => {
 
 	it("gives the name back when the first Agent goes on again", () => {
 		const once = move([lead, resumed], ["lead"], "claude-1");
-		const back = move(once, ["claude-1"], "lead", { lead: "claude-1" });
-		expect(titles(back)).toEqual(["ai quant lead", "ai quant lead (1)"]);
+		expect(titles(move(once, ["claude-1"], "lead"))).toEqual([
+			"ai quant lead",
+			"ai quant lead (1)",
+		]);
+	});
+
+	it("gives back the name a person gave meanwhile", () => {
+		const once = move([lead, resumed], ["lead"], "claude-1");
+		const boss = renamed(once, "claude-1", "boss");
+		expect(titles(move(boss, ["claude-1"], "lead"))).toEqual(["boss", "boss (1)"]);
 	});
 
 	it("keeps a person's own name on an Agent they go back to", () => {
-		const agents = [
-			{ ...lead, displayName: "first attempt" },
-			{ ...resumed, displayName: "ai quant lead" },
-		];
-		expect(move(agents, ["claude-1"], "lead", { lead: "claude-1" })).toBe(agents);
+		const once = move([lead, resumed], ["lead"], "claude-1");
+		const agents = renamed(once, "lead", "first attempt");
+		expect(move(agents, ["claude-1"], "lead")).toBe(agents);
 	});
 
 	it("leaves an earlier Agent out while the next one's end is not observed yet", () => {
+		const run = (id: string) =>
+			onSession(id, { name: "lead-auth", nameSupplied: true });
+		const once = move([run("a"), run("b")], ["a"], "b");
+		const chain = move([...once, run("c")], ["a", "b"], "c");
+		expect(titles(chain)).toEqual(["lead-auth (1)", "lead-auth (2)", "lead-auth"]);
 		// After a relaunch the ends arrive one by one.
-		const chain = [
-			onSession("a", { name: "lead-auth", displayName: "lead-auth (1)" }),
-			onSession("b", { name: "lead-auth", displayName: "lead-auth (2)" }),
-			onSession("c", { name: "lead-auth", nameSupplied: true }),
-		];
-		const acted = { a: "b", b: "c" };
-		expect(move(chain, ["a"], "c", acted)).toBe(chain);
-		expect(move(chain, ["a", "b"], "c", acted)).toBe(chain);
+		expect(move(chain, ["a"], "c")).toBe(chain);
+		expect(move(chain, ["a", "b"], "c")).toBe(chain);
 	});
 
-	it("finds the name with the Agent before one that was removed", () => {
-		const left = { ...lead, displayName: "ai quant lead (1)" };
-		expect(
-			titles(move([left, onSession("c")], ["lead"], "c", { lead: "gone" })),
-		).toEqual(["ai quant lead (1)", "ai quant lead"]);
+	describe("when the Agent it went on in was removed", () => {
+		const went = () => move([lead, resumed], ["lead"], "claude-1");
+
+		it("finds the name with the one before it", () => {
+			const agents = [...without(went(), "claude-1"), onSession("c")];
+			expect(titles(move(agents, ["lead"], "c"))).toEqual([
+				"ai quant lead (1)",
+				"ai quant lead",
+			]);
+		});
+
+		it("does not take what a person calls that record since for it", () => {
+			const agents = [
+				...without(renamed(went(), "lead", "first attempt"), "claude-1"),
+				onSession("c"),
+			];
+			expect(move(agents, ["lead"], "c")).toBe(agents);
+		});
+
+		it("leaves the Agent alone that had gone on from it already", () => {
+			const chain = move(
+				[...went(), onSession("c")],
+				["lead", "claude-1"],
+				"c",
+			);
+			// A person cleared the name, then removed the one in between.
+			const agents = without(renamed(chain, "c"), "claude-1");
+			expect(move(agents, ["lead"], "c")).toBe(agents);
+			expect(move(agents, ["lead"], "c")).toBe(agents);
+		});
+
+		it("keeps a person's own number in a name that never moved", () => {
+			const release = { ...lead, displayName: "release (2)" };
+			const own = { ...resumed, displayName: "hotfix" };
+			const agents = move([release, own], ["lead"], "claude-1");
+			expect(
+				titles(
+					move([...without(agents, "claude-1"), onSession("c")], ["lead"], "c"),
+				),
+			).toEqual(["release (2) (1)", "release (2)"]);
+		});
 	});
 
 	it("moves a name that its backend reported after the continuation was recorded", () => {
-		const run = onSession("lead", { name: "lead-auth", nameSupplied: true });
-		const acted = { lead: "claude-1" };
-		const moved = move([run, resumed], ["lead"], "claude-1", acted, ["lead"]);
+		const run = onSession("lead", { name: "lead-auth" });
+		const before = move([run, resumed], ["lead"], "claude-1", ["lead"]);
+		const known = before.map((agent) =>
+			agent.id === "lead" ? { ...agent, nameSupplied: true } : agent,
+		);
+		const moved = move(known, ["lead"], "claude-1");
 		expect(titles(moved)).toEqual(["lead-auth (1)", "lead-auth"]);
-		// Once: what the record is left with, or renamed to, is not awaited.
-		expect(move(moved, ["lead"], "claude-1", acted, ["lead"])).toBe(moved);
+		expect(move(moved, ["lead"], "claude-1")).toBe(moved);
 	});
 
 	it("leaves the live Agent's name alone when a person renames the ended record", () => {
 		const agents = [
-			onSession("lead", { name: "lead-auth", displayName: "old try" }),
+			onSession("lead", { name: "lead-auth" }),
 			{ ...resumed, displayName: "lead2" },
 		];
-		expect(
-			move(agents, ["lead"], "claude-1", { lead: "claude-1" }, ["lead"]),
-		).toBe(agents);
+		move(agents, ["lead"], "claude-1", ["lead"]);
+		const old = renamed(agents, "lead", "old try");
+		expect(move(old, ["lead"], "claude-1")).toBe(old);
+	});
+
+	it("carries the view it was shown in, and keeps a person's own choice", () => {
+		const read = { ...lead, nativeView: "conversation" as const };
+		const view = (next: Agent) =>
+			withViewCarried([read, next], new Set(["lead"]), "claude-1", {})[1]
+				?.nativeView;
+		expect(view(resumed)).toBe("conversation");
+		expect(view({ ...resumed, nativeView: "terminal" })).toBe("terminal");
 	});
 
 	it("numbers the ended one when a person gave both the same name", () => {

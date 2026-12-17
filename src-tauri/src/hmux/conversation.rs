@@ -40,8 +40,7 @@ fn conversation_writer_in(
 ) -> Result<Option<ConversationWriter>, String> {
     let identity = ProviderConversationIdentitySeed::new(provider_id, conversation_id)
         .map_err(|error| error.to_string())?;
-    let holder =
-        managed_create_ledger::conversation_writer_holder(discovery_root, &identity, &[])?;
+    let holder = managed_create_ledger::conversation_writer_holder(discovery_root, &identity, &[])?;
     Ok(holder.map(|holder| ConversationWriter {
         session_id: holder.session_id().to_string(),
         workspace_id: holder.workspace_id().to_string(),

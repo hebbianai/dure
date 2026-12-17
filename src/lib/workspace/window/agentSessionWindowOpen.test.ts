@@ -50,6 +50,10 @@ import {
 } from "@/lib/workspace/window/windows";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import {
+	followedSessionWindowLabel,
+	followSessionWindow,
+} from "@/lib/workspace/window/agentSessionWindowSource";
 import { rememberKeepOnTop } from "@/lib/workspace/window/windowKeepOnTop";
 import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import {
@@ -321,6 +325,44 @@ describe("agent session secondary window", () => {
 		} finally {
 			useWindowSidebarStore.getState().setTab("spaces");
 		}
+	});
+
+	describe("a large window that followed a conversation to another Agent", () => {
+		const nativeWindow = () => ({
+			show: vi.fn(async () => {}),
+			unminimize: vi.fn(async () => {}),
+			setFocus: vi.fn(async () => {}),
+		});
+
+		it("comes forward for the Agent it shows now", async () => {
+			const following = nativeWindow();
+			mocks.getByLabel.mockImplementation(async (label) =>
+				label === "win-session-agent-1" ? following : null,
+			);
+			followSessionWindow("win-session-agent-1", "agent-2");
+
+			await openAgentSessionWindow("agent-2", "UI polish", "desktop-1:pane-1");
+
+			expect(mocks.created).toEqual([]);
+			expect(following.setFocus).toHaveBeenCalledOnce();
+			expect(mocks.emitTo).toHaveBeenCalledWith(
+				{ kind: "WebviewWindow", label: "win-session-agent-1" },
+				"dure://agent-session/source-window-changed",
+				expect.objectContaining({ agentId: "agent-2" }),
+			);
+		});
+
+		it("is forgotten when it is gone", async () => {
+			followSessionWindow("win-session-agent-1", "agent-2");
+			await openAgentSessionWindow("agent-2", "UI polish");
+			expect(mocks.created.map(({ label }) => label)).toEqual([
+				"win-session-agent-2",
+			]);
+
+			// A new window under the old label shows the Agent it is opened for.
+			await openAgentSessionWindow("agent-1", "Docs");
+			expect(followedSessionWindowLabel("agent-2")).toBeUndefined();
+		});
 	});
 
 	it("focuses an existing Agent window instead of creating another observer", async () => {
