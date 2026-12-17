@@ -34,6 +34,13 @@
 //! items as before. An older phone ignores them: ended items travel in their
 //! own list, never in `items`, and share `items`' bound, so the answer still
 //! fits the frame such a phone reads.
+//!
+//! The desktop's clock came later the same way. Every time in the answer is
+//! on the desktop's clock, which can be minutes from the phone's, so a
+//! listed answer also says what that clock read as it answered
+//! (`now_unix_ms`), and the phone counts elapsed time on it. An older
+//! desktop leaves it out, and the phone counts on its own clock as before;
+//! an older phone ignores it.
 use crate::conversation::{
     ConversationError, ConversationRefusal, HUB_CONVERSATION_VERSION, read_versioned,
 };
@@ -144,6 +151,11 @@ pub struct HubAgentBackgroundWorkResult {
     pub counts: HubBackgroundWorkCounts,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The desktop's clock as it answered, in Unix milliseconds: the clock
+    /// every time in the answer is on. Absent from a refusal and from an
+    /// older desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<ConversationRefusal>,
     /// A sentence for a person. The screen branches on `code`, not on this.
@@ -156,13 +168,14 @@ impl HubAgentBackgroundWorkResult {
     /// [`MAX_BACKGROUND_WORK_ITEMS`] items, the running ones first, labels cut
     /// on a character boundary. `truncated` says running items were cut;
     /// ended items that find no room are left out quietly, as the oldest
-    /// news.
+    /// news. `now_unix_ms` is the desktop's clock as it answers.
     #[must_use]
     pub fn listed(
         mut items: Vec<HubBackgroundWorkItem>,
         mut ended: Vec<HubBackgroundWorkItem>,
         counts: HubBackgroundWorkCounts,
         truncated: bool,
+        now_unix_ms: u64,
     ) -> Self {
         let cut = items.len() > MAX_BACKGROUND_WORK_ITEMS;
         items.truncate(MAX_BACKGROUND_WORK_ITEMS);
@@ -184,6 +197,7 @@ impl HubAgentBackgroundWorkResult {
             ended,
             counts,
             truncated: truncated || cut,
+            now_unix_ms: Some(now_unix_ms),
             code: None,
             detail: None,
         }
@@ -198,6 +212,7 @@ impl HubAgentBackgroundWorkResult {
             ended: Vec::new(),
             counts: HubBackgroundWorkCounts::default(),
             truncated: false,
+            now_unix_ms: None,
             code: Some(code),
             detail: Some(detail.into()),
         }
