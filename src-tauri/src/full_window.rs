@@ -156,7 +156,6 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_agent_setting_result",
     "hub_git_status_result",
     "hub_file_diff_result",
-    "hub_session_file_result",
     "hub_push_agent_notification",
     "hub_notice_receipt",
     "hub_relay_notice",

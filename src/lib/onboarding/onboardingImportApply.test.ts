@@ -211,6 +211,37 @@ describe("applyOnboardingImportDraft", () => {
 		});
 	});
 
+	it("adds an unlisted folder as a person's choice, or as its caller says", async () => {
+		const registered = (id: string) => vi.fn(async (path: string) => {
+			const project = { id, name: "repo", path, kind: "local" as const, isRepo: true };
+			useStore.setState({ projects: [project] });
+			return project;
+		});
+		const { ensureProjectForPath } = useStore.getState();
+		try {
+			for (const byCli of [false, true]) {
+				mountedDesktop();
+				const picked = registered("picked");
+				const named = registered("named");
+				useStore.setState({ projects: [], ensureProjectForPath: picked });
+				await applyOnboardingImportDraft(draft(), {
+					storage: storage(),
+					...(byCli ? { ensureProject: named } : {}),
+				});
+				expect((byCli ? named : picked).mock.calls).toEqual([["/repo", undefined]]);
+				expect(byCli ? picked : named).not.toHaveBeenCalled();
+				expect(useStore.getState().agents[0].projectId).toBe(byCli ? "named" : "picked");
+				for (const { api, element } of fixtures.splice(0)) {
+					unregisterDockview("desk-first", api);
+					api.dispose();
+					element.remove();
+				}
+			}
+		} finally {
+			useStore.setState({ ensureProjectForPath });
+		}
+	});
+
 	it("refuses a malformed journal before project registration or layout mutation", async () => {
 		const api = mountedDesktop();
 		const memory = storage();

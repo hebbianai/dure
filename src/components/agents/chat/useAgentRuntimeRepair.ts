@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+	type AgentRuntimeRepairPresentationV1,
+	agentRuntimeRepairSteps,
+	presentAgentRuntimeRepair,
+} from "@/lib/agents/agentRuntimeRepair";
+import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { useStore } from "@/store";
+
+/** The Agent's runtime change parked for repair, as its owner presents and
+ * acts on it. */
+export interface AgentRuntimeRepairOwner {
+	readonly presentation: AgentRuntimeRepairPresentationV1;
+	/** Restarts the Agent as it was before the change. */
+	resume(): void;
+	/** A new sign-in to the account it runs on started, so a Resume may work
+	 * again where the sign-in had failed. */
+	noteSignIn(): void;
+}
+
+/** What happened to the last Resume of one parked change. */
+interface ResumeAttempt {
+	readonly operationId: string;
+	readonly failure?: { readonly code: string; readonly message: string };
+}
+
+/** Reads afresh whether a change is parked for the Agent: past the snapshot
+ * a pane holds, as when a send was refused for want of a runtime. Loaded on
+ * use, so a surface does not carry the runtime transition machinery. */
+export function refreshAgentRuntimeRepairOf(agentId: string): void {
+	void loadRuntimeActions()
+		.then(({ refreshAgentRuntimeRepair }) => refreshAgentRuntimeRepair(agentId))
+		.catch(() => {});
+}
+
+let runtimeActions:
+	| Promise<typeof import("@/lib/agents/agentRuntimeTransitionAction")>
+	| undefined;
+/** One load of the runtime actions for every surface's reads and Resumes. */
+const loadRuntimeActions = () => {
+	runtimeActions ??= import("@/lib/agents/agentRuntimeTransitionAction").catch(
+		(error: unknown) => {
+			// A load that failed is tried again next time.
+			runtimeActions = undefined;
+			throw error;
+		},
+	);
+	return runtimeActions;
+};
+
+/** The Agent's runtime change parked for repair, if one is, with the ways on
+ * this surface offers. The Chat pane owns it and mirrors it to the Agent's
+ * large window. Its last Resume and sign-in belong to the change they were
+ * made for: a change parked after them starts without either. */
+export function useAgentRuntimeRepair(
+	agentId: string,
+	surface: { canSignIn: boolean; canChooseAccount: boolean },
+): AgentRuntimeRepairOwner | undefined {
+	const repair = useStore((state) => state.agentRuntimeRepair[agentId]);
+	const [resuming, setResuming] = useState<string>();
+	const [attempt, setAttempt] = useState<ResumeAttempt>();
+	const [signedInFor, setSignedInFor] = useState<string>();
+	// Every surface that shows the change reads it when it opens, so one with
+	// no pane of the Agent beside it shows it too.
+	useEffect(() => refreshAgentRuntimeRepairOf(agentId), [agentId]);
+	const resume = useCallback(async () => {
+		if (!repair) return;
+		const { operationId } = repair;
+		setResuming(operationId);
+		setAttempt(undefined);
+		try {
+			const { resumeAgentRuntimeRepair } = await loadRuntimeActions();
+			await resumeAgentRuntimeRepair(agentId, repair);
+			setAttempt({ operationId });
+		} catch (error) {
+			// A sign-in noted before this Resume did not make it start.
+			setSignedInFor(undefined);
+			setAttempt({
+				operationId,
+				failure:
+					error instanceof DureBackendRequestError
+						? { code: error.code, message: error.message }
+						: { code: agentChatErrorMessage(error), message: "" },
+			});
+		} finally {
+			setResuming(undefined);
+		}
+	}, [agentId, repair]);
+	const noteSignIn = useCallback(() => {
+		if (repair) setSignedInFor(repair.operationId);
+	}, [repair]);
+	if (!repair) return undefined;
+	const current = (id: string | undefined) => id === repair.operationId;
+	const failure = current(attempt?.operationId) ? attempt?.failure : undefined;
+	return {
+		presentation: presentAgentRuntimeRepair(repair, {
+			steps: agentRuntimeRepairSteps(repair, {
+				signedIn: current(signedInFor),
+				...surface,
+				...(failure ? { resumeFailure: failure } : {}),
+			}),
+			resuming: current(resuming),
+			...(failure ? { resumeFailure: failure } : {}),
+		}),
+		resume: () => void resume(),
+		noteSignIn,
+	};
+}

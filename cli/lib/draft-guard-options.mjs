@@ -73,18 +73,20 @@ export function draftGuardGuidance(code, draftGuard, text) {
     const retry = ` Retry later (raise --draft-wait to wait longer)${text ? " or use --track to queue a durable message" : ""}.`;
     if (draftGuard?.overDraft) {
       return ` The target terminal is still held for its user${waited}, so nothing was sent:` +
-        " the agent there shows a question or approval prompt, or another dialog, that only they" +
-        " should answer, or it has not taken the brief it was started with yet. --ignore-draft writes" +
-        " over text they typed, but never into those; the guard clears when the agent moves past its" +
-        ` prompt or dialog or takes its brief.${retry} To answer a dialog for the user, when they asked` +
+        " the agent there shows a question or approval prompt, a first-run question (such as Claude's" +
+        " Code Mode question), or another dialog, that only they should answer, or it has not taken" +
+        " the brief it was started with yet. --ignore-draft writes over text they typed, but never into" +
+        " those; the guard clears when the user answers the first-run question, and when the agent" +
+        ` moves past its prompt or dialog or takes its brief.${retry} To answer a dialog for the user, when they asked` +
         " you to, use dure send-keys --ignore-draft.";
     }
     return ` The target terminal is still reserved for its user${waited}, so nothing was sent:` +
-      " either they typed text they have not submitted, or the agent there shows a question" +
-      " or approval prompt, or another dialog, that only they should answer, or it has not taken" +
-      " the brief it was started with yet. The guard clears when the user submits (presses Enter)" +
-      " or erases every typed character with Backspace, and when the agent moves past its prompt" +
-      ` or dialog or takes its brief; input Dure cannot count stays a draft until Enter.${retry}` +
+      " either they typed text they have not submitted, or the agent there shows a question or approval" +
+      " prompt, a first-run question (such as Claude's Code Mode question), or another dialog, that only" +
+      " they should answer, or it has not taken the brief it was started with yet. The guard clears when" +
+      " the user submits (presses Enter) or erases every typed character with Backspace, when the user" +
+      " answers the first-run question, and when the agent moves past its prompt or dialog or takes its" +
+      ` brief; input Dure cannot count stays a draft until Enter.${retry}` +
       " --ignore-draft writes over the user's draft; a current local session still holds it for a prompt" +
       " or dialog, but through the Dure app (SSH agents, --idempotency-key, --window-label) or to a" +
       " session started before guarded writes over a draft it goes as typed and answers what is open;" +

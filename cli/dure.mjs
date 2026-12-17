@@ -30,7 +30,7 @@ import { APP_BACKEND_ID, appControlDirectory, appRootDirectory, loadAppControlDe
 import { appBackendContext, backendProfileQueryContext } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, agentPlacement, ambiguousAgentsMessage, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
-import { sessionExitedError } from "./lib/send-target-exited.mjs";
+import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
 import { runOrchestrationIntegrationAction } from "./lib/orchestration-integration.mjs";
@@ -780,10 +780,10 @@ function sendManagedInputDirect(binding, text, enter, draftGuard) {
             result.error?.message ||
             `Managed Hmux input command exited with status ${result.status ?? "unknown"}`,
           { deliveryState: OUTCOME_UNKNOWN });
-    // Only Hmux's own exit verdict, before anything was written, lets a
-    // caller follow the Agent elsewhere; see failDirectInput.
-    const exited = code === "hmux_session_exited" && answer.error.deliveryState === "not_written";
-    return { kind: "failed", failure, ...(exited ? { sessionExited: true } : {}) };
+    // Only Hmux's own verdict, before anything was written, that the Session is
+    // unavailable lets a caller follow the Agent elsewhere; see failDirectInput.
+    const unavailable = hmuxSessionUnavailable(binding.sessionId, answer?.error);
+    return { kind: "failed", failure, ...(unavailable ? { unavailable } : {}) };
   }
   const receiptInvalid = (message) => ({ kind: "failed",
     failure: new SendFailure("hmux_command_input_receipt_invalid", message, { deliveryState: OUTCOME_UNKNOWN }) });
@@ -906,13 +906,12 @@ function delay(milliseconds, signal) {
   });
 }
 
-/** Registry input that Hmux refused because the Session exited is thrown
- * as the shared exited-Session refusal, so `dure send` can follow the Agent
- * to its current Session or name the exited registration. Every other
- * failure is thrown as it is. */
-function failDirectInput(direct, binding) {
-  if (direct.sessionExited) throw sessionExitedError(binding.sessionId);
-  throw direct.failure;
+/** Registry input that Hmux refused, nothing written, because the Session
+ * exited or its Host can't be reached is thrown as the shared refusal of
+ * send-target-session.mjs, so `dure send` can follow the Agent to its current
+ * Session or name the registration it matched. Others are thrown as they are. */
+function failDirectInput(direct) {
+  throw direct.unavailable ?? direct.failure;
 }
 
 /** Terminal input to an exact Session; every failure is a SendFailure. */
@@ -984,7 +983,7 @@ async function sendText(
       if (guarded || (draftGuard?.overDraft && compatibility.managedInputCompatible)) {
         const direct = sendManagedInputDirect(binding, text, enter, guarded ? draftGuard : null);
         if (direct.kind === "success") return guarded ? direct.input : { ...direct.input, unguardedReason: "hmux" };
-        failDirectInput(direct, binding);
+        failDirectInput(direct);
       }
     }
     const srv = loadServer();
@@ -1015,7 +1014,7 @@ async function sendText(
         inspectManagedInputCompatibility().managedInputCompatible
       ) {
         const direct = sendManagedInputDirect(binding, text, enter, null);
-        if (direct.kind !== "success") failDirectInput(direct, binding);
+        if (direct.kind !== "success") failDirectInput(direct);
         return { ...direct.input, unguardedReason: "hmux" };
       }
       throw sendTargetUnavailable("The app server was not found. Reopen or migrate this legacy Hmux binding.");
@@ -1264,7 +1263,7 @@ async function cmdRead(query, opts) {
 
 async function writeNativeTranscript(agent, opts) {
   if (opts.backendSpecified) {
-    fail("--backend does not apply to a local native CLI transcript.");
+    fail("--backend does not apply to a native CLI transcript.");
   }
   const {
     agentTranscriptFromProvider,
@@ -2582,40 +2581,6 @@ async function cmdWorkspace(opts) {
   );
 }
 
-/** The app refuses a stop without confirm, so a script passes --yes and an
- * interactive terminal asks here first. */
-async function confirmAgentStop(selector) {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    fail("dure stop is destructive. Non-interactive execution requires --yes.");
-  }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  // Ctrl-D (close) never settles the question and readline swallows Ctrl-C
-  // without a listener, so both read as an empty answer, which cancels.
-  const answer = await new Promise((resolve) => {
-    rl.on("close", () => resolve(""));
-    rl.on("SIGINT", () => {
-      rl.close();
-      resolve("");
-    });
-    void rl.question(`Stop and remove '${selector}'? To change its account, use dure runs switch-account instead. [y/N] `).then(resolve);
-  });
-  rl.close();
-  if (!/^y(es)?$/i.test(String(answer).trim())) fail("Stopping was cancelled.");
-}
-
-/** `dure stop` and its `dure hmux stop` alias. */
-async function cmdStop(opts) {
-  const { agentStopRequest, collectAgentStop, formatAgentStopReport } = await import("./lib/agent-stop-command.mjs");
-  const request = agentStopRequest(opts);
-  if (!opts.yes) await confirmAgentStop(request.selector);
-  const report = await collectAgentStop({ ...request, appServer: loadServer(),
-    resolveBackend: () => backendProfileQueryContext(
-      opts.backend === undefined ? {} : { backendSpecified: true, backend: opts.backend }) });
-  const output = opts.json ? JSON.stringify(report) : formatAgentStopReport(report, request.selector);
-  (opts.json || report.ok ? process.stdout : process.stderr).write(`${output}\n`);
-  if (!report.ok) process.exitCode = 1;
-}
-
 // Legacy terminal adoption ended with the legacy PTY runtime: saved Agents
 // load as Hmux sessions, and the app no longer answers hmux.adopt.
 function legacyAdoptionRefusal(sub) {
@@ -2695,7 +2660,7 @@ async function cmdHmux(sub, opts) {
         "A preview or confirmed restart of an Agent whose source Hmux already holds a restart for continues that operation instead of starting another.\n" +
         "finish never starts an operation: it exits 0 once published, 75 while Hmux is still applying it, and 1 otherwise; repeat it until it exits 0.\n" +
         "dure hmux convert --name <session> --target-panel-id ID --to <managed|standalone> [--agent-name NAME] [--confirm-restart]\n" +
-        "dure hmux stop --name <agent-name-or-id> [--target-panel-id ID] [--yes] [--json]  # alias for dure stop\n",
+        "dure hmux stop --name <agent-name-or-id> [--keep] [--target-panel-id ID] [--yes] [--json]  # alias for dure stop\n",
     );
     return;
   }
@@ -2943,11 +2908,11 @@ async function cmdOrch(args) {
 
 async function cmdSchedule(sub, opts) {
   const { runScheduleCli } = await import("./lib/schedule-cli.mjs");
-  const stopAgent = async (selector, backend) => {
-    const { collectAgentStop } = await import("./lib/agent-stop-command.mjs");
-    return collectAgentStop({ selector, appServer: loadServer(), resolveBackend: async () => backend });
+  const removeAgent = async (selector, backend) => {
+    const { collectAgentRemoval } = await import("./lib/agent-remove-command.mjs");
+    return collectAgentRemoval({ selector, appServer: loadServer(), resolveBackend: async () => backend });
   };
-  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, stopAgent });
+  await runScheduleCli(sub, opts, { backendProfileQueryContext, backendProjectPathSelector, fail, removeAgent });
 }
 
 // ---------- hooks (retired SessionStart hook removal) ----------
@@ -3822,9 +3787,11 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                        Wait on that local operation, then publish it once; never start another
   dure hmux convert --name <session> --target-panel-id <pane> --to <managed|standalone> [--agent-name <name>]
                                       Convert the Hmux session class using its exact conversation ID (preview by default)
-  dure hmux stop --name <project/agent> [--target-panel-id <pane>] [--yes] [--json]
+  dure hmux stop --name <project/agent> [--keep] [--target-panel-id <pane>] [--yes] [--json]
                                       Alias for stop; supports both legacy and backend-owned Agents
-  dure stop <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
+  dure stop <agent-name-or-id> --keep [--json]
+                                      End an Agent's session and keep the Agent; without --keep, see dure stop --help
+  dure remove <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
                                       Stop and remove an Agent and its panes; preserve workspace and history
 ${formatGroupRows(ORCH_COMMANDS)}
   dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
@@ -4397,19 +4364,11 @@ async function main() {
   }
   if (cmd === "orch" || cmd === "orchestration") return await cmdOrch(rest);
   if (cmd === "client") return await cmdClient(rest);
-  if (cmd === "stop" || (cmd === "hmux" && rest[0] === "stop")) {
-    const { AGENT_STOP_HELP, parseAgentStopCommand } = await import("./lib/agent-stop-command.mjs");
-    let stopOptions;
-    try {
-      stopOptions = parseAgentStopCommand(cmd === "stop" ? rest : rest.slice(1));
-    } catch (error) {
-      fail(error.message);
-    }
-    if (stopOptions.help) {
-      process.stdout.write(`${AGENT_STOP_HELP}\n`);
-      return;
-    }
-    return await cmdStop(stopOptions);
+  if (cmd === "stop" || cmd === "remove" || (cmd === "hmux" && rest[0] === "stop")) {
+    const { runAgentEndCommand } = await import("./lib/agent-end-cli.mjs");
+    return await runAgentEndCommand(cmd === "remove" ? "remove" : "stop", cmd === "hmux" ? rest.slice(1) : rest, {
+      loadServer, loadRegistry: loadClientProjection, fail,
+      resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);

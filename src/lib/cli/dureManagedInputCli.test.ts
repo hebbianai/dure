@@ -313,7 +313,16 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.stderr).toContain("deliveryState=not_written");
 			expect(result.stderr).toContain("presses Enter");
 			expect(result.stderr).toContain("question or approval prompt");
-			expect(result.stderr).toContain("--track");
+			// A first-run question is named with what clears it (#2398).
+			expect(result.stderr).toContain(
+				"a first-run question (such as Claude's Code Mode question)",
+			);
+			expect(result.stderr).toContain(
+				"when the user answers the first-run question",
+			);
+			expect(result.stderr).toContain(
+				"or use --track to queue a durable message",
+			);
 			expect(result.stderr).toContain(
 				"--ignore-draft writes over the user's draft; a current local session still holds it for a prompt or dialog, but through the Dure app",
 			);

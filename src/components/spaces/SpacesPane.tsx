@@ -179,7 +179,7 @@ export function SpacesPane() {
     [spaces],
   );
   const hiddenPaneIds = useHiddenPanes((state) => state.hidden);
-  const { candidates, activity, displayStates, episodes, acks } =
+  const { candidates, activity, attention } =
     useUnopenedAgentsState(agents, openAgentIds, hiddenPaneIds);
   const hiddenUnopenedAgents = useUnopenedAgentVisibilityStore(
     (state) => state.hidden,
@@ -193,9 +193,7 @@ export function SpacesPane() {
         projects,
         conversationIndex: unopenedConversationIndex,
         activity,
-        displayStates,
-        episodes,
-        acks,
+        ...attention,
         normalizedQuery,
         hidden: hiddenUnopenedAgents,
       }),
@@ -204,9 +202,7 @@ export function SpacesPane() {
       hiddenUnopenedAgents,
       projects,
       activity,
-      displayStates,
-      episodes,
-      acks,
+      attention,
       normalizedQuery,
       unopenedConversationIndex,
     ],

@@ -79,9 +79,16 @@ describe("markAgentRead", () => {
 				readThrough: 3,
 			},
 		});
-		// A backend that holds less than it was told is not answering this.
+		// The backend holds a mark to the turns the Agent finished.
 		invokeCommand.mockResolvedValue(
 			answer({ schemaVersion: 1, mark: mark("agent-a", "terminal-1", 2), changed: true }),
+		);
+		await expect(
+			markAgentRead(profileId, mark("agent-a", "terminal-1", 3), invokeCommand),
+		).resolves.toEqual(mark("agent-a", "terminal-1", 2));
+		// A mark of another count is not answering this one.
+		invokeCommand.mockResolvedValue(
+			answer({ schemaVersion: 1, mark: mark("agent-a", "terminal-2", 3), changed: true }),
 		);
 		await expect(
 			markAgentRead(profileId, mark("agent-a", "terminal-1", 3), invokeCommand),

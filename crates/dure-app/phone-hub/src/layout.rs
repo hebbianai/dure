@@ -241,6 +241,10 @@ impl SidebarLayout {
                     // `server.rs` serves `AgentChatWatchV1` for every agent
                     // it lists.
                     watch: true,
+                    // Only this computer's own backend keeps the agent's read
+                    // marks; the hub offers them only if it raises them
+                    // (`agent_read::offer`).
+                    mark_read: agent.backend_profile_id == crate::host::LOCAL_PROFILE,
                 }
             })
             .collect()

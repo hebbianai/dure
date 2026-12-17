@@ -156,7 +156,9 @@ export async function applyWorkspaceImportPlan(
 	prunePlans(nowMs);
 	const plan = cachedPlans.get(token);
 	if (!plan) throw new Error("workspace import plan is missing or expired; preview again");
-	const receipt = await applyOnboardingImportDraft(plan.draft);
+	const receipt = await applyOnboardingImportDraft(plan.draft, {
+		ensureProject: useStore.getState().ensureProjectForRun,
+	});
 	cachedPlans.delete(token);
 	return receipt;
 }

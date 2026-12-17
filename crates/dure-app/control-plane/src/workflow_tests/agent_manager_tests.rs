@@ -16,7 +16,7 @@ async fn manager_request(
     dispatch(state, &wire).await
 }
 
-async fn choose(
+pub(super) async fn choose(
     state: &ServiceState,
     agent_ids: &[&str],
     choice: Value,

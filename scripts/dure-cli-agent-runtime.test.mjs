@@ -491,7 +491,7 @@ describe("headless runtime command", () => {
   it.each([
     ["agent_runtime_provider_conversation_unavailable", "This runtime has no provider conversation to resume"],
     ["agent_runtime_transition_request_invalid", "Older backends refuse a runtime with no provider conversation"],
-  ])("explains that runtime hibernate refused %s and names the stop that retires it", async (code, reason) => {
+  ])("explains that runtime hibernate refused %s and names the removal that retires it", async (code, reason) => {
     const command = (action) => collectAgentRuntimeCommand({
       args: action === "switch" ? ["switch", "agent-1", "chat"] : ["hibernate", "agent-1"],
       expectedRevision: 1,
@@ -507,10 +507,10 @@ describe("headless runtime command", () => {
     expect(output).toContain(`${code}: `);
     expect(output).toContain(reason);
     expect(output).toContain("nothing was stopped.");
-    expect(output).toContain("run dure stop agent-1 --yes with DURE_BACKEND_PROFILE=selected.");
+    expect(output).toContain("run dure remove agent-1 --yes with DURE_BACKEND_PROFILE=selected.");
     expect(output).not.toContain("the backend rejected the request");
     // Other runtime commands keep the transport's own text for this code.
-    expect(formatAgentRuntimeCommand(await command("switch"))).not.toContain("dure stop");
+    expect(formatAgentRuntimeCommand(await command("switch"))).not.toContain("dure remove");
   });
 
   it("rejects an unknown target before resolving or starting a backend", async () => {

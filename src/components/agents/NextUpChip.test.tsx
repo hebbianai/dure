@@ -133,7 +133,9 @@ describe("NextUpChip", () => {
 	it("counts the agents a human is blocking, in the attention tone", () => {
 		seed({
 			displayStates: { approval: "blocked", question: "input", finished: "waiting" },
-			episodes: { finished: 1 },
+			// A turn this window watched finish, which nobody has read.
+			turns: { finished: { terminalEpoch: "terminal-1", completed: 1 } },
+			watchedFinishes: { finished: "terminal-1" },
 			episodeKinds: { finished: "done" },
 		});
 		render(<NextUpChip />);
@@ -144,7 +146,9 @@ describe("NextUpChip", () => {
 	it("stays quiet when only results wait", () => {
 		seed({
 			displayStates: { finished: "waiting" },
-			episodes: { finished: 1 },
+			// A turn this window watched finish, which nobody has read.
+			turns: { finished: { terminalEpoch: "terminal-1", completed: 1 } },
+			watchedFinishes: { finished: "terminal-1" },
 			episodeKinds: { finished: "done" },
 		});
 		render(<NextUpChip />);
@@ -157,7 +161,9 @@ describe("NextUpChip", () => {
 		seed({
 			displayStates: { approval: "blocked", question: "input", finished: "waiting" },
 			waitingSince: { approval: now - 2 * 60_000, question: now - 9 * 60_000 },
-			episodes: { finished: 1 },
+			// A turn this window watched finish, which nobody has read.
+			turns: { finished: { terminalEpoch: "terminal-1", completed: 1 } },
+			watchedFinishes: { finished: "terminal-1" },
 			episodeKinds: { finished: "done" },
 			episodeAt: { finished: now },
 		});
@@ -321,7 +327,9 @@ describe("NextUpChip", () => {
 		});
 		seed({
 			displayStates: { finished: "waiting" },
-			episodes: { finished: 1 },
+			// A turn this window watched finish, which nobody has read.
+			turns: { finished: { terminalEpoch: "terminal-1", completed: 1 } },
+			watchedFinishes: { finished: "terminal-1" },
 			episodeKinds: { finished: "done" },
 		});
 		render(<NextUpChip />);

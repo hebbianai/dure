@@ -12,6 +12,10 @@ import { useChatPaneActions } from "@/components/agents/chat/useChatPaneActions"
 import { useConversationTitle } from "@/components/agents/chat/useConversationTitle";
 import { useUsageLimitHandoff } from "@/components/agents/chat/useUsageLimitHandoff";
 import { useAgentRecoveryRead } from "@/components/agents/chat/useAgentRecoveryRead";
+import {
+	refreshAgentRuntimeRepairOf,
+	useAgentRuntimeRepair,
+} from "@/components/agents/chat/useAgentRuntimeRepair";
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { structuredAgentPaneMoves } from "@/lib/agents/chat/structuredAgentPaneSurface";
@@ -124,7 +128,20 @@ export function StructuredAgentPanel({
 		setAgentActivity,
 		getActiveSpaceId,
 	} = useStructuredAgentPanelState(agent);
-	const session = useAgentChatSession(agent.id, profile, onRuntimeInvalidated);
+	// A runtime the conversation lost may have been stopped for a change that
+	// did not start; the pane's snapshot of it cannot tell, so read it again.
+	const onSessionRuntimeInvalidated = useCallback(
+		(generation: StructuredAgentRuntimeProjectionGenerationV1) => {
+			refreshAgentRuntimeRepairOf(agent.id);
+			return onRuntimeInvalidated(generation);
+		},
+		[agent.id, onRuntimeInvalidated],
+	);
+	const session = useAgentChatSession(
+		agent.id,
+		profile,
+		onSessionRuntimeInvalidated,
+	);
 	// The pane owns the launch selection, so it follows an approved plan here
 	// even while the Agent's large window presents the conversation.
 	useApprovedPlanPermissionSelection(session, launchSelection);
@@ -462,6 +479,10 @@ export function StructuredAgentPanel({
 
 	const newConversationOffered = newConversationAvailable && !accountMovesLocked;
 	const signInOffered = project?.kind !== "ssh";
+	const runtimeRepair = useAgentRuntimeRepair(agent.id, {
+		canSignIn: supportsAccounts(agent.provider) && signInOffered,
+		canChooseAccount: supportsAccounts(agent.provider),
+	});
 	// The pane's own state and actions as one surface: rendered here, and
 	// mirrored by the Agent's large window, whose commands run on exactly
 	// these handlers under the same locks the controls show.
@@ -499,6 +520,7 @@ export function StructuredAgentPanel({
 						moves: structuredAgentPaneMoves(recoveryRead?.moves),
 					}
 				: null,
+			runtimeRepair: runtimeRepair?.presentation ?? null,
 		},
 		run: async (command) => {
 			switch (command.kind) {
@@ -542,6 +564,14 @@ export function StructuredAgentPanel({
 					if (!resendLastMessage) throw new StructuredAgentPaneRefusal();
 					await resendLastMessage.run();
 					return;
+				case "resume_runtime_repair":
+					if (
+						!runtimeRepair?.presentation.steps.includes("resume") ||
+						runtimeRepair.presentation.resuming
+					)
+						throw new StructuredAgentPaneRefusal();
+					runtimeRepair.resume();
+					return;
 				case "sign_in":
 					if (!supportsAccounts(agent.provider) || !signInOffered)
 						throw new StructuredAgentPaneRefusal();
@@ -553,6 +583,7 @@ export function StructuredAgentPanel({
 						),
 						closeOnSuccess: true,
 					});
+					runtimeRepair?.noteSignIn();
 					return;
 			}
 		},

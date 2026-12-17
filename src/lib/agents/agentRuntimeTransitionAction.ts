@@ -22,6 +22,11 @@ import {
 	inspectSelectedAgentRuntimeProjection,
 	inspectStructuredAgentRuntimeProjection,
 } from "@/lib/agents/agentRuntimeProjectionRecovery";
+import {
+	type AgentRuntimeRepair,
+	agentRuntimeRepair,
+	agentRuntimeRepairChange,
+} from "@/lib/agents/agentRuntimeRepair";
 import { createAgentRuntimeRepairCredentialPreparation } from "@/lib/agents/agentRuntimeRepairCredentialPreparation";
 import {
 	type AgentRuntimeRepairExecutionTargetV1,
@@ -403,6 +408,116 @@ export function switchAgentRuntimeCredential(
 	});
 }
 
+/** Restarts an Agent whose runtime change was parked for repair as it was
+ * before that change: its account, mode, launch settings and conversation.
+ * Input queued for it starts once it runs. `dure runs resume` runs the same
+ * repair. A repair that fails can park again under its own operation, which
+ * is recorded for the next Resume. */
+export async function resumeAgentRuntimeRepair(
+	agentId: string,
+	repair: AgentRuntimeRepair,
+): Promise<void> {
+	try {
+		await transitionAgentRuntime({
+			agentId,
+			targetInteractionProfile: "preserve",
+			expectedOperationId: repair.operationId,
+			expectedRouteAuthority: repair.routeAuthority,
+		});
+	} catch (error) {
+		await createDureAgentRuntimeClient({
+			profileId: repair.routeAuthority.profileId,
+		})
+			.inspectExact(agentId, repair.routeAuthority)
+			.then((observed) => observeAgentRuntimeRepair(agentId, observed), () => {});
+		throw error;
+	}
+}
+
+/** Reads whether a change is parked for the Agent's Chat runtime now, past
+ * any snapshot a pane already holds, and records it. A send the conversation
+ * refused for want of a runtime asks this: the runtime the pane last saw
+ * may have been stopped for a change that did not start. */
+export async function refreshAgentRuntimeRepair(agentId: string): Promise<void> {
+	const profile = getAgentById(agentId)?.interactionProfile;
+	if (profile?.kind !== "structured_protocol") return;
+	const source = {
+		agentId,
+		backendProfileId: profile.backendProfileId,
+		interactionSessionId: profile.interactionSessionId,
+	};
+	const observe = beginRepairObservation(agentId);
+	const observation = await inspectStructuredAgentRuntimeProjection(
+		source,
+	).catch(() => undefined);
+	const current = getAgentById(agentId)?.interactionProfile;
+	if (
+		!observation ||
+		current?.kind !== "structured_protocol" ||
+		current.backendProfileId !== source.backendProfileId ||
+		current.interactionSessionId !== source.interactionSessionId
+	)
+		return;
+	observe(observation.state === "stable" ? undefined : observation);
+}
+
+/** Records whether an inspection shows a change parked for repair. */
+function observeAgentRuntimeRepair(
+	agentId: string,
+	observation: DureAgentRuntimeInspectResultV1 | undefined,
+) {
+	beginRepairObservation(agentId)(observation);
+}
+
+/** The newest observation begun for each Agent: an older one that answers
+ * later records nothing. */
+const repairObservations = new Map<string, number>();
+
+/** Begins one observation of the Agent's parked change; what it records,
+ * once its inspection answers, applies only while it is the newest begun.
+ * A newly parked change is recorded once the backend's intent for it names
+ * which change it was (`unknown` if that cannot be read), so the ways on
+ * are never offered for a change not yet named. */
+function beginRepairObservation(agentId: string) {
+	const sequence = (repairObservations.get(agentId) ?? 0) + 1;
+	repairObservations.set(agentId, sequence);
+	const newest = () => repairObservations.get(agentId) === sequence;
+	return (observation: DureAgentRuntimeInspectResultV1 | undefined) => {
+		if (!newest()) return;
+		const repair = observation && agentRuntimeRepair(observation);
+		if (!repair || observation?.state !== "repair_required") {
+			recordAgentRuntimeRepair(agentId, undefined);
+			return;
+		}
+		// The same change read again keeps the name its intent gave it.
+		const known = useStore.getState().agentRuntimeRepair[agentId];
+		if (
+			known?.operationId === repair.operationId &&
+			known.change !== undefined &&
+			known.change !== "unknown"
+		) {
+			recordAgentRuntimeRepair(agentId, { ...repair, change: known.change });
+			return;
+		}
+		void createDureAgentRuntimeClient({
+			profileId: observation.backendProfileId,
+		})
+			.inspectTransitionIntent(observation)
+			.then(agentRuntimeRepairChange, () => "unknown" as const)
+			.then((change) => {
+				if (newest()) recordAgentRuntimeRepair(agentId, { ...repair, change });
+			});
+	};
+}
+
+function recordAgentRuntimeRepair(
+	agentId: string,
+	repair: AgentRuntimeRepair | undefined,
+) {
+	if (getAgentById(agentId))
+		useStore.getState().setAgentRuntimeRepair(agentId, repair);
+}
+
 type AgentRuntimeInspection = (
 	| DureAgentRuntimeInspectResultV1
 	| DureAgentRuntimeProjectionInspectResultV1
@@ -452,6 +567,7 @@ export const recoverStructuredAgentRuntimeProjection =
 		project: (agentId, observation) => {
 			projectAgentRuntimeTransition(agentId, observation);
 		},
+		observeRepair: observeAgentRuntimeRepair,
 		currentOwnerKey: (agentId) => {
 			const agent = getAgentById(agentId);
 			return agent ? agentRuntimePresentationOwnerKey(agent) : undefined;

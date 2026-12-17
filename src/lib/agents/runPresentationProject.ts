@@ -1,3 +1,4 @@
+import { useStore } from "@/store";
 import type { Project } from "@/types";
 
 type PresentationProjectFailure = (code: string, message: string) => never;
@@ -14,6 +15,13 @@ function isTargetProject(
 		? project.kind === "local"
 		: project.kind === "ssh" && project.sshHostId === hostId;
 }
+
+/** Registers the project a Run works in. No person chose the folder, so this
+ * never prepares it for Codex. */
+export const ensureRunProject = (
+	path: string,
+	hostId?: string,
+): Promise<Project> => useStore.getState().ensureProjectForRun(path, hostId);
 
 /** Resolve a backend-selected project only through its canonical root. The
  * backend project ID remains opaque to the client and is never reinterpreted

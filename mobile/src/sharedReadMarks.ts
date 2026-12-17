@@ -1,0 +1,127 @@
+/**
+ * What the person reads on this phone, told to the computer (#2056): the
+ * agent's read mark rises on the backend that hosts it, so the desktop
+ * reads the result as read too. A result counts as read here when the
+ * person dismisses its card or sees its agent's screen (`seenResults.ts`).
+ *
+ * Only for a row whose computer raises marks (`mark_read`) and names the
+ * agent's turn count (`HomeRow.read`): the mark says "read through the
+ * newest finished turn" in that count, never a time, so neither clock plays
+ * a part. A mark only rises, so a lost answer is simply sent again the next
+ * time the person sees the agent.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+import { resultRead } from "@/lib/agents/agentReadMarks";
+import { queueKey } from "./chatQueue";
+import type { HomeRow } from "./homeProjection";
+import { createSeenResults, type SeenResultsRecord } from "./seenResults";
+
+/** One mark to raise on one computer. */
+export interface ReadMarkTarget {
+	readonly hubId: string;
+	readonly agentId: string;
+	readonly terminalEpoch: string;
+	readonly readThrough: number;
+}
+
+/** The mark that reads `view`'s agent through its newest finished turn, when
+ * its computer takes one and does not already read that far. */
+export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
+	const source = view.row.source;
+	const read = view.read;
+	if (source.kind !== "hub" || source.session.mark_read !== true || !read) return undefined;
+	const agentId =
+		view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	if (!agentId || resultRead(read) === true) return undefined;
+	return {
+		hubId: source.hubId,
+		agentId,
+		terminalEpoch: read.terminalEpoch,
+		readThrough: read.turns,
+	};
+}
+
+/** The mark for the row whose card key (`FinishedCard.key`) is `key`. */
+export function readMarkTargetOf(
+	rows: readonly HomeRow[],
+	key: string,
+): ReadMarkTarget | undefined {
+	const view = rows.find(({ row: { source } }) => {
+		if (source.kind !== "hub") return false;
+		const { box_id, workspace_id, session_id } = source.session;
+		return queueKey(source.hubId, box_id, workspace_id, session_id) === key;
+	});
+	return view && readMarkTarget(view);
+}
+
+/** The computer's answer to a mark (`hub_mark_agent_read`). */
+export interface ReadMarkOutcome {
+	readonly applied: boolean;
+	/** The count's mark as the computer holds it now. */
+	readonly readThrough: number | null;
+	/** Why it was not applied: `agent_unknown`, `invalid_request` or
+	 * `unavailable`, or a word a newer computer adds. */
+	readonly code: string | null;
+}
+
+/** Raise the mark on its computer (`MarkAgentReadV1`). */
+function sendReadMark({
+	hubId,
+	agentId,
+	terminalEpoch,
+	readThrough,
+}: ReadMarkTarget): Promise<ReadMarkOutcome> {
+	return invoke<ReadMarkOutcome>("hub_mark_agent_read", {
+		id: hubId,
+		input: { agentId, terminalEpoch, readThrough },
+	});
+}
+
+/** Refusals asking again cannot change: the computer keeps no mark of the agent. */
+const FINAL_REFUSALS: ReadonlySet<string> = new Set(["agent_unknown", "invalid_request"]);
+
+/** Sends a mark only past what its computer said it holds, once while it is
+ * on its way, and never again for an agent the computer keeps no mark of. A
+ * failed send is sent again the next time the person sees the agent. */
+export function createReadMarkWriter(
+	send: (target: ReadMarkTarget) => Promise<ReadMarkOutcome> = sendReadMark,
+): (target: ReadMarkTarget | undefined) => void {
+	/** What each computer said it holds, by hub, agent and count. */
+	const held = new Map<string, number>();
+	/** The agents a computer keeps no mark of, by hub and agent. */
+	const refused = new Set<string>();
+	const sending = new Set<string>();
+	return (target) => {
+		if (!target) return;
+		const agent = JSON.stringify([target.hubId, target.agentId]);
+		const count = JSON.stringify([target.hubId, target.agentId, target.terminalEpoch]);
+		const key = `${count}\u0000${target.readThrough}`;
+		if (refused.has(agent) || (held.get(count) ?? -1) >= target.readThrough || sending.has(key)) {
+			return;
+		}
+		sending.add(key);
+		void send(target)
+			.then((outcome) => {
+				// The computer may hold more (another screen read further) or less
+				// (it holds a mark to the turns finished): either way it was told.
+				if (outcome.applied) {
+					const answered = outcome.readThrough ?? -1;
+					held.set(count, Math.max(held.get(count) ?? -1, target.readThrough, answered));
+				} else if (outcome.code && FINAL_REFUSALS.has(outcome.code)) {
+					refused.add(agent);
+				}
+			})
+			.catch(() => undefined)
+			.finally(() => sending.delete(key));
+	};
+}
+
+/** This phone's seen record (`seenResults.ts`), telling each agent's
+ * computer what the person saw or dismissed, by the rows home lists now. */
+export function createSharedSeenResults(rows: () => readonly HomeRow[]): SeenResultsRecord {
+	const write = createReadMarkWriter();
+	return createSeenResults(localStorage, Date.now, document, (key) =>
+		write(readMarkTargetOf(rows(), key)),
+	);
+}

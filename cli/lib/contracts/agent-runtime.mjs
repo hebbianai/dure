@@ -161,6 +161,15 @@ export function agentRuntimeRepairTarget(value) {
     : undefined;
 }
 
+/** Why a parked change's target did not start, as `kind (code)`; undefined
+ * for any other observation, or one that does not say. */
+export function agentRuntimeTargetFailure(value) {
+  const failure = agentRuntimeRepairTarget(value) ? value.targetFailure : undefined;
+  return record(failure) && typeof failure.kind === "string"
+    ? `${failure.kind}${typeof failure.providerCode === "string" ? ` (${failure.providerCode})` : ""}`
+    : undefined;
+}
+
 /** The source a parked change stopped, from the backend's repair intent. Only
  * the fields a repair to that source needs; the backend owns the rest. */
 export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, expectedJournalRevision }) {
@@ -175,7 +184,7 @@ export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, exp
 
 /** A stopped close retains its source selection. The backend admits it as the
  * source of an explicit successor transition, as the app's restart does,
- * unless Agent removal owns the close: `dure stop` and Agent removal keep it
+ * unless Agent removal owns the close: `dure remove` and the app's Remove keep it
  * as a permanent fence. Older backends omit `closedBy`. */
 export function agentRuntimeRestartableClosedSource(value) {
   const source = value?.source;
@@ -257,7 +266,7 @@ export function agentRuntimeSourceUnavailableReason(value) {
 /** Removal retains the conversation but never the Agent, so a new Agent is
  * the only way to continue it. */
 function removedSourceReason(value) {
-  const removed = "This Agent was stopped and removed, for example by dure stop, so it cannot restart in place. Nothing was started.";
+  const removed = "This Agent was stopped and removed, for example by dure remove, so it cannot restart in place. Nothing was started.";
   const resume = agentConversationResumeArgs(value.providerConversationRef, value.projectionContext);
   return resume
     ? `${removed} To continue its conversation in a new Agent, preview ${dureCommandLine(resume)}`

@@ -63,6 +63,17 @@ pub(super) async fn spawn_registered_child(
     state: &ServiceState,
     fields: Value,
 ) -> AgentSpawnJournalReceiptV1 {
+    let receipt = apply_registered_child(state, fields, None).await;
+    assert_eq!(receipt.state, dure_app::AgentSpawnJournalStateV1::Succeeded);
+    receipt
+}
+
+/// Plans and applies one child's Run, however far its launch gets.
+pub(super) async fn apply_registered_child(
+    state: &ServiceState,
+    fields: Value,
+    prompt: Option<&str>,
+) -> AgentSpawnJournalReceiptV1 {
     let authority = BackendRequestAuthority {
         backend_id: state.descriptor.backend_id.clone(),
         generation: state.descriptor.generation.clone(),
@@ -75,7 +86,7 @@ pub(super) async fn spawn_registered_child(
         "agentName": "fix-12",
         "interactionPreference": "native_cli",
         "worktree": { "kind": "project_root" },
-        "promptDigest": null,
+        "promptDigest": prompt.map(AgentSpawnPromptDigestV1::sha256),
     });
     for (field, value) in fields.as_object().unwrap() {
         request[field] = value.clone();
@@ -93,10 +104,9 @@ pub(super) async fn spawn_registered_child(
         "operationId": planned.operation_id,
         "planToken": planned.plan.plan_token,
         "expectedLastSequence": planned.last_sequence,
-        "prompt": null,
+        "prompt": prompt,
     });
     let applied = dispatch(state, &wire).await.unwrap();
-    assert_eq!(applied["receipt"]["state"], "succeeded");
     serde_json::from_value(applied["receipt"].clone()).unwrap()
 }
 
@@ -2276,16 +2286,16 @@ async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_
 }
 
 /// A Chat lead in a long turn, with linked children.
-struct BusyLead {
-    lead: ChatConversation,
-    provider: Arc<RecordingCommands>,
-    children: Vec<AgentCheckpointBindingAuthorityV1>,
+pub(super) struct BusyLead {
+    pub(super) lead: ChatConversation,
+    pub(super) provider: Arc<RecordingCommands>,
+    pub(super) children: Vec<AgentCheckpointBindingAuthorityV1>,
     runs: Vec<AgentSpawnJournalReceiptV1>,
     _repository: TempDir,
 }
 
 impl BusyLead {
-    async fn start(state: &ServiceState, names: &[&str]) -> Self {
+    pub(super) async fn start(state: &ServiceState, names: &[&str]) -> Self {
         let (mut lead, provider) = chat_coordinator(state).await;
         let lead_id = lead.binding.agent_id.clone();
         let repository = register_child_project(state).await;
@@ -2335,7 +2345,7 @@ impl BusyLead {
         }
     }
 
-    fn report(
+    pub(super) fn report(
         &self,
         state: &ServiceState,
         child: usize,

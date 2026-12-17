@@ -64,6 +64,7 @@ mod agent_goal_tests;
 mod agent_manager_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
+mod agent_stake_tests;
 mod child_result_delivery_tests;
 mod child_result_policy_tests;
 mod claude_goal_smoke;

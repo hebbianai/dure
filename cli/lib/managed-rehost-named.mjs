@@ -93,6 +93,13 @@ export async function collectManagedRehostNamed({
       expectedRevision: expectedSourceRevision, expectedOperationId, requestId,
       resolveBackend: async () => backend, requestBackend,
     });
+    // The restart's own target did not start: the backend parked it again.
+    if (report.error?.remoteCode === "agent_runtime_repair_required") {
+      const reason = report.error.targetFailure ? ` (${report.error.targetFailure})` : "";
+      return { ...prepared, ok: false, state: "failed", backendExecution: "failed", publication: "unchanged",
+        error: { ...report.error, message: `The restart did not start the provider${reason}, so nothing is ` +
+          "running now. dure runs resume tries again; if it fails the same way, report it with dure feedback." } };
+    }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
         receipt.selectionRevision <= expectedSourceRevision) {
@@ -246,7 +253,8 @@ export async function runManagedRehostNamed(opts, registryPath, resolveBackend, 
     ...(report.publicationError
       ? [`Publication is unconfirmed: ${report.publicationError.remoteCode ?? report.publicationError.code}. Retry publication only; the native rehost already completed.`]
       : []),
-    ...formatManagedRecoveryCommands(report.continuation),
+    // The backend answered that nothing started; its request would only replay that.
+    ...(report.state === "failed" ? [] : formatManagedRecoveryCommands(report.continuation)),
   ].join("\n");
   (report.ok || report.state === "running" ? process.stdout : process.stderr).write(`${output}\n`);
   process.exitCode = managedRecoveryExitCode(report, 1);

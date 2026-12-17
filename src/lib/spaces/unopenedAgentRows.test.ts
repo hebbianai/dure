@@ -40,7 +40,9 @@ function input(
 		activity: {},
 		displayStates: {},
 		episodes: {},
-		acks: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
 		normalizedQuery: "",
 		hidden: [],
 		...overrides,
@@ -54,7 +56,9 @@ describe("unopenedAgentRows", () => {
 				activity: { "agent-alpha": "connecting" },
 				displayStates: { "agent-beta": "blocked" },
 				episodes: { "agent-beta": 2 },
-				acks: { "agent-beta": 1 },
+				// Its second turn finished, and its mark reads only the first.
+				turns: { "agent-beta": { terminalEpoch: "terminal-1", completed: 2 } },
+				readMarks: { "agent-beta": { "terminal-1": 1 } },
 			}),
 		);
 		expect(hiddenCount).toBe(0);
@@ -125,7 +129,8 @@ describe("unopenedAgentRows", () => {
 					"agent-beta": "waiting",
 					"agent-gamma": "working",
 				},
-				episodes: { "agent-beta": 1 },
+				turns: { "agent-beta": { terminalEpoch: "terminal-1", completed: 1 } },
+				watchedFinishes: { "agent-beta": "terminal-1" },
 			}),
 		);
 		expect(visible.map((row) => row.agent.id)).toEqual([

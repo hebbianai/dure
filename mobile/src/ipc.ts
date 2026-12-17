@@ -575,26 +575,8 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-/**
- * What the Host recorded when a session's provider exited on its own
- * (`HubCatalogEntry::failure`): only what the shared needs-person authority
- * reads. A stop someone asked for leaves none.
- */
-interface HubSessionFailure {
-  code: string;
-  /** The process it describes; an earlier epoch's record says nothing now. */
-  terminal_epoch: string;
-  /** Unix milliseconds, as the Host's decimal string. */
-  occurred_unix_ms: string;
-}
-
 export interface HubProbeSession extends RemoteSession {
   presentation?: SessionPresentation | null;
-  /**
-   * The Host's record of an unexpected exit. Missing from older computers,
-   * phones' older Rust halves, older servers' sessions and chat-owned agents.
-   */
-  failure?: HubSessionFailure | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar
    * title when it sent one, so this is the only place the name the computer's
@@ -626,10 +608,7 @@ export interface HubProbeSession extends RemoteSession {
    * older computers.
    */
   chat_watch?: boolean;
-  /**
-   * The computer answers this session's approvals from the chat card
-   * (`AgentApprovalAnswerV1`). Missing from older computers.
-   */
+  /** The computer answers this session's approvals from the chat card (`AgentApprovalAnswerV1`). Missing from older computers. */
   approval_answer?: boolean;
   /**
    * The computer asks this session's Host to take a prompt during a turn too
@@ -643,6 +622,8 @@ export interface HubProbeSession extends RemoteSession {
   paste_images?: boolean;
   /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
   last_conversation?: boolean;
+  /** The computer raises the read mark of the row's agent (`MarkAgentReadV1`, #2056). Missing from older computers and for a remote box's row. */
+  mark_read?: boolean;
   box_id: string;
   box_label: string;
 }

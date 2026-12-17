@@ -5,6 +5,7 @@ pub(super) struct RealHmux {
     pub discovery: PathBuf,
     runtime: PathBuf,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
+    refusals: Arc<StdMutex<VecDeque<&'static str>>>,
 }
 
 impl RealHmux {
@@ -30,12 +31,14 @@ impl RealHmux {
             state.hmux_identity.clone(),
         ));
         let requests = Arc::new(StdMutex::new(Vec::new()));
+        let refusals = Arc::new(StdMutex::new(VecDeque::new()));
         state.credential_aware_workflow_launcher = Arc::new(ObservedLauncher {
             inner: workflow_launch::HmuxWorkflowSessionLauncher::new(
                 runtime.clone(),
                 discovery.clone(),
             ),
             requests: Arc::clone(&requests),
+            refusals: Arc::clone(&refusals),
         });
         state.workflow_prompt_deliverer =
             Arc::new(workflow_launch::HmuxWorkflowPromptDeliverer::new(
@@ -50,11 +53,18 @@ impl RealHmux {
             discovery,
             runtime,
             requests,
+            refusals,
         }
     }
 
     pub fn requests(&self) -> Vec<WorkflowSessionLaunchRequestV1> {
         self.requests.lock().unwrap().clone()
+    }
+
+    /// The next launch is refused with `code` before Hmux starts anything,
+    /// as the launcher refuses a request it cannot carry.
+    pub fn refuse_next_launch(&self, code: &'static str) {
+        self.refusals.lock().unwrap().push_back(code);
     }
 
     pub fn session(&self, session: &WorkflowSessionGenerationV1) -> hmux_client::SessionDescriptor {
@@ -116,6 +126,7 @@ impl RealHmux {
 struct ObservedLauncher {
     inner: workflow_launch::HmuxWorkflowSessionLauncher,
     requests: Arc<StdMutex<Vec<WorkflowSessionLaunchRequestV1>>>,
+    refusals: Arc<StdMutex<VecDeque<&'static str>>>,
 }
 
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLauncher {
@@ -126,6 +137,11 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for ObservedLaunche
         predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1 {
         self.requests.lock().unwrap().push(request.clone());
+        if let Some(code) = self.refusals.lock().unwrap().pop_front() {
+            return Box::pin(async move {
+                Err(WorkflowSessionLaunchFailureV1::rejected(code).unwrap())
+            });
+        }
         self.inner
             .launch_with_provider_state(request, environment, predecessor)
     }

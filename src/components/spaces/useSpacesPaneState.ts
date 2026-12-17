@@ -141,5 +141,5 @@ export function useUnopenedAgentsState(
   }, [agents, openAgentIds, hiddenPaneIds]);
   const { agentActivity: activity } = useStore(selectRuntime);
   const attention = useAgentAttention(selectAttention);
-  return { candidates, activity, ...attention };
+  return { candidates, activity, attention };
 }

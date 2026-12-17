@@ -124,17 +124,18 @@ pub(super) struct ServedHub<'a> {
     /// 파일 하나의 패치를 읽어 줄 수 있는 쪽. 목록과 같은 화면이지만 다른
     /// 왕복이라 따로 붙는다 — 목록만 아는 빌드가 패치를 아는 척하면 안 된다.
     pub diffs: Option<&'a file_diff::FileDiffSink>,
-    /// The screen that stages a file pasted for a session it locates
-    /// (`StageSessionFileV1`).
-    pub files: Option<&'a super::session_file::SessionFileSink>,
     /// The side that saves a picture pasted for one of this box's sessions
-    /// itself (`StageSessionFileV2`), and each phone's budget for it. None:
-    /// such a paste is refused.
+    /// itself (`StageSessionFileV2`, and an older phone's
+    /// `StageSessionFileV1`), and each phone's budget for it. None: such a
+    /// paste is refused.
     pub pastes: Option<&'a super::session_file::Pasting>,
     /// The side that reads and switches a session's provider account.
     pub accounts: Option<&'a session_account::SessionAccountSink>,
     /// The side that changes a setting of the desktop's Agent.
     pub agent_settings: Option<&'a agent_setting::AgentSettingSink>,
+    /// The side that keeps this box's agents' read marks: its backend. None:
+    /// the hub offers no row a mark.
+    pub agent_reads: Option<&'a dyn super::agent_read::AgentReads>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub conversations: Option<&'a dyn conversation::ConversationSink>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -184,8 +185,6 @@ pub struct HubServices {
     pub(crate) launch: Option<Arc<start_agent::LaunchOfferState>>,
     /// 파일 하나의 패치를 읽어 줄 수 있는 쪽.
     pub(crate) diffs: Option<Arc<file_diff::FileDiffSink>>,
-    /// The screen that stages a file pasted for a session it locates.
-    pub(crate) files: Option<Arc<super::session_file::SessionFileSink>>,
     /// The side that saves a picture pasted for one of this box's sessions,
     /// and each phone's budget for it.
     pub(crate) pastes: Option<super::session_file::Pasting>,
@@ -193,6 +192,8 @@ pub struct HubServices {
     pub(crate) accounts: Option<Arc<session_account::SessionAccountSink>>,
     /// The side that changes a setting of the desktop's Agent.
     pub(crate) agent_settings: Option<Arc<agent_setting::AgentSettingSink>>,
+    /// The side that keeps this box's agents' read marks.
+    pub(crate) agent_reads: Option<Arc<dyn super::agent_read::AgentReads>>,
     /// The side that reads an agent's conversation and types a prompt into it.
     pub(crate) conversations: Option<Arc<dyn conversation::ConversationSink>>,
     /// The side that reads and drives a chat-owned agent's conversation.
@@ -218,11 +219,6 @@ impl HubServices {
         self
     }
 
-    pub fn receiving_files(mut self, files: Arc<super::session_file::SessionFileSink>) -> Self {
-        self.files = Some(files);
-        self
-    }
-
     /// Save the pictures pasted into this box's sessions' terminals with
     /// `pastes` (`session_file::LocalPastes`), with no screen, each phone
     /// within its budget in `budget`. The host keeps one budget for the hub,
@@ -245,10 +241,10 @@ impl HubServices {
             launches: None,
             launch: None,
             diffs: None,
-            files: None,
             pastes: None,
             accounts: None,
             agent_settings: None,
+            agent_reads: None,
             conversations: None,
             agent_chats: None,
             terminal_widths: None,
@@ -277,10 +273,10 @@ impl HubServices {
             launches: self.launches.as_deref(),
             launch: self.launch.as_deref(),
             diffs: self.diffs.as_deref(),
-            files: self.files.as_deref(),
             pastes: self.pastes.as_ref(),
             accounts: self.accounts.as_deref(),
             agent_settings: self.agent_settings.as_deref(),
+            agent_reads: self.agent_reads.as_deref(),
             conversations: self.conversations.as_deref(),
             agent_chats: self.agent_chats.as_deref(),
             terminal_widths: self.terminal_widths.as_ref(),
@@ -378,6 +374,14 @@ impl HubServices {
         self
     }
 
+    /// Raise this box's agents' read marks with `reads`, its backend, and
+    /// offer it on their rows (`mark_read`, #2056).
+    #[must_use]
+    pub fn marking_reads(mut self, reads: Arc<dyn super::agent_read::AgentReads>) -> Self {
+        self.agent_reads = Some(reads);
+        self
+    }
+
     /// Attach the side that changes a setting of the desktop's Agent.
     /// Without it, setting requests are refused `screen_unreachable`.
     #[must_use]
@@ -390,8 +394,8 @@ impl HubServices {
     }
 
     /// Ask the screen behind `link` every kind only it answers (#1246):
-    /// source control, patches, launches, accounts, settings and staged
-    /// files. `offer` is the launch offer that screen published. A kind no
+    /// source control, patches, launches, accounts and settings. `offer` is
+    /// the launch offer that screen published. A kind no
     /// screen answers is answered by the hub itself, at once
     /// (`screen_link::hub::ScreenSink`).
     #[must_use]
@@ -419,9 +423,6 @@ impl HubServices {
         .reporting_diffs(Arc::new(
             ScreenSink::<dure_hub_protocol::HubFileDiffResult>::new(link()),
         ))
-        .receiving_files(Arc::new(ScreenSink::<
-            dure_hub_protocol::session_file::SessionFileResult,
-        >::new(link())))
         .switching_accounts(Arc::new(ScreenSink::<
             dure_hub_protocol::session_account::HubSessionAccountResult,
         >::new(link())))
@@ -978,8 +979,9 @@ pub trait CatalogSource: Send + Sync + 'static {
         target: &super::session_file::PasteTarget,
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
+        until: std::time::Instant,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        let _ = (host, target, image, picture);
+        let _ = (host, target, image, picture, until);
         dure_hub_protocol::session_file::SessionFileResult::refused(
             "This computer reaches no server's sessions",
         )
@@ -1207,8 +1209,9 @@ impl CatalogSource for LocalSessions {
         target: &super::session_file::PasteTarget,
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
+        until: std::time::Instant,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.remotes.paste(host, target, image, picture)
+        self.remotes.paste(host, target, image, picture, until)
     }
 }
 

@@ -197,11 +197,12 @@ export function useSpaces() {
 			[sessionIds, agentIds],
 		),
 	);
-	// The watcher owns display state and unread episodes; only project its facts.
+	// The watcher owns display state and unread results; only project its facts.
 	const {
 		displayStates,
-		episodes,
-		acks,
+		turns,
+		readMarks,
+		watchedFinishes,
 		recoveryWaits,
 		recoveryHeld,
 		recoveryLimits,
@@ -454,7 +455,9 @@ export function useSpaces() {
 							needsPerson.has(agent.id),
 						)
 					: {}),
-				unread: agent ? isAgentUnread(episodes, acks, agent.id) : false,
+				unread: agent
+					? isAgentUnread({ turns, readMarks, watchedFinishes }, agent.id)
+					: false,
 				/** The row's relation node, the lead node it nests under, and
 				 *  its start order among that lead's workers. */
 				relationKey,
@@ -489,8 +492,9 @@ export function useSpaces() {
 		sessionAgentRuntimeObservers,
 		displayStates,
 		needsPerson,
-		episodes,
-		acks,
+		turns,
+		readMarks,
+		watchedFinishes,
 		recoveryWaits,
 		recoveryHeld,
 		recoveryLimits,

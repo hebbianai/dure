@@ -20,6 +20,8 @@ export function runRecoverySteps(recovery, reference) {
     guidance ?? "This restarts the Agent's provider on the same conversation.",
     `${kind?.label ?? "Start"}: ${resume}`,
   ];
+  // The backend answered that nothing started; a new resume reads it again.
+  if (state === "failed") return [`Status: ${runCommandLine(reference, "show")}`, `Resume again: ${resume}`];
   return [
     // Only Hmux knows how far a native restart got.
     `Status: ${kind ? runCommandLine(reference, "show") : dureCommandLine(continuation.status)}`,

@@ -1,6 +1,6 @@
 //! The kinds only the screen answers, from a phone through the hub and the
-//! screen link to a screen and back (#1246): every kind in its own codec, a
-//! staged file beside a change list, and a kind nobody answers.
+//! screen link to a screen and back (#1246): every kind in its own codec, and
+//! a kind nobody answers.
 
 use super::ScreenKind;
 use super::hub::{HubLink, Published};
@@ -13,11 +13,9 @@ use crate::terminal_width::{Snapshot, TerminalWidths};
 use crate::test_hub::TestHub;
 use dure_hub_protocol::agent_setting::{AgentSetting, HubAgentSettingResult};
 use dure_hub_protocol::catalog::HubCatalogEntry;
-use dure_hub_protocol::frame;
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::session_account::HubSessionAccountResult;
-use dure_hub_protocol::session_file::{self, SessionFile, SessionFileResult};
 use dure_hub_protocol::start_agent::HubStartAgentResult;
 use dure_hub_protocol::{HubFileDiffResult, HubGitStatusResult};
 use serde_json::Value;
@@ -155,11 +153,6 @@ fn session_account() -> HubSessionAccountResult {
 fn agent_setting() -> HubAgentSettingResult {
     HubAgentSettingResult::applied()
 }
-fn session_file() -> SessionFileResult {
-    SessionFileResult::Saved {
-        path: "/tmp/pasted.png".into(),
-    }
-}
 
 /// A screen that serves every kind and answers each with the one above.
 fn answering_every_kind() -> (Screen, Receiver<Asked>) {
@@ -172,7 +165,6 @@ fn answering_every_kind() -> (Screen, Receiver<Asked>) {
             HubStartAgentResult::PREFIX,
             HubSessionAccountResult::PREFIX,
             HubAgentSettingResult::PREFIX,
-            SessionFileResult::PREFIX,
         ]
         .map(String::from)
         .to_vec(),
@@ -188,28 +180,11 @@ fn answering_every_kind() -> (Screen, Receiver<Asked>) {
                 kind if kind == HubAgentSettingResult::PREFIX => {
                     reply(stream, &asked, agent_setting());
                 }
-                kind if kind == SessionFileResult::PREFIX => reply(stream, &asked, session_file()),
                 other => panic!("the hub asked for {other}"),
             }
         }),
     };
     (screen, told)
-}
-
-fn staged_file() -> SessionFile {
-    SessionFile {
-        file_name: "pasted.png".into(),
-        data_b64: "QUJD".into(),
-    }
-}
-
-/// Stage `file` as a phone does: the file follows the greeting.
-fn stage(phone: &TestHub, file: &SessionFile) -> SessionFileResult {
-    let mut stream = phone.ask(HubRequest::StageSessionFileV1 {
-        session_id: "session-1".into(),
-    });
-    session_file::write_file(&mut stream, file).unwrap();
-    frame::read(&mut stream, session_file::MAX_RESULT_BYTES).unwrap()
 }
 
 fn ask_git_status(phone: &TestHub) -> HubGitStatusResult {
@@ -317,68 +292,84 @@ fn every_kind_only_the_screen_answers_reaches_it_and_comes_back() {
         HubAgentSettingResult::DEADLINE,
     );
     assert_eq!(asked["agent_id"], "agent-1");
-
-    assert_eq!(stage(phone, &staged_file()), session_file());
-    let asked = question(
-        &told,
-        SessionFileResult::PREFIX,
-        SessionFileResult::DEADLINE,
-    );
-    assert_eq!(asked["file"]["fileName"], "pasted.png");
 }
 
-/// A 10 MiB file crosses on a stream of its own: a change list asked while
-/// the screen still holds the file is answered first.
+/// A 10 MiB picture pasted into a server's terminal crosses on a stream of
+/// its own: a change list asked while the screen still holds it is answered
+/// first.
 #[test]
-fn a_staged_file_does_not_hold_up_a_change_list_asked_meanwhile() {
+fn a_servers_paste_does_not_hold_up_a_change_list_asked_meanwhile() {
+    use super::remote_boxes::{ScreenBoxes, answer_paste};
+    use crate::host::RemoteBoxes as _;
+    use dure_hub_protocol::prompt_image::PromptImageHeader;
+    use dure_hub_protocol::session_file::SessionFileResult;
     let linked = Linked::new();
-    let (file_asked, file_came) = channel();
+    let (picture_came, came) = channel();
     let (release, released) = channel::<()>();
     let released = Mutex::new(released);
-    let file_asked = Mutex::new(file_asked);
+    let picture_came = Mutex::new(picture_came);
     let _attachment = linked.attach(Screen {
         serves: vec![
             HubGitStatusResult::PREFIX.into(),
-            SessionFileResult::PREFIX.into(),
+            super::wire::REMOTE_PASTE.into(),
         ],
         answer: Box::new(move |serves, stream| {
             if serves == HubGitStatusResult::PREFIX {
                 screen::answer_round_trip(stream, |_, _| git_status());
                 return;
             }
-            screen::answer_round_trip(stream, |question: Value, _| {
-                file_asked
-                    .lock()
-                    .unwrap()
-                    .send(question["file"]["dataB64"].as_str().unwrap().len())
-                    .unwrap();
+            answer_paste(stream, |_, _, _, picture, _| {
+                picture_came.lock().unwrap().send(picture.len()).unwrap();
                 released
                     .lock()
                     .unwrap()
                     .recv_timeout(Duration::from_secs(10))
                     .unwrap();
-                session_file()
+                SessionFileResult::Saved {
+                    path: "/tmp/pasted.png".into(),
+                }
             });
         }),
     });
-    let large = SessionFile {
-        file_name: "large.bin".into(),
-        data_b64: "A".repeat(session_file::MAX_FILE_BASE64_BYTES),
+    let boxes = ScreenBoxes::new(Arc::clone(&linked.link));
+    let mut picture = dure_hub_protocol::prompt_image::test_pictures::png(640, 480);
+    picture.resize(10 * 1024 * 1024, 0);
+    let host = crate::layout::RemoteHost {
+        id: "gate".into(),
+        name: "Gate".into(),
+        ssh: None,
     };
-    let staging = std::thread::scope(|scope| {
-        let staging = scope.spawn(|| stage(&linked.phone, &large));
+    let target = crate::session_file::PasteTarget {
+        workspace_id: "workspace".into(),
+        session_id: "seated".into(),
+        expected_terminal_epoch: "terminal".into(),
+    };
+    let image = PromptImageHeader {
+        media_type: "image/png".into(),
+        bytes: picture.len() as u64,
+    };
+    let pasted = std::thread::scope(|scope| {
+        let pasting = scope.spawn(|| {
+            let until = Instant::now() + crate::roundtrip::ROUND_TRIP_DEADLINE;
+            boxes.paste(&host, &target, &image, &picture, until)
+        });
         assert_eq!(
-            file_came.recv_timeout(Duration::from_secs(10)).unwrap(),
-            session_file::MAX_FILE_BASE64_BYTES,
-            "the screen got the whole file"
+            came.recv_timeout(Duration::from_secs(10)).unwrap(),
+            picture.len(),
+            "the screen got the whole picture"
         );
         let started = Instant::now();
         assert_eq!(ask_git_status(&linked.phone), git_status());
         assert!(started.elapsed() < Duration::from_secs(5));
         release.send(()).unwrap();
-        staging.join().unwrap()
+        pasting.join().unwrap()
     });
-    assert_eq!(staging, session_file());
+    assert_eq!(
+        pasted,
+        SessionFileResult::Saved {
+            path: "/tmp/pasted.png".into()
+        }
+    );
 }
 
 /// A kind the screen does not answer is answered by the hub, at once: the
@@ -418,10 +409,6 @@ fn with_no_screen_every_kind_is_undeliverable_at_once() {
         HubSessionAccountResult::undeliverable()
     );
     assert_eq!(mute_an_agent(phone), HubAgentSettingResult::undeliverable());
-    assert_eq!(
-        stage(phone, &staged_file()),
-        SessionFileResult::undeliverable()
-    );
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",

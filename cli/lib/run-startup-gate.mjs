@@ -1,6 +1,7 @@
 // First-run prompts a provider stops at before it reads anything, including a
-// prompt handed to its launch command: Claude's folder-trust prompt, Codex's
-// sign-in screen and Claude's one-time question whether to turn on Code Mode.
+// prompt handed to its launch command: the folder-trust prompt of Claude and
+// Antigravity, Codex's sign-in screen and Claude's one-time question whether to
+// turn on Code Mode.
 export const STARTUP_GATES = ["workspace_trust", "login", "code_mode"];
 
 /** The gate a prompt delivery that stopped at one names. */
@@ -13,7 +14,7 @@ const PROMPT_DELIVERY_GATES = {
 /**
  * The first-run gate a Run that has not succeeded is stopped at: `login` (the
  * account's login is missing or expired, so Codex shows its sign-in screen or
- * Claude fails its first turn at sign-in), `workspace_trust` (Claude's
+ * Claude fails its first turn at sign-in), `workspace_trust` (the provider's
  * folder-trust prompt) or `code_mode` (Claude's one-time Code Mode question).
  * Its runtime launch records a gate it saw before the
  * prompt; a gate the provider met only after taking a typed prompt, as Claude
@@ -22,8 +23,20 @@ const PROMPT_DELIVERY_GATES = {
  * known gate.
  */
 export function stoppedAtStartupGate(receipt) {
-  if (receipt?.state === "succeeded" || !Array.isArray(receipt?.completed)) return null;
+  return receipt?.state === "succeeded" ? null : recordedStartupGate(receipt);
+}
+
+/** The first-run gate a Run's receipt names, answered since or not: a Run
+ * without a prompt succeeds while its provider still stands at one. */
+export function recordedStartupGate(receipt) {
+  if (!Array.isArray(receipt?.completed)) return null;
   const kind = receipt.completed.find((stage) => stage?.stage === "runtime_launch")
     ?.evidence?.startup_gate?.kind ?? PROMPT_DELIVERY_GATES[receipt.recovery?.error_code];
   return STARTUP_GATES.includes(kind) ? kind : null;
 }
+
+/** What a person does about each listed Session whose Agent stands at its
+ * provider's folder question. */
+export const folderQuestionNotices = (sessions) => sessions.flatMap(({ folderQuestion: question }) => question ? [
+  `${question.name} is waiting at the folder question. A person answers it in the agent's pane ` +
+    `(dure runs open ${question.agentId} --space SPACE --backend ${question.backendProfileId}).`] : []);

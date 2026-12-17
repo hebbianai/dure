@@ -196,16 +196,7 @@ fn write_provider_inspection(
     plan: Option<&Value>,
     observed: Option<Value>,
 ) {
-    let mut source = json!({"schema_version": 1, "session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
-        "session_class": "managed", "provider_id": provider, "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance",
-        "channel_epoch": "1", "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "output_seq": "0", "lifecycle": lifecycle,
-        "health": if lifecycle == "exited" {"exited"} else {"healthy"}});
-    if let Some(observed) = observed {
-        source
-            .as_object_mut()
-            .unwrap()
-            .extend(observed.as_object().unwrap().clone());
-    }
+    let source = source_inspection(provider, lifecycle, observed);
     let target = plan.map(|plan| {
         let operation: OperationIdV1 = serde_json::from_value(plan["operationId"].clone()).unwrap();
         let identity = dure_app::agent_runtime_native_launch_identity_v1(&operation);
@@ -216,6 +207,27 @@ fn write_provider_inspection(
             "workingDirectory": {"path": workspace["rootPath"], "terminal_epoch": "worker-terminal", "observed_through_output_seq": "0", "source": "launch_fallback"}}).as_object().unwrap().clone());
         target
     }).unwrap_or(Value::Null);
+    write_session_inspections(state, &source, &target);
+}
+
+/// The source session as the fake Host shows it, with what it `observed`.
+fn source_inspection(provider: &str, lifecycle: &str, observed: Option<Value>) -> Value {
+    let mut source = json!({"schema_version": 1, "session_id": "coordinator-session", "workspace_id": "coordinator-workspace",
+        "session_class": "managed", "provider_id": provider, "runner_principal": "coordinator-runner", "runner_instance": "coordinator-instance",
+        "channel_epoch": "1", "host_instance_id": "coordinator-host", "terminal_epoch": "coordinator-terminal", "output_seq": "0", "lifecycle": lifecycle,
+        "health": if lifecycle == "exited" {"exited"} else {"healthy"}});
+    if let Some(observed) = observed {
+        source
+            .as_object_mut()
+            .unwrap()
+            .extend(observed.as_object().unwrap().clone());
+    }
+    source
+}
+
+/// The fake Host answers `session show` with `source` for the source session
+/// and with `target` for any other.
+fn write_session_inspections(state: &ServiceState, source: &Value, target: &Value) {
     write_fixture_executable(
         &state.hmux_identity.executable_path,
         format!(

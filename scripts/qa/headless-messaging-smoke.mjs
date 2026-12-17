@@ -319,7 +319,7 @@ try {
 } catch (error) {
   check("the smoke ran to its end", false, error instanceof Error ? error.message : String(error));
 } finally {
-  for (const agent of Object.values(agents)) if (agent.agentId) dure(["stop", agent.agentId, "--yes"]);
+  for (const agent of Object.values(agents)) if (agent.agentId) dure(["remove", agent.agentId, "--yes"]);
   try {
     const record = JSON.parse(fs.readFileSync(path.join(dureHome, "backend", "control-plane.json"), "utf8"));
     if (Number.isSafeInteger(record.processId) && ours(record.processId)) process.kill(record.processId, "SIGTERM");
