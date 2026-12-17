@@ -1,5 +1,5 @@
-//! The transcript answer: the hub's reads by page, a reader that reads only
-//! whole (the gateway's), and the frame each side fits its answer to.
+//! The transcript answer: reads by page, a reader that reads only whole, and
+//! the frame each side fits its answer to.
 
 use super::*;
 use crate::test_support::{identity, idle_agent, reported, runtime};
@@ -633,10 +633,9 @@ fn a_transcript_the_reader_cannot_open_is_a_typed_refusal() {
     assert!(result.detail.unwrap().contains("not found"));
 }
 
-/// A reader that reads only whole (`hmux mobile-gateway`'s): its pages name
-/// no position, so the answers carry none, and the cursor the phone echoes
-/// back is answered `unchanged` without a read while the turns are the same,
-/// idle or working.
+/// A reader that reads only whole: its pages name no position, so the
+/// answers carry none, and the cursor the phone echoes back is answered
+/// `unchanged` without a read while the turns are the same, idle or working.
 #[test]
 fn a_whole_reads_answers_name_no_position() {
     let whole = |_: &str, _: &str, page: ActivityPage| {

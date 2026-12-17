@@ -69,7 +69,8 @@
 //! Message text, and the tool calls between the messages by name and state
 //! only ([`ConversationTool`], #2015): tool inputs and outputs, file paths of
 //! the transcript and anything about the provider account stay on the
-//! desktop. The agent's running background work crosses in its own answer as
+//! computer or server that answers. The agent's running background work
+//! crosses in its own answer as
 //! the model-written descriptions only (`background_work.rs`); commands and
 //! tool inputs and outputs never do.
 //!
@@ -384,8 +385,9 @@ pub struct ConversationCursor {
     /// raised, for example) without asking for the transcript again.
     pub runtime_revision: u64,
     /// Where the answer's read of the transcript ended. Not compared by
-    /// [`Self::same_turns_as`]: while the agent works, the desktop reads what
-    /// was appended from here instead. Absent from older desktops, and from an
+    /// [`Self::same_turns_as`]: while the agent works, the side that answers
+    /// (the desktop hub or a server's gateway) reads what was appended from
+    /// here instead. Absent from older desktops and gateways, and from an
     /// answer that read no transcript to its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<TranscriptPosition>,
@@ -393,14 +395,14 @@ pub struct ConversationCursor {
 
 /// Where one read of a provider transcript ended: just past its last whole
 /// record, in the file it read. The phone keeps it opaque and echoes it in
-/// `after`; the desktop reads what was appended from here.
+/// `after`; the side that answers reads what was appended from here.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TranscriptPosition {
     /// A byte offset in the transcript's file.
     pub offset: u64,
-    /// The desktop's name for that file, which a file renamed over the
+    /// The answering side's name for that file, which a file renamed over the
     /// transcript does not share: what was appended to another file is never
-    /// read from this offset, and the desktop reads the transcript whole.
+    /// read from this offset, and the transcript is read whole instead.
     pub file: String,
 }
 
