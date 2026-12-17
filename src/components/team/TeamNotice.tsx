@@ -1,5 +1,5 @@
 import { CircleCheck, TriangleAlert } from "lucide-react";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import type { TeamNotice } from "@/lib/team/teamModel";
 import { NOTICE_LINKS, noticeKey, noticeSaysDone } from "@/lib/team/teamNotices";
 import { momentLabel } from "@/lib/ui/moment";
@@ -17,7 +17,7 @@ export function TeamNoticeText({
 	const linked = onOpenPage && NOTICE_LINKS.get(notice.reason);
 	if (linked) {
 		// The page's name stays where the sentence puts it, in every language.
-		const [before, after = ""] = t(linked.key, { link: "\u0000" }).split("\u0000");
+		const [before, after] = tAround(linked.key, "link");
 		return (
 			<>
 				{before}

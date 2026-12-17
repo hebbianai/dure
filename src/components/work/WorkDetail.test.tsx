@@ -1275,16 +1275,15 @@ describe("Work detail", () => {
 		const line = conversation.querySelector<HTMLElement>(
 			'[data-slot="work-continued-session"]',
 		);
-		expect(line?.textContent).toContain(
+		// One sentence, whose name is the way there.
+		expect(line?.textContent).toBe(
 			t("terminal.recovery.continuesBody", { name: "Agent e" }),
 		);
-		act(() =>
-			within(conversation)
-				.getByRole("button", {
-					name: t("terminal.recovery.showAgent", { name: "Agent e" }),
-				})
-				.click(),
-		);
+		const show = within(conversation).getByRole("button", {
+			name: t("terminal.recovery.showAgent", { name: "Agent e" }),
+		});
+		expect(show.textContent).toBe("Agent e");
+		act(() => show.click());
 		expect(useWorkViewStore.getState().selected).toBe("e");
 		expect(mocks.revealAgent).not.toHaveBeenCalled();
 

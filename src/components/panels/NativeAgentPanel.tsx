@@ -52,6 +52,7 @@ import {
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
+import { conversationContinuationName } from "@/lib/sessions/recovery/conversationContinuationName";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { openSplitLauncherOn, paneSplitTargetForPanel } from "@/lib/workspace/pane/paneSplit";
@@ -70,7 +71,6 @@ import type {
 import { evaluateAgentProviderMutation } from "@/lib/agents/agentProviderMutationPolicy";
 import { conversationHistoryCredentialProfile } from "@/lib/agents/agentConversationHistory";
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
-import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import { applyAutomaticPaneTitle } from "@/lib/workspace/pane/paneTitleOverrideStore";
@@ -418,7 +418,7 @@ export function NativeAgentPanel({
     ...(continuingAgent
       ? {
           continuation: {
-            agentName: agentDisplayName(continuingAgent),
+            agentName: conversationContinuationName(agent, continuingAgent),
             show: () => void revealAgent(continuingAgent.id),
           },
         }

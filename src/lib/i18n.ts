@@ -104,6 +104,18 @@ export function t(key: string, vars?: Record<string, string | number>): string {
   return s;
 }
 
+/** The message's text before and after its `{slot}`, so a view can draw an
+ *  element (a link, a name to click) where the sentence puts it in every
+ *  language. */
+export function tAround(
+	key: string,
+	slot: string,
+	vars?: Record<string, string | number>,
+): readonly [before: string, after: string] {
+	const [before, after = ""] = t(key, { ...vars, [slot]: "\u0000" }).split("\u0000");
+	return [before, after];
+}
+
 /** A catalog message held for a later draw: what `t()` takes, not what it
  *  returned. */
 interface Message {
