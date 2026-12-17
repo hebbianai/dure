@@ -460,6 +460,22 @@ async fn hmux_managed_conversation_identity(
     .map_err(|error| format!("inspect managed conversation identity task failed: {error}"))?
 }
 
+/// The live session that holds a conversation, read before a resume is
+/// offered that Hmux would refuse.
+#[tauri::command]
+async fn hmux_conversation_writer(
+    state: State<'_, AppState>,
+    provider_id: String,
+    conversation_id: String,
+) -> Result<Option<hmux::ConversationWriter>, String> {
+    let hmux = Arc::clone(&state.hmux);
+    tauri::async_runtime::spawn_blocking(move || {
+        hmux.conversation_writer(&provider_id, &conversation_id)
+    })
+    .await
+    .map_err(|error| format!("read conversation writer task failed: {error}"))?
+}
+
 #[tauri::command]
 async fn hmux_existing_managed_writer(
     app: tauri::AppHandle,
@@ -2353,6 +2369,7 @@ pub fn run() {
             app_home_info,
             hmux_resolve_named_session,
             hmux_managed_conversation_identity,
+            hmux_conversation_writer,
             hmux_existing_managed_writer,
             hmux_control_plane_census,
             hmux_activate_installed_build,

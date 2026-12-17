@@ -4,7 +4,9 @@ use super::{
     SessionClass, SessionDescriptor, SessionLifecycle, SessionProbeStatus, SessionSelector,
     SessionSummary,
 };
-use hmux_client::{recovery_journal::managed_create_ledger, PermissionMode};
+use hmux_client::{
+    recovery_journal::managed_create_ledger, PermissionMode, ProviderConversationIdentitySeed,
+};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 use tauri::AppHandle;
@@ -16,6 +18,34 @@ pub struct ManagedConversationIdentity {
     pub workspace_id: String,
     pub provider_id: String,
     pub conversation_id: String,
+}
+
+/// The live session on this computer that holds a conversation's one writer
+/// claim, whether or not this app lists its Agent.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationWriter {
+    pub session_id: String,
+    pub workspace_id: String,
+}
+
+/// Who holds this exact conversation in the ledger under `discovery_root`:
+/// the same answer a second create would be refused with, before anything is
+/// started. It asks no Host. Like every admission, it records the exit of a
+/// holder that has ended.
+fn conversation_writer_in(
+    discovery_root: &Path,
+    provider_id: &str,
+    conversation_id: &str,
+) -> Result<Option<ConversationWriter>, String> {
+    let identity = ProviderConversationIdentitySeed::new(provider_id, conversation_id)
+        .map_err(|error| error.to_string())?;
+    let holder =
+        managed_create_ledger::conversation_writer_holder(discovery_root, &identity, &[])?;
+    Ok(holder.map(|holder| ConversationWriter {
+        session_id: holder.session_id().to_string(),
+        workspace_id: holder.workspace_id().to_string(),
+    }))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -42,6 +72,17 @@ pub struct ExistingManagedWriterInspection {
 }
 
 impl HmuxManager {
+    pub fn conversation_writer(
+        &self,
+        provider_id: &str,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationWriter>, String> {
+        super::validate_identifier("provider id", provider_id)?;
+        super::validate_identifier("conversation id", conversation_id)?;
+        let catalog = product_catalog().map_err(|error| error.to_string())?;
+        conversation_writer_in(catalog.discovery_root(), provider_id, conversation_id)
+    }
+
     pub fn inspect_existing_managed_writer<R: tauri::Runtime>(
         &self,
         app: &AppHandle<R>,
@@ -287,12 +328,55 @@ fn validate_projected_conversation_identity(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_projected_conversation_identity;
+    use super::{conversation_writer_in, validate_projected_conversation_identity, ConversationWriter};
+    use hmux_client::recovery_journal::managed_create_ledger::{
+        reserve_with_rehost_recipe_and_conversation, ManagedCreateLedgerState,
+    };
+    use hmux_client::ProviderConversationIdentitySeed;
     use hmux_client::{
         EndpointDescriptor, EndpointKind, ProcessDescriptor, ProtocolVersion,
         ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
         SessionDescriptor, SessionLifecycle, VersionRange,
     };
+
+    #[test]
+    fn names_the_session_that_holds_a_conversation_before_anything_is_started() {
+        let root = tempfile::tempdir().unwrap();
+        // No ledger was ever written here, and asking writes none.
+        assert_eq!(
+            conversation_writer_in(root.path(), "claude", "conversation-1"),
+            Ok(None)
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+
+        let conversation =
+            ProviderConversationIdentitySeed::new("claude", "conversation-1").unwrap();
+        let ManagedCreateLedgerState::Prepared(_reservation) =
+            reserve_with_rehost_recipe_and_conversation(
+                root.path(),
+                "workspace-1",
+                "session-resumed",
+                "create-resumed",
+                &"ab".repeat(32),
+                None,
+                Some(&conversation),
+            )
+            .unwrap()
+        else {
+            panic!("the conversation must be free to reserve")
+        };
+        assert_eq!(
+            conversation_writer_in(root.path(), "claude", "conversation-1"),
+            Ok(Some(ConversationWriter {
+                session_id: "session-resumed".into(),
+                workspace_id: "workspace-1".into(),
+            }))
+        );
+        // The claim is the provider's and the conversation's, not near it.
+        for (provider, id) in [("claude", "conversation-2"), ("codex", "conversation-1")] {
+            assert_eq!(conversation_writer_in(root.path(), provider, id), Ok(None));
+        }
+    }
 
     fn descriptor() -> SessionDescriptor {
         SessionDescriptor {
