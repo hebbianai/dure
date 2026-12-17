@@ -176,21 +176,3 @@ export function pendingApproval(
 	}
 	return { attentionId: runtime.attentionId, request: runtime.approvalRequest };
 }
-
-/** Where one answer from this chat stands, for the approval it names. */
-export interface ApprovalAnswerState {
-	readonly attentionId: string;
-	readonly state: "sending" | "sent" | "failed";
-}
-
-/** The card shows until this chat's answer reached the terminal; the Host
- * then moves on to the next state on its own. */
-export function approvalShown(
-	approval: PendingApproval | undefined,
-	answer: ApprovalAnswerState | undefined,
-): approval is PendingApproval {
-	return (
-		approval !== undefined &&
-		!(answer?.attentionId === approval.attentionId && answer.state === "sent")
-	);
-}

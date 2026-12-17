@@ -14,9 +14,9 @@ use super::wire::{self, ChatAnswer, ChatChanged, ChatRequest, ChatWatchRequest};
 use crate::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use crate::host::{ChatAgents, LOCAL_PROFILE, ListedChats};
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
-use crate::watch::{Change, Changes as _, WatchPace};
 use dure_app::AgentInputOriginV1;
 use dure_hub_protocol::frame;
+use dure_hub_protocol::watch::{Change, Changes as _, WatchPace};
 use serde_json::Value;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
@@ -263,7 +263,7 @@ fn tell(stream: &mut impl io::Write, answered: Result<Value, BackendFailure>) ->
         Ok(result) => ChatAnswer::Result { result },
         Err(BackendFailure { code, message }) => ChatAnswer::Failed { code, message },
     };
-    crate::watch::tell(stream, frame::encode(&answer, wire::MAX_CHAT_ANSWER_BYTES))
+    dure_hub_protocol::watch::tell(stream, frame::encode(&answer, wire::MAX_CHAT_ANSWER_BYTES))
 }
 
 /// Whether the hub closed the stream. It says nothing on a watch after its

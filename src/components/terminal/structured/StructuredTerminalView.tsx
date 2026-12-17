@@ -1,4 +1,5 @@
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
+import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
 import {
 	useCallback,
 	useEffect,
@@ -882,7 +883,7 @@ export function StructuredTerminalView({
 				attachRecovery={viewportTransport.reconnect ? {
 					intent: "reconnect",
 					ownerKey: structuredTerminalAttachmentKey(binding),
-					resume: viewportTransport.reconnect,
+					resume: terminalReconnectAction(attachRecovery, viewportTransport.reconnect),
 					context: attachRecovery?.context ?? `session=${binding.sessionId}`,
 					transitioning: attachRecovery?.transitioning,
 				} : terminalRecoveryAvailable ? attachRecovery : undefined}

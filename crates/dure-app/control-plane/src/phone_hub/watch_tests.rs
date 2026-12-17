@@ -27,6 +27,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult,
 };
 use dure_hub_protocol::push::{ApnsEnvironment, PushLanguage, PushPreference, PushSubscription};
+use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::alerts::AlertRules;
 use dure_phone_hub::catalog::{HubCatalog, HubCatalogEntry};
 use dure_phone_hub::conversation::{
@@ -41,7 +42,6 @@ use dure_phone_hub::push::{Answer, PushHttp, PushService, SignedRequest, Unreach
 use dure_phone_hub::screen_link::screen::{Answers, Attachment};
 use dure_phone_hub::server::CatalogSource as _;
 use dure_phone_hub::terminal_width::Snapshot;
-use dure_phone_hub::watch::Changes;
 use hmux_client::{
     ClientError, EndpointDescriptor, EndpointKind, LocalSessionCatalog, ProcessDescriptor,
     ProtocolVersion, SessionClass, SessionDescriptor, SessionLifecycle, VersionRange,

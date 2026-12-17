@@ -7,8 +7,8 @@
 #![cfg(unix)]
 
 use hmux_ssh_transport::{
-    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedHost, SshAuthentication, SshEndpoint,
-    SshExecConfig, SshRoute, Untrusted, execute_bounded_over_ssh,
+    HostKeyPolicy, OpenSsh, OtherHostKey, RejectedKey, SavedAlias, SavedHost, SshAuthentication,
+    SshEndpoint, SshExecConfig, SshRoute, Untrusted, execute_bounded_over_ssh,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -144,7 +144,7 @@ impl Lab {
             "commanded" => "192.0.2.1",
             _ => "127.0.0.1",
         };
-        let route = SshRoute::config_alias(alias, None, openssh).unwrap();
+        let route = SshRoute::config_alias(alias, SavedAlias::default(), openssh).unwrap();
         self.run_saved_as(
             (host, self.port, &current_username()),
             route,
@@ -241,7 +241,7 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
     let user = current_username();
     let route = || {
         let openssh = OpenSsh::new("ssh", lab.path("config"));
-        SshRoute::config_alias("db.lab", None, openssh).unwrap()
+        SshRoute::config_alias("db.lab", SavedAlias::default(), openssh).unwrap()
     };
     // The same alias in a configuration that names the machine anew.
     let moved = lab.path("moved-config");
@@ -255,7 +255,7 @@ fn an_alias_that_leads_elsewhere_is_followed_by_a_key_and_not_by_a_password() {
     .unwrap();
     let moved_route = || {
         let openssh = OpenSsh::new("ssh", lab.path("moved-config"));
-        SshRoute::config_alias("db.lab", None, openssh).unwrap()
+        SshRoute::config_alias("db.lab", SavedAlias::default(), openssh).unwrap()
     };
     let pinned = || {
         HostKeyPolicy::pinned([lab.fingerprint("host_key")]).of_types(["ssh-ed25519".to_string()])
@@ -492,7 +492,10 @@ fn a_name_completed_from_a_search_list_is_the_same_host() {
         let saved = SavedHost {
             endpoint: &registered(host),
             user: "me",
-            known_as: alias.map(|_| "[box.search.example]:2200"),
+            reached: SavedAlias {
+                known_as: alias.map(|_| "[box.search.example]:2200"),
+                route_digest: None,
+            },
             sends_password: true,
         };
         once_started(|| openssh.locate(saved, alias, COMMAND_TIMEOUT))

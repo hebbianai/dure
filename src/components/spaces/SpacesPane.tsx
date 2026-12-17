@@ -21,6 +21,7 @@ import {
   withDesktopDockview,
 } from "@/lib/workspace/dock";
 import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
+import { resumeAgentPanel } from "@/lib/sessions/launch/managedAgentFirstStart";
 import { useRepositoryQuickAdd } from "@/components/spaces/useRepositoryQuickAdd";
 import { useLocationAdd } from "@/components/spaces/useLocationAdd";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -386,13 +387,11 @@ export function SpacesPane() {
     },
     [onSpaceClick, readAgents],
   );
-  const openUnopenedAgent = useCallback(
-    (agent: (typeof agents)[number]) => {
-      clearSelection();
-      openAgentPanel(readActiveDesktopId(), agent);
-    },
-    [],
-  );
+  // Resume also starts an Agent whose session was never created (#2098).
+  const openUnopenedAgent = useCallback((agent: (typeof agents)[number]) => {
+    clearSelection();
+    void resumeAgentPanel(readActiveDesktopId(), agent);
+  }, []);
   // 전용 워크트리 삭제 선택이 필요해 네이티브 confirm 대신 커스텀 다이얼로그.
   const killUnopenedAgent = requestAgentRemoval;
   // 지금 보이는 에피소드 시퀀스를 관측치로 기록한다 — 다음 에피소드가 행을

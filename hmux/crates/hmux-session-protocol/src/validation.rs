@@ -2725,6 +2725,8 @@ mod tests {
                 other_answer: true,
             }],
             dialog: None,
+            drawing: None,
+            dialog_name: None,
         };
         let codec = FrameCodec::new(FrameLimits::default());
         let valid = AgentStateReport {

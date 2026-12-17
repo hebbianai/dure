@@ -174,6 +174,16 @@ pub fn redact(text: &str) -> Redacted {
     redacted
 }
 
+/// Writes `text` redacted, for a serialized field whose words can quote a
+/// secret the code did not write, such as a command's own error output:
+/// `#[serde(serialize_with = "dure_team::redact::serialize_redacted")]`.
+pub fn serialize_redacted<S: serde::Serializer>(
+    text: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&redact(text).text)
+}
+
 /// One reading of `text`. What already stands for a secret is no part of
 /// one: nothing is read across it, and what follows it begins anew. So a
 /// secret beside one that was taken out before goes all the same, and
@@ -687,6 +697,23 @@ mod tests {
     thread_local! {
         /// The bytes read by every run since it was last set to nothing.
         pub(super) static READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_field_serialized_redacted_never_carries_the_secret() {
+        #[derive(serde::Serialize)]
+        struct Diagnostic {
+            #[serde(serialize_with = "serialize_redacted")]
+            message: String,
+        }
+        let json = serde_json::to_string(&Diagnostic {
+            message: "qwen --version exited: proxy http://alice:hunter2@proxy.test:3128 refused"
+                .to_string(),
+        })
+        .unwrap();
+        assert!(!json.contains("hunter2"), "{json}");
+        assert!(json.contains(REDACTED), "{json}");
+        assert!(json.contains("qwen --version exited"), "{json}");
     }
 
     #[test]

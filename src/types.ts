@@ -129,6 +129,11 @@ export interface SshHostConfig {
   /** The known_hosts name of the machine the alias led to when the Host was
    *  saved. Behind another jump host, the same address can be another one. */
   knownHostsName?: string;
+  /** How the alias reached that machine then: an opaque digest of its jump
+   *  host or proxy command and of the known_hosts files its key was checked
+   *  in, which the app's backend alone writes and compares. It never leaves
+   *  this computer. */
+  routeDigest?: string;
   host: string;
   port: number;
   user: string;

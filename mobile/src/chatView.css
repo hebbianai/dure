@@ -237,6 +237,12 @@
   list-style: none;
 }
 
+/* A row inside another's opened text has no icon: its words start at the
+   hairline's indent. */
+.chat__summary-line--bare {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .chat__summary > summary {
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
@@ -314,6 +320,18 @@
   white-space: pre-wrap;
 }
 
+/* An inbox digest's messages (`chatInboxWakeRow.ts`), each a row of its own
+   under the digest's line, then how many more it stands for. */
+.chat__inbox-list > .chat__summary-line,
+.chat__inbox-list > .chat__summary > .chat__summary-line {
+  min-height: 0;
+  padding: 3px 0;
+}
+
+.chat__inbox-more {
+  margin: 3px 0 0;
+}
+
 .chat__truncated {
   margin: 4px 0 0;
   color: var(--muted-foreground);
@@ -353,6 +371,14 @@
   background: var(--glass-chip);
   color: var(--foreground);
   font: 500 calc(12 * var(--type))/1.3334 var(--font-ui);
+}
+
+/* Edit and Cancel on a queued message wrap as one pair, right-aligned with
+   the caption, never one without the other. */
+.chat__meta-links {
+  display: flex;
+  flex: none;
+  gap: 8px;
 }
 
 /* Edit and Cancel on a queued message: words beside its caption, not chips,

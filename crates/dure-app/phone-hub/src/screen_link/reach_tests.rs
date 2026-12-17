@@ -14,8 +14,8 @@ use crate::screen_link::remote_boxes::{ScreenBoxes, answer_attach};
 use crate::server::{CatalogSource as _, LocalSessions};
 use crate::terminal_width::tests::{ack, fence, hello, receipt, resize};
 use crate::test_hub::{PhoneStream, TestHub};
-use crate::watch::{Change, Changes as _};
 use dure_app::AgentInputOriginV1;
+use dure_hub_protocol::watch::{Change, Changes as _};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 

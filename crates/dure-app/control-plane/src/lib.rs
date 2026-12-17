@@ -339,6 +339,9 @@ pub enum ControlPlaneError {
     /// The gateway was sent to a backend generation that no longer runs
     /// there: another generation of that backend replaced it.
     BackendReplaced,
+    /// The serve's generation already runs under another process, which
+    /// holds its lock (#2119).
+    GenerationRunning,
 }
 
 impl ControlPlaneError {
@@ -346,6 +349,7 @@ impl ControlPlaneError {
     pub fn exit_status(&self) -> i32 {
         match self {
             Self::BackendReplaced => dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+            Self::GenerationRunning => dure_app_protocol::SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1,
             Self::Io(_) | Self::Invalid(_) | Self::Message(_) => 1,
         }
     }
@@ -359,6 +363,9 @@ impl std::fmt::Display for ControlPlaneError {
             Self::Message(message) => formatter.write_str(message),
             Self::BackendReplaced => {
                 formatter.write_str("gateway backend generation does not match")
+            }
+            Self::GenerationRunning => {
+                formatter.write_str("control-plane generation is already running")
             }
         }
     }
@@ -4097,6 +4104,7 @@ async fn dispatch_authorized(
         | client_link::CONSENT_PUT
         | client_link::CONSENT_REMOVE
         | client_link::CONSENTS
+        | client_link::CONSENTS_RESET
         | client_link::RELAY_ASK
         | client_link::RELAY_PUT
         | client_link::RELAY_REMOVE
@@ -4290,6 +4298,7 @@ async fn dispatch_authorized(
         | "agent_runtime.native.read"
         | "agent_runtime.native.input"
         | "agent_runtime.native.answer"
+        | "agent_runtime.native.answer_question"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
         | "agent_runtime.stop"

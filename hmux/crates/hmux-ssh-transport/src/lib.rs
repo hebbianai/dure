@@ -94,10 +94,11 @@ pub use managed_broker::{
     reconcile_managed_stop_over_ssh, rehost_managed_over_ssh, stop_managed_over_ssh,
 };
 pub use route::{
-    ConnectCommand, Destination, HostKey, JumpHost, KnownHost, OnFile, OpenSsh, OtherHostKey,
-    Place, PrintedConfig, ProxyRoute, ProxyStream, RejectedKey, RejectedKeyReport, RouteProcess,
-    SavedHost, ShownKey, SshRoute, Untrusted, filed_in, forget_known_host_lookups,
-    keys_of_one_machine, report_rejected_keys_to, superseded_in_dure, trusted_fingerprints,
+    ConnectCommand, Destination, HostKey, JumpHost, KnownHost, LearnedRoute, OnFile, OpenSsh,
+    OtherHostKey, Place, Presentation, PrintedConfig, ProxyRoute, ProxyStream, RejectedKey,
+    RejectedKeyReport, RouteChange, RouteDigest, RouteProcess, SavedAlias, SavedHost, ShownKey,
+    SshRoute, Untrusted, filed_in, forget_known_host_lookups, keys_of_one_machine,
+    report_rejected_keys_to, superseded_in_dure, tell_learned_routes_to, trusted_fingerprints,
     trusted_keys, types_of,
 };
 pub use session::{

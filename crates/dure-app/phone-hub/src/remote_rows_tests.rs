@@ -257,6 +257,7 @@ fn a_box_reached_another_way_is_asked_again() {
             key_path: None,
             ssh_config_alias: None,
             known_hosts_name: None,
+            route_digest: None,
         }),
         ..host()
     };

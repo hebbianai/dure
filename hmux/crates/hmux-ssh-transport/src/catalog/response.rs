@@ -95,6 +95,33 @@ pub(crate) fn read_answers_moving(
     }
 }
 
+/// Each document of a stream that runs for as long as it keeps moving, each
+/// read within `idle` (the reader's deadline covers the first bytes), handed
+/// to `each` as it arrives, until stdout ends or `each` says to stop.
+pub(super) fn read_stream(
+    reader: &mut SshFrameReader,
+    maximum: usize,
+    idle: Duration,
+    mut each: impl FnMut(Vec<u8>) -> Result<bool, CatalogError>,
+) -> Result<(), CatalogError> {
+    {
+        let mut moving = Moving {
+            reader: &mut *reader,
+            idle,
+        };
+        while let Some(payload) = read_document(&mut moving, maximum)? {
+            if !each(payload)? {
+                return Ok(());
+            }
+        }
+    }
+    let completion = reader.wait_for_completion().map_err(response_io)?;
+    match completion.failure_detail() {
+        Some(_) => Err(CatalogError::CommandFailed(completion)),
+        None => Ok(()),
+    }
+}
+
 /// Moves the reader's deadline to `idle` past every read that delivered.
 struct Moving<'a> {
     reader: &'a mut SshFrameReader,

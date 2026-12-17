@@ -27,10 +27,25 @@ const _: () = assert!(
 pub const BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1: i32 =
     include!("../../../../cli/lib/backend-gateway-replaced-status.json");
 
+/// What `dure-control-plane serve` exits with when its generation already runs
+/// under another process, which holds that generation's lock (#2119). The CLI
+/// that started it waits for that owner up to its full cap. Every other serve
+/// failure exits 1, so a CLI that predates this status keeps its shorter wait.
+pub const SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1: i32 =
+    include!("../../../../cli/lib/service-generation-running-status.json");
+
 const _: () = assert!(
     BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 > 2 && BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1 < 64,
     "the status must differ from the gateway's other exits (1, usage 2), the sysexits range \
      (64 and up), a Rust panic (101) and the shell's and ssh's own (126 and up)",
+);
+
+const _: () = assert!(
+    SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 > 2
+        && SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 < 64
+        && SERVICE_GENERATION_RUNNING_EXIT_STATUS_V1 != BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1,
+    "the serve status must differ from the usage exit (2), the sysexits range (64 and up), a \
+     Rust panic (101), the shell's and ssh's own (126 and up) and the gateway's replaced status",
 );
 
 mod backend_profile;

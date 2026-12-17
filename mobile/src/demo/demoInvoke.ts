@@ -656,6 +656,11 @@ const handlers: Record<string, Handler> = {
     code: "unsupported_runtime",
     detail: "The demo has no agent conversations.",
   }),
+  // Its answers name no position, so the phone never follows one; asked
+  // anyway, the server serves no stream.
+  ssh_conversation_follow: (): never => {
+    fail("unsupported_runtime", "The demo has no agent conversations.");
+  },
   ssh_conversation_images: (): ConversationImageAnswer[] => [{
     outcome: "refused",
     code: "unsupported_runtime",

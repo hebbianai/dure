@@ -582,6 +582,38 @@ describe("Recently finished in the app", () => {
 		expect(card()).not.toBeNull();
 	});
 
+	it("keeps a terminal agent's result dismissed with the app open away once its hub serves the screen's time", async () => {
+		// With the app open, the screen serves the row and dates the turn.
+		native.hubOpen.mockResolvedValue(
+			probe([
+				session("done", "waiting", {
+					presentation: { activityAt: finishedAt, detail: "Run the tests again" },
+				}),
+			]),
+		);
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__dismiss')!.click();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(card()).toBeNull();
+
+		// The app quits: the hub serves the row with the time the screen last
+		// published, and dates nothing again until the agent's next turn
+		// (#1246 S4, Q4).
+		const fromHub = (activityAt: number) =>
+			session("done", "waiting", { presentation: { activityAt } });
+		native.hubOpen.mockResolvedValue(probe([fromHub(finishedAt)]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+
+		native.hubOpen.mockResolvedValue(probe([fromHub(Date.now())]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).not.toBeNull();
+	});
+
 	it("keeps a dismissed result away across launches, until the agent's next turn", async () => {
 		dispose = startApp(root);
 		await settle();

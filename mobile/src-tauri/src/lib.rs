@@ -50,6 +50,7 @@ pub mod push_key;
 mod push_sync;
 pub mod relay;
 pub mod server_conversation;
+mod server_follow;
 pub mod server_store;
 pub mod session_paste;
 pub mod shared_config;
@@ -713,6 +714,43 @@ async fn ssh_conversation_transcript(
     })?
 }
 
+/// Follow the transcript of an agent session on a server while its chat is
+/// shown and the agent works, asked of the server itself over this phone's
+/// SSH connection (#2006): one exec channel whose documents are the answers a
+/// transcript request would get, each read on from the one before, from
+/// `after`. Answers once the stream opened, with the id `hub_unwatch` stops
+/// it by; each answer, then `ended`, arrive on `channel`. The attach key, as
+/// for the transcript.
+#[tauri::command]
+async fn ssh_conversation_follow(
+    app: AppHandle,
+    server_id: String,
+    session: RemoteSession,
+    limit: Option<u32>,
+    after: Option<dure_hub_protocol::conversation::ConversationCursor>,
+    channel: tauri::ipc::Channel<server_follow::FollowNotice>,
+) -> Result<u64, CommandError> {
+    let (entry, keys) = target_for(&app, &server_id)?;
+    server_follow::hold(
+        app,
+        move |notice| channel.send(notice).is_ok(),
+        Box::new(move |opened, each| {
+            let key = identity_store::load(&keys, &entry.id, KeyRole::Attach)?;
+            let config =
+                relay::ssh_config(&relay_target(&entry), key, None, relay::gateway_command())?;
+            server_conversation::follow(
+                config,
+                &session,
+                limit,
+                after,
+                |interrupt| opened(server_follow::stop_channel(interrupt)),
+                each,
+            )
+        }),
+    )
+    .await
+}
+
 /// The images of one message a server's transcript answer named, asked of
 /// the server itself over this phone's SSH connection, from the conversation
 /// that answer was from (#951), or with `attached` its pictures attached as
@@ -744,9 +782,11 @@ async fn ssh_conversation_images(
     })?
 }
 
-/// Type one prompt into an agent on a server through its Host's idle-only
-/// admission, over this phone's SSH connection (#384). A refusal is an
-/// answer; an error means nothing was written.
+/// Type one prompt into an agent on a server through its Host's admission,
+/// over this phone's SSH connection (#384): at an idle prompt, and during a
+/// turn too where the provider's prompt takes typed input
+/// (`accepts_input_while_working`, #2007). A refusal is an answer; an error
+/// means nothing was written.
 #[tauri::command]
 async fn ssh_agent_prompt(
     app: AppHandle,
@@ -755,6 +795,7 @@ async fn ssh_agent_prompt(
     text: String,
     expected_terminal_epoch: String,
     expected_conversation_id: Option<String>,
+    accepts_input_while_working: bool,
 ) -> Result<dure_hub_protocol::conversation::HubAgentPromptResult, CommandError> {
     let (entry, keys) = target_for(&app, &server_id)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -766,6 +807,7 @@ async fn ssh_agent_prompt(
             &text,
             &expected_terminal_epoch,
             expected_conversation_id.as_deref(),
+            accepts_input_while_working,
         )
     })
     .await
@@ -3406,6 +3448,7 @@ pub fn run() {
             discover_sessions,
             resolve_session_successor,
             ssh_conversation_transcript,
+            ssh_conversation_follow,
             ssh_conversation_images,
             ssh_agent_prompt,
             resolve_hub_session_successor,

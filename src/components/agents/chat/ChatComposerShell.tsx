@@ -57,16 +57,19 @@ export function ChatComposerShell({
 }) {
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
 	return (
-		<form
-			className={CHAT_COMPOSER_INSET}
-			onSubmit={(event) => {
-				event.preventDefault();
-				onSubmit();
-			}}
-		>
+		<div className={CHAT_COMPOSER_INSET}>
 			<div className={layout === "centered" ? "mx-auto max-w-3xl" : undefined}>
+				{/* Above the form: a notice may hold a form of its own, such as a
+				    question card's answers. */}
 				{notices}
-				<div className="relative">
+				<form
+					data-slot="chat-composer"
+					className="relative"
+					onSubmit={(event) => {
+						event.preventDefault();
+						onSubmit();
+					}}
+				>
 					{popover && (
 						<div className="absolute inset-x-0 bottom-full z-20 mb-1.5">
 							{popover}
@@ -119,9 +122,9 @@ export function ChatComposerShell({
 							<div className="ml-auto shrink-0 pl-2">{action}</div>
 						</div>
 					</div>
-				</div>
+				</form>
 			</div>
-		</form>
+		</div>
 	);
 }
 

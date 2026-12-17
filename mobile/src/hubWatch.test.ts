@@ -125,4 +125,40 @@ describe("createHubWatch", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(open).toHaveBeenCalledTimes(3);
   });
+  /**
+   * A watch the person brings back opens at once: the waits a run of
+   * refused watches built up do not carry over to the page shown again, or
+   * to the chat holding it anew (#2006).
+   */
+  it("opens at once when brought back, with no wait left over from before", async () => {
+    const open = vi.fn(async () => {
+      throw new Error("unreachable");
+    });
+    const watch = createHubWatch({ open, changed: vi.fn(), rewatchMs: 2_000 });
+    watch.hold("conversation-1");
+    await vi.advanceTimersByTimeAsync(2_000 + 4_000 + 8_000);
+    expect(open).toHaveBeenCalledTimes(4);
+    const shown = (state: DocumentVisibilityState) => {
+      Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      shown("hidden");
+      shown("visible");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(open).toHaveBeenCalledTimes(5);
+      // Refused again: the first wait, not the sixteen seconds it had reached.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(open).toHaveBeenCalledTimes(6);
+    } finally {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    }
+
+    watch.hold(undefined);
+    watch.hold("conversation-1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveBeenCalledTimes(7);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(open).toHaveBeenCalledTimes(8);
+  });
 });

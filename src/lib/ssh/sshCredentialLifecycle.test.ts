@@ -44,6 +44,7 @@ import { registerSshConfigHostDurably } from "@/lib/ssh/sshConfigRouteLifecycle"
 import {
 	createSshHostDurably,
 	migrateLegacySshCredentials,
+	recordLearnedSshRoute,
 	reconcileSshCredentialCleanup,
 	registerSshLoginHostDurably,
 	sshHostKeyPlaceChanged,
@@ -507,6 +508,43 @@ describe("SSH credential lifecycle", () => {
 		expect(mocks.sshCredentialClaimActivate).not.toHaveBeenCalled();
 		expect(mocks.sshSecretCopy).not.toHaveBeenCalled();
 		expect(mocks.sshSecretSet).not.toHaveBeenCalled();
+	});
+
+	it("records a learned route only with the Host saved where its alias led, and nothing else", async () => {
+		const aliased: SshHostConfig = {
+			...host,
+			auth: "key",
+			secretId: undefined,
+			sshConfigAlias: "db",
+			followsSshConfig: true,
+			knownHostsName: "db-trust",
+		};
+		const elsewhere = { ...aliased, id: "host-2", host: "10.0.0.9" };
+		const routed = { ...aliased, id: "host-3", routeDigest: "saved.route" };
+		const byHand = { ...aliased, id: "host-4", followsSshConfig: undefined };
+		await installState([aliased, elsewhere, routed, byHand]);
+		const learned = {
+			sshConfigAlias: "db",
+			host: aliased.host,
+			port: aliased.port,
+			user: aliased.user,
+			knownHostsName: "db-trust",
+			routeDigest: "learned.route",
+		};
+
+		await expect(recordLearnedSshRoute(learned)).resolves.toBe(1);
+		expect(durableHosts()).toEqual([
+			{ ...aliased, routeDigest: "learned.route" },
+			elsewhere,
+			routed,
+			byHand,
+		]);
+		// Its connections still go where they went: nothing else is rotated.
+		expect(durableHosts()[0].registrationGeneration).toBe(host.registrationGeneration);
+		expect(mocks.takeBackSshHostKeys).not.toHaveBeenCalled();
+		// The next one has a route, so there is nothing more to learn.
+		await expect(recordLearnedSshRoute({ ...learned, routeDigest: "other.route" })).resolves.toBe(0);
+		expect(durableHost().routeDigest).toBe("learned.route");
 	});
 
 	it("takes back a key accepted in Dure before the Host moves, never for a rename", async () => {
