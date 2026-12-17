@@ -94,3 +94,7 @@ impl crate::SqliteDomainStore {
         u64::try_from(count).map_err(|_| storage("corrupt_agent_messages", "a count is negative"))
     }
 }
+
+#[cfg(test)]
+#[path = "agent_stake_tests.rs"]
+mod tests;

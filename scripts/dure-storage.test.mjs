@@ -210,6 +210,10 @@ describe("dure storage", () => {
     held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
       heldBy: { agents: [{ agentId: "agent-lead", name: "lead", stopped: true }], more: 0 } });
     expect((await run([], backend(held))).text).toContain("remove it with dure remove agent-lead --backend local");
+    // A backend chosen another way than --backend, such as DURE_BACKEND_PROFILE.
+    const build = backend(held);
+    build.resolveBackend = vi.fn(async () => ({ profile: { id: "build" }, transportOptions: build.transportOptions }));
+    expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
   it("prints the backend's answer unchanged with --json", async () => {

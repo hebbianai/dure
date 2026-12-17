@@ -160,9 +160,18 @@ async fn storage_is_inspected_per_repository_and_finished_worktrees_reclaimed_ov
 #[tokio::test]
 async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     let (_root, mut state, _launcher, _prompt_deliverer) =
-        fixture(vec![LaunchOutcome::Succeed]).await;
+        fixture(vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed]).await;
     make_fixture_mutation_authority(&mut state);
     let _repository = register_child_project(&state).await;
+    let worker = spawn_registered_child(
+        &state,
+        json!({
+            "agentName": "worker",
+            "idempotencyKey": "storage-worker",
+            "worktree": { "kind": "dedicated", "branch": "worker" },
+        }),
+    )
+    .await;
     let run = spawn_registered_child(
         &state,
         json!({
@@ -178,8 +187,14 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
             storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
         let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];
         assert_eq!(checkouts[0]["reclaim"], Value::Null, "{inspected}");
-        assert_eq!(checkouts[1]["reclaim"]["hold"], "in_use", "{inspected}");
-        checkouts[1]["reclaim"].clone()
+        let lead_checkout = checkouts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|checkout| checkout["branch"] == "lead")
+            .unwrap();
+        assert_eq!(lead_checkout["reclaim"]["hold"], "in_use", "{inspected}");
+        lead_checkout["reclaim"].clone()
     };
     let held = async || inspect().await["heldBy"].clone();
     let by_lead = |stopped: bool, more: u64| {
@@ -217,9 +232,23 @@ async fn a_worktree_in_use_names_the_agents_that_hold_it() {
         .unwrap();
     assert_eq!(held().await, by_lead(true, 1));
 
-    // A removed Agent is named no more, also while its claim is still there.
+    // Another Agent whose Run took this checkout too is named beside it.
+    dure_git_checkout::claim_git_checkout_registration(&checkout, &worker.operation_id, None)
+        .unwrap()
+        .unwrap();
+    let worker_entry =
+        json!({ "agentId": worker.plan.agent_id.as_str(), "name": "worker", "stopped": false });
+    let both = held().await;
+    assert_eq!(both["more"], 1);
+    let agents = both["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2);
+    assert!(agents.contains(&by_lead(true, 0)["agents"][0]), "{both}");
+    assert!(agents.contains(&worker_entry), "{both}");
+
+    // A removed Agent is named no more, but while its claim is still there it
+    // still holds the worktree.
     remove(&state, &lead).await;
-    assert_eq!(held().await, Value::Null);
+    assert_eq!(held().await, json!({ "agents": [worker_entry], "more": 2 }));
     dure_git_checkout::release_git_checkout_registration(
         &registration,
         &shell,
