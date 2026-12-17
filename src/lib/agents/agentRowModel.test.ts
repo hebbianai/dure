@@ -228,6 +228,22 @@ describe("the activity line", () => {
 		expect("activity" in agentRowModel({ ...base, prompt: "  " })).toBe(false);
 	});
 
+	it("is what the agent was asked as its words, without Markdown's marks", () => {
+		expect(
+			agentRowModel({
+				...base,
+				prompt: "## Next\n- Take **work-313** and run `pnpm test`",
+			}).activity,
+		).toEqual({
+			kind: "asked",
+			text: "Next Take work-313 and run pnpm test",
+		});
+		// Nothing but marks says nothing.
+		expect("activity" in agentRowModel({ ...base, prompt: "```\n---" })).toBe(
+			false,
+		);
+	});
+
 	it("is the pending question's first question and how many more it asks", () => {
 		const asking = { ...base, needsPerson: { reason: "input" as const } };
 		expect(
