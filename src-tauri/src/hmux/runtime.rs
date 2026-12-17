@@ -1225,6 +1225,16 @@ fn cli_file_name() -> String {
     format!("hmux{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// The Hmux CLI this app ships beside its own executable, which always comes
+/// from this very release.
+pub(crate) fn bundled_cli() -> Option<PathBuf> {
+    let cli = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join(cli_file_name());
+    cli.is_file().then_some(cli)
+}
+
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path)
         .map(|metadata| metadata.is_file() && executable_metadata(&metadata))

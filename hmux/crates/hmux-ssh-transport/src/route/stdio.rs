@@ -10,7 +10,9 @@
 //!
 //! A joint lives no longer than its client. When the client closes its side or
 //! goes away, its input ends, and the route is closed and the proxy's whole
-//! process group ended before `carry` returns.
+//! process group ended before `carry` returns. A [`Stopper`] ends it the same
+//! way from another thread, for a caller that learns of its client's end
+//! otherwise.
 
 use super::{Destination, ProxyRoute, RouteProcess};
 use crate::error::SshTransportError;
@@ -42,6 +44,25 @@ pub struct Joint {
     process: Option<RouteProcess>,
     /// Where the route goes, for a failure's message.
     target: String,
+    /// Where each direction, and a [`Stopper`], says the connection ended.
+    ended: mpsc::Sender<End>,
+    events: mpsc::Receiver<End>,
+}
+
+/// Ends a joint's connection from another thread, as its client going away
+/// would: [`Joint::carry`] then closes the route and ends its proxy.
+pub struct Stopper {
+    wire: Wire,
+    ended: mpsc::Sender<End>,
+}
+
+impl Stopper {
+    pub fn stop(&self) {
+        // Said before the wire wakes the other direction, so the end reads
+        // as the client's.
+        let _ = self.ended.send(End::Client);
+        self.wire.shutdown();
+    }
 }
 
 impl Destination {
@@ -49,30 +70,35 @@ impl Destination {
     /// endpoint's address within `limit` where the alias takes none.
     pub fn join(&mut self, limit: Duration) -> Result<Joint, SshTransportError> {
         let target = target(&self.endpoint, self.route.as_ref());
-        match self.open()? {
+        let (wire, process) = match self.open()? {
             Some(proxy) => {
                 let (socket, process) = proxy.into_parts();
-                Ok(Joint {
-                    wire: Wire::Unix(socket),
-                    process: Some(process),
-                    target,
-                })
+                (Wire::Unix(socket), Some(process))
             }
-            None => Ok(Joint {
-                wire: Wire::Tcp(dial(&self.endpoint, limit, &target)?),
-                process: None,
-                target,
-            }),
-        }
+            None => (Wire::Tcp(dial(&self.endpoint, limit, &target)?), None),
+        };
+        Ok(Joint::new(wire, process, target))
     }
 }
 
 impl Joint {
-    /// The process group the route's proxy runs in, which ends with the
-    /// joint. `None` for a direct connection.
-    #[must_use]
-    pub fn process_group(&self) -> Option<i32> {
-        self.process.as_ref().and_then(RouteProcess::process_group)
+    fn new(wire: Wire, process: Option<RouteProcess>, target: String) -> Self {
+        let (ended, events) = mpsc::channel();
+        Self {
+            wire,
+            process,
+            target,
+            ended,
+            events,
+        }
+    }
+
+    /// A handle that ends this joint's connection from another thread.
+    pub fn stopper(&self) -> Result<Stopper, SshTransportError> {
+        Ok(Stopper {
+            wire: self.wire.try_clone().map_err(SshTransportError::Runtime)?,
+            ended: self.ended.clone(),
+        })
     }
 
     /// Carries the client's bytes from `input` to the server, and the
@@ -89,8 +115,8 @@ impl Joint {
     ) -> Result<Joined, SshTransportError> {
         let to_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
         let from_server = self.wire.try_clone().map_err(SshTransportError::Runtime)?;
-        let (ended, events) = mpsc::channel();
-        let client_ended = ended.clone();
+        let client_ended = self.ended.clone();
+        let ended = self.ended;
         spawn("hmux-ssh-route-up", move || {
             // A write the route refuses is the route's end, which the other
             // direction reads.
@@ -101,9 +127,9 @@ impl Joint {
         spawn("hmux-ssh-route-down", move || {
             let _ = ended.send(receive(from_server, output));
         })?;
-        // Both senders gone without a word: the threads ended, so did the
+        // Every sender gone without a word: the threads ended, so did the
         // client.
-        let end = events.recv().unwrap_or(End::Client);
+        let end = self.events.recv().unwrap_or(End::Client);
         self.wire.shutdown();
         drop(self.process);
         match end {
@@ -362,13 +388,9 @@ mod tests {
     fn a_proxy_and_what_it_started_end_with_its_client() {
         // `sleep` stands for a hop the proxy starts in its group.
         let proxy = super::super::proxy::started("sleep 30 & exec cat");
+        let group = proxy.process().process_group().unwrap();
         let (socket, process) = proxy.into_parts();
-        let joint = Joint {
-            wire: Wire::Unix(socket),
-            process: Some(process),
-            target: "lab".into(),
-        };
-        let group = joint.process_group().unwrap();
+        let joint = Joint::new(Wire::Unix(socket), Some(process), "lab".into());
         let (client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
         let carried = thread::spawn(move || joint.carry(input, output));
@@ -377,6 +399,25 @@ mod tests {
             Instant::now() + Duration::from_millis(200)
         ));
         drop(client);
+        assert_eq!(carried.join().unwrap().unwrap(), Joined::ByClient);
+        assert!(group_gone_by(
+            group,
+            Instant::now() + Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn a_stopper_ends_the_connection_as_its_client_would() {
+        let proxy = super::super::proxy::started("sleep 30 & exec cat");
+        let group = proxy.process().process_group().unwrap();
+        let (socket, process) = proxy.into_parts();
+        let joint = Joint::new(Wire::Unix(socket), Some(process), "lab".into());
+        let stopper = joint.stopper().unwrap();
+        // The client never closes its side.
+        let (_client, input) = UnixStream::pair().unwrap();
+        let (output, _answers) = UnixStream::pair().unwrap();
+        let carried = thread::spawn(move || joint.carry(input, output));
+        stopper.stop();
         assert_eq!(carried.join().unwrap().unwrap(), Joined::ByClient);
         assert!(group_gone_by(
             group,

@@ -29,6 +29,15 @@ function refused(reason) {
   });
 }
 
+/** Whether `word` survives the trip to the shell whole. It may hold no
+ * control character. OpenSSH also splits an `-o` value into words before it
+ * hands ProxyCommand its raw text, and there a backslash escapes a quote even
+ * inside single quotes: a word that ends in a backslash, or has one before a
+ * quote, would leave a quote open, and ssh would refuse the option. */
+function quotable(word) {
+  return !CONTROL.test(word) && !word.endsWith("\\") && !word.includes("\\'");
+}
+
 /** `word` in single quotes, each `'` in it closed, escaped and reopened. */
 function shellWord(word) {
   return `'${word.replaceAll("'", "'\\''")}'`;
@@ -43,12 +52,12 @@ function shellWord(word) {
  * option, and a relative report path are refused instead.
  */
 export function routeProxyCommand({ hmux, alias, host, port, user, connectTimeoutMs, report }) {
-  if (typeof hmux !== "string" || hmux === "" || CONTROL.test(hmux)) throw refused("the Hmux path");
-  if (typeof report !== "string" || !isAbsolute(report) || CONTROL.test(report)) {
+  if (typeof hmux !== "string" || hmux === "" || !quotable(hmux)) throw refused("the Hmux path");
+  if (typeof report !== "string" || !isAbsolute(report) || !quotable(report)) {
     throw refused("the report path");
   }
   for (const [word, name] of [[alias, "the alias"], [host, "the address"], [user, "the account"]]) {
-    if (typeof word !== "string" || word === "" || word.startsWith("-") || CONTROL.test(word)) {
+    if (typeof word !== "string" || word === "" || word.startsWith("-") || !quotable(word)) {
       throw refused(name);
     }
   }
@@ -126,7 +135,8 @@ export function readRouteRefusal(report) {
 }
 
 /** What each Hmux file answered about `ssh-route-stdio`; a replaced file is
- * asked again. */
+ * asked again. Only an answer is kept: a question that failed or ran out of
+ * time is asked again next time. */
 const asked = new Map();
 
 function stampOf(hmux) {
@@ -143,35 +153,39 @@ function unsupported() {
   return new BackendTransportError("backend_transport_ssh_route_unsupported");
 }
 
+/** Whether a `hmux capabilities --json` answer publishes the route command,
+ * or undefined for one that can't be read. */
+function publishesRouteCommand(answer) {
+  if (answer?.kind !== "success") return undefined;
+  try {
+    const capabilities = JSON.parse(answer.stdout.toString("utf8"))?.capabilities;
+    return Array.isArray(capabilities) ? capabilities.includes(ROUTE_STDIO_CAPABILITY) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Requires the Hmux run as `hmux` to publish `ssh-route-stdio`, asking it once
  * per file with `exchange`, the same bounded runner the profile's ssh runs
- * under, within its own short limit and `deadlineMs`.
+ * under, within its own short limit and `deadlineMs`. A question that runs out
+ * of time or is stopped fails as any request would.
  */
 export async function requireRouteCommand(hmux, { exchange, deadlineMs = Infinity, signal }) {
   const stamp = stampOf(hmux);
   const known = asked.get(hmux);
-  if (known?.stamp === stamp) {
-    if (known.supported) return hmux;
-    throw unsupported();
+  let supported = known?.stamp === stamp ? known.supported : undefined;
+  if (supported === undefined) {
+    const answer = await exchange([hmux, "capabilities", "--json"], Buffer.alloc(0), {
+      deadlineMs: Math.max(1, Math.floor(Math.min(CAPABILITIES_TIMEOUT_MS, deadlineMs))),
+      maxResponseBytes: MAX_CAPABILITIES_BYTES,
+      signal,
+    });
+    if (answer?.kind === "timeout") throw new BackendTransportError("backend_transport_timeout");
+    if (answer?.kind === "aborted") throw new BackendTransportError("backend_transport_aborted");
+    supported = publishesRouteCommand(answer);
+    if (supported !== undefined) asked.set(hmux, { stamp, supported });
   }
-  const answer = await exchange([hmux, "capabilities", "--json"], Buffer.alloc(0), {
-    deadlineMs: Math.max(1, Math.min(CAPABILITIES_TIMEOUT_MS, deadlineMs)),
-    maxResponseBytes: MAX_CAPABILITIES_BYTES,
-    signal,
-  });
-  if (answer?.kind === "aborted") throw new BackendTransportError("backend_transport_aborted");
-  let supported = false;
-  if (answer?.kind === "success") {
-    try {
-      const capabilities = JSON.parse(answer.stdout.toString("utf8"))?.capabilities;
-      supported = Array.isArray(capabilities) && capabilities.includes(ROUTE_STDIO_CAPABILITY);
-    } catch {
-      supported = false;
-    }
-  }
-  // An answer that timed out says nothing for good; it is asked again.
-  if (answer?.kind !== "timeout") asked.set(hmux, { stamp, supported });
   if (!supported) throw unsupported();
   return hmux;
 }

@@ -103,7 +103,7 @@ pub use route::{
     trusted_keys, types_of,
 };
 #[cfg(unix)]
-pub use route::{Joined, Joint};
+pub use route::{Joined, Joint, Stopper};
 pub use session::{
     DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
     ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,

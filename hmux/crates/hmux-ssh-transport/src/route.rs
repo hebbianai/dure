@@ -59,7 +59,7 @@ use crate::session::SshEndpoint;
 use serde::Serialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
@@ -74,7 +74,7 @@ pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
-pub use stdio::{Joined, Joint};
+pub use stdio::{Joined, Joint, Stopper};
 pub use trusted::{
     HostKey, Untrusted, forget_known_host_lookups, keys_of_one_machine, trusted_fingerprints,
     trusted_keys, types_of,
@@ -319,7 +319,7 @@ impl OpenSsh {
     }
 
     /// The first of `destination`'s jump hosts whose key `ssh` would refuse,
-    /// and why, each looked up within `limit`. Every hop is checked, the last
+    /// and why, all looked up within `limit`. Every hop is checked, the last
     /// as much as the first: neither Dure nor the endpoint's own command gets
     /// past any of them. A hop only a certificate authority or a
     /// `KnownHostsCommand` vouches for is left to `ssh`, which checks it.
@@ -328,8 +328,16 @@ impl OpenSsh {
         destination: &Destination,
         limit: Duration,
     ) -> Result<Option<(KnownHost, Untrusted)>, SshTransportError> {
+        let deadline = Instant::now() + limit;
         for hop in destination.jump_hosts() {
-            let jump_host = self.locate_jump_host(hop, limit)?;
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(SshTransportError::Timeout {
+                    phase: "checking the jump hosts",
+                    after: limit,
+                });
+            }
+            let jump_host = self.locate_jump_host(hop, left)?;
             match trusted_fingerprints(&jump_host) {
                 Ok(_) | Err(Untrusted::ByAuthority | Untrusted::ByCommand) => {}
                 Err(why) => return Ok(Some((jump_host, why))),

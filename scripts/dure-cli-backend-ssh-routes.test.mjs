@@ -328,9 +328,23 @@ describe("an SSH backend profile that follows its alias", () => {
       expect(error.code).toBe("backend_transport_ssh_route_unsupported");
       expect(runner.calls).toHaveLength(1);
     }
-    const stopped = ssh({ probe: { kind: "aborted" } });
-    const error = await rejection(request({ sshConfigAlias: "moved" }, stopped));
-    expect(error.code).toBe("backend_transport_aborted");
+  });
+
+  it("reports a probe that ran out of time or was stopped as any request would be, and asks again", async () => {
+    for (const [kind, code] of [
+      ["timeout", "backend_transport_timeout"],
+      ["aborted", "backend_transport_aborted"],
+    ]) {
+      const hmuxCommand = freshHmux();
+      const runner = ssh({ probe: { kind } });
+      const error = await rejection(request({ sshConfigAlias: "moved" }, runner, { hmuxCommand }));
+      expect(error.code).toBe(code);
+      expect(runner.calls).toHaveLength(1);
+      // Nothing was learned about that Hmux: it is asked again.
+      const answering = ssh();
+      await rejection(request({ sshConfigAlias: "moved" }, answering, { hmuxCommand }));
+      expect(answering.calls[0]).toEqual([hmuxCommand, "capabilities", "--json"]);
+    }
   });
 
   it("gives the probe and the connection one deadline between them", async () => {

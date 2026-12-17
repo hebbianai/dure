@@ -16,9 +16,13 @@
 //! no hop forwards anything or runs a local command. A hop whose key `ssh`
 //! would refuse is named before any hop is started.
 //!
-//! The command never outlives its client. It ends when OpenSSH closes its
-//! pipes or goes away, and ends the proxy's whole process group with it; a
-//! hang-up, interrupt or termination ends that group too.
+//! The command never outlives its client. From its start it watches its
+//! parent, the `ssh` that runs it, and the hang-up OpenSSH sends its
+//! `ProxyCommand` on leaving; an interrupt or termination counts the same.
+//! Once the route is carried, either ends it as its input ending would: the
+//! route closes and the proxy's whole process group ends before the command
+//! goes, and its temporary files with it. While the route is still being set
+//! up no hop has started, and the command leaves within a second.
 //!
 //! A refusal is written to `--report` as one JSON object, `{schemaVersion,
 //! code, message}`, so the caller can tell the person why without reading
@@ -27,7 +31,7 @@
 
 use clap::Args;
 use hmux_ssh_transport::{
-    OpenSsh, SavedAlias, SavedHost, SshEndpoint, SshRoute, SshTransportError,
+    OpenSsh, SavedAlias, SavedHost, SshEndpoint, SshRoute, SshTransportError, Stopper,
 };
 use serde::Serialize;
 use std::error::Error;
@@ -35,7 +39,9 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) const CAPABILITY: &str = "ssh_route_stdio_v1";
@@ -94,8 +100,8 @@ pub(crate) fn execute(args: SshRouteStdioArgs) -> Result<(), Box<dyn Error>> {
     if !args.report.is_absolute() {
         return Err("ssh-route-stdio needs an absolute --report path".into());
     }
-    end_the_route_with_its_client();
-    match carry(&args) {
+    let watch = ClientWatch::start();
+    match carry(&args, &watch) {
         Ok(()) => Ok(()),
         Err(refusal) => {
             // The refusal still ends the command when its report can't be
@@ -107,8 +113,9 @@ pub(crate) fn execute(args: SshRouteStdioArgs) -> Result<(), Box<dyn Error>> {
 }
 
 /// Resolves the alias's route for the Host saved at `--host`/`--port` as
-/// `--user`, checks its jump hosts, starts it and carries the connection.
-fn carry(args: &SshRouteStdioArgs) -> Result<(), Refusal> {
+/// `--user`, checks its jump hosts, starts it and carries the connection,
+/// unless `watch` sees the client go first.
+fn carry(args: &SshRouteStdioArgs, watch: &ClientWatch) -> Result<(), Refusal> {
     let limit = Duration::from_millis(args.connect_timeout_ms);
     let deadline = Instant::now() + limit;
     let endpoint = SshEndpoint {
@@ -150,11 +157,18 @@ fn carry(args: &SshRouteStdioArgs) -> Result<(), Refusal> {
             message: why.reason(&name, &jump_host),
         });
     }
+    if watch.ended() {
+        return Ok(());
+    }
     let joint = destination.join(left(deadline))?;
-    ROUTE_GROUP.store(joint.process_group().unwrap_or(0), Ordering::SeqCst);
-    let carried = joint.carry(std::io::stdin(), std::io::stdout());
-    ROUTE_GROUP.store(0, Ordering::SeqCst);
-    carried.map(drop).map_err(Refusal::from)
+    // A client that went meanwhile gets no route: dropping the joint ends it.
+    if !watch.carrying(joint.stopper()?) {
+        return Ok(());
+    }
+    joint
+        .carry(std::io::stdin(), std::io::stdout())
+        .map(drop)
+        .map_err(Refusal::from)
 }
 
 /// What is left of the connect timeout, never nothing: a step that starts
@@ -201,30 +215,101 @@ fn bounded(message: &str) -> &str {
     &message[..end]
 }
 
-/// The process group of the route being carried, 0 when none is.
-static ROUTE_GROUP: AtomicI32 = AtomicI32::new(0);
+/// How often the watch looks for its client.
+const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+/// How long a route still being set up has, once its client went, to notice
+/// before the command leaves without it. Setting up starts no hop, but a step
+/// such as `ssh -G` may take until the connect timeout.
+const SETUP_GRACE: Duration = Duration::from_secs(1);
 
-/// OpenSSH hangs up its `ProxyCommand` when it exits, and a caller may
-/// interrupt or terminate it. Each ends the route's process group before this
-/// command goes, so no hop outlives the connection it carried.
-fn end_the_route_with_its_client() {
-    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the handler only calls `killpg` and `_exit`, which are
-        // async-signal-safe, and reads an atomic.
-        unsafe {
-            libc::signal(signal, end_the_route as *const () as libc::sighandler_t);
-        }
-    }
+/// Whether a hang-up, interrupt or termination arrived.
+static SIGNALLED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn note_signal(_signal: libc::c_int) {
+    SIGNALLED.store(true, Ordering::SeqCst);
 }
 
-extern "C" fn end_the_route(_signal: libc::c_int) {
-    let group = ROUTE_GROUP.load(Ordering::SeqCst);
-    // SAFETY: async-signal-safe calls with no memory-safety preconditions.
-    unsafe {
-        if group > 0 {
-            libc::killpg(group, libc::SIGKILL);
+/// Where the route stands, for the watch.
+enum Phase {
+    SettingUp,
+    /// Carried, with what ends it.
+    Carrying(Stopper),
+    /// Its client went.
+    Ended,
+}
+
+/// The route's watch on its client: the `ssh` that runs it.
+#[derive(Clone)]
+struct ClientWatch(Arc<Mutex<Phase>>);
+
+impl ClientWatch {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(Phase::SettingUp)))
+    }
+
+    /// Watches from now: for the parent to change, which it does when `ssh`
+    /// is gone however it ended, and for a hang-up, interrupt or termination.
+    /// The handlers only note the signal; the watch acts on it.
+    fn start() -> Self {
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+            // SAFETY: the handler only stores to an atomic, which is
+            // async-signal-safe. A process this command starts gets the
+            // default action back when it runs its program.
+            unsafe {
+                libc::signal(signal, note_signal as *const () as libc::sighandler_t);
+            }
         }
-        libc::_exit(1);
+        // SAFETY: `getppid` has no preconditions.
+        let parent = unsafe { libc::getppid() };
+        let watch = Self::new();
+        let watching = watch.clone();
+        let started = thread::Builder::new()
+            .name("hmux-ssh-route-client".to_string())
+            .spawn(move || watching.watch(parent));
+        if started.is_err() {
+            // Without a watch the route still ends with its input.
+            eprintln!("hmux: the route could not watch its client");
+        }
+        watch
+    }
+
+    fn watch(&self, parent: libc::pid_t) {
+        // SAFETY: as above.
+        while !SIGNALLED.load(Ordering::SeqCst) && unsafe { libc::getppid() } == parent {
+            thread::sleep(WATCH_INTERVAL);
+        }
+        let setting_up = match std::mem::replace(&mut *self.phase(), Phase::Ended) {
+            Phase::Carrying(stopper) => {
+                stopper.stop();
+                false
+            }
+            Phase::SettingUp => true,
+            Phase::Ended => false,
+        };
+        if setting_up {
+            thread::sleep(SETUP_GRACE);
+            std::process::exit(1);
+        }
+    }
+
+    fn phase(&self) -> std::sync::MutexGuard<'_, Phase> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the client went before the route was carried.
+    fn ended(&self) -> bool {
+        matches!(*self.phase(), Phase::Ended)
+    }
+
+    /// Hands the watch what ends the carried route. `false` where the client
+    /// already went.
+    fn carrying(&self, stopper: Stopper) -> bool {
+        let mut phase = self.phase();
+        if matches!(*phase, Phase::Ended) {
+            return false;
+        }
+        *phase = Phase::Carrying(stopper);
+        true
     }
 }
 
@@ -262,7 +347,7 @@ mod tests {
     fn refusal_of(change: impl FnOnce(&mut SshRouteStdioArgs)) -> Refusal {
         let mut args = parsed(&[]).unwrap();
         change(&mut args);
-        carry(&args).unwrap_err()
+        carry(&args, &ClientWatch::new()).unwrap_err()
     }
 
     #[test]

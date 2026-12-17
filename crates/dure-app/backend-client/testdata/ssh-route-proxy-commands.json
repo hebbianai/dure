@@ -178,6 +178,26 @@
       "user": "dev",
       "connectTimeoutMs": 10000,
       "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "a path with a backslash before a quote",
+      "hmux": "/opt/Dure\\'s/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report.json"
+    },
+    {
+      "name": "a report path ending in a backslash",
+      "hmux": "/usr/local/bin/hmux",
+      "alias": "build-box",
+      "host": "10.0.0.5",
+      "port": 2222,
+      "user": "dev",
+      "connectTimeoutMs": 10000,
+      "report": "/tmp/dure-ssh-material-a1/route-report\\"
     }
   ],
   "reportCodes": {

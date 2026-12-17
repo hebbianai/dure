@@ -163,19 +163,19 @@ impl RouteCommand<'_> {
         let hmux = self
             .hmux
             .to_str()
-            .filter(|hmux| !hmux.is_empty() && !hmux.chars().any(char::is_control))
+            .filter(|hmux| !hmux.is_empty() && quotable(hmux))
             .ok_or_else(|| refused("the Hmux path"))?;
         let report = self
             .report
             .to_str()
-            .filter(|report| self.report.is_absolute() && !report.chars().any(char::is_control))
+            .filter(|report| self.report.is_absolute() && quotable(report))
             .ok_or_else(|| refused("the report path"))?;
         for (word, name) in [
             (self.alias, "the alias"),
             (self.host, "the address"),
             (self.user, "the account"),
         ] {
-            if word.is_empty() || word.starts_with('-') || word.chars().any(char::is_control) {
+            if word.is_empty() || word.starts_with('-') || !quotable(word) {
                 return Err(refused(name));
             }
         }
@@ -197,6 +197,15 @@ impl RouteCommand<'_> {
         )
         .replace('%', "%%"))
     }
+}
+
+/// Whether `word` survives the trip to the shell whole. It may hold no
+/// control character. OpenSSH also splits an `-o` value into words before it
+/// hands `ProxyCommand` its raw text, and there a backslash escapes a quote
+/// even inside single quotes: a word that ends in a backslash, or has one
+/// before a quote, would leave a quote open, and ssh would refuse the option.
+fn quotable(word: &str) -> bool {
+    !word.chars().any(char::is_control) && !word.ends_with('\\') && !word.contains("\\'")
 }
 
 /// `word` in single quotes, each `'` in it closed, escaped and reopened.
@@ -265,11 +274,13 @@ fn route_unsupported() -> DureBackendTransportError {
 }
 
 /// What the Hmux at a path answered about `ssh-route-stdio`, by the file it
-/// was at then: a replaced file is asked again.
+/// was at then: a replaced file is asked again. Only an answer is kept; a
+/// question that failed or ran out of time is asked again next time.
 static ASKED: Mutex<BTreeMap<PathBuf, (u64, i64, i64, bool)>> = Mutex::new(BTreeMap::new());
 
 /// Requires `hmux` to publish [`ROUTE_STDIO_CAPABILITY`], asking it once per
-/// file within its own short limit and `deadline`.
+/// file within its own short limit and `deadline`. A question that runs out
+/// of time fails as any request whose time ran out.
 pub(crate) async fn require_route_command(
     hmux: Option<&Path>,
     deadline: Instant,
@@ -287,20 +298,37 @@ pub(crate) async fn require_route_command(
         .map(|(.., supported)| supported);
     let supported = match known {
         Some(supported) => supported,
-        None => {
-            let supported = publishes_route_command(hmux, deadline).await;
-            if let Ok(mut asked) = ASKED.lock() {
-                asked.insert(hmux.to_path_buf(), (stamp.0, stamp.1, stamp.2, supported));
+        None => match publishes_route_command(hmux, deadline).await {
+            Asked::Answered(supported) => {
+                if let Ok(mut asked) = ASKED.lock() {
+                    asked.insert(hmux.to_path_buf(), (stamp.0, stamp.1, stamp.2, supported));
+                }
+                supported
             }
-            supported
-        }
+            Asked::Unanswered => false,
+            Asked::TimedOut => {
+                return Err(DureBackendTransportError::new(
+                    "backend_transport_timeout",
+                    "the backend connection exceeded its deadline",
+                ));
+            }
+        },
     };
     supported
         .then(|| hmux.to_path_buf())
         .ok_or_else(route_unsupported)
 }
 
-async fn publishes_route_command(hmux: &Path, deadline: Instant) -> bool {
+/// How asking an Hmux what it publishes went.
+enum Asked {
+    /// It said whether it publishes the route command.
+    Answered(bool),
+    /// It could not be run, failed, or said nothing readable.
+    Unanswered,
+    TimedOut,
+}
+
+async fn publishes_route_command(hmux: &Path, deadline: Instant) -> Asked {
     let Ok(mut child) = Command::new(hmux)
         .args(["capabilities", "--json"])
         .stdin(Stdio::null())
@@ -309,10 +337,10 @@ async fn publishes_route_command(hmux: &Path, deadline: Instant) -> bool {
         .kill_on_drop(true)
         .spawn()
     else {
-        return false;
+        return Asked::Unanswered;
     };
     let Some(mut stdout) = child.stdout.take() else {
-        return false;
+        return Asked::Unanswered;
     };
     let answered = async {
         let mut answer = Vec::new();
@@ -324,17 +352,20 @@ async fn publishes_route_command(hmux: &Path, deadline: Instant) -> bool {
         child.wait().await.ok()?.success().then_some(answer)
     };
     let limit = deadline.min(Instant::now() + CAPABILITIES_TIMEOUT);
-    let Ok(Some(answer)) = timeout_at(limit, answered).await else {
-        return false;
+    let Ok(answer) = timeout_at(limit, answered).await else {
+        return Asked::TimedOut;
     };
-    serde_json::from_slice::<Value>(&answer)
-        .ok()
-        .and_then(|manifest| manifest.get("capabilities")?.as_array().cloned())
-        .is_some_and(|capabilities| {
+    let capabilities = answer
+        .and_then(|answer| serde_json::from_slice::<Value>(&answer).ok())
+        .and_then(|manifest| manifest.get("capabilities")?.as_array().cloned());
+    match capabilities {
+        Some(capabilities) => Asked::Answered(
             capabilities
                 .iter()
-                .any(|capability| capability.as_str() == Some(ROUTE_STDIO_CAPABILITY))
-        })
+                .any(|capability| capability.as_str() == Some(ROUTE_STDIO_CAPABILITY)),
+        ),
+        None => Asked::Unanswered,
+    }
 }
 
 /// The `ProxyCommand` one connection of `selected` runs, where its profile
@@ -568,5 +599,28 @@ mod tests {
         );
         let error = require_route_command(None, deadline).await.unwrap_err();
         assert_eq!(error.code, "backend_transport_ssh_route_unsupported");
+    }
+
+    #[tokio::test]
+    async fn an_hmux_that_fails_or_is_slow_to_answer_is_asked_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let hmux = directory.path().join("hmux");
+        let asked = directory.path().join("asked");
+        std::fs::write(
+            &hmux,
+            format!(
+                "#!/bin/sh\necho asked >> '{}'\nexec sleep 5\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&hmux, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let soon = Instant::now() + Duration::from_millis(300);
+        let error = require_route_command(Some(&hmux), soon).await.unwrap_err();
+        assert_eq!(error.code, "backend_transport_timeout");
+        let soon = Instant::now() + Duration::from_millis(300);
+        assert!(require_route_command(Some(&hmux), soon).await.is_err());
+        assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
     }
 }

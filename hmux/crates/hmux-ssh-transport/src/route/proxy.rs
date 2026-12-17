@@ -303,8 +303,8 @@ struct Running {
 impl RouteProcess {
     /// The process group the proxy and everything it starts run in, which
     /// [`process::end`] ends whole.
-    #[must_use]
-    pub fn process_group(&self) -> Option<i32> {
+    #[cfg(test)]
+    pub(super) fn process_group(&self) -> Option<i32> {
         let child = self.0.child.lock().unwrap_or_else(PoisonError::into_inner);
         i32::try_from(child.id()).ok()
     }

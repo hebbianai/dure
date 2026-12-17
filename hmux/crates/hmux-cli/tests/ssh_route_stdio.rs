@@ -131,6 +131,7 @@ impl RouteLab {
             endpoint("one-jump", "127.0.0.1", "ProxyJump jump"),
             endpoint("two-jumps", "127.0.0.1", "ProxyJump jump,jump"),
             endpoint("second-hop-unknown", "127.0.0.1", "ProxyJump jump,stranger"),
+            endpoint("slow", "127.0.0.1", "ProxyJump jump"),
             // Unroutable: only the command reaches the server, by ignoring %h.
             endpoint(
                 "commanded",
@@ -140,6 +141,8 @@ impl RouteLab {
                     config = self.home.join(".ssh/config").display()
                 ),
             ),
+            // Every question about `slow` takes four seconds to answer.
+            "Match originalhost slow exec \"sleep 4\"\n".to_string(),
         ]
         .concat();
         let path = self.home.join(".ssh/config");
@@ -202,8 +205,26 @@ impl RouteLab {
         ssh.arg("-o").arg(format!("ProxyCommand={proxy_command}"));
         ssh.args(["-p", &self.lab.port.to_string(), "-l", &current_username()]);
         ssh.args(["--", saved_host, command]);
-        ssh.env("HOME", &self.home).env("SHELL", "/bin/sh");
+        ssh.env("HOME", &self.home)
+            .env("SHELL", "/bin/sh")
+            .env("TMPDIR", self.temporary());
         ssh
+    }
+
+    /// The temporary folder the route command writes its route profile in.
+    fn temporary(&self) -> PathBuf {
+        let path = self.lab.path("tmp");
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    /// The route profiles left in [`Self::temporary`].
+    fn route_profiles_left(&self) -> Vec<String> {
+        std::fs::read_dir(self.temporary())
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.starts_with("hmux-ssh-route-"))
+            .collect()
     }
 
     fn run(&self, alias: &str, saved_host: &str) -> (Output, Option<Value>) {
@@ -406,6 +427,38 @@ fn the_route_ends_with_its_ssh_even_when_ssh_is_killed() {
         "the route command outlived its ssh"
     );
     assert!(gone_by(-group, deadline), "a hop outlived its ssh");
+    assert_eq!(lab.route_profiles_left(), Vec::<String>::new());
+}
+
+#[test]
+fn the_route_ends_when_its_ssh_is_killed_while_it_is_still_resolved() {
+    let lab = RouteLab::start();
+    let report = lab.lab.path("report-slow.json");
+    let proxy = lab.proxy_command(Path::new(HMUX), "slow", "127.0.0.1", &report);
+    let mut ssh = lab
+        .profile_ssh("127.0.0.1", &proxy, "sleep 60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let route = loop {
+        if let Some(&route) = children(ssh.id()).first() {
+            break route;
+        }
+        assert!(Instant::now() < deadline, "the route command never started");
+        thread::sleep(Duration::from_millis(20));
+    };
+    // Well inside the four seconds `ssh -G slow` takes.
+    thread::sleep(Duration::from_millis(300));
+    ssh.kill().unwrap();
+    ssh.wait().unwrap();
+    assert!(
+        gone_by(route, Instant::now() + Duration::from_millis(2_500)),
+        "the route command outlived its ssh while resolving"
+    );
+    assert_eq!(lab.logins(), 0, "no hop was started");
 }
 
 #[test]
@@ -422,6 +475,11 @@ fn the_route_ends_when_its_ssh_finishes() {
         .unwrap();
     assert_eq!(lab.await_logins(2), 2);
     let (route, group) = route_processes(&ssh);
+    assert_eq!(
+        lab.route_profiles_left().len(),
+        1,
+        "the hop reads its route profile"
+    );
     assert!(ssh.wait().unwrap().success());
     let deadline = Instant::now() + Duration::from_secs(5);
     assert!(
@@ -429,6 +487,7 @@ fn the_route_ends_when_its_ssh_finishes() {
         "the route command outlived its ssh"
     );
     assert!(gone_by(-group, deadline), "a hop outlived its ssh");
+    assert_eq!(lab.route_profiles_left(), Vec::<String>::new());
 }
 
 /// The commands the app and the CLI write run through a real shell and real

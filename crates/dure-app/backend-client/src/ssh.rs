@@ -148,18 +148,14 @@ pub fn ssh_arguments(
     Ok(arguments)
 }
 
-/// A profile that logs in with the SSH agent needs one to ask: `SSH_AUTH_SOCK`
-/// naming a socket. A caller that dials with no person present, such as this
+/// A profile that logs in with the SSH agent needs one to ask: `socket`, the
+/// `SSH_AUTH_SOCK` it would use, naming a socket. A caller that dials with no person present, such as this
 /// computer's backend while the app is closed, checks it first: without an
 /// agent nothing is dialled, and the refusal says why. `BatchMode` would only
 /// fail the login after connecting, which reads as a server that can't be
 /// reached and is tried again.
-pub fn require_ssh_agent(selected: &SelectedProfile) -> Result<(), DureBackendTransportError> {
-    require_ssh_agent_at(selected, std::env::var_os("SSH_AUTH_SOCK").as_deref())
-}
-
 /// [`require_ssh_agent`], with `socket` as `SSH_AUTH_SOCK`.
-pub(crate) fn require_ssh_agent_at(
+pub fn require_ssh_agent_at(
     selected: &SelectedProfile,
     socket: Option<&std::ffi::OsStr>,
 ) -> Result<(), DureBackendTransportError> {
@@ -179,5 +175,5 @@ pub(crate) fn require_ssh_agent_at(
     }
 }
 
-/// The code of [`require_ssh_agent`]'s refusal.
+/// The code of [`require_ssh_agent_at`]'s refusal.
 pub const SSH_AGENT_UNAVAILABLE_CODE: &str = "backend_transport_ssh_agent_unavailable";

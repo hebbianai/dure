@@ -68,18 +68,6 @@ impl Default for DureBackendTransportState {
     }
 }
 
-/// The Hmux this app ships beside its own executable. It carries a backend
-/// profile that follows an SSH config alias along the alias's route
-/// (`hmux ssh-route-stdio`), and comes from this very release, so it has that
-/// command.
-fn bundled_hmux() -> Option<std::path::PathBuf> {
-    let hmux = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join(format!("hmux{}", std::env::consts::EXE_SUFFIX));
-    hmux.is_file().then_some(hmux)
-}
-
 fn local_liveness_failure(
     selected: &SelectedProfile,
     error: &DureBackendTransportError,
@@ -148,8 +136,11 @@ impl DureBackendTransportState {
     ) -> Self {
         Self {
             recovery,
+            // The Hmux of this very release carries a profile that follows
+            // an SSH config alias along the alias's route
+            // (`hmux ssh-route-stdio`).
             config: RuntimeConfig {
-                route_command: bundled_hmux(),
+                route_command: crate::hmux::bundled_hmux_cli(),
                 ..RuntimeConfig::default()
             },
             ..Self::default()
