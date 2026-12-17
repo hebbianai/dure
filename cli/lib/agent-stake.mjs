@@ -7,8 +7,9 @@ const GOAL_STATUSES = new Set(["active", "paused", "complete", "failed"]);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 
 /** What removing this Agent would lose, as its backend knows it: how many
- * Agents it manages, its goal's status or null, and its unread Messages. Null
- * when the backend is older than this read; a failed read throws. */
+ * Agents it manages, its goal's status or null, and its unread Messages. An
+ * Agent it has no record of has none of them there. Null when the backend is
+ * older than this read; a failed read throws. */
 export async function readAgentStake({ agentId, backend, requestBackend }) {
   if (backendCapabilityUnsupported(backend, STAKE_CAPABILITY, "")) return null;
   let response;
@@ -19,6 +20,7 @@ export async function readAgentStake({ agentId, backend, requestBackend }) {
     }, backend.transportOptions);
   } catch (error) {
     if (error?.code === "backend_transport_capability_missing") return null;
+    if (error?.details?.code === "agent_runtime_stake_agent_not_found") return { manages: 0, goal: null, unreadMessages: 0 };
     throw error;
   }
   const stake = response.result;

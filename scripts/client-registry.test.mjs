@@ -105,7 +105,8 @@ describe("the backend the app's Agent list places an Agent on", () => {
   const local = { profile: { id: "local", transport: { kind: "local" } } };
   const devbox = { profile: { id: "devbox", transport: { kind: "ssh" } } };
   it.each([
-    ["a terminal Agent", { runtimeBinding: { source: "ssh", hostId: "devbox" } }, false, true],
+    ["a terminal Agent", { runtimeBinding: { source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: "devbox" } }, false, true],
+    ["a terminal Agent an older app listed", { runtimeBinding: { source: "ssh", hostId: "devbox" } }, false, true],
     ["a Chat Agent", { interactionProfile: { kind: "structured_protocol", backendProfileId: "local" } }, true, false],
     ["an Agent it places nowhere", {}, true, true],
   ])("decides where %s can run", (_case, placed, onLocal, onDevbox) => {
