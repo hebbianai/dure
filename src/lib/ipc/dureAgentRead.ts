@@ -36,8 +36,9 @@ export function agentReadUnsupported(error: unknown): boolean {
 	return dureBackendCapabilityMissing(error, CAPABILITY);
 }
 
-/** The backend does not know the Agent, or removed it: no mark of it is
- * kept, and asking again fails the same way. */
+/** The backend keeps no mark of the Agent: it does not know it, removed it,
+ * or runs no runtime of it to count its turns by. Asking again fails the
+ * same way. */
 export function agentReadRefused(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&
@@ -122,7 +123,8 @@ export async function readAgentReadMarks(
 }
 
 /** Raises one Agent's mark in one turn count. Resolves to the mark as the
- * backend holds it afterwards, which reads at least as far. */
+ * backend holds it afterwards: higher when another client read further,
+ * lower when the Agent has finished fewer turns, to which it is held. */
 export async function markAgentRead(
 	profileId: string,
 	mark: AgentReadMarkV1,
@@ -139,8 +141,7 @@ export async function markAgentRead(
 		result.schemaVersion !== 1 ||
 		typeof result.changed !== "boolean" ||
 		!stored ||
-		stored.terminalEpoch !== mark.terminalEpoch ||
-		stored.readThrough < mark.readThrough
+		stored.terminalEpoch !== mark.terminalEpoch
 	) {
 		throw invalidResponse();
 	}

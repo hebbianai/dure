@@ -29,6 +29,10 @@ pub enum AgentReadRefusal {
     InvalidRequest,
     /// The agent's backend does not know the agent, or removed it.
     AgentUnknown,
+    /// The agent's backend runs no runtime of the agent, so it counts none of
+    /// its turns and keeps no mark it can't check. Asking again fails the
+    /// same way while that lasts.
+    Uncounted,
     /// The agent's backend could not take it now. Asking again is safe.
     Unavailable,
     #[serde(other)]
@@ -38,10 +42,12 @@ pub enum AgentReadRefusal {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubAgentReadResult {
     pub hub_agent_read_version: u16,
-    /// The mark reads at least as far as asked.
+    /// The backend took the mark: it reads as far as asked, or as far as the
+    /// agent has finished when that is less.
     pub applied: bool,
     /// The count's mark as the backend holds it now, which a repeated or
-    /// late request leaves higher than it asked.
+    /// late request leaves higher than it asked, and a request past the
+    /// turns the agent has finished leaves lower: a mark is held to those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_through: Option<u64>,
     /// A sentence for a person. The phone branches on `code`, not on this.

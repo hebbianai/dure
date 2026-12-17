@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use dure_app::{
     AGENT_READ_MARK_SCHEMA_VERSION_V1, AgentIdV1, AgentReadMarkV1, AgentReadMarkWriteV1,
-    DomainStoreErrorV1,
+    AgentRuntimeBindingAuthorityV1, DomainStore as _, DomainStoreErrorV1,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +28,8 @@ use tokio::io::BufReader;
 use tokio::net::UnixStream;
 
 use crate::agent_change_feed::{self, AgentChangeTopic};
+use crate::agent_conversation_outcome::latest_turn_completed;
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
 
 pub(crate) const MARKS_OPERATION: &str = "agent_read.marks";
@@ -114,22 +116,106 @@ pub(crate) enum RaiseRefusal {
     Invalid,
     /// This backend does not know the Agent, or removed it.
     AgentNotFound,
-    /// The store could not take it now.
+    /// This backend runs no runtime of the Agent, so it counts none of its
+    /// turns and can't tell a mark that reads ahead of them.
+    Uncounted,
+    /// The store, or the Agent's Host, could not answer now, or the Agent is
+    /// changing runtime. Asking again is safe.
     Unavailable,
+}
+
+/// The turns the Agent has finished in the count `terminal_epoch` when it
+/// can still finish more there: the count its runtime numbers turns in, by
+/// its conversation's timeline for a chat Agent and its exact Host for a
+/// terminal one. `None` for a count that is over: the Agent left it, or its
+/// terminal runtime stopped, so no result is added that a mark could read
+/// early. A stopped chat Agent's conversation still says how many it
+/// finished.
+async fn turns_finished(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    terminal_epoch: &str,
+) -> Result<Option<u64>, RaiseRefusal> {
+    let authority = match read_from(&state.store, agent_id)
+        .await
+        .map_err(|_| RaiseRefusal::Unavailable)?
+    {
+        AgentRuntimeObservedV1::Stable { authority, .. } => *authority,
+        AgentRuntimeObservedV1::Closed { close, .. } => match close.intent.source_authority {
+            chat @ AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => chat,
+            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return Ok(None),
+        },
+        // Its next count may already take turns the store does not name yet.
+        AgentRuntimeObservedV1::Transitioning { .. } => return Err(RaiseRefusal::Unavailable),
+        AgentRuntimeObservedV1::Unmanaged => return Err(RaiseRefusal::Uncounted),
+    };
+    match authority {
+        // As the clients name a chat Agent's count (`chat_reading`).
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
+            let count = format!(
+                "{}:{}",
+                binding.interaction_session_id.as_str(),
+                binding.timeline_epoch.as_str()
+            );
+            if count != terminal_epoch {
+                return Ok(None);
+            }
+            let newest = latest_turn_completed(&state.store, &binding)
+                .await
+                .map_err(|_| RaiseRefusal::Unavailable)?;
+            Ok(Some(
+                newest.and_then(|row| u64::try_from(row).ok()).unwrap_or(0),
+            ))
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            if authority.terminal_epoch != terminal_epoch {
+                return Ok(None);
+            }
+            // An exited Host still says how many turns it finished.
+            let host = crate::query_hmux_with_lifecycle(
+                &state.hmux_identity,
+                &authority.binding.session_id,
+                &authority.runtime_workspace_id,
+                &crate::authority_stop_fence(&authority),
+                true,
+            )
+            .await
+            .map_err(|_| RaiseRefusal::Unavailable)?;
+            Ok(Some(host.turn_completed_count().unwrap_or(0)))
+        }
+    }
 }
 
 /// Raises one Agent's mark in one turn count, and names the Agent to the
 /// clients that show it when the mark rose. The one path every writer takes:
 /// the `agent_read.mark` operation, and a phone through this backend's hub.
+///
+/// In a count the Agent can still finish turns in, a mark is held to the
+/// turns it has finished: a client with a stale or wrong count never reads a
+/// result before it exists.
 pub(crate) async fn raise(
     state: &ServiceState,
     mark: &AgentReadMarkV1,
 ) -> Result<AgentReadMarkWriteV1, RaiseRefusal> {
     mark.validate().map_err(|_| RaiseRefusal::Invalid)?;
+    if state
+        .store
+        .agent(&mark.agent_id)
+        .await
+        .map_err(|_| RaiseRefusal::Unavailable)?
+        .is_none()
+    {
+        return Err(RaiseRefusal::AgentNotFound);
+    }
+    let finished = turns_finished(state, &mark.agent_id, &mark.terminal_epoch).await?;
+    let held = AgentReadMarkV1 {
+        read_through: finished.map_or(mark.read_through, |turns| mark.read_through.min(turns)),
+        ..mark.clone()
+    };
     let at_ms = now_ms().map_err(|_| RaiseRefusal::Unavailable)?;
     let written = state
         .store
-        .advance_agent_read_mark(mark, at_ms)
+        .advance_agent_read_mark(&held, at_ms)
         .await
         .map_err(|error| match error {
             DomainStoreErrorV1::NotFound { .. } => RaiseRefusal::AgentNotFound,
@@ -143,7 +229,8 @@ pub(crate) async fn raise(
 }
 
 /// `agent_read.mark`: answers with the mark as it stands, which a late or
-/// repeated write leaves higher than it asked.
+/// repeated write leaves higher than it asked, and a write past the turns
+/// the Agent has finished leaves lower.
 pub(crate) async fn mark(
     state: &ServiceState,
     body: &Value,
@@ -160,6 +247,7 @@ pub(crate) async fn mark(
     let written = raise(state, &mark).await.map_err(|refusal| match refusal {
         RaiseRefusal::Invalid => request_invalid(),
         RaiseRefusal::AgentNotFound => BackendDispatchError::terminal("agent_read_agent_not_found"),
+        RaiseRefusal::Uncounted => BackendDispatchError::terminal("agent_read_turns_uncounted"),
         RaiseRefusal::Unavailable => unavailable(),
     })?;
     Ok(json!({

@@ -42,6 +42,10 @@ impl AgentReads for BackendChats {
                 "This computer has no such agent",
                 AgentReadRefusal::AgentUnknown,
             ),
+            Some(Err(RaiseRefusal::Uncounted)) => HubAgentReadResult::refused(
+                "This computer does not count the agent's turns",
+                AgentReadRefusal::Uncounted,
+            ),
             Some(Err(RaiseRefusal::Unavailable)) | None => unavailable(),
         }
     }

@@ -1,7 +1,11 @@
 use tokio::time::Duration;
 
+use super::child_result_delivery_tests::{
+    ChatConversation, chat_coordinator, report_child, spawn_linked_child,
+};
 use super::*;
 use crate::agent_change_feed::AgentChangeEvent;
+use dure_app::AgentTimelineLifecycleStateV1;
 
 /// One request over the backend wire, as a client sends it.
 async fn read_request(
@@ -42,50 +46,78 @@ fn refused(result: Result<Value, BackendDispatchError>) -> String {
         .to_owned()
 }
 
+/// The count a chat Agent numbers its turns in, as the clients name it.
+fn chat_count(chat: &ChatConversation) -> String {
+    format!(
+        "{}:{}",
+        chat.binding.interaction_session_id.as_str(),
+        chat.binding.timeline_epoch.as_str()
+    )
+}
+
+/// Finishes one turn of the chat Agent and answers its row: the number the
+/// clients count its finished turns by.
+async fn finish_turn(state: &ServiceState, chat: &mut ChatConversation, id: &str) -> u64 {
+    chat.commit(
+        state,
+        vec![chat.lifecycle(id, AgentTimelineLifecycleStateV1::TurnCompleted)],
+    )
+    .await;
+    let finished = state
+        .store
+        .latest_agent_turn_completed(&chat.binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .sequence;
+    u64::try_from(finished).unwrap()
+}
+
 /// Issue #2056: a mark a client writes is kept, read back and announced to
 /// the clients that show it. A replayed lower mark keeps the higher one and
-/// announces nothing; a mark in another turn count is that count's own.
+/// announces nothing.
 #[tokio::test]
 async fn a_mark_is_kept_read_back_and_announced_only_when_it_rises() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    for agent in ["agent-a", "agent-b"] {
-        known_agent(&state, agent, "project-one").await;
-    }
+    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let count = chat_count(&chat);
+    let first = finish_turn(&state, &mut chat, "completed-1").await;
     let mut changes = state.agent_read_changes.feed_with_coalesce(Duration::ZERO);
 
     assert_eq!(
-        mark(&state, "agent-a", "terminal-1", 3).await.unwrap(),
+        mark(&state, "chat-coordinator", &count, first)
+            .await
+            .unwrap(),
         json!({
             "schemaVersion": 1,
-            "mark": { "agentId": "agent-a", "terminalEpoch": "terminal-1", "readThrough": 3 },
+            "mark": { "agentId": "chat-coordinator", "terminalEpoch": count, "readThrough": first },
             "changed": true,
         })
     );
     assert_eq!(
         changes.next().await.unwrap(),
-        AgentChangeEvent::Changed(vec![AgentIdV1::new("agent-a").unwrap()])
+        AgentChangeEvent::Changed(vec![AgentIdV1::new("chat-coordinator").unwrap()])
     );
+    let second = finish_turn(&state, &mut chat, "completed-2").await;
     assert_eq!(
-        mark(&state, "agent-a", "terminal-1", 2).await.unwrap(),
-        json!({
-            "schemaVersion": 1,
-            "mark": { "agentId": "agent-a", "terminalEpoch": "terminal-1", "readThrough": 3 },
-            "changed": false,
-        })
+        mark(&state, "chat-coordinator", &count, first - 1)
+            .await
+            .unwrap()["changed"],
+        false
     );
-    mark(&state, "agent-b", "session-b:timeline-1", 1)
+    mark(&state, "chat-coordinator", &count, second)
         .await
         .unwrap();
-    // The lower mark announced nothing: the next event is agent-b's.
+    // The lower mark announced nothing: the next event is the second turn's.
     assert_eq!(
         changes.next().await.unwrap(),
-        AgentChangeEvent::Changed(vec![AgentIdV1::new("agent-b").unwrap()])
+        AgentChangeEvent::Changed(vec![AgentIdV1::new("chat-coordinator").unwrap()])
     );
 
     let marks = read_request(
         &state,
         "agent_read.marks",
-        json!({ "schemaVersion": 1, "agentIds": ["agent-a", "agent-b", "agent-a"] }),
+        json!({ "schemaVersion": 1, "agentIds": ["chat-coordinator", "chat-coordinator"] }),
     )
     .await
     .unwrap();
@@ -93,12 +125,76 @@ async fn a_mark_is_kept_read_back_and_announced_only_when_it_rises() {
         marks,
         json!({
             "schemaVersion": 1,
-            "marks": [
-                { "agentId": "agent-a", "terminalEpoch": "terminal-1", "readThrough": 3 },
-                { "agentId": "agent-b", "terminalEpoch": "session-b:timeline-1", "readThrough": 1 },
-            ],
+            "marks": [{ "agentId": "chat-coordinator", "terminalEpoch": count, "readThrough": second }],
         })
     );
+}
+
+/// The Dure lead's check on #2438: a mark past the turns the Agent has
+/// finished is held to that number, so a client with a stale or wrong count
+/// never marks a result read before it exists. A chat Agent's turns are its
+/// conversation's. A count it has left gains no result, so a mark there is
+/// kept as asked.
+#[tokio::test]
+async fn a_chat_agents_mark_is_held_to_the_turns_it_finished() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let count = chat_count(&chat);
+
+    // Before its first turn only its starting result can be read.
+    let start = mark(&state, "chat-coordinator", &count, 9).await.unwrap();
+    assert_eq!(start["mark"]["readThrough"], 0);
+    let finished = finish_turn(&state, &mut chat, "completed-1").await;
+    let held = mark(&state, "chat-coordinator", &count, finished + 5)
+        .await
+        .unwrap();
+    assert_eq!(held["mark"]["readThrough"], finished);
+    assert_eq!(held["changed"], true);
+
+    let left = mark(&state, "chat-coordinator", "session-gone:timeline-gone", 4)
+        .await
+        .unwrap();
+    assert_eq!(left["mark"]["readThrough"], 4);
+
+    // A stopped chat Agent's last result can still be read, and its
+    // conversation still holds the mark to the turns it finished.
+    chat.stop(&state).await;
+    let stopped = mark(&state, "chat-coordinator", &count, finished + 2)
+        .await
+        .unwrap();
+    assert_eq!(stopped["mark"]["readThrough"], finished);
+}
+
+/// The same for a terminal Agent: its exact Host says how many turns it
+/// finished in the Host generation the mark names, also once it exited.
+#[tokio::test]
+async fn a_terminal_agents_mark_is_held_to_the_turns_its_host_finished() {
+    let (_root, state, _, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let agent = child.plan.agent_id.as_str().to_owned();
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let count = authority.terminal_epoch.clone();
+
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "3");
+    let held = mark(&state, &agent, &count, 7).await.unwrap();
+    assert_eq!(held["mark"]["readThrough"], 3);
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "5");
+    assert_eq!(
+        mark(&state, &agent, &count, 7).await.unwrap()["mark"]["readThrough"],
+        5
+    );
+    report_child(&state, &authority, "exited", "waiting", ("none", None), "6");
+    assert_eq!(
+        mark(&state, &agent, &count, 9).await.unwrap()["mark"]["readThrough"],
+        6
+    );
+    let before = mark(&state, &agent, "terminal-before", 2).await.unwrap();
+    assert_eq!(before["mark"]["readThrough"], 2);
 }
 
 /// An Agent the backend does not know is refused, and so is a request that
@@ -118,6 +214,12 @@ async fn an_unknown_agent_or_a_bad_request_is_refused() {
     assert_eq!(
         refused(mark(&state, "agent-a", "terminal-1", 1 << 53).await),
         "agent_read_request_invalid"
+    );
+    // The backend runs no runtime of this Agent, so it counts none of its
+    // turns and can't tell a mark that reads ahead of them.
+    assert_eq!(
+        refused(mark(&state, "agent-a", "terminal-1", 1).await),
+        "agent_read_turns_uncounted"
     );
     let too_many: Vec<String> = (0..=crate::agent_read::MAX_AGENTS)
         .map(|index| format!("agent-{index}"))
@@ -148,15 +250,17 @@ async fn an_unknown_agent_or_a_bad_request_is_refused() {
 
 /// Issue #2056: a phone raises the mark of this backend's own agent through
 /// its hub, with no app running. The hub offers it on the agent's row, the
-/// backend keeps it and announces it to the desktop, and a repeated lower
-/// mark leaves the higher one.
+/// backend keeps it, held to the turns the agent finished, and announces it
+/// to the desktop; a repeated lower mark leaves the higher one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_raises_a_mark_through_the_hub_with_no_app() {
     use dure_hub_protocol::agent_read::{AgentReadRefusal, HubAgentReadResult};
     use dure_hub_protocol::hello::HubRequest;
 
     let (_root, state, _, _) = fixture(Vec::new()).await;
-    let _conversation = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let count = chat_count(&chat);
+    let finished = finish_turn(&state, &mut chat, "completed-1").await;
     let (state, phone) = super::phone_hub_chat_tests::hosted(state).await;
     let mut changes = state.agent_read_changes.feed_with_coalesce(Duration::ZERO);
 
@@ -166,29 +270,21 @@ async fn a_phone_raises_a_mark_through_the_hub_with_no_app() {
         listed[0].mark_read,
         "the hub offers a mark on its own agent"
     );
-    let mark = |read_through: u64| HubRequest::MarkAgentReadV1 {
+    let mark = |terminal_epoch: &str, read_through: u64| HubRequest::MarkAgentReadV1 {
         agent_id: listed[0].agent_id.clone(),
-        terminal_epoch: "session-1:timeline-1".into(),
+        terminal_epoch: terminal_epoch.into(),
         read_through,
     };
 
-    let raised: HubAgentReadResult = phone.ask(mark(2)).await;
-    assert_eq!(raised, HubAgentReadResult::applied(2));
+    // A phone whose count runs ahead is held to the turns finished.
+    let raised: HubAgentReadResult = phone.ask(mark(&count, finished + 3)).await;
+    assert_eq!(raised, HubAgentReadResult::applied(finished));
     assert_eq!(
         changes.next().await.unwrap(),
         AgentChangeEvent::Changed(vec![AgentIdV1::new(&listed[0].agent_id).unwrap()])
     );
-    let replayed: HubAgentReadResult = phone.ask(mark(1)).await;
-    assert_eq!(replayed, HubAgentReadResult::applied(2));
-    assert_eq!(
-        state
-            .store
-            .agent_read_marks(&[AgentIdV1::new(&listed[0].agent_id).unwrap()])
-            .await
-            .unwrap()[0]
-            .read_through,
-        2
-    );
+    let replayed: HubAgentReadResult = phone.ask(mark(&count, finished - 1)).await;
+    assert_eq!(replayed, HubAgentReadResult::applied(finished));
 
     let unknown: HubAgentReadResult = phone
         .ask(HubRequest::MarkAgentReadV1 {
