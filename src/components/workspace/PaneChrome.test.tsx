@@ -330,7 +330,9 @@ beforeEach(() => {
   useAgentAttention.setState({
     displayStates: {},
     episodes: {},
-    acks: {},
+    turns: {},
+    readMarks: {},
+    watchedFinishes: {},
   });
   useStore.setState({
     agents: [],
@@ -690,7 +692,6 @@ describe("PaneChrome", () => {
     useAgentAttention.setState({
       displayStates: { [agent.id]: "blocked" },
       episodes: { [agent.id]: 1 },
-      acks: { [agent.id]: 0 },
     });
 
     const { container } = renderAgentPane(agent);
@@ -854,7 +855,6 @@ describe("PaneChrome", () => {
     useAgentAttention.setState({
       displayStates: { [agent.id]: "input" },
       episodes: { [agent.id]: 1 },
-      acks: { [agent.id]: 0 },
     });
 
     const { container } = renderAgentPane(agent);

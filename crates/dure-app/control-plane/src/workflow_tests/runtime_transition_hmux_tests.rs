@@ -671,7 +671,7 @@ async fn bind_source_profile(
         .upsert_agent(&AgentRecordV1 {
             agent_id: agent_id.clone(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
-            provider_id: ProviderIdV1::new("codex").unwrap(),
+            provider_id: source.provider_id.clone(),
             display_name: "Native fixture".into(),
             created_at_ms: 1,
             updated_at_ms: 1,
@@ -711,7 +711,7 @@ async fn bind_source_profile(
         .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
             schema_version: 1,
             agent_id: agent_id.clone(),
-            provider_id: ProviderIdV1::new("codex").unwrap(),
+            provider_id: source.provider_id.clone(),
             interaction_profile: AgentInteractionProfileV1::NativeCli,
             execution_profile,
             permission_mode: ProviderPermissionModeV1::Default,

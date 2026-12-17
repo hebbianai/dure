@@ -24,6 +24,15 @@
 //! 5. The side's `save`, which for a session it routes to is
 //!    [`save_and_route`].
 //!
+//! # An older phone's paste ([`receive_file`])
+//!
+//! A phone that predates the picture's own frame sends the file as one
+//! frame of a name and its base64 bytes (`StageSessionFileV1`). That frame is
+//! read within its own bound, its bytes decoded, and then taken by the same
+//! sequence as a picture sent the newer way: the header it would have sent
+//! (the type its bytes show, its length) through steps 1 to 5. The name it
+//! wrote is never used.
+//!
 //! # Where it lands ([`save_and_route`])
 //!
 //! - It needs room past the disk's floor (`dure_private_files::FREE_SPACE_FLOOR`).
@@ -36,8 +45,9 @@
 //! - A picture the route did not take goes at once. One it took stays in the
 //!   temporary folder, which the system clears.
 
+use base64::Engine as _;
 use dure_hub_protocol::prompt_image::{self, PromptImageHeader, PromptImageType};
-use dure_hub_protocol::session_file::SessionFileResult;
+use dure_hub_protocol::session_file::{self, SessionFileResult};
 use dure_private_files::{PrivateFiles, has_room_for, paste_root};
 use std::io::Read;
 
@@ -61,6 +71,83 @@ pub fn receive<A, E>(
     admit: impl FnOnce() -> Result<A, E>,
     save: impl FnOnce(A, PromptImageType, &[u8]) -> SessionFileResult,
 ) -> Result<SessionFileResult, E> {
+    take(image, Picture::Framed(stream), admit, save)
+}
+
+/// Read the file an older phone sends after a `StageSessionFileV1` greeting
+/// and take it as [`receive`] takes a picture, by the header it would have
+/// sent (the module's "An older phone's paste").
+///
+/// # Errors
+/// `admit`'s refusal.
+pub fn receive_file<A, E>(
+    stream: &mut impl Read,
+    admit: impl FnOnce() -> Result<A, E>,
+    save: impl FnOnce(A, PromptImageType, &[u8]) -> SessionFileResult,
+) -> Result<SessionFileResult, E> {
+    let file = match session_file::read_file(stream) {
+        Ok(file) => file,
+        Err(error) => return Ok(SessionFileResult::refused(error.to_string())),
+    };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(file.data_b64) else {
+        return Ok(SessionFileResult::refused(
+            "The pasted file could not be read",
+        ));
+    };
+    // A file whose bytes show no picture is announced by a type the checks
+    // refuse, as a phone's header of such a type is.
+    let header = PromptImageHeader {
+        media_type: PromptImageType::sniff(&bytes)
+            .map_or("application/octet-stream", PromptImageType::media_type)
+            .to_string(),
+        bytes: bytes.len() as u64,
+    };
+    take(
+        &header,
+        Picture::<std::io::Empty>::Read(&bytes),
+        admit,
+        save,
+    )
+}
+
+/// Where a paste's picture is: still on the phone's stream, in its own
+/// frame, or already read.
+enum Picture<'a, R> {
+    Framed(&'a mut R),
+    Read(&'a [u8]),
+}
+
+impl<'a, R: Read> Picture<'a, R> {
+    /// Read it off without keeping it, so a phone still sending hears why.
+    fn skip(self, image: &PromptImageHeader) {
+        if let Self::Framed(stream) = self {
+            let _ = prompt_image::skip_image(stream, image);
+        }
+    }
+
+    /// It, once it is the picture `image` announced.
+    fn read(
+        self,
+        image: &PromptImageHeader,
+        kind: PromptImageType,
+    ) -> Result<std::borrow::Cow<'a, [u8]>, prompt_image::PromptImageError> {
+        match self {
+            Self::Framed(stream) => {
+                prompt_image::read_image(stream, image, kind).map(std::borrow::Cow::Owned)
+            }
+            Self::Read(bytes) => prompt_image::check_image(bytes, image, kind)
+                .map(|()| std::borrow::Cow::Borrowed(bytes)),
+        }
+    }
+}
+
+/// Steps 1 to 5 of the module's order, for a picture wherever it is.
+fn take<A, E, R: Read>(
+    image: &PromptImageHeader,
+    picture: Picture<'_, R>,
+    admit: impl FnOnce() -> Result<A, E>,
+    save: impl FnOnce(A, PromptImageType, &[u8]) -> SessionFileResult,
+) -> Result<SessionFileResult, E> {
     let headers = std::slice::from_ref(image);
     if let Err(error) = prompt_image::check_bounds(headers) {
         return Ok(SessionFileResult::refused(error.to_string()));
@@ -68,18 +155,18 @@ pub fn receive<A, E>(
     let kind = match prompt_image::check_types(headers) {
         Ok(kinds) => kinds[0],
         Err(error) => {
-            let _ = prompt_image::skip_image(stream, image);
+            picture.skip(image);
             return Ok(SessionFileResult::refused(error.to_string()));
         }
     };
     let admitted = match admit() {
         Ok(admitted) => admitted,
         Err(refusal) => {
-            let _ = prompt_image::skip_image(stream, image);
+            picture.skip(image);
             return Err(refusal);
         }
     };
-    Ok(match prompt_image::read_image(stream, image, kind) {
+    Ok(match picture.read(image, kind) {
         Ok(bytes) => save(admitted, kind, &bytes),
         Err(error) => SessionFileResult::refused(error.to_string()),
     })
@@ -200,6 +287,99 @@ mod tests {
             Ok(SessionFileResult::Refused { detail, .. }) => detail.clone(),
             other => panic!("not refused: {other:?}"),
         }
+    }
+
+    /// The answer to an older phone's file of `name` and `bytes`, and how
+    /// many of the bytes sent were left unread.
+    fn receiving_file(
+        name: &str,
+        bytes: &[u8],
+        admit: Result<(), &'static str>,
+    ) -> (Result<SessionFileResult, &'static str>, usize) {
+        let mut sent = Vec::new();
+        session_file::write_file(
+            &mut sent,
+            &session_file::SessionFile {
+                file_name: name.into(),
+                data_b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+            },
+        )
+        .unwrap();
+        let mut stream = sent.as_slice();
+        let answer = receive_file(&mut stream, || admit, saved);
+        (answer, stream.len())
+    }
+
+    /// An older phone's file is taken as the picture its bytes show, whatever
+    /// it was called, and read off whole whatever the answer.
+    #[test]
+    fn an_older_phones_file_is_taken_as_the_picture_its_bytes_show() {
+        let picture = jpeg(800, 600);
+        let (answer, unread) = receiving_file("Screenshot.png", &picture, Ok(()));
+        assert_eq!(
+            answer,
+            Ok(SessionFileResult::Saved {
+                path: format!("jpg:{}", picture.len())
+            })
+        );
+        assert_eq!(unread, 0);
+
+        let (answer, unread) = receiving_file("pasted.png", &picture, Err("not yours"));
+        assert_eq!(answer, Err("not yours"));
+        assert_eq!(unread, 0);
+    }
+
+    /// What is no picture, or a picture past the pixels a prompt takes, is
+    /// refused by the checks a picture sent the newer way meets; only one the
+    /// checks pass reaches the side's own decision.
+    #[test]
+    fn an_older_phones_file_meets_the_pictures_checks() {
+        let (answer, unread) = receiving_file("notes.txt", b"plain text", Err("never asked"));
+        assert!(
+            refused(&answer).contains("PNG, JPEG, GIF or WebP"),
+            "{answer:?}"
+        );
+        assert_eq!(unread, 0);
+
+        let huge = png(8_000, 6_000);
+        let (answer, _) = receiving_file("huge.png", &huge, Ok(()));
+        assert!(refused(&answer).contains("8000"), "{answer:?}");
+
+        // A PNG's signature before a header that states no size.
+        let (answer, _) = receiving_file("cut.png", b"\x89PNG\r\n\x1a\n", Ok(()));
+        assert!(
+            matches!(answer, Ok(SessionFileResult::Refused { .. })),
+            "{answer:?}"
+        );
+    }
+
+    /// A frame that is not a file, or bytes that are not base64, are refused
+    /// before the side is asked.
+    #[test]
+    fn an_unreadable_older_file_is_refused_before_the_side_is_asked() {
+        let mut sent = Vec::new();
+        session_file::write_file(
+            &mut sent,
+            &session_file::SessionFile {
+                file_name: "pasted.png".into(),
+                data_b64: "not base64!".into(),
+            },
+        )
+        .unwrap();
+        let answer = receive_file(&mut sent.as_slice(), || Err::<(), _>("never asked"), saved);
+        assert_eq!(
+            answer,
+            Ok(SessionFileResult::refused(
+                "The pasted file could not be read"
+            ))
+        );
+
+        let answer = receive_file(
+            &mut b"\0\0\0\x02{}".as_slice(),
+            || Err::<(), _>("never asked"),
+            saved,
+        );
+        assert!(!refused(&answer).is_empty(), "{answer:?}");
     }
 
     #[test]

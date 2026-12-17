@@ -90,6 +90,13 @@ interface StructuredAgentRuntimeProjectionRecoveryDependencies {
 		agentId: string,
 		observation: StableStructuredRuntimeObservation,
 	): void;
+	/** Records whether an inspection shows a runtime change parked for
+	 * repair: `observation` is an unsettled inspection, `undefined` a settled
+	 * runtime. */
+	observeRepair(
+		agentId: string,
+		observation: DureAgentRuntimeInspectResultV1 | undefined,
+	): void;
 	currentOwnerKey(agentId: string): string | undefined;
 }
 
@@ -283,11 +290,17 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 	): RecoveredStructuredAgentRuntimeProjection | undefined => {
 		const { source } = state;
 		if (
-			observation?.state !== "stable" ||
+			!observation ||
 			observation.agentId !== source.agentId ||
 			observation.backendProfileId !== source.backendProfileId ||
 			!dependencies.isCurrentSource(source)
 		) {
+			return undefined;
+		}
+		if (observation.state !== "stable") {
+			// Not stable: a change in progress, or one parked for repair,
+			// which runs nothing until a person resumes it.
+			dependencies.observeRepair(source.agentId, observation);
 			return undefined;
 		}
 		const candidate = projectionAuthority(observation);
@@ -299,6 +312,7 @@ export function createStructuredAgentRuntimeProjectionRecovery(
 			candidate,
 		);
 		if (comparison === "stale") return undefined;
+		dependencies.observeRepair(source.agentId, undefined);
 		if (comparison === "advance") {
 			dependencies.project(source.agentId, observation);
 		}

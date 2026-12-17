@@ -654,7 +654,7 @@ describe("Dure Hmux IDE CLI", () => {
     expect(requested).toBe(false);
   });
 
-  it("confirms hmux stop with --yes by sending confirm to the destructive route", async () => {
+  it("confirms a removal with --yes by sending confirm to the destructive route", async () => {
     let request;
     const port = await startAppServer(
       withBody((incoming, response, body) => {
@@ -677,7 +677,7 @@ describe("Dure Hmux IDE CLI", () => {
       "stop-token",
     );
     const result = await runCli(
-      ["hmux", "stop", "--name", "victim", "--yes"],
+      ["remove", "--name", "victim", "--yes"],
       isolatedEnvironment({ HOME: home }),
     );
 
@@ -711,7 +711,7 @@ describe("Dure Hmux IDE CLI", () => {
       "cleanup-token",
     );
     const result = await runCli(
-      ["hmux", "stop", "--name", "agent-old", "--yes"],
+      ["remove", "--name", "agent-old", "--yes"],
       isolatedEnvironment({ HOME: home }),
     );
 
@@ -720,7 +720,7 @@ describe("Dure Hmux IDE CLI", () => {
     expect(result.stdout).toContain("retired, agent-old, workspace-1");
   });
 
-  it.each([["stop", "agent-canonical"], ["hmux", "stop", "--name", "agent-canonical"]].map((args) => [args]))(
+  it.each([["remove", "agent-canonical"], ["remove", "--name", "agent-canonical"]].map((args) => [args]))(
     "reports a canonical stop receipt through %j", async (args) => {
       const requests = [];
       const port = await startAppServer(withBody((incoming, response, body) => {
@@ -737,7 +737,7 @@ describe("Dure Hmux IDE CLI", () => {
     },
   );
 
-  it.each([["stop", "agent-scheduled-1"], ["hmux", "stop", "--name", "nightly-review"]].map((args) => [args]))(
+  it.each([["remove", "agent-scheduled-1"], ["remove", "--name", "nightly-review"]].map((args) => [args]))(
     "stops a Run the app has not opened through its backend Run record via %j", async (args) => {
       const appRequests = [];
       const port = await startAppServer(withBody((incoming, response, body) => {
@@ -769,7 +769,7 @@ describe("Dure Hmux IDE CLI", () => {
     },
   );
 
-  it.each([["stop", "agent-scheduled-1"], ["hmux", "stop", "--name", "nightly-review"]].map((args) => [args]))(
+  it.each([["remove", "agent-scheduled-1"], ["remove", "--name", "nightly-review"]].map((args) => [args]))(
     "stops a Run through its backend Run record on a host without the Dure app via %j", async (args) => {
       const root = scheduledRunBackendFixture();
       const result = await runCli([...args, "--yes", "--json"], isolatedEnvironment({
@@ -786,7 +786,7 @@ describe("Dure Hmux IDE CLI", () => {
     },
   );
 
-  it("prunes a schedule's idle Runs through the dure stop path only after --yes", async () => {
+  it("prunes a schedule's idle Runs through the dure remove path only after --yes", async () => {
     const appRequests = [];
     const port = await startAppServer(withBody((incoming, response, body) => {
       appRequests.push({ url: incoming.url, body: JSON.parse(body) });
@@ -814,7 +814,7 @@ describe("Dure Hmux IDE CLI", () => {
         agent: { id: "agent-scheduled-1" }, dispatchStop: { status: "workspace_preserved",
           workspaceDisposition: "preserve" } } }],
       skipped: { providerWorking: 1 } });
-    // The app is asked first, by Agent ID, exactly as dure stop asks it.
+    // The app is asked first, by Agent ID, exactly as dure remove asks it.
     expect(appRequests).toEqual([{ url: "/hmux/stop", body: { name: "agent-scheduled-1", confirm: true } }]);
     expect(operations()).toEqual(["schedule.occurrences", "schedule.occurrences", "agent_spawn.list",
       "agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
@@ -822,7 +822,7 @@ describe("Dure Hmux IDE CLI", () => {
 
   it("re-plans a saved stop that names an earlier runtime generation", async () => {
     const root = scheduledRunBackendFixture();
-    const result = await runCli(["stop", "agent-scheduled-1", "--yes", "--json"], isolatedEnvironment({
+    const result = await runCli(["remove", "agent-scheduled-1", "--yes", "--json"], isolatedEnvironment({
       HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log, DURE_FAKE_BACKEND_STALE_PLAN: "1",
     }));
@@ -844,7 +844,7 @@ describe("Dure Hmux IDE CLI", () => {
 
   it("names the missing app as JSON when no app or Run record matches", async () => {
     const root = scheduledRunBackendFixture();
-    const result = await runCli(["stop", "ghost", "--yes", "--json"], isolatedEnvironment({
+    const result = await runCli(["remove", "ghost", "--yes", "--json"], isolatedEnvironment({
       HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log,
     }));
@@ -855,7 +855,7 @@ describe("Dure Hmux IDE CLI", () => {
       .toEqual(["agent_spawn.list"]);
   });
 
-  it.each([[["stop", "project/worker"]], [["stop", "agent-scheduled-1", "--target-panel-id", "pane-1"]]])(
+  it.each([[["remove", "project/worker"]], [["remove", "agent-scheduled-1", "--target-panel-id", "pane-1"]]])(
     "still requires the app for %j and contacts no backend", async (args) => {
       const root = scheduledRunBackendFixture();
       const result = await runCli([...args, "--yes", "--json"], isolatedEnvironment({
@@ -881,7 +881,7 @@ describe("Dure Hmux IDE CLI", () => {
       default: true, transport: { kind: "local", endpoint: { kind: "unix_socket", path: join(root.root, "none.sock") } },
       auth: { kind: "peer" }, trust: { kind: "local_peer" } }];
     writeFileSync(join(root.root, "backend-profiles.json"), JSON.stringify(profiles), { mode: 0o600 });
-    const result = await runCli(["stop", "agent-scheduled-1", "--backend", "remote-a", "--yes", "--json"],
+    const result = await runCli(["remove", "agent-scheduled-1", "--backend", "remote-a", "--yes", "--json"],
       isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root,
         PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log }));
     expect(result.stderr).toBe("");
@@ -898,7 +898,7 @@ describe("Dure Hmux IDE CLI", () => {
       respondJson(response, { ok: false, error: { code: "pane_not_found", message: "Hmux agent ghost was not found" } }, 409);
     }));
     const root = scheduledRunBackendFixture(port);
-    const result = await runCli(["stop", "ghost", "--yes", "--json"], isolatedEnvironment({
+    const result = await runCli(["remove", "ghost", "--yes", "--json"], isolatedEnvironment({
       HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
       PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log,
     }));
@@ -914,33 +914,55 @@ describe("Dure Hmux IDE CLI", () => {
         error: { code: "agent_dispatch_stop_cleanup_failed", message: "Retry cleanup" } });
     }));
     const { home } = homeWithServer("dure-stop-failed-", port, "stop-token");
-    const result = await runCli(["stop", "worker", "--yes", "--json"], isolatedEnvironment({ HOME: home }));
+    const result = await runCli(["remove", "worker", "--yes", "--json"], isolatedEnvironment({ HOME: home }));
     expect(result.code).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, dispatchStop: { status: "workspace_preserved" } });
   });
 
   it.each([["--all"], ["another-agent"], ["--name", "second"], ["--backend"], ["--backend", "a", "--backend", "b"]]
     .map((args) => [args]))(
-    "rejects unsupported or ambiguous stop arguments %j before sending a request", async (extra) => {
+    "rejects unsupported or ambiguous stop and remove arguments %j before sending a request", async (extra) => {
       let requested = false;
       const port = await startAppServer((_incoming, response) => { requested = true; respondJson(response, { ok: true }); });
       const { home } = homeWithServer("dure-stop-invalid-", port, "stop-token");
-      const result = await runCli(["stop", "worker", "--yes", ...extra], isolatedEnvironment({ HOME: home }));
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("Usage:");
+      for (const command of ["stop", "remove"]) {
+        const result = await runCli([command, "worker", "--yes", ...extra], isolatedEnvironment({ HOME: home }));
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain("Usage:");
+      }
       expect(requested).toBe(false);
     },
   );
 
-  it("prints stop help without a running app", async () => {
+  it("a plain stop still removes on a backend too old to check, and says so and what changes", async () => {
+    const root = scheduledRunBackendFixture();
+    const environment = isolatedEnvironment({ HOME: root.root, DURE_HOME: root.root, DURE_BACKEND_PROFILE: "remote-a",
+      PATH: `${root.bin}:${process.env.PATH}`, DURE_FAKE_BACKEND_LOG: root.log });
+    const result = await runCli(["stop", "agent-scheduled-1", "--yes", "--json"], environment);
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(result.stdout)).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: true, stakeUnknown: "backend_too_old",
+      notice: { code: "agent_stop_will_keep_agent" }, dispatchStop: { status: "workspace_preserved" } });
+    expect(readFileSync(root.log, "utf8").trim().split("\n").map((line) => JSON.parse(line).operation))
+      .toEqual(["agent_spawn.list", "agent_spawn.list", "dispatch.stop.status", "dispatch.stop.preview", "dispatch.stop.apply"]);
+    const text = await runCli(["hmux", "stop", "--name", "nightly-review", "--yes"], environment);
+    expect(text.stdout).toContain("stopped and removed");
+    expect(text.stdout).toContain("This backend is too old to say whether the Agent managed others");
+    expect(text.stdout).toContain("From January 2027, dure stop keeps the Agent. Use dure remove to remove it.");
+  });
+
+  it("prints stop and remove help without a running app", async () => {
     const home = mkdtempSync(join(tmpdir(), "dure-stop-help-"));
     temporaryRoots.push(home);
     for (const args of [["stop", "--help"], ["hmux", "stop", "--help"]]) {
       const result = await runCli(args, isolatedEnvironment({ HOME: home }));
       expect(result.code).toBe(0);
-      expect(result.stdout).toContain("dure stop <agent-name-or-id>");
-      expect(result.stdout).toContain("dispatch.stop");
+      expect(result.stdout).toContain("dure stop <agent-name-or-id> --keep");
+      expect(result.stdout).toContain("dure remove AGENT");
     }
+    const removal = await runCli(["remove", "--help"], isolatedEnvironment({ HOME: home }));
+    expect(removal.code).toBe(0);
+    expect(removal.stdout).toContain("dure remove <agent-name-or-id>");
+    expect(removal.stdout).toContain("dispatch.stop");
   });
 
   it.each([

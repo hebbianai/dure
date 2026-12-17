@@ -18,7 +18,6 @@ use dure_phone_hub::host::{
 };
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
-use dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE;
 use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
@@ -86,8 +85,10 @@ impl RemoteBoxes for ThisDesktop {
         target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> SessionFileResult {
-        paste_listed(host, target, image, picture, ROUND_TRIP_DEADLINE)
+        let within = until.saturating_duration_since(Instant::now());
+        paste_listed(host, target, image, picture, within)
     }
 }
 
@@ -272,6 +273,7 @@ fn remote_entry_from(
         prompt_images: false,
         // The hub offers pastes on these rows by its own host (`takes_pastes`).
         paste_images: false,
+        mark_read: false,
         last_conversation: false,
         // The box's record of an unexpected exit, as `entry_from` copies this
         // computer's. A box whose `hmux` predates the failure listing sends

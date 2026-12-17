@@ -1,0 +1,149 @@
+import { describe, expect, it, vi } from "vitest";
+import type { CensusModel } from "./censusView";
+import { homeRows } from "./homeProjection";
+import type { HubProbeSession } from "./ipc";
+import { createReadMarkWriter, readMarkTarget, readMarkTargetOf } from "./sharedReadMarks";
+
+const now = 1_700_000_000_000;
+
+function session(
+	id: string,
+	patch: Partial<HubProbeSession> = {},
+	read?: { terminalEpoch: string; turns: number; readThrough?: number },
+): HubProbeSession {
+	return {
+		session_id: id,
+		session_name: `Agent ${id}`,
+		workspace_id: "qa",
+		session_class: "managed",
+		lifecycle: "ready",
+		provider_id: "codex",
+		runner_principal: "qa",
+		runner_instance: "i",
+		channel_epoch: "e",
+		host_instance_id: "h",
+		terminal_epoch: `epoch-${id}`,
+		capabilities: [],
+		ready: true,
+		box_id: "this-laptop",
+		box_label: "QA Mac",
+		conversation: true,
+		mark_read: true,
+		...patch,
+		presentation: {
+			displayState: "waiting",
+			activityAt: now - 60_000,
+			kind: "agent",
+			agentId: `agent-${id}`,
+			...(read ? { read } : {}),
+			...patch.presentation,
+		},
+	};
+}
+
+function rows(sessions: HubProbeSession[]) {
+	const model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests"> = {
+		census: [],
+		hubs: [{ hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions }],
+		layout: { desktop_order: [], placements: {} },
+		held: new Map(),
+		rests: new Map(),
+	};
+	return homeRows(model as CensusModel, now).rows;
+}
+
+const key = (id: string) => JSON.stringify(["qa-hub", "this-laptop", "qa", id]);
+
+describe("readMarkTarget", () => {
+	it("reads the agent through its newest finished turn, in the count its computer names", () => {
+		const [view] = rows([session("a", {}, { terminalEpoch: "terminal-1", turns: 3, readThrough: 2 })]);
+		expect(readMarkTarget(view)).toEqual({
+			hubId: "qa-hub",
+			agentId: "agent-a",
+			terminalEpoch: "terminal-1",
+			readThrough: 3,
+		});
+		// A new Host's starting result is read through turn 0.
+		const [fresh] = rows([session("b", {}, { terminalEpoch: "terminal-2", turns: 0 })]);
+		expect(readMarkTarget(fresh)?.readThrough).toBe(0);
+	});
+
+	it("asks nothing of a computer that takes no mark, names no count, or already reads that far", () => {
+		const read = { terminalEpoch: "terminal-1", turns: 3 };
+		for (const view of rows([
+			session("older", { mark_read: undefined }, read),
+			session("uncounted", {}),
+			session("read", {}, { ...read, readThrough: 3 }),
+			session("nobody", { presentation: { agentId: undefined } }, read),
+		])) {
+			expect(readMarkTarget(view), view.row.sessionId).toBeUndefined();
+		}
+	});
+
+	it("finds the row a seen card key names", () => {
+		const listed = rows([
+			session("a", {}, { terminalEpoch: "terminal-1", turns: 1 }),
+			session("b", {}, { terminalEpoch: "terminal-1", turns: 2 }),
+		]);
+		expect(readMarkTargetOf(listed, key("b"))?.agentId).toBe("agent-b");
+		expect(readMarkTargetOf(listed, key("gone"))).toBeUndefined();
+	});
+});
+
+describe("createReadMarkWriter", () => {
+	const target = { hubId: "qa-hub", agentId: "agent-a", terminalEpoch: "t", readThrough: 2 };
+	const flush = async () => {
+		for (let i = 0; i < 4; i += 1) await Promise.resolve();
+	};
+
+	it("sends a mark once, and again only past what the computer holds", async () => {
+		let settle: (outcome: { applied: boolean; readThrough: number | null; code: null }) => void =
+			() => undefined;
+		const send = vi.fn(
+			() =>
+				new Promise<{ applied: boolean; readThrough: number | null; code: null }>(
+					(resolve) => (settle = resolve),
+				),
+		);
+		const write = createReadMarkWriter(send);
+		write(target);
+		write(target);
+		write(undefined);
+		expect(send).toHaveBeenCalledTimes(1);
+		// The computer holds more than asked: another window read further.
+		settle({ applied: true, readThrough: 3, code: null });
+		await flush();
+		write(target);
+		write({ ...target, readThrough: 3 });
+		expect(send).toHaveBeenCalledTimes(1);
+		write({ ...target, readThrough: 4 });
+		expect(send).toHaveBeenCalledTimes(2);
+	});
+
+	it("takes a mark held to the turns finished as sent", async () => {
+		const send = vi.fn().mockResolvedValue({ applied: true, readThrough: 1, code: null });
+		const write = createReadMarkWriter(send);
+		write(target);
+		await flush();
+		write(target);
+		expect(send).toHaveBeenCalledTimes(1);
+		// A turn past the one asked is sent again.
+		write({ ...target, readThrough: 3 });
+		expect(send).toHaveBeenCalledTimes(2);
+	});
+
+	it("sends again after a failure, and never for an agent the computer keeps no mark of", async () => {
+		const send = vi
+			.fn()
+			.mockRejectedValueOnce(new Error("offline"))
+			.mockResolvedValueOnce({ applied: false, readThrough: null, code: "agent_unknown" });
+		const write = createReadMarkWriter(send);
+		write(target);
+		await flush();
+		write(target);
+		await flush();
+		write({ ...target, readThrough: 5 });
+		write({ ...target, terminalEpoch: "u" });
+		expect(send).toHaveBeenCalledTimes(2);
+	});
+});

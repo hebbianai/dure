@@ -10,6 +10,12 @@ import {
 	type RecoveryMove,
 } from "@/lib/agents/accountRecoveryContract";
 import {
+	AGENT_RUNTIME_REPAIR_CAUSES,
+	AGENT_RUNTIME_REPAIR_CHANGES,
+	AGENT_RUNTIME_REPAIR_STEPS,
+	type AgentRuntimeRepairPresentationV1,
+} from "@/lib/agents/agentRuntimeRepair";
+import {
 	type DureAgentRuntimeSourceStopPolicyV1,
 	type DureAgentRuntimeTransitionRefusalV1,
 	parseAgentRuntimeTransitionRefusal,
@@ -126,6 +132,8 @@ export interface StructuredAgentPanePresentationV1 {
 	readonly conversationFailure: string | null;
 	/** Null when the provider has no accounts to recover with. */
 	readonly recovery: StructuredAgentPaneRecoveryV1 | null;
+	/** Null unless a runtime change left the session not running. */
+	readonly runtimeRepair: AgentRuntimeRepairPresentationV1 | null;
 }
 
 export type StructuredAgentPaneCommand =
@@ -139,7 +147,8 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
 	| { readonly kind: "resend_last_message" }
-	| { readonly kind: "sign_in" };
+	| { readonly kind: "sign_in" }
+	| { readonly kind: "resume_runtime_repair" };
 
 /** What a command reports back instead of throwing: a refused View switch
  * keeps its backend refusal, so the requesting surface can offer to replace
@@ -180,6 +189,7 @@ export const STRUCTURED_AGENT_PANE_UNAVAILABLE: StructuredAgentPanePresentationV
 		newConversation: false,
 		conversationFailure: null,
 		recovery: null,
+		runtimeRepair: null,
 	};
 
 function boundedText(value: unknown, limit = TEXT_LIMIT): value is string {
@@ -309,6 +319,57 @@ function parseHeld(
 		: undefined;
 }
 
+function oneOf<T extends string>(
+	values: readonly T[],
+	value: unknown,
+): value is T {
+	return values.includes(value as T);
+}
+
+function parseRuntimeRepair(
+	value: unknown,
+): AgentRuntimeRepairPresentationV1 | null | undefined {
+	if (value === null) return null;
+	const candidate = record(value);
+	if (
+		!candidate ||
+		!hasOnlyKeys(candidate, [
+			"change",
+			"cause",
+			"steps",
+			"resuming",
+			"resumeFailed",
+			"resumeReason",
+			"details",
+		]) ||
+		!(
+			candidate.change === null ||
+			oneOf(AGENT_RUNTIME_REPAIR_CHANGES, candidate.change)
+		) ||
+		!(
+			candidate.cause === null ||
+			oneOf(AGENT_RUNTIME_REPAIR_CAUSES, candidate.cause)
+		) ||
+		!Array.isArray(candidate.steps) ||
+		candidate.steps.length > AGENT_RUNTIME_REPAIR_STEPS.length ||
+		!candidate.steps.every((step) => oneOf(AGENT_RUNTIME_REPAIR_STEPS, step)) ||
+		typeof candidate.resuming !== "boolean" ||
+		typeof candidate.resumeFailed !== "boolean" ||
+		!nullableText(candidate.resumeReason) ||
+		!boundedText(candidate.details)
+	)
+		return undefined;
+	return {
+		change: candidate.change,
+		cause: candidate.cause,
+		steps: [...candidate.steps],
+		resuming: candidate.resuming,
+		resumeFailed: candidate.resumeFailed,
+		resumeReason: candidate.resumeReason as string | null,
+		details: candidate.details,
+	};
+}
+
 const PRESENTATION_FLAGS = [
 	"inputLocked",
 	"accountMovesLocked",
@@ -330,7 +391,8 @@ export function parseStructuredAgentPanePresentation(
 	)
 		return undefined;
 	const recovery = parseRecovery(candidate.recovery);
-	if (recovery === undefined) return undefined;
+	const runtimeRepair = parseRuntimeRepair(candidate.runtimeRepair);
+	if (recovery === undefined || runtimeRepair === undefined) return undefined;
 	return {
 		schemaVersion: 1,
 		inputLocked: candidate.inputLocked as boolean,
@@ -342,6 +404,7 @@ export function parseStructuredAgentPanePresentation(
 		newConversation: candidate.newConversation as boolean,
 		conversationFailure: candidate.conversationFailure as string | null,
 		recovery,
+		runtimeRepair,
 	};
 }
 
@@ -351,6 +414,7 @@ const PLAIN_COMMANDS = new Set([
 	"recovery_switch_account",
 	"resend_last_message",
 	"sign_in",
+	"resume_runtime_repair",
 ]);
 
 export function parseStructuredAgentPaneCommand(

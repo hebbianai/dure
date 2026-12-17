@@ -146,9 +146,9 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
+import { homeRows, type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
-import { createSeenResults } from "./seenResults";
+import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -928,8 +928,8 @@ export function startApp(root: HTMLElement): () => void {
    * shows, so home's Idle fold only reads it.
    */
   let homeRests: ReadonlyMap<string, RestSighting> = new Map();
-  /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out. */
-  const seenResults = createSeenResults();
+  /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
+  const seenResults = createSharedSeenResults(() => homeRows({ ...homeListing(), rests: homeRests }, Date.now()).rows);
 
   /**
    * State without the redraw — for the one caller that must not redraw.

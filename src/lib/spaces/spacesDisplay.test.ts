@@ -24,10 +24,17 @@ describe("resolveAgentState", () => {
 
 describe("compareUnopenedAgents", () => {
   const base = { name: "a" };
-  it("puts unread first regardless of state rank", () => {
+  it("puts what asks something of the person first: a wait, then a result nobody read", () => {
     const unreadWaiting = { ...base, unread: true, state: "waiting" as const };
-    const readBlocked = { ...base, unread: false, state: "blocked" as const, name: "b" };
-    expect(compareUnopenedAgents(unreadWaiting, readBlocked)).toBeLessThan(0);
+    const readWorking = { ...base, unread: false, state: "working" as const };
+    // A result nobody read goes above an agent that asks nothing, whatever
+    // its rank.
+    expect(compareUnopenedAgents(unreadWaiting, readWorking)).toBeLessThan(0);
+    // A wait is open until it is answered: it stands above the result.
+    for (const state of ["blocked", "input", "error", "signedOut"] as const) {
+      const waits = { ...base, unread: false, state, name: "b" };
+      expect(compareUnopenedAgents(waits, unreadWaiting), state).toBeLessThan(0);
+    }
   });
 
   it("ranks attention above working", () => {

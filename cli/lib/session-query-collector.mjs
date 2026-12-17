@@ -6,6 +6,7 @@ import { attachChatRuntimes } from "./session-chat-runtime.mjs";
 import { collectAliveSessionQuery, collectLiveFirstSessionQuery } from "./session-census.mjs";
 import { namingProjection } from "./session-naming.mjs";
 import { DEFAULT_SESSION_QUERY_DEADLINE_MS } from "./session-query.mjs";
+import { attachFolderQuestions } from "./session-folder-question.mjs";
 
 // What `dure ls` and `dure inspect` collect: the session census, plus what the
 // backend that owns a listing reports beside it, each read once for the whole
@@ -20,9 +21,12 @@ export function sessionQueryCollector({ alive = false, backend = null, clientVer
   const localBackend = backend ? null : recordedLocalBackend();
   return withBackendRelease(
     withRecoveryWaits(
-      withBackendProjections(
-        withChatRuntimes(
-          alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+      withFolderQuestions(
+        withBackendProjections(
+          withChatRuntimes(
+            alive ? collectAliveSessionQuery : collectLiveFirstSessionQuery,
+            { localBackend },
+          ),
           { localBackend },
         ),
         { localBackend },
@@ -103,6 +107,27 @@ export function withBackendProjections(collect, {
     }
     return report.kind === "dure.sessions.show"
       ? { ...report, session: await attach(report.session) }
+      : report;
+  };
+}
+
+/** Each row whose Agent stands at its provider's folder question says so
+ * (`folderQuestion`), read from its Run's record after the Agents are named,
+ * within the deadline. Rows that can't stand at it cost nothing. */
+export function withFolderQuestions(collect, { localBackend = null, attach = attachFolderQuestions } = {}) {
+  return async (query) => {
+    const report = await collect(query);
+    const backend = query.backend ?? localBackend;
+    const options = {
+      requestBackend: query.requestBackend,
+      deadlineMs: query.deadlineMs ?? DEFAULT_SESSION_QUERY_DEADLINE_MS,
+      signal: query.signal,
+    };
+    if (report.kind === "dure.sessions.list") {
+      return { ...report, sessions: await attach(report.sessions, backend, options) };
+    }
+    return report.kind === "dure.sessions.show"
+      ? { ...report, session: (await attach([report.session], backend, options))[0] }
       : report;
   };
 }

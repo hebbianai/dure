@@ -105,7 +105,9 @@ beforeEach(() => {
 	});
 	useAgentAttention.setState({
 		episodes: {},
-		acks: {},
+		turns: {},
+		readMarks: {},
+		watchedFinishes: {},
 		episodeKinds: {},
 		episodeIds: {},
 		episodeAt: {},

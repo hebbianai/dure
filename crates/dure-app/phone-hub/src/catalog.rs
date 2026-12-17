@@ -87,6 +87,7 @@ pub fn entry_from(
             &descriptor.lifecycle,
         ),
         paste_images: super::session_file::offers_paste_images(&descriptor.lifecycle),
+        mark_read: false,
         last_conversation: super::conversation::offers_last_conversation(
             &descriptor.session_class,
             &descriptor.provider_id,

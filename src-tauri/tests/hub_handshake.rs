@@ -291,6 +291,7 @@ impl CatalogSource for OneSession {
                 prompt_images: false,
                 paste_images: false,
                 last_conversation: false,
+                mark_read: false,
                 failure: None,
                 box_id: "this-laptop".into(),
                 box_label: "내 노트북".into(),

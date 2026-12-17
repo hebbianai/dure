@@ -419,6 +419,100 @@ async fn a_lead_no_app_showed_is_known_once_it_heard_one_worker() {
     hmux.stop(&worker);
 }
 
+/// `dure stop` (#2424): a lead with a worker is not removed by a plain stop,
+/// and `--keep` ends only its session. Its worker goes on, and the result it
+/// reports meanwhile arrives once the same lead is started again.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_stopped_lead_keeps_its_worker_and_hears_it_once_it_is_started_again() {
+    let unseen = UnseenLead::start().await;
+    let UnseenLead {
+        hmux, state, lead, ..
+    } = &unseen;
+    let mut run = existing_session_run_body();
+    run["session"] = serde_json::to_value(&unseen.session).unwrap();
+    invoke_orchestration(state, "lead-inbox", "run.create", run).await;
+    unseen.names_its_conversation();
+    let child = spawn_registered_child(
+        state,
+        json!({ "parentAgent": { "agentId": lead.as_str() } }),
+    )
+    .await;
+    let worker = current_generation(state, &child.plan.agent_id).await;
+    let server = PublicationServer::start(Arc::clone(state));
+    let dure = async |args: &[&str]| {
+        run_cli(
+            state,
+            &hmux.root,
+            &[args, &["--backend", "fixture", "--json"]].concat(),
+            None,
+            Some(std::path::Path::new(
+                &state.hmux_identity.runtime_executable_path,
+            )),
+        )
+        .await
+    };
+
+    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
+    assert!(!ok, "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "agent_stop_would_lose",
+        "{refused}"
+    );
+    assert_eq!(refused["stake"]["manages"], 1);
+    assert_eq!(
+        hmux.session(&unseen.session).lifecycle,
+        hmux_client::SessionLifecycle::Ready
+    );
+
+    let (ok, stopped) = dure(&["stop", lead.as_str(), "--keep"]).await;
+    assert!(ok, "{stopped}");
+    assert_eq!(stopped["kept"], true, "{stopped}");
+    assert_eq!(
+        hmux.session(&unseen.session).lifecycle,
+        hmux_client::SessionLifecycle::Exited
+    );
+    // Asking again after a lost response is the same answer, and an ended lead
+    // still has its worker to lose.
+    assert!(dure(&["stop", lead.as_str(), "--keep"]).await.0);
+    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
+    assert!(!ok, "{refused}");
+    assert_eq!(refused["stake"]["manages"], 1, "{refused}");
+    assert_eq!(
+        hmux.session(&worker).lifecycle,
+        hmux_client::SessionLifecycle::Ready
+    );
+    state_reporter::report(
+        hmux,
+        &worker,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
+    );
+    let mut deliveries = ChildResultDeliveries::new(state);
+    let unread = async || state.store.unread_agent_messages(lead).await.unwrap();
+    child_result_delivery::tick(state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(unread().await, 0);
+
+    let (ok, resumed) = dure(&["runs", "resume", lead.as_str(), "--confirm-restart"]).await;
+    assert!(ok, "{resumed}");
+    let current = current_generation(state, lead).await;
+    assert_ne!(current.session_id, unseen.session.session_id);
+    assert_eq!(unseen.recorded().await.as_deref(), Some(CONVERSATION));
+    child_result_delivery::tick(state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(unread().await, 1);
+    let (ok, refused) = dure(&["stop", lead.as_str(), "--yes"]).await;
+    drop(server);
+    assert!(!ok, "{refused}");
+    assert_eq!(refused["stake"]["unreadMessages"], 1);
+    hmux.stop(&current);
+    hmux.stop(&worker);
+}
+
 /// Nothing looked at its Host after it named the conversation. The Host says
 /// so while it runs, and its record once it exited.
 #[tokio::test]

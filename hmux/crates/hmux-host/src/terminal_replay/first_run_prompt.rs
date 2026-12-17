@@ -9,20 +9,31 @@
 //! `input_required` with the reason `first_run_prompt` (see `person_wait`),
 //! so every view shows the person's wait instead of a merely waiting agent.
 //!
-//! The provider's first report ends it for good, and so does a program
-//! status that says the provider is at work or at rest: Claude Code reports
-//! its status only once its prompt is up. A dialog the program reports open
-//! (`blocked`) only sets it aside, since it may be another first-run question
-//! shown before this one: Claude Code 2.1.347 reports its folder-trust
-//! question `blocked`, clears its status once it is answered, and then shows
-//! the Code Mode question without a word. The person's keys end nothing by
-//! themselves, as they may answer that other question; the provider's own
-//! report after an answer to this one does.
+//! Only the program's own status at work or at rest ends it, for good:
+//! Claude Code reports its status only once its prompt is up, past the
+//! question. A provider report does not (#2398): a start report can come
+//! before the question is drawn, as Claude Code's own session start could if
+//! it ran early, and the question would still take the keys. A dialog the
+//! program reports open (`blocked`) only sets it aside, since it may be
+//! another first-run question shown before this one: Claude Code 2.1.347
+//! reports its folder-trust question `blocked`, clears its status once it is
+//! answered, and then shows the Code Mode question without a word. The
+//! person's keys end nothing by themselves, as they may answer that other
+//! question. The agent's exit ends it too.
 //!
 //! The question takes the terminal's keys from the moment it is drawn, well
-//! before its grace is up, so from the runtime's read until the provider
-//! speaks a sender's guarded write waits for it (`input_reserved_for_person`):
-//! its Enter would answer the question for the person.
+//! before its grace is up, so from the runtime's read until the program
+//! reports its status a sender's guarded write waits for it
+//! (`input_reserved_for_person`), and a fresh brief waits as for a dialog
+//! (`agent_prompt_admission`): an Enter would answer the question for the
+//! person, and the Code Mode question asks for their consent. An Enter the
+//! person presses there answers it, as for a dialog, and the program's rest
+//! settles it. There is no time bound: a program that never reports its
+//! status keeps guarded writes out until it exits, and the draft guard's
+//! refusal guidance names the question. A terminal that may drop the
+//! program's status (a Windows ConPTY) ends the hold on the provider's first
+//! report too (`FirstRunPromptEnd`), so there an early report still ends it
+//! early.
 use super::TerminalReplay;
 use crate::local_protocol::{AgentRuntimeLifecycle, AgentRuntimeStateSource, ProgramStatusState};
 use std::time::{Duration, Instant};
@@ -32,6 +43,20 @@ use std::time::{Duration, Instant};
 /// program status about 0.2 s after it starts when nothing holds it, and
 /// draws the question just as fast; the margin covers a slow start under load.
 pub(super) const FIRST_RUN_PROMPT_GRACE: Duration = Duration::from_secs(8);
+
+/// What tells the Host that the program is past an expected first-run
+/// question, by what its terminal relays.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FirstRunPromptEnd {
+    /// The program's own status at rest or at work, which a Unix PTY relays.
+    #[default]
+    ProgramStatus,
+    /// That, or the provider's first report. A Windows ConPTY may drop the
+    /// program's status (OSC 7501), and the hold would then last until the
+    /// agent exits; a report that comes while the question still shows ends
+    /// it early there (#2398).
+    ProgramStatusOrReport,
+}
 
 /// Where an expected first-run question stands.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,9 +78,14 @@ impl FirstRunPrompt {
 
 impl TerminalReplay {
     /// The runtime read that the provider's first-run question is still
-    /// unanswered. A provider that has already said something is past it.
-    pub fn expect_first_run_prompt(&mut self, now: Instant) {
-        if self.first_run_prompt != FirstRunPrompt::Unexpected || self.provider_has_spoken() {
+    /// unanswered, and what `ends` it in this terminal. A program already
+    /// past it, by that rule, shows none.
+    pub fn expect_first_run_prompt(&mut self, now: Instant, ends: FirstRunPromptEnd) {
+        if self.first_run_prompt != FirstRunPrompt::Unexpected {
+            return;
+        }
+        self.first_run_prompt_end = ends;
+        if self.past_first_run_prompt() {
             return;
         }
         let started = self
@@ -76,7 +106,7 @@ impl TerminalReplay {
         }
     }
 
-    /// The provider spoke: the question is behind it.
+    /// The program is past the question.
     pub(super) fn end_first_run_prompt(&mut self) {
         self.first_run_prompt = FirstRunPrompt::Unexpected;
     }
@@ -97,32 +127,40 @@ impl TerminalReplay {
     /// program reports a dialog of its own, that dialog is the wait.
     pub(super) fn first_run_prompt_due(&self, now: Instant) -> bool {
         self.first_run_prompt.due(now)
-            && !self.provider_has_spoken()
+            && !self.past_first_run_prompt()
             && !self.program_reports_blocked()
     }
 
     /// Whether the expected question may be on screen: the runtime read it
-    /// unanswered, the provider has not spoken since, and the agent has not
-    /// exited. Its grace does not matter here; see the module.
+    /// unanswered, the program has reported no status past it since, and the
+    /// agent has not exited. Its grace does not matter here; see the module.
     pub(super) fn first_run_prompt_may_show(&self) -> bool {
         self.first_run_prompt != FirstRunPrompt::Unexpected
-            && !self.provider_has_spoken()
+            && !self.past_first_run_prompt()
             && !self
                 .agent_runtime_state
                 .as_ref()
                 .is_some_and(|state| state.lifecycle == AgentRuntimeLifecycle::Exited)
     }
 
-    /// Whether the provider said anything of its own in this terminal: a
-    /// report the Host folded, or a program status past its first-run
-    /// questions.
-    fn provider_has_spoken(&self) -> bool {
+    /// Whether the program reported a status past its first-run questions,
+    /// at work or at rest, or, where a report ends the question
+    /// (`FirstRunPromptEnd::ProgramStatusOrReport`), the provider reported.
+    fn past_first_run_prompt(&self) -> bool {
         self.program_state()
             .is_some_and(|state| state != ProgramStatusState::Blocked)
-            || self
-                .agent_runtime_state
-                .as_ref()
-                .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent)
+            || (self.first_run_prompt_end == FirstRunPromptEnd::ProgramStatusOrReport
+                && self
+                    .agent_runtime_state
+                    .as_ref()
+                    .is_some_and(|state| state.source == AgentRuntimeStateSource::ProviderEvent))
+    }
+
+    /// The provider reported: where that ends the question, it is behind.
+    pub(super) fn provider_reported_past_first_run_prompt(&mut self) {
+        if self.first_run_prompt_end == FirstRunPromptEnd::ProgramStatusOrReport {
+            self.end_first_run_prompt();
+        }
     }
 }
 

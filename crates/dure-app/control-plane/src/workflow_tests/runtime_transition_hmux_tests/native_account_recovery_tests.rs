@@ -1682,24 +1682,49 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
     .unwrap();
 }
 
-/// A provider that only holds prompts scheduled to run later is switched on
-/// request, and the new session's first argument after its conversation says
-/// to check them. While anything runs, the same switch is refused.
+/// A Claude session that only holds prompts scheduled to run later is
+/// switched on request. Its new session starts with no prompt on its command
+/// line, which Claude's launch refuses (#2431), and the notice of what
+/// carried over is sent to that exact session as its first prompt. While
+/// anything runs, the same switch is refused. A switch whose launch was
+/// refused that way, as 0.2.138 refused it, resumes, and the resumed session
+/// is told the same way.
 #[tokio::test]
 #[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
 async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux() {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
     let arguments = root.path().join("provider-arguments");
+    let executable = root.path().join("claude-fixture");
     write_fixture_executable(
-        root.path().join("codex-fixture"),
+        &executable,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 60\n",
             arguments.display()
         ),
     );
+    state.agent_providers = Arc::new(provider_extension::test_bundled_provider_registry(
+        "claude",
+        executable.to_str().unwrap(),
+        false,
+    ));
     let hmux = RealHmux::install(root, &mut state);
+    // The Host, its stop fence, the launch and the switch are real. Typing
+    // the prompt needs the product runtime's agent prompt input, so the prompt
+    // port records what the backend asked to type, and the Host holds it.
+    let prompts = FakePromptDeliverer::new([
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+        DeliveryOutcome::Fail(workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START, true),
+    ]);
+    state.workflow_prompt_deliverer = Arc::new(prompts.clone());
     let agent_id = AgentIdV1::new("scheduled-native-agent").unwrap();
-    let source = launch(&state, &hmux, "scheduled-native-source").await;
+    let source = launch_provider(
+        &state,
+        &hmux,
+        "scheduled-native-source",
+        "claude",
+        Some(CONVERSATION),
+    )
+    .await;
     bind_source(&state, &agent_id, &source).await;
     let body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
         schema_version: 1,
@@ -1711,7 +1736,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
         only_if_ended: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
-            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-sonnet-5-5").unwrap()),
             effort: None,
             permission_mode: None,
         }),
@@ -1742,21 +1767,71 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
     assert_eq!(receipt["scheduledBeforeRestart"], json!([]), "{receipt}");
     RealHmux::assert_exited(&original).await;
     assert_eq!(hmux.requests().len(), 2);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let launched = loop {
-        let launched = fs::read_to_string(&arguments).unwrap_or_default();
-        if launched.contains("gpt-6-astra") || std::time::Instant::now() > deadline {
-            break launched;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    };
+    assert_eq!(hmux.requests()[1].initial_prompt, None);
+    let switched = latest_session(&hmux);
+    let launched = wait_for_file(&arguments, "claude-sonnet-5-5").await;
     assert!(launched.contains(CONVERSATION), "{launched}");
-    assert!(
-        launched
-            .trim_end()
-            .ends_with("set it again if you still need it."),
-        "{launched}"
+    assert!(!launched.contains("carried over"), "{launched}");
+    told(&prompts, &switched, 1);
+
+    // 0.2.138 put the notice on the command line, and the launch refused it
+    // after the source had stopped, parking the switch (#2431).
+    state_reporter::report_only_scheduled_work(&hmux, &switched);
+    hmux.refuse_next_launch("initial_prompt_launch_unsupported");
+    let parked_body = agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        schema_version: 1,
+        agent_id: agent_id.clone(),
+        target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+        expected_source_revision: Some(2),
+        expected_operation_id: None,
+        source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+        only_if_ended: false,
+        target_execution_profile: None,
+        target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+            model: Some(dure_app::AgentSpawnModelSelectionV1::parse("claude-opus-5-5").unwrap()),
+            effort: None,
+            permission_mode: None,
+        }),
+    };
+    let refused = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-parked-switch",
+        parked_body.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "agent_runtime_repair_required", "{refused:?}");
+    RealHmux::assert_exited(&hmux.session(&switched)).await;
+    let parked = state
+        .store
+        .active_agent_runtime_transition(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        parked.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
     );
+    assert_eq!(parked.intent.pending_scheduled_prompts, Some(Vec::new()));
+
+    // `dure runs resume` replaces the parked change with its source.
+    let resumed = agent_runtime_transition_apply::apply(
+        &state,
+        "scheduled-resume",
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            expected_operation_id: Some(parked.intent.operation_id.clone()),
+            target_launch_selection: None,
+            ..parked_body
+        },
+    )
+    .await
+    .unwrap();
+    let resumed = serde_json::to_value(&resumed).unwrap();
+    assert_eq!(resumed["selectionRevision"], 3, "{resumed}");
+    assert_eq!(resumed["providerConversationRef"], CONVERSATION);
+    assert_eq!(hmux.requests().len(), 4);
+    assert_eq!(hmux.requests()[3].initial_prompt, None);
+    told(&prompts, &latest_session(&hmux), 2);
     agent_runtime_close_apply::apply(
         &state,
         "close-scheduled-fixture",
@@ -1767,4 +1842,56 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
     )
     .await
     .unwrap();
+}
+
+/// The session Hmux started last.
+fn latest_session(hmux: &RealHmux) -> WorkflowSessionGenerationV1 {
+    let request = hmux.requests().last().unwrap().clone();
+    let session = hmux_client::LocalSessionCatalog::new(&hmux.discovery)
+        .find(&hmux_client::SessionSelector::new(
+            &request.session_id,
+            Some(request.workspace_id),
+        ))
+        .unwrap();
+    WorkflowSessionGenerationV1 {
+        session_id: session.session_id,
+        workspace_id: session.workspace_id,
+        provider_id: request.provider_id,
+        runner_principal: session.runner_principal,
+        runner_instance: session.runner_instance,
+        channel_epoch: session.channel_epoch,
+        host_instance_id: session.host_instance_id,
+        terminal_epoch: session.terminal_epoch,
+    }
+}
+
+/// `path` once it holds `text`, within five seconds.
+async fn wait_for_file(path: &std::path::Path, text: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let read = fs::read_to_string(path).unwrap_or_default();
+        if read.contains(text) || std::time::Instant::now() > deadline {
+            return read;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The backend asked once, `times` in all, to type the notice into exactly
+/// `session` as its first prompt.
+fn told(prompts: &FakePromptDeliverer, session: &WorkflowSessionGenerationV1, times: usize) {
+    let requests = prompts.requests();
+    assert_eq!(requests.len(), times);
+    let last = requests.last().unwrap();
+    assert_eq!(&last.session, session);
+    assert_eq!(
+        last.intent,
+        dure_app::WorkflowPromptDeliveryIntentV1::FreshAgent
+    );
+    assert!(
+        last.handoff
+            .contains("Any cron job you had scheduled carried over."),
+        "{}",
+        last.handoff
+    );
 }

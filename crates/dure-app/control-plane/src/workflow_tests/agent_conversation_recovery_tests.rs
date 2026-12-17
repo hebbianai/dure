@@ -395,7 +395,7 @@ impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
 /// Codex runtimes do. A switch to chat launches the conversation's provider
 /// the same way. While `credential_unavailable` is set, a relaunch is
 /// refused the way a missing account is; clearing it is signing in again.
-struct RelaunchingRuntime {
+pub(super) struct RelaunchingRuntime {
     state_store: Arc<SqliteDomainStore>,
     registry: Arc<crate::agent_conversation_api::AgentConversationRuntimeRegistry>,
     commands: Arc<RecordingCommands>,
@@ -531,7 +531,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
 
 /// A headless Chat Agent (no client subscribed) whose provider is live, with
 /// the backend's runtime recovery and conversation loops running.
-async fn headless_chat_fixture(
+pub(super) async fn headless_chat_fixture(
     credential_unavailable: bool,
 ) -> (
     TempDir,
@@ -734,7 +734,7 @@ async fn a_client_recover_starts_the_input_that_waited_for_the_runtime() {
 /// minutes, and checks that it sleeps while nobody gives it input: runtime
 /// recovery passes over it several times and wakes nothing. Returns the
 /// hibernation's operation.
-async fn hibernate_and_stay_asleep(
+pub(super) async fn hibernate_and_stay_asleep(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     runtime: &RelaunchingRuntime,

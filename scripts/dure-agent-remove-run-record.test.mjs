@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { agentStopRequest, appServerMissingReceipt, collectAgentStop, collectRunRecordStop, formatAgentStopReport,
-  parseAgentStopCommand, stopsRunRecord } from "../cli/lib/agent-stop-command.mjs";
+import { agentEndRequest, appServerMissingReceipt, collectAgentRemoval, collectRunRecordRemoval, formatAgentRemovalReport,
+  parseAgentRemoveCommand, removesRunRecord } from "../cli/lib/agent-remove-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 
 const backend = { profile: { id: "local", transport: { kind: "local" } } };
@@ -32,35 +32,35 @@ function stopWith(results, runs = [run]) {
   const operations = () => requestBackend.mock.calls.map(([, request]) => request.operation);
   const bodies = () => requestBackend.mock.calls.map(([, request]) => request.body);
   return { requestBackend, operations, bodies,
-    stop: (selector = run.agentId) => collectRunRecordStop({ selector, appReceipt,
+    stop: (selector = run.agentId) => collectRunRecordRemoval({ selector, appReceipt,
       resolveBackend: async () => backend, requestBackend }) };
 }
 
-describe("stopping a Run the app has not opened", () => {
+describe("removing a Run the app has not opened", () => {
   it("continues only after the app reports no Agent for an exact Agent selector", () => {
-    const request = agentStopRequest(parseAgentStopCommand(["agent-scheduled-1", "--yes"]));
+    const request = agentEndRequest(parseAgentRemoveCommand(["agent-scheduled-1", "--yes"]));
     expect(request).toEqual({ selector: "agent-scheduled-1" });
-    expect(stopsRunRecord(appReceipt, request)).toBe(true);
-    expect(stopsRunRecord(appReceipt, agentStopRequest(parseAgentStopCommand(["--name", "nightly-review"]))))
+    expect(removesRunRecord(appReceipt, request)).toBe(true);
+    expect(removesRunRecord(appReceipt, agentEndRequest(parseAgentRemoveCommand(["--name", "nightly-review"]))))
       .toBe(true);
-    expect(stopsRunRecord({ ok: false, error: { code: "pane_ambiguous" } }, request)).toBe(false);
-    expect(stopsRunRecord({ ok: false, error: { code: "hmux_managed_stop_failed" } }, request)).toBe(false);
-    expect(stopsRunRecord(appReceipt, { ...request, targetPanelId: "pane-1" })).toBe(false);
-    expect(stopsRunRecord(appReceipt, { selector: "project/worker" })).toBe(false);
-    expect(stopsRunRecord(null, request)).toBe(false);
+    expect(removesRunRecord({ ok: false, error: { code: "pane_ambiguous" } }, request)).toBe(false);
+    expect(removesRunRecord({ ok: false, error: { code: "hmux_managed_stop_failed" } }, request)).toBe(false);
+    expect(removesRunRecord(appReceipt, { ...request, targetPanelId: "pane-1" })).toBe(false);
+    expect(removesRunRecord(appReceipt, { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(null, request)).toBe(false);
   });
 
   it("continues on a host without the app only for a selector a Run record can match", () => {
     const request = { selector: "agent-scheduled-1" };
-    expect(stopsRunRecord(appServerMissingReceipt(), request)).toBe(true);
-    expect(stopsRunRecord(appServerMissingReceipt(), { selector: "nightly-review" })).toBe(true);
-    expect(stopsRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(false);
-    expect(stopsRunRecord(appServerMissingReceipt(), { ...request, targetPanelId: "pane-1" })).toBe(false);
+    expect(removesRunRecord(appServerMissingReceipt(), request)).toBe(true);
+    expect(removesRunRecord(appServerMissingReceipt(), { selector: "nightly-review" })).toBe(true);
+    expect(removesRunRecord(appServerMissingReceipt(), { selector: "project/worker" })).toBe(false);
+    expect(removesRunRecord(appServerMissingReceipt(), { ...request, targetPanelId: "pane-1" })).toBe(false);
   });
 
   it("reports an app it cannot reach as a failed stop instead of exiting, and reaches no backend", async () => {
     const resolveBackend = vi.fn(async () => backend);
-    const report = await collectAgentStop({ selector: "project/worker", appServer: { port: 1, token: "t" },
+    const report = await collectAgentRemoval({ selector: "project/worker", appServer: { port: 1, token: "t" },
       resolveBackend, requestApp: async () => { throw new Error("connect ECONNREFUSED"); } });
     expect(report).toEqual({ apiVersion: "dure.agent-stop/v1", ok: false, error: { code: "app_server_request_failed",
       message: "App server request failed: connect ECONNREFUSED" } });
@@ -77,7 +77,7 @@ describe("stopping a Run the app has not opened", () => {
         : appReceipt), { status: presented ? 200 : 409 });
     };
     const f = stopWith({ "dispatch.stop.status": stopResult({ status: "workspace_preserved", runtime: {} }, 3) });
-    const stop = (selector) => collectAgentStop({ selector, appServer: { port: 4321, token: "app-token" },
+    const stop = (selector) => collectAgentRemoval({ selector, appServer: { port: 4321, token: "app-token" },
       resolveBackend: async () => backend, requestApp, requestBackend: f.requestBackend });
     expect(await stop("agent-presented")).toMatchObject({ ok: true, agent: { id: "agent-presented" } });
     expect(f.operations()).toEqual([]);
@@ -116,12 +116,12 @@ describe("stopping a Run the app has not opened", () => {
     const f = stopWith({}, [run, second]);
     const report = await f.stop("nightly-review");
     expect(report).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous", candidates: [
-      { agentId: run.agentId, retry: ["stop", run.agentId, "--backend", "local", "--yes"] },
-      { agentId: second.agentId, retry: ["stop", second.agentId, "--backend", "local", "--yes"] },
+      { agentId: run.agentId, retry: ["remove", run.agentId, "--backend", "local", "--yes"] },
+      { agentId: second.agentId, retry: ["remove", second.agentId, "--backend", "local", "--yes"] },
     ] } });
     expect(f.operations()).toEqual(["agent_spawn.list"]);
-    expect(formatAgentStopReport({ ...report, apiVersion: "dure.agent-stop/v1" }, "nightly-review"))
-      .toContain("dure stop agent-scheduled-2 --backend local --yes");
+    expect(formatAgentRemovalReport({ ...report, apiVersion: "dure.agent-stop/v1" }, "nightly-review"))
+      .toContain("dure remove agent-scheduled-2 --backend local --yes");
   });
 
   it("stops the launched Run when a same-named launch stopped before its Agent had a runtime", async () => {
@@ -146,13 +146,13 @@ describe("stopping a Run the app has not opened", () => {
   });
 
   it("selects the Run record's backend with --backend, as a client stops a remote headless Run", () => {
-    expect(parseAgentStopCommand(["agent-scheduled-1", "--backend", "remote", "--yes"]))
-      .toEqual({ rest: ["stop", "agent-scheduled-1"], backend: "remote", yes: true });
-    expect(parseAgentStopCommand(["--name", "agent-scheduled-1", "--backend", "remote", "--yes"]))
+    expect(parseAgentRemoveCommand(["agent-scheduled-1", "--backend", "remote", "--yes"]))
+      .toEqual({ rest: ["remove", "agent-scheduled-1"], backend: "remote", yes: true });
+    expect(parseAgentRemoveCommand(["--name", "agent-scheduled-1", "--backend", "remote", "--yes"]))
       .toMatchObject({ name: "agent-scheduled-1", backend: "remote" });
     for (const args of [["agent-scheduled-1", "--backend"], ["agent-scheduled-1", "--backend", "--yes"],
       ["agent-scheduled-1", "--backend", "a", "--backend", "b"]]) {
-      expect(() => parseAgentStopCommand(args)).toThrow("Usage:");
+      expect(() => parseAgentRemoveCommand(args)).toThrow("Usage:");
     }
   });
 

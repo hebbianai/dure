@@ -53,14 +53,14 @@ function fixture({ occurrences = OCCURRENCES, runs = (operationId) => [{ agentId
     }
     throw new Error(`Unexpected operation: ${request.operation}`);
   });
-  const stopAgent = vi.fn(async (agentId) => ({ apiVersion: "dure.agent-stop/v1", ok: agentId !== "agent-limit",
+  const removeAgent = vi.fn(async (agentId) => ({ apiVersion: "dure.agent-stop/v1", ok: agentId !== "agent-limit",
     agent: { id: agentId, name: "nightly-review" },
     ...(agentId === "agent-limit"
       ? { error: { code: "agent_dispatch_stop_failed", message: "Inspect it with dure runs show" } }
       : { dispatchStop: { status: "workspace_preserved", workspaceDisposition: "preserve" } }) }));
   const prune = (options = {}) => collectSchedulePrune({ scheduleId: "nightly", backend: backend(), requestBackend,
-    stopAgent, ...options });
-  return { requestBackend, stopAgent, prune,
+    removeAgent, ...options });
+  return { requestBackend, removeAgent, prune,
     operations: () => requestBackend.mock.calls.map(([, request]) => [request.operation, request.body]) };
 }
 
@@ -76,7 +76,7 @@ describe("dure schedule prune", () => {
     expect(report.runs[1]).toEqual({ idempotencyKey: "input", operationId: "spawn-input",
       runtimeStatus: "inputRequired", status: "Waiting for input; awaiting report" });
     expect(report.runs.every((run) => run.stop === undefined)).toBe(true);
-    expect(f.stopAgent).not.toHaveBeenCalled();
+    expect(f.removeAgent).not.toHaveBeenCalled();
     expect(f.operations()).toEqual([["schedule.occurrences",
       { schemaVersion: 1, scheduleId: "nightly", maxItems: 256, includeRuntime: true }]]);
     expect(schedulePruneExitCode(report)).toBe(0);
@@ -91,15 +91,15 @@ describe("dure schedule prune", () => {
   it("stops each idle Run by its Agent ID through the stop path and reports every result", async () => {
     const f = fixture();
     const report = await f.prune({ apply: true });
-    expect(f.stopAgent.mock.calls.map(([agentId]) => agentId)).toEqual(IDLE_KEYS.map((key) => `agent-${key}`));
-    expect(f.stopAgent.mock.calls[0][1]).toEqual(backend());
+    expect(f.removeAgent.mock.calls.map(([agentId]) => agentId)).toEqual(IDLE_KEYS.map((key) => `agent-${key}`));
+    expect(f.removeAgent.mock.calls[0][1]).toEqual(backend());
     // Each Agent ID comes from the Run record its occurrence's launch wrote.
     expect(f.operations().slice(1)).toEqual(IDLE_KEYS.map((key) =>
       ["agent_spawn.list", { schemaVersion: 1, selector: `spawn-${key}` }]));
     expect(report).toMatchObject({ applied: true });
     expect(report.runs[0].stop).toMatchObject({ ok: true, dispatchStop: { status: "workspace_preserved" } });
     expect(report.runs[4].stop).toMatchObject({ ok: false, error: { code: "agent_dispatch_stop_failed" } });
-    // One failed stop fails the command, as dure stop does.
+    // One failed stop fails the command, as dure remove does.
     expect(schedulePruneExitCode(report)).toBe(1);
 
     const text = formatSchedulePrune(report);
@@ -112,7 +112,7 @@ describe("dure schedule prune", () => {
   it("reports a Run whose Run record is missing without stopping anything for it", async () => {
     const f = fixture({ occurrences: [OCCURRENCES[1]], runs: () => [] });
     const report = await f.prune({ apply: true });
-    expect(f.stopAgent).not.toHaveBeenCalled();
+    expect(f.removeAgent).not.toHaveBeenCalled();
     expect(report.runs[0].stop).toEqual({ apiVersion: "dure.agent-stop/v1", ok: false,
       error: { code: "run_not_found", message: "No Run record on backend devbox matches spawn-input." } });
     expect(schedulePruneExitCode(report)).toBe(1);
@@ -122,7 +122,7 @@ describe("dure schedule prune", () => {
     const f = fixture({ occurrences: [OCCURRENCES[9], OCCURRENCES[12], OCCURRENCES[14]] });
     const report = await f.prune({ apply: true });
     expect(report.runs).toEqual([]);
-    expect(f.stopAgent).not.toHaveBeenCalled();
+    expect(f.removeAgent).not.toHaveBeenCalled();
     expect(formatSchedulePrune(report)).toBe("Schedule nightly: no idle Runs to stop.\nLeft alone: 1 working.");
     expect(schedulePruneExitCode(report)).toBe(0);
   });
@@ -141,7 +141,7 @@ describe("dure schedule prune", () => {
       error: { code: "schedule_prune_runtime_unavailable", profileId: "devbox" } });
     expect(f.requestBackend).not.toHaveBeenCalled();
     expect(schedulePruneExitCode(report)).toBe(2);
-    expect(formatSchedulePrune(report)).toContain("Update the backend, or stop each Run with dure stop.");
+    expect(formatSchedulePrune(report)).toContain("Update the backend, or remove each Run with dure remove.");
   });
 
   it("keeps a backend selection error as the schedule client reports it", async () => {

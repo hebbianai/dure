@@ -48,12 +48,14 @@ pub(super) mod native;
 mod replacement;
 mod session_settings;
 mod source_background_work;
+mod successor_prompt;
+#[cfg(test)]
+pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
 use admission::{load_or_admit, validate_replay};
 use replacement::corrected_successor_intent;
 use source_background_work::{
-    only_scheduled_prompts, refuse_busy_structured_source, scheduled_prompts_notice,
-    source_busy_refusal,
+    only_scheduled_prompts, refuse_busy_structured_source, source_busy_refusal,
 };
 pub(crate) use workspace::{
     RuntimeWorkspaceError, WORKSPACE_UNAVAILABLE, is_workspace_unavailable, runtime_workspace,

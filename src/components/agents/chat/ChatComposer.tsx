@@ -4,6 +4,10 @@ import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatProviderExitNotice } from "@/components/agents/chat/ChatProviderExitNotice";
+import {
+	ChatRuntimeRepairNotice,
+	type ChatRuntimeRepairView,
+} from "@/components/agents/chat/ChatRuntimeRepairNotice";
 import { useChatModelPicker } from "@/components/agents/chat/ChatTurnFailureActions";
 import {
 	ChatComposerSendButton,
@@ -91,7 +95,8 @@ function submissionAuthority(session: AgentChatSessionView): string | null {
  * without it (the large window, the Work view) offers no pickers and no
  * `/model`, since nothing there could apply a choice. Attached files are
  * saved at `attachmentTarget`, where the Agent runs, before the message that
- * references them is sent. */
+ * references them is sent. `runtimeRepair` comes from the surface that owns
+ * the Agent's runtime actions, as `launch` does. */
 export function ChatComposer({
 	session,
 	paneApi,
@@ -101,6 +106,7 @@ export function ChatComposer({
 	shimmer = false,
 	attachmentTarget = CHAT_ATTACHMENTS_ON_THIS_COMPUTER,
 	onNewConversation,
+	runtimeRepair,
 }: {
 	session: AgentChatSessionView;
 	paneApi?: IDockviewPanelProps["api"];
@@ -111,6 +117,9 @@ export function ChatComposer({
 	attachmentTarget?: ChatAttachmentTarget;
 	/** The pane's existing "new conversation" control; `/clear` runs it. */
 	onNewConversation?: () => void;
+	/** A runtime change, such as an account switch, did not start the
+	 * session; its Resume. */
+	runtimeRepair?: ChatRuntimeRepairView;
 }) {
 	const identity = session.draftIdentity;
 	const chatDraft = useAgentChatDraft(identity);
@@ -190,6 +199,11 @@ export function ChatComposer({
 				providerResume: session.providerResume,
 			}),
 		[rows, runtime, session.providerResume],
+	);
+	// While a runtime change did not start the session, nothing runs until
+	// its Resume, which replaces the exit's.
+	const queuedHint = t(
+		runtimeRepair ? "agents.chat.queuedUntilRunning" : "agents.chat.queuedHint",
 	);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
@@ -535,17 +549,24 @@ export function ChatComposer({
 			}
 			header={
 				<>
-					{providerExit && (
-						<ChatProviderExitNotice
-							exit={providerExit}
-							session={session}
-							disabled={
-								disabled ||
-								replacementInFlight ||
-								session.phase !== "ready" ||
-								session.reconnecting
-							}
+					{runtimeRepair ? (
+						<ChatRuntimeRepairNotice
+							view={runtimeRepair}
+							disabled={disabled || replacementInFlight}
 						/>
+					) : (
+						providerExit && (
+							<ChatProviderExitNotice
+								exit={providerExit}
+								session={session}
+								disabled={
+									disabled ||
+									replacementInFlight ||
+									session.phase !== "ready" ||
+									session.reconnecting
+								}
+							/>
+						)
 					)}
 					{queueRows.length > 0 && (
 						<div className="flex flex-col gap-1 border-b border-glass-hairline px-1 pt-0.5 pb-1.5">
@@ -626,9 +647,9 @@ export function ChatComposer({
 							    label, and the hint keeps truncating first. */}
 							{session.queuedMessages.length > 0 && (
 								<span className="flex items-center justify-between gap-2 text-[0.77em] text-muted-foreground/80">
-									<Titled title={t("agents.chat.queuedHint")}>
+									<Titled title={queuedHint}>
 										<span className="min-w-0 flex-1 truncate">
-											{t("agents.chat.queuedHint")}
+											{queuedHint}
 										</span>
 									</Titled>
 									{"activeTurn" in session && session.activeTurn && (

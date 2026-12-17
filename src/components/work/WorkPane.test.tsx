@@ -506,7 +506,7 @@ describe("Work list", () => {
 		// Selecting opens no pane, switches no Space and acknowledges nothing.
 		expect(useStore.getState().activeSpaceId).toBe(before.activeSpaceId);
 		expect(useWindowSidebarStore.getState().tab).toBe("work");
-		expect(useAgentAttention.getState().acks).toEqual({});
+		expect(useAgentAttention.getState().readMarks).toEqual({});
 		expect(navigation.revealAgent).not.toHaveBeenCalled();
 		expect(rowTitles()).toContain("solo");
 	});

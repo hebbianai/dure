@@ -33,6 +33,16 @@ const presentation: StructuredAgentPanePresentationV1 = {
 			},
 		],
 	},
+	runtimeRepair: {
+		change: "account",
+		cause: "sign_in",
+		steps: ["resume"],
+		resuming: false,
+		resumeFailed: true,
+		resumeReason: "The backend did not answer.",
+		details:
+			"change: account\nfailure: credential_unavailable (codex_app_server_credential_unavailable)\noperation: switch-1",
+	},
 };
 
 describe("structured Agent pane presentation", () => {
@@ -44,6 +54,19 @@ describe("structured Agent pane presentation", () => {
 		expect(
 			parseStructuredAgentPanePresentation(STRUCTURED_AGENT_PANE_UNAVAILABLE),
 		).toEqual(STRUCTURED_AGENT_PANE_UNAVAILABLE);
+		const resuming = {
+			...presentation,
+			runtimeRepair: {
+				...presentation.runtimeRepair!,
+				change: null,
+				cause: null,
+				steps: ["sign_in", "choose_account"] as const,
+				resuming: true,
+			},
+		};
+		expect(
+			parseStructuredAgentPanePresentation(JSON.parse(JSON.stringify(resuming))),
+		).toEqual(resuming);
 	});
 
 	it("refuses a presentation it cannot trust", () => {
@@ -82,6 +105,34 @@ describe("structured Agent pane presentation", () => {
 					...presentation.recovery,
 					moves: [{ failureItemId: "", from: {}, to: {} }],
 				},
+			},
+			{ ...presentation, runtimeRepair: undefined },
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, change: "model" },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, steps: ["retry"] },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, resuming: "no" },
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, resumeReason: 7 },
+			},
+			{
+				...presentation,
+				runtimeRepair: {
+					...presentation.runtimeRepair,
+					details: "x".repeat(4_097),
+				},
+			},
+			{
+				...presentation,
+				runtimeRepair: { ...presentation.runtimeRepair, operationId: "x" },
 			},
 		]) {
 			expect(parseStructuredAgentPanePresentation(candidate)).toBeUndefined();
@@ -176,6 +227,7 @@ describe("structured Agent pane commands", () => {
 			{ kind: "recovery_switch_account" },
 			{ kind: "resend_last_message" },
 			{ kind: "sign_in" },
+			{ kind: "resume_runtime_repair" },
 		]) {
 			expect(parseStructuredAgentPaneCommand(command)).toEqual(command);
 		}
@@ -186,6 +238,7 @@ describe("structured Agent pane commands", () => {
 			undefined,
 			{ kind: "delete_agent" },
 			{ kind: "new_conversation", target: "fresh" },
+			{ kind: "resume_runtime_repair", operationId: "switch-1" },
 			{ kind: "switch_account" },
 			{ kind: "remote_login", accountId: "account-2" },
 			{ kind: "copy_to_host", accountId: "account-2" },

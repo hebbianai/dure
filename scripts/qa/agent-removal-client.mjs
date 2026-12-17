@@ -138,7 +138,7 @@ const checkout = created.receipt.checkoutRegistration.instance.canonicalPath;
 assert(checkout.startsWith(path.join(home, "repo") + path.sep));
 const retainedFile = path.join(checkout, "keep-after-stop.txt");
 fs.writeFileSync(retainedFile, "uncommitted QA work\n");
-const stopped = runCli("stop", agentId, "--yes");
+const stopped = runCli("remove", agentId, "--yes");
 assert.equal(stopped.apiVersion, "dure.agent-stop/v1");
 assert.equal(stopped.ok, true, JSON.stringify(stopped));
 assert.equal(stopped.dispatchStop.agentId, agentId);
@@ -159,5 +159,5 @@ assert(!presentation.spaces.some((space) => space.panes.some((pane) => pane.id =
 fs.writeFileSync(path.join(root, "evidence", "canonical-cli-stop.json"), JSON.stringify({
 	agentId, sessionId: session.sessionId, stopped, worktreePreserved: true, registrationRemoved: true, paneRemoved: true,
 }, null, 2), { flag: "wx", mode: 0o600 });
-console.log("Canonical dure stop: native provider stopped, registration removed, uncommitted worktree preserved.");
+console.log("Canonical dure remove: native provider stopped, registration removed, uncommitted worktree preserved.");
 // The outer runner owns generation-verified Host/provider/root retirement.

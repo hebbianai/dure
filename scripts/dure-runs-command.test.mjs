@@ -804,6 +804,31 @@ describe("Run account switching", () => {
     expect(text).not.toContain("After an uncertain response");
   });
 
+  it("names why the new account's provider did not start, from the change the switch parked", async () => {
+    const f = accountFixture("claude", "local", "native_cli");
+    const answer = f.requestBackend.getMockImplementation();
+    let parked = false;
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        parked = true;
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      if (parked && request.operation === "agent_runtime.projection.inspect") {
+        return { result: { schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+          projectionContext: f.runtime.projectionContext, operationId: "switch-operation", stage: "repair_required",
+          journalRevision: 2, targetInteractionProfile: "native_cli",
+          targetExecutionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" },
+          targetFailure: { kind: "launch_failed", providerCode: "initial_prompt_launch_unsupported" } } };
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "exited", execution: "failed" } });
+    expect(formatRunsCommand(report)).toContain("The provider did not start on the new account " +
+      "(launch_failed (initial_prompt_launch_unsupported)), so nothing is running now.");
+  });
+
   it.each([
     ["a registered account", "work", { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }],
     ["the provider default", "default", { kind: "provider_default" }],
@@ -2029,12 +2054,12 @@ describe("Closed Agents", () => {
     expect(f.requestBackend.mock.calls.at(-1)[1].body).toMatchObject({ expectedSourceRevision: 4, targetInteractionProfile: "native_cli" });
   });
 
-  it("never offers an in-place restart for an Agent that dure stop removed, and names the conversation to continue", async () => {
+  it("never offers an in-place restart for an Agent that dure remove removed, and names the conversation to continue", async () => {
     const f = closedFixture();
     Object.assign(f.closed, { closedBy: "agent_removal", providerConversationRef: "conversation-closed" });
     const resume = await collectRunsCommand({ ...f, opts: { rest: ["resume", f.entry.name] } });
     expect(resume).toMatchObject({ ok: false, error: { code: "rehost_native_source_unavailable" } });
-    expect(resume.error.message).toContain("stopped and removed, for example by dure stop, so it cannot restart in place");
+    expect(resume.error.message).toContain("stopped and removed, for example by dure remove, so it cannot restart in place");
     expect(resume.error.message).toContain(
       `dure runs resume --conversation conversation-closed --provider claude --project ${f.entry.projectId}`);
     expect(resume.error.message).not.toContain("--worktree");
@@ -2162,6 +2187,30 @@ describe("Unfinished runtime changes", () => {
     expect(report).toMatchObject({ ok: false, error: { code: "agent_runtime_repair_intent_invalid" } });
     expect(report.error.message).toContain("nothing was started");
     expect(operations(f)).not.toContain("agent_runtime.transition");
+  });
+
+  it("says why a restart that did not start either failed, and resumes again instead of replaying it", async () => {
+    const f = parkedFixture();
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (request.operation === "agent_runtime.transition") {
+        throw new BackendTransportError("backend_transport_remote_error",
+          { details: { code: "agent_runtime_repair_required", disposition: "terminal" } });
+      }
+      return answer(profile, request);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    expect(report).toMatchObject({ ok: false, recovery: { state: "failed", backendExecution: "failed",
+      publication: "unchanged", error: { remoteCode: "agent_runtime_repair_required",
+        targetFailure: "launch_failed (claude_conversation_host_attach_failed)" } } });
+    expect(runsCommandExitCode(report)).toBe(2);
+    expect(operations(f).slice(-2)).toEqual(["agent_runtime.transition", "agent_runtime.projection.inspect"]);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("The restart did not start the provider " +
+      "(launch_failed (claude_conversation_host_attach_failed)), so nothing is running now.");
+    expect(text).toContain(`Resume again: dure runs resume ${f.entry.name} --confirm-restart`);
+    expect(text).not.toContain("the backend rejected the request");
+    expect(text).not.toContain("Retry");
   });
 
   it("starts nothing on a backend that cannot describe the failed change", async () => {

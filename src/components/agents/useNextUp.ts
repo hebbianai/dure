@@ -29,8 +29,9 @@ export function useNextUp(resultsSinceMs?: number): NextUp {
 	const facts = useAgentAttention(
 		useShallow((state) => ({
 			displayStates: state.displayStates,
-			episodes: state.episodes,
-			acks: state.acks,
+			turns: state.turns,
+			readMarks: state.readMarks,
+			watchedFinishes: state.watchedFinishes,
 			episodeKinds: state.episodeKinds,
 			episodeAt: state.episodeAt,
 		})),

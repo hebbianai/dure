@@ -267,6 +267,7 @@ describe("Spaces row runtime subscriptions", () => {
 			displayState: "working",
 			unread: false,
 		});
+		// A wait is open until it is answered, never unread.
 		act(() =>
 			useAgentAttention.getState().applyAttentionResolution({
 				displayStates: { "agent-1": "blocked" },
@@ -276,11 +277,23 @@ describe("Spaces row runtime subscriptions", () => {
 		);
 		expect(hook.result.current[0]).toMatchObject({
 			displayState: "blocked",
+			unread: false,
+		});
+		act(() =>
+			useAgentAttention.getState().applyAttentionResolution({
+				displayStates: { "agent-1": "waiting" },
+				bumps: [{ agentId: "agent-1", kind: "done" }],
+				consumedArms: [],
+				turns: { "agent-1": { terminalEpoch: "terminal-1", completed: 1 } },
+			}),
+		);
+		expect(hook.result.current[0]).toMatchObject({
+			displayState: "waiting",
 			unread: true,
 		});
 		act(() => useAgentAttention.getState().ack("agent-1"));
 		expect(hook.result.current[0]).toMatchObject({
-			displayState: "blocked",
+			displayState: "waiting",
 			unread: false,
 		});
 		act(() =>

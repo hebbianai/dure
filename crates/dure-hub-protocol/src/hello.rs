@@ -86,6 +86,14 @@ pub enum HubRequest {
         registration: Option<crate::push::PushRegistration>,
     },
     /// A version-closed operation: old hubs cannot reinterpret a file as another write.
+    ///
+    /// A file pasted into a session's terminal, named by the session alone,
+    /// as one frame of its name and base64 bytes (`session_file::read_file`)
+    /// after the greeting. Every phone up to 0.1.12 sends it, for a picture
+    /// from the clipboard. The computer takes it as it takes
+    /// [`Self::StageSessionFileV2`]'s picture, at the session's current
+    /// terminal, and answers without a refusal code
+    /// (`session_file::SessionFileResult::for_v1`).
     StageSessionFileV1 {
         session_id: String,
     },
@@ -620,6 +628,21 @@ pub enum HubRequest {
         agent_id: String,
         setting: crate::agent_setting::AgentSetting,
     },
+    /// The person read the results of one of the hub's own agents on the
+    /// phone: its read mark in the turn count `terminal_epoch` rises to
+    /// `read_through` on the agent's backend (`agent_read.rs`, #2056).
+    ///
+    /// A write, so a variant of its own. Answered with an
+    /// `agent_read::HubAgentReadResult`. The phone sends it only for a row
+    /// whose `mark_read` the hub set; a hub that predates it sets none and
+    /// reads it as [`Self::Unsupported`].
+    MarkAgentReadV1 {
+        /// The row's agent: `presentation.agent_id`, or a chat row's own.
+        agent_id: String,
+        /// The count the row's `presentation.read` names.
+        terminal_epoch: String,
+        read_through: u64,
+    },
     /// Redeem a one-time pairing code (`offer::OfferGrant::Secret`): register
     /// this phone, and get the device token it greets with from then on.
     ///
@@ -1040,6 +1063,29 @@ mod tests {
                 "kind": "set_agent_setting_v1",
                 "agent_id": "agent-1",
                 "setting": { "kind": "notifications_muted", "muted": true },
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+    }
+
+    #[test]
+    fn a_read_mark_round_trips_with_its_count_and_turn() {
+        let request = HubRequest::MarkAgentReadV1 {
+            agent_id: "agent-1".to_string(),
+            terminal_epoch: "terminal-1".to_string(),
+            read_through: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).expect("to value"),
+            serde_json::json!({
+                "kind": "mark_agent_read_v1",
+                "agent_id": "agent-1",
+                "terminal_epoch": "terminal-1",
+                "read_through": 3,
             })
         );
         let framed = encode_hello_for("token-1", request.clone()).expect("encodes");

@@ -48,6 +48,7 @@ mod agent_runtime_rehost;
 mod agent_runtime_removal;
 mod agent_runtime_transition;
 mod agent_spawn;
+mod agent_stake;
 mod agent_timeline;
 mod app_selected_accounts;
 mod browser_profiles;

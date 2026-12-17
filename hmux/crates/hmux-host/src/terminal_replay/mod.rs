@@ -69,6 +69,7 @@ pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
 pub use execution_location::ExecutionLocationObservation;
 use first_run_prompt::FirstRunPrompt;
+pub use first_run_prompt::FirstRunPromptEnd;
 pub use held_brief::FreshPromptHold;
 use held_prompts::HeldAgentPrompts;
 pub use held_prompts::{AgentPromptKey, HeldAgentPrompt, HeldMessages};
@@ -233,7 +234,8 @@ struct TerminalPromptFacts {
     /// The program says through its own status (OSC 7501) that it works.
     program_working: bool,
     /// A dialog holds the terminal's keys; see
-    /// `TerminalReplay::terminal_dialog_open`.
+    /// `TerminalReplay::terminal_dialog_open`, or an expected first-run
+    /// question may (`TerminalReplay::first_run_prompt_may_show`).
     dialog_open: bool,
     /// Key input reached the terminal since the current attention was
     /// raised: a person may have answered it there.
@@ -311,11 +313,12 @@ fn runtime_agent_prompt_admission(
     }
     // So would a dialog that holds the terminal's keys: one the program
     // itself reports open, whether or not its adapter reported it, or the
-    // confirmation a provider shows after its sign-in. A fresh agent's
-    // one-shot brief waits for the person to close it, as for a start still
-    // converging: a program may open one before its first turn (Claude Code's
-    // auto-mode offer). A prompt to a running conversation refuses, and its
-    // sender retries.
+    // confirmation a provider shows after its sign-in, or a first-run
+    // question that may still be on screen (`first_run_prompt_may_show`). A
+    // fresh agent's one-shot brief waits for the person to close it, as for a
+    // start still converging: a program may open one before its first turn
+    // (Claude Code's auto-mode offer). A prompt to a running conversation
+    // refuses, and its sender retries.
     if terminal.dialog_open {
         return target.unresolved_authority();
     }
@@ -728,6 +731,7 @@ pub struct TerminalReplay {
     // wire: once due, the published projection raises it as the person's
     // wait. See `FirstRunPrompt`.
     first_run_prompt: FirstRunPrompt,
+    first_run_prompt_end: FirstRunPromptEnd,
     limits: TerminalReplayLimits,
 }
 
@@ -1066,6 +1070,7 @@ impl TerminalReplay {
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             first_run_prompt: FirstRunPrompt::Unexpected,
+            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
             limits,
         })
     }
@@ -1135,6 +1140,7 @@ impl TerminalReplay {
             turn_left_work: false,
             sign_in_confirmation: SignInConfirmation::Closed,
             first_run_prompt: FirstRunPrompt::Unexpected,
+            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
             limits,
         })
     }
@@ -1581,7 +1587,7 @@ impl TerminalReplay {
         TerminalPromptFacts {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
-            dialog_open: self.terminal_dialog_open(),
+            dialog_open: self.terminal_dialog_open() || self.first_run_prompt_may_show(),
             attention_input_since_raised: self.attention_input_since_raised,
             now_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1617,12 +1623,13 @@ impl TerminalReplay {
         if self.has_pending_controller_input() {
             // While the program reports a dialog, the person's keys answer it,
             // and its rest settles a bare Enter that did; keys at a startup
-            // gate answer the gate, and keys before the provider's start
-            // report what it shows before its prompt, which that report
-            // settles. A fresh brief waits through each instead of giving up
-            // its one attempt.
+            // gate answer the gate, keys at a first-run question answer it,
+            // and keys before the provider's start report what it shows
+            // before its prompt, which that report settles. A fresh brief
+            // waits through each instead of giving up its one attempt.
             return if target.is_fresh()
                 && (self.terminal_dialog_open()
+                    || self.first_run_prompt_may_show()
                     || self.agent_startup_gate().is_some()
                     || (!self.provider_reported && target.started_by_report()))
             {
@@ -1747,9 +1754,7 @@ impl TerminalReplay {
         if report.turn_completion_id.is_some() && !report.turn_completed {
             return Err(TerminalReplayError::InvalidAgentRuntimeState);
         }
-        // Any report is the provider's own word, so it is past a first-run
-        // question it shows before it reports anything.
-        self.end_first_run_prompt();
+        self.provider_reported_past_first_run_prompt();
         if (report.attention != AgentRuntimeAttention::None
             && report.activity != AgentRuntimeActivity::Waiting)
             || (report.background_work

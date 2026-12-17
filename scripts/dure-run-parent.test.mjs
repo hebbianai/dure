@@ -97,6 +97,12 @@ describe("dure run records its parent", () => {
       .toThrow(expect.objectContaining({ code: "run_parent_not_found" }));
     expect(() => resolveRunParent({ selector: "lead", registry: registry(agents), backend: backend({ kind: "ssh" }) }))
       .toThrow(expect.objectContaining({ code: "run_parent_backend_mismatch" }));
+    // On a server the list names the SSH Host and, beside it, the backend.
+    const remote = [{ ...agents[0], runtimeBinding: { ...PARENT, source: "ssh", hostId: "host-Ab3xYz_1", backendProfileId: "remote-a" } }];
+    expect(resolveRunParent({ selector: "lead", registry: registry(remote), backend: backend({ kind: "ssh" }) }).parent)
+      .toEqual({ agentId: "agent-lead", session: PARENT });
+    expect(() => resolveRunParent({ selector: "lead", registry: registry(remote), backend: backend() }))
+      .toThrow(expect.objectContaining({ code: "run_parent_backend_mismatch" }));
   });
 
   it("sends the parent in the spawn preview and reads it back from the Run receipt", async () => {

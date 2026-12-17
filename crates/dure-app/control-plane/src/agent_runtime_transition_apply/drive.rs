@@ -99,7 +99,10 @@ pub(crate) async fn drive_locked(
                 )
                 .await
                 {
-                    Ok(committed) => committed,
+                    Ok(committed) => {
+                        super::successor_prompt::tell_committed_target(state, &committed).await;
+                        committed
+                    }
                     Err(code)
                         if transition.intent.workspace_move.is_some()
                             && code == "agent_runtime_transition_conflict" =>

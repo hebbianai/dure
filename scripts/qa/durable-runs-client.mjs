@@ -94,7 +94,7 @@ assert.equal(reopened.presentation.pane.sessionId, successor);
 assert.equal(cli("runs", "list").runs.filter((run) => run.agentId === agentId).length, 1);
 // Retire the owned test Agent while its Host can publish an exited tombstone,
 // before the runner freezes the application group during cleanup.
-cli("stop", agentId, "--yes");
+cli("remove", agentId, "--yes");
 // Keep another Run headless throughout provider exit and native app restart.
 // Its catalog and exact continuation must survive without a pane owning them.
 const exitedLaunch = cli("run", "--project", "durable-runs-qa", "--name", "exited-headless-qa",
@@ -139,7 +139,7 @@ try {
   recoveredPane = cli("runs", "open", exitedAgentId, "--space", space);
   assert.equal(recoveredPane.presentation.pane.sessionId, recoveredSession);
 } finally {
-  cli("stop", exitedAgentId, "--yes");
+  cli("remove", exitedAgentId, "--yes");
 }
 // A Run whose provider exited keeps its record in the app. Continuing its
 // conversation in another Agent, which has to be asked for, lists that Agent
@@ -176,8 +176,8 @@ try {
   assert.deepEqual(continuedProjection.agents.map((agent) => [agent.id, agent.name]),
     [[continued.agentId, "continued-qa"]]);
 } finally {
-  if (continued?.agentId) cli("stop", continued.agentId, "--yes");
-  cli("stop", endedAgentId, "--yes");
+  if (continued?.agentId) cli("remove", continued.agentId, "--yes");
+  cli("remove", endedAgentId, "--yes");
 }
 fs.writeFileSync(path.join(root, "evidence", "durable-runs.json"), JSON.stringify({
   catalog, launchedEnvironment, originalSession, opened, recovery, successor, reopened,

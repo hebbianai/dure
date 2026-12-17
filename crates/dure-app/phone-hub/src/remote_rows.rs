@@ -169,8 +169,9 @@ impl RemoteBoxes for RemoteRows {
         target: &crate::session_file::PasteTarget,
         image: &dure_hub_protocol::prompt_image::PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> dure_hub_protocol::session_file::SessionFileResult {
-        self.boxes.paste(host, target, image, picture)
+        self.boxes.paste(host, target, image, picture, until)
     }
 
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {

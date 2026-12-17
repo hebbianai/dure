@@ -1,4 +1,7 @@
-import { isAgentUnread } from "@/lib/agents/agentAttentionStore";
+import {
+	type AgentReadFacts,
+	isAgentUnread,
+} from "@/lib/agents/agentAttentionStore";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import {
 	type AgentDisplayState,
@@ -39,7 +42,7 @@ export interface UnopenedAgentRow {
 	readonly detail: string;
 }
 
-export interface UnopenedAgentRowsInput {
+export interface UnopenedAgentRowsInput extends AgentReadFacts {
 	/** Registered agents with no open pane, hidden panes already excluded. */
 	readonly candidates: readonly Agent[];
 	readonly projects: readonly Project[];
@@ -47,7 +50,6 @@ export interface UnopenedAgentRowsInput {
 	readonly activity: Readonly<Record<string, AgentActivity>>;
 	readonly displayStates: Readonly<Record<string, AgentDisplayState>>;
 	readonly episodes: Readonly<Record<string, number>>;
-	readonly acks: Readonly<Record<string, number>>;
 	/** Already normalized by normalizeSpacesQuery. */
 	readonly normalizedQuery: string;
 	/** Rows the user hid, with the episode observed at hide time. */
@@ -56,7 +58,7 @@ export interface UnopenedAgentRowsInput {
 
 /** The unopened queue the Spaces pane shows: which candidates are visible,
  * how each is presented, in what order, and how many search matches the user
- * has hidden. Attention events (episodes/acks) legitimately recompute this,
+ * has hidden. Attention events (episodes, read marks) legitimately recompute this,
  * so per-candidate work stays O(1): shared project/conversation indexes
  * instead of array scans. */
 export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
@@ -83,7 +85,7 @@ export function unopenedAgentRows(input: UnopenedAgentRowsInput): {
 					input.displayStates[agent.id],
 					input.activity[agent.id],
 				),
-				unread: isAgentUnread(input.episodes, input.acks, agent.id),
+				unread: isAgentUnread(input, agent.id),
 				projectName,
 				detail: agent.branch ?? "",
 			};

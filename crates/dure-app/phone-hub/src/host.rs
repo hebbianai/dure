@@ -21,7 +21,7 @@ use hmux_client::transport::{FrameWriter, TransportInterrupt};
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// This box's stable id in a phone's lists, whichever process hosts the hub.
 ///
@@ -207,15 +207,17 @@ pub trait RemoteBoxes: Send + Sync {
     /// `target` names on this box, and give it to that session (#1779): the
     /// path the session's program reads it by, or why not. `image` announced
     /// it, and the hub checked both. Whoever keeps the box's rows names the
-    /// session's exact fence from the row the phone pasted from.
+    /// session's exact fence from the row the phone pasted from. The answer
+    /// is due by `until`, when the phone stops waiting.
     fn paste(
         &self,
         host: &RemoteHost,
         target: &PasteTarget,
         image: &PromptImageHeader,
         picture: &[u8],
+        until: Instant,
     ) -> SessionFileResult {
-        let _ = (target, image, picture);
+        let _ = (target, image, picture, until);
         SessionFileResult::refused(format!(
             "This computer cannot paste into the sessions of {}",
             host.name
