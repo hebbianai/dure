@@ -5,8 +5,9 @@
 //! conversation, and every other create is told which Agent's switch holds it.
 //! A handoff lives only while its switch still needs it: it ends when the
 //! switch ends in any way, and at backend start for switches that are finished
-//! or gone. A switch whose target waits for a wake (a hibernation) hands
-//! nothing over. Hmux keeps a handoff only when its runtime lists the handoff
+//! or gone. Each handoff records the backend that wrote it, and a backend
+//! ends only its own: several backends may share one discovery root. A switch
+//! whose target waits for a wake (a hibernation) hands nothing over. Hmux keeps a handoff only when its runtime lists the handoff
 //! capability; otherwise the switch goes on as before.
 
 use std::collections::HashMap;
@@ -88,9 +89,10 @@ pub(super) async fn prepare(
         return;
     };
     let holder = transition.intent.source.agent_id.as_str().to_owned();
+    let preparer = preparer(state);
     let root = state.hmux_identity.discovery_root.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        prepare_conversation_writer_handoff(&root, &source, &request, &holder)
+        prepare_conversation_writer_handoff(&root, &source, &request, &holder, &preparer)
     })
     .await;
     if let Ok(Err(error)) = prepared {
@@ -98,13 +100,11 @@ pub(super) async fn prepare(
     }
 }
 
-/// End every handoff this backend's switches no longer need: the switch ended
-/// in any way, its target waits for a wake, or it no longer exists. `agent`
-/// limits the pass to one Agent's handoffs. The pass at backend start
-/// (`agent` unset) also ends handoffs whose holder this backend doesn't know,
-/// such as a removed Agent's, so no handoff holds a conversation for good;
-/// at worst another backend sharing this discovery root loses one and its
-/// switch goes on as it did before handoffs.
+/// End every handoff this backend wrote that its switches no longer need: the
+/// switch ended in any way, its target waits for a wake, or it no longer
+/// exists, such as a removed Agent's. `agent` limits the pass to one Agent's
+/// handoffs. Another backend's handoffs on the same discovery root are its own
+/// to end.
 pub(crate) async fn release_unused(
     state: &ServiceState,
     agent: Option<&AgentIdV1>,
@@ -115,7 +115,11 @@ pub(crate) async fn release_unused(
         .map_err(|_| "agent_runtime_handoff_worker_failed".to_string())??;
     let mut released = 0;
     let mut failure = None;
+    let ours = preparer(state);
     for handoff in pending {
+        if handoff.preparer != ours {
+            continue;
+        }
         let holder = AgentIdV1::new(handoff.holder.clone()).ok();
         if let Some(agent) = agent
             && holder.as_ref() != Some(agent)
@@ -149,6 +153,21 @@ pub(crate) async fn release_unused(
         }
     }
     failure.map_or(Ok(released), Err)
+}
+
+/// This backend, as the handoffs it writes name it: its store, which alone
+/// knows whether a handoff's switch still needs it, by a digest of where the
+/// store lives. It stays the same across restarts.
+fn preparer(state: &ServiceState) -> String {
+    use sha2::{Digest, Sha256};
+    let path = state.store.database_path();
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("dure-backend-store-{hex}")
 }
 
 /// Whether `transition` still waits to start the exact create `target` now.

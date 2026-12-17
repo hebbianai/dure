@@ -11,7 +11,7 @@ use super::request_admission::create_request_digest;
 use super::*;
 use hmux_runtime_contract::ManagedCreateRequest;
 
-/// The most bytes a handoff's holder label may take.
+/// The most bytes a handoff's holder or preparer label may take.
 const MAX_HOLDER_BYTES: usize = 256;
 
 /// The exact create a claim's owner hands its conversation to, and who holds
@@ -21,6 +21,9 @@ const MAX_HOLDER_BYTES: usize = 256;
 pub(super) struct ManagedConversationWriterHandoff {
     pub(super) target: ManagedConversationWriterOwner,
     pub(super) holder: String,
+    /// Who prepared it, such as one backend's store: only its preparer ends a
+    /// handoff whose holder it can't find.
+    pub(super) preparer: String,
 }
 
 impl ManagedConversationWriterHandoff {
@@ -32,6 +35,7 @@ impl ManagedConversationWriterHandoff {
             &self.target.request_digest,
         )?;
         validate_holder(&self.holder)?;
+        validate_holder(&self.preparer)?;
         if names_session(owner, &self.target) {
             return Err(
                 "hmux_managed_conversation_writer_invalid: a handoff names its own owner"
@@ -123,6 +127,7 @@ pub struct PendingConversationWriterHandoff {
     pub source: ManagedCreateReconcileRequest,
     pub target: ManagedCreateReconcileRequest,
     pub holder: String,
+    pub preparer: String,
 }
 
 /// Record that the exact source generation `source` hands its conversation's
@@ -131,16 +136,20 @@ pub struct PendingConversationWriterHandoff {
 /// released the claim, and then only with all four parts of its identity
 /// (workspace, session, idempotency key and request digest) unchanged.
 /// Preparing again for the same target updates its request digest and holder.
-/// The same holder may replace a handoff it left to another target: the source
-/// still owns the claim, so that target was never admitted.
+/// The same holder and preparer may replace a handoff they left to another
+/// target: the source still owns the claim, so that target was never admitted.
+/// `preparer` names who wrote the handoff, so that only it ends one whose
+/// holder it can't find.
 pub fn prepare_conversation_writer_handoff(
     discovery_root: &Path,
     source: &ConversationWriterSession,
     target: &ManagedCreateRequest,
     holder: &str,
+    preparer: &str,
 ) -> Result<ConversationWriterHandoffPreparation, ManagedCreateAdmissionError> {
     target.validate().map_err(|error| error.to_string())?;
     validate_holder(holder)?;
+    validate_holder(preparer)?;
     let conversation = target.conversation_identity().ok_or_else(|| {
         ManagedCreateAdmissionError::Ledger(
             "hmux_managed_conversation_writer_handoff_invalid: the target names no conversation"
@@ -175,7 +184,8 @@ pub fn prepare_conversation_writer_handoff(
     }
     match &claim.handoff {
         Some(pending)
-            if !same_create(&pending.target, &target_owner) && pending.holder != holder =>
+            if !same_create(&pending.target, &target_owner)
+                && (pending.holder != holder || pending.preparer != preparer) =>
         {
             let stopped =
                 conversation_writer_owner_is_released(discovery_root, &directory, &claim)?;
@@ -198,6 +208,7 @@ pub fn prepare_conversation_writer_handoff(
     handed.handoff = Some(ManagedConversationWriterHandoff {
         target: target_owner,
         holder: holder.to_string(),
+        preparer: preparer.to_string(),
     });
     handed.schema_version = handed.required_schema_version();
     admission.write_claim(handed)?;
@@ -305,6 +316,7 @@ pub fn pending_conversation_writer_handoffs(
                 source: identity(&claim.owner)?,
                 target: identity(&handoff.target)?,
                 holder: handoff.holder.clone(),
+                preparer: handoff.preparer.clone(),
             });
         }
     }
@@ -315,7 +327,7 @@ fn validate_holder(holder: &str) -> Result<(), String> {
     if holder.is_empty() || holder.len() > MAX_HOLDER_BYTES || holder.chars().any(char::is_control)
     {
         return Err(
-            "hmux_managed_conversation_writer_handoff_invalid: the holder label is malformed"
+            "hmux_managed_conversation_writer_handoff_invalid: a holder or preparer label is malformed"
                 .to_string(),
         );
     }

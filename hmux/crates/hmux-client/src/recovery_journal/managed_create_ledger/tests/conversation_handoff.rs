@@ -106,8 +106,14 @@ fn a_pending_handoff_admits_only_its_exact_target_and_only_once_the_source_relea
     let other = create("workspace-other", "create-other", "session-other", "sleep");
 
     assert_eq!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-            .unwrap(),
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &target,
+            "agent-switching",
+            "backend-a"
+        )
+        .unwrap(),
         ConversationWriterHandoffPreparation::Prepared
     );
     assert_eq!(claim_json(&root)["schemaVersion"], 3);
@@ -159,8 +165,14 @@ fn a_pending_handoff_admits_only_its_exact_target_and_only_once_the_source_relea
             if owner_session_id == "session-target"
     ));
     assert_eq!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-            .unwrap(),
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &target,
+            "agent-switching",
+            "backend-a"
+        )
+        .unwrap(),
         ConversationWriterHandoffPreparation::Taken
     );
 }
@@ -181,8 +193,14 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
         "sleep",
     );
     assert_eq!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-            .unwrap(),
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &target,
+            "agent-switching",
+            "backend-a"
+        )
+        .unwrap(),
         ConversationWriterHandoffPreparation::Unclaimed
     );
 
@@ -193,7 +211,8 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
                 &root,
                 &session(&source),
                 &target,
-                "agent-switching"
+                "agent-switching",
+                "backend-a"
             )
             .unwrap(),
             ConversationWriterHandoffPreparation::Prepared
@@ -207,8 +226,14 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
         "session-target",
         "other-command",
     );
-    prepare_conversation_writer_handoff(&root, &session(&source), &changed, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &changed,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
     assert_eq!(
         claim_json(&root)["handoff"]["target"]["requestDigest"],
         super::super::request_admission::create_request_digest(&changed).unwrap()
@@ -220,6 +245,7 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
             source: identity(&source),
             target: identity(&changed),
             holder: "agent-switching".into(),
+            preparer: "backend-a".into(),
         }]
     );
 
@@ -238,16 +264,34 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
         "sleep",
     );
     assert_eq!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &retried, "agent-switching")
-            .unwrap(),
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &retried,
+            "agent-switching",
+            "backend-a"
+        )
+        .unwrap(),
         ConversationWriterHandoffPreparation::Prepared
     );
     assert_eq!(
         claim_json(&root)["handoff"]["target"]["sessionId"],
         "session-retried"
     );
+    // Another backend's switch of the same Agent ID can't replace it.
     assert!(matches!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &second, "agent-second"),
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &target,
+            "agent-switching",
+            "backend-b"
+        ),
+        Err(ManagedCreateAdmissionError::ConversationWriterHandoffPending(_))
+    ));
+    assert_eq!(claim_json(&root)["handoff"]["preparer"], "backend-a");
+    assert!(matches!(
+        prepare_conversation_writer_handoff(&root, &session(&source), &second, "agent-second", "backend-a"),
         Err(ManagedCreateAdmissionError::ConversationWriterHandoffPending(refusal))
             if refusal.holder == "agent-switching"
     ));
@@ -258,13 +302,19 @@ fn a_handoff_is_prepared_once_per_switch_and_only_by_the_exact_owner() {
         "sleep",
     );
     assert!(matches!(
-        prepare_conversation_writer_handoff(&root, &session(&not_owner), &second, "agent-second"),
+        prepare_conversation_writer_handoff(&root, &session(&not_owner), &second, "agent-second", "backend-a"),
         Err(ManagedCreateAdmissionError::ConversationWriterConflict { owner_session_id, .. })
             if owner_session_id == "session-source"
     ));
     assert!(
-        prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent\nswitching")
-            .is_err()
+        prepare_conversation_writer_handoff(
+            &root,
+            &session(&source),
+            &target,
+            "agent\nswitching",
+            "backend-a"
+        )
+        .is_err()
     );
 }
 
@@ -278,12 +328,22 @@ fn the_owner_admitting_itself_again_keeps_its_handoff() {
         "session-target",
         "sleep",
     );
-    prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &target,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
 
     admit(&root, &source).unwrap();
 
-    assert_eq!(claim_json(&root)["handoff"]["holder"], "agent-switching");
+    assert_eq!(
+        claim_json(&root)["handoff"]["holder"],
+        "agent-switching",
+        "backend-a"
+    );
     assert_eq!(
         pending_conversation_writer_handoffs(&root).unwrap().len(),
         1
@@ -301,8 +361,14 @@ fn only_the_switch_or_its_exact_source_ends_a_handoff_and_the_claim_returns_to_v
         "sleep",
     );
     let other = create("workspace-other", "create-other", "session-other", "sleep");
-    prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &target,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
 
     for wrong in [
         ConversationWriterHandoffRelease::Target(&identity(&other)),
@@ -331,8 +397,14 @@ fn only_the_switch_or_its_exact_source_ends_a_handoff_and_the_claim_returns_to_v
         .unwrap()
     );
 
-    prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &target,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
     release_source(owner);
     assert!(
         release_conversation_writer_handoff(
@@ -356,8 +428,14 @@ fn the_exact_source_cannot_end_a_handoff_its_target_already_took() {
         "session-target",
         "sleep",
     );
-    prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &target,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
     release_source(owner);
     let ManagedCreateLedgerState::Prepared(mut launched) =
         reserve_request(&root, &target, ManagedCreateLineageAdmission::Root).unwrap()
@@ -409,8 +487,14 @@ fn the_exact_source_cannot_end_a_handoff_whose_target_may_already_run() {
         "session-target",
         "sleep",
     );
-    prepare_conversation_writer_handoff(&root, &session(&source), &target, "agent-switching")
-        .unwrap();
+    prepare_conversation_writer_handoff(
+        &root,
+        &session(&source),
+        &target,
+        "agent-switching",
+        "backend-a",
+    )
+    .unwrap();
     // A record of the target that reached a spawn without taking the claim.
     let ManagedCreateLedgerState::Prepared(mut spawned) = reserve(
         &root,

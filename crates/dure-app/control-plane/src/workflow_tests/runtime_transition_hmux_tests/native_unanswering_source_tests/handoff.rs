@@ -71,6 +71,48 @@ async fn a_switch_that_ends_in_repair_releases_its_handoff() {
     hmux.stop(&started);
 }
 
+/// Two backends share one discovery root. Each ends only the handoffs it
+/// wrote: the other backend, which knows neither the Agent nor its switch,
+/// leaves this one's handoff alone, and this backend ends it once its switch
+/// has ended.
+#[tokio::test]
+#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+async fn a_backend_releases_only_the_handoffs_it_wrote() {
+    let (hmux, state, agent_id, source) =
+        admitted_switch("handoff-shared", Some(CONVERSATION)).await;
+    hand_off(&state, &agent_id).await;
+    let (_other_root, mut other, _, _) = fixture(Vec::new()).await;
+    other.hmux_identity = state.hmux_identity.clone();
+    assert_ne!(other.store.database_path(), state.store.database_path());
+
+    agent_runtime_transition_apply::release_unused_handoffs(&other, None).await;
+    let kept_by_other = pending(&hmux);
+    agent_runtime_transition_apply::release_unused_handoffs(&state, None).await;
+    let kept_while_needed = pending(&hmux);
+    let transition = active(&state, &agent_id).await;
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: transition.intent.operation_id.clone(),
+            expected_journal_revision: transition.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceRetained,
+            advanced_at_ms: transition.updated_at_ms + 1,
+        })
+        .await
+        .unwrap();
+    agent_runtime_transition_apply::release_unused_handoffs(&other, None).await;
+    let kept_after_end_by_other = pending(&hmux);
+    agent_runtime_transition_apply::release_unused_handoffs(&state, None).await;
+    let left = pending(&hmux);
+    hmux.stop(&source);
+
+    assert_eq!(kept_by_other.len(), 1);
+    assert_eq!(kept_while_needed, kept_by_other);
+    assert_eq!(kept_after_end_by_other, kept_by_other);
+    assert!(left.is_empty());
+}
+
 /// A switch that ended while no backend released its handoff leaves none
 /// behind: the next backend start ends it, and the conversation is free.
 #[tokio::test]
