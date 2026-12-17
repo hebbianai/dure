@@ -1,0 +1,90 @@
+//! A guarded write over the person's draft (`--ignore-draft`, #2361): it goes
+//! over text they typed but have not submitted, and still waits for all else
+//! that keeps the keys theirs: an open question or approval prompt, a dialog
+//! the program reports, a first-run question and a brief on its way.
+use super::*;
+
+const PERMISSION: &[u8] = b"\x1b]7501;state=blocked:kind=permission:app=claude-code\x07";
+
+fn types_a_draft(replay: &mut TerminalReplay) {
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::inserted("half a thought"),
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+}
+
+fn waits(replay: &TerminalReplay) -> (bool, bool) {
+    (
+        replay.input_reserved_within(DraftGuardScope::Whole),
+        replay.input_reserved_within(DraftGuardScope::OverDraft),
+    )
+}
+
+#[test]
+fn a_write_over_the_draft_goes_over_the_persons_text() {
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    assert_eq!(waits(&replay), (false, false));
+    types_a_draft(&mut replay);
+    assert!(replay.has_unsubmitted_controller_draft());
+    assert_eq!(
+        waits(&replay),
+        (true, false),
+        "a guarded write waits for the draft, one over the draft does not"
+    );
+    // Text the Host cannot count is a draft too.
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay
+        .record_controller_draft_edit(
+            ControllerDraftEdit::InsertedUncounted,
+            ProgramStatusRead::Settled,
+        )
+        .unwrap();
+    assert_eq!(waits(&replay), (true, false));
+}
+
+#[test]
+fn a_write_over_the_draft_waits_for_what_holds_the_keys() {
+    // The provider reports an approval prompt it has not moved past.
+    let (mut replay, _) = provider_ready_for_agent_prompt();
+    replay
+        .apply_agent_state_report(state_report(
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::ApprovalRequired,
+            false,
+        ))
+        .unwrap();
+    types_a_draft(&mut replay);
+    assert!(replay.has_open_provider_prompt());
+    assert_eq!(waits(&replay), (true, true), "an open approval prompt");
+
+    // The program reports a dialog open.
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    types_a_draft(&mut replay);
+    replay.ingest_output(PERMISSION).unwrap();
+    assert!(replay.terminal_dialog_open());
+    assert_eq!(waits(&replay), (true, true), "a reported dialog");
+
+    // A first-run question the runtime expects, which the provider shows
+    // before it reports anything.
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    replay.observe_direct_agent_launch();
+    replay.expect_first_run_prompt(Instant::now());
+    replay
+        .observe_agent_runtime_state(AgentRuntimeObservation::waiting(
+            AgentRuntimeStateSource::ProcessLifecycle,
+        ))
+        .unwrap();
+    assert_eq!(waits(&replay), (true, true), "the first-run question");
+
+    // A brief on its way.
+    let mut replay = replay_with_limits(TerminalReplayLimits::default());
+    assert_eq!(
+        replay.hold_fresh_prompt(AgentPromptKey::of(b"the brief")),
+        FreshPromptHold::Started
+    );
+    assert_eq!(waits(&replay), (true, true), "the held brief");
+    replay.release_fresh_prompt();
+    assert_eq!(waits(&replay), (false, false));
+}

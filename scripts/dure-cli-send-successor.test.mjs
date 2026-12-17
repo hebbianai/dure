@@ -63,7 +63,7 @@ const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
 const value = (flag) => args[args.indexOf(flag) + 1];
 if (args.includes("capabilities")) {
-  console.log(JSON.stringify({ schemaVersion: 2, capabilities: ["semantic_command_input_v1", "semantic_key_input_v1", "draft_guarded_command_input_v1"] }));
+  console.log(JSON.stringify({ schemaVersion: 2, capabilities: ["semantic_command_input_v1", "semantic_key_input_v1", "draft_guarded_command_input_v1", "draft_guarded_over_draft_command_input_v1"] }));
 } else if (args.includes("show")) {
   if (value("show") !== ${JSON.stringify(SUCCESSOR)}) process.exit(3);
   console.log(JSON.stringify(${JSON.stringify(successor)}));

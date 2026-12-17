@@ -11,6 +11,11 @@ use std::time::Duration;
 /// `command-input --draft-guard-wait-ms` is available. The guard itself is
 /// negotiated with each target Host when the writer attaches.
 pub(super) const DRAFT_GUARDED_COMMAND_INPUT_CAPABILITY: &str = "draft_guarded_command_input_v1";
+/// `command-input --draft-guard-wait-ms … --over-draft` is available. Writes
+/// over the draft are negotiated with each target Host when the writer
+/// attaches.
+pub(super) const DRAFT_GUARDED_OVER_DRAFT_COMMAND_INPUT_CAPABILITY: &str =
+    "draft_guarded_over_draft_command_input_v1";
 
 #[derive(Args, Debug)]
 pub(super) struct CommandInputArgs {
@@ -51,6 +56,15 @@ pub(super) struct CommandInputArgs {
     )]
     pub(super) draft_guard_wait_ms: Option<u32>,
 
+    /// With `--draft-guard-wait-ms`, write over the person's unsubmitted
+    /// draft: the text joins it and the submit sends both. An open question
+    /// or approval prompt, a program-reported dialog, a first-run question or
+    /// a brief on its way still holds the write, which waits and refuses as
+    /// above. A Host without it gets ordinary input, and the receipt reports
+    /// `draftGuarded: false`.
+    #[arg(long, requires = "draft_guard_wait_ms", conflicts_with = "keys")]
+    pub(super) over_draft: bool,
+
     /// Named key (repeat for an ordered batch of up to 64). Host chooses the encoding.
     #[arg(long = "key", conflicts_with_all = ["text", "submit"])]
     pub(super) keys: Vec<String>,
@@ -63,7 +77,7 @@ pub(super) struct CommandInputArgs {
         value_name = "MS",
         hide = true,
         requires = "expected_fence_json",
-        conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms"],
+        conflicts_with_all = ["keys", "submit", "draft_guard_wait_ms", "over_draft"],
         value_parser = clap::value_parser!(u32).range(1..=60_000)
     )]
     pub(super) fresh_agent_prompt_ms: Option<u32>,
@@ -169,6 +183,12 @@ pub(super) fn execute(
         return Ok(());
     }
     let sent = match draft_guard {
+        Some(draft_wait) if args.over_draft => surface.send_over_draft_command_input_confirmed(
+            args.text,
+            args.submit,
+            draft_wait,
+            draft_wait + Duration::from_secs(10),
+        ),
         Some(draft_wait) => surface.send_draft_guarded_command_input_confirmed(
             args.text,
             args.submit,
@@ -386,6 +406,15 @@ mod tests {
         for rejected in [
             vec!["--draft-guard-wait-ms", "60001"],
             vec!["--draft-guard-wait-ms", "-1"],
+            // A write over the draft is a guarded write of text.
+            vec!["--over-draft"],
+            vec![
+                "--draft-guard-wait-ms",
+                "0",
+                "--over-draft",
+                "--key",
+                "Enter",
+            ],
         ] {
             let mut arguments = vec!["hmux", "command-input", "--target", "session-1"];
             arguments.extend(rejected);
@@ -394,6 +423,26 @@ mod tests {
                 "accepted {arguments:?}"
             );
         }
+        let cli = Cli::try_parse_from([
+            "hmux",
+            "command-input",
+            "--target",
+            "session-1",
+            "--text",
+            "lane report",
+            "--submit",
+            "--draft-guard-wait-ms",
+            "30000",
+            "--over-draft",
+        ])
+        .unwrap();
+        let Command::AutomationInput(args) = cli.command else {
+            panic!("expected command-input")
+        };
+        assert_eq!(
+            (args.draft_guard_wait_ms, args.over_draft),
+            (Some(30_000), true)
+        );
     }
 
     #[test]
@@ -520,6 +569,7 @@ mod tests {
                 text: String::new(),
                 submit: false,
                 draft_guard_wait_ms: None,
+                over_draft: false,
                 keys,
                 fresh_agent_prompt_ms: None,
             };

@@ -1426,8 +1426,12 @@ terminal is the person's right now. They have unsubmitted input there, or the
 agent shows a question, approval prompt or other dialog only they should answer, or
 it has not taken the brief it was started with yet. Only their
 Enter clears a draft; erased text does not. A prompt clears when the agent moves
-past it. Retry later or send a `--track` message; do not resend with
-`--ignore-draft` unless the user asks, since that text would answer the prompt.
+past it. Retry later or send a `--track` message. `--ignore-draft` writes over
+the person's draft, and its Enter sends that draft with your text, so use it
+only when the user asks. A current local session still holds it for a question,
+approval prompt, dialog or brief; through the Dure app (SSH agents,
+`--idempotency-key`, `--window-label`) or to an older session it goes as typed,
+with a stderr warning, and answers what is open.
 A target whose runtime predates the guard receives ordinary input with a stderr
 warning; restarting that session enables the guard. `dure enter` waits for the
 same guard before its Enter, and text sent with `--no-enter` counts as a draft
@@ -1436,8 +1440,9 @@ submit it with `dure enter --ignore-draft`. `dure send-keys` waits for the same 
 and writes it with the keys before it as one guarded write. A digit picks a dialog's option without
 Enter, so after the last Enter the keys through the last digit are one more guarded write; keys after
 those, such as `C-c`, `Escape` or arrows, go as typed. Send `Escape` on its own
-(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`), and `--ignore-draft` writes
-everything as typed, where Enter or a digit answers what is open.
+(`dure send-keys worker Escape`, then `dure send-keys worker Up Enter`). `dure send-keys --ignore-draft`
+writes everything as typed, where Enter or a digit answers what is open, the person's own question
+included: it is the one way past such a dialog, so use it only when the person asked you to answer it.
 
 ## Tell the person something
 

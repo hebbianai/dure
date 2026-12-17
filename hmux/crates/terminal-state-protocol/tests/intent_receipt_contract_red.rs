@@ -574,12 +574,28 @@ fn draft_guarded_keys_are_bounded_valid_keys_and_stand_in_for_text() {
                 submit: false,
                 admission_wait_ms: 1_000,
                 keys,
+                over_draft: false,
             },
         )),
     };
 
     validate_input_intent(&guarded(vec![key("ArrowDown", 0), key("Enter", 0)])).unwrap();
     validate_input_intent(&guarded(vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS])).unwrap();
+    // A write over the person's draft is text and a submit, never keys that
+    // would erase or replace their draft.
+    let over_draft = |keys: Vec<KeyInputIntent>| InputIntent {
+        intent: Some(input_intent::Intent::DraftGuarded(
+            DraftGuardedInputIntent {
+                utf8: b"report".to_vec(),
+                submit: true,
+                admission_wait_ms: 1_000,
+                keys,
+                over_draft: true,
+            },
+        )),
+    };
+    validate_input_intent(&over_draft(Vec::new())).unwrap();
+    assert!(validate_input_intent(&over_draft(vec![key("ArrowUp", 0)])).is_err());
     for invalid in [
         Vec::new(),
         vec![key("Enter", 0); MAX_DRAFT_GUARDED_KEYS + 1],
@@ -605,6 +621,7 @@ fn a_draft_guarded_lone_escape_never_runs_into_the_next_key() {
                 submit,
                 admission_wait_ms: 0,
                 keys,
+                over_draft: false,
             },
         )),
     };

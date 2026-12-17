@@ -295,6 +295,18 @@ impl ConnectionOptions {
             )
     }
 
+    /// Requests draft-guarded writes over the person's unsubmitted draft.
+    /// Older Hosts select the guard alone, or neither; such a write then goes
+    /// as ordinary input (`send_over_draft_command_input_confirmed`).
+    #[cfg(feature = "terminal-state-stream")]
+    #[must_use]
+    pub fn with_terminal_draft_guarded_over_draft_input(self) -> Self {
+        self.with_terminal_draft_guarded_input()
+            .with_writable_surface_capability(
+                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
+            )
+    }
+
     /// Requests attention responses on this writable surface. Older Hosts
     /// omit the optional selection; an answer then refuses before writing
     /// instead of degrading to unfenced keys.
@@ -1647,10 +1659,6 @@ impl TerminalInputWriterCapability {
         self.agent_prompt_while_working
     }
 
-    pub(crate) fn supports_draft_guarded_input(&self) -> bool {
-        self.draft_guarded_input != hmux_runtime_contract::DraftGuardedInput::Unavailable
-    }
-
     pub(crate) fn draft_guarded_input(&self) -> hmux_runtime_contract::DraftGuardedInput {
         self.draft_guarded_input
     }
@@ -1723,8 +1731,11 @@ impl TerminalInputWriterCapability {
             InputCapabilityRequirement::LegacyFreshAgentPrompt => {
                 self.agent_prompt == Some(AgentPromptCapabilitySelection::LegacyFresh)
             }
-            InputCapabilityRequirement::DraftGuarded { keys } => {
-                self.draft_guarded_input.missing_capability(keys).is_none()
+            InputCapabilityRequirement::DraftGuarded(write) => {
+                if let Some(capability) = self.draft_guarded_input.missing_capability(write) {
+                    return Err(ClientError::MissingCapability { capability });
+                }
+                true
             }
             InputCapabilityRequirement::AttentionResponse => self.attention_response_input,
             InputCapabilityRequirement::DraftResolution => self.draft_resolution_input,
@@ -1777,7 +1788,7 @@ enum InputCapabilityRequirement {
     TargetedAgentPrompt,
     ProcessObservedAgentPrompt,
     LegacyFreshAgentPrompt,
-    DraftGuarded { keys: bool },
+    DraftGuarded(hmux_runtime_contract::DraftGuardExtensions),
     AttentionResponse,
     DraftResolution,
 }
@@ -1790,12 +1801,11 @@ impl InputCapabilityRequirement {
             Self::FreshAgentPrompt | Self::TargetedAgentPrompt => AGENT_PROMPT_CAPABILITY,
             Self::ProcessObservedAgentPrompt => PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY,
             Self::LegacyFreshAgentPrompt => LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
-            Self::DraftGuarded { keys: false } => {
-                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY
-            }
-            Self::DraftGuarded { keys: true } => {
-                hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY
-            }
+            Self::DraftGuarded(write) => hmux_runtime_contract::DraftGuardedInput::Granted(
+                hmux_runtime_contract::DraftGuardExtensions::default(),
+            )
+            .missing_capability(write)
+            .unwrap_or(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY),
             Self::AttentionResponse => {
                 hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY
             }
@@ -1832,9 +1842,10 @@ fn required_input_capability(
             }
         }
         Some(terminal_state_protocol::input_intent::Intent::DraftGuarded(guarded)) => {
-            InputCapabilityRequirement::DraftGuarded {
+            InputCapabilityRequirement::DraftGuarded(hmux_runtime_contract::DraftGuardExtensions {
                 keys: !guarded.keys.is_empty(),
-            }
+                over_draft: guarded.over_draft,
+            })
         }
         Some(terminal_state_protocol::input_intent::Intent::AttentionResponse(_)) => {
             InputCapabilityRequirement::AttentionResponse

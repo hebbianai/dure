@@ -408,7 +408,12 @@ fn an_answer_requires_its_negotiated_capability() {
             false,
             "claude",
             FencedInputGrants {
-                draft_guarded: DraftGuardedInput::TextAndKeys,
+                draft_guarded: DraftGuardedInput::Granted(
+                    hmux_runtime_contract::DraftGuardExtensions {
+                        keys: true,
+                        over_draft: true,
+                    }
+                ),
                 ..FencedInputGrants::default()
             },
         ),

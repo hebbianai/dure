@@ -368,6 +368,10 @@ fn advertised_base_capabilities() -> Vec<String> {
     capabilities
         .push(hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY.to_string());
     #[cfg(feature = "terminal-state-stream")]
+    capabilities.push(
+        hmux_runtime_contract::TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY.to_string(),
+    );
+    #[cfg(feature = "terminal-state-stream")]
     capabilities
         .push(hmux_runtime_contract::TERMINAL_ATTENTION_RESPONSE_INPUT_CAPABILITY.to_string());
     #[cfg(feature = "terminal-state-stream")]
