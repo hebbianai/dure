@@ -1,4 +1,4 @@
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import {
 	BACKEND_FEATURES,
 	backendSupports,
@@ -113,15 +113,10 @@ export function sshAliasProxyName(proxy: SshAliasProxy): string {
 	return proxyWords(proxy).join(" ");
 }
 
-/** Where `{route}` stands in a message: what `t()` puts there to be found. */
-const ROUTE_SLOT = "\u0000";
-
 /** "via {route}" in this window's language, as words: the message's own
  *  words around the proxy's. */
 function viaWords(proxy: SshAliasProxy): string[] {
-	const [before = "", after = ""] = t("ssh.aliasRoute.via", { route: ROUTE_SLOT }).split(
-		ROUTE_SLOT,
-	);
+	const [before, after] = tAround("ssh.aliasRoute.via", "route");
 	const words = (text: string) => text.split(/\s+/).filter(Boolean);
 	return [...words(before), ...proxyWords(proxy), ...words(after)];
 }

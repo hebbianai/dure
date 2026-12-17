@@ -52,7 +52,6 @@ import {
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { recoverManagedConversationPane } from "@/lib/sessions/managed/managedConversationRecovery";
 import { managedAgentWorktreeRecovery } from "@/lib/sessions/managed/managedAgentWorktreeRecovery";
-import { conversationContinuationName } from "@/lib/sessions/recovery/conversationContinuationName";
 import { useAgentPaneAttentionAck } from "@/components/agents/useAgentPaneAttentionAck";
 import { agentPaneContext } from "@/lib/workspace/pane/agentPaneContext";
 import { openSplitLauncherOn, paneSplitTargetForPanel } from "@/lib/workspace/pane/paneSplit";
@@ -127,7 +126,7 @@ export function NativeAgentPanel({
     terminalTitle,
     activity,
     exitedAtSignIn,
-    conversationPeers,
+    continuation,
     setAgentActivity,
     accounts,
     sshHosts,
@@ -397,7 +396,6 @@ export function NativeAgentPanel({
         }
       : undefined;
 
-  const continuingAgent = conversationPeers[0];
   // A start that finds no credential in the Host's account profile opens its
   // sign-in. That is not a successful create: the same action starts the
   // Agent once the person has signed in there.
@@ -415,11 +413,11 @@ export function NativeAgentPanel({
     intent: recoveryConversationId ? "resume" : "start_fresh",
     worktree: managedAgentWorktreeRecovery(agent, project),
     ...(signInRecovery ? { signIn: signInRecovery } : {}),
-    ...(continuingAgent
+    ...(continuation
       ? {
           continuation: {
-            agentName: conversationContinuationName(agent, continuingAgent),
-            show: () => void revealAgent(continuingAgent.id),
+            agentName: continuation.name,
+            show: () => void revealAgent(continuation.agentId),
           },
         }
       : {}),

@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => ({
 	resumeExactConversation: vi.fn(),
 	openRemoteLogin: vi.fn(),
 	sshHosts: [] as SshHostConfig[],
-	conversationPeers: [] as Agent[],
+	continuation: undefined as { agentId: string; name: string } | undefined,
 	revealAgent: vi.fn(),
 	activity: "running" as "running" | "exited",
 	terminalTitle: undefined as string | undefined,
@@ -175,7 +175,7 @@ vi.mock("@/components/panels/useAgentPanelState", () => ({
 		agentCwd: agent.worktreePath,
 		terminalTitle: mocks.terminalTitle,
 		activity: mocks.activity,
-		conversationPeers: mocks.conversationPeers,
+		continuation: mocks.continuation,
 		setAgentActivity: vi.fn(),
 		accounts: mocks.accounts,
 		activeAccounts: mocks.activeAccounts,
@@ -486,7 +486,7 @@ describe("NativeAgentPanel mount", () => {
 		mocks.resumeExactConversation.mockReset().mockResolvedValue({});
 		mocks.openRemoteLogin.mockReset().mockResolvedValue(undefined);
 		mocks.sshHosts = [];
-		mocks.conversationPeers = [];
+		mocks.continuation = undefined;
 		mocks.activity = "running";
 		mocks.terminalTitle = undefined;
 		mocks.projectOverride = null;
@@ -678,7 +678,7 @@ describe("NativeAgentPanel mount", () => {
 		const view = render(panel());
 		expect(mocks.terminalAttachRecovery?.continuation).toBeUndefined();
 
-		mocks.conversationPeers = [{ ...mountedAgent(2), displayName: "Resumed" }];
+		mocks.continuation = { agentId: "agent-2", name: "Resumed" };
 		view.rerender(panel());
 		expect(mocks.terminalAttachRecovery?.continuation?.agentName).toBe("Resumed");
 		mocks.terminalAttachRecovery?.continuation?.show();
