@@ -39,6 +39,10 @@ pub(super) struct BackendChats {
     slots: Arc<Semaphore>,
     /// The hub answers each phone on a thread of its own, which waits here.
     runtime: Handle,
+    /// The read marks a list last read (`reads.rs`): a list whose read
+    /// fails serves these, so its rows don't fall back to each phone's own
+    /// record for a moment. A mark only rises, so they are never ahead.
+    marks: std::sync::Mutex<Option<dure_phone_hub::agent_read::Marks>>,
 }
 
 impl BackendChats {
@@ -48,6 +52,26 @@ impl BackendChats {
             backend,
             slots: Arc::new(Semaphore::new(SLOTS)),
             runtime: Handle::current(),
+            marks: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Keeps `read` as the marks last read and answers it, or answers the
+    /// marks last read when `read` failed.
+    pub(super) fn last_marks(
+        &self,
+        read: Option<dure_phone_hub::agent_read::Marks>,
+    ) -> Option<dure_phone_hub::agent_read::Marks> {
+        let mut last = self
+            .marks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match read {
+            Some(marks) => {
+                *last = Some(marks.clone());
+                Some(marks)
+            }
+            None => last.clone(),
         }
     }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CensusModel } from "./censusView";
-import { homeRows } from "./homeProjection";
+import { homeRows, readMarkKey } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
 import { createReadMarkWriter, readMarkTarget, readMarkTargetOf } from "./sharedReadMarks";
 
@@ -105,7 +105,7 @@ describe("createReadMarkWriter", () => {
 					(resolve) => (settle = resolve),
 				),
 		);
-		const write = createReadMarkWriter(send);
+		const { write } = createReadMarkWriter(send);
 		write(target);
 		write(target);
 		write(undefined);
@@ -122,7 +122,7 @@ describe("createReadMarkWriter", () => {
 
 	it("takes a mark held to the turns finished as sent", async () => {
 		const send = vi.fn().mockResolvedValue({ applied: true, readThrough: 1, code: null });
-		const write = createReadMarkWriter(send);
+		const { write } = createReadMarkWriter(send);
 		write(target);
 		await flush();
 		write(target);
@@ -132,12 +132,29 @@ describe("createReadMarkWriter", () => {
 		expect(send).toHaveBeenCalledTimes(2);
 	});
 
+	it("keeps every mark it sent, as far as it or the computer's answer reads", async () => {
+		const send = vi
+			.fn()
+			.mockResolvedValueOnce({ applied: true, readThrough: 5, code: null })
+			.mockRejectedValueOnce(new Error("offline"));
+		const { write, sent } = createReadMarkWriter(send);
+		const count = readMarkKey(target.hubId, target.agentId, target.terminalEpoch);
+		write(target);
+		expect(sent().get(count)).toBe(2);
+		await flush();
+		expect(sent().get(count)).toBe(5);
+		// Unsent for now, it still counts here: the person read it.
+		write({ ...target, terminalEpoch: "u", readThrough: 1 });
+		await flush();
+		expect(sent().get(readMarkKey(target.hubId, target.agentId, "u"))).toBe(1);
+	});
+
 	it("sends again after a failure, and never for an agent the computer keeps no mark of", async () => {
 		const send = vi
 			.fn()
 			.mockRejectedValueOnce(new Error("offline"))
 			.mockResolvedValueOnce({ applied: false, readThrough: null, code: "agent_unknown" });
-		const write = createReadMarkWriter(send);
+		const { write } = createReadMarkWriter(send);
 		write(target);
 		await flush();
 		write(target);

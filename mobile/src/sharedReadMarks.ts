@@ -14,7 +14,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { resultRead } from "@/lib/agents/agentReadMarks";
 import { queueKey } from "./chatQueue";
-import type { HomeRow } from "./homeProjection";
+import {
+	type HomeRow,
+	markedAgentId,
+	readMarkKey,
+	type SentReadMarks,
+	seenResult,
+} from "./homeProjection";
 import { createSeenResults, type SeenResultsRecord } from "./seenResults";
 
 /** One mark to raise on one computer. */
@@ -31,8 +37,7 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	const source = view.row.source;
 	const read = view.read;
 	if (source.kind !== "hub" || source.session.mark_read !== true || !read) return undefined;
-	const agentId =
-		view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+	const agentId = markedAgentId(view);
 	if (!agentId || resultRead(read) === true) return undefined;
 	return {
 		hubId: source.hubId,
@@ -42,16 +47,20 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 	};
 }
 
+/** A row's card key (`FinishedCard.key`). */
+function cardKey(view: HomeRow): string | undefined {
+	const source = view.row.source;
+	if (source.kind !== "hub") return undefined;
+	const { box_id, workspace_id, session_id } = source.session;
+	return queueKey(source.hubId, box_id, workspace_id, session_id);
+}
+
 /** The mark for the row whose card key (`FinishedCard.key`) is `key`. */
 export function readMarkTargetOf(
 	rows: readonly HomeRow[],
 	key: string,
 ): ReadMarkTarget | undefined {
-	const view = rows.find(({ row: { source } }) => {
-		if (source.kind !== "hub") return false;
-		const { box_id, workspace_id, session_id } = source.session;
-		return queueKey(source.hubId, box_id, workspace_id, session_id) === key;
-	});
+	const view = rows.find((row) => cardKey(row) === key);
 	return view && readMarkTarget(view);
 }
 
@@ -81,21 +90,34 @@ function sendReadMark({
 /** Refusals asking again cannot change: the computer keeps no mark of the agent. */
 const FINAL_REFUSALS: ReadonlySet<string> = new Set(["agent_unknown", "invalid_request"]);
 
+/** The marks this phone writes, and what it sent. */
+export interface ReadMarkWriter {
+	/** Raise `target` on its computer. */
+	write(target: ReadMarkTarget | undefined): void;
+	/** Every mark this phone sent, by count (`readMarkKey`), as far as it or
+	 * its computer's answer reads. */
+	sent(): SentReadMarks;
+}
+
 /** Sends a mark only past what its computer said it holds, once while it is
  * on its way, and never again for an agent the computer keeps no mark of. A
  * failed send is sent again the next time the person sees the agent. */
 export function createReadMarkWriter(
 	send: (target: ReadMarkTarget) => Promise<ReadMarkOutcome> = sendReadMark,
-): (target: ReadMarkTarget | undefined) => void {
+): ReadMarkWriter {
 	/** What each computer said it holds, by hub, agent and count. */
 	const held = new Map<string, number>();
+	/** What the person read here, by count: the computer's next catalog
+	 * carries it, and until then it counts here. */
+	const sent = new Map<string, number>();
 	/** The agents a computer keeps no mark of, by hub and agent. */
 	const refused = new Set<string>();
 	const sending = new Set<string>();
-	return (target) => {
+	const write = (target: ReadMarkTarget | undefined) => {
 		if (!target) return;
 		const agent = JSON.stringify([target.hubId, target.agentId]);
-		const count = JSON.stringify([target.hubId, target.agentId, target.terminalEpoch]);
+		const count = readMarkKey(target.hubId, target.agentId, target.terminalEpoch);
+		sent.set(count, Math.max(sent.get(count) ?? -1, target.readThrough));
 		const key = `${count}\u0000${target.readThrough}`;
 		if (refused.has(agent) || (held.get(count) ?? -1) >= target.readThrough || sending.has(key)) {
 			return;
@@ -108,6 +130,7 @@ export function createReadMarkWriter(
 				if (outcome.applied) {
 					const answered = outcome.readThrough ?? -1;
 					held.set(count, Math.max(held.get(count) ?? -1, target.readThrough, answered));
+					sent.set(count, Math.max(sent.get(count) ?? -1, answered));
 				} else if (outcome.code && FINAL_REFUSALS.has(outcome.code)) {
 					refused.add(agent);
 				}
@@ -115,13 +138,39 @@ export function createReadMarkWriter(
 			.catch(() => undefined)
 			.finally(() => sending.delete(key));
 	};
+	return { write, sent: () => sent };
+}
+
+/** This phone's seen record (`seenResults.ts`) and the marks it raises. */
+export interface SharedSeenResults extends SeenResultsRecord {
+	/**
+	 * The marks this phone sent (`ReadMarkWriter.sent`), after raising each
+	 * one its own record says the person saw here and the row's mark does not
+	 * read yet. That covers a result that landed while they watched its
+	 * agent, which no catalog showed then, and a result they saw before a
+	 * failed send or a relaunch.
+	 */
+	readMarks(): SentReadMarks;
 }
 
 /** This phone's seen record (`seenResults.ts`), telling each agent's
  * computer what the person saw or dismissed, by the rows home lists now. */
-export function createSharedSeenResults(rows: () => readonly HomeRow[]): SeenResultsRecord {
-	const write = createReadMarkWriter();
-	return createSeenResults(localStorage, Date.now, document, (key) =>
-		write(readMarkTargetOf(rows(), key)),
+export function createSharedSeenResults(rows: () => readonly HomeRow[]): SharedSeenResults {
+	const marks = createReadMarkWriter();
+	const record = createSeenResults(localStorage, Date.now, document, (key) =>
+		marks.write(readMarkTargetOf(rows(), key)),
 	);
+	return {
+		...record,
+		readMarks() {
+			const seen = record.current();
+			for (const view of rows()) {
+				const key = cardKey(view);
+				const target = readMarkTarget(view);
+				if (key && target && view.activityAt !== undefined && seenResult(seen, key, view.activityAt))
+					marks.write(target);
+			}
+			return marks.sent();
+		},
+	};
 }

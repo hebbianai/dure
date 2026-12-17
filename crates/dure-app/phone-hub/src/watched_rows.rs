@@ -34,6 +34,7 @@
 //! newest committed row (`row_state::chat_activity_at`), the time the
 //! desktop dates them by.
 
+use crate::agent_read::{Marks, read_of};
 use crate::attention::Reading;
 use crate::layout::{LayoutState, ScreenRows};
 use crate::row_state;
@@ -476,19 +477,36 @@ impl WatchedRows {
         self.held().chats.retain(|agent, _| agents.contains(agent));
     }
 
+    /// The agents whose rows the hub may serve now: those of the readings
+    /// it holds and of the chat agents a feed told. The backend's marks of
+    /// them are what those rows say of how far they were read.
+    #[must_use]
+    pub fn agents(&self) -> Vec<String> {
+        let held = self.held();
+        let mut agents: BTreeSet<String> = held
+            .by_key
+            .values()
+            .map(|row| row.agent_id.clone())
+            .collect();
+        agents.extend(held.chats.keys().cloned());
+        agents.into_iter().collect()
+    }
+
     /// Gives each of this box's chat `rows` that `screen` does not hold its
     /// state and its activity time, with `states`, while a feed tells them:
     /// the state by the rule a Host's reading goes by, the time of its
     /// timeline's newest committed row that marks activity, and when recovery
     /// continues it. A chat agent's row carries no approval, as on the
-    /// desktop. Without a feed, or a row a feed did not tell, it is as the
-    /// hub keeps it.
+    /// desktop. With the backend's `marks`, it says how far it was read in
+    /// the count the feed told ([`read_of`]). Without a feed, or a row a
+    /// feed did not tell, it is as the hub keeps it.
     pub fn serve_chats(
         &self,
         rows: &mut [HubChatSession],
         screen: &ScreenRows,
         states: bool,
         recovery: &Recovery,
+        marks: Option<&Marks>,
     ) {
         if !states {
             return;
@@ -515,6 +533,7 @@ impl WatchedRows {
             presentation.held_prompts = None;
             presentation.activity_at = chat.activity_at_ms;
             presentation.continues_at_ms = recovery.continues_at_ms.get(&row.agent_id).copied();
+            presentation.read = marks.map(|marks| read_of(&chat.reading, &row.agent_id, marks));
         }
     }
 
@@ -570,9 +589,11 @@ impl WatchedRows {
     /// beside it and its last activity time, when the reading is of that
     /// generation by its own word too. Beside a state, `recovery` says
     /// whether recovery is moving its sign-out, counted from the readers'
-    /// first sight of it, and when recovery continues it. Without states, a
-    /// row whose reading holds no approval is left as it is. `screen` is
-    /// read with the layout the rows were presented by.
+    /// first sight of it, and when recovery continues it. With the backend's
+    /// `marks`, a row with a state says how far it was read in that
+    /// generation ([`read_of`]). Without states, a row whose reading holds
+    /// no approval is left as it is. `screen` is read with the layout the
+    /// rows were presented by.
     pub fn serve(
         &self,
         rows: &mut [HubCatalogEntry],
@@ -580,6 +601,7 @@ impl WatchedRows {
         now_ms: u64,
         states: bool,
         recovery: &Recovery,
+        marks: Option<&Marks>,
     ) {
         let held = self.held();
         for row in rows {
@@ -623,6 +645,14 @@ impl WatchedRows {
                     watched.activity_at_ms
                 };
             presentation.continues_at_ms = recovery.continues_at_ms.get(&watched.agent_id).copied();
+            // Only of the agent the row names, which the phone marks by.
+            let same_agent = presentation
+                .agent_id
+                .as_ref()
+                .is_none_or(|agent| *agent == watched.agent_id);
+            presentation.read = marks
+                .filter(|_| same_agent)
+                .map(|marks| read_of(&watched.reading, &watched.agent_id, marks));
         }
     }
 }

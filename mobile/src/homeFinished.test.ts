@@ -15,8 +15,16 @@ const native = vi.hoisted(() => ({
 	hubConversationTranscript: vi.fn(),
 	attachHubSession: vi.fn(),
 	hubAgentChatTimeline: vi.fn(() => new Promise(() => {})),
+	// Outside the app shell no native command answers (`sharedReadMarks.ts`
+	// calls one directly).
+	invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => {
+		throw new Error("no native shell");
+	}),
 }));
 vi.mock("./ipc", () => ({ ipc: native }));
+vi.mock("@tauri-apps/api/core", () => ({
+	invoke: (command: string, args?: unknown) => native.invoke(command, args),
+}));
 
 import { startApp } from "./app";
 import { renderHomeScreen, type CensusModel } from "./censusView";
@@ -26,6 +34,7 @@ import {
 	homeRows,
 	RECENTLY_FINISHED_LIMIT,
 	RECENTLY_FINISHED_WINDOW_MS,
+	readMarkKey,
 	recentlyFinished,
 } from "./homeProjection";
 import { t } from "./i18n";
@@ -196,6 +205,42 @@ describe("recentlyFinished", () => {
 		const key = JSON.stringify(["qa-hub", "this-laptop", "qa", "done"]);
 		const rows = homeRows(model([read(4, 3)]), now).rows;
 		expect(ids(recentlyFinished(rows, now, new Map([[key, now]])))).toEqual([]);
+	});
+
+	it("goes by the mark alone where the computer takes marks, raised by what this phone sent", () => {
+		const marked = (turns: number, readThrough?: number) =>
+			session("done", "waiting", {
+				mark_read: true,
+				presentation: {
+					agentId: "agent-done",
+					read: {
+						terminalEpoch: "epoch-done",
+						turns,
+						...(readThrough === undefined ? {} : { readThrough }),
+					},
+				},
+			});
+		const rows = (row: HubProbeSession) => homeRows(model([row]), now).rows;
+		const key = JSON.stringify(["qa-hub", "this-laptop", "qa", "done"]);
+		const seenNow = new Map([[key, now]]);
+		const sent = (count: string, readThrough: number) =>
+			new Map([[readMarkKey("qa-hub", "agent-done", count), readThrough]]);
+
+		// A turn nobody read is a card, whatever this phone's clock recorded.
+		expect(ids(recentlyFinished(rows(marked(4, 3)), now, seenNow))).toEqual(["done"]);
+		// Read here: the mark this phone sent counts before the next catalog.
+		expect(
+			ids(recentlyFinished(rows(marked(4, 3)), now, new Map(), sent("epoch-done", 4))),
+		).toEqual([]);
+		expect(
+			ids(recentlyFinished(rows(marked(4, 3)), now, new Map(), sent("epoch-before", 9))),
+		).toEqual(["done"]);
+		expect(
+			ids(recentlyFinished(rows(marked(4)), now, new Map(), sent("epoch-done", 4))),
+		).toEqual([]);
+		// Nobody marked this count: the phone's own record decides.
+		expect(ids(recentlyFinished(rows(marked(4)), now, seenNow))).toEqual([]);
+		expect(ids(recentlyFinished(rows(marked(4)), now))).toEqual(["done"]);
 	});
 });
 
@@ -573,6 +618,94 @@ describe("Recently finished in the app", () => {
 		await vi.advanceTimersByTimeAsync(2_100);
 		await settle();
 		expect(card()).not.toBeNull();
+	});
+
+	it("on a computer that takes marks, a result watched landing stays read and reaches the computer", async () => {
+		const chatAgent = (turns: number, readThrough: number, activityAt: number) =>
+			session("done", "waiting", {
+				agent_chat: true,
+				mark_read: true,
+				presentation: {
+					activityAt,
+					read: { terminalEpoch: "chat-done:timeline-1", turns, readThrough },
+				},
+			});
+		native.invoke.mockImplementation(async (command: string, args?: unknown) => {
+			if (command !== "hub_mark_agent_read") throw new Error("no native shell");
+			const { input } = args as { input: { readThrough: number } };
+			return { applied: true, readThrough: input.readThrough, code: null };
+		});
+		const marked = (readThrough: number) =>
+			expect(native.invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+				id: "qa-hub",
+				input: { agentId: "done", terminalEpoch: "chat-done:timeline-1", readThrough },
+			});
+		native.hubOpen.mockResolvedValue(probe([chatAgent(1, 0, finishedAt)]));
+		dispose = startApp(root);
+		await settle();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__open')!.click();
+		await settle();
+		marked(1);
+		// The agent finishes another turn while the person watches it; the
+		// phone reads no catalog with the agent's screen up.
+		const openedAt = Date.now();
+		native.hubOpen.mockResolvedValue(probe([chatAgent(2, 1, openedAt + 5_000)]));
+		await vi.advanceTimersByTimeAsync(10_000);
+		await settle();
+		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)!.click();
+		await settle();
+		// Home reads the catalog: the turn they watched land is read, here and
+		// on the computer, though its mark still says one.
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+		marked(2);
+	});
+
+	it("on a computer that takes marks, a dismissed result leaves at once and stays read by its mark", async () => {
+		const marked = (turns: number, readThrough: number, activityAt = finishedAt) =>
+			session("done", "waiting", {
+				mark_read: true,
+				presentation: {
+					activityAt,
+					agentId: "agent-done",
+					read: { terminalEpoch: "epoch-done", turns, readThrough },
+				},
+			});
+		native.invoke.mockImplementation(async (command: string, args?: unknown) => {
+			if (command !== "hub_mark_agent_read") throw new Error("no native shell");
+			const { input } = args as { input: { readThrough: number } };
+			return { applied: true, readThrough: input.readThrough, code: null };
+		});
+		native.hubOpen.mockResolvedValue(probe([marked(2, 1)]));
+		dispose = startApp(root);
+		await settle();
+		expect(card()).not.toBeNull();
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__dismiss')!.click();
+		await vi.advanceTimersByTimeAsync(200);
+		expect(card()).toBeNull();
+		expect(native.invoke).toHaveBeenCalledWith("hub_mark_agent_read", {
+			id: "qa-hub",
+			input: { agentId: "agent-done", terminalEpoch: "epoch-done", readThrough: 2 },
+		});
+
+		// A catalog read before the computer took the mark still carries the
+		// old one: the card stays away.
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(root.querySelector('[data-session-id="done"]')).not.toBeNull();
+		expect(card()).toBeNull();
+
+		// The agent's next turn is a result again, until it is read anywhere.
+		native.hubOpen.mockResolvedValue(probe([marked(3, 2, Date.now())]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).not.toBeNull();
+		native.hubOpen.mockResolvedValue(probe([marked(3, 3, Date.now())]));
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		expect(card()).toBeNull();
 	});
 
 	it("keeps a chat agent's result dismissed with the app open away once its hub serves the row", async () => {

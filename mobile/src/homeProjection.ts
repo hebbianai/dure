@@ -187,6 +187,50 @@ export const RECENTLY_FINISHED_WINDOW_MS = 24 * 60 * 60 * 1000;
  */
 export type SeenResults = ReadonlyMap<string, number>;
 
+/**
+ * The read marks this phone sent its computers (`sharedReadMarks.ts`), by
+ * [`readMarkKey`]: the turn each reads through. They count before the
+ * computer's next catalog carries them, as a mark only rises.
+ */
+export type SentReadMarks = ReadonlyMap<string, number>;
+
+/** The agent a row's read mark is of: its own, or a chat-owned row's. */
+export function markedAgentId(view: HomeRow): string | undefined {
+	const source = view.row.source;
+	if (source.kind !== "hub") return undefined;
+	return view.agentId ?? (source.session.agent_chat ? source.session.session_id : undefined);
+}
+
+/** One agent's mark in one turn count on one computer. */
+export function readMarkKey(hubId: string, agentId: string, terminalEpoch: string): string {
+	return JSON.stringify([hubId, agentId, terminalEpoch]);
+}
+
+/**
+ * Whether the person is done with `view`'s result. Where its computer takes
+ * marks, its read mark says so, in turns, raised by what this phone `sent`:
+ * no clock plays a part (#2056). Where it takes none, or nobody marked the
+ * count it is in, the phone's own record does (`seen`), beside a mark it
+ * carries.
+ */
+function doneWith(
+	view: HomeRow,
+	key: string,
+	seen: SeenResults,
+	sent: SentReadMarks,
+): boolean {
+	const source = view.row.source;
+	const agentId = markedAgentId(view);
+	const read = view.read;
+	if (source.kind === "hub" && source.session.mark_read === true && read && agentId) {
+		const mine = sent.get(readMarkKey(source.hubId, agentId, read.terminalEpoch));
+		const known = Math.max(read.readThrough ?? -1, mine ?? -1);
+		const shared = resultRead(known < 0 ? read : { ...read, readThrough: known });
+		if (shared !== undefined) return shared;
+	}
+	return resultRead(read) === true || seenResult(seen, key, view.activityAt ?? 0);
+}
+
 /** Whether the person is done with the result whose turn ended at `turnAt`:
  * the agent's next turn ends later, and brings its card back. */
 export function seenResult(seen: SeenResults, key: string, turnAt: number): boolean {
@@ -303,15 +347,16 @@ function reportsToAgent(view: HomeRow): boolean {
  * Read across every group and filter, as Needs you is: a result in another
  * Space is still the result the person came for (`hasResultSince`). An
  * agent's result that another agent reads (`reportsToAgent`), or that the
- * person is done with, has no card: read on the computer, by its backend's
- * read mark (`resultRead`), or seen here (`seen`). An agent with no answer
- * yet shows none either. Only agents whose conversation the computer serves
+ * person is done with (`doneWith`), has no card: read anywhere, by its
+ * backend's read mark, or seen here. An agent with no answer yet shows none
+ * either. Only agents whose conversation the computer serves
  * (`conversation`) are listed: the answer is read from there.
  */
 export function recentlyFinished(
 	rows: readonly HomeRow[],
 	now: number,
 	seen: SeenResults = new Map(),
+	sent: SentReadMarks = new Map(),
 ): FinishedCard[] {
 	const cards: FinishedCard[] = [];
 	for (const view of rows) {
@@ -328,8 +373,7 @@ export function recentlyFinished(
 			continue;
 		const session = source.session;
 		const key = queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id);
-		if (resultRead(view.read) !== true && !seenResult(seen, key, view.activityAt))
-			cards.push({ view, source, key });
+		if (!doneWith(view, key, seen, sent)) cards.push({ view, source, key });
 	}
 	return cards
 		.sort(newestFirst((card) => card.view.activityAt))
@@ -666,7 +710,10 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 }
 
 export function projectHome(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests" | "seenResults">,
+	model: Pick<
+		CensusModel,
+		"census" | "hubs" | "layout" | "held" | "rests" | "seenResults" | "sentReadMarks"
+	>,
 	options: SpacesViewOptions,
 	now: number,
 ) {
@@ -711,6 +758,6 @@ export function projectHome(
 		hidden: universe.hidden,
 		needsYou: needsYou(universe.rows),
 		keyAsks: keyAskCards(model.hubs),
-		finished: recentlyFinished(universe.rows, now, model.seenResults),
+		finished: recentlyFinished(universe.rows, now, model.seenResults, model.sentReadMarks),
 	};
 }
