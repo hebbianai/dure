@@ -1,6 +1,6 @@
 //! What an Agent has, from this store: the Agents a person put under it, the
-//! Messages it has not read, and, seen from a folder, the Agents it belongs to.
-use dure_app::{AgentIdV1, DomainStoreErrorV1};
+//! Messages it has not read, and the Agent a claim on a checkout belongs to.
+use dure_app::{AgentIdV1, DomainStoreErrorV1, OperationIdV1};
 
 use crate::checkpoint_bindings::AUTHORITY_TABLES;
 use crate::error::{corrupt_identifier, map_sqlx, storage};
@@ -26,29 +26,33 @@ impl crate::SqliteDomainStore {
         .collect()
     }
 
-    /// The Agents whose workspace is exactly this folder, with the name each
-    /// is recorded under, the oldest first. Removed ones stay recorded, so the
-    /// caller reads what each runtime is now.
-    pub async fn agents_in_folder(
+    /// The Agent a claim on a checkout belongs to, with the name it is recorded
+    /// under: the one whose Run took the checkout under this operation, or the
+    /// one that a session's claim was handed to. `None` for any other claim,
+    /// such as a shell's. A removed Agent stays recorded, so the caller reads
+    /// what its runtime is now.
+    pub async fn agent_of_checkout_claim(
         &self,
-        folder: &str,
-    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+        claim_id: &OperationIdV1,
+    ) -> Result<Option<(AgentIdV1, String)>, DomainStoreErrorV1> {
         sqlx::query_as::<_, (String, String)>(
-            "SELECT agents.agent_id, agents.display_name FROM agents \
-             JOIN workspaces ON workspaces.workspace_id = agents.workspace_id \
-             WHERE workspaces.root_path = ?1 ORDER BY agents.created_at_ms, agents.agent_id",
+            "SELECT agent_id, display_name FROM agents \
+             WHERE agent_id = (SELECT json_extract(receipt_json, '$.plan.agentId') \
+                               FROM agent_spawn_receipts WHERE operation_id = ?1) \
+                OR checkout_owner_id = (SELECT owner_id FROM session_checkout_bindings \
+                                        WHERE registration_id = ?1) \
+             ORDER BY agent_id LIMIT 1",
         )
-        .bind(folder)
-        .fetch_all(&self.pool)
+        .bind(claim_id.as_str())
+        .fetch_optional(&self.pool)
         .await
-        .map_err(|error| map_sqlx("read_agents_in_folder", error))?
-        .into_iter()
+        .map_err(|error| map_sqlx("read_checkout_claim_agent", error))?
         .map(|(agent_id, name)| {
             AgentIdV1::new(agent_id)
                 .map(|agent_id| (agent_id, name))
-                .map_err(|error| corrupt_identifier("folder agent_id", error))
+                .map_err(|error| corrupt_identifier("checkout claim agent_id", error))
         })
-        .collect()
+        .transpose()
     }
 
     /// The Messages from people and agents this Agent has not read: those its

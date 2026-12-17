@@ -190,19 +190,26 @@ describe("dure storage", () => {
   });
 
   it.each([
-    [[["lead", true]], 0, "in use by lead (stopped); remove it with dure remove lead"],
-    [[["big plan", true]], 0, "in use by big plan (stopped); remove it with dure remove 'big plan'"],
+    [[["lead", true]], 0, "in use by lead (stopped); remove it with dure remove agent-lead --backend build"],
     [[["lead", false]], 0, "in use by lead"],
-    [[["lead", true], ["worker", true]], 0, "in use by lead (stopped), worker (stopped); remove each with dure remove"],
+    [[["lead", true], ["worker", true]], 0, "in use by lead (stopped), worker (stopped); " +
+      "remove them with dure remove agent-lead --backend build, dure remove agent-worker --backend build"],
     [[["lead", true], ["worker", false]], 0, "in use by lead (stopped), worker"],
+    // Another holder, such as a shell, would keep it in use.
     [[["lead", true]], 3, "in use by lead (stopped), 3 more"],
-    [[], 0, "in use"],
-  ])("says who has a worktree in use: %j", (agents, more, label) => {
+  ])("says who holds a worktree in use: %j and %i more", (agents, more, label) => {
     const held = structuredClone(inspected);
     held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
-      heldBy: { agents: agents.map(([name, stopped]) => ({ name, stopped })), more } });
-    const line = formatStorage(held).split("\n").find((one) => one.includes(".worktrees/running"));
+      heldBy: { agents: agents.map(([name, stopped]) => ({ agentId: `agent-${name}`, name, stopped })), more } });
+    const line = formatStorage(held, { backendId: "build" }).split("\n").find((one) => one.includes(".worktrees/running"));
     expect(line.slice(line.indexOf("in use"))).toBe(label);
+  });
+
+  it("names the backend that answered in the command", async () => {
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: [{ agentId: "agent-lead", name: "lead", stopped: true }], more: 0 } });
+    expect((await run([], backend(held))).text).toContain("remove it with dure remove agent-lead --backend local");
   });
 
   it("prints the backend's answer unchanged with --json", async () => {

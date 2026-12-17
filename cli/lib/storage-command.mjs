@@ -24,8 +24,9 @@ folders) of its main checkout and every linked worktree, largest first.
 --all lists every worktree. Measuring reads those folders, so it can take a
 while on a large host; nothing is measured in the background.
 
-A worktree in use names the agents that have it. A stopped agent keeps its worktree
-until dure remove AGENT removes it.
+A worktree in use names the agents that hold it and counts other holders, such as
+an open shell. A stopped agent holds its worktree until it is removed; when only
+stopped agents hold one, the command that removes them is shown.
 
 A worktree Dure created for a Run is reclaimable when no session uses it, it
 has no uncommitted or untracked changes, Git has not locked it, its commits are
@@ -103,25 +104,32 @@ function checkoutLabel(storage, checkout) {
   return checkout.path.startsWith(root) && /^[\\/]./u.test(rest) ? rest.slice(1) : checkout.path;
 }
 
-/** Why a worktree stays. One in use says who has it, and what frees it once
- * everyone who has it was stopped. `heldBy` is absent when the backend
- * predates it or knows no agent there. */
+/** Why a worktree stays. One in use says who holds it. `heldBy` is absent when
+ * the backend predates it or knows no Agent there. */
 function holdLabel({ hold, heldBy }) {
   const label = HOLD_LABELS[hold] ?? hold;
-  if (hold !== "in_use" || !Array.isArray(heldBy?.agents) || heldBy.agents.length === 0) return label;
-  const { agents, more = 0 } = heldBy;
-  const names = agents.map(({ name, stopped }) => (stopped ? `${name} (stopped)` : name));
-  const holders = `${label} by ${[...names, ...(more > 0 ? [`${more} more`] : [])].join(", ")}`;
-  if (more > 0 || !agents.every(({ stopped }) => stopped)) return holders;
-  return agents.length === 1
-    ? `${holders}; remove it with ${dureCommandLine(["remove", agents[0].name])}`
-    : `${holders}; remove each with dure remove`;
+  if (!heldBy) return label;
+  const names = heldBy.agents.map(({ name, stopped }) => (stopped ? `${name} (stopped)` : name));
+  return `${label} by ${[...names, ...(heldBy.more > 0 ? [`${heldBy.more} more`] : [])].join(", ")}`;
 }
 
-function checkoutState(checkout) {
+/** What frees a worktree that only stopped Agents hold: the command that
+ * removes each by its exact ID on this backend. A name never decides a removal,
+ * which is permanent: the app could take it for another Agent. */
+function releaseCommands({ heldBy }, backendId) {
+  if (!heldBy || heldBy.more > 0 || !heldBy.agents.every(({ stopped }) => stopped)) return [];
+  return heldBy.agents.map(({ agentId }) => dureCommandLine(["remove", agentId, "--backend", backendId]));
+}
+
+function checkoutState(checkout, backendId) {
   if (checkout.main) return "";
   if (!checkout.reclaim) return "not created by Dure";
-  if (checkout.reclaim.hold) return holdLabel(checkout.reclaim);
+  if (checkout.reclaim.hold) {
+    const [first, ...others] = releaseCommands(checkout.reclaim, backendId);
+    if (!first) return holdLabel(checkout.reclaim);
+    return `${holdLabel(checkout.reclaim)}; ${others.length === 0 ? `remove it with ${first}`
+      : `remove them with ${[first, ...others].join(", ")}`}`;
+  }
   return `reclaimable · ${REASON_LABELS[checkout.reclaimReason] ?? "no session"}`;
 }
 
@@ -170,7 +178,7 @@ function volumeLines(result) {
   ];
 }
 
-function repositoryLines(repository, { all }) {
+function repositoryLines(repository, { all, backendId }) {
   const lines = [projectNames(repository)];
   if (!repository.storage) {
     lines.push(`  Not measured: ${repository.error.message} (${repository.error.code})`);
@@ -190,7 +198,7 @@ function repositoryLines(repository, { all }) {
   const labels = shown.map((checkout) => checkoutLabel(storage, checkout));
   const width = Math.max(0, ...labels.map((label) => label.length));
   shown.forEach((checkout, index) => {
-    const state = checkoutState(checkout);
+    const state = checkoutState(checkout, backendId);
     lines.push(
       `    ${formatBytes(checkout.buildOutputBytes).padStart(9)}  ${
         state ? labels[index].padEnd(width) : labels[index]
@@ -210,13 +218,14 @@ function repositoryLines(repository, { all }) {
   return lines;
 }
 
-export function formatStorage(result, { all = false } = {}) {
+/** `backendId` is the backend that answered, for the commands printed. */
+export function formatStorage(result, { all = false, backendId } = {}) {
   if (result.repositories.length === 0) {
     return "No projects are registered on this backend.";
   }
   const lines = [...volumeLines(result)];
   for (const repository of result.repositories) {
-    lines.push("", ...repositoryLines(repository, { all }));
+    lines.push("", ...repositoryLines(repository, { all, backendId }));
   }
   if (reclaimableWorktrees(result).length > 0) {
     lines.push("", "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)");
@@ -377,7 +386,7 @@ export async function runStorageCommand(
       ...(parsed.project ? { projectId: parsed.project } : {}),
     });
     if (parsed.action === "inspect") {
-      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, parsed));
+      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, { ...parsed, backendId: backend.profile.id }));
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);

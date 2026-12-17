@@ -1,6 +1,5 @@
 use super::agent_stake_tests::{remove, stop_and_keep};
 use super::child_result_delivery_tests::{register_child_project, spawn_registered_child};
-use super::native_session_lookup_tests::bind_native;
 use super::*;
 
 async fn storage_request(state: &Arc<ServiceState>, operation: &str, body: Value) -> Value {
@@ -154,10 +153,12 @@ async fn storage_is_inspected_per_repository_and_finished_worktrees_reclaimed_ov
     assert_eq!(repeated["result"]["outcomes"][0]["outcome"], "failed");
 }
 
-/// A worktree in use says who has it, and that a stopped Agent still does, so
-/// a person who wants the space back knows whom to remove (#2424).
+/// A worktree in use says who holds it, by the claims on it, and that a stopped
+/// Agent still does, so a person who wants the space back knows whom to remove
+/// (#2424). A holder that is no Agent is counted: removing the Agents alone
+/// would not free the worktree.
 #[tokio::test]
-async fn a_worktree_in_use_names_the_agents_that_have_it() {
+async fn a_worktree_in_use_names_the_agents_that_hold_it() {
     let (_root, mut state, _launcher, _prompt_deliverer) =
         fixture(vec![LaunchOutcome::Succeed]).await;
     make_fixture_mutation_authority(&mut state);
@@ -172,70 +173,57 @@ async fn a_worktree_in_use_names_the_agents_that_have_it() {
     .await;
     let lead = run.plan.agent_id.clone();
     let state = Arc::new(state);
-    let held = async || {
+    let inspect = async || {
         let inspected =
             storage_request(&state, "storage.inspect", json!({ "schemaVersion": 1 })).await;
         let checkouts = &inspected["result"]["repositories"][0]["storage"]["checkouts"];
         assert_eq!(checkouts[0]["reclaim"], Value::Null, "{inspected}");
         assert_eq!(checkouts[1]["reclaim"]["hold"], "in_use", "{inspected}");
-        checkouts[1]["reclaim"]["heldBy"].clone()
+        checkouts[1]["reclaim"].clone()
     };
-    assert_eq!(
-        held().await,
-        json!({ "agents": [{ "name": "lead", "stopped": false }], "more": 0 })
-    );
-
+    let held = async || inspect().await["heldBy"].clone();
+    let by_lead = |stopped: bool, more: u64| {
+        json!({
+            "agents": [{ "agentId": lead.as_str(), "name": "lead", "stopped": stopped }],
+            "more": more,
+        })
+    };
+    assert_eq!(held().await, by_lead(false, 0));
     stop_and_keep(&state, &lead).await;
-    assert_eq!(
-        held().await,
-        json!({ "agents": [{ "name": "lead", "stopped": true }], "more": 0 })
-    );
+    assert_eq!(held().await, by_lead(true, 0));
 
-    // More Agents in the same folder than one line names are counted.
+    // An Agent that works in the same folder without a claim holds nothing.
     let record = state.store.agent(&lead).await.unwrap().unwrap();
-    for index in 0..9 {
-        let agent_id = AgentIdV1::new(format!("agent-{index}")).unwrap();
-        state
-            .store
-            .upsert_agent(&dure_app::AgentRecordV1 {
-                agent_id: agent_id.clone(),
-                display_name: format!("helper-{index}"),
-                ..record.clone()
-            })
-            .await
-            .unwrap();
-        bind_native(&state, agent_id.clone(), agent_id.as_str(), "shared", None).await;
-        state
-            .store
-            .initialize_agent_runtime_selection(&AgentRuntimeSelectionV1 {
-                schema_version: 1,
-                agent_id,
-                provider_id: record.provider_id.clone(),
-                interaction_profile: AgentInteractionProfileV1::NativeCli,
-                execution_profile: AgentExecutionProfileV1::ProviderDefault,
-                permission_mode: ProviderPermissionModeV1::Default,
-                model: None,
-                effort: None,
-                revision: 1,
-                selected_by_operation_id: None,
-                updated_at_ms: 1,
-            })
-            .await
-            .unwrap();
-    }
-    let many = held().await;
-    assert_eq!(many["agents"].as_array().unwrap().len(), 8);
-    assert_eq!(many["more"], 2);
+    state
+        .store
+        .upsert_agent(&dure_app::AgentRecordV1 {
+            agent_id: AgentIdV1::new("agent-visitor").unwrap(),
+            display_name: "visitor".into(),
+            ..record
+        })
+        .await
+        .unwrap();
+    assert_eq!(held().await, by_lead(true, 0));
 
-    // A removed Agent has nothing any more.
-    remove(&state, &lead).await;
-    let others = held().await;
-    assert_eq!(others["more"], 1);
-    assert!(
-        others["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|agent| agent["name"] != "lead")
+    // A shell's claim, which no Agent has.
+    let checkout = std::path::PathBuf::from(
+        inspect().await["instance"]["canonicalPath"]
+            .as_str()
+            .unwrap(),
     );
+    let shell = OperationIdV1::new("shell-claim").unwrap();
+    let registration = dure_git_checkout::claim_git_checkout_registration(&checkout, &shell, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(held().await, by_lead(true, 1));
+
+    // A removed Agent is named no more, also while its claim is still there.
+    remove(&state, &lead).await;
+    assert_eq!(held().await, Value::Null);
+    dure_git_checkout::release_git_checkout_registration(
+        &registration,
+        &shell,
+        &OperationIdV1::new("shell-release").unwrap(),
+    )
+    .unwrap();
 }

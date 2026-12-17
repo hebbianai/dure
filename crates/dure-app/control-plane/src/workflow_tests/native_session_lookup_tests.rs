@@ -21,18 +21,6 @@ pub(super) async fn seed_native_agent(
     conversation: Option<&str>,
 ) {
     let agent_id = seed_agent(state, agent).await;
-    bind_native(state, agent_id, session, workspace, conversation).await;
-}
-
-/// Binds a recorded Agent to one terminal Session.
-pub(super) async fn bind_native(
-    state: &ServiceState,
-    agent_id: AgentIdV1,
-    session: &str,
-    workspace: &str,
-    conversation: Option<&str>,
-) {
-    let terminal_epoch = format!("terminal-{}", agent_id.as_str());
     state
         .store
         .upsert_agent_checkpoint_binding_authority(&AgentCheckpointBindingAuthorityV1 {
@@ -51,7 +39,7 @@ pub(super) async fn bind_native(
             runner_instance: "instance".into(),
             channel_epoch: "1".into(),
             host_instance_id: "host".into(),
-            terminal_epoch,
+            terminal_epoch: format!("terminal-{agent}"),
             updated_at_ms: 3,
         })
         .await
