@@ -19,6 +19,8 @@ mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
 mod conversation_summary;
+#[cfg(feature = "follow")]
+pub mod follow;
 #[cfg(feature = "hub")]
 pub mod hub;
 mod image_size;

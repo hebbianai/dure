@@ -3,6 +3,7 @@ import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import type { AgentRuntimeState } from "./agentRuntimeState";
 import {
   agentReadiness,
+  applyAnswerFrom,
   applyTranscriptAnswer,
   attentionNotice,
   approvalAnswerProblem,
@@ -502,6 +503,38 @@ describe("applyTranscriptAnswer", () => {
         code: "not_idle",
       }),
     ).toEqual({ kind: "wait", wait: "unknown" });
+  });
+});
+
+describe("applyAnswerFrom", () => {
+  const at = (offset: number) => cursor({ transcript: { offset, file: "file-1" } });
+  const shownAt = (offset: number) => shown(transcriptAnswer({ cursor: at(offset) }));
+  const more = (offset: number) =>
+    transcriptAnswer({
+      outcome: "appended",
+      entries: [{ role: "agent", text: "More." }],
+      history_complete: false,
+      cursor: at(offset),
+    });
+
+  it("joins an answer onto the read it continued, whatever else moved", () => {
+    const step = applyAnswerFrom(shownAt(100), more(180), { ...at(100), runtime_revision: 99 });
+    expect(step.kind).toBe("show");
+    if (step.kind === "show") expect(step.transcript.entries[step.transcript.entries.length - 1]?.text).toBe("More.");
+  });
+
+  it("reads again rather than joining onto a read it did not continue", () => {
+    expect(applyAnswerFrom(shownAt(300), more(180), at(100))).toEqual({ kind: "read" });
+    expect(
+      applyAnswerFrom(shownAt(100), transcriptAnswer({ outcome: "unchanged", entries: [] }), at(40)),
+    ).toEqual({ kind: "read" });
+    expect(
+      applyAnswerFrom(shownAt(100), more(180), { ...at(100), transcript: { offset: 100, file: "file-2" } }),
+    ).toEqual({ kind: "read" });
+  });
+
+  it("shows a whole answer over whatever was read before", () => {
+    expect(applyAnswerFrom(shownAt(300), transcriptAnswer({ cursor: at(20) }), at(100)).kind).toBe("show");
   });
 });
 

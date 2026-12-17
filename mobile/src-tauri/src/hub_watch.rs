@@ -17,6 +17,10 @@
 //! ends on its own (the computer stopped serving it, the network dropped, the
 //! read timed out) says `ended` last, and the chat keeps asking on its
 //! interval.
+//!
+//! A server's followed transcript (`server_follow.rs`) is held in the same
+//! registry and stopped the same way, by interrupting its exec channel, so
+//! every watch this phone holds stops through `hub_unwatch`.
 
 use crate::hub_client;
 use crate::hub_conversation::{self, AgentChatTarget, HubStream, SessionInput};
@@ -43,30 +47,39 @@ pub enum WatchNotice {
     Ended,
 }
 
-/// The open watches, each with the socket that stops it.
+/// What stops one open watch: true once it was stopped.
+pub type StopWatch = Box<dyn FnOnce() -> bool + Send>;
+
+/// A computer's watch stops by shutting its socket down.
+fn stop_socket(socket: TcpStream) -> StopWatch {
+    Box::new(move || socket.shutdown(Shutdown::Both).is_ok())
+}
+
+/// The open watches, each with what stops it.
 #[derive(Default)]
 pub struct HubWatches {
     last: AtomicU64,
-    open: Mutex<HashMap<u64, TcpStream>>,
+    open: Mutex<HashMap<u64, StopWatch>>,
 }
 
 impl HubWatches {
-    fn open(&self, socket: TcpStream) -> u64 {
+    /// Hold a watch that `stop` stops; the id `hub_unwatch` names it by.
+    pub fn open(&self, stop: StopWatch) -> u64 {
         let id = self.last.fetch_add(1, Ordering::AcqRel) + 1;
         self.open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(id, socket);
+            .insert(id, stop);
         id
     }
 
     /// Stop a watch. False when it already ended.
     pub fn stop(&self, id: u64) -> bool {
-        let socket = self.forget(id);
-        socket.is_some_and(|socket| socket.shutdown(Shutdown::Both).is_ok())
+        self.forget(id).is_some_and(|stop| stop())
     }
 
-    fn forget(&self, id: u64) -> Option<TcpStream> {
+    /// Let go of a watch that ended on its own.
+    pub fn forget(&self, id: u64) -> Option<StopWatch> {
         self.open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -128,7 +141,7 @@ async fn watch(
                 error.to_string(),
             ))
         })?;
-        let watch_id = handle.state::<HubWatches>().open(socket);
+        let watch_id = handle.state::<HubWatches>().open(stop_socket(socket));
         std::thread::spawn(move || {
             relay(&mut stream, read, |notice| channel.send(notice).is_ok());
             handle.state::<HubWatches>().forget(watch_id);
@@ -289,7 +302,7 @@ mod tests {
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .expect("timeout");
         let watches = HubWatches::default();
-        let id = watches.open(phone);
+        let id = watches.open(stop_socket(phone));
         assert!(watches.stop(id));
         assert!(!watches.stop(id), "already stopped");
         let mut buffer = [0_u8; 1];

@@ -2,6 +2,7 @@ import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
 import { agentPromptCommands } from "./agentPromptCommands";
+import { watchCommands } from "./watchCommands";
 import { invoke } from "./invokeCommand";
 import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
@@ -705,25 +706,6 @@ export type DeviceIdentityStatus = {
 /** 어느 용도의 키인지. 서버가 강제 명령을 쓰면 둘을 따로 등록해야 한다. */
 export type KeyRole = "attach" | "list";
 
-/**
- * Open one watch stream on the computer: resolves once the computer took the
- * request, with the function that stops it; fails when the computer was not
- * reached.
- */
-async function hubWatch(
-  command: "hub_agent_chat_watch" | "hub_conversation_watch",
-  hubId: string,
-  input: AgentChatTarget | ConversationSession,
-  onNotice: (notice: WatchNotice) => void,
-): Promise<() => void> {
-  const channel = new Channel<WatchNotice>();
-  channel.onmessage = onNotice;
-  const watchId = await invoke<number>(command, { id: hubId, input, channel });
-  return () => {
-    void invoke<boolean>("hub_unwatch", { watchId }).catch(() => {});
-  };
-}
-
 export const ipc = {
   listServers: () => invoke<ServerListing>("list_servers"),
   /**
@@ -989,27 +971,6 @@ export const ipc = {
     }),
 
   /**
-   * Be told when a chat-owned agent's conversation changes
-   * (`AgentChatWatchV1`), while its chat is shown. Asked only where the row
-   * carries `chat_watch`. Resolves once the computer took the watch,
-   * with the function that stops it; fails when the computer was not reached.
-   */
-  hubAgentChatWatch: (hubId: string, target: AgentChatTarget, onNotice: (notice: WatchNotice) => void) =>
-    hubWatch("hub_agent_chat_watch", hubId, target, onNotice),
-
-  /**
-   * Be told when a terminal agent's transcript grows (`ConversationWatchV1`),
-   * while its chat is shown and it works; each notice reads what was
-   * appended. Asked only where the row carries `chat_watch`. Resolves and
-   * fails as `hubAgentChatWatch` does.
-   */
-  hubConversationWatch: (
-    hubId: string,
-    session: ConversationSession,
-    onNotice: (notice: WatchNotice) => void,
-  ) => hubWatch("hub_conversation_watch", hubId, session, onNotice),
-
-  /**
    * Send, interrupt or answer on a chat-owned agent. An error means nothing
    * reached the computer; once the request is out, a lost answer is the state
    * `unknown`.
@@ -1029,6 +990,7 @@ export const ipc = {
     invoke<BackgroundWorkAnswer>("hub_agent_background_work", { id: hubId, input: session }),
 
   ...agentPromptCommands,
+  ...watchCommands,
 
   /**
    * The newest messages of an agent session on a server, asked of the server

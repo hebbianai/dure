@@ -93,6 +93,7 @@ function backgroundWork(work: "few" | "many"): BackgroundWorkAnswer {
 			shells: count("shell"),
 			monitors: count("monitor"),
 		},
+		now_unix_ms: now,
 	};
 }
 

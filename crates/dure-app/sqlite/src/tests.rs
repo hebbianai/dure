@@ -6,7 +6,7 @@ use dure_app::{
     DomainStore, DomainStoreErrorV1, OperationEventBodyV1, OperationEventIdV1, OperationEventV1,
     OperationIdV1, OperationReceiptStateV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ReviewIdV1,
     ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    RuntimeKindIdV1, SessionBindingRecordV1, SshHostIdV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection, SqliteConnection};
@@ -73,6 +73,7 @@ fn binding(generation: i64) -> SessionBindingRecordV1 {
 fn review_target() -> ReviewTargetRecordV1 {
     ReviewTargetRecordV1 {
         review_id: ReviewIdV1::new("review-1").unwrap(),
+        ssh_host_id: None,
         worktree_path: "/workspace/project/.worktrees/agent-1".into(),
         worktree_git_dir: "/workspace/project/.git/worktrees/agent-1".into(),
         base_ref: "origin/main".into(),
@@ -88,6 +89,15 @@ fn review_target_at(review_id: &str, created_at_ms: i64) -> ReviewTargetRecordV1
     let mut target = review_target();
     target.review_id = ReviewIdV1::new(review_id).unwrap();
     target.created_at_ms = created_at_ms;
+    target
+}
+
+/// A review of a worktree on the app SSH Host `host-a`.
+fn host_review_target_at(review_id: &str, created_at_ms: i64) -> ReviewTargetRecordV1 {
+    let mut target = review_target_at(review_id, created_at_ms);
+    target.ssh_host_id = Some(SshHostIdV1::new("host-a").unwrap());
+    target.worktree_path = "/home/dev/project".into();
+    target.worktree_git_dir = "/home/dev/project/.git".into();
     target
 }
 
@@ -994,6 +1004,86 @@ async fn review_target_sweep_deletes_only_old_inactive_records_beyond_the_cap() 
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn review_target_captured_on_a_host_keeps_its_host_and_its_retention() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = SqliteDomainStore::open(database_path(&temp_dir))
+        .await
+        .unwrap();
+    let open = host_review_target_at("review-host-open", 10);
+    let closed = host_review_target_at("review-host-closed", 20);
+    let local = review_target_at("review-local-closed", 30);
+    for target in [&open, &closed, &local] {
+        store.create_review_target(target).await.unwrap();
+    }
+    assert_eq!(
+        store.review_target(&open.review_id).await.unwrap(),
+        Some(open.clone())
+    );
+
+    // Where a review was captured is part of its immutable identity.
+    let mut here = open.clone();
+    here.ssh_host_id = None;
+    assert!(matches!(
+        store.create_review_target(&here).await,
+        Err(DomainStoreErrorV1::IdentityConflict {
+            entity: "review_target",
+            ..
+        })
+    ));
+
+    let receipt = store
+        .reconcile_review_target_roots(&roots(&["review-host-open"], 100), &retention_policy(20, 1))
+        .await
+        .unwrap();
+    assert_eq!(receipt.active_targets, 1);
+    assert_eq!(receipt.deleted_targets, 1);
+    assert_eq!(
+        store.review_target(&open.review_id).await.unwrap(),
+        Some(open)
+    );
+    assert_eq!(store.review_target(&closed.review_id).await.unwrap(), None);
+    assert!(
+        store
+            .review_target(&local.review_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn schema_eighty_reads_its_reviews_as_this_computers_and_takes_host_reviews() {
+    let temp_dir = TempDir::new().unwrap();
+    let path = database_path(&temp_dir);
+    let store = SqliteDomainStore::open(&path).await.unwrap();
+    let local = review_target_at("review-before", 40);
+    store.create_review_target(&local).await.unwrap();
+    for statement in [
+        "ALTER TABLE review_targets DROP COLUMN ssh_host_id",
+        "UPDATE store_metadata SET schema_version = 80",
+    ] {
+        sqlx::query(statement).execute(&store.pool).await.unwrap();
+    }
+    store.close().await;
+
+    let migrated = SqliteDomainStore::open(&path).await.unwrap();
+    assert_eq!(
+        migrated.schema_info().schema_version,
+        CURRENT_STORE_SCHEMA_VERSION
+    );
+    assert_eq!(
+        migrated.review_target(&local.review_id).await.unwrap(),
+        Some(local)
+    );
+    let on_host = host_review_target_at("review-after", 50);
+    migrated.create_review_target(&on_host).await.unwrap();
+    assert_eq!(
+        migrated.review_target(&on_host.review_id).await.unwrap(),
+        Some(on_host)
     );
 }
 

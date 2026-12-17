@@ -52,6 +52,7 @@ mod backend_profile;
 mod domain_id;
 mod git_checkout;
 mod input_origin;
+mod ssh_host_id;
 
 pub use backend_profile::{valid_backend_profile_id, valid_ssh_host, valid_ssh_user};
 pub use domain_id::{DomainIdErrorV1, OperationIdV1, validate_domain_id};
@@ -67,3 +68,4 @@ pub use git_checkout::{
     MAX_GIT_CHECKOUT_USE_PATH_BYTES_V1, MAX_GIT_CHECKOUT_USE_REVISION_V1,
 };
 pub use input_origin::{AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1};
+pub use ssh_host_id::{SshHostIdV1, valid_app_ssh_host_id};

@@ -445,14 +445,13 @@ export async function recoverExitedManagedConversationPane(
 		const agent = useStore.getState().agents.find(
 			(candidate) => candidate.id === input.agentId,
 		);
-		if (agent?.runtimeBinding?.source === "ssh" && !agent.runtimeBinding.stopFence) {
-			// A create interrupted by login still owns its original Agent/key.
-			// This explicit action resumes it; a pane mount never creates it.
-			const { ensureRemoteManagedAgentRuntime } = await import(
-				"@/lib/sessions/launch/remoteManagedAgentRuntime"
-			);
+		const { managedAgentAwaitsFirstStart, startManagedAgentFirstSession } =
+			await import("@/lib/sessions/launch/managedAgentFirstStart");
+		if (agent && managedAgentAwaitsFirstStart(agent)) {
+			// A start that never reached the Host (a failed preflight, a login
+			// it waited for) still owns its original Agent and create key.
 			lease?.checkpoint();
-			await ensureRemoteManagedAgentRuntime(agent, MANAGED_BOOTSTRAP_GEOMETRY);
+			await startManagedAgentFirstSession(agent.id);
 			return null;
 		}
 		const { startFreshManagedAgentPane } = await import(

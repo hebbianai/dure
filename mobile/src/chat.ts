@@ -359,6 +359,35 @@ export function applyTranscriptAnswer(
   }
 }
 
+/** The same read of the same transcript: where one ended is where the other did. */
+function sameRead(left: ConversationCursor | undefined, right: ConversationCursor | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.terminal_epoch === right.terminal_epoch &&
+    left.conversation_id === right.conversation_id &&
+    left.transcript?.offset === right.transcript?.offset &&
+    left.transcript?.file === right.transcript?.file
+  );
+}
+
+/**
+ * An answer read on from the cursor `from` (#2006), onto what is shown. A
+ * whole answer shows whatever was read before. One that continues a read
+ * (`appended`, `unchanged`) shows only onto the read it continued: while a
+ * server's stream of answers and the chat's own reads both move the cursor,
+ * an answer to an older one would join its entries in the wrong place, so the
+ * chat reads again instead (`read`).
+ */
+export function applyAnswerFrom(
+  previous: ChatTranscript | undefined,
+  answer: ConversationTranscriptAnswer,
+  from: ConversationCursor | undefined,
+): TranscriptStep | { readonly kind: "read" } {
+  const continues = answer.outcome === "appended" || answer.outcome === "unchanged";
+  if (continues && !sameRead(previous?.cursor, from)) return { kind: "read" };
+  return applyTranscriptAnswer(previous, answer);
+}
+
 /**
  * Silent closes in a row before the chat suggests updating the computer.
  *

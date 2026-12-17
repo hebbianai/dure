@@ -46,7 +46,6 @@ use super::attached_pictures::AttachedPictures;
 use super::host::{InboxWakes, LocalBox, RecordedConversations};
 use super::record_images::{RecordImages, RecordKey};
 use super::session_route::{ROUTES_FILES, route_files};
-use super::watch::Changes;
 use super::watched_rows;
 use dure_agent_transcripts::TranscriptLocations;
 use dure_hub_conversation::paste::NotRouted;
@@ -64,6 +63,7 @@ use dure_hub_protocol::conversation::{
     HubConversationTranscriptResult, InboxMessage, MAX_TRANSCRIPT_BYTES, normalize_agent_prompt,
 };
 use dure_hub_protocol::prompt_image::normalize_text_beside_images;
+use dure_hub_protocol::watch::Changes;
 // How an item ended, apart from the phone answer's own `BackgroundWorkOutcome`.
 use dure_provider_profile::background_work::{
     BackgroundWorkItem, BackgroundWorkKind, BackgroundWorkList,
@@ -351,9 +351,14 @@ pub fn answer_background_work(
     }
 }
 
-/// The desktop's list in the phone's wire shape.
+/// The desktop's list in the phone's wire shape, with the desktop's clock
+/// as it answers (`now_unix_ms`), the clock the provider's records date the
+/// items by.
 #[must_use]
-pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkResult {
+pub fn hub_background_work(
+    list: BackgroundWorkList,
+    now_unix_ms: u64,
+) -> HubAgentBackgroundWorkResult {
     let wire = |items: Vec<BackgroundWorkItem>| items.into_iter().map(hub_item).collect();
     HubAgentBackgroundWorkResult::listed(
         wire(list.items),
@@ -365,6 +370,7 @@ pub fn hub_background_work(list: BackgroundWorkList) -> HubAgentBackgroundWorkRe
             monitors: list.counts.monitors,
         },
         list.truncated,
+        now_unix_ms,
     )
 }
 
@@ -1182,7 +1188,7 @@ impl ConversationSink for LocalConversations {
 
     fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {
         match Self::background_work(self, &request.workspace_id, &request.session_id) {
-            Ok(list) => hub_background_work(list),
+            Ok(list) => hub_background_work(list, watched_rows::wall_clock()),
             Err((code, detail)) => HubAgentBackgroundWorkResult::refused(code, detail),
         }
     }
@@ -1400,7 +1406,7 @@ mod tests {
 
         fn background_work(&self, request: SessionRequest) -> HubAgentBackgroundWorkResult {
             self.background.lock().unwrap().push(request);
-            hub_background_work(shell_list())
+            hub_background_work(shell_list(), NOW)
         }
 
         fn approval_answer(&self, request: ApprovalAnswerRequest) -> HubAgentPromptResult {
@@ -1641,9 +1647,10 @@ mod tests {
 
     #[test]
     fn the_list_crosses_as_its_wire_shape() {
-        let result = hub_background_work(shell_list());
+        let result = hub_background_work(shell_list(), NOW);
         assert_eq!(result.outcome, BackgroundWorkOutcome::Listed);
         assert_eq!(result.counts.shells, 1);
+        assert_eq!(result.now_unix_ms, Some(NOW));
         assert_eq!(
             result.items,
             vec![HubBackgroundWorkItem {
@@ -1677,7 +1684,7 @@ mod tests {
                 ended_unix_ms: 1_793_600_090_000,
             }),
         }];
-        let result = hub_background_work(list);
+        let result = hub_background_work(list, NOW);
         assert_eq!(
             result.items[0].last_activity_unix_ms,
             Some(1_793_600_060_000)
@@ -1941,6 +1948,9 @@ mod tests {
             &SessionLifecycle::Ready
         ));
     }
+
+    /// The desktop's clock as it answers.
+    const NOW: u64 = 1_793_600_120_000;
 
     fn shell_list() -> BackgroundWorkList {
         BackgroundWorkList {

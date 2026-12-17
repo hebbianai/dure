@@ -11,12 +11,12 @@ use dure_hub_protocol::conversation::{
     AgentPromptState, HubAgentPromptResult, HubConversationImageResult,
     HubConversationTranscriptResult,
 };
+use dure_hub_protocol::watch::Changes;
 use dure_phone_hub::conversation::{
     ApprovalAnswerRequest, ConversationSink, ImageRequest, PromptRequest, Refusal, SessionRequest,
     TranscriptRequest,
 };
 use dure_phone_hub::host::{LocalBox, RecordedConversations};
-use dure_phone_hub::watch::Changes;
 use hmux_client::{
     CatalogCensusWorker, ClientError, LocalSessionCatalog, SessionDescriptor,
     list_local_sessions_isolated,
