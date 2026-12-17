@@ -18,7 +18,9 @@ import {
 } from "@/components/agents/useNativeAgentChatState";
 import { useNativeAgentTranscriptPage } from "@/components/agents/useNativeAgentTranscriptPage";
 import { PanelStatus } from "@/components/common/PanelStatus";
+import { useRunningConversationPeers } from "@/components/sessions/useRunningConversationPeers";
 import { Button } from "@/components/ui/button";
+import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -29,6 +31,7 @@ import {
 } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import { formatRelativeAge } from "@/lib/ui/relativeAge";
+import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import type { Agent } from "@/types";
 
@@ -268,9 +271,37 @@ function WorkQuietLine({
 
 /** The session ended, and when the agent was last active. The way back is
  * the detail's own large window action, where its pane offers to recover the
- * conversation. */
+ * conversation. While another running Agent holds the conversation, as one
+ * that `dure runs resume --conversation` started does, the line names that
+ * Agent instead and selects it here, as the agent's pane shows it (#1371). */
 function WorkEndedSession({ agent }: { agent: Agent }) {
 	const activityAt = useAgentActivityAt(agent);
+	const continuing = useRunningConversationPeers(agent.id)[0];
+	const select = useWorkViewStore((state) => state.select);
+	if (continuing) {
+		const name = agentDisplayName(continuing);
+		return (
+			<WorkQuietLine slot="work-continued-session">
+				<span className="min-w-0">
+					{t("terminal.recovery.continuesBody", { name })}
+				</span>
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					// The line's own size: the action reads as part of it. A long
+					// name truncates here, as on the pane, so the sentence keeps
+					// the room to say it whole.
+					className="text-[1em]"
+					onClick={() => select(continuing.id)}
+				>
+					<span className="max-w-60 truncate">
+						{t("terminal.recovery.showAgent", { name })}
+					</span>
+				</Button>
+			</WorkQuietLine>
+		);
+	}
 	return (
 		<WorkQuietLine slot="work-ended-session">
 			<span>{t("work.conversation.ended")}</span>
