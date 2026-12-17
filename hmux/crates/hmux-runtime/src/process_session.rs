@@ -1481,7 +1481,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_descendant_its_adopter_never_reaps_does_not_hold_cleanup_open() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let fixture = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
                 "--exact",
@@ -1489,9 +1489,15 @@ mod tests {
                 "--nocapture",
             ])
             .env(ADOPTING_FIXTURE_ENV, "1")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "the isolated fixture failed: {status}");
+        let report = String::from_utf8_lossy(&fixture.stdout);
+        assert!(
+            fixture.status.success() && report.contains("1 passed"),
+            "the isolated fixture failed or did not run: {}\n{report}{}",
+            fixture.status,
+            String::from_utf8_lossy(&fixture.stderr)
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -1516,6 +1522,23 @@ mod tests {
             .terminate(None)
             .expect("termination must be observable");
 
+        // The leader's children move to their adopter once it has finished
+        // exiting, so wait for that before reading the descendant's parent.
+        let leader = libc::id_t::try_from(provider.leader).unwrap();
+        // SAFETY: siginfo_t is plain C data that waitid fills in; WNOWAIT
+        // waits for this direct child's exit and leaves it unreaped.
+        let mut exit = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    leader,
+                    &mut exit,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
         let stat = fs::read_to_string(format!("/proc/{descendant}/stat"))
             .expect("the adopted descendant stays unreaped");
         let parent = stat[stat.rfind(')').unwrap() + 2..]
