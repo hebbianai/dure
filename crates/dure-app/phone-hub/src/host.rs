@@ -17,7 +17,7 @@ use crate::session_file::PasteTarget;
 use dure_hub_protocol::prompt_image::PromptImageHeader;
 use dure_hub_protocol::session_file::SessionFileResult;
 use hmux_client::transport::{FrameWriter, TransportInterrupt};
-use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
+use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor, SessionFence};
 use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,6 +68,27 @@ pub trait LocalBox: Send + Sync {
     /// When process `process_id` started, on the wall clock provider records
     /// use. Unknown when this box cannot tell.
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
+
+    /// The conversations this box's host records for its agents, so a
+    /// session whose Host ended is still read (#844). A box whose host keeps
+    /// none serves no ended session's conversation, and its catalog offers
+    /// none (`HubCatalogEntry::last_conversation`).
+    fn recorded_conversations(&self) -> Option<&dyn RecordedConversations> {
+        None
+    }
+}
+
+/// The conversation each of this box's agents was on, as its host records
+/// it beside the agent's binding to an exact Host generation. The record
+/// outlives the Host: once a session ended, no Host reports its
+/// conversation, and this is where its last one is read from, read only.
+pub trait RecordedConversations: Send + Sync {
+    /// The provider conversation the host recorded for the one agent bound
+    /// to this exact Host `generation`: none when no one agent is, or its
+    /// record names none. An error, with why, when the records could not be
+    /// read within the host's own short deadline: then a person may ask
+    /// again.
+    fn recorded(&self, generation: &SessionFence) -> Result<Option<String>, String>;
 }
 
 /// The chat-owned agents this box lists (#562).

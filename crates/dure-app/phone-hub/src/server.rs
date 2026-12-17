@@ -1131,8 +1131,12 @@ impl CatalogSource for LocalSessions {
                     catalog.sessions = sessions
                         .iter()
                         .map(|descriptor| {
-                            let mut entry =
-                                catalog::entry_from(descriptor, &self.box_id, &self.box_label);
+                            let mut entry = catalog::entry_from(
+                                descriptor,
+                                &self.box_id,
+                                &self.box_label,
+                                self.local.recorded_conversations(),
+                            );
                             shown.present(&mut entry);
                             entry
                         })

@@ -16,6 +16,7 @@ import {
   CONVERSATION_DEFAULT_VIEW,
   defaultSessionView,
   offersServerChat,
+  opensChatOnly,
   promptAdmission,
   refreshMark,
   sendsNow,
@@ -134,6 +135,19 @@ describe("offersServerChat", () => {
       const capabilities = agent().capabilities.filter((capability) => capability !== missing);
       expect(offersServerChat(agent({ capabilities }))).toBe(false);
     }
+  });
+});
+
+describe("opensChatOnly", () => {
+  it("opens a chat-owned agent and an ended agent whose computer reads its last conversation", () => {
+    expect(opensChatOnly({ ready: true, agent_chat: true })).toBe(true);
+    expect(opensChatOnly({ ready: false, last_conversation: true })).toBe(true);
+  });
+
+  it("attaches everything else: a running session, and an ended one on a computer that reads none", () => {
+    expect(opensChatOnly({ ready: true })).toBe(false);
+    expect(opensChatOnly({ ready: true, last_conversation: true })).toBe(false);
+    expect(opensChatOnly({ ready: false })).toBe(false);
   });
 });
 

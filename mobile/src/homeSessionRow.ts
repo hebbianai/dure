@@ -3,6 +3,7 @@ import { isMonoRowDetail, isMonoRowField } from "@/lib/spaces/rowInfoLine";
 import { visibleSpacesRowMetadata } from "@/lib/spaces/spacesViewProjection";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { agentPathText, managedText, recoveryText } from "./agentRowText";
+import { opensChatOnly } from "./chat";
 import iconBellOff from "./assets/icon-bell-off.svg";
 import iconLock from "./assets/icon-lock.svg";
 import { agentDot, element, glyph, loader } from "./dom";
@@ -182,8 +183,11 @@ export function renderHomeSessionRow(
 		item.classList.add("session-row--current");
 	} else if (!row.source.reachable) open.disabled = true;
 	else if (!row.source.session.ready) {
-		open.disabled = true;
 		item.classList.add("session-row--unattachable");
+		// An ended agent whose computer reads its last conversation opens on
+		// it, read only (#844); nothing else that is not ready opens.
+		if (opensChatOnly(row.source.session)) open.addEventListener("click", () => actions.open(row.source));
+		else open.disabled = true;
 	} else open.addEventListener("click", () => actions.open(row.source));
 	open.append(body);
 	const stats = element("span", "session-row__stats");

@@ -637,13 +637,12 @@ export interface HubProbeSession extends RemoteSession {
    * Hosts that predate it and for agents that take input only when idle.
    */
   prompt_while_working?: boolean;
-  /**
-   * The computer takes pictures with a prompt for this session
-   * (`AgentPromptV2`). Missing from older computers.
-   */
+  /** The computer takes pictures with a prompt for this session (`AgentPromptV2`). Missing from older computers. */
   prompt_images?: boolean;
   /** The computer saves a picture pasted into this session's terminal itself (`StageSessionFileV2`). */
   paste_images?: boolean;
+  /** The Host ended, and the computer reads the agent's last conversation, read only (#844): the row opens on it. */
+  last_conversation?: boolean;
   box_id: string;
   box_label: string;
 }

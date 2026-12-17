@@ -580,6 +580,39 @@ fn without_runtime_state_the_cursor_never_vouches_for_unchanged() {
     assert_eq!(result.outcome, TranscriptOutcome::Transcript);
 }
 
+/// An ended session is read from the conversation its host recorded: the
+/// whole transcript every time, with its last answer, and a cursor that
+/// names the ended generation and vouches for nothing.
+#[test]
+fn an_ended_session_reads_its_recorded_conversation_whole() {
+    let observed = ObservedAgent::ended("terminal-1", "codex", "conversation-9".into());
+    let first = answer(&observed, None, |provider, conversation, page| {
+        assert_eq!((provider, conversation), ("codex", "conversation-9"));
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(first.outcome, TranscriptOutcome::Transcript);
+    assert_eq!(first.provider.as_deref(), Some("codex"));
+    assert_eq!(first.conversation_id.as_deref(), Some("conversation-9"));
+    assert_eq!(first.final_response.as_deref(), Some("All green."));
+    assert_eq!(first.entries.len(), 2);
+    let cursor = first.cursor.clone().unwrap();
+    assert_eq!(cursor.terminal_epoch, "terminal-1");
+    assert_eq!(
+        (
+            cursor.turn_completed_count,
+            cursor.turn_open,
+            cursor.runtime_revision
+        ),
+        (0, false, 0)
+    );
+    let again = answer(&observed, first.cursor, |_, _, page| {
+        assert_eq!(page, ActivityPage::Newest);
+        Ok(transcript())
+    });
+    assert_eq!(again.outcome, TranscriptOutcome::Transcript);
+}
+
 #[test]
 fn an_agent_without_a_conversation_has_nothing_to_read() {
     let observed = ObservedAgent::from_host("terminal-1", None, None);
