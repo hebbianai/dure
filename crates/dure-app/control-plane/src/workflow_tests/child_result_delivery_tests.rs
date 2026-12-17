@@ -1862,7 +1862,7 @@ async fn old_news_is_no_news_either_once_an_unreachable_lead_is_back() {
     for back in [false, true, true] {
         if back {
             let _ = fs::remove_file(&lead);
-            deliveries.retry_now();
+            deliveries.minutes_later(31);
         }
         child_result_delivery::tick(&state, &mut deliveries)
             .await
@@ -2101,6 +2101,175 @@ async fn a_session_two_agents_ran_in_names_no_lead() {
         .await
         .unwrap();
     assert!(prompt_deliverer.requests().is_empty());
+}
+
+/// The coordinator's one Message about the child's first finished turn, or
+/// none while it waits.
+async fn hears_the_first_turn(
+    state: &ServiceState,
+    deliveries: &mut ChildResultDeliveries,
+    prompt_deliverer: &FakePromptDeliverer,
+) -> usize {
+    child_result_delivery::tick(state, deliveries)
+        .await
+        .unwrap();
+    prompt_deliverer.requests().len()
+}
+
+/// `gone` is what the Host reports of the lead's Session meanwhile.
+async fn a_lead_hears_its_children_once_it_runs_again(gone: Value) {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    let (_, session) = prepare_exact_session_run(&state).await;
+    let parent = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    // Without a report of its own, the fixture's Host says the Session runs.
+    fs::write(&parent, gone.to_string()).unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+
+    // The lead is brought back. Nothing asks for it: the commit announces it.
+    fs::remove_file(&parent).unwrap();
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+    assert_eq!(
+        prompt_deliverer.requests()[0].session.session_id,
+        session["sessionId"]
+    );
+}
+
+#[tokio::test]
+async fn a_lead_whose_session_exited_hears_its_children_once_it_runs_again() {
+    a_lead_hears_its_children_once_it_runs_again(exited_parent_session()).await;
+}
+
+#[tokio::test]
+async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_runs_again() {
+    let mut rebooted = exited_parent_session();
+    rebooted["lifecycle"] = json!("ready");
+    rebooted["health"] = json!("stale_transport");
+    a_lead_hears_its_children_once_it_runs_again(rebooted).await;
+}
+
+#[tokio::test]
+async fn a_lead_whose_host_missed_a_probe_hears_its_child_a_moment_later() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    let coordinator = manage_coordinator(&state).await;
+    prepare_exact_session_run(&state).await;
+    let lead = state
+        .hmux_identity
+        .discovery_root
+        .join(format!("session-{PARENT_SESSION}.json"));
+    let mut busy = exited_parent_session();
+    busy["lifecycle"] = json!("ready");
+    busy["health"] = json!("unprobed");
+    fs::write(&lead, busy.to_string()).unwrap();
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": coordinator.as_str() } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It stays silent for long, as after a reboot, and is brought back. The
+    // new Host misses a probe too, which starts the wait over.
+    for _ in 0..12 {
+        deliveries.minutes_later(31);
+        assert_eq!(
+            hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+            0
+        );
+    }
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It answers again. Nothing about its runtime changed, so nothing is
+    // announced: the next try has to come soon by itself.
+    fs::remove_file(&lead).unwrap();
+    deliveries.minutes_later(1);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_lead_this_backend_has_no_runtime_of_pauses_its_children_and_does_not_end_them() {
+    let (_root, state, _launcher, prompt_deliverer) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
+    prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_child_linked_to(
+        &state,
+        json!({ "parentAgent": { "agentId": "coordinator-1" } }),
+    )
+    .await;
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&child.plan.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+
+    // Another Agent's change is not this lead's.
+    let coordinator = manage_coordinator(&state).await;
+    crate::agent_runtime_changes::announce(&state, &child.plan.agent_id).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        1
+    );
 }
 
 /// A Chat lead in a long turn, with linked children.
@@ -3083,4 +3252,34 @@ async fn a_dropped_notice_waits_again(stop: StopFrom) {
         .unwrap();
     assert_eq!(lead.queue(&state).await, queue);
     assert_eq!(lead.provider.steered().len(), 1);
+}
+
+#[tokio::test]
+async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
+    let (_root, state, _launcher, _prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed, LaunchOutcome::Succeed],
+        Vec::new(),
+    )
+    .await;
+    let busy = BusyLead::start(&state, &["fix-1", "fix-2"]).await;
+    busy.provider.lack_steering();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    let approval = ("approval_required", Some("approval-1"));
+    busy.report(&state, 0, "working", approval, "0");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(busy.queue(&state).await.len(), 1);
+
+    // The person stops the lead, and answers the child. It finishes that
+    // turn and takes up the next.
+    busy.lead.stop(&state).await;
+    for (activity, turns) in [("waiting", "1"), ("working", "1")] {
+        busy.report(&state, 0, activity, ("none", None), turns);
+        deliveries.minutes_later(6);
+        child_result_delivery::tick(&state, &mut deliveries)
+            .await
+            .unwrap();
+    }
+    assert_eq!(busy.queue(&state).await, []);
 }

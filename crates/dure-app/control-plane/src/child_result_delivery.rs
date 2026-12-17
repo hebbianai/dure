@@ -31,6 +31,13 @@
 //! ([`host_reads`]), so a child costs no Hmux process of its own while the
 //! pass reads the same outcome.
 //!
+//! A lead that can't receive now pauses its children's results: they are not
+//! observed or sent until its runtime changes, which the commit announces
+//! ([`crate::agent_runtime_changes`]). They are never given up for it. A
+//! person or another agent may bring the lead back at any time. A child with
+//! a notice that still waits in the lead's queue is read on, so one that is
+//! out of date is withdrawn before the lead takes it.
+//!
 //! A parent that asks where its children stand (`agent_spawn.children`) is
 //! answered from the same reading ([`settlement`]), so waiting for a child
 //! and being told about it follow one rule.
@@ -50,6 +57,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::TryRecvError};
 use tokio::time::{Duration, MissedTickBehavior};
 
+use crate::agent_change_feed::{AgentChangeEvent, AgentChangeFeed};
 use crate::agent_conversation::{
     AgentConversationNotificationKindV1, AgentConversationNotificationV1,
 };
@@ -60,7 +68,10 @@ use crate::agent_conversation_outcome::{
 use crate::agent_final_response::{
     AgentInterface, AnswerSource, chat_answer, cut, inspect_terminal, terminal_source,
 };
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
+use crate::agent_inbox::{
+    AgentInbox, Away, Hearing, InboxMessage, InboxMessageIds, recipient_unavailable,
+};
+use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
 use crate::agent_spawn_parents::session_lead;
 use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
@@ -75,6 +86,9 @@ use host_reads::Due;
 const TICK: Duration = Duration::from_secs(5);
 const RETRY_BASE_MS: i64 = 5_000;
 const MAX_RETRY_MS: i64 = 5 * 60 * 1_000;
+/// How long a paused child waits before its lead is looked up again without
+/// an announced change, such as a Host that answers again.
+const PAUSE_RECHECK_MS: i64 = 30 * 60 * 1_000;
 /// A Run this old whose lead moved since is not caught up on: a turn it had
 /// finished, or its end, when this control plane first reads it is news no
 /// more. A request that still waits for someone always is.
@@ -114,6 +128,8 @@ pub(crate) struct ChildResultDeliveries {
     seen_links: usize,
     /// Which chat conversations changed since they were last read.
     changes: broadcast::Receiver<AgentConversationNotificationV1>,
+    /// Which Agents' runtime changed since the last pass.
+    lead_changes: AgentChangeFeed,
 }
 
 impl ChildResultDeliveries {
@@ -125,6 +141,29 @@ impl ChildResultDeliveries {
             children: BTreeMap::new(),
             seen_links: 0,
             changes: state.agent_conversations.notifications(),
+            lead_changes: state
+                .agent_runtime_changes
+                .feed_with_coalesce(Duration::ZERO),
+        }
+    }
+
+    /// Takes up every child that waits for a lead whose runtime changed.
+    fn resume_for_changed_leads(&mut self) {
+        let Some(event) = self.lead_changes.queued() else {
+            return;
+        };
+        for child in self.children.values_mut() {
+            let Some(lead) = &child.lead else {
+                continue;
+            };
+            if match &event {
+                AgentChangeEvent::Resync => true,
+                AgentChangeEvent::Changed(changed) => changed.contains(lead),
+            } {
+                child.retry_at_ms = 0;
+                // How long its earlier Host was silent says nothing of it now.
+                child.failures = 0;
+            }
         }
     }
 
@@ -140,11 +179,11 @@ impl ChildResultDeliveries {
         deliveries
     }
 
-    /// Lets every child that waits for its next try have it now.
+    /// Moves every child's next try `minutes` closer, as if they had passed.
     #[cfg(test)]
-    pub(crate) fn retry_now(&mut self) {
+    pub(crate) fn minutes_later(&mut self, minutes: i64) {
         for child in self.children.values_mut() {
-            child.retry_at_ms = 0;
+            child.retry_at_ms = child.retry_at_ms.saturating_sub(minutes * 60 * 1_000);
         }
     }
 
@@ -204,7 +243,7 @@ impl ChildResultDeliveries {
         state.child_hosts.hold(
             self.children
                 .values()
-                .filter(|child| !child.finished)
+                .filter(|child| !child.finished && !child.paused)
                 .filter_map(|child| {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
@@ -235,7 +274,12 @@ struct LinkedChild {
     waiting_in: Option<AgentInteractionSessionIdV1>,
     failures: u32,
     retry_at_ms: i64,
-    /// The child ended or the parent is gone: nothing more will be sent.
+    /// The Agent it last reported to, whose runtime change is worth a try;
+    /// none for a plain shell.
+    lead: Option<AgentIdV1>,
+    /// That lead couldn't receive: the child isn't observed meanwhile.
+    paused: bool,
+    /// The child ended and its parent heard: nothing more will be sent.
     finished: bool,
     /// The last reading of the child's chat conversation, kept until the
     /// conversation changes.
@@ -246,6 +290,23 @@ struct LinkedChild {
 }
 
 impl LinkedChild {
+    /// Leaves the child alone until its lead can receive again, or `until`.
+    /// What it reports by then is read anew.
+    fn pause(&mut self, until: i64) {
+        self.paused = true;
+        self.failures = 0;
+        self.retry_at_ms = until;
+        self.terminal = None;
+    }
+
+    /// Leaves the child alone for a lead whose Host didn't answer: a moment at
+    /// first, and up to [`PAUSE_RECHECK_MS`] while it stays silent.
+    fn pause_for_silent_lead(&mut self, now: i64) {
+        let failures = self.failures.saturating_add(1);
+        self.pause(now.saturating_add(retry_delay_ms(failures, PAUSE_RECHECK_MS)));
+        self.failures = failures;
+    }
+
     /// The parent was sent this outcome on its own.
     fn sent(&mut self, observed: &ObservedOutcome) {
         if observed.outcome == ChildOutcomeV1::TurnCompleted {
@@ -257,7 +318,7 @@ impl LinkedChild {
 
     fn back_off(&mut self, now: i64) {
         self.failures = self.failures.saturating_add(1);
-        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures));
+        self.retry_at_ms = now.saturating_add(retry_delay_ms(self.failures, MAX_RETRY_MS));
     }
 
     /// Takes in its part in its Chat parent's notice.
@@ -319,6 +380,7 @@ pub(crate) async fn tick(
     deliveries: &mut ChildResultDeliveries,
 ) -> Result<(), BackendDispatchError> {
     refresh_children(state, deliveries).await?;
+    deliveries.resume_for_changed_leads();
     deliveries.forget_changed_conversations();
     deliveries.forget_changed_terminals(state);
     let delivered = deliver_outcomes(state, deliveries).await;
@@ -334,15 +396,41 @@ async fn deliver_outcomes(
 ) -> Result<(), BackendDispatchError> {
     let now = now_ms().map_err(|_| BackendDispatchError::from("backend_clock_invalid"))?;
     let mut notices: BTreeMap<AgentInteractionSessionIdV1, ConversationNotices> = BTreeMap::new();
+    // The leads found unable to receive in this pass, and until when.
+    let mut away: BTreeMap<AgentIdV1, i64> = BTreeMap::new();
     for (operation_id, child) in &mut deliveries.children {
         if !child.finished && child.retry_at_ms <= now {
+            // A lead is looked at once for all its paused children, and while
+            // its runtime changes not at all: the change's end is announced.
+            if child.paused
+                && let Some(lead) = &child.lead
+            {
+                if !away.contains_key(lead) && changing(state, lead).await {
+                    away.insert(lead.clone(), now.saturating_add(PAUSE_RECHECK_MS));
+                }
+                if let Some(until) = away.get(lead) {
+                    child.retry_at_ms = *until;
+                    continue;
+                }
+            }
+            child.paused = false;
             match deliver_outcome(state, operation_id, child).await {
+                Ok(None) if child.paused => {}
                 Ok(None) => child.failures = 0,
                 Ok(Some(notice)) => notices
                     .entry(notice.conversation())
                     .or_default()
                     .add(operation_id, notice),
                 Err(_) => child.back_off(now),
+            }
+            // Only what its records say holds for the lead's other children:
+            // not a Host that missed one probe, nor the Session one Run named.
+            if child.paused
+                && child.failures == 0
+                && child.retry_at_ms != i64::MAX
+                && let Some(lead) = &child.lead
+            {
+                away.insert(lead.clone(), child.retry_at_ms);
             }
         }
         // What the queue did with a waiting notice is taken in either way.
@@ -448,10 +536,10 @@ async fn deliver_notices(
     crate::child_result_notices::update(state, &binding, updates).await
 }
 
-fn retry_delay_ms(failures: u32) -> i64 {
+fn retry_delay_ms(failures: u32, longest: i64) -> i64 {
     RETRY_BASE_MS
         .saturating_mul(1_i64 << failures.saturating_sub(1).min(16))
-        .min(MAX_RETRY_MS)
+        .min(longest)
 }
 
 async fn refresh_children(
@@ -491,6 +579,8 @@ async fn refresh_children(
             waiting_in: None,
             failures: 0,
             retry_at_ms: 0,
+            lead: None,
+            paused: false,
             finished: false,
             conversation: None,
             terminal: None,
@@ -607,10 +697,29 @@ async fn deliver_outcome(
         child.old_news = Some(observed.marker.clone());
     }
     let old_news = child.old_news.as_deref() == Some(observed.marker.as_str());
-    let Some(inbox) = AgentInbox::of(state, &recipient).await? else {
-        // The parent is gone; no later outcome can reach it.
-        child.finished = true;
-        return Ok(None);
+    child.lead = match &recipient {
+        ChildParent::Agent { agent_id, .. } => Some(agent_id.clone()),
+        ChildParent::Session(_) => None,
+    };
+    let reached = match &child.lead {
+        Some(lead) if changing(state, lead).await => Err(recipient_unavailable()),
+        _ => AgentInbox::of(state, &recipient).await,
+    };
+    let inbox = match reached {
+        Ok(Some(inbox)) => inbox,
+        // Removed, or a plain shell that exited.
+        Ok(None) => {
+            child.pause(i64::MAX);
+            return Ok(None);
+        }
+        Err(error) => {
+            match Away::of(&error).filter(|_| child.waiting_in.is_none()) {
+                Some(Away::Unavailable) => child.pause(now.saturating_add(PAUSE_RECHECK_MS)),
+                Some(Away::Silent) => child.pause_for_silent_lead(now),
+                None => return Err(error),
+            }
+            return Ok(None);
+        }
     };
     let final_response = answer.await;
     let (title, markdown) = result_message(
@@ -658,6 +767,19 @@ async fn deliver_outcome(
             }),
         },
     }))
+}
+
+/// Whether the Agent's runtime is changing or closed, by its records alone:
+/// looking it up would wait for that change, such as a removal's cleanup, and
+/// hold up every other lead's results.
+async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
+    match read_from(&state.store, agent_id).await {
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            transition.dormant_conversation().is_none()
+        }
+        Ok(AgentRuntimeObservedV1::Closed { .. }) => true,
+        _ => false,
+    }
 }
 
 /// Who hears of the child: the parent its Run recorded, or for a Session that
@@ -2027,6 +2149,8 @@ mod tests {
             waiting_in: None,
             failures: 0,
             retry_at_ms: 0,
+            lead: None,
+            paused: false,
             finished: false,
             conversation: Some(ConversationReading {
                 interaction_session_id: session(id),
@@ -2042,6 +2166,7 @@ mod tests {
                 .collect(),
             seen_links: 0,
             changes,
+            lead_changes: crate::agent_runtime_changes::topic().feed_with_coalesce(Duration::ZERO),
         };
         let change = |id: &str, kinds: Vec<AgentConversationNotificationKindV1>| {
             AgentConversationNotificationV1 {
@@ -2105,10 +2230,11 @@ mod tests {
 
     #[test]
     fn failed_deliveries_back_off_up_to_five_minutes() {
-        assert_eq!(retry_delay_ms(1), 5_000);
-        assert_eq!(retry_delay_ms(2), 10_000);
-        assert_eq!(retry_delay_ms(4), 40_000);
-        assert_eq!(retry_delay_ms(7), MAX_RETRY_MS);
-        assert_eq!(retry_delay_ms(u32::MAX), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(1, MAX_RETRY_MS), 5_000);
+        assert_eq!(retry_delay_ms(2, MAX_RETRY_MS), 10_000);
+        assert_eq!(retry_delay_ms(4, MAX_RETRY_MS), 40_000);
+        assert_eq!(retry_delay_ms(7, MAX_RETRY_MS), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(u32::MAX, MAX_RETRY_MS), MAX_RETRY_MS);
+        assert_eq!(retry_delay_ms(u32::MAX, PAUSE_RECHECK_MS), PAUSE_RECHECK_MS);
     }
 }
