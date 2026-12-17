@@ -141,9 +141,41 @@ try {
 } finally {
   cli("stop", exitedAgentId, "--yes");
 }
+// A Run whose provider exited keeps its record in the app. Continuing its
+// conversation as a new Agent lists that Agent there too, as dure run does,
+// on the same conversation (#2385).
+const endedLaunch = cli("run", "--project", "durable-runs-qa", "--name", "continued-qa",
+  "--worktree", "continued-qa", "crash-after-ready");
+const endedAgentId = endedLaunch.receipt.plan.agentId;
+const endedSession = cli("runs", "show", endedAgentId).runtime.receipt.authority.authority.binding.sessionId;
+let continued;
+let continuedProjection;
+try {
+  cli("send", endedSession, "--workspace", endedLaunch.receipt.plan.workspaceId, "crash-after-ready");
+  const endedDeadline = Date.now() + 30_000;
+  while (!hostSessions().some((session) => session.session_id === endedSession && session.lifecycle === "exited")) {
+    assert(Date.now() < endedDeadline, "the Run to continue did not exit");
+    await delay(100);
+  }
+  continued = cli("runs", "resume", "--conversation", endedSession,
+    "--provider", endedLaunch.receipt.plan.request.providerId, "--project", "durable-runs-qa",
+    "--name", "continued-qa", "--confirm-restart").conversationResume;
+  assert.equal(continued.state, "completed");
+  assert.deepEqual(continued.registration, { state: "registered", agentId: continued.agentId,
+    sessionId: continued.sessionId });
+  // dure ls reported this Session's clientProjection as absent before #2385.
+  continuedProjection = cli("inspect", continued.sessionId, "--workspace", continued.receipt.plan.workspaceId)
+    .session.clientProjection;
+  assert.deepEqual(continuedProjection.agents.map((agent) => [agent.id, agent.name]),
+    [[continued.agentId, "continued-qa"]]);
+} finally {
+  if (continued?.agentId) cli("stop", continued.agentId, "--yes");
+  cli("stop", endedAgentId, "--yes");
+}
 fs.writeFileSync(path.join(root, "evidence", "durable-runs.json"), JSON.stringify({
   catalog, launchedEnvironment, originalSession, opened, recovery, successor, reopened,
   exitedLaunch, exitedSession, restart, appBeforeRestart, appAfterRestart, exitedRecovery, recoveredSession, recoveredPane,
+  endedSession, continued, continuedProjection,
   evidence: "Native macOS app with two WebViews and a disposable fake-provider PTY; no provider account used.",
 }, null, 2));
-console.log("Durable Runs: headless discovery, repeated multi-window open, live recovery, provider exit, native app restart and exact conversation resume passed.");
+console.log("Durable Runs: headless discovery, repeated multi-window open, live recovery, provider exit, native app restart, exact conversation resume and a conversation continued in a new Agent passed.");

@@ -2297,13 +2297,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     );
     return;
   }
-  let registration;
-  try {
-    registration = await registerAgentRunInBackground({ report, profile: backend.profile,
-      projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
-  } catch (error) {
-    registration = {state:"failed",error:{code:error?.code ?? "run_background_registration_failed"}};
-  }
+  const registration = await registerAgentRunInBackground({ report, profile: backend.profile,
+    projectPath: presentationProject?.root ?? projectPath, descriptor: loadServer() });
   let presentation;
   try {
     presentation = await presentAgentRunRuntime({
