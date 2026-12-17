@@ -2861,6 +2861,7 @@ fn describe(
                     host_instance_id: entry.host_instance_id.clone(),
                     terminal_epoch: entry.terminal_epoch.clone(),
                     capabilities: entry.capabilities.clone(),
+                    failure: entry.failure.clone(),
                 },
                 // 뜻을 붙이는 곳은 한 군데다. SSH 경로가 `DiscoveredSession` 에서
                 // 같은 상수를 쓰고, 두 목록이 같은 세션을 다르게 그리면 그건
@@ -2880,7 +2881,6 @@ fn describe(
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
-                failure: entry.failure.clone(),
                 hmux_session_name: entry.session_name.clone(),
             })
             .chain(catalog.chat_sessions.iter().map(chat_session_row))
@@ -2960,6 +2960,8 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
             host_instance_id: String::new(),
             terminal_epoch: String::new(),
             capabilities: Vec::new(),
+            // Not an Hmux session: the Host records no exit for it.
+            failure: None,
         },
         ready: true,
         conversation: false,
@@ -2974,8 +2976,6 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
-        // Not an Hmux session: the Host records no exit for it.
-        failure: None,
         hmux_session_name: None,
     }
 }
@@ -3087,12 +3087,10 @@ pub struct HubLayout {
 #[derive(Debug, Serialize)]
 pub struct HubProbeSession {
     pub presentation: Option<dure_hub_protocol::catalog::SessionPresentation>,
-    /// What the Host recorded when the provider exited on its own
-    /// (`HubCatalogEntry::failure`). The screen's needs-person authority
-    /// decides whether it describes the current process. None from an older
-    /// computer, for a session on a server whose `hmux` predates the failure
-    /// listing, and for a chat-owned agent.
-    pub failure: Option<dure_hub_protocol::catalog::SessionFailureSummary>,
+    /// The row's session, with the Host's exit record the computer copied
+    /// (`HubCatalogEntry::failure`) as its `failure`: the screen's
+    /// needs-person authority decides whether it describes the current
+    /// process.
     #[serde(flatten)]
     pub session: RemoteSession,
     /// 붙일 수 있는지. `lifecycle` 문자열을 화면이 다시 해석하지 않는다는 뜻이고,
@@ -3749,8 +3747,8 @@ mod tests {
             panic!("two rows: {:?}", probe.sessions);
         };
         assert!(!session.ready);
-        assert_eq!(session.failure.as_ref(), Some(&failure));
-        assert_eq!(chat.failure, None);
+        assert_eq!(session.session.failure.as_ref(), Some(&failure));
+        assert_eq!(chat.session.failure, None);
         assert!(session.prompt_while_working);
         assert!(!chat.prompt_while_working);
         assert!(session.prompt_images);

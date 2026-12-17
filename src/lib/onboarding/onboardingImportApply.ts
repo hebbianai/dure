@@ -29,6 +29,9 @@ export interface ApplyOnboardingImportOptions {
 	storage?: OnboardingImportJournalStorage;
 	/** Test seam and explicit recovery override. Production discovers this from Dockview. */
 	reusableDesktopId?: string;
+	/** Adds each folder's project. A person's import picks the folders, so it
+	 * prepares them for Codex; an import a CLI applies only registers them. */
+	ensureProject?: (path: string, hostId?: string) => Promise<Project>;
 	/** Fault injection after the atomic state commit and before the durable receipt. */
 	afterCommit?: () => void;
 }
@@ -257,12 +260,11 @@ export async function applyOnboardingImportDraft(
 			}
 		}
 	}
+	const ensureProject =
+		options.ensureProject ?? useStore.getState().ensureProjectForPath;
 	const projects = new Map<string, Project>();
 	for (const [key, request] of projectRequests) {
-		const project = await useStore
-			.getState()
-			.ensureProjectForPath(request.path, request.hostId);
-		projects.set(key, project);
+		projects.set(key, await ensureProject(request.path, request.hostId));
 	}
 
 	const state = useStore.getState();

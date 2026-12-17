@@ -12,7 +12,7 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { pendingRequestShown } from "@/lib/agents/pendingAnswer";
 import type { UnifiedRow, UnifiedSource } from "./allSessions";
-import { needsPersonText } from "./agentRowText";
+import { needsPersonParts } from "./agentRowText";
 import { approvalUnshownLine } from "./approvalUnshown";
 import type { ApprovalAnswer } from "./chat";
 import { element, withMessageLang } from "./dom";
@@ -178,9 +178,16 @@ function renderCard(
 	item.append(homeCardHead(view));
 
 	const ask = element("p", "needs-you__ask");
-	ask.textContent = approval
+	const said = approval
 		? t("chat.approval.title", { tool: approval.request.toolName })
-		: (terminalWaitText(card) ?? needsPersonText(card.status, card.server));
+		: terminalWaitText(card);
+	if (said !== undefined) ask.textContent = said;
+	else
+		ask.append(
+			...needsPersonParts(card.status, card.server).map((part) =>
+				part.whole ? element("span", "needs-you__whole", part.text) : part.text,
+			),
+		);
 	const choices = CARD_CHOICES.filter((choice) =>
 		approval?.request.choices.includes(choice),
 	);

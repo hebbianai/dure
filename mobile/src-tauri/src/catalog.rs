@@ -62,6 +62,7 @@
 //!   EOF *between* records. Collapsing them would make a connection dropped
 //!   mid-listing indistinguishable from a server with fewer sessions.
 
+use dure_hub_protocol::catalog::SessionFailureSummary;
 use hmux_client::SessionFence;
 use hmux_host::local_protocol::FrameLimits;
 use serde::{Deserialize, Serialize};
@@ -76,17 +77,21 @@ use std::io::Read;
 ///
 /// Older answers stay readable: every field this version added is optional, so
 /// a v1 gateway's record parses into the same shape with those fields absent.
-pub const SUPPORTED_CATALOG_VERSION: u16 = 3;
+/// v4 adds the gateway's build at the envelope, which this reader ignores; v5
+/// adds each session's failure record.
+pub const SUPPORTED_CATALOG_VERSION: u16 = hmux_ssh_transport::FAILURE_CATALOG_VERSION;
 
 /// Big-endian, four bytes, exactly as `FrameCodec` prefixes a frame.
 pub(crate) const LENGTH_PREFIX_BYTES: usize = 4;
 
-/// The request-document version this client speaks.
+/// The request versions this client lists with, newest first.
 ///
 /// Versioned separately from [`SUPPORTED_CATALOG_VERSION`] because the question
-/// and the answer evolve independently: a gateway that gains a new record field
-/// has not changed what it takes to ask.
-pub const GATEWAY_REQUEST_VERSION: u16 = 4;
+/// and the answer evolve independently. The first asks for each session's
+/// failure record (catalog v5); a gateway that predates it refuses it by
+/// version, and the second asks what every shipped gateway serves (catalog v3).
+pub const LISTING_REQUEST_VERSIONS: [u16; 2] =
+    [hmux_ssh_transport::FAILURE_LISTING_REQUEST_VERSION, 4];
 
 /// The framed document that asks a gateway for its session catalog.
 ///
@@ -99,9 +104,9 @@ pub const GATEWAY_REQUEST_VERSION: u16 = 4;
 /// this channel, so the gateway can read the first document before it knows
 /// whether the peer is listing or attaching.
 #[must_use]
-pub fn list_request() -> Vec<u8> {
+pub fn list_request(gateway_request_version: u16) -> Vec<u8> {
     let payload = format!(
-        r#"{{"gateway_request_version":{GATEWAY_REQUEST_VERSION},"request":"list_sessions"}}"#
+        r#"{{"gateway_request_version":{gateway_request_version},"request":"list_sessions"}}"#
     );
     let mut framed = Vec::with_capacity(LENGTH_PREFIX_BYTES + payload.len());
     framed.extend_from_slice(
@@ -165,6 +170,11 @@ pub struct RemoteSession {
     pub terminal_epoch: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// What the Host recorded when this session's provider exited on its own:
+    /// from a gateway's catalog v5, or a computer's hub row. None from an
+    /// older gateway or computer, and for a stop someone asked for.
+    #[serde(default)]
+    pub failure: Option<SessionFailureSummary>,
 }
 
 /// A snake_case enum from the gateway, kept as text.
@@ -255,14 +265,16 @@ pub struct DiscoveredSession {
 ///
 /// Only a Host proved *gone* is removed. A session whose liveness the gateway
 /// did not answer, or could not decide, stays — see
-/// [`RemoteSession::host_is_gone`]. Filtering here rather than on the screen
-/// keeps every list surface honest at once: the census and the per-server
-/// listing are two callers of the same answer.
+/// [`RemoteSession::host_is_gone`]. So does a gone Host's session that carries
+/// the Host's record of an unexpected exit: there is nothing to open, but the
+/// person is the one who has to learn why it stopped. Filtering here rather
+/// than on the screen keeps every list surface honest at once: the census and
+/// the per-server listing are two callers of the same answer.
 #[must_use]
 pub fn worth_listing(sessions: Vec<RemoteSession>) -> Vec<DiscoveredSession> {
     sessions
         .into_iter()
-        .filter(|session| !session.host_is_gone())
+        .filter(|session| !session.host_is_gone() || session.failure.is_some())
         .map(DiscoveredSession::from)
         .collect()
 }
@@ -396,6 +408,13 @@ impl std::fmt::Display for CatalogError {
 impl std::error::Error for CatalogError {}
 
 impl CatalogError {
+    /// Whether the gateway refused the request's version, which an older
+    /// listing may still be asked for.
+    #[must_use]
+    pub fn is_version_refusal(&self) -> bool {
+        matches!(self, Self::Refused { code, .. } if code == "unsupported_protocol_version")
+    }
+
     /// A stable code for callers that branch rather than display.
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -572,6 +591,7 @@ mod tests {
             host_instance_id: "h".into(),
             terminal_epoch: "t".into(),
             capabilities: Vec::new(),
+            failure: None,
         };
 
         let listed = worth_listing(vec![
@@ -589,6 +609,20 @@ mod tests {
         assert!(listed
             .iter()
             .all(|entry| entry.session.host_liveness.as_deref() != Some("absent")));
+
+        // A gone Host's session that exited on its own stays: the person has
+        // to learn why it stopped, though there is nothing to open.
+        let mut crashed = row(Some("absent"));
+        crashed.lifecycle = CatalogEnum("exited".into());
+        crashed.failure = Some(SessionFailureSummary {
+            code: "provider_exited".into(),
+            terminal_epoch: "t".into(),
+            occurred_unix_ms: "1700000000000".into(),
+        });
+        let listed = worth_listing(vec![crashed, row(Some("absent"))]);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(!listed[0].ready);
+        assert!(listed[0].session.failure.is_some());
     }
     use super::*;
 
@@ -617,16 +651,23 @@ mod tests {
         // What a forced command cannot take away from this client. Asserted as
         // bytes because the reader is a different codebase — this string *is*
         // the contract, not a rendering of one.
-        let request = list_request();
-        let (prefix, payload) = request.split_at(LENGTH_PREFIX_BYTES);
+        let documents = LISTING_REQUEST_VERSIONS.map(|version| {
+            let request = list_request(version);
+            let (prefix, payload) = request.split_at(LENGTH_PREFIX_BYTES);
+            assert_eq!(
+                u32::from_be_bytes(prefix.try_into().unwrap()) as usize,
+                payload.len(),
+                "the gateway reads a length prefix before it knows what the document is"
+            );
+            String::from_utf8(payload.to_vec()).unwrap()
+        });
+        // The failure listing first, then what every shipped gateway serves.
         assert_eq!(
-            u32::from_be_bytes(prefix.try_into().unwrap()) as usize,
-            payload.len(),
-            "the gateway reads a length prefix before it knows what the document is"
-        );
-        assert_eq!(
-            std::str::from_utf8(payload).unwrap(),
-            r#"{"gateway_request_version":4,"request":"list_sessions"}"#
+            documents,
+            [
+                r#"{"gateway_request_version":17,"request":"list_sessions"}"#,
+                r#"{"gateway_request_version":4,"request":"list_sessions"}"#,
+            ]
         );
     }
 
@@ -647,6 +688,10 @@ mod tests {
         let error = read_catalog(&mut refusal.as_slice()).expect_err("a refusal is not a listing");
 
         assert_eq!(error.code(), "catalog_refused");
+        assert!(
+            error.is_version_refusal(),
+            "an older listing may still be asked"
+        );
         let CatalogError::Refused { code, message } = error else {
             panic!("a refusal must keep its code and message");
         };
@@ -745,21 +790,66 @@ mod tests {
 
     #[test]
     fn a_newer_catalog_version_is_refused_rather_than_parsed_leniently() {
-        let stream = framed(
-            r#"{"gateway_catalog_version":4,"session":{"session_id":"a","workspace_id":"w",
+        let future = SUPPORTED_CATALOG_VERSION + 1;
+        let stream = framed(&format!(
+            r#"{{"gateway_catalog_version":{future},"session":{{"session_id":"a","workspace_id":"w",
                "provider_id":"p","runner_principal":"r","runner_instance":"i",
-               "channel_epoch":"1","host_instance_id":"h","terminal_epoch":"t"}}"#,
-        );
+               "channel_epoch":"1","host_instance_id":"h","terminal_epoch":"t"}}}}"#
+        ));
 
         let error = read_catalog(&mut stream.as_slice()).expect_err("a future shape is refused");
 
         assert_eq!(
             error,
             CatalogError::UnsupportedVersion {
-                found: 4,
+                found: future,
                 supported: SUPPORTED_CATALOG_VERSION
             }
         );
+    }
+
+    /// Catalog v5 carries the Host's record of an unexpected exit: the code
+    /// that picks the words, the process it describes and when. A session
+    /// whose stop someone asked for, or an older catalog, carries none. The
+    /// record is written with the gateway's own type, so the phone's reading
+    /// it into the hub's shape stays pinned to what a gateway sends.
+    #[test]
+    fn a_v5_record_carries_the_hosts_exit_record() {
+        let exited = |failure: &str| {
+            framed(&format!(
+                r#"{{"gateway_catalog_version":5,"gateway_build_id":"build-1","session":{{
+                   "session_id":"a","workspace_id":"w","session_class":"managed",
+                   "lifecycle":"exited","provider_id":"claude","runner_principal":"r",
+                   "runner_instance":"i","channel_epoch":"1","host_instance_id":"h",
+                   "terminal_epoch":"t","host_liveness":"absent"{failure}}}}}"#
+            ))
+        };
+        let written = serde_json::to_string(&hmux_ssh_transport::RemoteSessionFailure {
+            code: "provider_exited_at_sign_in".into(),
+            terminal_epoch: "t".into(),
+            occurred_unix_ms: "1700000000000".into(),
+        })
+        .unwrap();
+        let listed = read_catalog(&mut exited(&format!(r#","failure":{written}"#)).as_slice())
+            .expect("a v5 listing")
+            .sessions;
+        assert_eq!(
+            listed[0].failure,
+            Some(SessionFailureSummary {
+                code: "provider_exited_at_sign_in".into(),
+                terminal_epoch: "t".into(),
+                occurred_unix_ms: "1700000000000".into(),
+            })
+        );
+
+        let stopped = read_catalog(&mut exited("").as_slice())
+            .expect("a v5 listing")
+            .sessions;
+        assert_eq!(stopped[0].failure, None);
+        let older = read_catalog(&mut record("alpha").as_slice())
+            .expect("a v1 listing")
+            .sessions;
+        assert_eq!(older[0].failure, None);
     }
 
     /// `channel_epoch` is `u64` on the wire and travels as decimal text
