@@ -297,11 +297,14 @@ function WorkListOptions() {
 	const grouping = useWorkViewStore((state) => state.grouping);
 	const setGrouping = useWorkViewStore((state) => state.setGrouping);
 	return (
+		// The controls keep their natural width, starting where the rows do,
+		// in the side panel and in the main area's wider list alike; a narrow
+		// panel shrinks the depth control.
 		<div className="flex shrink-0 items-center gap-2 px-3 pt-1 pb-2">
 			<Segmented<WorkDepth>
 				variant="pills"
 				size="sm"
-				className="min-w-0 flex-1"
+				className="min-w-0"
 				aria-label={t("work.list.depth")}
 				value={depth}
 				onChange={setDepth}
