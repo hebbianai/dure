@@ -29,10 +29,6 @@ pub enum AgentReadRefusal {
     InvalidRequest,
     /// The agent's backend does not know the agent, or removed it.
     AgentUnknown,
-    /// The agent's backend runs no runtime of the agent, so it counts none of
-    /// its turns and keeps no mark it can't check. Asking again fails the
-    /// same way while that lasts.
-    Uncounted,
     /// The agent's backend could not take it now. Asking again is safe.
     Unavailable,
     #[serde(other)]

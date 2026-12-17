@@ -121,20 +121,14 @@ describe("createReadMarkWriter", () => {
 	});
 
 	it("takes a mark held to the turns finished as sent", async () => {
-		const send = vi
-			.fn()
-			.mockResolvedValueOnce({ applied: true, readThrough: 1, code: null })
-			.mockResolvedValueOnce({ applied: false, readThrough: null, code: "uncounted" });
+		const send = vi.fn().mockResolvedValue({ applied: true, readThrough: 1, code: null });
 		const write = createReadMarkWriter(send);
 		write(target);
 		await flush();
 		write(target);
 		expect(send).toHaveBeenCalledTimes(1);
-		// A computer that counts none of the agent's turns keeps no mark of it.
+		// A turn past the one asked is sent again.
 		write({ ...target, readThrough: 3 });
-		await flush();
-		write({ ...target, readThrough: 4 });
-		write({ ...target, terminalEpoch: "u" });
 		expect(send).toHaveBeenCalledTimes(2);
 	});
 

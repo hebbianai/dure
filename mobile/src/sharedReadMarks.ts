@@ -60,8 +60,8 @@ export interface ReadMarkOutcome {
 	readonly applied: boolean;
 	/** The count's mark as the computer holds it now. */
 	readonly readThrough: number | null;
-	/** Why it was not applied: `agent_unknown`, `uncounted`,
-	 * `invalid_request` or `unavailable`, or a word a newer computer adds. */
+	/** Why it was not applied: `agent_unknown`, `invalid_request` or
+	 * `unavailable`, or a word a newer computer adds. */
 	readonly code: string | null;
 }
 
@@ -79,11 +79,7 @@ function sendReadMark({
 }
 
 /** Refusals asking again cannot change: the computer keeps no mark of the agent. */
-const FINAL_REFUSALS: ReadonlySet<string> = new Set([
-	"agent_unknown",
-	"uncounted",
-	"invalid_request",
-]);
+const FINAL_REFUSALS: ReadonlySet<string> = new Set(["agent_unknown", "invalid_request"]);
 
 /** Sends a mark only past what its computer said it holds, once while it is
  * on its way, and never again for an agent the computer keeps no mark of. A

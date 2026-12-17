@@ -108,17 +108,6 @@ describe("markAgentRead", () => {
 		).catch((reason: unknown) => reason);
 		expect(agentReadRefused(refusal)).toBe(true);
 		expect(agentReadUnsupported(refusal)).toBe(false);
-		// An Agent it runs no runtime of has no turns it can count.
-		const uncounted = await markAgentRead(
-			profileId,
-			mark("agent-a", "terminal-1", 1),
-			vi.fn().mockRejectedValue({
-				code: "agent_read_turns_uncounted",
-				message: "uncounted",
-				details: { disposition: "terminal" },
-			}),
-		).catch((reason: unknown) => reason);
-		expect(agentReadRefused(uncounted)).toBe(true);
 		const older = vi.fn().mockRejectedValue({
 			code: "backend_transport_capability_missing",
 			message: "missing",

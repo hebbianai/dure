@@ -36,9 +36,8 @@ export function agentReadUnsupported(error: unknown): boolean {
 	return dureBackendCapabilityMissing(error, CAPABILITY);
 }
 
-/** The backend keeps no mark of the Agent: it does not know it, removed it,
- * or runs no runtime of it to count its turns by. Asking again fails the
- * same way. */
+/** The backend does not know the Agent, or removed it: no mark of it is
+ * kept, and asking again fails the same way. */
 export function agentReadRefused(error: unknown): boolean {
 	return (
 		error instanceof DureBackendRequestError &&

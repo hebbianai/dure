@@ -30,7 +30,9 @@ use tokio::net::UnixStream;
 use crate::agent_change_feed::{self, AgentChangeTopic};
 use crate::agent_conversation_outcome::latest_turn_completed;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
 use crate::{BackendDispatchError, BackendRequest, ServiceState, now_ms};
+use dure_phone_hub::row_state::chat_count;
 
 pub(crate) const MARKS_OPERATION: &str = "agent_read.marks";
 pub(crate) const MARK_OPERATION: &str = "agent_read.mark";
@@ -116,50 +118,59 @@ pub(crate) enum RaiseRefusal {
     Invalid,
     /// This backend does not know the Agent, or removed it.
     AgentNotFound,
-    /// This backend runs no runtime of the Agent, so it counts none of its
-    /// turns and can't tell a mark that reads ahead of them.
-    Uncounted,
-    /// The store, or the Agent's Host, could not answer now, or the Agent is
-    /// changing runtime. Asking again is safe.
+    /// The store, or the Agent's Host, could not answer now. Asking again is
+    /// safe.
     Unavailable,
 }
 
-/// The turns the Agent has finished in the count `terminal_epoch` when it
-/// can still finish more there: the count its runtime numbers turns in, by
-/// its conversation's timeline for a chat Agent and its exact Host for a
-/// terminal one. `None` for a count that is over: the Agent left it, or its
-/// terminal runtime stopped, so no result is added that a mark could read
-/// early. A stopped chat Agent's conversation still says how many it
-/// finished.
+/// The turns the Agent has finished in the count `terminal_epoch`, when this
+/// backend can count them: by its conversation for a chat runtime, also once
+/// stopped, and by its exact Host for a terminal one, also once it exited.
+/// The runtimes it can name are the one it runs on, the one it stopped, and
+/// both sides of a change of runtime.
+///
+/// `None` for a count it can't count, which gains no turn: one the Agent
+/// left, one whose Host is gone, or any of an Agent it runs no runtime of.
+/// While a change of runtime may still start its target, a count the store
+/// does not name yet may be that target's, and the answer is unavailable.
 async fn turns_finished(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     terminal_epoch: &str,
 ) -> Result<Option<u64>, RaiseRefusal> {
-    let authority = match read_from(&state.store, agent_id)
+    let (runtimes, target_starting) = match read_from(&state.store, agent_id)
         .await
         .map_err(|_| RaiseRefusal::Unavailable)?
     {
-        AgentRuntimeObservedV1::Stable { authority, .. } => *authority,
-        AgentRuntimeObservedV1::Closed { close, .. } => match close.intent.source_authority {
-            chat @ AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. } => chat,
-            AgentRuntimeBindingAuthorityV1::NativeCli { .. } => return Ok(None),
-        },
-        // Its next count may already take turns the store does not name yet.
-        AgentRuntimeObservedV1::Transitioning { .. } => return Err(RaiseRefusal::Unavailable),
-        AgentRuntimeObservedV1::Unmanaged => return Err(RaiseRefusal::Uncounted),
+        AgentRuntimeObservedV1::Stable { authority, .. } => (vec![*authority], false),
+        AgentRuntimeObservedV1::Closed { close, .. } => {
+            (vec![close.intent.source_authority], false)
+        }
+        AgentRuntimeObservedV1::Transitioning { transition, .. } => {
+            // A dormant Agent starts its target only when woken.
+            let starting =
+                transition.target_authority.is_none() && transition.deferred_target.is_none();
+            let mut runtimes = vec![transition.intent.source_authority];
+            runtimes.extend(transition.target_authority);
+            (runtimes, starting)
+        }
+        AgentRuntimeObservedV1::Unmanaged => (Vec::new(), false),
     };
-    match authority {
-        // As the clients name a chat Agent's count (`chat_reading`).
+    let named = runtimes.into_iter().find(|runtime| match runtime {
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            let count = format!(
-                "{}:{}",
+            chat_count(
                 binding.interaction_session_id.as_str(),
-                binding.timeline_epoch.as_str()
-            );
-            if count != terminal_epoch {
-                return Ok(None);
-            }
+                binding.timeline_epoch.as_str(),
+            ) == terminal_epoch
+        }
+        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
+            authority.terminal_epoch == terminal_epoch
+        }
+    });
+    match named {
+        None if target_starting => Err(RaiseRefusal::Unavailable),
+        None => Ok(None),
+        Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) => {
             let newest = latest_turn_completed(&state.store, &binding)
                 .await
                 .map_err(|_| RaiseRefusal::Unavailable)?;
@@ -167,12 +178,8 @@ async fn turns_finished(
                 newest.and_then(|row| u64::try_from(row).ok()).unwrap_or(0),
             ))
         }
-        AgentRuntimeBindingAuthorityV1::NativeCli { authority } => {
-            if authority.terminal_epoch != terminal_epoch {
-                return Ok(None);
-            }
-            // An exited Host still says how many turns it finished.
-            let host = crate::query_hmux_with_lifecycle(
+        Some(AgentRuntimeBindingAuthorityV1::NativeCli { authority }) => {
+            match crate::query_hmux_with_lifecycle(
                 &state.hmux_identity,
                 &authority.binding.session_id,
                 &authority.runtime_workspace_id,
@@ -180,8 +187,17 @@ async fn turns_finished(
                 true,
             )
             .await
-            .map_err(|_| RaiseRefusal::Unavailable)?;
-            Ok(Some(host.turn_completed_count().unwrap_or(0)))
+            {
+                Ok(host) => Ok(Some(host.turn_completed_count().unwrap_or(0))),
+                // A Host that is slow, or a Hmux that changed, may still run.
+                Err(
+                    HmuxSessionInspectionFailure::DescriptorTimeout
+                    | HmuxSessionInspectionFailure::RuntimeIdentityChanged,
+                ) => Err(RaiseRefusal::Unavailable),
+                // A Host that is gone or stale, or another generation, gains
+                // no turn in this count.
+                Err(_) => Ok(None),
+            }
         }
     }
 }
@@ -190,9 +206,9 @@ async fn turns_finished(
 /// clients that show it when the mark rose. The one path every writer takes:
 /// the `agent_read.mark` operation, and a phone through this backend's hub.
 ///
-/// In a count the Agent can still finish turns in, a mark is held to the
-/// turns it has finished: a client with a stale or wrong count never reads a
-/// result before it exists.
+/// A mark is held to the turns the Agent has finished in its count, wherever
+/// this backend can count them: a client with a stale or wrong count never
+/// reads a result before it exists.
 pub(crate) async fn raise(
     state: &ServiceState,
     mark: &AgentReadMarkV1,
@@ -247,7 +263,6 @@ pub(crate) async fn mark(
     let written = raise(state, &mark).await.map_err(|refusal| match refusal {
         RaiseRefusal::Invalid => request_invalid(),
         RaiseRefusal::AgentNotFound => BackendDispatchError::terminal("agent_read_agent_not_found"),
-        RaiseRefusal::Uncounted => BackendDispatchError::terminal("agent_read_turns_uncounted"),
         RaiseRefusal::Unavailable => unavailable(),
     })?;
     Ok(json!({
