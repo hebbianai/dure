@@ -161,6 +161,8 @@ impl ChildResultDeliveries {
                 AgentChangeEvent::Changed(changed) => changed.contains(lead),
             } {
                 child.retry_at_ms = 0;
+                // How long its earlier Host was silent says nothing of it now.
+                child.failures = 0;
             }
         }
     }
@@ -767,14 +769,17 @@ async fn deliver_outcome(
     }))
 }
 
-/// Whether the Agent's runtime is changing, by its records alone: looking it
-/// up would wait for that change, and hold up every other lead's results.
+/// Whether the Agent's runtime is changing or closed, by its records alone:
+/// looking it up would wait for that change, such as a removal's cleanup, and
+/// hold up every other lead's results.
 async fn changing(state: &ServiceState, agent_id: &AgentIdV1) -> bool {
-    matches!(
-        read_from(&state.store, agent_id).await,
-        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. })
-            if transition.dormant_conversation().is_none()
-    )
+    match read_from(&state.store, agent_id).await {
+        Ok(AgentRuntimeObservedV1::Transitioning { transition, .. }) => {
+            transition.dormant_conversation().is_none()
+        }
+        Ok(AgentRuntimeObservedV1::Closed { .. }) => true,
+        _ => false,
+    }
 }
 
 /// Who hears of the child: the parent its Run recorded, or for a Session that

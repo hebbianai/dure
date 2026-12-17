@@ -2181,7 +2181,7 @@ async fn a_lead_whose_host_is_gone_after_a_reboot_hears_its_children_once_it_run
 }
 
 #[tokio::test]
-async fn a_lead_whose_host_missed_one_probe_hears_its_child_a_moment_later() {
+async fn a_lead_whose_host_missed_a_probe_hears_its_child_a_moment_later() {
     let (_root, state, _launcher, prompt_deliverer) =
         fixture_with_delivery(vec![LaunchOutcome::Succeed], vec![DeliveryOutcome::Succeed]).await;
     let coordinator = manage_coordinator(&state).await;
@@ -2207,6 +2207,20 @@ async fn a_lead_whose_host_missed_one_probe_hears_its_child_a_moment_later() {
         .unwrap();
     report_child(&state, &authority, "ready", "waiting", ("none", None), "1");
     let mut deliveries = ChildResultDeliveries::new(&state);
+    assert_eq!(
+        hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+        0
+    );
+    // It stays silent for long, as after a reboot, and is brought back. The
+    // new Host misses a probe too, which starts the wait over.
+    for _ in 0..12 {
+        deliveries.minutes_later(31);
+        assert_eq!(
+            hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
+            0
+        );
+    }
+    crate::agent_runtime_changes::announce(&state, &coordinator).await;
     assert_eq!(
         hears_the_first_turn(&state, &mut deliveries, &prompt_deliverer).await,
         0
