@@ -517,6 +517,13 @@ function homeViews(
 			if (failure) failures.set(key, failure);
 		}
 	}
+	// A server's own record, for a row this phone's SSH listing brings while
+	// that server answers; a computer's word above comes first.
+	for (const { key, source } of rows) {
+		if (source.kind !== "ssh" || !source.reachable || failures.has(key)) continue;
+		const failure = currentFailure(source.session);
+		if (failure) failures.set(key, failure);
+	}
 	const views = rows.map((row): HomeRow => {
 		const source = row.source;
 		const seat = row.hostGroup ? undefined : model.layout.placements[row.sessionId];
@@ -534,9 +541,7 @@ function homeViews(
 		// the limit resets needs no one, as on the desktop.
 		const need = needsPersonOf({
 			displayState: presentation?.displayState,
-			// A computer's word first, as for the rest; else the server's own,
-			// for a row only this phone's SSH listing brings.
-			failure: failures.get(row.key) ?? currentFailure(source.session),
+			failure: failures.get(row.key),
 			waitingSinceMs: presentation?.activityAt,
 			continuesAtMs: presentation?.continuesAtMs,
 		});

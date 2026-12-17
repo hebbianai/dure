@@ -810,7 +810,9 @@ mod tests {
 
     /// Catalog v5 carries the Host's record of an unexpected exit: the code
     /// that picks the words, the process it describes and when. A session
-    /// whose stop someone asked for, or an older catalog, carries none.
+    /// whose stop someone asked for, or an older catalog, carries none. The
+    /// record is written with the gateway's own type, so the phone's reading
+    /// it into the hub's shape stays pinned to what a gateway sends.
     #[test]
     fn a_v5_record_carries_the_hosts_exit_record() {
         let exited = |failure: &str| {
@@ -822,12 +824,15 @@ mod tests {
                    "terminal_epoch":"t","host_liveness":"absent"{failure}}}}}"#
             ))
         };
-        let listed = read_catalog(&mut exited(
-            r#","failure":{"code":"provider_exited_at_sign_in","terminal_epoch":"t","occurred_unix_ms":"1700000000000"}"#,
-        )
-        .as_slice())
-        .expect("a v5 listing")
-        .sessions;
+        let written = serde_json::to_string(&hmux_ssh_transport::RemoteSessionFailure {
+            code: "provider_exited_at_sign_in".into(),
+            terminal_epoch: "t".into(),
+            occurred_unix_ms: "1700000000000".into(),
+        })
+        .unwrap();
+        let listed = read_catalog(&mut exited(&format!(r#","failure":{written}"#)).as_slice())
+            .expect("a v5 listing")
+            .sessions;
         assert_eq!(
             listed[0].failure,
             Some(SessionFailureSummary {

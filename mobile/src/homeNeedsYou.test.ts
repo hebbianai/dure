@@ -283,6 +283,14 @@ describe("needsYou", () => {
 			["crashed", "unexpected_exit", "Build box"],
 			["signed-out", "sign_in_exit", "Build box"],
 		]);
+
+		// A server that stopped answering no longer vouches for what it said:
+		// its remembered row carries no need, as a quiet computer's does not.
+		const quiet = homeRows(
+			{ ...phoneOnly, census: [{ ...own("crashed", exitOf("crashed")), reachable: false }] },
+			now,
+		).rows;
+		expect(quiet.map((view) => [view.row.sessionId, view.need])).toEqual([["crashed", undefined]]);
 	});
 
 	it("leaves out agents that cannot be opened now", () => {
