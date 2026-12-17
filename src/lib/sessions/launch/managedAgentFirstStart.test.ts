@@ -169,21 +169,24 @@ describe("Resume from the Spaces list", () => {
 		expect(getHmuxPaneHealth(health)?.state).not.toBe("recovering");
 	});
 
-	it("leaves a failed start on the pane", async () => {
+	it("leaves a failed start's cause on the pane", async () => {
 		useStore.setState({ agents: [neverStarted] });
 		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
 		mocks.begin.mockReturnValue({
 			source: "ssh",
-			receipt: Promise.reject(new Error("claude is not installed")),
+			receipt: Promise.reject(
+				new Error("Claude Code isn't installed on Build box"),
+			),
 		});
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
 		await resumeAgentPanel("desktop-2", neverStarted);
 
 		expect(
 			getHmuxPaneHealth(hmuxPaneHealthId("desktop-2", "agent:agent-1")),
-		).toMatchObject({ state: "error", reason: "first_start_failed" });
-		warn.mockRestore();
+		).toMatchObject({
+			state: "error",
+			reason: "Claude Code isn't installed on Build box",
+		});
 	});
 
 	it.each([

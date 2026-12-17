@@ -47,8 +47,9 @@ export async function startManagedAgentFirstSession(
 
 /** Resume of an Agent from the Spaces list: opens its pane and, when its
  * session was never created, starts it. The pane shows it as being brought
- * back until the start ends; after a failed start its Reconnect starts it
- * again. */
+ * back until the start ends. A failed start leaves its cause on the pane's
+ * health; the pane's Reconnect starts it again, and opens the Host sign-in
+ * when the Host has no credential. */
 export async function resumeAgentPanel(
 	desktopId: string,
 	agent: Agent,
@@ -62,8 +63,7 @@ export async function resumeAgentPanel(
 			try {
 				return await startManagedAgentFirstSession(agent.id);
 			} catch (error) {
-				fail("first_start_failed");
-				console.warn("[agent first start]", { error, agentId: agent.id });
+				fail(error instanceof Error ? error.message : String(error));
 				return false;
 			}
 		},
