@@ -69,7 +69,7 @@ pub const HOST_PAIRING_FIELDS: u16 = 1;
 const MOST_HOST_KEYS: usize = 16;
 
 /// The longest account name a code carries, in bytes.
-const LONGEST_USER: usize = 256;
+pub(crate) const LONGEST_USER: usize = 256;
 
 /// A code with a one-use secret ([`OfferGrant::Secret`]). The scheme rose so
 /// that a phone that cannot redeem says the app needs an update. Under an

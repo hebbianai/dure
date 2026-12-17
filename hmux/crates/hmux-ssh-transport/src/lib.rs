@@ -103,8 +103,8 @@ pub use route::{
     trusted_keys, types_of,
 };
 pub use session::{
-    DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint, SshExecConfig,
-    ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
+    AcceptedKey, DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint,
+    SshExecConfig, ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
     openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};

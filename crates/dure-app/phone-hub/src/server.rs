@@ -19,9 +19,7 @@
 //! 사람이 스위치를 누르는 시간에 묻힌다.
 
 use super::agent_setting;
-use super::catalog::{
-    self, HUB_CATALOG_VERSION, HubBox, HubCatalog, HubCatalogEntry, UnreachableBox,
-};
+use super::catalog::{self, HUB_CATALOG_VERSION, HubCatalog, HubCatalogEntry, UnreachableBox};
 use super::conversation;
 use super::devices::DeviceRegistry;
 use super::file_diff;
@@ -1179,9 +1177,9 @@ impl CatalogSource for LocalSessions {
                         catalog.sessions.extend(rows);
                         // The account the rows were read as: a phone that holds
                         // that account's own hub takes them as its (#2247).
-                        catalog.boxes.extend(
-                            account.and_then(|account| HubBox::checked(host.id.clone(), account)),
-                        );
+                        if let Some(account) = account {
+                            catalog.name_box(host.id.clone(), account);
+                        }
                     }
                     Ok(Err(detail)) => catalog.unreachable.push(UnreachableBox {
                         box_id: host.id.clone(),

@@ -58,7 +58,8 @@ impl LocalBox for ThisDesktop {
 }
 
 impl RemoteBoxes for ThisDesktop {
-    /// The box's sessions, read as the account the connection was pinned to.
+    /// The box's sessions, with the account the connection that read them
+    /// reached.
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
         let (sessions, account) = crate::remote_hmux::hub_remote_catalog(host, within)?;
         Ok(ListedBox {
@@ -66,7 +67,7 @@ impl RemoteBoxes for ThisDesktop {
                 .iter()
                 .map(|session| remote_entry_from(session, &host.id, &host.name))
                 .collect(),
-            account: Some(account),
+            account,
         })
     }
 

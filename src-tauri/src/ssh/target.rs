@@ -27,15 +27,17 @@ impl SshTargetRequest {
         Ok(())
     }
 
-    /// The account this target reaches: the user it logs in as and the host
-    /// keys it checks the machine against. A phone tells that account's rows
-    /// from another machine's by it (#2247). An SSH config alias logs in as
-    /// no other user: a route whose `User` differs from the saved one is
-    /// refused before any login (`Destination::require_saved`).
-    pub(crate) fn account(&self) -> dure_hub_protocol::offer::HostMachine {
+    /// The account a connection to this target reached: the user it logs in
+    /// as, and `accepted_key`, the one pinned key its host was accepted with.
+    /// A phone tells that account's rows from another machine's by it
+    /// (#2247). Only that key: the pins may file other machines' keys under
+    /// the same name. An SSH config alias logs in as no other user: a route
+    /// whose `User` differs from the saved one is refused before any login
+    /// (`Destination::require_saved`).
+    pub(crate) fn account(&self, accepted_key: String) -> dure_hub_protocol::offer::HostMachine {
         dure_hub_protocol::offer::HostMachine {
             user: self.user.clone(),
-            host_key_fingerprints: self.host_key_fingerprints.clone(),
+            host_key_fingerprints: vec![accepted_key],
         }
     }
 

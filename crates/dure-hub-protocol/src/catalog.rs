@@ -494,14 +494,27 @@ pub struct HubCatalog {
     pub boxes: Vec<HubBox>,
 }
 
+/// The most boxes a catalog names ([`HubCatalog::boxes`]).
+pub const MOST_BOXES: usize = 128;
+
+/// The most host keys one box names.
+pub const MOST_BOX_KEYS: usize = 8;
+
+/// The longest box id a catalog names an account for, in bytes: a Host's id
+/// carries its SSH config alias, of at most 512 bytes, in hex.
+const LONGEST_BOX_ID: usize = 2048;
+
 /// A remote box this computer read rows from, and the account it reached the
-/// box as to read them (#2247): the user it logged in as and the host keys it
-/// checked the box against, as `SHA256:` fingerprints.
+/// box as to read them (#2247): the user its connection logged in as and the
+/// pinned host key that connection verified, as a `SHA256:` fingerprint. Never
+/// every key filed under the box's name, which may be another machine's.
 ///
 /// A phone takes the box's sessions, and the chat agents that run on it
-/// ([`crate::agent_chat::HubChatSession::runs_on`]), as that account's: while
-/// that account's own hub answers, those rows are its. A computer says this
-/// only of its own rows, so the most it can hide is its own.
+/// ([`crate::agent_chat::HubChatSession::runs_on`]), as that account's. By it
+/// a phone only ever hides this computer's own row while that account's own
+/// hub answers with it: it never adds, renames or moves a row, and it shows
+/// the row whenever it can't tell. The user and keys cross only inside the
+/// paired connection.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).
@@ -512,7 +525,8 @@ pub struct HubBox {
 
 impl HubBox {
     /// The box `box_id`, reached as `account`, when a phone can tell that
-    /// account from another's ([`HostMachine::flaw`]).
+    /// account from another's ([`HostMachine::flaw`]) and it names at most
+    /// [`MOST_BOX_KEYS`] keys.
     #[must_use]
     pub fn checked(box_id: String, account: HostMachine) -> Option<Self> {
         let named = Self { box_id, account };
@@ -520,14 +534,29 @@ impl HubBox {
     }
 
     fn is_well_formed(&self) -> bool {
-        !self.box_id.is_empty() && self.account.flaw().is_none()
+        !self.box_id.is_empty()
+            && self.box_id.len() <= LONGEST_BOX_ID
+            && self.account.host_key_fingerprints.len() <= MOST_BOX_KEYS
+            && self.account.flaw().is_none()
+    }
+}
+
+impl HubCatalog {
+    /// Names the account the rows of `box_id` were read as, while the
+    /// catalog names fewer than [`MOST_BOXES`] and a phone can tell it from
+    /// another's ([`HubBox::checked`]). Any other box is left unnamed, and a
+    /// phone shows its rows as they come.
+    pub fn name_box(&mut self, box_id: String, account: HostMachine) {
+        if self.boxes.len() < MOST_BOXES {
+            self.boxes.extend(HubBox::checked(box_id, account));
+        }
     }
 }
 
 /// [`HubCatalog::boxes`] as this build reads them: each box it can read and
-/// tell from another's account, in order. Any other is left out, and a value
-/// that is no list reads as none, so what a newer computer says of its boxes
-/// never costs the phone its whole catalog.
+/// tell from another's account, in order, up to [`MOST_BOXES`]. Any other is
+/// left out, and a value that is no list reads as none, so what a newer
+/// computer says of its boxes never costs the phone its whole catalog.
 fn readable_boxes<'de, D>(deserializer: D) -> Result<Vec<HubBox>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -539,6 +568,7 @@ where
         .into_iter()
         .filter_map(|named| serde_json::from_value::<HubBox>(named).ok())
         .filter(HubBox::is_well_formed)
+        .take(MOST_BOXES)
         .collect())
 }
 
@@ -1248,6 +1278,22 @@ mod tests {
         assert_eq!(HubBox::checked("box-2".into(), account("")), None);
         assert_eq!(HubBox::checked(String::new(), account("dev")), None);
 
+        let mut nine = account("dev");
+        nine.host_key_fingerprints = (0..=MOST_BOX_KEYS)
+            .map(|key| crate::fingerprint::of_der(&[key as u8]))
+            .collect();
+        assert_eq!(HubBox::checked("box-2".into(), nine.clone()), None);
+        wire["boxes"] = serde_json::json!([{
+            "box_id": "box-2", "user": "dev", "host_key_fingerprints": nine.host_key_fingerprints,
+        }]);
+        let framed = frame::encode(&wire, MAX_CATALOG_BYTES).expect("encodes");
+        assert!(
+            super::read(&mut framed.as_slice())
+                .expect("reads")
+                .boxes
+                .is_empty()
+        );
+
         for other in [
             serde_json::Value::Null,
             serde_json::json!({ "box-2": "dev" }),
@@ -1257,6 +1303,41 @@ mod tests {
             let read = super::read(&mut framed.as_slice()).expect("the catalog still reads");
             assert!(read.boxes.is_empty());
         }
+    }
+
+    /// A catalog naming as many boxes as it may, each at its largest, fits
+    /// well inside the frame and reads back whole; a box past the most is
+    /// neither written nor read (#2247).
+    #[test]
+    fn the_largest_boxes_fit_the_frame() {
+        let largest = |index: usize| HostMachine {
+            user: "u".repeat(crate::offer::LONGEST_USER),
+            host_key_fingerprints: (0..MOST_BOX_KEYS)
+                .map(|key| crate::fingerprint::of_der(&[index as u8, key as u8]))
+                .collect(),
+        };
+        let mut current = catalog();
+        for index in 0..=MOST_BOXES {
+            let box_id = format!("{index:04}{}", "b".repeat(LONGEST_BOX_ID - 4));
+            current.name_box(box_id, largest(index));
+        }
+        assert_eq!(current.boxes.len(), MOST_BOXES);
+        let framed = encode(&current).expect("encodes");
+        assert!(
+            framed.len() <= MAX_CATALOG_BYTES / 8,
+            "{} bytes of boxes",
+            framed.len()
+        );
+        assert_eq!(read(&mut framed.as_slice()).expect("reads"), current);
+
+        let mut wire = serde_json::to_value(&current).expect("to value");
+        let extra = serde_json::to_value(&current.boxes[0]).expect("to value");
+        wire["boxes"].as_array_mut().expect("a list").push(extra);
+        let framed = frame::encode(&wire, MAX_CATALOG_BYTES).expect("encodes");
+        assert_eq!(
+            read(&mut framed.as_slice()).expect("reads").boxes,
+            current.boxes
+        );
     }
 
     #[test]
