@@ -255,6 +255,14 @@ impl AgentConversationRuntimeRegistry {
     /// for the runtime `binding` names. A runtime bound later in the same
     /// conversation, as when a kept Agent is resumed, is not the one closed,
     /// and resolves (#2558).
+    ///
+    /// Keying the block by runtime relies on three store rules: while a close
+    /// is in effect the conversation's runtime fence can't change; a close
+    /// names the conversation's current binding when it is admitted; and a
+    /// runtime generation is never used twice in one conversation. So while
+    /// the close holds, the current binding is the closed one, and a new
+    /// runtime appears only after the close has stopped and a successor
+    /// commits.
     pub fn block_commands_for_close(
         &self,
         binding: &AgentInteractionBindingV1,
