@@ -54,6 +54,15 @@ pub fn keygen(key_type: &str, path: &Path) {
     assert!(status.success(), "ssh-keygen failed for {}", path.display());
 }
 
+/// Whether the process `pid` is there. How a connection ended is told by the processes
+/// that lived on it: the server words the same end in several ways.
+pub fn is_running(pid: &str) -> bool {
+    let asked = Command::new("sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", pid])
+        .status();
+    asked.unwrap().success()
+}
+
 /// A private `sshd` and the client key it accepts.
 pub struct Lab {
     pub directory: tempfile::TempDir,
@@ -155,22 +164,6 @@ impl Lab {
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.directory.path().join(name)
-    }
-
-    /// Whether the connection of the first login has closed, as the server saw it.
-    pub fn first_login_ended(&self) -> bool {
-        let log = std::fs::read_to_string(self.path("sshd.log")).unwrap_or_default();
-        let after = |line: &str| line.split(" port ").nth(1).map(str::to_string);
-        let port = log
-            .lines()
-            .find(|line| line.contains("Accepted publickey"))
-            .and_then(after)
-            .and_then(|rest| rest.split(' ').next().map(str::to_string))
-            .expect("a login");
-        log.lines()
-            .filter(|line| line.contains("Disconnected from") || line.contains("Connection closed"))
-            .filter_map(after)
-            .any(|rest| rest.split_whitespace().next() == Some(port.as_str()))
     }
 
     pub fn fingerprint(&self, key: &str) -> String {

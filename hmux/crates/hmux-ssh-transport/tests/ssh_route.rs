@@ -12,6 +12,7 @@ use hmux_ssh_transport::{
 };
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 #[path = "sshd_lab/mod.rs"]
 mod sshd_lab;
 
-use sshd_lab::{Lab, current_username, keygen};
+use sshd_lab::{Lab, current_username, is_running, keygen};
 
 impl Lab {
     /// The lab, with keys the server never had and an OpenSSH client config
@@ -415,8 +416,16 @@ fn a_rejected_key_comes_with_the_command_that_enrols_another() {
 /// resolver or a configuration no test can rely on.
 fn scripted_ssh(directory: &Path, script: &str) -> OpenSsh {
     let program = directory.join("scripted-ssh");
-    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    // Another process writes it, so that no other test's child holds it open.
+    let written = Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+        ])
+        .args(["sh", script])
+        .arg(&program)
+        .status();
+    assert!(written.unwrap().success());
     OpenSsh::new(program, directory.join("config"))
 }
 
@@ -606,7 +615,8 @@ fn a_connection_nobody_wants_signs_in_to_no_jump_host() {
     // The look-up goes on by itself for a while. The way there would come right after.
     thread::sleep(Duration::from_millis(1_500));
     let asked = std::fs::read_to_string(asked).unwrap();
-    assert!(asked.contains("-G") && !asked.contains("-W"), "{asked}");
+    let with = |option: &str| asked.split_whitespace().any(|word| word == option);
+    assert!(with("-G") && !with("-W"), "{asked}");
     assert_eq!(lab.logins(), 0);
 }
 
@@ -625,23 +635,29 @@ fn giving_a_connection_up_ends_the_login_on_its_jump_host() {
         current_username(),
     );
     std::fs::write(lab.path("config"), config + &extra).unwrap();
+    // Each `ssh` says who it is and what it was asked for.
+    let asked = lab.path("asked");
+    let says = format!("echo \"$$ $*\" >> '{}'; exec ssh \"$@\"", asked.display());
+    let openssh = scripted_ssh(lab.directory.path(), &says);
     let wanted = Arc::new(AtomicBool::new(true));
     let still = Arc::clone(&wanted);
     thread::scope(|scope| {
-        let asks = scope.spawn(|| {
-            let openssh = OpenSsh::new("ssh", lab.path("config"));
-            lab.run_while("silent", openssh, move || still.load(Ordering::SeqCst))
-        });
+        let asks =
+            scope.spawn(|| lab.run_while("silent", openssh, move || still.load(Ordering::SeqCst)));
         assert_eq!(lab.await_logins(1), 1);
-        assert!(!asks.is_finished() && !lab.first_login_ended());
+        let all = std::fs::read_to_string(&asked).unwrap();
+        let way = all
+            .lines()
+            .find(|line| line.split_whitespace().any(|word| word == "-W"));
+        let way = way.unwrap().split(' ').next().unwrap();
+        assert!(!asks.is_finished() && is_running(way));
         let given_up = Instant::now();
         wanted.store(false, Ordering::SeqCst);
         assert_eq!(asks.join().unwrap(), "hmux_ssh_not_wanted");
-        while !lab.first_login_ended() {
+        while is_running(way) {
             assert!(given_up.elapsed() < Duration::from_secs(5), "it stays");
             thread::sleep(Duration::from_millis(20));
         }
-        assert!(given_up.elapsed() < Duration::from_secs(5));
     });
     assert_eq!(lab.logins(), 1);
 }

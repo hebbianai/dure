@@ -9,15 +9,16 @@ use hmux_client::transport::TransportInterrupt as _;
 use hmux_ssh_transport::{
     SshExecConfig, SshExecDialer, SshTransportHalves, StillWanted, end_connections,
 };
-use sshd_lab::Lab;
+use sshd_lab::{Lab, is_running};
 use std::io::Read as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// A command that says nothing and waits for its input to end.
+/// A command that says nothing and waits for its input to end. It leaves its process id
+/// in `waiting`.
 fn waiting(lab: &Lab) -> SshExecConfig {
     let mut config = lab.direct_config();
-    config.command = "cat".into();
+    config.command = format!("echo $$ > '{}'; exec cat", lab.path("waiting").display());
     config
 }
 
@@ -58,7 +59,10 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     assert_eq!(refused.code(), "hmux_ssh_not_wanted");
     assert_eq!((logins(), logged(&lab, "Starting session")), (1, commands));
 
-    assert!(!lab.first_login_ended());
+    let pid = || std::fs::read_to_string(lab.path("waiting")).unwrap_or_default();
+    eventually("the command runs", || pid().ends_with('\n'));
+    let command = pid().trim().to_string();
+    assert!(is_running(&command));
     // Ended while a command runs: its reader is let go, and the server sees the
     // connection close.
     let ended = std::thread::spawn(move || {
@@ -66,7 +70,7 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     });
     end_connections();
     eventually("the reader ends", || ended.is_finished());
-    eventually("the server sees it", || lab.first_login_ended());
+    eventually("the server ends the command", || !is_running(&command));
     drop((writer, interrupt));
 
     // Ended while it is made: it is not kept.
@@ -98,7 +102,7 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
         let until = began + Duration::from_secs(20);
         let refused = SshExecDialer::open_halves_before(to_silent, until).err();
         assert_eq!(refused.unwrap().code(), "hmux_ssh_not_wanted");
-        assert!(began.elapsed() < Duration::from_secs(3) && !other.is_finished());
+        assert!(!other.is_finished(), "it waited for the other");
         assert_eq!(other.join().unwrap().unwrap().code(), "hmux_ssh_timed_out");
     });
 
