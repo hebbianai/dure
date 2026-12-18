@@ -11,6 +11,98 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::agent_conversation::AgentProviderCommandErrorV1;
+use crate::json_rpc_socket_client::JsonRpcSocketIncomingV1;
+
+/// The methods that stream a text item's deltas, each into its own stream.
+pub(super) const TEXT_DELTA_METHODS: [&str; 3] = [
+    "item/agentMessage/delta",
+    "item/reasoning/summaryTextDelta",
+    "item/reasoning/textDelta",
+];
+
+/// What a history replay left in a running turn's live streams, which the
+/// notifications that arrived before the snapshot's reply may repeat: the
+/// connection driver replays what it kept while no backend was attached, and
+/// Codex's snapshot already holds an answer that finished meanwhile (#2467).
+#[derive(Debug, Default)]
+pub(super) struct ReplayCover {
+    /// Incoming messages with a sequence up to this arrived before the reply.
+    incoming_before: u64,
+    /// Per live stream, the text it holds after the replay.
+    replayed: BTreeMap<String, String>,
+}
+
+impl ReplayCover {
+    pub(super) fn new(incoming_before: u64) -> Self {
+        Self {
+            incoming_before,
+            replayed: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn incoming_before(&self) -> u64 {
+        self.incoming_before
+    }
+
+    /// Records the text `stream_id` holds after the replay.
+    pub(super) fn replayed(&mut self, stream_id: &str, text: &str) {
+        self.replayed.insert(stream_id.to_owned(), text.to_owned());
+    }
+
+    /// `arrived`, the messages that arrived before the snapshot's reply, in
+    /// order, without the deltas that repeat text the replay already holds.
+    /// For each replayed stream that is the longest run of its first deltas
+    /// whose text the stream's text ends with: a delta the old backend took
+    /// and never stored is missing before them, and one Codex sent after it
+    /// took the snapshot follows them, so neither a prefix match nor arrival
+    /// order alone tells which deltas the snapshot holds.
+    pub(super) fn without_repeats(
+        &self,
+        arrived: Vec<JsonRpcSocketIncomingV1>,
+    ) -> Vec<JsonRpcSocketIncomingV1> {
+        let mut runs = BTreeMap::<String, Vec<(usize, &str)>>::new();
+        for (index, event) in arrived.iter().enumerate() {
+            if let Some((stream_id, delta)) = text_delta(event)
+                && self.replayed.contains_key(&stream_id)
+            {
+                runs.entry(stream_id).or_default().push((index, delta));
+            }
+        }
+        let mut repeats = BTreeSet::new();
+        for (stream_id, run) in &runs {
+            let text = &self.replayed[stream_id];
+            let mut joined = String::new();
+            let mut longest = 0;
+            for (count, (_, delta)) in run.iter().enumerate() {
+                joined.push_str(delta);
+                if joined.len() > text.len() {
+                    break;
+                }
+                if text.ends_with(joined.as_str()) {
+                    longest = count + 1;
+                }
+            }
+            repeats.extend(run[..longest].iter().map(|(index, _)| *index));
+        }
+        arrived
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !repeats.contains(index))
+            .map(|(_, event)| event)
+            .collect()
+    }
+}
+
+/// The live stream and text of a text delta notification.
+fn text_delta(event: &JsonRpcSocketIncomingV1) -> Option<(String, &str)> {
+    if event.id.is_some() || !TEXT_DELTA_METHODS.contains(&event.method.as_str()) {
+        return None;
+    }
+    let item_id = event.params.get("itemId")?.as_str()?;
+    let delta = event.params.get("delta")?.as_str()?;
+    let stream_id = timeline_stream_id(item_id, &event.method).ok()?;
+    Some((stream_id.as_str().to_owned(), delta))
+}
 
 #[derive(Clone)]
 pub(super) struct CodexTurnContext {
@@ -65,6 +157,14 @@ pub(super) struct CodexTimelineProjection {
 }
 
 impl CodexTimelineProjection {
+    /// The text the live stream `stream_id` holds.
+    pub(super) fn live_stream_text(&self, stream_id: &str) -> Option<&str> {
+        self.text.values().find_map(|text| match text {
+            ProjectedText::Live(streams) => streams.get(stream_id).map(|live| live.text.as_str()),
+            ProjectedText::Completed { .. } => None,
+        })
+    }
+
     pub(super) fn file_approval_input(
         &self,
         thread_id: &str,

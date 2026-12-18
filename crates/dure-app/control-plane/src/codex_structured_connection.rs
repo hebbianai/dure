@@ -132,17 +132,18 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 .is_some()
         });
         thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
-        let response = if driver_thread_attach {
+        let reply = if driver_thread_attach {
             client
-                .request(
+                .request_ordered(
                     THREAD_ATTACH_METHOD,
                     thread_attach_params(thread_method, thread_params),
                 )
                 .await
         } else {
-            client.request(thread_method, thread_params).await
+            client.request_ordered(thread_method, thread_params).await
         }
         .map_err(|_| launch_failed())?;
+        let response = reply.result;
         if response
             .get("cwd")
             .and_then(serde_json::Value::as_str)
@@ -182,7 +183,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
             .map_err(|_| unavailable())?,
         );
         let history = bridge
-            .reconcile_history(response)
+            .reconcile_history(response, reply.incoming_before)
             .await
             .map_err(|_| unavailable())?;
         bridge
@@ -262,12 +263,18 @@ mod tests {
     /// the words `w1`, `w2`, …: `kept` of them once a client is
     /// `initialized`, as the connection driver replays what it kept while no
     /// backend was attached, and `per_reply` more before each reply, as a
-    /// turn that goes on during the attach. `sent` counts them.
+    /// turn that goes on during the attach. `sent` counts them. Besides
+    /// them it sends `retained` once a client is `initialized`, `between`
+    /// after its `thread/resume` reply and `later` after the launch's last
+    /// question (`model/list`).
     #[derive(Clone, Default)]
     struct Streaming {
         kept: usize,
         per_reply: usize,
         sent: Arc<std::sync::atomic::AtomicUsize>,
+        retained: Vec<Value>,
+        between: Vec<Value>,
+        later: Vec<Value>,
     }
 
     fn answer_event(method: &str, mut params: Value) -> Value {
@@ -316,7 +323,8 @@ mod tests {
                         let method = request["method"].as_str();
                         let Some(id) = request.get("id") else {
                             if method == Some("initialized") {
-                                for event in words(streaming.kept) {
+                                let retained = streaming.retained.iter().cloned();
+                                for event in retained.chain(words(streaming.kept)) {
                                     socket
                                         .send(Message::Text(event.to_string().into()))
                                         .await
@@ -349,6 +357,11 @@ mod tests {
                             words(streaming.per_reply)
                         };
                         messages.push(reply);
+                        messages.extend(match method {
+                            Some("thread/resume") => streaming.between.clone(),
+                            Some("model/list") => streaming.later.clone(),
+                            _ => Vec::new(),
+                        });
                         for message in messages {
                             socket
                                 .send(Message::Text(message.to_string().into()))
@@ -401,7 +414,10 @@ mod tests {
         .await
         .unwrap();
         earlier
-            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": turns } }))
+            .reconcile_history(
+                json!({ "thread": { "id": "thread-history", "turns": turns } }),
+                0,
+            )
             .await
             .unwrap();
         drop((earlier, incoming));
@@ -524,6 +540,196 @@ mod tests {
         .await;
         assert!(sent > 256, "only {sent} words arrived before the replies");
         assert_eq!((live, answers), (vec![words(sent)], Vec::new()));
+    }
+
+    fn answer_delta(text: &str) -> Value {
+        answer_event(
+            "item/agentMessage/delta",
+            json!({ "itemId": "history-answer-1", "delta": text }),
+        )
+    }
+
+    fn answer_completed(text: &str) -> Value {
+        answer_event(
+            "item/completed",
+            json!({ "item": { "type": "agentMessage", "id": "history-answer-1", "text": text } }),
+        )
+    }
+
+    /// Reattaches to a running turn whose answer the timeline holds as
+    /// `stored` and Codex's snapshot as `snapshot`, while `streaming` sends
+    /// what the connection driver kept and what follows. Returns the answers
+    /// finished once the turn's notifications are handled, and how many live
+    /// texts remain.
+    async fn reattach_mid_answer(
+        stored: Option<&str>,
+        snapshot: &str,
+        streaming: Streaming,
+    ) -> (Vec<String>, usize) {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([turn("inProgress", Some(snapshot))]),
+            streaming,
+        );
+        seed(
+            &socket_path,
+            &binding,
+            &service,
+            json!([turn("inProgress", stored)]),
+        )
+        .await;
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        let attached = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                None,
+                &settings,
+                Arc::clone(&service),
+            ),
+        )
+        .await
+        .expect("the attach answers")
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut stored = answers(&service, &binding).await;
+        while stored.0.is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            stored = answers(&service, &binding).await;
+        }
+        attached.handler.abort();
+        server.abort();
+        stored
+    }
+
+    /// An answer that finished while no backend was attached is stored once
+    /// (#2467). It comes back both in Codex's snapshot of the running turn
+    /// and in the notifications the connection driver kept meanwhile, which
+    /// arrive before the snapshot's reply; applied after the snapshot, they
+    /// stored it twice.
+    #[tokio::test]
+    async fn an_answer_finished_while_no_backend_was_attached_is_stored_once() {
+        let retained = vec![
+            answer_delta("Answer "),
+            answer_delta("1"),
+            answer_completed("Answer 1"),
+        ];
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1".to_owned()], 0));
+    }
+
+    /// The same when the timeline already held the start of the answer: only
+    /// the rest is new.
+    #[tokio::test]
+    async fn an_answer_begun_before_the_backend_went_away_is_stored_once() {
+        let retained = vec![
+            answer_delta(" 1"),
+            answer_delta(" 2"),
+            answer_completed("Answer 1 2"),
+        ];
+        let stored = reattach_mid_answer(
+            Some("Answer"),
+            "Answer 1 2",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 2".to_owned()], 0));
+    }
+
+    /// A delta the old backend took and never stored is missing before the
+    /// kept ones, which then are no prefix of what the replay added; the
+    /// snapshot still ends with them, so none is stored twice.
+    #[tokio::test]
+    async fn a_delta_the_old_backend_never_stored_leaves_no_repeat() {
+        let retained = vec![answer_delta(" 2"), answer_completed("Answer 1 2")];
+        let stored = reattach_mid_answer(
+            Some("Answer"),
+            "Answer 1 2",
+            Streaming {
+                retained,
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 2".to_owned()], 0));
+    }
+
+    /// A delta that arrives before the snapshot's reply but that the
+    /// snapshot doesn't hold, as one Codex sent after it took the snapshot,
+    /// is new text: no word is lost and none is stored twice.
+    #[tokio::test]
+    async fn a_delta_before_the_reply_that_the_snapshot_lacks_is_kept_once() {
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained: vec![
+                    answer_delta("Answer "),
+                    answer_delta("1"),
+                    answer_delta(" more"),
+                ],
+                later: vec![answer_completed("Answer 1 more")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1 more".to_owned()], 0));
+    }
+
+    /// Repeated words keep each delta once: of three kept deltas " go", the
+    /// snapshot "go go go" holds two after the stored "go", and the third is
+    /// new.
+    #[tokio::test]
+    async fn an_answer_of_repeated_words_keeps_each_once() {
+        let stored = reattach_mid_answer(
+            Some("go"),
+            "go go go",
+            Streaming {
+                retained: vec![
+                    answer_delta(" go"),
+                    answer_delta(" go"),
+                    answer_delta(" go"),
+                ],
+                later: vec![answer_completed("go go go go")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["go go go go".to_owned()], 0));
+    }
+
+    /// A paged thread's snapshot is its turns page, which came after the
+    /// `thread/resume` reply: a delta between the two is in it too.
+    #[tokio::test]
+    async fn a_delta_before_the_turns_page_is_in_the_snapshot() {
+        let stored = reattach_mid_answer(
+            None,
+            "Answer 1",
+            Streaming {
+                retained: vec![answer_delta("Answer ")],
+                between: vec![answer_delta("1")],
+                later: vec![answer_completed("Answer 1")],
+                ..Streaming::default()
+            },
+        )
+        .await;
+        assert_eq!(stored, (vec!["Answer 1".to_owned()], 0));
     }
 
     /// A Chat launch resumes a conversation whose stored answer differs from
