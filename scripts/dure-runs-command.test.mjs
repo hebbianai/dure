@@ -777,7 +777,7 @@ describe("Run account switching", () => {
     const EXPLAINED = "To keep the conversation, this switch makes an account share its conversations: from then on they " +
       "are listed together with those of your other Antigravity accounts, also in Antigravity outside Dure.";
     /** `own` are the accounts that still keep their own conversations. */
-    function sharingFixture({ own = ["work"], source = "default", account = "work" } = {}) {
+    function sharingFixture({ own = ["work"], source = "default", account = "work", staysBehind } = {}) {
       const f = accountFixture("antigravity");
       const profiles = ["home", "work"].map((referenceId) => ({ schemaVersion: 1, providerId: "antigravity", referenceId,
         credentialGeneration: `generation-${referenceId}` }));
@@ -787,7 +787,7 @@ describe("Run account switching", () => {
       f.requestBackend.mockImplementation(async (profile, request) => request.operation === "provider_recovery.get"
         ? { result: { schemaVersion: 1, profiles, policy: null, ...(own && { ownConversations:
           profiles.filter(({ referenceId }) => own.includes(referenceId))
-            .map((one) => ({ ...one, keptFolder: kept(one.referenceId) })) }) } }
+            .map((one) => ({ ...one, keptFolder: kept(one.referenceId), ...(staysBehind === undefined ? {} : { staysBehind }) })) }) } }
         : answer(profile, request));
       const run = (opts) => collectRunsCommand({ ...f, opts: { ...f.opts, account, ...opts } });
       const sent = () => f.requestBackend.mock.calls.map(([, request]) => request)
@@ -807,6 +807,23 @@ describe("Run account switching", () => {
       expect(text).toContain("Sign-ins stay with their accounts. The old folders stay as they were:");
       expect(text).toContain(`  work: ${kept("work")}`);
       expect(text).toMatch(/Apply: .* --confirm-restart --share-conversations/);
+    });
+
+    it.each([[1, "1 other file of account work stays only there, because the shared folder has a different one by that name."],
+      [3, "3 other files of account work stay only there, because the shared folder has different ones by those names."]])(
+      "says before and after that %d other files stay behind", async (staysBehind, line) => {
+        const f = sharingFixture({ staysBehind });
+        expect(formatRunsCommand(await f.run({}))).toContain(line);
+        const done = formatRunsCommand(await f.run({ confirmRestart: true, shareConversations: true }));
+        expect(done).toContain(line);
+        expect(done).toContain(`  work: ${kept("work")}`);
+      });
+
+    it.each([0, -1, 1.5, "2", null])("mentions nothing that stays behind for %s", async (staysBehind) => {
+      const f = sharingFixture({ staysBehind });
+      expect(formatRunsCommand(await f.run({}))).not.toContain("stay only there");
+      expect(formatRunsCommand(await f.run({ confirmRestart: true, shareConversations: true })))
+        .not.toContain("The old folders");
     });
 
     it("never takes --confirm-restart as that agreement", async () => {
@@ -861,11 +878,13 @@ describe("Run account switching", () => {
       f.requestBackend.mockImplementation(async (profile, request) => {
         if (request.operation !== "agent_runtime.transition") return answer(profile, request);
         throw new BackendTransportError("backend_transport_remote_error",
-          { details: { code: "account_conversations_in_use", disposition: "terminal" } });
+          { details: { code: "account_conversations_conflict", disposition: "terminal",
+            remoteMessage: "conversation 1111 is already in the shared folder with other content, so nothing was changed" } });
       });
       const report = await f.run({ confirmRestart: true, shareConversations: true });
       expect(report).toMatchObject({ ok: false, accountSwitch: { state: "not_shared", execution: "refused" } });
       const text = formatRunsCommand(report);
+      expect(text).toContain("account_conversations_conflict: conversation 1111 is already in the shared folder with other content");
       expect(text).toContain("Nothing was stopped or switched.");
       expect(text).not.toContain("The switch may have happened");
     });

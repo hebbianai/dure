@@ -95,6 +95,10 @@ fn read(path: PathBuf) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+fn kept_in(provider: &str, home: &Path, account: &Path) -> Result<Option<PathBuf>, String> {
+    own_conversations(provider, home, account).map(|own| own.map(|own| own.kept))
+}
+
 /// Everything below a folder by path, links not followed.
 fn contents(folder: &Path) -> BTreeMap<PathBuf, String> {
     let mut found = BTreeMap::new();
@@ -157,7 +161,7 @@ impl Drop for Holder {
 fn an_account_shares_the_persons_conversations_and_keeps_its_own_folders() {
     let fixture = Fixture::new();
     let before = contents(&fixture.state());
-    let kept = own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
+    let kept = kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
     assert_eq!(kept, Some(fixture.state().join("before-sharing")));
     fixture.check(Some(FIRST)).unwrap();
     assert_eq!(
@@ -218,7 +222,7 @@ fn an_account_shares_the_persons_conversations_and_keeps_its_own_folders() {
         path.contains("token") || path.contains("summaries") || path.contains(".dure-sharing")
     }));
     assert_eq!(
-        own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()),
+        kept_in(AGY, &fixture.home(), &fixture.account()),
         Ok(None)
     );
     fixture.share().unwrap();
@@ -461,7 +465,7 @@ fn an_interrupted_change_stays_readable_and_the_next_launch_finishes_it() {
         readable("after");
         prepare_launch(AGY, &fixture.home(), &fixture.account());
         readable("finished after");
-        let own = own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
+        let own = kept_in(AGY, &fixture.home(), &fixture.account()).unwrap();
         // Before the mark nothing had a name in the shared folder yet, and a
         // launch never begins a change by itself.
         assert_eq!(own.is_some(), step == "copied", "{step} {nth}");
@@ -515,7 +519,7 @@ fn a_new_account_shares_from_the_start_and_an_old_one_is_left_alone() {
     let fixture = Fixture::new();
     let home = fixture.home();
     let new = create_account_profile_directory(AGY, home.to_str().unwrap(), "new").unwrap();
-    assert_eq!(own_conversations_kept_in(AGY, &home, &new), Ok(None));
+    assert_eq!(kept_in(AGY, &home, &new), Ok(None));
     assert!(!new.join(STATE).join("before-sharing").exists());
     assert_eq!(
         read(new.join(STATE).join(format!("conversations/{PERSONS}.db"))),
@@ -564,7 +568,7 @@ fn other_providers_have_no_such_folders() {
     let fixture = Fixture::new();
     for provider in ["claude", "codex", "kimi", "gemini", ""] {
         assert_eq!(
-            own_conversations_kept_in(provider, &fixture.home(), &fixture.account()),
+            kept_in(provider, &fixture.home(), &fixture.account()),
             Ok(None)
         );
         share_conversations(provider, &fixture.home(), &fixture.account()).unwrap();
@@ -608,7 +612,7 @@ fn a_persons_folder_that_is_a_link_refuses_the_change_but_no_new_account() {
     let home = fixture.home();
     let new = create_account_profile_directory(AGY, home.to_str().unwrap(), "new").unwrap();
     assert!(
-        own_conversations_kept_in(AGY, &home, &new)
+        kept_in(AGY, &home, &new)
             .unwrap()
             .is_some()
     );
@@ -750,7 +754,7 @@ fn half_a_published_database_never_meets_a_newer_one() {
     );
     prepare_launch(AGY, &fixture.home(), &fixture.account());
     assert_eq!(
-        own_conversations_kept_in(AGY, &fixture.home(), &fixture.account()),
+        kept_in(AGY, &fixture.home(), &fixture.account()),
         Ok(None)
     );
     assert_eq!(read(shared("db")), "newer");
@@ -1027,4 +1031,55 @@ fn a_full_disk_refuses_only_copies() {
         message.len() <= 240 && !message.contains(['/', '~', '\n']),
         "{message}"
     );
+}
+
+/// Only a loose file may stay in the kept folder alone, and it is counted.
+/// What the system drops into folders is not.
+#[test]
+fn loose_files_that_stay_behind_are_counted_without_the_systems_own() {
+    let fixture = Fixture::new();
+    let own = || own_conversations(AGY, &fixture.home(), &fixture.account()).unwrap();
+    assert_eq!(own().unwrap().stays_behind, 0);
+    for (name, shared) in [
+        ("brain/notes.txt", "other"),
+        ("conversations/index.json", "other"),
+        ("brain/same.txt", "mine"),
+        ("brain/.DS_Store", "other"),
+        ("conversations/._index.json", "other"),
+    ] {
+        write(&fixture.state().join(name), "mine");
+        write(&fixture.shared().join(name), shared);
+    }
+    write(&fixture.state().join("brain/only-mine.txt"), "mine");
+    assert_eq!(own().unwrap().stays_behind, 2);
+    fixture.share().unwrap();
+    assert_eq!(own(), None);
+    let kept = fixture.state().join("before-sharing");
+    assert_eq!(read(kept.join("brain/notes.txt")), "mine");
+    assert_eq!(read(fixture.shared().join("brain/notes.txt")), "other");
+    assert_eq!(read(fixture.shared().join("brain/only-mine.txt")), "mine");
+}
+
+/// agy also nests conversations in folders whose names are no plain ID, and
+/// may name a database otherwise one day. Those never stay behind.
+#[test]
+fn a_folder_or_database_with_other_content_refuses_whatever_its_name() {
+    for name in ["brain/v1/realm/actor/plan.md", "conversations/team-1.db"] {
+        let fixture = Fixture::new();
+        write(&fixture.state().join(name), "mine");
+        write(&fixture.shared().join(name), "other");
+        let before = contents(&fixture.state());
+        for refused in [
+            fixture.check(None),
+            fixture.check(Some(FIRST)),
+            fixture.share(),
+        ] {
+            let refused = refused.unwrap_err();
+            assert!(
+                refused.starts_with("account_conversations_conflict: "),
+                "{name}: {refused}"
+            );
+        }
+        assert_eq!(contents(&fixture.state()), before);
+    }
 }

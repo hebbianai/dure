@@ -29,6 +29,9 @@ pub(crate) struct OwnConversationsV1 {
     #[serde(flatten)]
     profile: ProviderCredentialProfileV1,
     kept_folder: String,
+    /// How many files will be in that folder only, when any will.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stays_behind: Option<usize>,
 }
 
 fn failed(error: String) -> ProviderCredentialLaunchFailureV1 {
@@ -109,12 +112,13 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             else {
                 continue;
             };
-            if let Ok(Some(kept)) =
-                conversation_sharing::own_conversations_kept_in(provider_id.as_str(), home, &folder)
+            if let Ok(Some(own)) =
+                conversation_sharing::own_conversations(provider_id.as_str(), home, &folder)
             {
                 found.push(OwnConversationsV1 {
                     profile: profile.clone(),
-                    kept_folder: shown(&kept, home),
+                    kept_folder: shown(&own.kept, home),
+                    stays_behind: (own.stays_behind > 0).then_some(own.stays_behind),
                 });
             }
         }
@@ -226,8 +230,8 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         home: &Path,
         folder: &Path,
     ) -> Result<bool, ProviderCredentialLaunchFailureV1> {
-        conversation_sharing::own_conversations_kept_in(provider_id.as_str(), home, folder)
-            .map(|kept| kept.is_some())
+        conversation_sharing::own_conversations(provider_id.as_str(), home, folder)
+            .map(|own| own.is_some())
             .map_err(failed)
     }
 
@@ -513,6 +517,13 @@ mod tests {
             reference_id,
             credential_generation,
         }];
+        fs::write(fixture.state().join("conversations/notes.txt"), "mine").unwrap();
+        let shared = fixture
+            .root
+            .path()
+            .join(".gemini/antigravity-cli/conversations");
+        fs::create_dir_all(&shared).unwrap();
+        fs::write(shared.join("notes.txt"), "other").unwrap();
         let own = fixture
             .accounts
             .own_conversations(&fixture.agy, &registered)
@@ -526,6 +537,7 @@ mod tests {
                 "credentialGeneration": registered[0].credential_generation,
                 "keptFolder":
                     "~/accounts/antigravity-work/.gemini/antigravity-cli/before-sharing",
+                "staysBehind": 1,
             }])
         );
         fixture.share(RELEASE_TIMEOUT).await.unwrap();

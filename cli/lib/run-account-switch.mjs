@@ -11,8 +11,9 @@ import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
-import { accountsToShare, isSharingRefusal, SHARE_CONVERSATIONS_FLAG, sharingLines, SHARING_NOT_AGREED,
-  sharingParked, sharingUnsupported } from "./account-conversation-sharing.mjs";
+import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
+  staysBehindLines } from "./account-conversation-sharing.mjs";
+import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
@@ -287,6 +288,13 @@ const NEXT_STEPS = {
   ],
 };
 
+/** After the switch: where the old folders are, when files are only there. */
+const oldFolderLines = (report) => {
+  const behind = staysBehindLines(report);
+  return behind.length ? ["The old folders stay as they were:",
+    ...report.sharesConversations.map(({ accountLabel, keptFolder }) => `  ${accountLabel}: ${keptFolder}`), ...behind] : [];
+};
+
 const sharingFlag = ({ sharesConversations }) => sharesConversations ? [SHARE_CONVERSATIONS_FLAG] : [];
 const switchCommandLine = (reference, account, ...options) =>
   runCommandLine(reference, "switch-account", "--account", account, "--confirm-restart", ...options);
@@ -315,6 +323,7 @@ export function formatRunAccountSwitch(report, reference) {
       report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),
     ...(["preview", "not_agreed"].includes(report.state) ? sharingLines(report) : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
+    ...(report.state === "completed" ? oldFolderLines(report) : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ` +

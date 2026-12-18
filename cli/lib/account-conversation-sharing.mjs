@@ -3,12 +3,11 @@
 // accounts share the person's. An account with conversations of its own is
 // changed by the first switch that needs it, and only when the person agreed.
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
+import { isSharingRefusal } from "./contracts/conversation-sharing-refusal.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 
 /** The flag that agrees to it. Confirming the restart never does. */
 export const SHARE_CONVERSATIONS_FLAG = "--share-conversations";
-/** The backend's refusal of a switch nobody agreed to share for. */
-export const SHARING_NOT_AGREED = "account_switch_shares_conversations";
 
 /** The accounts this switch changes, each with the folder that keeps its own
  * conversations. `sourceAccount` is the account ID the Agent runs on, null for
@@ -18,6 +17,7 @@ export function accountsToShare({ profiles, sourceAccount, target, labelOf }) {
   return profiles.filter(({ keptFolder, referenceId }) => keptFolder &&
     (referenceId === target || sourceAccount === undefined || referenceId === sourceAccount))
     .map((profile) => ({ account: profile.referenceId, accountLabel: labelOf(profile), keptFolder: profile.keptFolder,
+      ...(profile.staysBehind ? { staysBehind: profile.staysBehind } : {}),
       ...(profile.referenceId !== target && sourceAccount === undefined ? { possible: true } : {}) }));
 }
 
@@ -35,8 +35,17 @@ export function sharingLines({ providerId, sharesConversations = [] }) {
     ...(possible ? [`It ${certain ? "also " : ""}changes the account this stopped Agent last ran on, if that is ${possible}.`] : []),
     "Sign-ins stay with their accounts. The old folders stay as they were:",
     ...sharesConversations.map(({ accountLabel, keptFolder }) => `  ${accountLabel}: ${keptFolder}`),
+    ...staysBehindLines({ sharesConversations }),
   ];
 }
+
+/** The files that are in an old folder only, also once the switch is done. No
+ * conversation is ever one: the backend refuses the switch instead. */
+export const staysBehindLines = ({ sharesConversations = [] }) => sharesConversations
+  .filter(({ staysBehind }) => staysBehind)
+  .map(({ accountLabel, staysBehind }) => `${staysBehind} other ${staysBehind === 1 ? "file" : "files"} of account ` +
+    `${accountLabel} ${staysBehind === 1 ? "stays" : "stay"} only there, because the shared folder has ` +
+    `${staysBehind === 1 ? "a different one by that name" : "different ones by those names"}. No conversation is among them.`);
 
 const providerLabel = (providerId) => PROVIDERS[providerId]?.label ?? providerId;
 
@@ -48,9 +57,6 @@ export function sharingUnsupported({ providerId, profiles, backend }) {
     `conversation on the account it started on. ${backendUpdateAdvice(backend?.profile)}.` };
 }
 
-const SHARING_REFUSED = /^account_conversations?_/;
-/** Whether the backend refused a switch over sharing, before anything stopped. */
-export const isSharingRefusal = (code) => code === SHARING_NOT_AGREED || SHARING_REFUSED.test(code);
 /** Whether sharing parked a switch whose source had stopped, by its
  * `targetFailure`: the kind, then the code in brackets. */
 export const sharingParked = (targetFailure = "") => isSharingRefusal(/\((\w+)\)$/.exec(targetFailure)?.[1]);

@@ -408,6 +408,29 @@ impl Account {
         self.apply(change, reached)
     }
 
+    /// How many of its loose files the shared folders have others for.
+    fn stays_behind(&self) -> Result<usize, String> {
+        let mut count = 0;
+        for name in self.folders.records {
+            if self.place(name)? != Place::Own {
+                continue;
+            }
+            let (own, shared) = (self.state.join(name), self.shared.join(name));
+            for entry in list(&own)? {
+                let other = shared.join(&entry);
+                if is_loose_file(&own, &entry)
+                    && !is_system_clutter(&entry)
+                    && std::fs::symlink_metadata(&other).is_ok()
+                    && !same_content(&own.join(&entry), &other)
+                        .map_err(io_failure("compare a file"))?
+                {
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
     fn reserve_shared(&self) -> Result<(), String> {
         create_state_folder(&self.shared_home()?, &self.shared, self.folders.state)?;
         for name in self.names() {
@@ -715,7 +738,7 @@ fn is_database(name: &OsStr) -> bool {
 
 /// The entries of `own` that `other` lacks, by name. One `other` has with the
 /// same content needs no copy. A conversation `other` has any other file of
-/// refuses; an entry that names none stays where it is.
+/// refuses; a loose file stays where it is.
 fn missing_in(own: &Path, other: &Path, moving: Option<&str>) -> Result<Vec<OsString>, String> {
     let grouped = |folder: &Path| -> Result<BTreeMap<OsString, Vec<OsString>>, String> {
         let mut groups: BTreeMap<OsString, Vec<OsString>> = BTreeMap::new();
@@ -749,7 +772,7 @@ fn missing_in(own: &Path, other: &Path, moving: Option<&str>) -> Result<Vec<OsSt
                     .into_iter()
                     .filter(|member| !present.contains(member)),
             );
-        } else if is_conversation(&group) {
+        } else if !members.iter().all(|member| is_loose_file(own, member)) {
             return Err(failure(
                 "account_conversations_conflict",
                 format!(
@@ -783,18 +806,34 @@ fn create_parent(path: &Path) -> std::io::Result<()> {
     })
 }
 
-/// The folder that will keep `account`'s own conversations once it shares the
-/// person's, while it doesn't yet. None for an account that shares them, and
-/// for a provider whose conversations are not in its account folders.
-pub fn own_conversations_kept_in(
+/// What an account that doesn't share the person's conversations yet keeps
+/// to itself once it does.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnConversations {
+    /// The folder that will hold its own folders as they were.
+    pub kept: PathBuf,
+    /// How many files will be in that folder only, since the shared folder
+    /// has others by their names. No conversation is ever among them.
+    pub stays_behind: usize,
+}
+
+/// None for an account that shares the person's conversations, and for a
+/// provider whose conversations are not in its account folders.
+pub fn own_conversations(
     provider: &str,
     home: &Path,
     account: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<OwnConversations>, String> {
     let Some(account) = Account::of(provider, home, account)? else {
         return Ok(None);
     };
-    Ok((!account.is_shared()?).then(|| account.state.join(KEPT_FOLDER)))
+    if account.is_shared()? {
+        return Ok(None);
+    }
+    Ok(Some(OwnConversations {
+        stays_behind: account.stays_behind()?,
+        kept: account.state.join(KEPT_FOLDER),
+    }))
 }
 
 /// Whether each of `accounts` could share its conversations once the provider
@@ -993,14 +1032,25 @@ fn group_of(name: &OsStr) -> OsString {
     }
 }
 
-/// Whether a group is named by a conversation ID rather than, say, the
-/// `.DS_Store` of the folder.
-fn is_conversation(group: &OsStr) -> bool {
-    let bytes = group.as_bytes();
-    bytes.len() == 36
-        && bytes
+/// Whether `entry` of `folder` is a file that belongs to no conversation, such
+/// as the system's `.DS_Store`. Anything that may be one is not: a folder, a
+/// database with the files beside it, or a name that is an ID.
+fn is_loose_file(folder: &Path, entry: &OsStr) -> bool {
+    let group = group_of(entry);
+    let group = group.as_bytes();
+    let is_id = group.len() == 36
+        && group
             .iter()
-            .all(|byte| byte.is_ascii_hexdigit() || *byte == b'-')
+            .all(|byte| byte.is_ascii_hexdigit() || *byte == b'-');
+    let after_group = &entry.as_bytes()[group.len()..];
+    !is_id
+        && !after_group.starts_with(b".db")
+        && std::fs::symlink_metadata(folder.join(entry)).is_ok_and(|metadata| !metadata.is_dir())
+}
+
+/// What the system drops into any folder.
+fn is_system_clutter(name: &OsStr) -> bool {
+    name == ".DS_Store" || name.as_bytes().starts_with(b"._")
 }
 
 /// Creates the provider's state folder in `base` where it is missing. One
