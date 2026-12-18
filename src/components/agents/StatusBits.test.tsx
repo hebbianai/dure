@@ -80,17 +80,18 @@ describe("ActivityDot", () => {
     render(<ActivityDot activity="working" unread />);
     expect(screen.getByRole("img").className).toContain("contrast-more:ring-foreground");
 
-    const css = readFileSync("src/components/agents/agent-status-mark.css", "utf8");
-    const rule = css.slice(css.indexOf("@media (prefers-contrast: more)"));
-    const usual = (file: string) =>
-      [...readFileSync(file, "utf8").matchAll(/--agent-status-breath: ([\d.]+);/g)].map(
-        ([, strength]) => Number(strength),
-      );
-    const [strong] = /--agent-status-breath: ([\d.]+);/.exec(rule)?.slice(1).map(Number) ?? [];
+    const numbers = (file: string, declaration: RegExp) =>
+      [...readFileSync(file, "utf8").matchAll(declaration)].map(([, value]) => Number(value));
+    const usual = /--agent-status-breath: ([\d.]+);/g;
+    const [desktop] = numbers(
+      "src/components/agents/agent-status-mark.css",
+      /prefers-contrast: more\) \{\s*\.agent-status-dot \{ --agent-status-breath: var\(--agent-status-breath-contrast, ([\d.]+)\)/g,
+    );
+    // The phone tunes its own.
+    const [phone] = numbers("mobile/src/styles.css", /--agent-status-breath-contrast: ([\d.]+);/g);
 
-    for (const strength of [...usual("src/index.css"), ...usual("mobile/src/styles.css")]) {
-      expect(strong).toBeGreaterThan(strength);
-    }
+    expect(desktop).toBeGreaterThan(Math.max(...numbers("src/index.css", usual)));
+    expect(phone).toBeGreaterThan(Math.max(...numbers("mobile/src/styles.css", usual)));
   });
 
   it("상태가 없으면 색·라벨 없는 자리 표시 점만 남는다", () => {

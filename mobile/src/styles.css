@@ -61,6 +61,8 @@
      step larger at arm's length, so its ring needs less growth. */
   --agent-status-dot-size: 8px;
   --agent-status-breath: 0.28;
+  /* Under the desktop's 0.7, which is loud on a screen full of working rows. */
+  --agent-status-breath-contrast: 0.5;
   --agent-status-breath-scale: 2;
   --agent-status-rest: 55%;
 
