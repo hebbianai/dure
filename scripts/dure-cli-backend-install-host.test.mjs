@@ -25,6 +25,7 @@ import {
   hostRollbackScript,
   assessHost,
   hostReadiness,
+  hostReleaseCleanup,
   hostSteps,
   hostText,
   installedBuild,
@@ -237,6 +238,11 @@ case "$1 $2" in
     mkdir -p "$HOME/.dure/backend"
     echo '{"generation":"${GENERATION}","controlPlaneIdentity":{"executablePath":"'"$HOME"'/.local/share/hebbian-ide-cli/versions/new/bin/dure-control-plane"}}' > "$HOME/.dure/backend/control-plane.json"
     echo '{"status":"ready","authority":{"generation":"${GENERATION}"}}' ;;
+  "backend releases")
+    echo "$*" >> "$HOME/releases-arguments"
+    [ -e "$HOME/.cache/dure-backend-install-rollback" ] && echo "undo backup still there"
+    [ -e "$HOME/prepare-runtime-directory" ] && echo "after the chat runtime"
+    echo '{"kind":"dure.releases.cleanup","integrations":[],"removed":[{"id":"old+1","version":"0.2.1","bytes":7}],"kept":[],"changed":[],"unrecognized":[],"unfinished":[],"unknown":null}' ;;
   "backend prepare")
     echo "\${XDG_RUNTIME_DIR:-unset}" > "$HOME/prepare-runtime-directory"
     echo '{"dependencies":[{"id":"claude-chat-runtime","label":"Claude chat runtime","ok":true}]}' ;;
@@ -448,6 +454,19 @@ describe("the host scripts under a real shell", () => {
     expect(hostReadiness(hostSteps(readiness.stdout).steps)).toEqual([
       { id: "dure-skills", label: "Dure skills", state: null, fixCommand: "dure skills install --global", guidance: null },
     ]);
+  });
+
+  it("removes unused releases once the undo backup is gone, before the chat runtime takes its room", () => {
+    const root = scratch("dure-backend-install-sh-");
+    const home = hostHome(root);
+    expect(hostShell(home, HOST_INSTALL_SCRIPT, packageData(root)).status).toBe(0);
+    expect(existsSync(join(home, ".cache", "dure-backend-install-rollback"))).toBe(true);
+
+    const { steps } = hostSteps(hostShell(home, undefined, HOST_READINESS_SCRIPT).stdout);
+
+    expect(readFileSync(join(home, "releases-arguments"), "utf8")).toBe("backend releases prune --yes --json\n");
+    expect(steps.get("releases")).toHaveLength(1);
+    expect(hostReleaseCleanup(steps)).toMatchObject({ removed: [{ version: "0.2.1", bytes: 7 }], unknown: null });
   });
 
   it("lets the activation replace a newer release only in a run allowed to downgrade", () => {

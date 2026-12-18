@@ -66,6 +66,8 @@ mod report_agent_state;
 #[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
+#[cfg(feature = "local-runtime")]
+mod session_builds;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub mod session_files;
 /// CLI capability for resolving staged file paths through the session's SSH route.
@@ -148,6 +150,8 @@ pub use exited_retirement::{
 #[cfg(feature = "local-runtime")]
 #[doc(hidden)]
 pub use managed_attach::prepare_managed_attach_receipt;
+#[cfg(feature = "local-runtime")]
+pub use session_builds::{SessionBuildUse, SessionBuilds, SessionBuildsError, safe_build_id};
 pub use session_liveness::{
     LivenessState, Recoverability, SessionLiveness, SessionLivenessInput, liveness_state_name,
     project_session_liveness, recoverability_name,

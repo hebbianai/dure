@@ -11,7 +11,7 @@
 //!   private census when the peer cannot serve this build.
 //! - `wire` is the frame format between the two.
 //! - `os` reads one live process's cwd, argv, start time, CPU time and
-//!   resources.
+//!   resources, and finds the processes that name something.
 
 #[cfg(not(unix))]
 compile_error!("hebbian-process-sampler requires Unix process and socket APIs");
@@ -27,6 +27,7 @@ mod wire;
 
 pub use client::{DEFAULT_FRESHNESS, SharedProcessSampler};
 pub use hebbian_agent_provider::AgentProvider;
+pub use os::naming::processes_naming;
 pub use os::{
     ProcessResources, foreground_process_argv, process_argv, process_cwd, process_resources,
     process_start_time, process_start_unix_ms,

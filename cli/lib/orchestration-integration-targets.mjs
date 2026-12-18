@@ -1,0 +1,100 @@
+// Where `dure integration install` writes each provider's integration: the
+// provider's own settings, its hook file and the folder Dure's payload and
+// receipt lie in, in the person's home, in a project or in a folder of its own.
+
+import path from "node:path";
+import { LAUNCH_ORCHESTRATION_PROVIDERS } from "./orchestration-launch-integration.mjs";
+
+const PROVIDERS = Object.freeze({
+  claude: {
+    directory: ".claude",
+    skillDirectory: ["skills", "dure-orchestration"],
+    nativeConfig: "claude-json",
+    hookFile: "settings.json",
+    hookMatcher: "",
+  },
+  codex: {
+    directory: ".codex",
+    skillDirectory: ["skills", "dure-orchestration"],
+    nativeConfig: "codex-toml",
+    hookFile: "hooks.json",
+    hookMatcher: "startup|resume|clear",
+  },
+});
+/** The providers with Dure's durable inbox, installed or launch-delivered. */
+export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
+/** The file, beside the payload, that says what an install put there. */
+export const RECEIPT = "install-receipt.json";
+
+export function selectedProviders(provider) {
+  if (provider === undefined) return Object.entries(PROVIDERS);
+  if (LAUNCH_ORCHESTRATION_PROVIDERS.includes(provider)) {
+    throw new Error(`${provider} gets its orchestration integration with each launch Dure makes; there is nothing to install`);
+  }
+  if (!Object.hasOwn(PROVIDERS, provider)) throw new Error(`unsupported provider: ${provider}`);
+  return [[provider, PROVIDERS[provider]]];
+}
+
+export function targetFor({ provider, adapter, homeDirectory, global, installRoot, workspaceRoot }) {
+  const workspace = path.resolve(workspaceRoot ?? process.cwd());
+  const providerRoot = global
+    ? path.join(homeDirectory, adapter.directory)
+    : path.join(workspace, adapter.directory);
+  const sharedStage = installRoot !== undefined;
+  const payloadRoot = sharedStage
+    ? path.join(installRoot, "payloads", provider)
+    : path.join(providerRoot, "dure", "orchestration");
+  const stagedProviderRoot = sharedStage ? path.join(installRoot, "provider", provider) : providerRoot;
+  return {
+    adapter,
+    provider,
+    providerRoot,
+    installRoot: payloadRoot,
+    skillRoot: installRoot
+      ? path.join(stagedProviderRoot, "skills", "dure-orchestration")
+      : path.join(providerRoot, ...adapter.skillDirectory),
+    nativeConfigPath: installRoot
+      ? path.join(stagedProviderRoot, "mcp-servers.json")
+      : adapter.nativeConfig === "claude-json"
+        ? global
+          ? path.join(homeDirectory, ".claude.json")
+          : path.join(workspace, ".mcp.json")
+        : path.join(providerRoot, "config.toml"),
+    hookPath: path.join(stagedProviderRoot, installRoot ? "lifecycle-hooks.json" : adapter.hookFile),
+    staged: sharedStage,
+  };
+}
+
+/** The providers an install without `--provider` covers, or that one. */
+export const orchestrationIntegrationProviders = (provider) =>
+  selectedProviders(provider).map(([name]) => name);
+
+/** The files an install of `provider`, or of every provider, writes that name
+ * the release it came from: the MCP entry, the hook and the receipt. */
+export function orchestrationIntegrationFiles({ provider, ...location }) {
+  return selectedProviders(provider).flatMap(([name, adapter]) => {
+    const target = targetFor({ provider: name, adapter, ...location });
+    return [target.nativeConfigPath, target.hookPath, path.join(target.installRoot, RECEIPT)];
+  });
+}
+
+/** The same entries in one Dure account's own folder, which holds a copy of
+ * its provider's settings. */
+export function orchestrationIntegrationAccountFiles(accountDirectory) {
+  return Object.values(PROVIDERS).flatMap((adapter) =>
+    [adapter.nativeConfig === "claude-json" ? ".claude.json" : "config.toml", adapter.hookFile].map(
+      (name) => path.join(accountDirectory, name),
+    ));
+}
+
+/** Install receipts that can configure `provider` for a shell in
+ * `workspaceRoot`: the workspace-scoped install first, then the global one. */
+export function orchestrationIntegrationReceiptPaths({ provider, homeDirectory, workspaceRoot }) {
+  if (provider === undefined) throw new Error("provider is required");
+  const [[name, adapter]] = selectedProviders(provider);
+  return [false, true].map((global) =>
+    path.join(
+      targetFor({ provider: name, adapter, homeDirectory, global, workspaceRoot }).installRoot,
+      RECEIPT,
+    ));
+}

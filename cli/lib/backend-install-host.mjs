@@ -17,7 +17,9 @@ import { comparePackageVersions } from "./package-version.mjs";
 
 const STEP_MARKER = "dure-backend-install step ";
 const INSTALL_ROOT = "$HOME/.local/share/hebbian-ide-cli";
-const ROLLBACK = "$HOME/.cache/dure-backend-install-rollback";
+/** Where an install keeps what it replaced, in the host user's home. */
+export const HOST_INSTALL_BACKUP = ".cache/dure-backend-install-rollback";
+const ROLLBACK = `$HOME/${HOST_INSTALL_BACKUP}`;
 /** Held while one computer installs or updates the host, so another can't
  * interleave with it. The install, its rollback and the readiness check that
  * follows each hold it, and the rollback and the check act only on the run
@@ -371,13 +373,17 @@ export function hostLingering(stdout) {
 }
 
 /** After run `token`'s profile is pinned: its backup goes, then the start at
- * boot, the Claude chat runtime, then what is missing. */
+ * boot, the releases nothing uses any more, which makes room for the Claude
+ * chat runtime, that runtime, then what is missing. The release just installed
+ * removes the others, by its own rules. */
 export function hostReadinessScript(token) {
   return `# dure-backend-install readiness
 ${lockedFor(token, 600)}
 [ "$(cat "${ROLLBACK}/run" 2>/dev/null)" = "$run" ] && rm -rf "${ROLLBACK}"
 echo "${STEP_MARKER}boot"
 ${BOOT_SERVICE_SCRIPT}
+echo "${STEP_MARKER}releases"
+"$HOME/.local/bin/dure" backend releases prune --yes --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}prepare"
 "$HOME/.local/bin/dure" backend prepare --json </dev/null 2>&1 9>&-
 echo "${STEP_MARKER}check"
@@ -455,6 +461,62 @@ export function installedBuild(steps) {
       running.generation === activated.authority?.generation,
   };
 }
+
+const list = (value) => (Array.isArray(value) ? value : []);
+const records = (value) => list(value).filter((entry) => entry !== null && typeof entry === "object");
+const texts = (value) => list(value).map((entry) => hostText(String(entry)));
+
+/** What the host's cleanup of unused releases did, as its `releases` step
+ * reported it, with what it said as `incomplete` when it ended without a
+ * report; null when it never ran. */
+export function hostReleaseCleanup(steps) {
+  const document = stepDocument(steps, "releases");
+  if (document?.kind !== "dure.releases.cleanup") {
+    const said = hostText(document?.error?.message) ?? stepOutput(steps, "releases");
+    return said ? { ...NO_CLEANUP, incomplete: said } : null;
+  }
+  return {
+    ...NO_CLEANUP,
+    integrations: records(document.integrations).map(({ provider, state, reason, command }) => ({
+      provider: hostText(provider),
+      state: hostText(state),
+      reason: hostText(reason),
+      command: hostText(command),
+    })),
+    removed: records(document.removed).map(({ id, version, bytes }) => ({
+      id: hostText(id),
+      version: hostText(version),
+      bytes: Number.isSafeInteger(bytes) ? bytes : null,
+    })),
+    kept: records(document.kept).map(({ id, version, uses }) => ({
+      id: hostText(id),
+      version: hostText(version),
+      uses: records(uses).map(({ use, by }) => ({
+        use: hostText(use),
+        by: texts(by),
+      })),
+    })),
+    changed: texts(document.changed),
+    unrecognized: texts(document.unrecognized),
+    unfinished: records(document.unfinished).map(({ id, path, reason }) => ({
+      id: hostText(id),
+      path: hostText(path),
+      reason: hostText(reason),
+    })),
+    unknown: hostText(document.unknown),
+  };
+}
+
+const NO_CLEANUP = Object.freeze({
+  integrations: [],
+  removed: [],
+  kept: [],
+  changed: [],
+  unrecognized: [],
+  unfinished: [],
+  unknown: null,
+  incomplete: null,
+});
 
 /** Whether the host starts its backend when it boots, as the `boot` step found it. */
 function hostBootService(steps) {

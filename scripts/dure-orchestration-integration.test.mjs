@@ -7,13 +7,18 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  ORCHESTRATION_INTEGRATION_PROVIDERS,
   approvedOrchestrationIntegrationRefreshProviders,
   inspectOrchestrationIntegrations,
   lifecycleRuntimeExecutable,
   mutateOrchestrationIntegrations,
   orchestrationPayloadIdentity,
 } from "../cli/lib/orchestration-integration.mjs";
+import {
+  ORCHESTRATION_INTEGRATION_PROVIDERS,
+  orchestrationIntegrationFiles,
+} from "../cli/lib/orchestration-integration-targets.mjs";
+import { readIntegrationFolders, runRecordedIntegrationAction } from "../cli/lib/integration-folders.mjs";
+import { refreshApprovedIntegrations } from "../cli/lib/orchestration-integration-dependency.mjs";
 import { orchestrationLaunchIntegration } from "../cli/lib/orchestration-launch-integration.mjs";
 import { ORCHESTRATION_PAYLOAD_NAMES } from "../cli/lib/orchestration-integration-bundle.mjs";
 import {
@@ -610,6 +615,86 @@ describe("immutable generic orchestration integration", () => {
     expect(approvedOrchestrationIntegrationRefreshProviders(upgrade)).toEqual([]);
     expect(() => mutateOrchestrationIntegrations({ ...upgrade, action: "refresh" }))
       .toThrow("not safe to refresh automatically");
+  });
+
+  it("moves every approved integration to a new release, and leaves one it may not touch with the command that asks", () => {
+    const root = fixture();
+    const homeDirectory = path.join(root, "provider-home");
+    const dureHome = path.join(root, ".dure");
+    const older = installedCliFixture(root, "0.1.4+older");
+    const newer = idleWorkerCliFixture(root, "0.1.4+newer");
+    const options = { homeDirectory, dureHome, channel: "dev-daily" };
+    const files = () => orchestrationIntegrationFiles({ homeDirectory, global: true });
+    const naming = (cli) => files().filter((file) =>
+      fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(path.basename(path.dirname(path.dirname(cli)))));
+
+    expect(refreshApprovedIntegrations({ ...options, cliScriptPath: older.cli })).toEqual([]);
+    expect(files().filter((file) => fs.existsSync(file))).toEqual([]);
+
+    mutateOrchestrationIntegrations({ ...options, global: true, approval: true, action: "install", cliScriptPath: older.cli });
+    // A person's edit of Dure's own files is not a release this may replace.
+    const claude = inspectOrchestrationIntegrations({ ...options, global: true, provider: "claude", cliScriptPath: older.cli })[0];
+    fs.appendFileSync(path.join(claude.installRoot, "orchestration-client.mjs"), "\n// edited\n");
+
+    expect(refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli })).toEqual([
+      { provider: "claude", state: "needs_approval",
+        command: "dure integration update --global --provider claude --approve-global-config" },
+      { provider: "codex", state: "refreshed" },
+    ]);
+    // What the cleanup reads: Codex's files no longer name the older release.
+    expect(naming(older.cli).filter((file) => file.includes(".codex"))).toEqual([]);
+    expect(naming(older.cli).filter((file) => file.includes(".claude"))).not.toEqual([]);
+
+    fs.writeFileSync(path.join(claude.installRoot, "install-receipt.json"), "{");
+    expect(refreshApprovedIntegrations({ ...options, cliScriptPath: newer.cli })).toMatchObject([
+      { provider: "claude", state: "unreadable" },
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("records the project folder an install writes into, with its release, until it is uninstalled", () => {
+    const root = fs.realpathSync(fixture());
+    const dureHome = path.join(root, ".dure");
+    const workspaceRoot = path.join(root, "project");
+    fs.mkdirSync(workspaceRoot);
+    const cli = idleWorkerCliFixture(root, "0.1.4+recorded");
+    const options = {
+      cliScriptPath: cli.cli, dureHome, homeDirectory: path.join(root, "provider-home"),
+      channel: "dev-daily", global: false, workspaceRoot,
+    };
+
+    runRecordedIntegrationAction("install", options);
+
+    const folders = readIntegrationFolders(dureHome);
+    expect(folders.map(({ folder, provider, release, outOfReach }) => ({ folder, provider, release, outOfReach }))).toEqual(
+      ["claude", "codex"].map((provider) => ({ folder: workspaceRoot, provider, release: "0.1.4+recorded", outOfReach: false })));
+    const naming = folders.flatMap(({ files }) => files).filter((file) =>
+      fs.readFileSync(file, "utf8").includes("0.1.4+recorded"));
+    expect(naming.map((file) => path.basename(file))).toEqual(
+      expect.arrayContaining([".mcp.json", "config.toml", "install-receipt.json"]));
+
+    runRecordedIntegrationAction("uninstall", { ...options, provider: "codex" });
+    expect(readIntegrationFolders(dureHome).map(({ provider }) => provider)).toEqual(["claude"]);
+
+    // Another file system at the folder's place: it is out of reach, not gone.
+    const list = path.join(dureHome, "integration-folders.json");
+    const recorded = fs.readFileSync(list, "utf8");
+    fs.renameSync(workspaceRoot, path.join(root, "moved"));
+    expect(readIntegrationFolders(dureHome)).toEqual([]);
+    fs.writeFileSync(list, recorded.replace(/"device": "\d+"/, '"device": "1"'));
+    expect(readIntegrationFolders(dureHome)).toMatchObject([{ folder: workspaceRoot, outOfReach: true }]);
+  });
+
+  it("keeps no record of an integration in the person's home", () => {
+    const root = fixture();
+    const dureHome = path.join(root, ".dure");
+    const cli = installedCliFixture(root, "0.1.4+global");
+
+    runRecordedIntegrationAction("install", {
+      cliScriptPath: cli.cli, dureHome, homeDirectory: path.join(root, "provider-home"),
+      channel: "dev-daily", global: true, approval: true,
+    });
+
+    expect(fs.existsSync(path.join(dureHome, "integration-folders.json"))).toBe(false);
   });
 
   it.each(["codex", "claude"])("offers an approved %s idle-worker upgrade without development-channel update churn", (provider) => {

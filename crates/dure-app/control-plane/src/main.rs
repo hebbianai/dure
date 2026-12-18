@@ -6,7 +6,7 @@ use dure_control_plane::{
     GatewayOptions, HubLaunch, LAUNCH_REASON_ENVIRONMENT, ServeOptions, activate_staged,
     await_generation_stopped, codex_connection_driver, control_plane_identity,
     decode_gateway_socket_hex, gateway, managed_rehost_preflight, preflight,
-    provider_runtime_integration_status, serve,
+    provider_runtime_integration_status, release_use, serve,
 };
 use hmux_local_platform::user_scope;
 
@@ -31,13 +31,14 @@ enum Command {
         workspace_id: String,
         session_id: String,
     },
+    ReleaseUse,
     Preflight(ServeOptions),
     Serve(ServeOptions, HubLaunch),
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
+        "usage: dure-control-plane identity\n       dure-control-plane provider-integration-status --home <DURE_HOME> --provider <ID> [--provider <ID>...]\n       dure-control-plane managed-rehost-preflight --session <SESSION_ID> --workspace <WORKSPACE_ID> [--hmux-discovery-root <PATH>]\n       dure-control-plane release-use < <REQUEST_JSON>\n       dure-control-plane preflight --home <DURE_HOME> --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>]\n       dure-control-plane serve --home <DURE_HOME> [--launch-executable <PATH>] --hmux-bin <PATH> --hmux-runtime-bin <PATH> --hmux-discovery-root <PATH> [--claude-node-bin <PATH> --claude-host-entrypoint <PATH> --claude-relay-bin <PATH> --claude-runtime-root <PATH>] [--expected-generation <GENERATION>] [--activation-source-generation <GENERATION>] [--staged]\n       dure-control-plane activate-staged --home <DURE_HOME> --source-generation <GENERATION> --target-generation <GENERATION> [--require-source-stopped]\n       dure-control-plane await-generation-stopped --home <DURE_HOME> --generation <GENERATION> --timeout-ms <MS>\n       dure-control-plane gateway --socket-hex <HEX> --expected-generation <GENERATION>\n       dure-control-plane codex-connection-driver --endpoint <PATH> --upstream <PATH> -- <CODEX> app-server --listen unix://<PATH>\n       dure-control-plane codex-native-driver --runtime <PATH> -- <CODEX> [ARGS...]\n       dure-control-plane opencode-connection-driver --endpoint <PATH> --session <SESSION_ID> --permission-mode <MODE> -- <OPENCODE>\n       dure-control-plane pi-connection-driver --endpoint <PATH> -- <PI> --mode rpc"
     );
     eprintln!(
         "       dure-control-plane mcp-stdio-relay --node <PATH> --worker <PATH> --catalogue <PATH> --receipt-json <JSON> [--idle-ms <MS>]"
@@ -62,6 +63,12 @@ fn parse_args() -> Command {
             usage();
         }
         return Command::Identity;
+    }
+    if command == "release-use" {
+        if arguments.next().is_some() {
+            usage();
+        }
+        return Command::ReleaseUse;
     }
     if command == "provider-integration-status" {
         let mut home = None;
@@ -336,6 +343,15 @@ async fn execute(command: Command) -> Result<(), dure_control_plane::ControlPlan
                 None => serde_json::json!({ "schemaVersion": 1, "state": "unknown" }),
             };
             println!("{report}");
+            Ok(())
+        }
+        Command::ReleaseUse => {
+            let report = release_use(std::io::stdin().lock())
+                .map_err(dure_control_plane::ControlPlaneError::Message)?;
+            println!(
+                "{}",
+                serde_json::to_string(&report).expect("release use is serializable")
+            );
             Ok(())
         }
         Command::Preflight(options) => match preflight(&options).await {

@@ -62,6 +62,15 @@ export const BACKEND_COMMANDS = Object.freeze({
       usage: ["dure backend prepare [--json]"],
       summary: ["Download the Claude chat runtime this host's agents need now"],
     },
+    {
+      name: "releases",
+      usage: ["dure backend releases [prune [--yes]] [--json]"],
+      summary: [
+        "List the Dure releases installed on this Linux computer and why each",
+        "stays; prune --yes moves approved integrations to this release, then",
+        "removes the unused ones",
+      ],
+    },
     // A maintainer's offer of team chat for an internal trial (#1286), left
     // out of the listing and the docs on purpose.
     {
