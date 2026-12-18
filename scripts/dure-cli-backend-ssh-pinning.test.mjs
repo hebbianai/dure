@@ -284,18 +284,20 @@ it("the real SSH child reads the pinned host keys after their file is replaced",
 });
 
 // A program that holds one connection's folder, says where it is and waits.
-// `own` gives it a handler of its own, as a command that cancels work has.
-function holder(setup, { own = false, ending = "setInterval(() => {}, 1000);" } = {}) {
+// `before` and `after` run before and after the folder is made, such as the
+// handler of a command that cancels work of its own.
+function holder(setup, { before = "", after = "", ending = "setInterval(() => {}, 1000);" } = {}) {
   const script = join(setup.root, "holder.mjs");
   const resolver = new URL("../cli/lib/backend-ssh-references.mjs", import.meta.url).href;
   writeFileSync(
     script,
     `import { resolveBackendSshReferencesFromEnvironment } from ${JSON.stringify(resolver)};
+${before}
 const pinned = resolveBackendSshReferencesFromEnvironment(
   ${JSON.stringify({ auth: setup.profile.auth, trust: setup.profile.trust, profileId: setup.profile.id })},
   { DURE_HOME: ${JSON.stringify(setup.root)} },
 ).pin();
-${own ? `process.on("SIGINT", () => { pinned.dispose(); process.exit(7); });` : ""}
+${after}
 process.stdout.write(pinned.identityFile + "\\n", () => { ${ending} });
 `,
   );
@@ -330,11 +332,32 @@ it("removes the folder when the command exits at once", async () => {
   expect(existsSync(dirname(link))).toBe(false);
 });
 
-it("leaves a signal to a command that handles it", async () => {
-  const { child, ended, said } = holder(fixture(), { own: true });
+// It has work of its own to end first, which takes a moment.
+const ownEnd = (listen) => `process.${listen}("SIGINT", () => setTimeout(() => process.exit(7), 100));`;
+
+it.each([
+  ["before the folder is made", { before: ownEnd("once") }],
+  ["after it", { after: ownEnd("once") }],
+  ["for every signal", { before: ownEnd("on") }],
+])("leaves a signal to a command that handles it, listening %s", async (_, options) => {
+  const { child, ended, said } = holder(fixture(), options);
   const link = await said;
   child.kill("SIGINT");
   expect(await ended).toEqual({ code: 7, signal: null });
+  expect(existsSync(dirname(link))).toBe(false);
+});
+
+it("ends by a second signal that the command no longer handles", async () => {
+  const { child, ended, said } = holder(fixture(), {
+    before: `process.once("SIGINT", () => process.stdout.write("cancelling\\n"));`,
+  });
+  const link = await said;
+  const cancelling = new Promise((resolve) => child.stdout.once("data", resolve));
+  child.kill("SIGINT");
+  await cancelling;
+  expect(existsSync(dirname(link))).toBe(true);
+  child.kill("SIGINT");
+  expect(await ended).toEqual({ code: null, signal: "SIGINT" });
   expect(existsSync(dirname(link))).toBe(false);
 });
 

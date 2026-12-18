@@ -692,20 +692,36 @@ fn the_pinned_host_key_decides_also_for_a_key_replaced_at_the_last_moment() {
 /// folders first, and a connection that is up needs nothing in its folder.
 #[test]
 fn a_program_that_ends_can_remove_the_folders_its_connections_hold() {
-    let ended = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "held_folders_are_removed", "--ignored"])
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&ended.stdout);
-    assert!(
-        ended.status.success() && said.contains("1 passed"),
-        "{said}"
-    );
+    for case in [
+        "a_connection_that_is_up_needs_nothing_in_its_folder",
+        "a_folder_goes_while_its_connection_still_waits",
+    ] {
+        let ended = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", case, "--ignored"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert!(
+            ended.status.success() && said.contains("1 passed"),
+            "{said}"
+        );
+    }
 }
 
 #[test]
-#[ignore = "acts on every connection of its process, so the test above runs it in its own"]
-fn held_folders_are_removed() {
+#[ignore = "ends its process's connections, so the test above runs it in its own"]
+fn a_connection_that_is_up_needs_nothing_in_its_folder() {
+    held_folder_is_removed(false);
+}
+
+/// As when an app quits offline.
+#[test]
+#[ignore = "ends its process's connections, so the test above runs it in its own"]
+fn a_folder_goes_while_its_connection_still_waits() {
+    held_folder_is_removed(true);
+}
+
+fn held_folder_is_removed(still_waits: bool) {
     let lab = Lab::start();
     let root = lab.direct_home("held", &lab.machine, &lab.machine.host_key);
     let arguments = lab.path("arguments");
@@ -714,41 +730,39 @@ fn held_folders_are_removed() {
         "printf '%s\\n' \"$@\" > '{0}.next' && mv '{0}.next' '{0}'",
         arguments.display()
     ));
-    let key_link = || {
+    if still_waits {
+        lab.machine.freeze();
+    }
+    let ended = lab.on_connection_with(&root, "held", &config, async |connection| {
+        if !still_waits {
+            request(connection).await?;
+        }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !arguments.exists() {
             assert!(std::time::Instant::now() < deadline, "ssh never started");
             thread::sleep(Duration::from_millis(10));
         }
         let written = std::fs::read_to_string(&arguments).unwrap();
-        std::fs::remove_file(&arguments).unwrap();
         let link = written
             .lines()
             .find_map(|line| line.strip_prefix("IdentityFile="))
             .map(PathBuf::from)
             .unwrap();
         assert!(link.is_symlink(), "{}", link.display());
-        link
-    };
-    let answered = lab.on_connection_with(&root, "held", &config, async |connection| {
-        request(connection).await?;
-        let link = key_link();
         dure_backend_client::remove_held_ssh_folders();
         assert!(!link.parent().unwrap().exists());
-        request(connection).await
-    });
-    assert_eq!(answered.as_deref(), Ok(BACKEND_ANSWER));
-
-    // One that still waits for the server, as when an app quits offline.
-    lab.machine.freeze();
-    let dialling = lab.on_connection_with(&root, "held", &config, async |_| {
-        let link = key_link();
-        dure_backend_client::remove_held_ssh_folders();
-        assert!(!link.parent().unwrap().exists());
+        if !still_waits {
+            assert_eq!(request(connection).await.as_deref(), Ok(BACKEND_ANSWER));
+        }
         Ok(())
     });
-    assert_eq!(dialling, Ok(()));
+    assert_eq!(ended, Ok(()));
     assert!(root.join("held.key").is_file(), "the key itself stays");
+    // The program is ending: nothing new is opened, so nothing new is left.
+    assert_eq!(
+        lab.on_connection_with(&root, "held", &config, request),
+        Err("backend_transport_reference_unavailable".to_string())
+    );
 }
 
 #[test]

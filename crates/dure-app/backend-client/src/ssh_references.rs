@@ -82,14 +82,43 @@ pub struct Compatibility {
 
 /// The folders this process's connections hold, for
 /// [`remove_held_ssh_folders`].
-static HELD: Mutex<Vec<Weak<TempDir>>> = Mutex::new(Vec::new());
+static HELD: Mutex<Held> = Mutex::new(Held {
+    ended: false,
+    folders: Vec::new(),
+});
+
+struct Held {
+    /// No more are made: the program is ending.
+    ended: bool,
+    folders: Vec<Weak<TempDir>>,
+}
+
+impl Held {
+    /// A folder of its own for one connection, listed before anything is in
+    /// it.
+    fn new_folder() -> Result<Arc<TempDir>, DureBackendTransportError> {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.ended {
+            return Err(unavailable());
+        }
+        let folder = tempfile::Builder::new()
+            .prefix(PINNED_MATERIAL_PREFIX)
+            .tempdir_in(PINNED_MATERIAL_PARENT)
+            .map(Arc::new)
+            .map_err(|_| unavailable())?;
+        held.folders.retain(|folder| folder.strong_count() > 0);
+        held.folders.push(Arc::downgrade(&folder));
+        Ok(folder)
+    }
+}
 
 /// Removes the temporary SSH folders this process's connections still hold,
-/// which each does until its first answer: for a program that ends without
-/// dropping them, as the desktop app does.
+/// which each does until its first answer, and lets no new one be opened: for
+/// a program that ends without dropping them, as the desktop app does.
 pub fn remove_held_ssh_folders() {
-    let held = std::mem::take(&mut *HELD.lock().unwrap_or_else(PoisonError::into_inner));
-    for folder in held.iter().filter_map(Weak::upgrade) {
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    held.ended = true;
+    for folder in held.folders.drain(..).filter_map(|folder| folder.upgrade()) {
         let _ = std::fs::remove_dir_all(folder.path());
     }
 }
@@ -363,10 +392,7 @@ pub(crate) fn pin_with_hook(
         .as_ref()
         .map(|identity| checked_identity(identity, &after_open))
         .transpose()?;
-    let owner = tempfile::Builder::new()
-        .prefix(PINNED_MATERIAL_PREFIX)
-        .tempdir_in(PINNED_MATERIAL_PARENT)
-        .map_err(|_| unavailable())?;
+    let owner = Held::new_folder()?;
     std::fs::set_permissions(owner.path(), std::fs::Permissions::from_mode(0o700))
         .map_err(|_| unavailable())?;
     let owner_metadata = std::fs::symlink_metadata(owner.path()).map_err(|_| unavailable())?;
@@ -377,12 +403,6 @@ pub(crate) fn pin_with_hook(
     let identity_file = identity
         .map(|identity| link_identity(owner.path(), &identity))
         .transpose()?;
-    let owner = Arc::new(owner);
-    {
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|folder| folder.strong_count() > 0);
-        held.push(Arc::downgrade(&owner));
-    }
     Ok(PinnedSshReferences {
         owner,
         known_hosts_file,

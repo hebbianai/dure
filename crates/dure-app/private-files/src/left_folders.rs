@@ -71,6 +71,30 @@ impl LeftFolders<'_> {
             })
     }
 
+    /// Whether `name` in `folder` is one of the writer's files, or a link.
+    fn is_writers(&self, folder: &OwnedFd, name: &CStr) -> bool {
+        if !self
+            .files
+            .iter()
+            .any(|known| known.as_bytes() == name.to_bytes())
+        {
+            return false;
+        }
+        // SAFETY: an all-zero `stat` is valid for the call to fill.
+        let mut status: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `folder` is an open folder, `name` a valid C string and
+        // `status` a valid out-pointer.
+        let read = unsafe {
+            libc::fstatat(
+                folder.as_raw_fd(),
+                name.as_ptr(),
+                &mut status,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        read == 0 && matches!(status.st_mode & libc::S_IFMT, libc::S_IFREG | libc::S_IFLNK)
+    }
+
     fn remove(&self, parent: &OwnedFd, name: &CStr, changed_before: SystemTime) -> Option<()> {
         // SAFETY: `parent` is an open folder and `name` a valid C string.
         let folder = owned(unsafe {
@@ -93,12 +117,8 @@ impl LeftFolders<'_> {
             return None;
         }
         let files: Vec<CString> = Entries::open(&folder)?.collect();
-        let known = |file: &CString| {
-            self.files
-                .iter()
-                .any(|known| known.as_bytes() == file.to_bytes())
-        };
-        if !files.iter().all(known) {
+        // All of them are looked at before the first one goes.
+        if !files.iter().all(|file| self.is_writers(&folder, file)) {
             return None;
         }
         for file in &files {
@@ -190,6 +210,7 @@ mod tests {
         }
         assert!(kept[3].join("three").exists() && kept[3].join("one").exists());
         assert_eq!(fs::read(kept[4].join("two/deep")).unwrap(), b"stays");
+        assert!(kept[4].join("one").exists());
         assert!(elsewhere.join("one").exists());
         assert!(parent.join("left-Linked").is_symlink());
         assert!(parent.join("left-AFile1").is_file());

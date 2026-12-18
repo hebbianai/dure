@@ -104,8 +104,13 @@ if (args.includes("remote-managed-attach")) {
     };
   }
   writeFileSync(${JSON.stringify(join(root, "attach-material.json"))}, JSON.stringify(material));
-  // An attachment that is still open when its terminal closes.
-  if (process.env.ATTACH_STAYS) setTimeout(() => {}, 1_500);
+  // An attachment that stays open until the command that runs it is gone.
+  const parent = process.ppid;
+  if (process.env.ATTACH_STAYS) {
+    const staying = setInterval(() => {
+      if (process.ppid !== parent) clearInterval(staying);
+    }, 50);
+  }
 }
 if (args.includes("capabilities")) {
   process.stdout.write(JSON.stringify({

@@ -18,7 +18,7 @@ import { TextDecoder } from "node:util";
 import { pinsAKey } from "./backend-ssh-options.mjs";
 import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
-import { processInterrupt } from "./process-interrupt.mjs";
+import { beforeSignalEnds } from "./process-interrupt.mjs";
 
 const MAX_PATH_BYTES = 1024;
 const MAX_MATERIAL_BYTES = 1024 * 1024;
@@ -210,13 +210,7 @@ function removeHeld() {
 function hold(root) {
   if (held.size === 0) {
     process.on("exit", removeHeld);
-    stopListening = processInterrupt((signal) => {
-      // A command that listens too ends in its own way, through its `finally`.
-      if (process.listenerCount(signal) > 0) return;
-      removeHeld();
-      stopListening();
-      process.kill(process.pid, signal);
-    });
+    stopListening = beforeSignalEnds(removeHeld);
   }
   held.add(root);
 }
