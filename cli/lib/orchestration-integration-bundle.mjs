@@ -89,6 +89,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
 // A remote delivery also carries the installer its runner imports.
 export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
   "orchestration-integration.mjs",
+  "orchestration-integration-target.mjs",
   "orchestration-integration-bundle.mjs",
   "orchestration-launch-integration.mjs",
 ]);

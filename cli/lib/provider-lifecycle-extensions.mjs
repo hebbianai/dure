@@ -20,6 +20,16 @@ const LIFECYCLE_EXTENSIONS = Object.freeze(["dure-lifecycle-v2", "dure-inbox-v1"
     providerRemoveCommand: `agy plugin uninstall ${name}`,
   })));
 
+/** Where each lies, relative to the person's home, or to the folder of the
+ * account an agy session runs with: the extensions above, then those Gemini's
+ * and Qwen's launches add (managed-gemini-extension.mjs and
+ * managed-qwen-extension.mjs), which the doctor doesn't report. */
+export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze([
+  ...LIFECYCLE_EXTENSIONS.map(({ location }) => location.join("/")),
+  ".gemini/extensions/dure-lifecycle-v1",
+  ".qwen/extensions/dure-lifecycle-v1",
+]);
+
 /** Whether `location` is `kind`; one Dure cannot read counts as absent, so a
  * provider home in an odd state never stops the doctor. */
 function exists(location, kind) {
