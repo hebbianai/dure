@@ -3245,8 +3245,10 @@ fn a_client_that_left_is_not_counted_once_its_viewport_worker_ends() {
         ..
     } = pause_viewport_worker(&state, "standalone-viewport-closing-record");
 
-    // The client does not wait for the worker.
+    // The client does not wait for the worker. The pause gives a Host that does
+    // not wait either the time to count the place the worker still holds.
     surface.detach_confirmed(Duration::from_secs(3)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     drop(release);
 
     let diagnostics = state
