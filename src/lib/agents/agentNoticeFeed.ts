@@ -5,16 +5,17 @@
 // here again: the desktop shows it as today's message from an agent, under the
 // person's switches and mutes.
 //
-// This computer's own backend raises its phones' part itself. A server's
-// backend has no phones of this person, so this window hands an agent's
-// notice from a server to this computer's backend as well, under the person's
-// name for the server (PR 8c). That backend tells no app of a relayed notice,
-// so none is shown or relayed twice.
+// This computer's own backend raises its phones' part itself. The phones
+// paired with this computer are not a server's, so this window hands an
+// agent's notice from a server to this computer's backend as well, under the
+// person's name for the server (PR 8c). That backend tells no app of a relayed
+// notice, so none is shown or relayed twice.
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
+	type BackendProfileFeed,
 	installBackendProfileFeedWatch,
 	type SubscribeBackendFeed,
 } from "@/lib/agents/backendProfileFeedWatch";
@@ -264,9 +265,16 @@ export async function showBackendNotice(
 	await relayed;
 }
 
+/** Who hears as the connection to a server's backend opens and ends. */
+type ServerConnections = Required<
+	Pick<BackendProfileFeed<DureAgentNoticeEventV1>, "opened" | "withdraw">
+>;
+
 /** Follows the notices of this computer's backend and of each backend this
- * app's Agents run on, while this window shows the app's alerts. */
+ * app's Agents run on, while this window shows the app's alerts. `servers`
+ * hears of each backend but this computer's as its feed opens and ends. */
 export function installAgentNoticeFeed(
+	servers?: ServerConnections,
 	subscribe: SubscribeBackendFeed<DureAgentNoticeEventV1> = subscribeDureAgentNotices,
 	show: (
 		profileId: string,
@@ -279,7 +287,12 @@ export function installAgentNoticeFeed(
 		apply: (profileId, event) => {
 			if (event.kind === "notice") void show(profileId, event);
 		},
+		opened: (profileId) => {
+			if (profileId !== LOCAL_PROFILE) servers?.opened(profileId);
+		},
 		// A notice missed while the feed was closed is not sent again.
-		withdraw: () => {},
+		withdraw: (profileId) => {
+			if (profileId !== LOCAL_PROFILE) servers?.withdraw(profileId);
+		},
 	});
 }

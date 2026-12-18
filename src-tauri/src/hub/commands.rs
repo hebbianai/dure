@@ -84,6 +84,8 @@ pub struct HubState {
     /// The server keys that wait on the person, as this app's own hub serves
     /// them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
+    /// Who tells each Host's own phone hub the person's choices next.
+    host_turns: super::host_hub::HostTurns,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -1376,6 +1378,23 @@ pub fn hub_publish_alert_rules(
             managed_agent_done,
             agent_messages,
         });
+}
+
+/// The person's alert choices, for the phone hub of the Host the backend
+/// profile `profile_id` reaches (#2247). One without a hub of its own is told
+/// nothing. A failure is the screen's to try again.
+#[tauri::command]
+pub async fn hub_tell_host_alert_choices(
+    app: tauri::AppHandle,
+    profile_id: String,
+    choices: super::host_hub::AlertChoices,
+) -> Result<(), String> {
+    let hub = super::host_hub::HostHub::on(&app, &profile_id);
+    app.state::<HubState>()
+        .host_turns
+        .take(&profile_id, hub.follow(&choices))
+        .await
+        .map_err(|error| error.wire_code().to_owned())
 }
 
 /// 화면이 띄운 결과를 기다리는 왕복에 돌려준다.

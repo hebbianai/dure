@@ -1,10 +1,12 @@
-//! This app's client for the phone hub its Dure backend hosts (#1246, design
+//! This app's client for the phone hub a Dure backend hosts (#1246, design
 //! v2 4.5).
 //!
-//! Every call goes to the **local** profile, never the default one: the hub
-//! belongs to the backend on this computer. Each call runs to its end in a
-//! task of its own, so a caller that stops waiting never leaves an answer
-//! unread on the connection the desktop's own requests share.
+//! [`BackendHub`] is this app's own hub: every call goes to the **local**
+//! profile, never the default one, since the hub belongs to the backend on
+//! this computer. A full Host's own hub is reached over that Host's profile
+//! instead ([`super::host_hub`], #2247). Each call runs to its end in a task
+//! of its own, so a caller that stops waiting never leaves an answer unread on
+//! the connection the desktop's own requests share.
 
 use dure_phone_hub::app_host::BackendStatus;
 use dure_phone_hub::devices::PairedDevice;
@@ -93,8 +95,8 @@ impl std::fmt::Display for BackendHubError {
     }
 }
 
-/// One `phone_hub.*` request. The app's transport in the app, a script in
-/// tests.
+/// One `phone_hub.*` request to one backend. The app's transport in the app,
+/// a script in tests.
 pub trait PhoneHubRequests: Send + Sync {
     fn request(
         &self,
@@ -108,20 +110,48 @@ pub trait PhoneHubRequests: Send + Sync {
     fn tell_sidebar_again(&self) {}
 }
 
-/// The app's own backend transport, on the local profile.
-pub struct LocalBackend(tauri::AppHandle);
+/// Ask `operation` of the hub `requests` reaches, and read its answer.
+pub(super) async fn ask<T: DeserializeOwned>(
+    requests: &impl PhoneHubRequests,
+    operation: &'static str,
+    mut body: Value,
+) -> Result<T, BackendHubError> {
+    body["schemaVersion"] = json!(1);
+    let answer = requests.request(operation, body).await?;
+    serde_json::from_value(answer).map_err(|error| {
+        BackendHubError::failed(
+            ANSWER_INVALID,
+            format!("The Dure backend's {operation} answer could not be read: {error}"),
+        )
+    })
+}
 
-impl PhoneHubRequests for LocalBackend {
+/// The app's own backend transport, on one backend profile.
+pub struct ProfileBackend {
+    app: tauri::AppHandle,
+    profile_id: String,
+}
+
+impl ProfileBackend {
+    pub(super) fn new(app: &tauri::AppHandle, profile_id: &str) -> Self {
+        Self {
+            app: app.clone(),
+            profile_id: profile_id.to_owned(),
+        }
+    }
+}
+
+impl PhoneHubRequests for ProfileBackend {
     async fn request(
         &self,
         operation: &'static str,
         body: Value,
     ) -> Result<Value, BackendHubError> {
-        let app = self.0.clone();
+        let (app, profile_id) = (self.app.clone(), self.profile_id.clone());
         tauri::async_runtime::spawn(async move {
             use tauri::Manager as _;
             app.state::<crate::dure_backend_transport::DureBackendTransportState>()
-                .request_result(LOCAL_PROFILE, operation, body, None)
+                .request_result(&profile_id, operation, body, None)
                 .await
         })
         .await
@@ -136,7 +166,7 @@ impl PhoneHubRequests for LocalBackend {
 
     fn tell_sidebar_again(&self) {
         use tauri::Manager as _;
-        let state = self.0.state::<super::commands::HubState>();
+        let state = self.app.state::<super::commands::HubState>();
         state.screen.publish_layout_again(&state.layout);
     }
 }
@@ -148,6 +178,9 @@ pub struct BackendHubStatus {
     /// What decides where the phones live.
     #[serde(flatten)]
     pub hub: BackendStatus,
+    /// It is a full Host's own hub, which no app is the screen of (#2247).
+    #[serde(default)]
+    pub host_hub: bool,
     pub relay: RelayStatus,
     /// The push service its alerts go to.
     #[serde(default, deserialize_with = "ServiceInUse::read_known")]
@@ -190,7 +223,7 @@ struct Revoked {
 
 /// The hub's team operations as the team space founds and seals through
 /// them: each blocks on the hub, so call it off the async runtime.
-pub(crate) struct BackendHosting<R = LocalBackend>(pub BackendHub<R>);
+pub(crate) struct BackendHosting<R = ProfileBackend>(pub BackendHub<R>);
 
 impl<R: PhoneHubRequests> BackendHosting<R> {
     fn ask(
@@ -246,7 +279,7 @@ impl<R: PhoneHubRequests> crate::team::hosting::HostingHub for BackendHosting<R>
 }
 
 /// The phone hub of this computer's Dure backend.
-pub struct BackendHub<R = LocalBackend> {
+pub struct BackendHub<R = ProfileBackend> {
     requests: R,
     /// This app's channel: the owner the home records when the app turns
     /// the hub on.
@@ -256,11 +289,11 @@ pub struct BackendHub<R = LocalBackend> {
     app_data: Option<PathBuf>,
 }
 
-impl BackendHub<LocalBackend> {
+impl BackendHub<ProfileBackend> {
     /// The hub of the backend this app runs with.
     pub fn local(app: &tauri::AppHandle) -> Result<Self, String> {
         Ok(Self::new(
-            LocalBackend(app.clone()),
+            ProfileBackend::new(app, LOCAL_PROFILE),
             crate::app_instance::current()?.channel().name.clone(),
         )
         .with_app_data(super::commands::hub_root(app)?))
@@ -284,16 +317,9 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     async fn call<T: DeserializeOwned>(
         &self,
         operation: &'static str,
-        mut body: Value,
+        body: Value,
     ) -> Result<T, BackendHubError> {
-        body["schemaVersion"] = json!(1);
-        let answer = self.requests.request(operation, body).await?;
-        serde_json::from_value(answer).map_err(|error| {
-            BackendHubError::failed(
-                ANSWER_INVALID,
-                format!("The Dure backend's {operation} answer could not be read: {error}"),
-            )
-        })
+        ask(&self.requests, operation, body).await
     }
 
     pub async fn status(&self) -> Result<BackendHubStatus, BackendHubError> {

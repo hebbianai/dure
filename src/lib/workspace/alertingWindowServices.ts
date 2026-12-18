@@ -7,14 +7,16 @@ import { installAgentNoticeFeed } from "@/lib/agents/agentNoticeFeed";
 import { installAppIconBadge } from "@/lib/agents/appIconBadge";
 import { installManagedAgentSemanticObserverRuntime } from "@/lib/agents/managedAgentSemanticObserverRuntime";
 import { publishHubAlertRules } from "@/lib/hub/alertRules";
-import { hubPublishAlertRules } from "@/lib/ipc/system";
+import { followHostAlertChoices } from "@/lib/hub/hostAlertChoices";
+import { hubPublishAlertRules, hubTellHostAlertChoices } from "@/lib/ipc/system";
 import type { AlertingWindowRole } from "@/lib/workspace/window/alertingWindow";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 
 interface AlertingWindowServices {
 	installAttentionNotifier(): () => void;
 	/** Shows the notices of this computer's backend and of each server the
-	 * agents run on. */
+	 * agents run on, and tells each server's own phone hub the person's alert
+	 * choices while that connection is open. */
 	installNoticeFeed(): () => void;
 	/** Tells the backend's hub the alert rules it follows while the app is
 	 * closed. */
@@ -26,7 +28,14 @@ interface AlertingWindowServices {
 
 const alertingWindowServices: AlertingWindowServices = {
 	installAttentionNotifier: installAgentAttentionNotifier,
-	installNoticeFeed: () => installAgentNoticeFeed(),
+	installNoticeFeed: () => {
+		const choices = followHostAlertChoices(hubTellHostAlertChoices);
+		const stopFeed = installAgentNoticeFeed(choices);
+		return () => {
+			stopFeed();
+			choices.stop();
+		};
+	},
 	installAlertRules: () => publishHubAlertRules(hubPublishAlertRules),
 	installAppIconBadge: () => installAppIconBadge(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),

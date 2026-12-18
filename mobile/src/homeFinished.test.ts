@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { AGENT_CHAT_PAGE } from "./agentChat";
 import type {
+	AgentChatTimelineAnswer,
 	ConversationCursor,
 	ConversationTranscriptAnswer,
 	HubProbe,
@@ -14,7 +16,7 @@ const native = vi.hoisted(() => ({
 	hubOpen: vi.fn(),
 	hubConversationTranscript: vi.fn(),
 	attachHubSession: vi.fn(),
-	hubAgentChatTimeline: vi.fn(() => new Promise(() => {})),
+	hubAgentChatTimeline: vi.fn(),
 	// Outside the app shell no native command answers (`sharedReadMarks.ts`
 	// calls one directly).
 	invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => {
@@ -30,6 +32,7 @@ import { startApp } from "./app";
 import { renderHomeScreen, type CensusModel } from "./censusView";
 import { answerLine, createFinalResponseReader } from "./finalResponses";
 import {
+	FINISHED_CANDIDATE_LIMIT,
 	type FinishedCard,
 	homeRows,
 	RECENTLY_FINISHED_LIMIT,
@@ -75,6 +78,23 @@ function session(
 	};
 }
 
+/** A chat-owned agent's row, as `chat_session_row` (`mobile/src-tauri`) makes
+ * it: no Hmux session, so no workspace, no epoch and no transcript. */
+function chatSession(
+	id: string,
+	displayState: string,
+	patch: Partial<HubProbeSession> = {},
+): HubProbeSession {
+	return session(id, displayState, {
+		session_class: "chat_owned",
+		workspace_id: "",
+		terminal_epoch: "",
+		conversation: false,
+		agent_chat: true,
+		...patch,
+	});
+}
+
 function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 	return {
 		census: [],
@@ -112,6 +132,24 @@ const transcript = (finalResponse: string | null, turns = 1): ConversationTransc
 	history_complete: false,
 	cursor: cursor(turns),
 });
+const chatTimeline = (answer: string | null): AgentChatTimelineAnswer => ({
+	outcome: "timeline",
+	timeline: {
+		provider_id: "claude",
+		items: [
+			{ kind: "message", sequence: 1, role: "user", text: "Run the checks" },
+			{ kind: "tool", sequence: 2, name: "Bash", state: "completed" },
+			...(answer === null
+				? []
+				: [{ kind: "message", sequence: 3, role: "agent", text: answer } as const]),
+		],
+		history_complete: true,
+		latest: 4,
+		turn: null,
+		pending: [],
+		queued: [],
+	},
+});
 const unchanged: ConversationTranscriptAnswer = {
 	outcome: "unchanged",
 	entries: [],
@@ -119,7 +157,7 @@ const unchanged: ConversationTranscriptAnswer = {
 };
 
 describe("recentlyFinished", () => {
-	it("lists idle agents across Spaces, newest first, up to the limit", () => {
+	it("lists idle agents across Spaces, newest first", () => {
 		const cards = finishedOf([
 			session("oldest", "waiting", { presentation: { activityAt: now - 50_000_000 } }),
 			session("working", "working"),
@@ -129,10 +167,28 @@ describe("recentlyFinished", () => {
 			session("middle", "waiting", { presentation: { activityAt: now - 30_000 } }),
 			session("older", "waiting", { presentation: { activityAt: now - 40_000 } }),
 		]);
-		expect(RECENTLY_FINISHED_LIMIT).toBe(3);
-		expect(ids(cards)).toEqual(["newest", "middle", "older"]);
+		expect(ids(cards)).toEqual(["newest", "middle", "older", "oldest"]);
 		expect(cards[0].source).toMatchObject({ kind: "hub", hubId: "qa-hub" });
 		expect(cards[0].key).toBe(JSON.stringify(["qa-hub", "this-laptop", "qa", "newest"]));
+	});
+
+	it("asks no more than a few agents for the cards' answers", () => {
+		const many = Array.from({ length: FINISHED_CANDIDATE_LIMIT + 4 }, (_, index) =>
+			session(`agent-${index}`, "waiting", { presentation: { activityAt: now - index * 1_000 } }),
+		);
+		expect(ids(finishedOf(many))).toEqual(
+			many.slice(0, FINISHED_CANDIDATE_LIMIT).map((row) => row.session_id),
+		);
+	});
+
+	it("lists a chat-owned agent beside the terminal ones", () => {
+		const cards = finishedOf([
+			session("terminal", "waiting", { presentation: { activityAt: now - 30_000 } }),
+			chatSession("chat", "waiting", { presentation: { activityAt: now - 1_000 } }),
+			chatSession("chat-working", "working"),
+			chatSession("chat-asks", "blocked"),
+		]);
+		expect(ids(cards)).toEqual(["chat", "terminal"]);
 	});
 
 	it("leaves out agents whose answer this phone cannot read, or that finished long ago", () => {
@@ -165,14 +221,14 @@ describe("recentlyFinished", () => {
 		expect(
 			ids(recentlyFinished(rows([finished(now - 60_000)]), now, new Map([["other", now]]))),
 		).toEqual(["done"]);
-		// A seen result gives its place to the next one.
+		// A seen result leaves the next ones listed.
 		const four = [
 			finished(now - 1_000),
 			session("b", "waiting", { presentation: { activityAt: now - 2_000 } }),
 			session("c", "waiting", { presentation: { activityAt: now - 3_000 } }),
 			session("d", "waiting", { presentation: { activityAt: now - 4_000 } }),
 		];
-		expect(ids(recentlyFinished(rows(four), now))).toEqual(["done", "b", "c"]);
+		expect(ids(recentlyFinished(rows(four), now))).toEqual(["done", "b", "c", "d"]);
 		expect(ids(recentlyFinished(rows(four), now, new Map([[key, now - 1_000]])))).toEqual([
 			"b",
 			"c",
@@ -266,11 +322,16 @@ describe("the final response reader", () => {
 		for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 	}
 	const target = (id: string) => ({ boxId: "this-laptop", workspaceId: "qa", sessionId: id });
+	/** A computer that answers for transcripts with `read`, and for chats with `timeline`. */
+	const computer = (read: Mock, timeline: Mock = vi.fn()) => ({
+		hubConversationTranscript: read,
+		hubAgentChatTimeline: timeline,
+	});
 
 	it("reads once per finished turn, with the last cursor, and says when a line changes", async () => {
 		const read = vi.fn().mockResolvedValue(transcript("All green.\nDetails…"));
 		const changed = vi.fn();
-		const reader = createFinalResponseReader({ transcript: read, changed });
+		const reader = createFinalResponseReader({ computer: computer(read), changed });
 		const first = card("a");
 
 		reader.observe([first]);
@@ -302,7 +363,7 @@ describe("the final response reader", () => {
 
 	it("shows nothing for a turn without an answer or a refused read", async () => {
 		const read = vi.fn().mockResolvedValueOnce(transcript("Done."));
-		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
+		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
 		reader.observe([card("a")]);
 		await settle();
 		expect(Object.keys(reader.lines())).toHaveLength(1);
@@ -323,9 +384,101 @@ describe("the final response reader", () => {
 		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), undefined, 0);
 	});
 
+	it("reads a chat-owned agent's answer from its timeline, once per finished turn", async () => {
+		const read = vi.fn();
+		const timeline = vi.fn();
+		const reader = createFinalResponseReader({ computer: computer(read, timeline), changed: () => {} });
+		const chat = (activityAt: number) =>
+			finishedOf([chatSession("a", "waiting", { presentation: { activityAt } })])[0];
+		const first = chat(now - 60_000);
+
+		timeline.mockResolvedValueOnce(chatTimeline("**Shipped** the fix.\nDetails…"));
+		reader.observe([first]);
+		expect(timeline).toHaveBeenCalledWith(
+			"qa-hub",
+			{ boxId: "this-laptop", agentId: "a" },
+			undefined,
+			AGENT_CHAT_PAGE,
+		);
+		await settle();
+		expect(reader.lines()).toEqual({ [first.key]: "Shipped the fix." });
+		reader.observe([chat(now - 60_000)]);
+		await settle();
+		expect(timeline).toHaveBeenCalledTimes(1);
+
+		// An answer this phone can't read changes nothing.
+		timeline.mockResolvedValueOnce({ outcome: "unknown" });
+		reader.observe([chat(now - 30_000)]);
+		await settle();
+		expect(reader.lines()).toEqual({ [first.key]: "Shipped the fix." });
+
+		// A turn that only ran tools has no answer, and neither has a refused read.
+		timeline.mockResolvedValueOnce(chatTimeline(null));
+		reader.observe([chat(now - 20_000)]);
+		await settle();
+		expect(reader.lines()).toEqual({});
+		timeline.mockResolvedValueOnce(chatTimeline("Back."));
+		reader.observe([chat(now - 10_000)]);
+		await settle();
+		expect(reader.lines()).toEqual({ [first.key]: "Back." });
+		timeline.mockResolvedValueOnce({ outcome: "refused", code: "agent_not_found" });
+		reader.observe([chat(now - 1_000)]);
+		await settle();
+		expect(reader.lines()).toEqual({});
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it("asks again at the next look when the computer could not read an answer just then", async () => {
+		const read = vi.fn().mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		const timeline = vi.fn().mockResolvedValueOnce({ outcome: "refused", code: "unavailable" });
+		const reader = createFinalResponseReader({ computer: computer(read, timeline), changed: () => {} });
+		const cards = finishedOf([session("terminal", "waiting"), chatSession("chat", "waiting")]);
+		reader.observe(cards);
+		await settle();
+		expect(reader.lines()).toEqual({});
+		// Nothing moved, but neither read was an answer.
+		read.mockResolvedValueOnce(transcript("All green."));
+		timeline.mockResolvedValueOnce(chatTimeline("Shipped."));
+		reader.observe(cards);
+		await settle();
+		expect(Object.values(reader.lines()).sort()).toEqual(["All green.", "Shipped."]);
+		reader.observe(cards);
+		await settle();
+		expect([read.mock.calls.length, timeline.mock.calls.length]).toEqual([2, 2]);
+	});
+
+	it("gives the place of an agent that left no answer to the next one", async () => {
+		expect(RECENTLY_FINISHED_LIMIT).toBe(3);
+		const at = (seconds: number) => ({ presentation: { activityAt: now - seconds * 1_000 } });
+		const read = vi.fn(async (_hub: string, { sessionId }: { sessionId: string }) =>
+			transcript(`${sessionId} is done.`),
+		);
+		const timeline = vi.fn().mockResolvedValue(chatTimeline(null));
+		const reader = createFinalResponseReader({ computer: computer(read, timeline), changed: () => {} });
+		// Three canceled chats are newer than every answered agent.
+		const cards = finishedOf([
+			chatSession("x", "waiting", at(1)),
+			chatSession("y", "waiting", at(2)),
+			chatSession("z", "waiting", at(3)),
+			session("a", "waiting", at(4)),
+			session("b", "waiting", at(5)),
+			session("c", "waiting", at(6)),
+			session("d", "waiting", at(7)),
+		]);
+		reader.observe(cards);
+		// The first three places only: the rest wait to hear what those hold.
+		expect([timeline.mock.calls.length, read.mock.calls.length]).toEqual([3, 0]);
+		for (let round = 0; round < 4; round += 1) await settle();
+		expect(Object.values(reader.lines())).toEqual(["a is done.", "b is done.", "c is done."]);
+		// The places are filled: the fourth answer is never asked for.
+		reader.observe(cards);
+		await settle();
+		expect([timeline.mock.calls.length, read.mock.calls.length]).toEqual([3, 3]);
+	});
+
 	it("forgets an agent home stops listing, so its next turn never shows the old answer", async () => {
 		const read = vi.fn().mockResolvedValue(transcript("Old answer."));
-		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
+		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
 		const listed = card("a");
 		reader.observe([listed]);
 		await settle();
@@ -347,7 +500,7 @@ describe("the final response reader", () => {
 	it("asks once more after a read the row moved under, and again after a lost one", async () => {
 		let land: (answer: ConversationTranscriptAnswer) => void = () => {};
 		const read = vi.fn().mockReturnValueOnce(new Promise((resolve) => { land = resolve; }));
-		const reader = createFinalResponseReader({ transcript: read, changed: () => {} });
+		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
 		reader.observe([card("a")]);
 		reader.observe([card("a", now - 1_000)]);
 		reader.observe([card("a", now - 500)]);
@@ -413,6 +566,16 @@ describe("the Recently finished section on home", () => {
 		expect(cards[0].querySelector(".home-card__project")?.textContent).toBe("Dure");
 		expect(cards[0].querySelector(".finished__answer")?.textContent).toBe("Shipped the fix.");
 		expect(cards[0].querySelector(".finished__when")?.textContent).not.toBe("");
+	});
+
+	it("shows the newest three that have an answer", () => {
+		const at = (seconds: number) => ({ presentation: { activityAt: now - seconds * 1_000 } });
+		draw(
+			["a", "quiet", "b", "c", "d"].map((id, index) => session(id, "waiting", at(index + 1))),
+			Object.fromEntries(["a", "b", "c", "d"].map((id) => [keyOf(id), `${id} is done.`])),
+		);
+		const shown = [...document.querySelectorAll<HTMLElement>(".finished__card")];
+		expect(shown.map((card) => card.dataset.finished)).toEqual(["a", "b", "c"]);
 	});
 
 	it("is absent without an answer, and the list below keeps every row", () => {
@@ -549,6 +712,7 @@ describe("Recently finished in the app", () => {
 		native.hubConversationTranscript.mockResolvedValue(
 			transcript("## Result\n\nAll 48 checks passed."),
 		);
+		native.hubAgentChatTimeline.mockResolvedValue(chatTimeline("All 48 checks passed."));
 		root = document.createElement("div");
 		document.body.replaceChildren(root);
 	});
@@ -585,10 +749,12 @@ describe("Recently finished in the app", () => {
 	it("leaves out a result once the person opened its agent here, until its next turn", async () => {
 		// A chat-owned agent opens on its chat at once, with no terminal to attach.
 		const chatAgent = (activityAt: number) =>
-			session("done", "waiting", { agent_chat: true, presentation: { activityAt } });
+			chatSession("done", "waiting", { presentation: { activityAt } });
 		native.hubOpen.mockResolvedValue(probe([chatAgent(finishedAt)]));
 		dispose = startApp(root);
 		await settle();
+		expect(card()?.querySelector(".finished__answer")?.textContent).toBe("All 48 checks passed.");
+		expect(native.hubConversationTranscript).not.toHaveBeenCalled();
 		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__open')!.click();
 		await settle();
 		const back = root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`);
@@ -622,8 +788,7 @@ describe("Recently finished in the app", () => {
 
 	it("on a computer that takes marks, a result watched landing stays read and reaches the computer", async () => {
 		const chatAgent = (turns: number, readThrough: number, activityAt: number) =>
-			session("done", "waiting", {
-				agent_chat: true,
+			chatSession("done", "waiting", {
 				mark_read: true,
 				presentation: {
 					activityAt,
@@ -713,8 +878,7 @@ describe("Recently finished in the app", () => {
 		// row (#1246 S4 PR 5).
 		native.hubOpen.mockResolvedValue(
 			probe([
-				session("done", "waiting", {
-					agent_chat: true,
+				chatSession("done", "waiting", {
 					presentation: { activityAt: finishedAt, detail: "Run the tests again" },
 				}),
 			]),
@@ -728,7 +892,7 @@ describe("Recently finished in the app", () => {
 		// The app quits, and the hub serves the row itself: its state, and the
 		// same time, as the shared table's finished chat turn has it.
 		const fromHub = (activityAt: number) =>
-			session("done", "waiting", { agent_chat: true, presentation: { activityAt } });
+			chatSession("done", "waiting", { presentation: { activityAt } });
 		native.hubOpen.mockResolvedValue(probe([fromHub(finishedAt)]));
 		await vi.advanceTimersByTimeAsync(2_100);
 		await settle();
