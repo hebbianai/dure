@@ -69,6 +69,16 @@ export interface ReferenceAwarePersistStorage<S extends Record<string, unknown>>
 		name: string,
 		reader: (current: StorageValue<S> | null) => R,
 	): Promise<R>;
+	/**
+	 * `read` for a question asked many times a second. The stored text is read
+	 * every time, so no write is missed, but `reader` works its answer out
+	 * again only when that text has changed. Its calls share one answer, so
+	 * pass the same function each time and do not change what it returned.
+	 */
+	query<R>(
+		name: string,
+		reader: (current: StorageValue<S> | null) => R,
+	): Promise<R>;
 	transact<R>(
 		name: string,
 		mutation: (
@@ -231,6 +241,10 @@ export function createReferenceAwareLocalStorage<
 	let frozenAncestorKnown = false;
 	let hydrationQuarantined = false;
 	let hydrationQuarantineMessage = "";
+	const answers = new WeakMap<
+		(current: StorageValue<S> | null) => unknown,
+		{ name: string; serialized: string | null; answer: unknown }
+	>();
 
 	const readStoredValue = (
 		name: string,
@@ -613,6 +627,23 @@ export function createReferenceAwareLocalStorage<
 				failureDomain: "read",
 				turn: "read",
 			}),
+		query: async <R>(
+			name: string,
+			reader: (current: StorageValue<S> | null) => R,
+		) =>
+			coordinator.run(
+				name,
+				() => {
+					const serialized = storage.getItem(name);
+					const known = answers.get(reader);
+					if (known?.name === name && known.serialized === serialized)
+						return known.answer as R;
+					const answer = reader(readStoredValue(name).value);
+					answers.set(reader, { name, serialized, answer });
+					return answer;
+				},
+				{ failureScope, failureDomain: "read" },
+			),
 		transact: async (name, mutation) => {
 			return coordinator.run(
 				name,
