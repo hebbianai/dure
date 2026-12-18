@@ -119,6 +119,11 @@
             "hmux.terminal-state-binary-v1",
           ],
         };
+      // One page is every window here, so it always sees the newest write.
+      case "durable_write_take":
+        return args.shown + 1;
+      case "durable_write_newest":
+        return args.shown;
       case "home_dir":
         return "/Users/dure";
       case "control_plane_census":

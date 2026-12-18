@@ -34,6 +34,7 @@ mod diff_review_store;
 mod discover;
 mod dropped_files;
 mod durable_window_exit;
+mod durable_writes;
 mod dure_cli_install;
 mod dure_backend_coordinator;
 mod dure_backend_transport;
@@ -2209,6 +2210,7 @@ pub fn run() {
         .manage(plugin_permission_commands::DurePluginPermissionRuntime::default())
         .manage(plugin_issue_tracker::DureIssueTrackerState::default())
         .manage(mobile_pairing::PairingProcess::default())
+        .manage(durable_writes::DurableWrites::default())
         .manage(hub::commands::HubState::default())
         .manage(agent_notice::AgentNoticeLimiter::default())
         .manage(remote_ports::RemotePortForwards::default())
@@ -2348,6 +2350,9 @@ pub fn run() {
             hmux_convert_session,
             app_caps,
             webview_storage::webview_storage_options,
+            durable_writes::durable_write_take,
+            durable_writes::durable_write_newest,
+            durable_writes::durable_write_unseen,
             full_window::open_desktop_window,
             dure_backend_transport::dure_backend_profiles,
             dure_backend_transport::dure_backend_request,

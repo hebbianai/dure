@@ -80,6 +80,7 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-checkout-registration-ssh`, `pnpm test:hmux-checkout-lifecycle-ssh` | Apple silicon | Lima 1.2.1 |
 | | `pnpm test:hmux-remote-github` | Apple silicon | a local `sshd`, and `gh` signed in on the desktop |
 | App windows, focus and WebView | `pnpm test:hmux-window-background`, `pnpm test:hmux-webview-realm`, `pnpm test:webview-storage` | Apple silicon, app runner in the background | |
+| | `pnpm test:saved-state-windows`: windows that save at the same moment lose nothing; run it before a release | any OS | Playwright's WebKit |
 | | `pnpm test:hmux-window-focus`, `pnpm test:hmux-window-focus-handoff`, `pnpm test:hmux-focus-release-input`, `pnpm test:pane-focus-history`, `pnpm test:hmux-webview-recovery` | Apple silicon, focus smoke | an idle Mac and `HEBBIAN_QA_ALLOW_FOCUS_STEAL=1` |
 | Spaces, panes and layout | `pnpm test:hmux-spaces-pane-move`, `pnpm test:program-status-spaces`, `pnpm test:desktop-tab-reorder`, `pnpm test:hmux-pane-app-restart` | Apple silicon, app runner | |
 | | `pnpm test:pane-toolbar`, `pnpm ui:capture` | any OS | Playwright's Chromium |

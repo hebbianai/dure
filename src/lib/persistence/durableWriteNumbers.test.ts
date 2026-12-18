@@ -1,0 +1,245 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	DurableWriteCoordinator,
+	type ExclusiveLockAuthority,
+} from "@/lib/persistence/durableWriteCoordinator";
+import {
+	type DurableWriteNumberAuthority,
+	DurableWriteNumbers,
+	durableWriteNumberKey,
+} from "@/lib/persistence/durableWriteNumbers";
+import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+
+const STORE = "agent-ide";
+const WAIT_MS = 60;
+
+/** The app process: what durable_writes.rs answers. */
+class AppProcess implements DurableWriteNumberAuthority {
+	readonly writes = new Map<string, number>();
+	missed = 0;
+	answers = true;
+	private async answer<T>(value: () => T): Promise<T> {
+		if (!this.answers) throw new Error("the app is gone");
+		return value();
+	}
+	private raise(store: string, shown: number, by: number): number {
+		const number = Math.max(this.writes.get(store) ?? 0, shown) + by;
+		this.writes.set(store, number);
+		return number;
+	}
+	take = (store: string, shown: number) =>
+		this.answer(() => this.raise(store, shown, 1));
+	newest = (store: string, shown: number) =>
+		this.answer(() => this.raise(store, shown, 0));
+	unseen = () => this.answer(() => ++this.missed);
+}
+
+/** One Web Lock for every window. */
+class OneLock implements ExclusiveLockAuthority {
+	private tail: Promise<unknown> = Promise.resolve();
+	request<T>(_name: string, operation: () => Promise<T> | T): Promise<T> {
+		const turn = this.tail.then(operation);
+		this.tail = turn.catch(() => undefined);
+		return turn;
+	}
+}
+
+/** WebView storage as WebKit shares it: a window sees its own writes at once
+ * and another's, in their order, a little later. */
+class SharedStorage {
+	private readonly views: Map<string, string>[] = [];
+	constructor(private readonly lateMs: number) {}
+	open(from?: Map<string, string>) {
+		const view = new Map(from);
+		this.views.push(view);
+		const write = (change: (view: Map<string, string>) => void) => {
+			change(view);
+			for (const other of this.views)
+				if (other !== view) setTimeout(() => change(other), this.lateMs);
+		};
+		return {
+			view,
+			getItem: (key: string) => view.get(key) ?? null,
+			setItem: (key: string, value: string) =>
+				write((each) => each.set(key, value)),
+			removeItem: (key: string) => write((each) => each.delete(key)),
+		};
+	}
+}
+
+type State = { stats: { changes: number } };
+
+function windows(
+	count: number,
+	{ numbered = true, lateMs = 4 }: { numbered?: boolean; lateMs?: number } = {},
+) {
+	const app = new AppProcess();
+	const lock = new OneLock();
+	const shared = new SharedStorage(lateMs);
+	const open = () => {
+		const storage = shared.open();
+		const coordinator = new DurableWriteCoordinator(
+			lock,
+			numbered
+				? new DurableWriteNumbers({
+						authority: () => app,
+						storage: () => storage,
+						waitMs: WAIT_MS,
+					})
+				: undefined,
+		);
+		const store = createReferenceAwareLocalStorage<State>({
+			coordinator,
+			storage,
+		});
+		return {
+			storage,
+			coordinator,
+			change: () =>
+				store.transact(STORE, (current) => {
+					const changes = (current?.state.stats.changes ?? 0) + 1;
+					return {
+						value: { version: 1, state: { stats: { changes } } },
+						result: changes,
+					};
+				}),
+			changes: () =>
+				store.read(STORE, (current) => current?.state.stats.changes ?? 0),
+			number: () => storage.getItem(durableWriteNumberKey(STORE)),
+		};
+	};
+	return { app, windows: Array.from({ length: count }, open) };
+}
+
+describe("durable write numbers", () => {
+	let warn: ReturnType<typeof vi.spyOn>;
+	beforeEach(() => {
+		warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	});
+	afterEach(() => {
+		warn.mockRestore();
+	});
+
+	it("keeps every change of windows that write right after each other", async () => {
+		const each = 30;
+		const race = async (opened: ReturnType<typeof windows>) => {
+			await Promise.all(
+				opened.windows.map(async ({ change }) => {
+					for (let turn = 0; turn < each; turn += 1) await change();
+				}),
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return opened.windows[0]?.changes();
+		};
+		// The lock alone, as before: the windows write over each other.
+		expect(await race(windows(3, { numbered: false }))).toBeLessThan(3 * each);
+
+		const numbered = windows(3);
+		expect(await race(numbered)).toBe(3 * each);
+		expect(numbered.app.missed).toBe(0);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it("shows a reading turn the newest write, without taking a number for it", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		await a?.change();
+		await a?.change();
+		expect(await b?.changes()).toBe(2);
+		expect(app.writes.get(STORE)).toBe(2);
+	});
+
+	it("does not make the next turn wait for one that failed or stored nothing", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		await expect(
+			a?.coordinator.run(STORE, () => {
+				throw new Error("refused");
+			}),
+		).rejects.toThrow("refused");
+		await a?.coordinator.run(STORE, () => undefined);
+		expect(await b?.change()).toBe(1);
+		expect(b?.number()).toBe("3");
+		expect(app.missed).toBe(0);
+	});
+
+	it("goes ahead after a window that reserved its number and was gone, once", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		await a?.change();
+		// Reserved, never written: the window died in between.
+		await app.take(STORE, 1);
+		const started = performance.now();
+		expect(await b?.change()).toBe(2);
+		expect(performance.now() - started).toBeGreaterThanOrEqual(WAIT_MS - 5);
+		expect(app.missed).toBe(1);
+		expect(warn).toHaveBeenCalledOnce();
+		expect(await a?.change()).toBe(3);
+		expect(app.missed).toBe(1);
+	});
+
+	it("does not fall behind a write the app never heard of", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		await a?.change();
+		// The app does not answer: the window saves all the same, and counts on.
+		app.answers = false;
+		expect(await a?.change()).toBe(2);
+		expect(a?.number()).toBe("2");
+		app.answers = true;
+		// The window that wrote it goes on from there, and so the other waits.
+		expect(app.writes.get(STORE)).toBe(1);
+		expect(await a?.change()).toBe(3);
+		expect(await b?.change()).toBe(4);
+		expect(b?.number()).toBe("4");
+
+		// The other order: the window that only reads passes the number on.
+		app.answers = false;
+		expect(await a?.change()).toBeGreaterThan(0);
+		const behind = Number(a?.number());
+		app.answers = true;
+		await a?.changes();
+		expect(app.writes.get(STORE)).toBe(behind);
+		await b?.change();
+		expect(Number(b?.number())).toBe(behind + 1);
+	});
+
+	it("goes on from the stored number when the app starts again", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		await a?.change();
+		await a?.change();
+		await b?.changes();
+		app.writes.clear();
+		expect(await b?.change()).toBe(3);
+		expect(b?.number()).toBe("3");
+		expect(app.missed).toBe(0);
+	});
+
+	it("does not wait for an app that never answers longer than its limit", async () => {
+		const { app, windows: [a] } = windows(1);
+		app.take = () => new Promise(() => {});
+		app.unseen = async () => ++app.missed;
+		expect(await a?.change()).toBe(1);
+		expect(a?.number()).toBe("1");
+		await vi.waitFor(() => expect(app.missed).toBe(1));
+	});
+
+	it("says it the first time and at every tenfold", async () => {
+		const { app, windows: [a] } = windows(1);
+		app.take = async () => {
+			throw new Error("no number");
+		};
+		for (let turn = 0; turn < 25; turn += 1) await a?.change();
+		await vi.waitFor(() => expect(app.missed).toBe(25));
+		expect(warn.mock.calls.map(([line]: unknown[]) => line)).toEqual([
+			expect.stringContaining("(1 since the app started)"),
+			expect.stringContaining("(10 since the app started)"),
+		]);
+	});
+
+	it("stores no number outside the app", async () => {
+		const storage = new SharedStorage(0).open();
+		const coordinator = new DurableWriteCoordinator(
+			new OneLock(),
+			new DurableWriteNumbers({ authority: () => undefined, storage: () => storage }),
+		);
+		await coordinator.run(STORE, () => storage.setItem(STORE, "text"));
+		expect([...storage.view.keys()]).toEqual([STORE]);
+	});
+});

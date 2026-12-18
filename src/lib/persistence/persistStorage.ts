@@ -611,6 +611,7 @@ export function createReferenceAwareLocalStorage<
 			coordinator.run(name, () => reader(readStoredValue(name).value), {
 				failureScope,
 				failureDomain: "read",
+				turn: "read",
 			}),
 		transact: async (name, mutation) => {
 			return coordinator.run(
