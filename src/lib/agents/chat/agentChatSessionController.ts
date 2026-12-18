@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import type { AgentInputDelivery } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import { AgentChatSubmissionController } from "./agentChatSubmissionController";
 import {
@@ -44,6 +45,7 @@ import {
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { reuseStableRows } from "@/lib/ui/stableRows";
 import type {
 	AgentChatDeliverySubmission,
 	AgentChatSubmission,
@@ -487,17 +489,24 @@ export class AgentChatSessionController {
 		}
 	}
 
+	/** Tells the views only what changed: every step of a read reports here, and
+	 * a streamed word that one step applied is no news to the others. */
 	private update(patch: Partial<AgentChatSessionSnapshot>): void {
-		this.snapshot = {
+		const next: AgentChatSessionSnapshot = {
 			...this.snapshot,
 			...patch,
-			pendingQueueEdits: this.pendingSubmissions
-				.filter((input) => input.kind === "edit")
-				.map((input) => ({
-					clientMessageId: input.request.clientMessageId,
-					preview: input.request.input.slice(0, 512),
-				})),
+			pendingQueueEdits: reuseStableRows(
+				this.snapshot.pendingQueueEdits,
+				this.pendingSubmissions
+					.filter((input) => input.kind === "edit")
+					.map((input) => ({
+						clientMessageId: input.request.clientMessageId,
+						preview: input.request.input.slice(0, 512),
+					})),
+			),
 		};
+		if (shallow(this.snapshot, next)) return;
+		this.snapshot = next;
 		for (const listener of this.listeners) listener();
 	}
 	private requireConversationAuthority() {

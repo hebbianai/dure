@@ -105,8 +105,16 @@ export interface SessionRuntimeStoreSlice {
 	setSessionCwd: (sessionId: string, cwd: string) => void;
 	setSessionAgent: (sessionId: string, kind: Provider | null) => void;
 	setSessionTitle: (sessionId: string, title: string) => void;
-	/** Latest prompt and activity time from a native hook or structured timeline. */
-	setSessionActivity: (sessionId: string, text: string, observedAt?: number) => void;
+	/** Latest prompt and activity time from a native hook or structured timeline.
+	 * A time that moved less than `timeStepMs` past the one last told is no news
+	 * by itself: every agent row, their order and the phone's list derive from
+	 * it. A new prompt always is. */
+	setSessionActivity: (
+		sessionId: string,
+		text: string,
+		observedAt?: number,
+		timeStepMs?: number,
+	) => void;
 	forgetSessionRuntime: (sessionIds: readonly string[]) => void;
 }
 
@@ -316,16 +324,19 @@ export function createSessionRuntimeStoreSlice(
 					? st
 					: { sessionTitle: { ...st.sessionTitle, [sessionId]: clean } };
 			}),
-		setSessionActivity: (sessionId, text, observedAt) =>
+		setSessionActivity: (sessionId, text, observedAt, timeStepMs = 0) =>
 			set((st) => {
 				const line = promptLine(text);
 				const previous = st.sessionActivity[sessionId];
+				const samePrompt = !line || previous?.text === line;
 				if (observedAt === undefined) {
-					if (!line || previous?.text === line) return st;
+					if (samePrompt) return st;
 				} else if (
 					!Number.isFinite(observedAt) ||
 					observedAt < 0 ||
-					(previous?.at !== undefined && observedAt <= previous.at)
+					(previous?.at !== undefined &&
+						(observedAt <= previous.at ||
+							(samePrompt && observedAt < previous.at + timeStepMs)))
 				) {
 					return st;
 				}

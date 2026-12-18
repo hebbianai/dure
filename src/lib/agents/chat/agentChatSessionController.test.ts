@@ -2599,6 +2599,56 @@ describe("AgentChatSessionController", () => {
 		expect(controller.getSnapshot().page?.liveText[0]?.text).toBe("live-4");
 	});
 
+	it("tells its views once for each event, however many steps the read takes", async () => {
+		const fixture = client(read());
+		let text = "";
+		vi.mocked(fixture.transport.read).mockImplementation(async () => {
+			const response = read();
+			if (response.type !== "page") throw new Error("expected page fixture");
+			response.page.liveText = [
+				{
+					streamId: "stream-1",
+					itemId: "live-1",
+					kind: "assistant",
+					text,
+					turnId: null,
+					clientMessageId: null,
+					providerMessageId: "provider-live-1",
+					updatedAtMs: text.length,
+				},
+			];
+			return {
+				backend: { id: "backend", generation: "one" },
+				routeAuthority: ROUTE_AUTHORITY,
+				read: response,
+			};
+		});
+		const controller = new AgentChatSessionController({
+			agentId: "agent-1",
+			interactionSessionId: "interaction-1",
+			client: fixture.transport,
+		});
+		controller.start();
+		await settle();
+		const shown: (string | undefined)[] = [];
+		controller.subscribe(() =>
+			shown.push(controller.getSnapshot().page?.liveText[0]?.text),
+		);
+
+		for (const next of ["I read", "I read the caller"]) {
+			text = next;
+			fixture.invalidation()?.({
+				kind: "changed",
+				interactionSessionId: "interaction-1",
+				timelineCursor: { epoch: "timeline-1", sequence: 1 },
+				kinds: ["live_text"],
+			});
+			await settle();
+		}
+
+		expect(shown).toEqual(["I read", "I read the caller"]);
+	});
+
 	it("reconnects to a complete snapshot when a delta cursor resets", async () => {
 		const initial = read();
 		if (initial.type !== "page") throw new Error("expected page fixture");

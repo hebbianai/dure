@@ -16,6 +16,10 @@ import {
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { useStore } from "@/store";
 
+/** How far a running turn's activity time may trail its newest word. Rows
+ * show the time in minutes; a turn's end is told exactly. */
+const RUNNING_ACTIVITY_STEP_MS = 15_000;
+
 const clients = new Map<
 	string,
 	ReturnType<typeof createDureAgentConversationClient>
@@ -80,7 +84,12 @@ const registry = createAgentChatSessionRegistry({
 				return;
 			}
 			const activity = observedConversationActivity(page);
-			state.setSessionActivity(agent.sessionId, activity.text, activity.at);
+			state.setSessionActivity(
+				agent.sessionId,
+				activity.text,
+				activity.at,
+				page.activeTurn ? RUNNING_ACTIVITY_STEP_MS : 0,
+			);
 		});
 		return controller;
 	},

@@ -4,7 +4,7 @@ import {
 } from "@/lib/agents/providerConversationSources";
 import { providerConversationLocation } from "@/lib/agents/providerConversationTarget";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import type { Agent, Project, SshHostConfig } from "@/types";
+import type { Agent, AgentActivity, Project, SshHostConfig } from "@/types";
 
 /** Quiet time after the last observed event before one refresh runs. */
 const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
@@ -12,9 +12,10 @@ const RECENT_SESSION_HISTORY_LIVE_DEBOUNCE_MS = 1_500;
 export interface RecentSessionHistoryLiveState {
 	readonly sessionActivity: Record<string, { text: string; at?: number }>;
 	readonly sessionAgentRuntimeState: Record<string, HmuxAgentRuntimeState>;
+	readonly agentActivity: Readonly<Record<string, AgentActivity>>;
 	readonly agents: readonly Pick<
 		Agent,
-		"sessionId" | "projectId" | "runtimeBinding"
+		"id" | "sessionId" | "projectId" | "runtimeBinding"
 	>[];
 	readonly projects: readonly Pick<Project, "id" | "kind" | "sshHostId">[];
 	readonly sshHosts: readonly SshHostConfig[];
@@ -25,12 +26,24 @@ interface RecentSessionHistoryLiveStore {
 	subscribe(listener: () => void): () => void;
 }
 
+function atWork(
+	state: RecentSessionHistoryLiveState,
+	sessionId: string,
+): boolean {
+	return state.agents.some(
+		(agent) =>
+			agent.sessionId === sessionId &&
+			state.agentActivity[agent.id] === "working",
+	);
+}
+
 /** A submitted prompt or a completed turn is when a provider rewrites the
  * conversation title it stores on disk (Codex names a thread after its first
  * prompt and renames it once a summary exists; Claude rewrites its summary).
  * Both are already projected into the store, so the history snapshot the
  * unopened rows read is refreshed from those transitions instead of on a
- * timer. Returns the sessions such a transition happened in. */
+ * timer. The time of an agent at work is neither: a Chat's moves while its
+ * words arrive. Returns the sessions such a transition happened in. */
 export function recentSessionHistoryTitleTransitions(
 	previous: RecentSessionHistoryLiveState,
 	next: RecentSessionHistoryLiveState,
@@ -39,7 +52,22 @@ export function recentSessionHistoryTitleTransitions(
 	if (previous.sessionActivity !== next.sessionActivity) {
 		for (const [sessionId, entry] of Object.entries(next.sessionActivity)) {
 			const before = previous.sessionActivity[sessionId];
-			if (!before || before.text !== entry.text || before.at !== entry.at) {
+			if (
+				!before ||
+				before.text !== entry.text ||
+				(before.at !== entry.at && !atWork(next, sessionId))
+			) {
+				sessions.add(sessionId);
+			}
+		}
+	}
+	// A Chat has no Host runtime state: its pane reports its turns here.
+	if (previous.agentActivity !== next.agentActivity) {
+		for (const { id, sessionId } of next.agents) {
+			if (
+				previous.agentActivity[id] === "working" &&
+				next.agentActivity[id] === "waiting"
+			) {
 				sessions.add(sessionId);
 			}
 		}

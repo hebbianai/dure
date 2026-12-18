@@ -29,6 +29,7 @@ function state(
 	return {
 		sessionActivity: {},
 		sessionAgentRuntimeState: {},
+		agentActivity: {},
 		agents: [],
 		projects: [],
 		sshHosts: [],
@@ -42,6 +43,7 @@ function agentOn(
 	hostId: string,
 ): RecentSessionHistoryLiveState["agents"][number] {
 	return {
+		id: `agent-${sessionId}`,
 		sessionId,
 		projectId: "project",
 		runtimeBinding: {
@@ -111,6 +113,29 @@ describe("recent session history title transitions", () => {
 		]);
 	});
 
+	it("refreshes when a Chat's turn completes, and not while its words arrive", () => {
+		const agents = [agentOn("session-a", "local", "local")];
+		const chat = (at: number, activity: "working" | "waiting" | "connecting") =>
+			state({
+				agents,
+				sessionActivity: { "session-a": { text: "ship it", at } },
+				agentActivity: { "agent-session-a": activity },
+			});
+		expect(
+			recentSessionHistoryTitleTransitions(chat(10, "working"), chat(20, "working")),
+		).toEqual([]);
+		expect(
+			recentSessionHistoryTitleTransitions(chat(20, "working"), chat(20, "connecting")),
+		).toEqual([]);
+		expect(
+			recentSessionHistoryTitleTransitions(chat(20, "working"), chat(20, "waiting")),
+		).toEqual(["session-a"]);
+		// The same words sent again are a new prompt.
+		expect(
+			recentSessionHistoryTitleTransitions(chat(20, "waiting"), chat(30, "waiting")),
+		).toEqual(["session-a"]);
+	});
+
 	it("ignores unrelated store writes and a turn that merely starts", () => {
 		const before = state({
 			sessionActivity: { "session-a": { text: "ship it", at: 10 } },
@@ -174,7 +199,7 @@ describe("startRecentSessionHistoryLiveRefresh", () => {
 					agentOn("local-b", "local", "local"),
 					agentOn("remote-a", "ssh", "build"),
 					// A chat agent has no terminal; its project says where it works.
-					{ sessionId: "chat-a", projectId: "on-build" },
+					{ id: "agent-chat-a", sessionId: "chat-a", projectId: "on-build" },
 				],
 				projects: [
 					{ id: "on-build", kind: "ssh" as const, sshHostId: "build" },

@@ -195,6 +195,20 @@ try {
   await tab.getByRole("button", { name: /latest|최신/ }).click();
   await expect(tab.getByText("2000", { exact: true })).toBeVisible();
 
+  // An answer that arrives while the pane is hidden is on screen once the pane
+  // is shown again, or the way to it is offered.
+  await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
+  await expect(tab.getByText("Message 1119", { exact: true })).toBeVisible();
+  await tab.locator("#pane").evaluate(el => { el.style.display = "none"; });
+  await tab.evaluate(() => window.chatQa.append());
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await tab.locator("#pane").evaluate(el => { el.style.display = "block"; });
+  await tab.waitForTimeout(1_000);
+  const belowTheFold = await tab.getByRole("log").locator(":scope > div").first()
+    .evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  assert.equal(await tab.getByRole("button", { name: /latest|최신/ }).count() > 0, belowTheFold > 70,
+    `Shown again ${belowTheFold} px above its newest row, the pane must offer the way there`);
+
   await tab.goto(`${server.resolvedUrls.local[0]}__chat_qa?small=1`);
   await expect(tab.getByText("Message 1119", { exact: true })).toBeVisible();
   const smallScroller = tab.getByRole("log").locator(":scope > div").first();
