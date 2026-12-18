@@ -263,6 +263,10 @@ const renderBody = (props: Partial<Parameters<typeof AddAgentBody>[0]> = {}) =>
 		/>,
 	);
 
+/** Matches the paragraph that says exactly `text`, with a Host's name in an
+ * element of its own (`KeepWhole`). */
+const sentence = (text: string) => (_: string, element: Element | null) =>
+	element?.tagName === "P" && element.textContent === text;
 const submitButton = () =>
 	screen.getByRole("button", {
 		name: new RegExp(`${t("agents.add.submit")}|${t("common.retry")}`),
@@ -795,7 +799,7 @@ describe("managed runtime creation", () => {
 				provider: "claude",
 				status: 127,
 			})));
-			await screen.findByText(message);
+			await screen.findByText(sentence(message));
 			fireEvent.click(screen.getByText(t("agents.add.installationGuide")));
 			screen.getByText(t("agents.add.installationGuideHintHost", { host: host.name }));
 			const command = providerInstallCommand("claude", "linux")!;
@@ -882,6 +886,8 @@ describe("an SSH Host with a Dure backend", () => {
 	/** A backend of its own for each test: what a window read of one stays. */
 	let profileId = "";
 	let backends = 0;
+	/** No two backends share a generation. */
+	const generation = () => `generation-${profileId}`;
 	/** The Host backend's own launch defaults, or that it predates them. */
 	let hostDefaults: { features: string[] } | "predates";
 	let hostDefaultsPuts: Array<Record<string, unknown>>;
@@ -917,8 +923,8 @@ describe("an SSH Host with a Dure backend", () => {
 			fingerprint: `sha256:${String(revision).repeat(64)}`,
 		};
 		return {
-			schemaVersion: 1, backendId: "dure-local", backendGeneration: "generation-1",
-			routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", profileId),
+			schemaVersion: 1, backendId: "dure-local", backendGeneration: generation(),
+			routeAuthority: testDureBackendRouteAuthority("dure-local", generation(), profileId),
 			result: put
 				? {
 						schemaVersion: 1,
@@ -942,7 +948,7 @@ describe("an SSH Host with a Dure backend", () => {
 		signedOut = [];
 		profilesAnswered = Promise.resolve();
 		profileId = `build-${++backends}`;
-		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId });
+		const hostBackend = createAgentRunBackendFixture({ projectId: repo.id, profileId, backendGeneration: generation() });
 		const localInvoke = invokeMock.getMockImplementation()!;
 		invokeMock.mockImplementation(async (command, args) => {
 			const request = args as { operation?: string; route?: { profileId?: string; authority?: { profileId: string } }; body?: Record<string, unknown> };
@@ -967,10 +973,10 @@ describe("an SSH Host with a Dure backend", () => {
 				return answer ?? hostBackend.invokeCommand(command, args as never);
 			}
 			if (command === "dure_backend_request" && request.operation === "provider_recovery.get" && profile === profileId) {
-				const routeAuthority = testDureBackendRouteAuthority("dure-local", "generation-1", profileId);
+				const routeAuthority = testDureBackendRouteAuthority("dure-local", generation(), profileId);
 				const providerId = request.body?.providerId as string;
 				return {
-					schemaVersion: 1, backendId: "dure-local", backendGeneration: "generation-1", routeAuthority,
+					schemaVersion: 1, backendId: "dure-local", backendGeneration: generation(), routeAuthority,
 					result: {
 						schemaVersion: 1, policy: null,
 						profiles: registered().map((referenceId) => ({
@@ -984,7 +990,7 @@ describe("an SSH Host with a Dure backend", () => {
 			}
 			if (request?.operation === "provider_credential_profile.register") {
 				const local = await localInvoke(command, args) as object;
-				return { ...local, routeAuthority: testDureBackendRouteAuthority("dure-local", "generation-1", profileId) };
+				return { ...local, backendGeneration: generation(), routeAuthority: testDureBackendRouteAuthority("dure-local", generation(), profileId) };
 			}
 			return localInvoke(command, args);
 		});
@@ -1154,7 +1160,7 @@ describe("an SSH Host with a Dure backend", () => {
 		await waitForSubmitEnabled();
 		fireEvent.click(submitButton());
 
-		await screen.findByText(t("agents.hostBackend.unreachable", { host: host.name }));
+		await screen.findByText(sentence(t("agents.hostBackend.unreachable", { host: host.name })));
 		expect(onClose).not.toHaveBeenCalled();
 		expect(addAgent).not.toHaveBeenCalled();
 	});

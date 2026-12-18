@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  APP_HOST_TARGET_FEATURE,
   formatRunPresentation,
   RUN_BACKGROUND_CAPABILITY,
   RUN_PARENT_AGENT_PRESENTATION_CAPABILITY,
@@ -204,6 +205,36 @@ describe.each([
       target: { state: "background", windowLabel: "main" },
       descriptor: floorReading,
     })).toBe(false);
+  });
+
+  it("names the app SSH Host its backend is linked to only to an app that reads it", () => {
+    const remote = { host: "build.example.test", port: 22, user: "dure" };
+    const reading = {
+      capabilities: [RUN_BACKGROUND_CAPABILITY],
+      capabilityFeatures: { [RUN_BACKGROUND_CAPABILITY]: [APP_HOST_TARGET_FEATURE] },
+    };
+    const links = new Map([
+      ["build", { profileId: "build", hostId: "ssh-build" }],
+      ["other", { profileId: "other", hostId: "ssh-other" }],
+    ]);
+    const asked = {
+      ...options(makeReceipt()),
+      profile: { id: "build", transport: { kind: "ssh", ...remote } },
+      loadLinks: () => links,
+    };
+    expect(project({ ...asked, descriptor: reading })).toMatchObject({
+      source: "ssh", hostId: "build", appHostId: "ssh-build", remote,
+    });
+    // An older app rejects unknown request keys, and a profile no Host is
+    // linked to is found by its address: neither gets one.
+    for (const changes of [
+      { descriptor: { capabilities: [RUN_BACKGROUND_CAPABILITY] } },
+      {},
+      { descriptor: reading, loadLinks: () => new Map() },
+      { descriptor: reading, profile: { id: "local", transport: { kind: "local" } } },
+    ]) {
+      expect(project({ ...asked, ...changes })).not.toHaveProperty("appHostId");
+    }
   });
 
   it("reports a worker its lead's column had no readable cell for as running in the background", async () => {

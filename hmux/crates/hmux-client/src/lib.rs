@@ -278,6 +278,7 @@ pub use managed_rehost::{
 #[cfg(feature = "local-runtime")]
 pub use managed_stop::{
     MANAGED_STOP_OUTCOME_UNKNOWN_CODE, MANAGED_STOP_REFUSED_CODE, ManagedSessionStopper,
+    ManagedStopProviderNotGone,
 };
 pub use observer::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, AgentRuntimeStateSource,

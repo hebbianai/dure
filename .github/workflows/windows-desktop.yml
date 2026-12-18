@@ -221,9 +221,21 @@ jobs:
           DURE_HOME: ${{ runner.temp }}/dure-windows-home-${{ github.run_id }}
           HMUX_DISCOVERY_ROOT: ${{ runner.temp }}/hmux-windows-discovery-${{ github.run_id }}
         shell: pwsh
+        # The app makes both folders itself. One this step made would belong to
+        # the Administrators group, and Hmux opens no terminal in it.
+        # The next step drives the app's window through WebView2's debugging
+        # port. Only a policy opens it: the app's own arguments win over
+        # WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
         run: |
-          New-Item -ItemType Directory -Path $env:DURE_HOME, $env:HMUX_DISCOVERY_ROOT -Force | Out-Null
+          $policy = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item -Path $policy -Force | Out-Null
+          New-ItemProperty -Path $policy -Name "dure.exe" -Value "--remote-debugging-port=9222" | Out-Null
           & "$env:GITHUB_WORKSPACE\scripts\qa\windows-desktop-smoke.ps1" -Mode Launch
+      - name: Open a local terminal and run a command in it
+        # A build of a commit from before this check has no script for it.
+        if: ${{ hashFiles('scripts/qa/windows-desktop-terminal-smoke.mjs') != '' }}
+        timeout-minutes: 5
+        run: node scripts/qa/windows-desktop-terminal-smoke.mjs 9222
       - name: Stop the smoke app and uninstall it
         if: always()
         env:

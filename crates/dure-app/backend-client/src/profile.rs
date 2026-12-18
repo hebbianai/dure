@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    DureBackendTransportError, PERSISTENT_CAPABILITY, SSH_GATEWAY_CAPABILITY, route_authority,
-    ssh_references,
+    DureBackendTransportError, PERSISTENT_CAPABILITY, SSH_GATEWAY_CAPABILITY, host_links,
+    route_authority, ssh_references,
 };
 
 // Profiles store their backend's capability list, so the profile catalog is
@@ -186,12 +186,15 @@ pub struct SshReferences {
 pub struct SelectedProfile {
     pub profile: BackendProfile,
     pub ssh_references: Option<SshReferences>,
+    /// The app SSH Host an SSH profile is the backend of
+    /// ([`crate::host_links`]); none where its link can't be read.
+    pub app_host_id: Option<String>,
     pub catalog_profile_ids: BTreeSet<String>,
 }
 
 impl SelectedProfile {
     pub fn same_connection_identity(&self, other: &Self) -> bool {
-        route_authority::authority_for(self) == route_authority::authority_for(other)
+        route_authority::authority_for(self).same_route(&route_authority::authority_for(other))
     }
 
     pub fn same_observation_target(&self, other: &Self) -> bool {
@@ -593,9 +596,14 @@ pub fn selected_profile(
         }
         _ => unreachable!("validated backend profile"),
     };
+    let app_host_id = match &profile.transport {
+        ProfileTransport::Local { .. } => None,
+        ProfileTransport::Ssh { .. } => host_links::linked_host(root, &profile.id),
+    };
     Ok(SelectedProfile {
         profile,
         ssh_references,
+        app_host_id,
         catalog_profile_ids: ids,
     })
 }

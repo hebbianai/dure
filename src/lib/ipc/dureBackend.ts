@@ -246,8 +246,9 @@ export type DureBackendReachFailure =
  * for the Host still dials the address the Host had then. */
 export const HOST_BACKEND_MOVED_CODE = "backend_host_moved";
 
-/** The code a request to a Host's backend fails with when another registered
- * Host has the same address, so its runs couldn't be shown on one Host. */
+/** The code a request to a Host's backend fails with when the backend at its
+ * address isn't set up for it, and another registered Host has that address:
+ * it is that Host's, or could be either's. */
 export const HOST_BACKEND_SHARED_CODE = "backend_host_shared";
 
 /** Reads `error`'s transport code, which a request made of several calls (a

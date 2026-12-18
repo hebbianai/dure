@@ -11,6 +11,7 @@ import {
 	presentStructuredRunInBackground,
 } from "@/lib/agents/structuredRunPresentation";
 import {
+	BACKEND_PRESENTATION_TARGET_KEYS,
 	type BackendPresentationTarget,
 	parseBackendPresentationTarget,
 } from "@/lib/cli/backendPresentationTarget";
@@ -27,14 +28,12 @@ import { isRecord } from "@/lib/payloadGuards";
 import type { Provider } from "@/types";
 import { holdsPanes } from "@/lib/workspace/window/windowLabel";
 
-const CLI_REQUEST_KEYS = new Set([
+const CLI_REQUEST_KEYS = new Set<string>([
 	"schemaVersion",
 	"presentation",
 	"interactionProfile",
 	"backendProfileId",
-	"source",
-	"hostId",
-	"remote",
+	...BACKEND_PRESENTATION_TARGET_KEYS,
 	"backend",
 	"operationId",
 	"agentId",
@@ -151,6 +150,7 @@ function parseCliStructuredRunPresentationRequest(
 	const executionTarget =
 		value.source === undefined &&
 		value.hostId === undefined &&
+		value.appHostId === undefined &&
 		value.remote === undefined &&
 		backendProfileId === "local"
 			? ({ source: "local", hostId: "local" } as const)

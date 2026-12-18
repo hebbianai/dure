@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { resolveBackendProfilesPath } from "./backend-profiles.mjs";
 import { readBackendSshCatalog } from "./backend-ssh-material.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
 import { isDureBackendProfileIdV1, isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
@@ -116,4 +117,16 @@ export function readBackendHostLinkCatalog(root) {
  * `backend-hosts.json`. */
 export function readBackendHostLinks(root) {
   return readBackendHostLinkCatalog(root).links;
+}
+
+/** The links beside the profile catalog a command in `environment` uses, or
+ * none where this CLI can't read them (a later release's, a hand edit). Links
+ * only narrow which profile is a Host's backend, so each profile is then
+ * matched by address, as before links, as the app does. */
+export function backendHostLinksOrNone({ environment = process.env } = {}) {
+  try {
+    return readBackendHostLinks(dirname(resolveBackendProfilesPath({ environment })));
+  } catch {
+    return new Map();
+  }
 }
