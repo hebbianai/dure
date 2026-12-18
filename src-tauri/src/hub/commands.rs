@@ -86,6 +86,8 @@ pub struct HubState {
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
     host_turns: super::host_hub::HostTurns,
+    /// When the hub in this app ends without a phone.
+    last_phone: super::last_phone::LastPhone,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -293,6 +295,12 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(record) = super::autostart::load(&root) else {
         return Ok(());
     };
+    // The record says where it goes, and outlives the last phone so that the
+    // next pairing goes there too. With no phone nothing is opened (#2485).
+    let state = app.state::<HubState>();
+    if !super::last_phone::phone_may_come(&*state.registry(app)?, &state.codes) {
+        return Ok(());
+    }
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
@@ -326,6 +334,18 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
     state.server.stop();
     state.relay.stop();
     state.relay.join();
+}
+
+/// Stop the hub in this app when no phone may come to it any more
+/// ([`super::last_phone`]).
+pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<HubState>();
+    let wanted = super::last_phone::phone_may_come(&*state.registry(app)?, &state.codes)
+        || state.last_phone.may_still_speak(std::time::Instant::now());
+    if !wanted && (state.server.status().running || state.relay.status().running) {
+        stop_in_app(app);
+    }
+    Ok(())
 }
 
 /// What the team space reads of this computer's phone hub (one switch, the
@@ -572,6 +592,8 @@ impl PhoneHost for InAppHub<'_> {
                 return Err(phones::NO_ADDRESS.to_string());
             }
             status = hub_start(self.app.clone(), advertised.to_string(), 0)?;
+            // For the pairing this begins, which may still fail.
+            super::last_phone::look_after(self.app, CODE_LIFETIME);
         }
         match (status.address, status.port, status.fingerprint) {
             (Some(address), Some(port), Some(_)) => Ok((address, port)),
@@ -609,6 +631,7 @@ impl PhoneHost for InAppHub<'_> {
             .codes
             .draw(label)
             .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, CODE_LIFETIME);
         Ok(Some(Granted {
             device_id: code.device_id,
             grant: OfferGrant::Secret(code.secret),
@@ -619,10 +642,13 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
-        self.state()
+        let withdrawal = self
+            .state()
             .codes
             .withdraw(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, std::time::Duration::ZERO);
+        Ok(withdrawal)
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
@@ -634,6 +660,10 @@ impl PhoneHost for InAppHub<'_> {
         if revoked {
             self.state().server.disconnect_device(device_id);
             self.state().relay.disconnect_device(device_id);
+            // It comes back within seconds and only then hears that it was
+            // removed (#1413).
+            self.state().last_phone.wait_for_last_words();
+            super::last_phone::look_after(self.app, super::last_phone::LAST_WORDS);
         }
         Ok(revoked)
     }
@@ -661,6 +691,11 @@ impl PhoneHost for InAppHub<'_> {
 
     async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
         Ok(push_service()?.in_use())
+    }
+
+    async fn is_on(&self) -> Result<bool, String> {
+        let state = self.state();
+        Ok(state.server.status().running || state.relay.status().running)
     }
 }
 
@@ -1628,6 +1663,16 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
     host::task(&app)?
         .inside(move |route| async move {
             phones::push_service_in_use(&phones::AppHubs(&app), route).await
+        })
+        .await
+}
+
+/// Whether phones can reach this computer now, for Settings → Mobile.
+#[tauri::command]
+pub async fn hub_connection_on(app: tauri::AppHandle) -> Result<bool, String> {
+    host::task(&app)?
+        .inside(move |route| async move {
+            phones::connection_on(&phones::AppHubs(&app), route).await
         })
         .await
 }

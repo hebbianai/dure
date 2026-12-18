@@ -16,6 +16,7 @@
 //! A notice (`dure notify`) leaves through [`AlertOwner::raise_notice`]
 //! instead, and nothing of it is recorded (`alert_notices.rs`).
 
+use super::kept_file::Switch;
 use crate::private_record;
 use dure_app::AgentIdV1;
 use dure_hub_protocol::push::PushKind;
@@ -210,8 +211,22 @@ impl Record {
     }
 }
 
+/// Whether the record is there for a phone ([`AlertOwner::tend`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum There {
+    /// Nobody said yet, and what the last host recorded is not read.
+    Unread,
+    Kept,
+    /// No phone may come: nothing is written. `owed`: the file could not be
+    /// deleted, and is not read before it is.
+    Gone {
+        owed: bool,
+    },
+}
+
 struct State {
     record: Record,
+    there: There,
     /// After the host lock went: nothing more is written.
     closed: bool,
     /// The episodes being sent now.
@@ -343,6 +358,28 @@ enum Found {
     Read,
 }
 
+impl State {
+    /// Nothing was sent to the phones that come from now on, and the watch seeds
+    /// what it compares with. The person's choices stay.
+    fn begin_again(&mut self) {
+        self.record = Record {
+            rules: self.record.rules,
+            muted: std::mem::take(&mut self.record.muted),
+            ..Record::empty()
+        };
+        self.on_disk = false;
+        self.unwritten = false;
+        self.seed = true;
+        self.current_at_ms = None;
+        self.look = Look::default();
+        self.look.start(FirstLook::Seed);
+        self.chats_seed = true;
+        self.chats_current = false;
+        self.chats_look = Look::default();
+        self.chats_look.start(FirstLook::Seed);
+    }
+}
+
 /// The owner, for as long as this backend holds the host lock.
 pub(crate) struct AlertOwner {
     path: PathBuf,
@@ -363,42 +400,27 @@ enum Start {
 }
 
 impl AlertOwner {
-    /// The owner of the hub in `home`, with what it recorded there.
-    pub(crate) fn open(home: &Path) -> Arc<Self> {
+    /// The owner of the hub in `home`. It reads what is recorded there once it
+    /// hears that a phone may come ([`Self::tend`]).
+    pub(crate) fn new(home: &Path) -> Arc<Self> {
         Self::with_clock(home, Box::new(now_ms))
     }
 
     fn with_clock(home: &Path, now_ms: Box<dyn Fn() -> u64 + Send + Sync>) -> Arc<Self> {
-        let path = home.join(FILE);
-        let (mut record, found) = read(&path);
-        let current_at_ms = record.closed_at_ms.take();
-        let chats_current = std::mem::take(&mut record.chats_current);
-        let mut on_disk = found == Found::Read;
-        if found == Found::SetAside {
-            // A record nobody could read is not no record, for the next host
-            // either: it compares too.
-            record.seeded = true;
-            record.chats_seeded = true;
-            match private_record::write(&path, &record) {
-                Ok(()) => on_disk = true,
-                Err(error) => eprintln!("[phone-hub] Could not record the phone alerts: {error}"),
-            }
-        }
-        let seed = !record.seeded;
-        let chats_seed = !record.chats_seeded;
         Arc::new(Self {
-            path,
+            path: home.join(FILE),
             state: Mutex::new(State {
-                record,
+                record: Record::empty(),
+                there: There::Unread,
                 closed: false,
                 in_flight: HashSet::new(),
-                on_disk,
+                on_disk: false,
                 unwritten: false,
-                seed,
-                current_at_ms,
+                seed: true,
+                current_at_ms: None,
                 look: Look::default(),
-                chats_seed,
-                chats_current,
+                chats_seed: true,
+                chats_current: false,
                 chats_look: Look::default(),
                 watching: false,
                 awaiting: HashMap::new(),
@@ -411,6 +433,90 @@ impl AlertOwner {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Whether a phone may come, as the hub says it at its own pace (#2485).
+    /// While one may, what is dealt with is recorded for the next host. Once
+    /// none may, the record is deleted, and a phone that comes later begins as
+    /// in a new home: what is told before it came is not told to it. While the
+    /// home can't be read nothing changes.
+    ///
+    /// The person's choices stay in memory while whoever told them is still
+    /// there (`told_here`), and are recorded again with the next phone.
+    pub(super) fn tend(&self, switch: Switch, told_here: bool) {
+        let mut state = self.state();
+        if state.closed {
+            return;
+        }
+        match (switch, state.there) {
+            (Switch::Unknown, _) | (Switch::On, There::Kept) => {}
+            (Switch::On, There::Unread) => {
+                state.there = There::Kept;
+                self.recall(&mut state);
+            }
+            (Switch::On, There::Gone { owed }) => {
+                if owed && let Err(error) = self.delete() {
+                    eprintln!("[phone-hub] Could not delete the phone alerts' record: {error}");
+                    return;
+                }
+                state.there = There::Kept;
+                self.write_choices(&mut state);
+            }
+            (Switch::Off, there) => {
+                if !matches!(there, There::Gone { .. }) {
+                    state.begin_again();
+                }
+                if !told_here {
+                    state.record.rules = AlertRules::default();
+                    state.record.muted.clear();
+                }
+                if there == (There::Gone { owed: false }) {
+                    return;
+                }
+                let deleted = self.delete();
+                if let (Err(error), false) = (&deleted, there == (There::Gone { owed: true })) {
+                    eprintln!("[phone-hub] Could not delete the phone alerts' record: {error}");
+                }
+                state.there = There::Gone {
+                    owed: deleted.is_err(),
+                };
+            }
+        }
+    }
+
+    /// Goes by what the last host recorded.
+    fn recall(&self, state: &mut State) {
+        let (mut record, found) = read(&self.path);
+        state.current_at_ms = record.closed_at_ms.take();
+        state.chats_current = std::mem::take(&mut record.chats_current);
+        state.on_disk = found == Found::Read;
+        if found == Found::SetAside {
+            // A record nobody could read is not no record, for the next host
+            // either: it compares too.
+            record.seeded = true;
+            record.chats_seeded = true;
+        }
+        state.seed = !record.seeded;
+        state.chats_seed = !record.chats_seeded;
+        state.record = record;
+        if found == Found::SetAside {
+            self.write(state);
+        }
+    }
+
+    /// Deletes the record, and those set aside as unreadable.
+    fn delete(&self) -> std::io::Result<()> {
+        let gone = |path: &Path| match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        for aside in (1..1000).map(|number| aside(&self.path, number)) {
+            if std::fs::symlink_metadata(&aside).is_err() {
+                break;
+            }
+            gone(&aside)?;
+        }
+        gone(&self.path)
     }
 
     /// Send `alert` to the paired phones that take its kind, once each.
@@ -597,7 +703,7 @@ impl AlertOwner {
 
     /// Write the record while this backend holds the lock.
     fn write(&self, state: &mut State) {
-        if state.closed {
+        if state.closed || state.there != There::Kept {
             return;
         }
         match private_record::write(&self.path, &state.record) {
@@ -648,29 +754,12 @@ impl AlertOwner {
         self.state().record.muted.contains(agent_id)
     }
 
-    /// The hub's home is a new one: nothing was sent from it, and the watch
-    /// seeds it. The person's choices stay, and a record holding them is
-    /// written at once: a screen that tells the same rules again writes
-    /// nothing.
-    pub(crate) fn home_is_new(&self) {
-        let mut state = self.state();
-        state.record = Record {
-            rules: state.record.rules,
-            muted: std::mem::take(&mut state.record.muted),
-            ..Record::empty()
-        };
-        state.on_disk = false;
-        state.seed = true;
-        state.current_at_ms = None;
-        state.look = Look::default();
-        state.look.start(FirstLook::Seed);
-        state.chats_seed = true;
-        state.chats_current = false;
-        state.chats_look = Look::default();
-        state.chats_look.start(FirstLook::Seed);
+    /// A record holding the person's choices is written at once: a screen that
+    /// tells the same rules again writes nothing.
+    fn write_choices(&self, state: &mut State) {
         if state.record.rules != AlertRules::default() || !state.record.muted.is_empty() {
             state.unwritten = true;
-            self.write(&mut state);
+            self.write(state);
         }
     }
 
@@ -952,9 +1041,14 @@ fn read(path: &Path) -> (Record, Found) {
     (Record::empty(), Found::SetAside)
 }
 
+/// Where the `number`th unreadable record beside `path` is set aside.
+fn aside(path: &Path, number: u32) -> PathBuf {
+    path.with_extension(format!("json.unreadable-{number}"))
+}
+
 fn set_aside(path: &Path) {
     let aside = (1..1000)
-        .map(|number| path.with_extension(format!("json.unreadable-{number}")))
+        .map(|number| aside(path, number))
         .find(|aside| std::fs::symlink_metadata(aside).is_err());
     let moved = aside.map(|aside| std::fs::rename(path, aside));
     if !matches!(moved, Some(Ok(()))) {

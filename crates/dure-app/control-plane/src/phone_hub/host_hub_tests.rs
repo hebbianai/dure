@@ -40,7 +40,7 @@ async fn status_of(hub: &PhoneHubService) -> Value {
     operation(hub, STATUS, json!({ "schemaVersion": 1 })).await
 }
 
-async fn link_runs(hub: &PhoneHubService) -> bool {
+pub(super) async fn link_runs(hub: &PhoneHubService) -> bool {
     hub.hosting
         .lock()
         .await
@@ -52,18 +52,17 @@ async fn link_runs(hub: &PhoneHubService) -> bool {
 }
 
 /// One step of the backend's own pace, as `host_while` takes it.
-async fn paced(hub: &PhoneHubService) {
+pub(super) async fn paced(hub: &PhoneHubService) {
     hub.follow(&Weak::new(), true, false).await.unwrap();
 }
 
-/// The computer that turned the hub on drew no code in its time.
-async fn turned_on_long_ago(hub: &PhoneHubService) {
-    hub.hosting
-        .lock()
-        .await
-        .as_mut()
-        .expect("hosting")
-        .wanted_until = None;
+/// What keeps the link up for a while is over: whoever turned the hub on drew
+/// no code in its time, and a removed phone had its moment to hear so.
+pub(super) async fn turned_on_long_ago(hub: &PhoneHubService) {
+    let mut hosting = hub.hosting.lock().await;
+    let hosting = hosting.as_mut().expect("hosting");
+    hosting.wanted_until = None;
+    hosting.last_words_until = None;
 }
 
 async fn draw(hub: &PhoneHubService) -> Value {
@@ -283,6 +282,9 @@ async fn a_hosts_own_hubs_link_runs_only_while_a_phone_may_reach_it() {
         json!({ "schemaVersion": 1, "deviceId": code["deviceId"] }),
     )
     .await;
+    assert!(link_runs(&restarted).await, "the removed phone may ask why");
+    turned_on_long_ago(&restarted).await;
+    paced(&restarted).await;
     assert!(!link_runs(&restarted).await);
     restarted.shutdown().await;
     let unused = hosting(dure_home.path()).await;
@@ -346,7 +348,10 @@ async fn a_hosts_own_hub_takes_the_persons_choices_from_a_computer() {
         refused(&service, ALERT_RULES, choices(&["not an id"])).await,
         "phone_hub_request_invalid"
     );
+    // Told before there is a phone, as by a computer that sets the hub up.
     operation(&service, ALERT_RULES, choices(&["agent-1"])).await;
+    let code = draw(&service).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
     service.shutdown().await;
 
     let restarted = hosting(dure_home.path()).await;

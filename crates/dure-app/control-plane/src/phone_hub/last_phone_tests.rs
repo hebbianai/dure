@@ -1,0 +1,189 @@
+//! Removing the last phone turns the phone connection off (#2485): the relay
+//! link ends once that phone had its moment to hear so, and pairing a phone
+//! turns it on again.
+
+use super::host_hub::{link_runs, paced, turned_on_long_ago};
+use super::*;
+
+async fn revoke(hub: &PhoneHubService, phone: &Phone) {
+    let body = json!({ "schemaVersion": 1, "deviceId": phone.field("deviceId") });
+    assert_eq!(operation(hub, REVOKE, body).await["revoked"], true);
+}
+
+/// The person removes their phones one after the other. The connection stays
+/// for the one that is left and ends after the last, also for the next backend.
+/// The relay stays on record, so pairing again works here and now.
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_last_phone_ends_the_connection() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let relay = relay();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay).await;
+    let (first, last) = (Phone::pair(&service).await, Phone::pair(&service).await);
+
+    revoke(&service, &first).await;
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    last.catalog().await;
+
+    revoke(&service, &last).await;
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    let off = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(off["relay"]["running"], false);
+    assert_eq!(off["home"], "hosted", "the computer's identity stays");
+    service.shutdown().await;
+
+    let next = hosting(dure_home.path()).await;
+    paced(&next).await;
+    assert!(!link_runs(&next).await, "an update finds no phone either");
+    let body = json!({ "schemaVersion": 1, "label": "My phone" });
+    let code = operation(&next, DRAW_CODE, body).await;
+    assert_eq!(code["relayEndpoint"], relay);
+    wait_registered(&next).await;
+    let again = Phone::redeeming(&code, "My phone").await.unwrap();
+    turned_on_long_ago(&next).await;
+    paced(&next).await;
+    again.catalog().await;
+    next.shutdown().await;
+}
+
+/// The phone that was removed as the last one comes back within the moment the
+/// link stays, and hears that it was removed. A phone this computer never knew
+/// is not let in, and hears nothing that it could take for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_phone_hears_that_it_was_removed() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    revoke(&service, &phone).await;
+    paced(&service).await;
+
+    let removed = HelloError::Frame(FrameError::Closed).to_string();
+    assert_eq!(phone.refused().await, removed);
+    let stranger = phone.holding("a token nobody gave out");
+    assert_ne!(stranger.refused().await, removed);
+    service.shutdown().await;
+}
+
+/// Turning the hub on begins a pairing, which an app may do in two steps. The
+/// link waits that long for the code or the phone, and no longer: neither keeps
+/// the other's time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_turned_on_waits_for_its_phone_and_no_longer() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    paced(&service).await;
+    assert!(link_runs(&service).await, "a code may still be drawn");
+    let waits = async |service: &PhoneHubService| {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().expect("hosting").wanted_until.is_some()
+    };
+    assert!(waits(&service).await);
+    let phone = Phone::pair(&service).await;
+    assert!(!waits(&service).await, "the phone keeps the link up now");
+    revoke(&service, &phone).await;
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    assert!(!link_runs(&service).await);
+    service.shutdown().await;
+}
+
+/// A phone list that can't be read counts as one with a phone: a read error
+/// never cuts anybody off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_list_that_cannot_be_read_keeps_the_link() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let list = dure_home.path().join("phone-hub/hub-devices.json");
+    let good = std::fs::read(&list).unwrap();
+    crate::private_record::write_bytes(&list, b"{").unwrap();
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    assert!(link_runs(&service).await);
+    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    paced(&service).await;
+    assert!(link_runs(&service).await, "also once its home reads broken");
+
+    crate::private_record::write_bytes(&list, &good).unwrap();
+    phone.catalog().await;
+    service.shutdown().await;
+}
+
+/// Team chat has a link and a switch of its own: members still reach this
+/// computer when its last phone goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_chat_stays_when_the_last_phone_goes() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_teams(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    // Members reach it once it hosts an organization.
+    operation(&service, team_ops::CREATE, create_request("c-harbor")).await;
+    let phone = Phone::pair(&service).await;
+    let team_runs = async |service: &PhoneHubService| {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().unwrap().team_link.status().running
+    };
+    assert!(team_runs(&service).await);
+
+    revoke(&service, &phone).await;
+    turned_on_long_ago(&service).await;
+    paced(&service).await;
+    assert!(!link_runs(&service).await);
+    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert!(team_runs(&service).await);
+    service.shutdown().await;
+}
+
+/// What was saved for phones goes with the last one, and the hub goes by none of
+/// it when the next backend starts. The open app's sidebar and choices are not
+/// asked for again: the next phone gets them.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_saved_for_phones_goes_with_the_last_one() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let phone = Phone::pair(&service).await;
+    let (screen, _) = attach(&service, "stable").await.expect("the owner");
+    let rules = AlertRules {
+        managed_agent_done: true,
+        ..AlertRules::default()
+    };
+    screen.publish_alert_rules(rules);
+    screen.publish_layout(work_sidebar());
+    let kept = service.kept_layout().await.unwrap();
+    until("the hub took both", async || {
+        let hosting = service.hosting.lock().await;
+        kept.layout().get() == work_sidebar() && hosting.as_ref().unwrap().alerts.rules() == rules
+    })
+    .await;
+    kept.flush();
+    let saved = || {
+        ["screen-layout.json", "alerts.json", "box-access.json"]
+            .map(|name| dure_home.path().join("phone-hub").join(name).exists())
+    };
+    assert_eq!(saved(), [true, true, false], "no server is in the sidebar");
+
+    revoke(&service, &phone).await;
+    kept.flush();
+    assert_eq!(saved(), [false; 3]);
+
+    let next = Phone::pair(&service).await;
+    kept.flush();
+    assert_eq!(saved(), [true, true, false], "nothing was told twice");
+    let layout = next.catalog().await.layout;
+    assert_eq!(layout, work_sidebar().to_catalog_layout());
+    drop(screen);
+    revoke(&service, &next).await;
+    service.shutdown().await;
+
+    // As an update finds a computer whose last phone went before it.
+    let stale = crate::private_record::write_bytes;
+    let home = dure_home.path().join("phone-hub");
+    stale(&home.join("screen-layout.json"), b"{}").unwrap();
+    stale(&home.join("alerts.json"), b"{}").unwrap();
+    let updated = hosting(dure_home.path()).await;
+    updated.kept_layout().await.unwrap().flush();
+    assert_eq!(saved(), [false; 3]);
+    updated.shutdown().await;
+}

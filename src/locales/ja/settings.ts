@@ -314,6 +314,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.backendUnsupported": "実行中の Dure バックエンドが対応していないため、スマホとの接続はオフです。",
 	"settings.mobile.connection.handoverFailed": "スマホは引き続きこのアプリ経由で接続されます。接続の Dure バックエンドへの移行は完了しませんでした。",
 	"settings.mobile.connection.actionFailed": "実行できませんでした。",
+	"settings.mobile.connectionOff": "スマホ接続はオフです。スマホをペアリングするとオンになり、最後の 1 台を削除するとまたオフになります。",
 	"settings.mobile.pushService.custom": "スマホの通知は {origin} のカスタムサービスを経由します。このサービスは、このコンピューターとペアリングしたすべてのスマホの通知トークンを受け取ります。",
 	"settings.mobile.pushService.unusable": "スマホの通知はオフです。{file} を使えません。修正するか削除すると、Dure のサービスを使います。",
 	"settings.mobile.connection.turnOnHere": "ここでオンにする",

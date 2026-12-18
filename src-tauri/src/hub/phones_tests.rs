@@ -757,6 +757,11 @@ impl PhoneHost for Named<'_> {
         self.log.note(format!("{} push_service", self.name))?;
         Ok(Some(ServiceInUse::Official))
     }
+
+    async fn is_on(&self) -> Result<bool, String> {
+        self.log.note(format!("{} is_on", self.name))?;
+        Ok(true)
+    }
 }
 
 impl SshInvites for &Recorded {
@@ -950,4 +955,18 @@ async fn a_failed_alert_is_dropped_on_either_hub() {
 
 fn done_event() -> PushEvent {
     serde_json::from_value(json!({ "kind": "done", "eventId": "turn-7" })).expect("an alert")
+}
+
+/// Settings reads whether the connection is on from the hub that serves the
+/// phones: the backend's is on while its relay link runs.
+#[tokio::test]
+async fn the_connection_is_on_while_the_backends_link_runs() {
+    for running in [true, false] {
+        let relay = json!({
+            "running": running, "registered": false, "endpoint": null,
+            "server_id": null, "detail": null,
+        });
+        let script = ScriptedBackend::default().then("phone_hub.status", Ok(status(relay)));
+        assert_eq!(hub(&script).is_on().await, Ok(running));
+    }
 }

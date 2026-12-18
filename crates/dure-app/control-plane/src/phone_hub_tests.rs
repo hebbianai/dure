@@ -29,6 +29,9 @@ mod host_hub;
 #[path = "phone_hub/box_access_tests.rs"]
 mod box_access;
 
+#[path = "phone_hub/last_phone_tests.rs"]
+mod last_phone;
+
 /// A toolchain nobody runs: these tests never reach a Host.
 fn toolchain(root: &Path) -> HmuxToolchainIdentity {
     HmuxToolchainIdentity {
@@ -314,6 +317,7 @@ async fn phones_reach_the_hub_again_after_a_reboot_renumbers_the_volume() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     let before = turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
     service.shutdown().await;
     let file = dure_home.path().join("phone-hub/hub-autostart.json");
     let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -880,6 +884,7 @@ async fn the_owners_app_is_the_screen_and_phones_get_its_layout() {
 async fn the_screens_layout_is_kept_once_it_leaves() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    Phone::pair(&service).await;
     let (screen, _) = attach(&service, "stable").await.expect("the owner");
     let published: SidebarLayout = serde_json::from_value(json!({
         "placements": { "session-1": {
@@ -1199,6 +1204,7 @@ async fn a_home_put_right_on_disk_is_used_again() {
         let dure_home = tempfile::tempdir().unwrap();
         let service = hosting(dure_home.path()).await;
         let before = turn_on(&service, &relay()).await;
+        Phone::pair(&service).await;
         service.shutdown().await;
         let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
         let saved = dure_home.path().join("saved");
@@ -1226,6 +1232,7 @@ async fn a_home_put_right_on_disk_is_used_again() {
 async fn broken_with_a_kept_sidebar(dure_home: &Path, sidebar: &SidebarLayout) -> PhoneHubService {
     let service = hosting(dure_home).await;
     turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
     service
         .kept_layout()
         .await
@@ -1258,10 +1265,11 @@ fn work_sidebar() -> SidebarLayout {
     }
 }
 
-/// The sidebar is the person's, not the identity's: it goes on into the new
-/// home, for the next backend too.
+/// The sidebar is the person's, not the identity's: the first phone that pairs
+/// with the new home is sent it, by the next backend too, though the screen
+/// publishes nothing new.
 #[tokio::test]
-async fn starting_over_keeps_the_sidebar() {
+async fn starting_over_keeps_the_sidebar_for_the_next_phone() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = broken_with_a_kept_sidebar(dure_home.path(), &work_sidebar()).await;
     operation(
@@ -1270,6 +1278,10 @@ async fn starting_over_keeps_the_sidebar() {
         json!({ "schemaVersion": 1, "ownerChannel": "stable" }),
     )
     .await;
+    let kept = dure_home.path().join("phone-hub").join(kept_layout::FILE);
+    assert!(!kept.exists(), "no phone is left");
+    turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
     service.shutdown().await;
 
     assert_eq!(
@@ -1302,6 +1314,7 @@ async fn a_start_over_that_failed_after_the_move_keeps_the_sidebar() {
     turn_on(&service, &relay()).await;
     // The screen publishes on change only; it may tell the same sidebar again.
     service.kept_layout().await.unwrap().publish(work_sidebar());
+    Phone::pair(&service).await;
     service.shutdown().await;
 
     assert_eq!(
