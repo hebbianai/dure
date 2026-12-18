@@ -26,6 +26,7 @@ pub mod app_host;
 mod attach;
 mod attached_pictures;
 pub mod attention;
+pub mod box_access;
 pub mod catalog;
 pub mod conversation;
 pub mod conversation_watch;

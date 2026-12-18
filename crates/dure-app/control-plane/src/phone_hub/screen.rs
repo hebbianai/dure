@@ -5,6 +5,7 @@
 //! generation, and keeps what the screen publishes.
 
 use super::alerts::AlertOwner;
+use super::kept_boxes::KeptBoxes;
 use super::kept_layout::KeptLayout;
 use crate::backend_runtime_root::BackendRuntimeRoot;
 use crate::private_driver_socket::{bind_endpoint, cleanup_socket};
@@ -12,6 +13,7 @@ use crate::{ControlPlaneError, peer_uid};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use dure_phone_hub::alerts::AlertRules;
+use dure_phone_hub::box_access::BoxAccess;
 use dure_phone_hub::layout::SidebarLayout;
 use dure_phone_hub::screen_link::hub::{HubLink, Published};
 use dure_phone_hub::ssh_key_asks::KeyAskState;
@@ -32,6 +34,9 @@ const ACCEPT_REST: Duration = Duration::from_millis(100);
 /// What the screen published, for the phones.
 pub(super) struct FromScreen {
     kept: Arc<KeptLayout>,
+    /// How the sidebar's remote boxes are reached. It stays when the screen
+    /// leaves, for the hub to reach them then.
+    boxes: Arc<KeptBoxes>,
     pub(super) launch: Arc<LaunchOfferState>,
     /// The server keys that wait on the person. Only the screen answers them.
     pub(super) key_asks: Arc<KeyAskState>,
@@ -40,7 +45,11 @@ pub(super) struct FromScreen {
 }
 
 impl Published for FromScreen {
-    fn layout(&self, layout: SidebarLayout) {
+    fn layout(&self, layout: SidebarLayout, box_access: Vec<BoxAccess>) {
+        // As for the sidebar: the one an app starts with says nothing yet.
+        if layout.is_published() {
+            self.boxes.publish(box_access);
+        }
         self.kept.publish(layout);
     }
 
@@ -78,12 +87,13 @@ pub(super) struct ScreenHost {
 }
 
 impl ScreenHost {
-    /// The screen's layout goes to `kept`, and the person's alert rules to
-    /// `alerts`.
+    /// The screen's layout goes to `kept`, how its remote boxes are reached to
+    /// `boxes`, and the person's alert rules to `alerts`.
     pub(super) fn new(
         runtime_root: BackendRuntimeRoot,
         generation: &str,
         kept: Arc<KeptLayout>,
+        boxes: Arc<KeptBoxes>,
         alerts: Arc<AlertOwner>,
     ) -> Self {
         let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
@@ -92,6 +102,7 @@ impl ScreenHost {
             .join(format!("ph.{}.sock", &digest[..32]));
         let published = Arc::new(FromScreen {
             kept,
+            boxes,
             launch: Arc::default(),
             key_asks: Arc::default(),
             alerts,
