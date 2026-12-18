@@ -861,3 +861,170 @@ fn a_conversation_is_there_by_its_database() {
     fixture.share().unwrap();
     assert!(has_conversation(AGY, &fixture.account(), PERSONS));
 }
+
+/// Whether the account is on its own folders alone, as before any change.
+fn is_back_on_its_own(fixture: &Fixture) -> bool {
+    ["presence", "brain", "annotations", "conversations"]
+        .iter()
+        .all(|name| {
+            std::fs::symlink_metadata(fixture.state().join(name)).is_ok_and(|entry| entry.is_dir())
+        })
+        && !fixture.state().join("before-sharing").exists()
+        && !fixture.state().join(MARKER).exists()
+}
+
+/// The files of one conversation, with what each says, in `state`.
+fn files_of(state: &Path, id: &str) -> Vec<(PathBuf, String)> {
+    contents(state)
+        .into_iter()
+        .filter(|(path, text)| {
+            let path = path.to_str().unwrap();
+            path.contains(id) && text != "folder" && !path.starts_with("presence")
+        })
+        .collect()
+}
+
+/// SQLite writes a turn to the `-wal` and leaves the database as it was. The
+/// person's own provider went on in a published copy and was killed, and then
+/// the change is refused: without its database, that turn could not be read.
+#[test]
+fn a_turn_in_a_new_side_file_keeps_its_whole_conversation_shared() {
+    let fixture = Fixture::new();
+    let wal = format!("conversations/{FIRST}.db-wal");
+    let refused = share_meeting(&fixture, "published", 6, || {
+        write(&fixture.shared().join(&wal), "a turn of the person's");
+        write(
+            &fixture.state().join(format!("conversations/{SECOND}.db")),
+            "and one here",
+        );
+    });
+    assert!(refused.is_err());
+    let copied = format!("{FIRST} on the account");
+    assert_eq!(
+        files_of(&fixture.shared(), FIRST),
+        [
+            (format!("annotations/{FIRST}.pbtxt"), copied.clone()),
+            (format!("brain/{FIRST}/plan.md"), copied.clone()),
+            (format!("conversations/{FIRST}.db"), copied),
+            (wal, "a turn of the person's".into()),
+        ]
+        .map(|(path, text)| (PathBuf::from(path), text))
+    );
+    assert_eq!(files_of(&fixture.shared(), SECOND), []);
+    assert!(is_back_on_its_own(&fixture));
+}
+
+/// The same for a turn that only left something in the artifacts.
+#[test]
+fn a_changed_artifact_folder_keeps_its_database_shared() {
+    let fixture = Fixture::new();
+    let refused = share_meeting(&fixture, "published", 6, || {
+        write(
+            &fixture.shared().join(format!("brain/{FIRST}/new.md")),
+            "written by the person's",
+        );
+        write(
+            &fixture.state().join(format!("conversations/{SECOND}.db")),
+            "and one here",
+        );
+    });
+    assert!(refused.is_err());
+    assert_eq!(files_of(&fixture.shared(), FIRST).len(), 4);
+    assert_eq!(files_of(&fixture.shared(), SECOND), []);
+    assert!(is_back_on_its_own(&fixture));
+}
+
+/// Interrupted between two links, and somebody went on in a published copy
+/// before the next launch, so the change can't be finished. Half linked, the
+/// agent would write its database in one place and its artifacts in another.
+#[test]
+fn an_interrupted_change_that_cannot_be_finished_goes_back() {
+    for links in 1..=3 {
+        let fixture = Fixture::new();
+        let before = contents(&fixture.state());
+        fixture.interrupt("linked", links);
+        let continued = fixture.shared().join(format!("conversations/{FIRST}.db"));
+        write(&continued, "a turn of the person's");
+        for launch in 1..=2 {
+            prepare_launch(AGY, &fixture.home(), &fixture.account());
+            assert!(
+                is_back_on_its_own(&fixture),
+                "{links} links, launch {launch}"
+            );
+            assert_eq!(contents(&fixture.state()), before, "{links} {launch}");
+            assert_eq!(read(continued.clone()), "a turn of the person's");
+            assert_eq!(files_of(&fixture.shared(), FIRST).len(), 3);
+            assert_eq!(files_of(&fixture.shared(), SECOND), []);
+        }
+    }
+}
+
+/// The copies are made after the agent stopped, so room for them is asked
+/// for before that, of both accounts together.
+#[test]
+fn a_disk_without_room_for_the_copies_refuses_before_anything_stops() {
+    let fixture = Fixture::new();
+    let other = fixture.home().join(".dure/accounts/antigravity-home");
+    conversation(&other.join(STATE), PERSONS, "the person's");
+    let database = fixture.state().join(format!("conversations/{SECOND}.db"));
+    let file = std::fs::File::create(database).unwrap();
+    file.set_len(3_000_000_000).unwrap();
+    let account = fixture.account();
+    let before = contents_but(&fixture.state(), SECOND);
+    let check = |free, clones| {
+        check_shareable_on(
+            AGY,
+            &fixture.home(),
+            &[&account, &other],
+            Some(FIRST),
+            &|_| Ok(Disk { free, clones }),
+        )
+    };
+    let refused = check(3_200_000_000, false).unwrap_err();
+    assert_eq!(
+        refused,
+        "account_conversations_no_space: sharing copies 3.0 GB of conversations, and this disk \
+         has 3.2 GB free; make room for 3.4 GB and try again. Nothing was changed"
+    );
+    check(3_500_000_000, false).unwrap();
+    check(1_000, true).unwrap();
+    // The real disk answers, and the check leaves nothing behind.
+    let disk = Disk::of(&fixture.state()).unwrap();
+    assert!(disk.free > 0);
+    assert_eq!(contents_but(&fixture.state(), SECOND), before);
+}
+
+fn contents_but(folder: &Path, id: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path.clone());
+            }
+            if !path.to_str().unwrap().contains(id) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// An account with nothing of its own copies nothing, so a full disk is no
+/// reason to refuse it.
+#[test]
+fn a_full_disk_refuses_only_copies() {
+    let full = Disk {
+        free: 0,
+        clones: false,
+    };
+    require_space(0, &full).unwrap();
+    let refused = require_space(1, &full).unwrap_err();
+    let (_, message) = refused.split_once(": ").unwrap();
+    assert!(
+        message.len() <= 240 && !message.contains(['/', '~', '\n']),
+        "{message}"
+    );
+}

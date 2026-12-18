@@ -44,8 +44,8 @@ pub(super) async fn admit(
         return Err(
             crate::BackendDispatchError::terminal(CONSENT_REQUIRED).with_message(
                 "Keeping this conversation makes the account share its conversations with the \
-                 others, which nobody agreed to yet. Nothing was stopped or changed. Switch on \
-                 the computer, in an updated Dure app or CLI, to see what changes first.",
+                 others, which nobody agreed to yet. Nothing was stopped or changed. Switch with \
+                 an updated Dure CLI, `dure runs switch-account`, to see what changes first.",
             ),
         );
     }

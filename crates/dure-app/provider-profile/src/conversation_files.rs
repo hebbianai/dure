@@ -8,6 +8,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 /// A socket or pipe holds nothing to keep.
 fn is_content(metadata: &Metadata) -> bool {
     let kind = metadata.file_type();
@@ -142,6 +144,70 @@ pub(super) fn stamps(entry: &Path) -> std::io::Result<Vec<Stamp>> {
     }
     found.sort();
     Ok(found)
+}
+
+/// `stamps` of an entry as one word, to keep and compare later.
+pub(super) fn digest(entry: &Path) -> std::io::Result<String> {
+    let mut digest = Sha256::new();
+    for stamp in stamps(entry)? {
+        digest.update(format!("{stamp:?}\n"));
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// How much space a copy of `entry` takes: each file in whole blocks.
+pub(super) fn size(entry: &Path) -> std::io::Result<u64> {
+    const BLOCK: u64 = 4096;
+    Ok(stamps(entry)?
+        .iter()
+        .map(|stamp| stamp.length.div_ceil(BLOCK).max(1) * BLOCK)
+        .sum())
+}
+
+/// What a disk offers copies.
+pub(super) struct Disk {
+    pub(super) free: u64,
+    /// Whether a copy on it shares the original's blocks until one changes.
+    pub(super) clones: bool,
+}
+
+impl Disk {
+    /// The disk of `folder`, where it tries a clone of a file of its own.
+    pub(super) fn of(folder: &Path) -> std::io::Result<Self> {
+        let probe = |part: &str| {
+            super::unique_sidecar_path(&folder.join("probe"), part).map_err(std::io::Error::other)
+        };
+        let (from, to) = (probe("clone-from")?, probe("clone-to")?);
+        std::fs::write(&from, [1; 8192])?;
+        let clones = clone(&from, &to);
+        for probe in [&from, &to] {
+            let _ = std::fs::remove_file(probe);
+        }
+        Ok(Self {
+            free: fs2::available_space(folder)?,
+            clones: clones.is_ok(),
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clone(from: &Path, to: &Path) -> std::io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    if unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let (from, to) = (File::open(from)?, File::create(to)?);
+    if unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn require_readable(path: &Path) -> std::io::Result<()> {
