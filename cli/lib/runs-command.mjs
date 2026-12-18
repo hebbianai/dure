@@ -418,6 +418,8 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
       opts.whenIdle || opts.timeout !== undefined ||
+      // Only the Agent that has the conversation moves between accounts.
+      (opts.shareConversations && (opts.newAgent || !opts.confirmRestart || opts.account === undefined)) ||
       (opts.agent !== undefined && (opts.newAgent || !isDureDomainIdV1(opts.agent) ||
         (opts.agent !== NO_AGENT && opts.idempotencyKey !== undefined)))) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });

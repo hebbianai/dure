@@ -1,0 +1,377 @@
+//! An Antigravity agent moves to another account and goes on in the same
+//! conversation (#2046). The Hosts, the stop and the folders are real; a
+//! script stands in for agy, on made-up conversations in a temporary home.
+
+use super::*;
+use hmux_client::{AgentRuntimeActivity, AgentRuntimeAttention};
+
+const AGY: &str = "antigravity";
+const STATE: &str = ".gemini/antigravity-cli";
+const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+/// Finds its conversation by its folder, locks it while it is open, and
+/// leaves slowly. A process of its own session keeps the lock two seconds
+/// longer, as a server agy left behind would.
+const STAND_IN: &str = r#"#!/usr/bin/env python3
+import fcntl, os, signal, subprocess, sys, time
+
+arguments = sys.argv[1:]
+events = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "events")
+folder = arguments[arguments.index("--gemini_dir") + 1]
+conversation = arguments[arguments.index("--conversation") + 1]
+account = os.path.basename(os.path.dirname(folder))
+state = os.path.join(folder, "antigravity-cli")
+database = os.path.join(state, "conversations", conversation + ".db")
+
+def event(text):
+    with open(events, "a") as file:
+        file.write(f"{account} {text}\n")
+
+def turn(text):
+    with open(database, "a") as file:
+        file.write(f"{text} on {account}\n")
+
+if not os.path.exists(database):
+    event("has no such conversation")
+    sys.exit(3)
+lock = open(os.path.join(state, "presence", conversation + ".lock"), "a")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    event("opened")
+except OSError:
+    event("found it already open")
+turn("turn")
+subprocess.Popen(
+    [sys.executable, "-c", """
+import os, sys, time
+while os.getppid() == int(sys.argv[1]):
+    time.sleep(0.02)
+time.sleep(2)
+open(sys.argv[2], "a").write(sys.argv[3] + " let go\\n")
+""", str(os.getpid()), events, account],
+    start_new_session=True, pass_fds=[lock.fileno()],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def leave(*_):
+    time.sleep(0.5)
+    turn("last words")
+    os._exit(0)
+
+signal.signal(signal.SIGHUP, leave)
+signal.signal(signal.SIGTERM, leave)
+while True:
+    time.sleep(60)
+"#;
+
+struct Accounts {
+    hmux: RealHmux,
+    state: ServiceState,
+    home: std::path::PathBuf,
+    profiles: Vec<AgentExecutionProfileV1>,
+}
+
+impl Accounts {
+    /// Two accounts from before accounts shared conversations, each with one
+    /// of its own; `work` also has the agent's.
+    async fn new() -> Self {
+        let (root, mut state, _, _) = fixture(Vec::new()).await;
+        make_fixture_mutation_authority(&mut state);
+        write_fixture_executable(root.path().join("agy-fixture"), STAND_IN);
+        // The lines of the launcher Dure gives agy, without its hooks.
+        let launcher = root.path().join("agy-launch.sh");
+        write_fixture_executable(
+            &launcher,
+            &format!(
+                "#!/bin/sh\nset -u\n{}exec \"$@\"\n",
+                dure_app::provider_account_invocation_v1(AGY)
+                    .unwrap()
+                    .launcher_lines()
+            ),
+        );
+        state.agent_providers = Arc::new(provider_extension::test_integrated_provider_registry(
+            AGY,
+            root.path().join("agy-fixture").to_str().unwrap(),
+            dure_app::ProviderRuntimeIntegrationV1::CommandWrapper {
+                path: launcher.to_str().unwrap().into(),
+            },
+            None,
+        ));
+        let home = state
+            .descriptor
+            .database_path
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let mut profiles = Vec::new();
+        for (name, conversations) in [("work", vec![CONVERSATION, OTHER]), ("home", vec![])] {
+            let folder = format!("antigravity-{name}");
+            let agy = home.join("accounts").join(&folder).join(STATE);
+            for part in ["conversations", "brain", "annotations", "presence"] {
+                fs::create_dir_all(agy.join(part)).unwrap();
+            }
+            for private in [
+                home.join("accounts"),
+                home.join("accounts").join(&folder),
+                home.join("accounts").join(&folder).join(".gemini"),
+                agy.clone(),
+            ] {
+                fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            for id in conversations {
+                fs::write(agy.join(format!("conversations/{id}.db")), "begun\n").unwrap();
+                fs::write(agy.join(format!("presence/{id}.lock")), "").unwrap();
+            }
+            let profile = state
+                .credential_profiles
+                .register(
+                    provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                        schema_version: 1,
+                        provider_id: AGY.into(),
+                        reference_id: name.into(),
+                        profile_directory_name: folder,
+                    },
+                )
+                .await
+                .unwrap();
+            profiles.push(AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id,
+                credential_generation: Some(profile.credential_generation),
+            });
+        }
+        let hmux = RealHmux::install(root, &mut state);
+        Self {
+            hmux,
+            state,
+            home,
+            profiles,
+        }
+    }
+
+    fn agy(&self, account: &str) -> std::path::PathBuf {
+        self.home
+            .join(format!("accounts/antigravity-{account}"))
+            .join(STATE)
+    }
+
+    fn events(&self) -> Vec<String> {
+        fs::read_to_string(self.hmux.root.join("events"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    async fn until(&self, event: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.events().iter().any(|seen| seen == event) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{event} in {:?}",
+                self.events()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The agent, idle in its conversation on `work`.
+    async fn agent(&self, key: &str) -> (AgentIdV1, WorkflowSessionGenerationV1) {
+        let provider_id = ProviderIdV1::new(AGY).unwrap();
+        let prepared = self
+            .state
+            .credential_profiles
+            .prepare_for_launch(&provider_id, &self.profiles[0])
+            .await
+            .unwrap();
+        let path = |name: &str| self.hmux.root.join(name).to_str().unwrap().to_owned();
+        let source = self
+            .state
+            .credential_aware_workflow_launcher
+            .launch_with_provider_state(
+                WorkflowSessionLaunchRequestV1 {
+                    runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                    launch_idempotency_key: key.into(),
+                    session_id: key.into(),
+                    workspace_id: "workspace-1".into(),
+                    provider_id,
+                    provider_conversation_ref: Some(CONVERSATION.into()),
+                    permission_mode: ProviderPermissionModeV1::Default,
+                    provider_executable: path("agy-launch.sh"),
+                    provider_arguments: vec![
+                        path("agy-fixture"),
+                        "--conversation".into(),
+                        CONVERSATION.into(),
+                    ],
+                    provider_resume: None,
+                    initial_prompt: None,
+                    working_directory: self.hmux.root.to_str().unwrap().into(),
+                    prelaunch_command: None,
+                    first_run_prompts: Vec::new(),
+                },
+                prepared.environment(),
+                None,
+            )
+            .await
+            .unwrap()
+            .session;
+        let agent_id = AgentIdV1::new(format!("{key}-agent")).unwrap();
+        // The backend knows no conversation yet, as for a Run no app shows:
+        // the switch asks the Host, which heard it from agy's hook.
+        bind_source_profile(
+            &self.state,
+            &agent_id,
+            &source,
+            None,
+            self.profiles[0].clone(),
+        )
+        .await;
+        self.until("antigravity-work opened").await;
+        state_reporter::report_conversation(
+            &self.hmux,
+            &source,
+            AgentRuntimeActivity::Waiting,
+            AgentRuntimeAttention::None,
+            true,
+            Some(CONVERSATION),
+        );
+        (agent_id, source)
+    }
+
+    fn to_home(
+        &self,
+        agent_id: &AgentIdV1,
+        share_conversations: bool,
+    ) -> agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+        agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            expected_source_revision: Some(1),
+            expected_operation_id: None,
+            source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
+            only_if_ended: false,
+            share_conversations,
+            target_execution_profile: Some(self.profiles[1].clone()),
+            target_launch_selection: None,
+        }
+    }
+
+    async fn own_conversations(&self) -> serde_json::Value {
+        crate::provider_recovery_api::invoke(
+            &self.state,
+            "provider_recovery.get",
+            &json!({ "schemaVersion": 1, "providerId": AGY }),
+        )
+        .await
+        .unwrap()["ownConversations"]
+            .clone()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-shared-conversations"]
+async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
+    let accounts = Accounts::new().await;
+    let (agent_id, source) = accounts.agent("shared").await;
+    let original = accounts.hmux.session(&source);
+    let own: Vec<_> = accounts
+        .own_conversations()
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| (one["referenceId"].clone(), one["keptFolder"].clone()))
+        .collect();
+    assert_eq!(
+        own,
+        ["work", "home"].map(|name| (
+            json!(name),
+            json!(format!(
+                "~/accounts/antigravity-{name}/{STATE}/before-sharing"
+            ))
+        ))
+    );
+
+    // Nobody agreed: refused, with the agent and the folders as they were.
+    let refused = agent_runtime_transition_apply::apply(
+        &accounts.state,
+        "not-agreed",
+        accounts.to_home(&agent_id, false),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "account_switch_shares_conversations");
+    // Agreed, but agy has another conversation of the account open.
+    let held = fs::File::open(accounts.agy("work").join(format!("presence/{OTHER}.lock"))).unwrap();
+    let locked = unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) };
+    assert_eq!(locked, 0);
+    let refused = agent_runtime_transition_apply::apply(
+        &accounts.state,
+        "in-use",
+        accounts.to_home(&agent_id, true),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "account_conversations_in_use", "{refused:?}");
+    drop(held);
+    let untouched = accounts.hmux.session(&source);
+    assert!(untouched.same_generation(&original));
+    assert_eq!(untouched.lifecycle, hmux_client::SessionLifecycle::Ready);
+    for name in ["work", "home"] {
+        assert!(!accounts.agy(name).join("before-sharing").exists());
+    }
+
+    let receipt = agent_runtime_transition_apply::apply(
+        &accounts.state,
+        "agreed",
+        accounts.to_home(&agent_id, true),
+    )
+    .await
+    .unwrap();
+    let receipt = serde_json::to_value(&receipt).unwrap();
+    assert_eq!(receipt["selectionRevision"], 2, "{receipt}");
+    assert_eq!(receipt["providerConversationRef"], CONVERSATION);
+    RealHmux::assert_exited(&original).await;
+    accounts.until("antigravity-home opened").await;
+    // The new agy opened the conversation after everything of the old one had
+    // let it go, also what outlived its terminal.
+    assert_eq!(
+        accounts.events(),
+        [
+            "antigravity-work opened",
+            "antigravity-work let go",
+            "antigravity-home opened"
+        ]
+    );
+    let shared = accounts.home.join(STATE);
+    let conversation = format!("conversations/{CONVERSATION}.db");
+    for folder in [&shared, &accounts.agy("work"), &accounts.agy("home")] {
+        assert_eq!(
+            fs::read_to_string(folder.join(&conversation)).unwrap(),
+            "begun\nturn on antigravity-work\nlast words on antigravity-work\nturn on antigravity-home\n"
+        );
+        assert!(folder.join(format!("conversations/{OTHER}.db")).is_file());
+    }
+    assert_eq!(
+        fs::read_to_string(
+            accounts
+                .agy("work")
+                .join("before-sharing")
+                .join(&conversation)
+        )
+        .unwrap(),
+        "begun\nturn on antigravity-work\nlast words on antigravity-work\n"
+    );
+    assert_eq!(accounts.own_conversations().await, json!([]));
+
+    agent_runtime_close_apply::apply(
+        &accounts.state,
+        "close-shared-conversation-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}

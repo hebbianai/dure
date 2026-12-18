@@ -2,6 +2,7 @@
 //! asked of the owner of those folders, `dure_provider_profile`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dure_app::{AgentExecutionProfileV1, ProviderCredentialProfileV1, ProviderIdV1};
@@ -44,6 +45,27 @@ fn shown(path: &Path, home: &Path) -> String {
 }
 
 impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
+    /// The home folder whose conversations the accounts of `provider_id`
+    /// share; none for a provider that finds them without its account folder.
+    fn sharing_home(&self, provider_id: &ProviderIdV1) -> Option<&Path> {
+        self.launch_preparer
+            .platform_home()
+            .filter(|_| conversation_sharing::keeps_conversations_in_accounts(provider_id.as_str()))
+    }
+
+    /// `sessions_on`, off the async workers: it reads every process.
+    async fn sessions_on(
+        &self,
+        provider_id: &ProviderIdV1,
+        folder: &Path,
+    ) -> Result<usize, ProviderCredentialLaunchFailureV1> {
+        let preparer = Arc::clone(&self.launch_preparer);
+        let (provider_id, folder) = (provider_id.clone(), folder.to_path_buf());
+        tokio::task::spawn_blocking(move || preparer.sessions_on(&provider_id, &folder))
+            .await
+            .map_err(|_| ProviderCredentialProfileErrorV1::Unavailable)?
+    }
+
     /// The account folder `profile` names; none for the provider's own login.
     async fn account_folder(
         &self,
@@ -70,7 +92,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         provider_id: &ProviderIdV1,
         registered: &[ProviderCredentialProfileV1],
     ) -> Vec<OwnConversationsV1> {
-        let Some(home) = self.launch_preparer.platform_home() else {
+        let Some(home) = self.sharing_home(provider_id) else {
             return Vec::new();
         };
         let mut found = Vec::new();
@@ -115,12 +137,9 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         profiles: [&AgentExecutionProfileV1; 2],
     ) -> Result<Vec<PathBuf>, ProviderCredentialLaunchFailureV1> {
         let mut folders = Vec::new();
-        let Some(home) = self.launch_preparer.platform_home() else {
+        let Some(home) = self.sharing_home(provider_id) else {
             return Ok(folders);
         };
-        if !conversation_sharing::keeps_conversations_in_accounts(provider_id.as_str()) {
-            return Ok(folders);
-        }
         for profile in profiles {
             if let Some(folder) = self.account_folder(provider_id, profile).await?
                 && conversation_sharing::own_conversations_kept_in(
@@ -148,7 +167,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         moving: &str,
         source_runs: bool,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
-        let Some(home) = self.launch_preparer.platform_home() else {
+        let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
         };
         let source = self.account_folder(provider_id, source).await?;
@@ -169,7 +188,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                 source_runs.then_some(moving),
             )
             .map_err(failed)?;
-            if self.launch_preparer.sessions_on(provider_id, &folder)? > sessions {
+            if self.sessions_on(provider_id, &folder).await? > sessions {
                 return Err(failed(conversation_sharing::in_use()));
             }
         }
@@ -186,12 +205,9 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         conversation: &str,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         let provider = provider_id.as_str();
-        let Some(home) = self.launch_preparer.platform_home() else {
+        let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
         };
-        if !conversation_sharing::keeps_conversations_in_accounts(provider) {
-            return Ok(());
-        }
         let source = self
             .account_folder(provider_id, profiles[0])
             .await?
@@ -203,7 +219,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
                 || conversation_sharing::conversation_is_open(provider, home, conversation);
             let mut running = 0;
             for folder in &unshared {
-                running += self.launch_preparer.sessions_on(provider_id, folder)?;
+                running += self.sessions_on(provider_id, folder).await?;
             }
             if !held && running == 0 {
                 break;
@@ -258,4 +274,219 @@ pub(super) fn provider_sessions_on(
         .map(|process| process.session_id)
         .collect();
     Ok(sessions.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    use dure_app_sqlite::SqliteDomainStore;
+
+    use super::super::NativeProviderCredentialProfileLaunchPreparer;
+    use super::*;
+
+    const CONVERSATION: &str = "11111111-2222-4333-8444-555555555555";
+
+    struct Fixture {
+        root: tempfile::TempDir,
+        accounts: ProviderCredentialProfileRegistry<SqliteDomainStore>,
+        agy: ProviderIdV1,
+        work: AgentExecutionProfileV1,
+    }
+
+    /// An account `work` from before accounts shared conversations, with one
+    /// made-up conversation.
+    async fn fixture() -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().to_path_buf();
+        let store = Arc::new(
+            SqliteDomainStore::open(&home.join("state.sqlite3"))
+                .await
+                .unwrap(),
+        );
+        let folder = home.join("accounts/antigravity-work");
+        let state = folder.join(".gemini/antigravity-cli");
+        for part in ["conversations", "presence"] {
+            fs::create_dir_all(state.join(part)).unwrap();
+        }
+        for private in [&home.join("accounts"), &folder] {
+            fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(state.join(format!("conversations/{CONVERSATION}.db")), "x").unwrap();
+        fs::write(state.join(format!("presence/{CONVERSATION}.lock")), "").unwrap();
+        let accounts = ProviderCredentialProfileRegistry::with_launch_preparer(
+            home.clone(),
+            store,
+            Arc::new(NativeProviderCredentialProfileLaunchPreparer::new(
+                home.clone(),
+                Some(home),
+            )),
+        );
+        let profile = accounts
+            .register(super::super::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: "work".into(),
+                profile_directory_name: "antigravity-work".into(),
+            })
+            .await
+            .unwrap();
+        Fixture {
+            root,
+            accounts,
+            agy: ProviderIdV1::new("antigravity").unwrap(),
+            work: AgentExecutionProfileV1::CredentialReference {
+                reference_id: profile.reference_id,
+                credential_generation: Some(profile.credential_generation),
+            },
+        }
+    }
+
+    impl Fixture {
+        fn state(&self) -> PathBuf {
+            self.root
+                .path()
+                .join("accounts/antigravity-work/.gemini/antigravity-cli")
+        }
+
+        fn hold(&self) -> File {
+            let lock = self.state().join(format!("presence/{CONVERSATION}.lock"));
+            let file = File::open(lock).unwrap();
+            assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+            file
+        }
+
+        async fn share(&self) -> Result<(), ProviderCredentialLaunchFailureV1> {
+            self.accounts
+                .share_for_switch(
+                    &self.agy,
+                    [&self.work, &AgentExecutionProfileV1::ProviderDefault],
+                    CONVERSATION,
+                )
+                .await
+        }
+    }
+
+    /// The stopped agent's provider may be slow to let go. The switch waits,
+    /// and starts nothing while the conversation stays open.
+    #[tokio::test(start_paused = true)]
+    async fn a_conversation_that_stays_open_is_never_shared() {
+        let fixture = fixture().await;
+        let held = fixture.hold();
+        let started = Instant::now();
+        let refused = fixture.share().await.unwrap_err();
+        assert_eq!(refused.check_code(), "account_conversation_still_open");
+        assert!(started.elapsed() >= RELEASE_TIMEOUT);
+        assert!(!fixture.state().join("before-sharing").exists());
+
+        let release = async {
+            sleep(RELEASE_INTERVAL * 5).await;
+            drop(held);
+        };
+        let (shared, ()) = tokio::join!(fixture.share(), release);
+        shared.unwrap();
+        assert!(
+            fixture
+                .state()
+                .join("before-sharing/conversations")
+                .is_dir()
+        );
+    }
+
+    /// Once the accounts share already, only the conversation's own lock
+    /// still holds a switch back.
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_conversation_waits_for_its_lock_too() {
+        let fixture = fixture().await;
+        fixture.share().await.unwrap();
+        fixture.share().await.unwrap();
+        let shared = fixture
+            .root
+            .path()
+            .join(".gemini/antigravity-cli/presence")
+            .join(format!("{CONVERSATION}.lock"));
+        fs::write(&shared, "").unwrap();
+        let _held = fixture.hold();
+        let refused = fixture.share().await.unwrap_err();
+        assert_eq!(refused.check_code(), "account_conversation_still_open");
+    }
+
+    /// Any process that names the account's folder runs on it, whether or not
+    /// it has a conversation open yet.
+    #[tokio::test]
+    async fn a_provider_process_on_the_account_holds_the_change_back() {
+        let fixture = fixture().await;
+        let folder = fixture
+            .accounts
+            .account_folder(&fixture.agy, &fixture.work)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(provider_sessions_on(&fixture.agy, &folder).unwrap(), 0);
+        let mut provider = std::process::Command::new("sh")
+            .args(["-c", "sleep 60; :", "agy", "--gemini_dir"])
+            .arg(folder.join(".gemini"))
+            .spawn()
+            .unwrap();
+        let running = provider_sessions_on(&fixture.agy, &folder);
+        let refused = fixture
+            .accounts
+            .check_switch_shares(
+                &fixture.agy,
+                [&AgentExecutionProfileV1::ProviderDefault, &fixture.work],
+                CONVERSATION,
+                true,
+            )
+            .await;
+        provider.kill().unwrap();
+        provider.wait().unwrap();
+        assert_eq!(running.unwrap(), 1);
+        assert_eq!(
+            refused.unwrap_err().check_code(),
+            "account_conversations_in_use"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_accounts_that_keep_their_own_conversations_are_named() {
+        let fixture = fixture().await;
+        let AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: Some(credential_generation),
+        } = fixture.work.clone()
+        else {
+            unreachable!();
+        };
+        let registered = [ProviderCredentialProfileV1 {
+            schema_version: 1,
+            provider_id: fixture.agy.clone(),
+            reference_id,
+            credential_generation,
+        }];
+        let own = fixture
+            .accounts
+            .own_conversations(&fixture.agy, &registered)
+            .await;
+        assert_eq!(
+            serde_json::to_value(&own).unwrap(),
+            serde_json::json!([{
+                "schemaVersion": 1,
+                "providerId": "antigravity",
+                "referenceId": "work",
+                "credentialGeneration": registered[0].credential_generation,
+                "keptFolder":
+                    "~/accounts/antigravity-work/.gemini/antigravity-cli/before-sharing",
+            }])
+        );
+        fixture.share().await.unwrap();
+        assert!(
+            fixture
+                .accounts
+                .own_conversations(&fixture.agy, &registered)
+                .await
+                .is_empty()
+        );
+    }
 }
