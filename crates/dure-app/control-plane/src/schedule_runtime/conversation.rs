@@ -10,7 +10,9 @@ use dure_app::{
 
 use super::*;
 use crate::agent_conversation_outcome::{ConversationActivity, read_tail};
-use crate::agent_runtime_transition_apply::deferred::idle::lock_stable_source;
+use crate::agent_runtime_transition_apply::deferred::idle::{
+    conversation_position, lock_stable_source,
+};
 use crate::agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
 use crate::agent_runtime_transition_apply::source_background_work::pending_scheduled_prompts;
 
@@ -50,6 +52,8 @@ pub(crate) async fn hibernate_if_idle(
     };
     let activity = ConversationActivity::from_page(&page);
     if !activity.quiescent {
+        // Working again: whatever kept it from sleeping no longer holds.
+        state.runtime_idle.clear_scheduled_refusal(agent_id);
         return Ok(());
     }
     if binding.provider_conversation_ref.is_none() {
@@ -66,11 +70,7 @@ pub(crate) async fn hibernate_if_idle(
         return Ok(());
     };
     // A refusal that repeats is asked again less often (#2554).
-    let position = format!(
-        "{}:{}",
-        page.final_cursor.epoch.as_str(),
-        page.final_cursor.sequence
-    );
+    let position = conversation_position(&page);
     if !state
         .runtime_idle
         .scheduled_try_due(agent_id, &position, now)
@@ -87,6 +87,7 @@ pub(crate) async fn hibernate_if_idle(
             SCHEDULED_PROMPTS_REASON,
             work,
             position,
+            &binding.runtime.runtime_generation,
             now,
         );
         return Ok(());
@@ -121,9 +122,14 @@ pub(crate) async fn hibernate_if_idle(
                 .and_then(|details| details.get("backgroundWork"))
                 .map(|work| digest([work.to_string().as_str()]))
                 .unwrap_or_default();
-            state
-                .runtime_idle
-                .record_scheduled_refusal(agent_id, &reason, work, position, now);
+            state.runtime_idle.record_scheduled_refusal(
+                agent_id,
+                &reason,
+                work,
+                position,
+                &binding.runtime.runtime_generation,
+                now,
+            );
             Err(error.code)
         }
     }

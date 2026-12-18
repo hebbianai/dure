@@ -294,11 +294,9 @@ impl structured_provider_runtime::StructuredProviderRuntime for BackgroundWorkRu
     }
 }
 
-/// A scheduled Chat whose idle hibernation is refused says why in
-/// `dure runtime idle`, and is not asked again on the next pass (#2554).
-/// Before, the reason was dropped and it was asked every half hour.
-#[tokio::test]
-async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
+/// A scheduled Chat whose provider reports background work after its turn,
+/// so its schedule's idle hibernation is refused.
+async fn chat_with_background_work() -> (ChatAgent, Arc<AtomicUsize>) {
     let mut chat = chat_agent().await;
     let stops = Arc::clone(&chat.stops);
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
@@ -319,6 +317,15 @@ async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
         )
         .unwrap();
     chat.state.structured_runtimes = Arc::new(runtimes);
+    (chat, stops)
+}
+
+/// A scheduled Chat whose idle hibernation is refused says why in
+/// `dure runtime idle`, and is not asked again on the next pass (#2554).
+/// Before, the reason was dropped and it was asked every half hour.
+#[tokio::test]
+async fn a_refused_scheduled_chat_says_why_and_is_asked_again_later() {
+    let (chat, stops) = chat_with_background_work().await;
 
     let refused = conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
         .await
@@ -447,4 +454,91 @@ async fn a_chat_with_its_own_cron_job_is_left_running_and_says_why() {
     let row = idle_row(&state, &agent).await.expect("it is listed");
     assert_eq!(row["state"], "protected");
     assert_eq!(row["reasonCode"], conversation::SCHEDULED_PROMPTS_REASON);
+}
+
+/// A refused scheduled Chat, listed in `dure runtime idle` with its reason.
+async fn refused_chat() -> (ChatAgent, Arc<AtomicUsize>) {
+    let (chat, stops) = chat_with_background_work().await;
+    conversation::hibernate_if_idle(&chat.state, &chat.agent, IDLE_AFTER)
+        .await
+        .unwrap_err();
+    assert!(idle_row(&chat.state, &chat.agent).await.is_some());
+    (chat, stops)
+}
+
+/// A refusal is shown only while it holds: once the Chat works again, its
+/// row is gone (#2554). Before, it stayed protected until a restart.
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_works_again() {
+    let (chat, _) = refused_chat().await;
+    chat.state
+        .store
+        .record_agent_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                runtime: chat.binding.runtime.clone(),
+                turn_id: AgentTurnIdV1::new("turn-again").unwrap(),
+                client_message_id: AgentClientMessageIdV1::new("message-again").unwrap(),
+                input: "work again".into(),
+                requested_at_ms: 20,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
+}
+
+/// Hibernated by hand, the Chat is no longer the one refused (#2554).
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_is_hibernated_by_hand() {
+    let (mut chat, stops) = refused_chat().await;
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            chat.binding.provider_id.clone(),
+            Arc::new(RepairableReplacementRuntime {
+                store: Arc::clone(&chat.state.store),
+                stop_count: Arc::clone(&stops),
+                open_count: Arc::new(AtomicUsize::new(0)),
+                first_failure_kind:
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                second_failure_kind: None,
+                succeed_on_retry: true,
+            }),
+        )
+        .unwrap();
+    chat.state.structured_runtimes = Arc::new(runtimes);
+    agent_runtime_transition_apply::deferred::hibernate(
+        &chat.state,
+        "by-hand",
+        agent_runtime_transition_apply::deferred::HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+            expected_source_revision: 1,
+            expected_idle: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
+}
+
+/// Stopped, the Chat is no longer the one refused (#2554).
+#[tokio::test]
+async fn a_refusal_row_ends_when_the_chat_is_stopped() {
+    let (chat, _) = refused_chat().await;
+    agent_runtime_close_apply::apply(
+        &chat.state,
+        "stop",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: chat.agent.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(idle_row(&chat.state, &chat.agent).await, None);
 }

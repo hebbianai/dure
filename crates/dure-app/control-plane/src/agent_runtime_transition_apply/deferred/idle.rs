@@ -103,8 +103,46 @@ struct ScheduledRefusal {
     /// The conversation's position when it was refused; any new activity
     /// moves it and starts the backoff over.
     position: String,
+    /// The runtime it was refused on: a stop, a hibernation or a move ends
+    /// that runtime, and with it the refusal.
+    runtime_generation: String,
     refusals: u32,
     last_refused_ms: i64,
+}
+
+/// A conversation's position: its newest row. Any new activity moves it.
+pub(crate) fn conversation_position(page: &dure_app::AgentTimelinePageV1) -> String {
+    format!(
+        "{}:{}",
+        page.final_cursor.epoch.as_str(),
+        page.final_cursor.sequence
+    )
+}
+
+/// Whether a scheduled Chat's refusal still holds: the Chat is awake on the
+/// runtime it was refused on, at the same conversation position. A stop, a
+/// hibernation (by hand or otherwise), a move to another runtime or new
+/// activity ends it; so does anything that can't be read.
+async fn refusal_holds(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    refusal: &ScheduledRefusal,
+) -> bool {
+    let Ok(AgentRuntimeObservedV1::Stable { authority, .. }) =
+        crate::agent_runtime_projection::read_from(&state.store, agent_id).await
+    else {
+        return false;
+    };
+    let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = *authority else {
+        return false;
+    };
+    if binding.runtime.runtime_generation != refusal.runtime_generation {
+        return false;
+    }
+    matches!(
+        crate::agent_conversation_outcome::read_tail(&state.store, &binding, 1).await,
+        Ok(Some(page)) if conversation_position(&page) == refusal.position
+    )
 }
 
 /// How long a repeated refusal waits before the schedule asks again:
@@ -220,6 +258,7 @@ impl IdleRuntime {
         reason_code: &str,
         work: String,
         position: String,
+        runtime_generation: &str,
         now_ms: i64,
     ) {
         let mut refusals = self
@@ -229,7 +268,10 @@ impl IdleRuntime {
         let repeats = refusals
             .get(agent_id)
             .filter(|last| {
-                last.reason_code == reason_code && last.work == work && last.position == position
+                last.reason_code == reason_code
+                    && last.work == work
+                    && last.position == position
+                    && last.runtime_generation == runtime_generation
             })
             .map_or(0, |last| last.refusals);
         refusals.insert(
@@ -238,6 +280,7 @@ impl IdleRuntime {
                 reason_code: reason_code.to_owned(),
                 work,
                 position,
+                runtime_generation: runtime_generation.to_owned(),
                 refusals: repeats.saturating_add(1),
                 last_refused_ms: now_ms,
             },
@@ -254,28 +297,48 @@ impl IdleRuntime {
     }
 
     /// Each scheduled Chat whose last idle hibernation was refused, as a
-    /// protected Agent with the refusal's reason, beside the policy's own.
-    fn add_scheduled_refusals(&self, status: &mut IdleStatus) {
+    /// protected Agent with the refusal's reason, beside the policy's own;
+    /// only while the refusal still holds, and one that no longer does is
+    /// forgotten.
+    async fn add_scheduled_refusals(&self, state: &ServiceState, status: &mut IdleStatus) {
         let refusals = self
             .scheduled_refusals
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (agent_id, refusal) in refusals.iter() {
-            if status
-                .agents
-                .iter()
-                .any(|agent| agent.agent_id == *agent_id)
-            {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(agent_id, refusal)| (agent_id.clone(), refusal.clone()))
+            .collect::<Vec<_>>();
+        for (agent_id, refusal) in refusals {
+            if status.agents.iter().any(|agent| agent.agent_id == agent_id) {
+                continue;
+            }
+            if !refusal_holds(state, &agent_id, &refusal).await {
+                self.forget_scheduled_refusal(&agent_id, &refusal);
                 continue;
             }
             status.agents.push(AgentIdleObservation {
-                agent_id: agent_id.clone(),
+                agent_id,
                 state: "protected",
                 observed_idle_ms: None,
-                reason_code: Some(refusal.reason_code.clone()),
+                reason_code: Some(refusal.reason_code),
                 clock_source: Some("conversation"),
                 restored_from_checkpoint: false,
             });
+        }
+    }
+
+    /// Forgets `refusal` unless a newer one replaced it meanwhile.
+    fn forget_scheduled_refusal(&self, agent_id: &AgentIdV1, refusal: &ScheduledRefusal) {
+        let mut refusals = self
+            .scheduled_refusals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if refusals.get(agent_id).is_some_and(|current| {
+            current.last_refused_ms == refusal.last_refused_ms
+                && current.position == refusal.position
+                && current.runtime_generation == refusal.runtime_generation
+        }) {
+            refusals.remove(agent_id);
         }
     }
 
@@ -289,7 +352,7 @@ impl IdleRuntime {
 
     pub(crate) async fn observe(&self, state: &ServiceState) -> IdleStatus {
         let mut observed = self.observe_policy(state).await;
-        self.add_scheduled_refusals(&mut observed);
+        self.add_scheduled_refusals(state, &mut observed).await;
         observed
     }
 
@@ -665,21 +728,22 @@ async fn capture(
 mod tests {
     use super::*;
 
-    /// A scheduled Chat's refused idle hibernation is shown as a protected
-    /// Agent with its reason, and a refusal that repeats is asked again
-    /// after 30 minutes, 1 hour, 2 hours, then every 4 hours (#2554). New
-    /// activity, other work or another reason starts over at once.
+    /// A refusal that repeats is asked again after 30 minutes, 1 hour,
+    /// 2 hours, then every 4 hours (#2554). New activity, other work or a
+    /// clear starts over at once. Whether it is shown is the workflow
+    /// tests' part: that needs the conversation.
     #[test]
-    fn a_scheduled_refusal_is_shown_and_backs_off_while_it_repeats() {
+    fn a_scheduled_refusal_backs_off_while_it_repeats() {
         const HALF_HOUR: i64 = 30 * 60 * 1_000;
         let idle = IdleRuntime::from_value(None);
         let agent = AgentIdV1::new("scheduled-chat").unwrap();
-        let refuse = |at: i64| {
+        let refuse = |work: &str, at: i64| {
             idle.record_scheduled_refusal(
                 &agent,
                 "agent_background_work",
-                "work-a".into(),
+                work.into(),
                 "epoch:5".into(),
+                "runtime-1",
                 at,
             );
         };
@@ -693,7 +757,7 @@ mod tests {
             8 * HALF_HOUR,
             8 * HALF_HOUR,
         ] {
-            refuse(at);
+            refuse("work-a", at);
             assert!(!idle.scheduled_try_due(&agent, "epoch:5", at + wait - 1));
             assert!(idle.scheduled_try_due(&agent, "epoch:5", at + wait));
             at += wait;
@@ -702,29 +766,10 @@ mod tests {
         // New activity in the conversation: asked again at once.
         assert!(idle.scheduled_try_due(&agent, "epoch:6", at + 1));
         // Other work at the same position starts the backoff over.
-        idle.record_scheduled_refusal(
-            &agent,
-            "agent_background_work",
-            "work-b".into(),
-            "epoch:5".into(),
-            at,
-        );
+        refuse("work-b", at);
         assert!(idle.scheduled_try_due(&agent, "epoch:5", at + HALF_HOUR));
 
-        let mut status = IdleStatus::from_policy(Ok(idle_policy::Record::default()));
-        idle.add_scheduled_refusals(&mut status);
-        assert_eq!(status.agents.len(), 1);
-        assert_eq!(status.agents[0].agent_id, agent);
-        assert_eq!(status.agents[0].state, "protected");
-        assert_eq!(
-            status.agents[0].reason_code.as_deref(),
-            Some("agent_background_work")
-        );
-
         idle.clear_scheduled_refusal(&agent);
-        let mut status = IdleStatus::from_policy(Ok(idle_policy::Record::default()));
-        idle.add_scheduled_refusals(&mut status);
-        assert!(status.agents.is_empty());
         assert!(idle.scheduled_try_due(&agent, "epoch:5", at + 1));
     }
 
