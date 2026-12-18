@@ -5,7 +5,10 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::service_lifecycle::{START_TIMEOUT, with_descriptor_transition_within};
 use crate::{ControlPlaneError, private_record, random_opaque_reference};
+
+const FILE_NAME: &str = "scope.json";
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -14,34 +17,47 @@ struct Record {
     scope_id: String,
 }
 
+/// The scope this data already has, or a new one. A backend that starts holds
+/// the start gate here, so only the first one ever waits for the transition
+/// lock: an older backend that hung may hold that, and could then never be
+/// ended (`start_gate`).
 pub(crate) fn load_or_create(root: &Path) -> Result<String, ControlPlaneError> {
-    crate::service_lifecycle::with_descriptor_transition(root, |_| {
-        let path = root.join("scope.json");
-        if let Some(source) = private_record::read(&path)? {
-            let record: Record = serde_json::from_slice(&source)
-                .map_err(|_| ControlPlaneError::Invalid("backend scope record is invalid"))?;
-            if record.schema_version != 1
-                || !record
-                    .scope_id
-                    .strip_prefix("backend-scope-")
-                    .is_some_and(|suffix| {
-                        suffix.len() == 48 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-            {
-                return Err(ControlPlaneError::Invalid(
-                    "backend scope record is invalid",
-                ));
-            }
-            return Ok(record.scope_id);
+    if let Some(scope_id) = load(root)? {
+        return Ok(scope_id);
+    }
+    with_descriptor_transition_within(root, START_TIMEOUT, |_| {
+        if let Some(scope_id) = load(root)? {
+            return Ok(scope_id);
         }
         let record = Record {
             schema_version: 1,
             scope_id: random_opaque_reference("backend-scope")
                 .map_err(|error| ControlPlaneError::Message(error.code))?,
         };
-        private_record::write(&path, &record)?;
+        private_record::write(&root.join(FILE_NAME), &record)?;
         Ok(record.scope_id)
     })
+}
+
+fn load(root: &Path) -> Result<Option<String>, ControlPlaneError> {
+    let Some(source) = private_record::read(&root.join(FILE_NAME))? else {
+        return Ok(None);
+    };
+    let record: Record = serde_json::from_slice(&source)
+        .map_err(|_| ControlPlaneError::Invalid("backend scope record is invalid"))?;
+    if record.schema_version != 1
+        || !record
+            .scope_id
+            .strip_prefix("backend-scope-")
+            .is_some_and(|suffix| {
+                suffix.len() == 48 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    {
+        return Err(ControlPlaneError::Invalid(
+            "backend scope record is invalid",
+        ));
+    }
+    Ok(Some(record.scope_id))
 }
 
 #[cfg(test)]

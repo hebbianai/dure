@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hmux_client::LocalFileIdentity;
+
 use crate::{ControlPlaneError, ensure_backend_root, owner_file, valid_generation};
 
 const STOPPED_POLL: Duration = Duration::from_millis(40);
@@ -59,6 +61,12 @@ pub(crate) fn hold_stopped(
     };
     try_lock(&lock)?;
     Ok(Some(lock))
+}
+
+/// The lock file itself, which only the process that serves `generation`
+/// keeps open.
+pub(crate) fn file(root: &Path, generation: &str) -> io::Result<LocalFileIdentity> {
+    LocalFileIdentity::at(&lock_path(root, generation))
 }
 
 /// Whether no process serves `generation`.
