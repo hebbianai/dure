@@ -6,18 +6,25 @@ import { TextShimmer } from "@/components/ui/text-shimmer";
 
 const css = readFileSync("src/index.css", "utf8");
 
-/** Every property the named keyframes move. */
-function animatedProperties(name: string): string[] {
+function keyframes(name: string): string {
 	const body = css.match(
 		new RegExp(`@keyframes ${name} \\{((?:[^{}]|\\{[^{}]*\\})*)\\}`),
 	)?.[1];
 	if (body === undefined) throw new Error(`no @keyframes ${name}`);
-	return [
-		...new Set(
-			[...body.matchAll(/([a-z-]+)\s*:/g)].map(([, property]) => property ?? ""),
-		),
-	];
+	return body;
 }
+const animatedProperties = (name: string) => [
+	...new Set(
+		[...keyframes(name).matchAll(/([a-z-]+)\s*:/g)].map(([, property]) => property),
+	),
+];
+const travel = (name: string) =>
+	[...keyframes(name).matchAll(/translateX\((-?[\d.]+)%\)/g)].map(
+		([, percent]) => Number(percent),
+	);
+/** How the named animation runs: what its `animation` declaration says after the name. */
+const timing = (name: string) =>
+	css.match(new RegExp(`animation: ${name} ([^;]+);`))?.[1];
 
 afterEach(() => {
 	cleanup();
@@ -60,6 +67,26 @@ describe("TextShimmer", () => {
 		rerender(text(false));
 		expect(container.innerHTML).toBe(
 			'<span class="truncate">Ran 3 commands</span>',
+		);
+	});
+
+	it("keeps the copy on the text: the window's move and the copy's cancel out", () => {
+		const there = travel("chat-shimmer-window");
+		expect(there).toHaveLength(2);
+		expect(travel("chat-shimmer-copy")).toEqual(there.map((x) => -x));
+		expect(timing("chat-shimmer-window")).toBe("2.4s linear infinite");
+		expect(timing("chat-shimmer-copy")).toBe(timing("chat-shimmer-window"));
+	});
+
+	it("rests where nobody sees it: a hidden Space, reduced motion", () => {
+		const paused = css.match(
+			/([^{}]+)\{\s*animation-play-state: paused;\s*\}/,
+		)?.[1];
+		const hidden = '[role="tabpanel"][aria-hidden="true"]';
+		expect(paused).toContain(`${hidden} .chat-shimmer-light,`);
+		expect(paused).toContain(`${hidden} .chat-shimmer-light > span,`);
+		expect(css).toMatch(
+			/@media \(prefers-reduced-motion: reduce\) \{\s*\.chat-shimmer-light \{\s*display: none;\s*\}\s*\}/,
 		);
 	});
 
