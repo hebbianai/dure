@@ -43,19 +43,23 @@ const AGAIN: Duration = Duration::from_secs(60);
 pub(super) enum Phones {
     /// One is paired, or may still redeem a code drawn here.
     MayCome,
-    /// The device list can't be read now. That never cuts anybody off.
+    /// The device list can't be read now. That never cuts anybody off, and turns
+    /// nothing on that was off ([`Phones::of`]).
     Unknown,
     None,
 }
 
 impl Phones {
-    pub(super) fn of(registry: &DeviceRegistry, codes: &PairingCodes) -> Self {
+    /// `turned_off`: the hub turned itself off with its last phone, and none was
+    /// paired since.
+    pub(super) fn of(registry: &DeviceRegistry, codes: &PairingCodes, turned_off: bool) -> Self {
         if codes.any_open() {
             return Self::MayCome;
         }
         match registry.load() {
             Ok(devices) if devices.is_empty() => Self::None,
             Ok(_) => Self::MayCome,
+            Err(_) if turned_off => Self::None,
             Err(_) => Self::Unknown,
         }
     }
@@ -98,17 +102,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
         let codes = PairingCodes::default();
-        assert_eq!(Phones::of(&registry, &codes), Phones::None, "nothing was ever paired");
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::None, "nothing was ever paired");
 
         let code = codes.draw("My phone".into()).unwrap();
-        assert_eq!(Phones::of(&registry, &codes), Phones::MayCome);
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::MayCome);
         codes.withdraw(&registry, &code.device_id).unwrap();
-        assert_eq!(Phones::of(&registry, &codes), Phones::None);
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::None);
 
         let phone = registry.register("My phone".into()).unwrap();
-        assert_eq!(Phones::of(&registry, &codes), Phones::MayCome);
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::MayCome);
         codes.revoke(&registry, &phone.device_id).unwrap();
-        assert_eq!(Phones::of(&registry, &codes), Phones::None);
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::None);
     }
 
     #[test]
@@ -117,7 +121,11 @@ mod tests {
         let registry = DeviceRegistry::new(root.path());
         registry.register("My phone".into()).unwrap();
         std::fs::write(root.path().join("hub-devices.json"), "{").unwrap();
-        assert_eq!(Phones::of(&registry, &PairingCodes::default()), Phones::Unknown);
+        let codes = PairingCodes::default();
+        assert_eq!(Phones::of(&registry, &codes, false), Phones::Unknown);
+        assert_eq!(Phones::of(&registry, &codes, true), Phones::None, "it was off");
+        codes.draw("My phone".into()).unwrap();
+        assert_eq!(Phones::of(&registry, &codes, true), Phones::MayCome);
     }
 
     #[test]

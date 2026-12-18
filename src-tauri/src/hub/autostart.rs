@@ -36,6 +36,10 @@ pub(crate) struct Autostart {
     /// Set only while the relay was also on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) relay_endpoint: Option<String>,
+    /// The hub turned itself off, with the last phone (#2485). A device list
+    /// that can't be read then turns nothing on. Pairing a phone ends it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) turned_off: bool,
 }
 
 #[must_use]
@@ -69,9 +73,24 @@ pub(crate) fn remember_hub(root: &Path, address: &str) -> std::io::Result<()> {
         &Autostart {
             hub_autostart_version: AUTOSTART_VERSION,
             address: address.to_string(),
+            turned_off: previous.as_ref().is_some_and(|record| record.turned_off),
             relay_endpoint: previous.and_then(|record| record.relay_endpoint),
         },
     )
+}
+
+/// Remember whether the hub turned itself off with its last phone.
+pub(crate) fn remember_turned_off(root: &Path, turned_off: bool) -> std::io::Result<()> {
+    match load(root) {
+        Some(record) if record.turned_off != turned_off => write(
+            root,
+            &Autostart {
+                turned_off,
+                ..record
+            },
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// Remember that the relay is registered, at this endpoint.
@@ -144,6 +163,26 @@ mod tests {
     }
 
     /// 허브 없이 릴레이만 기억되는 상태는 만들 수 없다.
+    /// Turning the hub on begins a pairing, which may fail, so only a phone or a
+    /// code ends that it turned itself off.
+    #[test]
+    fn a_hub_that_turned_itself_off_is_remembered_until_a_phone_pairs() {
+        let root = tempfile::tempdir().unwrap();
+        remember_turned_off(root.path(), true).unwrap();
+        assert_eq!(load(root.path()), None, "there was no hub to turn off");
+        remember_hub(root.path(), "192.168.0.2").unwrap();
+        let on = std::fs::read_to_string(path(root.path())).unwrap();
+        assert!(!on.contains("turned_off"), "as an older app writes it");
+        remember_turned_off(root.path(), true).unwrap();
+        remember_hub(root.path(), "192.168.0.3").unwrap();
+        remember_relay(root.path(), "relay:1").unwrap();
+        assert!(load(root.path()).unwrap().turned_off);
+        remember_turned_off(root.path(), false).unwrap();
+        let record = load(root.path()).unwrap();
+        assert!(!record.turned_off);
+        assert_eq!(record.relay_endpoint.as_deref(), Some("relay:1"));
+    }
+
     #[test]
     fn the_relay_alone_is_not_a_record() {
         let root = tempfile::tempdir().unwrap();

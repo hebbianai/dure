@@ -298,10 +298,11 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     };
     // The record outlives the last phone. With no phone nothing is opened
     // (#2485); the next pairing turns it on again.
-    let state = app.state::<HubState>();
-    if Phones::of(&*state.registry(app)?, &state.codes) == Phones::None {
+    if see_phones(app)? == Phones::None {
         return Ok(());
     }
+    // An older app pairs a phone without saying so here.
+    remember_turned_off(&root, false);
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
@@ -341,13 +342,32 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
 /// ([`super::last_phone`]), and say what was seen.
 pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, String> {
     let state = app.state::<HubState>();
-    let phones = Phones::of(&*state.registry(app)?, &state.codes);
+    let phones = see_phones(app)?;
     let runs = state.server.status().running || state.relay.status().running;
     let speaks = state.last_phone.may_still_speak(std::time::Instant::now());
     if phones == Phones::None && runs && !speaks {
         stop_in_app(app);
     }
     Ok(phones)
+}
+
+/// Whether a phone may come to the hub in this app. That none may is remembered,
+/// for when the device list can't say so.
+fn see_phones(app: &tauri::AppHandle) -> Result<Phones, String> {
+    let state = app.state::<HubState>();
+    let root = hub_root(app)?;
+    let turned_off = super::autostart::load(&root).is_some_and(|record| record.turned_off);
+    let phones = Phones::of(&*state.registry(app)?, &state.codes, turned_off);
+    if phones == Phones::None {
+        remember_turned_off(&root, true);
+    }
+    Ok(phones)
+}
+
+fn remember_turned_off(root: &std::path::Path, turned_off: bool) {
+    if let Err(error) = super::autostart::remember_turned_off(root, turned_off) {
+        eprintln!("[hub] Could not remember whether a phone is paired: {error}");
+    }
 }
 
 /// What the team space reads of this computer's phone hub (one switch, the
@@ -619,6 +639,7 @@ impl PhoneHost for InAppHub<'_> {
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
+        remember_turned_off(&hub_root(self.app)?, false);
         Ok(Granted {
             device_id: device.device_id,
             grant: OfferGrant::Token(device.token),
@@ -635,6 +656,7 @@ impl PhoneHost for InAppHub<'_> {
             .codes
             .draw(label)
             .map_err(|error| error.to_string())?;
+        remember_turned_off(&hub_root(self.app)?, false);
         super::last_phone::look_after(self.app, CODE_LIFETIME);
         Ok(Some(Granted {
             device_id: code.device_id,
@@ -668,6 +690,8 @@ impl PhoneHost for InAppHub<'_> {
             // removed (#1413).
             self.state().last_phone.wait_for_last_words();
             super::last_phone::look_after(self.app, super::last_phone::LAST_WORDS);
+            // Now, for an app that quits before that.
+            let _ = see_phones(self.app);
         }
         Ok(revoked)
     }
