@@ -94,6 +94,29 @@ describe("observeDureBackendRelease", () => {
 		}
 	});
 
+	it("keeps that the login shell found no gateway, only from the code and detail that say so", async () => {
+		const observe = (error: unknown) =>
+			observeDureBackendRelease(
+				authority,
+				vi.fn(async () => {
+					throw error;
+				}),
+			);
+		const failed = { code: "backend_transport_ssh_failed", message: "ended" };
+		await expect(
+			observe({ ...failed, details: { gateway: "notFound" } }),
+		).resolves.toEqual({ state: "unreachable", gatewayNotFound: true });
+		for (const error of [
+			{ ...failed, details: { gateway: "lost" } },
+			{
+				code: "backend_transport_timeout",
+				message: "no answer",
+				details: { gateway: "notFound" },
+			},
+		])
+			await expect(observe(error)).resolves.toEqual({ state: "unreachable" });
+	});
+
 	it("reads a backend another generation replaced as replaced", async () => {
 		const invoke = vi.fn(async () => {
 			throw {

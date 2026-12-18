@@ -150,6 +150,10 @@ function refusal(code, detail) {
   return { refusal: { code, detail } };
 }
 
+/** The pointer to the release a host runs, as its shell expands it: there
+ * while a release is activated. */
+export const ACTIVE_RELEASE = `${INSTALL_ROOT}/current`;
+
 /**
  * Whether this release can go on the host: Linux on x86_64 or ARM64 with a
  * 64-bit userland, glibc of at least MINIMUM_GLIBC and `flock`, and no newer
@@ -209,7 +213,8 @@ export function assessHost(
     const anyway = downgradeFlag ? `; pass ${downgradeFlag} to install ${packageVersion} there anyway` : "";
     return refusal(
       "backend_install_downgrade_refused",
-      `that host has Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
+      // A removed backend leaves its data, and the record of what it ran.
+      `that host ${installed === null ? "last ran" : "has"} Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;
