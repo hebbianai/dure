@@ -1085,7 +1085,8 @@ impl ProfileLink {
         let selected = selected_profile(home, config, Some(profile_id))
             .map_err(|_| LinkFailure::Unreachable)?;
         // Only where the consent was given for: the host, port and user, the
-        // endpoint dialed there, the backend expected, the key pinned.
+        // endpoint dialed there, or a later generation's in the same folder,
+        // the backend expected, the key pinned.
         if !super::pointed(&selected).is_some_and(|(destination, pin)| holds(&destination, &pin)) {
             return Err(LinkFailure::Moved);
         }
