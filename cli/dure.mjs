@@ -99,7 +99,7 @@ import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./lib/managed-input-binding.mjs";
-import { RETIRED_CHECKPOINT_HOOK as DURE_HOOK_COMMAND } from "./lib/retired-hooks.mjs";
+import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND } from "./lib/checkpoint-hook.mjs";
 import {
   installSkill,
   inspectSkills,

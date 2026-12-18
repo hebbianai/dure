@@ -9,7 +9,7 @@ import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
 import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_ROOT } from "./backend-install-host.mjs";
 import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
 import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
-import { RETIRED_CHECKPOINT_HOOK } from "./retired-hooks.mjs";
+import { CHECKPOINT_HOOK_COMMAND } from "./checkpoint-hook.mjs";
 
 /** What a name in a list may hold. Another one is told of, not printed: a line
  * break in it would read as a line of the script's own. */
@@ -93,7 +93,7 @@ mentions() {
   if closed "\${1%/*}"; then unread "$2"; return; fi
   present "$1" || return 0
   if [ ! -f "$1" ] || [ ! -r "$1" ]; then unread "$2"; return; fi
-  grep -qF -e "$listed/" -e "$real/" -e dure-orchestration -e /dure/orchestration/ -e "${RETIRED_CHECKPOINT_HOOK}" "$1" 2>/dev/null
+  grep -qF -e "$listed/" -e "$real/" -e dure-orchestration -e /dure/orchestration/ -e "${CHECKPOINT_HOOK_COMMAND}" "$1" 2>/dev/null
   case $? in 0) printf 'settings=%s\\n' "$2";; 1) ;; *) unread "$2";; esac
 }
 for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
