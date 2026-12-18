@@ -10,7 +10,7 @@ const names = [
 	"Figma 디자인대로 UI 구현하기",
 	"fix uiux",
 	"개선된 frontend 아키텍처 구현",
-	"orca browser cli 연결하기",
+	"브라우저 CLI 연결하기",
 ];
 const sessions: HubProbeSession[] = Array.from({ length: 40 }, (_, index) => ({
 	session_id: `qa-${index}`,
