@@ -16,6 +16,7 @@ mod host_account;
 pub mod host_commands;
 mod host_hub;
 pub mod host_state;
+mod last_phone;
 mod linked;
 mod open_codes;
 mod phones;

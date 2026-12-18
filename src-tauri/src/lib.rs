@@ -2322,6 +2322,7 @@ pub fn run() {
             hub::commands::hub_relay_notice,
             hub::commands::hub_shown_server_name,
             hub::commands::hub_push_service,
+            hub::commands::hub_connection_on,
             hub::commands::hub_pairing_offer,
             hub::host_state::hub_host_state,
             hub::host_state::hub_host_act,
