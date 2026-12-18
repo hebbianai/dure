@@ -586,7 +586,12 @@ mod tests {
             })
         };
 
-        let naming = naming_among(&[release.clone()], || Ok(lists.next().unwrap()), read).unwrap();
+        let naming = naming_among(
+            std::slice::from_ref(&release),
+            || Ok(lists.next().unwrap()),
+            read,
+        )
+        .unwrap();
 
         assert_eq!(naming.get(&release), Some(&vec![8]));
         assert_eq!(lists.len(), 1, "nobody ended unread in the second list");
