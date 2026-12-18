@@ -197,9 +197,13 @@ pub fn children(pid: u32) -> Vec<i32> {
 /// `deadline`.
 pub fn gone_by(pid: i32, deadline: Instant) -> bool {
     loop {
-        // SAFETY: signal 0 only asks whether the process exists.
-        if unsafe { libc::kill(pid, 0) } != 0 {
-            return std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        // SAFETY: signal 0 only asks whether the process exists. macOS refuses
+        // the question (EPERM) for a group whose last processes have ended and
+        // are not reaped yet, so only "no such process" is an answer.
+        if unsafe { libc::kill(pid, 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return true;
         }
         if Instant::now() >= deadline {
             return false;

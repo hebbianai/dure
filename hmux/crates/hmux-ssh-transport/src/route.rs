@@ -102,7 +102,9 @@ pub enum SshRoute {
     },
     /// Take only the way there from this config alias, for a connection whose
     /// pinned keys alone tell the machine: a backend profile's. Every jump
-    /// host is checked before any of them is reached.
+    /// host the alias names is checked before any of them is reached. One that
+    /// a hop's own configuration adds is left to OpenSSH, which refuses it by
+    /// the same rule, the route's profile.
     ///
     /// Nothing is saved about the machine the alias led to: no known_hosts
     /// name and no route digest. The pinned keys tell it instead. They are

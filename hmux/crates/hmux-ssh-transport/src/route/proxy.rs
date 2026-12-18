@@ -292,38 +292,43 @@ impl AsRawFd for ProxyStream {
 pub struct RouteProcess(Arc<Running>);
 
 struct Running {
-    /// Until it is ended.
-    proxy: Mutex<Option<Proxied>>,
+    proxy: Arc<Slot>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_reader: JoinHandle<()>,
     description: String,
 }
 
+/// A started proxy, until it is ended.
+struct Slot(Mutex<Option<Proxied>>);
+
 struct Proxied {
     child: Child,
     /// Every hop the proxy starts reads it.
-    _profile: Profile,
+    profile: Profile,
 }
 
-impl Running {
-    fn proxy(&self) -> MutexGuard<'_, Option<Proxied>> {
-        self.proxy.lock().unwrap_or_else(PoisonError::into_inner)
+impl Slot {
+    fn lock(&self) -> MutexGuard<'_, Option<Proxied>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Ends the proxy with everything it started, and takes its profile away.
+    /// Returns once both are done, also where another thread is doing it.
     fn end(&self) {
-        if let Some(mut proxy) = self.proxy().take() {
-            process::end(&mut proxy.child);
+        let mut slot = self.lock();
+        if let Some(Proxied { child, profile }) = slot.take() {
+            process::end_soon(child);
+            drop(profile);
         }
     }
 }
 
 impl RouteProcess {
     /// The process group the proxy and everything it starts run in, which
-    /// [`process::end`] ends whole.
+    /// [`process::end_soon`] ends whole.
     #[cfg(test)]
     pub(super) fn process_group(&self) -> Option<i32> {
-        let proxy = self.0.proxy();
+        let proxy = self.0.proxy.lock();
         i32::try_from(proxy.as_ref()?.child.id()).ok()
     }
 
@@ -355,7 +360,7 @@ impl RouteProcess {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.end();
+        self.proxy.end();
     }
 }
 
@@ -367,7 +372,7 @@ static ROUTES: Mutex<Routes> = Mutex::new(Routes {
 
 struct Routes {
     ended: bool,
-    running: Vec<Weak<Running>>,
+    running: Vec<Weak<Slot>>,
 }
 
 fn routes() -> MutexGuard<'static, Routes> {
@@ -381,8 +386,8 @@ fn routes() -> MutexGuard<'static, Routes> {
 pub fn end_routes() {
     let mut routes = routes();
     routes.ended = true;
-    for running in routes.running.drain(..).filter_map(|route| route.upgrade()) {
-        running.end();
+    for proxy in routes.running.drain(..).filter_map(|proxy| proxy.upgrade()) {
+        proxy.end();
     }
 }
 
@@ -412,20 +417,17 @@ fn spawn(mut command: Command, description: String, profile: Profile) -> io::Res
             "the proxy's standard error could not be read",
         ));
     };
-    let running = Arc::new(Running {
-        proxy: Mutex::new(Some(Proxied {
-            child,
-            _profile: profile,
-        })),
-        stderr,
-        stderr_reader,
-        description,
-    });
-    routes.running.retain(|route| route.strong_count() > 0);
-    routes.running.push(Arc::downgrade(&running));
+    let proxy = Arc::new(Slot(Mutex::new(Some(Proxied { child, profile }))));
+    routes.running.retain(|proxy| proxy.strong_count() > 0);
+    routes.running.push(Arc::downgrade(&proxy));
     Ok(ProxyStream {
         socket,
-        process: RouteProcess(running),
+        process: RouteProcess(Arc::new(Running {
+            proxy,
+            stderr,
+            stderr_reader,
+            description,
+        })),
     })
 }
 

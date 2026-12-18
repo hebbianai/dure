@@ -39,9 +39,9 @@ extern "C" fn note_signal(signal: libc::c_int) {
 pub(crate) struct RouteEnd(());
 
 impl RouteEnd {
-    /// Also ends the route before a hang-up, an interrupt or a termination
-    /// ends the command, as each would without it. One the command was started
-    /// to ignore (`nohup`) stays ignored.
+    /// Also ends the route before a hang-up, an interrupt, a quit or a
+    /// termination ends the command, as each would without it. One the command
+    /// was started to ignore (`nohup`) stays ignored.
     pub(crate) fn with_command() -> io::Result<Self> {
         let (mut read, write) = UnixStream::pair()?;
         NOTES.store(write.into_raw_fd(), Ordering::Relaxed);
@@ -61,7 +61,7 @@ impl RouteEnd {
                     }
                 }
             })?;
-        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
             // SAFETY: the handler is async-signal-safe. A process this command
             // starts gets the default action back when it runs its program.
             unsafe {

@@ -14,7 +14,7 @@ use route_lab::sshd_lab::{self, current_username};
 use route_lab::{RouteLab, children, gone_by};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ const HMUX: &str = env!("CARGO_BIN_EXE_hmux");
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 /// Ctrl-\ then `d`.
 const DETACH: &[u8] = b"\x1cd";
+/// The signals that end the command and its route.
+const ENDING: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
 
 /// A session on the machine the lab's server stands for, which serves its
 /// gateway to every login.
@@ -102,6 +104,17 @@ impl AttachLab {
     /// The command as `dure attach` runs it, for a profile saved at
     /// `saved_host` with the keys in `pins`, following `alias`.
     fn attach(&self, alias: Option<&str>, saved_host: &str, pins: &Path) -> Command {
+        self.attach_with(&self.route.lab.path("client_key"), alias, saved_host, pins)
+    }
+
+    /// [`Self::attach`], logging in with `identity`.
+    fn attach_with(
+        &self,
+        identity: &Path,
+        alias: Option<&str>,
+        saved_host: &str,
+        pins: &Path,
+    ) -> Command {
         let mut attach = Command::new(HMUX);
         attach
             .args(["remote-managed-attach", &self.descriptor.session_id])
@@ -110,7 +123,7 @@ impl AttachLab {
             .args(["--port", &self.route.lab.port.to_string()])
             .args(["--user", &current_username()])
             .args(["--connect-timeout-ms", "10000", "--identity-file"])
-            .arg(self.route.lab.path("client_key"))
+            .arg(identity)
             .arg("--known-hosts-file")
             .arg(pins)
             .args(["--expected-fence-json", &self.fence()])
@@ -123,6 +136,16 @@ impl AttachLab {
             .stderr(Stdio::piped());
         if let Some(alias) = alias {
             attach.args(["--ssh-config-alias", alias]);
+        }
+        // A signal this test run was started to ignore would stay ignored.
+        // SAFETY: `signal` is async-signal-safe.
+        unsafe {
+            attach.pre_exec(|| {
+                for signal in ENDING {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
         }
         attach
     }
@@ -220,8 +243,17 @@ impl Attached {
         let pid = i32::try_from(self.child.id()).unwrap();
         // SAFETY: the child is this test's own and not reaped yet.
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
-        let status = self.child.wait().unwrap();
-        status.signal()
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.signal();
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                panic!("signal {signal} did not end the attachment");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -324,11 +356,32 @@ fn only_a_pinned_key_is_accepted_at_the_end_of_the_route() {
     attached.detach();
 }
 
-/// A closed terminal, an interrupt while connecting, and `kill`.
+/// The endpoint is reached and trusted, and then refuses the login.
+#[test]
+fn a_refused_login_leaves_nothing_of_the_route() {
+    let lab = AttachLab::start();
+    // The jump host is sent the key its own configuration names.
+    let identity = lab.route.lab.path("stranger_key");
+    sshd_lab::keygen("ed25519", &identity);
+    let pins = lab.route.pins("127.0.0.1");
+    let output = lab
+        .attach_with(&identity, Some("one-jump"), "127.0.0.1", &pins)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        said(&output).contains("hmux_ssh_authentication_refused"),
+        "{output:?}"
+    );
+    assert_eq!(lab.route.await_logins(1), 1);
+    assert_eq!(lab.route.route_profiles_left(), Vec::<String>::new());
+}
+
+/// A closed terminal, an interrupt or a quit while connecting, and `kill`.
 #[test]
 fn the_route_ends_with_an_attachment_a_signal_ends() {
     let lab = AttachLab::start();
-    for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+    for signal in ENDING {
         let mut attached = lab.attached(Some("two-jumps"), "127.0.0.1");
         attached.relays("signalled");
         let group = attached.route_group();
