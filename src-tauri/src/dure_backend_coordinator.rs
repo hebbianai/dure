@@ -525,6 +525,17 @@ mod tests {
         assert!(handle.wait_for_startup().await.is_ok());
     }
 
+    /// Another channel's app returns at once; the stable one waits its time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_stable_app_removes_releases() {
+        let briefly = Duration::from_millis(200);
+        for (channel, waits) in [("dev-qa", false), ("stable", true)] {
+            let cleaned = tokio::time::timeout(briefly, clean_up_releases(channel)).await;
+            assert_eq!(cleaned.is_err(), waits, "{channel}");
+        }
+    }
+
     /// What waits for a usable backend hears of every start and recovery, and
     /// of none that failed.
     #[tokio::test]
