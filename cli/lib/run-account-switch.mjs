@@ -11,6 +11,8 @@ import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
   sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
+import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, SHARING_NOT_AGREED } from "./account-conversation-sharing.mjs";
+import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy,
   withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
@@ -22,10 +24,11 @@ import { callerIsSource, isSourceBusyRefusal, refusalLabel, retryWhileSourceBusy
  * because the source is busy is sent again until the backend answers
  * otherwise, and `onWaiting` hears each new reason it waits on, as the event
  * formatAccountSwitchWaiting prints. With `onlyIfEnded` the backend refuses a
- * source that still runs, idle or not. */
+ * source that still runs, idle or not. `shareConversations` is the person's
+ * agreement to what the preview's `sharesConversations` says. */
 export async function collectRunAccountSwitch({
   run, observation, account: requested, confirmRestart, backend, requestBackend, native = {}, whenIdle,
-  onlyIfEnded = false,
+  onlyIfEnded = false, shareConversations = false,
 }) {
   // A stopped close is restarted from its retained source with the selected
   // account; the backend resumes that source's conversation, as in the app.
@@ -53,11 +56,14 @@ export async function collectRunAccountSwitch({
   }
   let profile;
   let accountLabel;
+  // Moving to the provider's own login names no account, but may change the
+  // one the Agent leaves.
+  const profiles = requested === "default" && !PROVIDERS[run.providerId]?.accountsThroughDure ? []
+    : await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
+  if (!profiles) {
+    return failure("account_switch_profiles_invalid", "The backend returned invalid credential profile handles.");
+  }
   if (requested !== "default") {
-    const profiles = await readRegisteredAccountProfiles({ providerId: run.providerId, backend, requestBackend });
-    if (!profiles) {
-      return failure("account_switch_profiles_invalid", "The backend returned invalid credential profile handles.");
-    }
     profile = selectRegisteredAccount(profiles, requested);
     if (!profile) {
       return failure("account_switch_account_unavailable", registeredAccountUnavailableMessage({
@@ -80,17 +86,26 @@ export async function collectRunAccountSwitch({
   const accountAgentRan = profile?.agentRan;
   const requestId = randomUUID();
   const target = mode === "native_cli" ? "terminal" : "chat";
+  const sharesConversations = accountsToShare({ profiles, target: account,
+    sourceAccount: closed ? undefined : source.executionProfile?.reference_id ?? null,
+    labelOf: (one) => registeredAccountLabel(profiles, one) });
   // A provider's one-time notices are dialogs in its terminal.
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
   const start = ["runtime", "switch", run.agentId, target, "--account", account,
     ...(credentialGeneration ? ["--credential-generation", credentialGeneration] : []),
     "--expected-revision", String(sourceRevision), ...(onlyIfEnded ? ["--only-if-ended"] : []),
+    ...(sharesConversations.length ? [SHARE_CONVERSATIONS_FLAG] : []),
     "--idempotency-key", requestId, "--backend", backend.profile.id, "--json"];
-  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target, ok: true, state: "preview", continuation: {
+  const prepared = { ...base, account, ...(accountLabel ? { accountLabel } : {}), ...firstAgent, target,
+    ...(sharesConversations.length ? { sharesConversations } : {}), ok: true, state: "preview", continuation: {
     requestId, start, retry: [...start],
     status: statusCommand(run.agentId, backend),
   } };
   if (!confirmRestart) return prepared;
+  if (sharesConversations.length && !shareConversations) {
+    return { ...prepared, ok: false, state: "not_agreed", execution: "refused", error: { code: SHARING_NOT_AGREED,
+      message: `Nothing was stopped or switched. --confirm-restart does not agree to this; ${SHARE_CONVERSATIONS_FLAG} does.` } };
+  }
   if (whenIdle && callerIsSource(observation, whenIdle.environment)) {
     return failure("account_switch_waits_for_itself", `This command runs inside ${run.agentId}, which cannot ` +
       "become idle while the command waits for it. Nothing was stopped or switched. Run the same command from another terminal.");
@@ -103,7 +118,7 @@ export async function collectRunAccountSwitch({
   let conversation = recorded;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
-    expectedRevision: sourceRevision, requestId, onlyIfEnded,
+    expectedRevision: sourceRevision, requestId, onlyIfEnded, shareConversations: sharesConversations.length > 0,
     resolveBackend: async () => backend, requestBackend,
   });
   // A report for a try that sent nothing; it ends the wait as refused.
@@ -140,6 +155,11 @@ export async function collectRunAccountSwitch({
   if (report.error?.remoteCode === "agent_runtime_source_not_ended") {
     return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
       message: `The backend did not find ${run.agentId}'s session ended, so nothing was stopped or switched.` } };
+  }
+  // Refused before anything stopped: an account can't share its
+  // conversations now, or the backend knows of one this command did not.
+  if (SHARING_REFUSED.test(report.error?.remoteCode)) {
+    return { ...applied, ok: false, state: "not_shared", execution: "refused", error: report.error };
   }
   // A target that did not start parks the switch for repair: its source is
   // stopped and nothing runs until resume restarts the Agent as it was.
@@ -198,6 +218,8 @@ export async function collectRunAccountSwitch({
       continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
 }
 
+const SHARING_REFUSED = new RegExp(`^(account_conversations_|${SHARING_NOT_AGREED}$)`);
+
 /** The conversation a running terminal session on this computer names. */
 async function runningConversation({ source, backend, native }) {
   const terminal = source?.authority?.interactionProfile === "native_cli" ? source.authority.authority : undefined;
@@ -230,9 +252,14 @@ const SCHEDULED_PREVIEW = "Cron jobs and wakeups it scheduled do not hold the sw
 /** What to run next, by state. The switch is named again while nothing was
  * admitted; only its exact command repeats one whose outcome is unknown. */
 const NEXT_STEPS = {
-  preview: (_report, reference, account) => [`Apply: ${switchCommandLine(reference, account)}`],
-  refused: (_report, reference, account) => [`Retry once the session is idle: ${switchCommandLine(reference, account)}`,
-    `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, "--when-idle")}`],
+  preview: (report, reference, account) => [`Apply: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
+  not_agreed: (report, reference, account) => [
+    `Apply and agree: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
+  not_shared: (report, reference, account) => ["Nothing was stopped or switched.",
+    `Once that is resolved: ${switchCommandLine(reference, account, ...sharingFlag(report))}`],
+  refused: (report, reference, account) => [
+    `Retry once the session is idle: ${switchCommandLine(reference, account, ...sharingFlag(report))}`,
+    `Or wait and switch as soon as it is idle: ${switchCommandLine(reference, account, ...sharingFlag(report), "--when-idle")}`],
   waiting: (report) => [`Status: ${dureCommandLine(report.continuation.status)}`,
     "Running the switch again is not needed."],
   unconfirmed: (report, reference) => [
@@ -257,6 +284,7 @@ const NEXT_STEPS = {
   ],
 };
 
+const sharingFlag = ({ sharesConversations }) => sharesConversations ? [SHARE_CONVERSATIONS_FLAG] : [];
 const switchCommandLine = (reference, account, ...options) =>
   runCommandLine(reference, "switch-account", "--account", account, "--confirm-restart", ...options);
 
@@ -282,6 +310,7 @@ export function formatRunAccountSwitch(report, reference) {
     ...(report.state === "preview" && SOURCE_PREVIEW[report.source] ? [SOURCE_PREVIEW[report.source]] : []),
     ...(report.state === "preview" && report.source === "running" &&
       report.target === "terminal" ? [SCHEDULED_PREVIEW] : []),
+    ...(["preview", "not_agreed"].includes(report.state) ? sharingLines(report) : []),
     ...(report.state === "completed" && report.conversationId ? [`Conversation: ${report.conversationId}`] : []),
     ...(["preview", "completed"].includes(report.state) && report.accountAgentRan === false ? [firstAgentLine(reference)] : []),
     ...(report.waited ? WAITED[report.waited.outcome](report.waited) : []),

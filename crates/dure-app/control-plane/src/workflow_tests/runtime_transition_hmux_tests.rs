@@ -87,6 +87,7 @@ async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_le
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: true,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
             model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-6-astra").unwrap()),
@@ -188,6 +189,7 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(target),
     };
@@ -308,6 +310,7 @@ async fn no_op_replay_does_not_restart_a_closed_runtime() {
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };
@@ -402,6 +405,7 @@ async fn stopped_close_successor(corrected_target: bool) {
         expected_operation_id: None,
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
         only_if_ended: false,
+        share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
     };
@@ -474,6 +478,7 @@ async fn stopped_close_successor(corrected_target: bool) {
         expected_source_revision: Some(2),
         source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Discard,
         only_if_ended: false,
+        share_conversations: false,
         ..body.clone()
     };
     assert_eq!(

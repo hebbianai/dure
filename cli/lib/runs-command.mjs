@@ -32,14 +32,15 @@ export const RUNS_HELP = `Usage:
   dure runs open <agent> --space ID|NAME [--backend ID] [--json]
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
-                   [--confirm-restart] [--backend ID] [--json]
+                   [--confirm-restart [--share-conversations]] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID --new-agent [--project ID | --path PATH]
                    [--worktree PATH] [--name NAME] [--account ACCOUNT_ID|default]
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
   dure runs move <agent> --project ID [--backend ID] [--json]
   dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
-                           [--confirm-restart [--when-idle [--timeout SECONDS]]] [--backend ID] [--json]
+                           [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
+                           [--backend ID] [--json]
   dure runs notify <agent> [all|attention|none] [--backend ID] [--json]
   dure runs recovery <agent> [on|off] [--backend ID] [--json]
   dure runs response <agent> [--backend ID] [--json]
@@ -138,7 +139,11 @@ Apply command: it is also the retry after an uncertain response.
 
 Switch-account previews by default; --confirm-restart executes the same backend
 transition as the UI account selector. It preserves the exact conversation and
-Chat/Terminal mode for Claude and Codex, on local and SSH backends, without an app.
+Chat/Terminal mode for Claude, Codex and Antigravity, on local and SSH backends, without an app.
+Antigravity finds a conversation by its account's folder, so the first switch that
+keeps one makes an account share its conversations with the others. The preview
+names what changes and where the old folders stay; applying it also needs
+--share-conversations, which --confirm-restart never stands for.
 A closed, stopped Agent restarts with the selected account and its retained conversation.
 The preview's source is running or stopped. A running Agent's provider process
 restarts: background work it started (shells, subagents or workflows) ends with it
@@ -155,7 +160,7 @@ A Terminal switch to an account no agent has run on through Dure yet carries
 accountAgentRan false and says that the new session may open on a one-time
 provider notice: read it with dure read before sending. A send waits while the
 notice is open, and the Agent shows input_required until someone answers it.
-ACCOUNT is a registered account's name or ID; dure recovery get claude or codex on
+ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 An unregistered account must first be prepared on that backend through Dure's
 account settings. Busy work is retained, never interrupted or silently resent.
@@ -213,6 +218,7 @@ export function parseRunsOptions(args) {
       "idempotency-key": { type: "string" }, parent: { type: "string" }, "no-parent": { type: "boolean" },
       "run-parent": { type: "boolean" },
       "move-plan": { type: "string" }, "confirm-restart": { type: "boolean" }, "when-idle": { type: "boolean" },
+      "share-conversations": { type: "boolean" },
       timeout: { type: "string" }, json: { type: "boolean" } } });
   // Parent takes only its own options, and no other action takes them.
   if (positionals[0] === "parent"
@@ -228,7 +234,7 @@ export function parseRunsOptions(args) {
     throw Object.assign(new Error(RUNS_HELP), { code: "runs_request_invalid" });
   }
   return { ...values, newAgent: values["new-agent"], movePlan: values["move-plan"], idempotencyKey: values["idempotency-key"], rest: positionals,
-    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"],
+    noParent: values["no-parent"], runParent: values["run-parent"], whenIdle: values["when-idle"], shareConversations: values["share-conversations"],
     confirmRestart: values["confirm-restart"], backendSpecified: values.backend !== undefined };
 }
 
@@ -296,6 +302,7 @@ export async function collectRunsCommand({
       (action === "open" ? !opts.space : opts.space !== undefined) ||
       (opts.confirmRestart && !["resume", "switch-account", "move"].includes(action)) ||
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
+      (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
       (action === "move" ? (!isDureDomainIdV1(opts.project) || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
@@ -369,8 +376,8 @@ export async function collectRunsCommand({
     }
     if (action === "switch-account") {
       const accountSwitch = await collectRunAccountSwitch({ run: selected, observation: runtime.result,
-        account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend,
-        native: { command, run, settle }, whenIdle: opts.whenIdle ? {
+        account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
+        backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
@@ -477,7 +484,8 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
         recorded: !holders || holders.recorded.includes(holder),
         runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder)),
         asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
-        account: opts.account, confirmRestart: opts.confirmRestart, backend, requestBackend, native, wait }));
+        account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
+        backend, requestBackend, native, wait }));
     }
     if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",

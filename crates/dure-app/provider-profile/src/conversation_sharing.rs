@@ -71,6 +71,11 @@ fn folders_of(provider: &str) -> Option<&'static ConversationFolders> {
         .find(|folders| folders.provider == provider)
 }
 
+/// Whether `provider` finds a conversation by the account folder it runs on.
+pub fn keeps_conversations_in_accounts(provider: &str) -> bool {
+    folders_of(provider).is_some()
+}
+
 /// What stands at one of an account's conversation folders.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Place {
@@ -100,7 +105,8 @@ fn io_failure(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
     }
 }
 
-fn in_use() -> String {
+/// The refusal while a conversation of the account is open.
+pub fn in_use() -> String {
     failure(
         "account_conversations_in_use",
         "a conversation of this account is open, so its conversations can't be shared now; \

@@ -159,6 +159,12 @@ pub(crate) async fn invoke(
                 .app_selected_accounts(&request.provider_id)
                 .await
                 .map_err(store_error)?;
+            // Accounts whose folder a switch that keeps a conversation would
+            // change, so a client says so before it asks for one (#2046).
+            let own_conversations = state
+                .credential_profiles
+                .own_conversations(&request.provider_id, &profiles)
+                .await;
             let mut result = json!({
                 "schemaVersion": 1,
                 "policy": policy,
@@ -166,6 +172,7 @@ pub(crate) async fn invoke(
                 "signedOut": signed_out,
                 "agentRan": agent_ran,
                 "selectedAccounts": selected_accounts,
+                "ownConversations": own_conversations,
             });
             if let Some(logins) = logins {
                 result["logins"] = json!(logins);

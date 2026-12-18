@@ -30,6 +30,7 @@ use super::{
     ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_transition, valid_token,
 };
 
+mod account_conversations;
 mod admission;
 mod inspection;
 pub(crate) mod project_move;
@@ -79,6 +80,11 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     /// `agent_runtime.transition.only_if_ended.v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) only_if_ended: bool,
+    /// The person saw that this switch makes an account share its
+    /// conversations, and agreed. A backend that takes it answers
+    /// `provider_recovery.get` with `ownConversations`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) share_conversations: bool,
     #[serde(default)]
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
     /// Complete target launch selection; absent inherits the source values.
@@ -432,7 +438,7 @@ pub(crate) async fn repair(
                 )
                 .await?
             } else {
-                corrected_successor_intent(
+                let corrected = corrected_successor_intent(
                     state,
                     &current,
                     successor_operation_id,
@@ -441,7 +447,10 @@ pub(crate) async fn repair(
                     target_execution_profile.clone(),
                     target_launch_selection.clone(),
                 )
-                .await?
+                .await?;
+                // A repair carries no agreement to share conversations.
+                account_conversations::admit_stopped(state, &corrected, false).await?;
+                corrected
             };
             state
                 .store

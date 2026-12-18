@@ -398,6 +398,7 @@ export const agents: Record<string, string> = {
 	"agents.account.hostLoginsFailed": "Impossible de lire les comptes de {host}.",
 	"agents.account.loginOnHost": "Se connecter sur cet hôte",
 	"agents.account.unnamedLogin": "Connexion sans nom",
+	"agents.account.conversationStaysOnAccount": "{label} garde chaque conversation sur le compte où elle a commencé. Démarrez un nouvel agent pour utiliser un autre compte.",
 	"agents.account.pinnedFromFirstRun": "Le compte sélectionné est épinglé dès le premier lancement.",
 	"agents.account.scheduleSwitchFailed": "Échec de la planification du changement de compte : {error}",
 	"agents.account.switchAfterTurn": "Passe à {name} à la fin de ce tour",

@@ -231,6 +231,16 @@ export function agentRanLogins(result, providerId) {
     .map((profile) => profile.credentialGeneration));
 }
 
+/** Where the backend says each login's own conversations stay once its account
+ * shares the person's, by generation. Empty from a backend that says nothing,
+ * which changes no account folder either. */
+export function ownConversationFolders(result, providerId) {
+  return new Map((Array.isArray(result?.ownConversations) ? result.ownConversations : [])
+    .filter((profile) => profile?.providerId === providerId && isDureDomainIdV1(profile.credentialGeneration) &&
+      typeof profile.keptFolder === "string" && profile.keptFolder)
+    .map((profile) => [profile.credentialGeneration, profile.keptFolder]));
+}
+
 /** Shown beside a login no Agent ran on: its provider may open on one-time
  * notices that wait for a person. */
 const NO_AGENT_RAN = "No agent has run on this account through Dure yet";

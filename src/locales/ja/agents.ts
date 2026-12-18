@@ -399,6 +399,7 @@ export const agents: Record<string, string> = {
 	"agents.account.hostLoginsFailed": "{host} のアカウントを読み込めませんでした。",
 	"agents.account.loginOnHost": "このホストでログイン",
 	"agents.account.unnamedLogin": "名前のないログイン",
+	"agents.account.conversationStaysOnAccount": "{label} の会話は、始めたアカウントに残ります。別のアカウントを使うには、新しいエージェントを始めてください。",
 	"agents.account.pinnedFromFirstRun": "初回起動から選択したアカウントに固定されます。",
 	"agents.account.scheduleSwitchFailed": "アカウント切り替えの予約に失敗しました: {error}",
 	"agents.account.switchAfterTurn": "現在の作業が終わったら {name} に切り替え",
