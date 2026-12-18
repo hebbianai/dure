@@ -195,10 +195,9 @@ export function useAgentAccountSwitch({
 				}
 				await whileTransitioning(async () => {
 					try {
-						await port.switch(
-							accountId,
-							agreed && { shareConversations: true },
-						);
+						await (agreed
+							? port.switch(accountId, { shareConversations: true })
+							: port.switch(accountId));
 						setSharing(undefined);
 					} catch (error) {
 						if (!isSharingNotAgreed(error)) throw error;

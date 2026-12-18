@@ -156,9 +156,7 @@ describe("an account switch that makes accounts share (#2046)", () => {
 	it("asks nothing where nothing changes", async () => {
 		port.switch.mockResolvedValue(undefined);
 		await chooseWork();
-		await waitFor(() =>
-			expect(port.switch).toHaveBeenCalledWith("work", undefined),
-		);
+		await waitFor(() => expect(port.switch).toHaveBeenCalledWith("work"));
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
