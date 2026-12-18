@@ -24,7 +24,7 @@ Confirm that the signed-in account can read that repository, then refresh the Gi
 
 ## A setting or plugin is missing
 
-Use the [settings guide](/en/settings) for current locations in the Basic and Beta interfaces. Open **Plugins** in the sidebar to inspect compatibility and available settings, then refresh its catalog. A rejected or conflicting package is not an active integration; see [plugins](/en/plugins). If you changed it inside a Codex or Claude account, see [settings changed inside an account](/en/providers#settings-changed-inside-an-account).
+Use the [settings guide](/en/settings) for current locations in the Basic and Beta interfaces. Open **Plugins** in the sidebar to inspect compatibility and available settings, then refresh its catalog. A rejected or conflicting package is not an active integration; see [plugins](/en/plugins).
 
 ## A task appears disconnected or ended
 
@@ -52,9 +52,9 @@ Dure's backend keeps a small log of what it could otherwise tell nobody:
 
 - an internal error (a crash in its code), with the place in Dure's code
 - an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
-- the program that runs Claude Chats being gone, with its exit code or signal if a backend saw it end
+- the program that runs Claude Chats being gone or not getting ready, with its exit code or signal if a backend saw it end
 - an account whose settings files could not be written, with the step and the system's error number
 
 `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
 
-Each line has the time, the Dure version, an ID of that backend run and the event's name, with numbers, fixed codes or a place in Dure's code. It never holds text from a conversation, an error message, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.
+Each line has the time, the Dure version, an ID of that backend run (none while it is still starting) and the event's name, with numbers, fixed codes or a place in Dure's code. It never holds text from a conversation, an error message, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.

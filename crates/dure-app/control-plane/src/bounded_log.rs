@@ -66,30 +66,20 @@ impl BoundedLog {
         }
         let file = match self.file.as_mut() {
             Some(file) => file,
-            None => self.file.insert(open_at_a_line(&self.path)?),
+            None => self.file.insert(owner_append_file(&self.path)?),
         };
-        let written = file.write_all(line);
-        if written.is_err() {
-            // Opening it again finds what the disk took of the line.
-            self.file = None;
+        // A write that failed, of any backend on this home, can have left a
+        // part of a line at the end.
+        let mut last = *b"\n";
+        let length = file.metadata()?.len();
+        if length > 0 {
+            file.read_exact_at(&mut last, length - 1)?;
         }
-        Ok(written?)
+        if &last != b"\n" {
+            file.write_all(b"\n")?;
+        }
+        Ok(file.write_all(line)?)
     }
-}
-
-/// The log at `path`, ready for a new line. A write that failed, of this
-/// backend or an earlier one, can have left a part of a line at its end.
-fn open_at_a_line(path: &Path) -> Result<File, ControlPlaneError> {
-    let mut file = owner_append_file(path)?;
-    let length = file.metadata()?.len();
-    let mut last = [b'\n'];
-    if length > 0 {
-        file.read_exact_at(&mut last, length - 1)?;
-    }
-    if last != [b'\n'] {
-        file.write_all(b"\n")?;
-    }
-    Ok(file)
 }
 
 fn is_the_file_at(file: &File, path: &Path) -> bool {
