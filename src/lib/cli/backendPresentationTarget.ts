@@ -107,9 +107,9 @@ export function reachesSshHost(
 /** Resolves backend transport coordinates to exactly one registered SSH host:
  * of the Hosts at that address, the one the backend is linked to
  * (`appHostId`), which tells two of them apart. A link to a Host that is gone
- * or has another address now says nothing. Without one, an exact id may be
- * used only when its coordinates still agree; otherwise a unique coordinate
- * match is required. */
+ * or has another address now says nothing: only a unique coordinate match
+ * counts then, never one of two. Without a link, an exact id may also be used
+ * when its coordinates still agree. */
 export function resolveBackendPresentationSshHost(
 	target: SshBackendPresentationTarget,
 	hosts: readonly SshHostConfig[],
@@ -118,7 +118,10 @@ export function resolveBackendPresentationSshHost(
 	const matches = hosts.filter((host) => reachesSshHost(target, host));
 	const linked = matches.find((host) => host.id === target.appHostId);
 	if (linked) return linked;
-	const byId = hosts.find((host) => host.id === target.hostId);
+	const byId =
+		target.appHostId === undefined
+			? hosts.find((host) => host.id === target.hostId)
+			: undefined;
 	if (byId) {
 		if (!reachesSshHost(target, byId)) {
 			fail(

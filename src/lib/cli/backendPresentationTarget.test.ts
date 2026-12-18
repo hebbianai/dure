@@ -107,14 +107,38 @@ describe("backend presentation target", () => {
 		// The link outranks a Host that only has the profile's name.
 		const named = { ...host, id: target.hostId };
 		expect(placed(twin.id, [named, twin])).toBe(twin);
-		// Its Host is gone, or has another address now: the address decides, as
-		// without a link.
-		expect(placed("registered-host-gone", [host, elsewhere])).toBe(host);
-		expect(placed(elsewhere.id, [host, elsewhere])).toBe(host);
-		expect(() => placed(elsewhere.id, [host, twin, elsewhere])).toThrow(
-			expect.objectContaining({ code: "client_backend_host_ambiguous" }),
-		);
 	});
+
+	it.each([
+		["was removed", "registered-host-gone"],
+		["has another address now", "registered-host-3"],
+	])(
+		"goes by the address when the linked Host %s, and never picks one of two there",
+		(_why, appHostId) => {
+			const twin = { ...host, id: "registered-host-2" };
+			const elsewhere = { ...host, id: "registered-host-3", port: 22 };
+			const target = {
+				source: "ssh" as const,
+				hostId: "backend-profile-a",
+				appHostId,
+				remote: { host: host.host, port: host.port, user: host.user },
+			};
+			const placed = (hosts: SshHostConfig[]) =>
+				resolveBackendPresentationSshHost(target, hosts, fail);
+
+			expect(placed([host, elsewhere])).toBe(host);
+			const refused = expect.objectContaining({
+				code: "client_backend_host_ambiguous",
+			});
+			expect(() => placed([host, twin, elsewhere])).toThrow(refused);
+			// Nor the one that only has the profile's name.
+			const named = { ...host, id: target.hostId };
+			expect(() => placed([named, twin, elsewhere])).toThrow(refused);
+			expect(() => placed([elsewhere])).toThrow(
+				expect.objectContaining({ code: "client_backend_host_unmapped" }),
+			);
+		},
+	);
 
 	it("maps a profile id to one unique registered host by coordinates", () => {
 		const target = {

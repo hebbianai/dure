@@ -436,6 +436,27 @@ fn a_route_names_the_linked_host_and_outlives_a_rewritten_link() {
         );
     }
 
+    // A held route still names its profile and its backend: the same profile
+    // that reaches another backend refuses it, linked as before or not.
+    let held = route_authority::authority_for(&select());
+    let mut other_backend = remote_profile("remote-a", true);
+    other_backend["expected"]["generation"] = Value::from("generation-other");
+    let mut other_computer = remote_profile("remote-a", true);
+    other_computer["transport"]["host"] = Value::from("other.example.test");
+    for changed in [other_backend, other_computer] {
+        replace_catalog(root, changed);
+        for authority in [captured.clone(), held.clone()] {
+            let error = route_authority::select(
+                root,
+                &RuntimeConfig::default(),
+                &DureBackendRouteV1::Exact { authority },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "backend_transport_authority_changed");
+        }
+    }
+    replace_catalog(root, remote_profile("remote-a", true));
+
     // Links this release can't read name no Host, and refuse no request.
     write_owner_file(
         &root.join("backend-hosts.unreadable.json"),

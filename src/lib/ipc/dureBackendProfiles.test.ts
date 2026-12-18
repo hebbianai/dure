@@ -194,6 +194,28 @@ describe("SSH Host backend routes", () => {
 		});
 	});
 
+	it.each([
+		["was removed", "host-gone"],
+		["has another address now", "host-b"],
+	])(
+		"refuses on both Hosts at a backend's address when the Host it was pinned for %s",
+		async (_why, appHostId) => {
+			const both = [...hosts, { ...hosts[0], id: "host-a-twin", name: "A2" }];
+			const left = sshProfile("profile-left", A, { appHostId });
+			const backends = runtime([left], { "profile-left": route("profile-left", A) });
+			for (const [id, twinHostId] of [
+				["host-a", "host-a-twin"],
+				["host-a-twin", "host-a"],
+			]) {
+				expect(hostBackend(id, [left], both)).toEqual({ kind: "shared", twinHostId });
+				await expect(
+					resolveSshHostDureBackendRouteAuthority(id, both, backends),
+				).rejects.toMatchObject({ code: "backend_host_shared" });
+			}
+			expect(backends.resolve).not.toHaveBeenCalled();
+		},
+	);
+
 	it("gives a pinned profile no Host once their addresses differ", () => {
 		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { appHostId: "host-a" });
 		const old = sshProfile("profile-old", A);

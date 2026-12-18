@@ -18,6 +18,7 @@ import {
 	type AgentChatSubmission,
 	agentChatSubmissionKey,
 	normalizeAgentChatSubmissions,
+	submissionBelongsToRoute,
 } from "./agentChatSubmission";
 import { agentChatSubmissionStore } from "./agentChatSubmissionStore";
 
@@ -51,6 +52,30 @@ beforeEach(async () => {
 });
 
 describe("durable chat submissions", () => {
+	it("keeps a held message with its backend when the profile is linked to another Host, and with no other backend", () => {
+		const route = testDureBackendRouteAuthority("backend", "generation-1", "build");
+		if (route.target.source !== "ssh") throw new Error("expected an SSH route");
+		const { target } = route;
+		const linkedTo = (appHostId: string) => ({
+			...route,
+			target: { ...target, appHostId },
+		});
+		// As an earlier version kept it, and as kept before the link changed.
+		for (const routeAuthority of [route, linkedTo("ssh-build")]) {
+			const held = { ...submission("held"), routeAuthority };
+			expect(submissionBelongsToRoute(held, linkedTo("ssh-build-2"))).toBe(true);
+			for (const other of [
+				{ ...linkedTo("ssh-build"), backend: { ...route.backend, id: "other" } },
+				{
+					...route,
+					target: { ...target, remote: { ...target.remote, host: "other.example.test" } },
+				},
+			]) {
+				expect(submissionBelongsToRoute(held, other)).toBe(false);
+			}
+		}
+	});
+
 	it("persists queue editing separately from delivery with the same input identity", async () => {
 		const delivery = { ...submission("queued"), kind: "enqueue" as const };
 		const edit = { ...delivery, kind: "edit" as const };
