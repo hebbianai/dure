@@ -1305,7 +1305,9 @@ struct Change {
     ended_retirement: bool,
 }
 
-/// Keeps `consent` in place of any earlier one for its profile.
+/// Keeps `consent` in place of any earlier one for its profile, and of any
+/// other for its backend: one that lapsed could hold again beside it, and one
+/// given at the same moment would.
 async fn record(
     store: &SqliteDomainStore,
     home: &Path,
@@ -1313,8 +1315,14 @@ async fn record(
     consent: ClientLinkConsentV1,
 ) -> Result<Recorded, Changed> {
     let profile_id = consent.profile_id.clone();
+    let expected = profile_in(home, &profile_id).map(|(_, _, generation)| generation);
     let change = change_consents(store, home, keys, |set| {
-        set.consents.retain(|kept| kept.profile_id != profile_id);
+        set.consents.retain(|kept| {
+            kept.profile_id != profile_id
+                && !expected.as_ref().is_ok_and(|generation| {
+                    is_for_backend(home, kept, &consent.destination, generation)
+                })
+        });
         set.consents.push(consent);
     })
     .await?;
@@ -1372,14 +1380,17 @@ fn relay_needs_consents() -> BackendDispatchError {
     )
 }
 
-/// Whether two profiles reach one backend, each by where it points and the
-/// generation it expects: at the same place, or under two host names, which
-/// expect one generation.
-fn one_backend(
-    (left, left_generation): (&ClientLinkDestinationV1, &str),
-    (right, right_generation): (&ClientLinkDestinationV1, &str),
+/// Whether `kept` is for the backend `destination` and `generation` name: it
+/// was given for the same place, or its profile expects that generation now,
+/// as one backend reached under two host names does.
+fn is_for_backend(
+    home: &Path,
+    kept: &ClientLinkConsentV1,
+    destination: &ClientLinkDestinationV1,
+    generation: &str,
 ) -> bool {
-    left.place() == right.place() || left_generation == right_generation
+    kept.destination.place() == destination.place()
+        || profile_in(home, &kept.profile_id).is_ok_and(|(_, _, expected)| expected == generation)
 }
 
 /// Refuses consent for `profile_id` while another profile of its backend has
@@ -1392,15 +1403,12 @@ async fn refuse_second_profile(
     destination: &ClientLinkDestinationV1,
     generation: &str,
 ) -> Result<(), BackendDispatchError> {
-    let taken = holding_consents(state).await.into_iter().any(|consent| {
-        consent.profile_id != profile_id
-            && profile_and_generation_now(state, &consent.profile_id).is_ok_and(
-                |(other, _, other_generation)| {
-                    one_backend((destination, generation), (&other, &other_generation))
-                },
-            )
-    });
-    if taken {
+    let holding = try_holding_consents(state)
+        .await
+        .map_err(|()| key_unavailable(state.consent_keys.place()))?;
+    if holding.iter().any(|kept| {
+        kept.profile_id != profile_id && is_for_backend(&state.home, kept, destination, generation)
+    }) {
         return Err(
             BackendDispatchError::terminal("client_link_consent_same_backend").with_message(
                 "messages from this backend are on through another of its profiles: withdraw that \
@@ -1431,10 +1439,9 @@ async fn relay_ends_now(
         )
     };
     let ((from_end, from_generation), (to_end, to_generation)) = (end(from)?, end(to)?);
-    if one_backend(
-        (&from_end.destination, &from_generation),
-        (&to_end.destination, &to_generation),
-    ) {
+    // The generation each profile expects names its backend: one backend
+    // reached under two host names expects one generation.
+    if from_end.reaches_the_backend_of(&to_end) || from_generation == to_generation {
         return Err(
             BackendDispatchError::terminal("client_link_relay_same_backend").with_message(
                 "the two profiles reach one backend, or two copies of one backend's home: a \
@@ -1903,12 +1910,20 @@ fn profile_and_generation_now(
     state: &ServiceState,
     profile_id: &str,
 ) -> Result<(ClientLinkDestinationV1, String, String), BackendDispatchError> {
+    profile_in(&state.home, profile_id)
+}
+
+/// [`profile_and_generation_now`], by the profile catalog in `home`.
+fn profile_in(
+    home: &Path,
+    profile_id: &str,
+) -> Result<(ClientLinkDestinationV1, String, String), BackendDispatchError> {
     let unavailable = |_| {
         BackendDispatchError::terminal("client_link_profile_unavailable")
             .with_message("this computer has no usable backend profile with that ID")
     };
-    let selected = selected_profile(&state.home, &RuntimeConfig::default(), Some(profile_id))
-        .map_err(unavailable)?;
+    let selected =
+        selected_profile(home, &RuntimeConfig::default(), Some(profile_id)).map_err(unavailable)?;
     let (destination, pin) = pointed(&selected).ok_or_else(|| {
         BackendDispatchError::terminal("client_link_profile_not_remote")
             .with_message("consent is for a remote backend reached over SSH")

@@ -11,7 +11,6 @@
 // person's name for the server (PR 8c). That backend tells no app of a relayed
 // notice, so none is shown or relayed twice.
 
-import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
@@ -23,6 +22,7 @@ import {
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
 import {
 	type DureAgentNoticeEventV1,
@@ -70,35 +70,43 @@ export function noticeProfiles(state: Pick<StoreState, "agents">): Set<string> {
 	return profiles;
 }
 
-/** The Agents of this app on the backend `profileId` reaches: those that run
- * through that profile and, for a server registered as two Hosts, through
- * the other Host's. Each profile's feed brings every notice of the backend. */
-function agentsOfBackend(profileId: string): readonly Agent[] {
-	const { agents, projects, sshHosts } = useStore.getState();
-	const hostOf = (agent: Agent) =>
-		sshHosts.find(({ id }) => id === agentSshHostId(agent, projects));
-	const own = agents.filter((agent) => backendProfileOf(agent) === profileId);
-	const address = own.map(hostOf).find((host) => host !== undefined);
-	if (!address) return own;
-	return agents.filter((agent) => {
-		const profile = backendProfileOf(agent);
-		if (profile === profileId || profile === LOCAL_PROFILE)
-			return profile === profileId;
-		const host = hostOf(agent);
-		return host !== undefined && sameSshAddress(host, address);
-	});
+/** The profiles that reach the backend `profileId` does: itself and, for a
+ * server registered as two Hosts, the other's. By the address each profile
+ * dials, never by what a Host's entry says now: an edited Host must not let
+ * one server name another's agents. Itself alone while the profiles can't be
+ * read. */
+export async function profilesOfBackend(
+	profileId: string,
+	list: typeof listDureBackendProfilesIfAny = listDureBackendProfilesIfAny,
+): Promise<ReadonlySet<string>> {
+	if (profileId === LOCAL_PROFILE) return new Set([profileId]);
+	const profiles = await list().catch(() => []);
+	const own = profiles.find(({ id }) => id === profileId)?.target;
+	return new Set([
+		profileId,
+		...profiles
+			.filter(
+				({ target }) =>
+					own?.source === "ssh" &&
+					target.source === "ssh" &&
+					sameSshAddress(own.remote, target.remote),
+			)
+			.map(({ id }) => id),
+	]);
 }
 
-/** The app's agent a notice of the backend `profileId` is from: the one with
- * the backend's agent id, else the one bound to the session the sender's key
- * names. Only that backend's own Agents count, so a server cannot name an
- * agent of another. None for a command, or an agent this app does not list. */
+/** The app's agent a notice of the backend that `profileIds` reach is from:
+ * the one with the backend's agent id, else the one bound to the session the
+ * sender's key names. Only that backend's own Agents count, so a server
+ * cannot name an agent of another. None for a command, or an agent this app does not list. */
 export function noticeSenderAgentId(
-	profileId: string,
+	profileIds: ReadonlySet<string>,
 	notice: DureAgentNoticeV1,
 ): string | null {
 	if (!notice.sender) return null;
-	const agents = agentsOfBackend(profileId);
+	const agents = useStore
+		.getState()
+		.agents.filter((agent) => profileIds.has(backendProfileOf(agent)));
 	const { agentId, key } = notice.sender;
 	const byId = agents.find((agent) => agent.id === agentId);
 	if (byId) return byId.id;
@@ -136,6 +144,7 @@ interface ShowNoticeDependencies {
 	answer: typeof agentNoticeReceipt;
 	relay: typeof relayAgentNotice;
 	serverName: (profileId: string) => Promise<string | null>;
+	profiles: (profileId: string) => Promise<ReadonlySet<string>>;
 	wait: (ms: number) => Promise<void>;
 }
 
@@ -145,6 +154,7 @@ const defaultDependencies: ShowNoticeDependencies = {
 	answer: agentNoticeReceipt,
 	relay: relayAgentNotice,
 	serverName: (profileId) => noticeServerName(profileId),
+	profiles: (profileId) => profilesOfBackend(profileId),
 	wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
@@ -255,7 +265,10 @@ export async function showBackendNotice(
 					warnRelay(error);
 					return null;
 				});
-	const agentId = noticeSenderAgentId(profileId, notice);
+	const agentId = noticeSenderAgentId(
+		await dependencies.profiles(profileId),
+		notice,
+	);
 	// Not awaited before the receipt: the backend waits for it 3 s at most.
 	const relayed =
 		server === null

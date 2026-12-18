@@ -54,19 +54,21 @@ function fakeBackend(
 		holdPut?: Promise<void>;
 	} = {},
 ) {
+	// No two backends share a generation.
+	const generation = `generation-${profileId}`;
 	const requests: Request[] = [];
 	let document = stored;
 	/** The next read waits for this before it answers. */
 	let readGate: Promise<void> | undefined;
 	const route = testDureBackendRouteAuthority(
 		backend.id,
-		backend.generation,
+		generation,
 		profileId,
 	);
 	const envelope = (result: Record<string, unknown>) => ({
 		schemaVersion: 1,
 		backendId: backend.id,
-		backendGeneration: backend.generation,
+		backendGeneration: generation,
 		routeAuthority: route,
 		result,
 	});
@@ -134,7 +136,7 @@ const permissionsOnly: ProviderLaunchDefaultsDocumentV1 = {
 
 describe("one backend reached through two profiles", () => {
 	it("shows a change made through one in the other at once", async () => {
-		fakeBackend("box", { ...permissionsOnly });
+		fakeBackend("twin-box", { ...permissionsOnly });
 		const first = renderHook(() =>
 			useBackendLaunchFeature("twin-a", "claude", CODE_MODE_FEATURE),
 		);
@@ -152,6 +154,42 @@ describe("one backend reached through two profiles", () => {
 		await act(() => second.result.current.set(false));
 		expect(first.result.current.state).toBe("off");
 		expect(second.result.current.state).toBe("off");
+	});
+});
+
+describe("a read still out while the other profile's change is made", () => {
+	it("brings nothing old back when it lands", async () => {
+		const box = fakeBackend("late-box", { ...permissionsOnly });
+		const first = renderHook(() =>
+			useBackendLaunchFeature("late-a", "claude", CODE_MODE_FEATURE),
+		);
+		await waitFor(() => expect(first.result.current.state).toBe("off"));
+		// The other row's first read answers with what was there before.
+		const before = box.document();
+		let answer = () => {};
+		const held = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		const respond = mocks.invoke.getMockImplementation()!;
+		let holding = true;
+		mocks.invoke.mockImplementation(async (command: string, args: Request) => {
+			if (!holding || args.operation !== "provider_launch_defaults.get")
+				return respond(command, args);
+			holding = false;
+			const old = await respond(command, args);
+			await held;
+			return { ...old, result: { ...old.result, document: before } };
+		});
+		const second = renderHook(() =>
+			useBackendLaunchFeature("late-b", "claude", CODE_MODE_FEATURE),
+		);
+		expect(second.result.current.state).toBe("reading");
+		await act(() => first.result.current.set(true));
+		expect(first.result.current.state).toBe("on");
+
+		await act(async () => answer());
+		await waitFor(() => expect(second.result.current.state).toBe("on"));
+		expect(first.result.current.state).toBe("on");
 	});
 });
 

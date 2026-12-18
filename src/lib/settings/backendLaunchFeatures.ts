@@ -55,22 +55,32 @@ function patch(
 	});
 }
 
-/** The other profiles whose entry is of the backend `projection` is of, as a
- * server registered as two Hosts has, and not newer. It is one setting, so
- * each of its rows says the same. */
-function othersOf(
+/** Shows what `profileId`'s backend answered, `answered`, in its entry and
+ * in that of every other profile of the same backend, as a server registered
+ * as two Hosts has: it is one setting. What another holds wins when it is
+ * newer, so a read that was out while a change was made through the other
+ * brings nothing old back. Answers the profiles it showed it in. */
+function show(
 	profileId: string,
-	{ backend, document }: ProviderLaunchDefaultsProjectionV1,
-): string[] {
-	return Object.entries(useEntries.getState()).flatMap(([other, entry]) => {
-		const held = entry.projection;
-		return other !== profileId &&
-			held?.backend.id === backend.id &&
-			held.backend.generation === backend.generation &&
-			held.document.revision <= document.revision
-			? [other]
-			: [];
-	});
+	answered: ProviderLaunchDefaultsProjectionV1,
+): readonly string[] {
+	const { id, generation } = answered.backend;
+	const others = Object.entries(useEntries.getState()).filter(
+		([other, { projection }]) =>
+			other !== profileId &&
+			projection?.backend.id === id &&
+			projection.backend.generation === generation,
+	);
+	const newest = others.reduce(
+		(best, [, { projection }]) =>
+			projection && projection.document.revision > best.document.revision
+				? projection
+				: best,
+		answered,
+	);
+	const shown = [profileId, ...others.map(([other]) => other)];
+	for (const each of shown) patch(each, { projection: newest });
+	return shown;
 }
 
 /** The read each entry waits for: an older one answering later is dropped. */
@@ -88,9 +98,8 @@ function read(profileId: string): Promise<void> {
 		.then(
 			(projection) => {
 				if (latest.get(profileId) !== started) return;
-				patch(profileId, { projection, reading: false, failed: false });
-				for (const other of othersOf(profileId, projection))
-					patch(other, { projection });
+				patch(profileId, { reading: false, failed: false });
+				show(profileId, projection);
 			},
 			() => {
 				if (latest.get(profileId) === started)
@@ -110,10 +119,10 @@ function project(
 	profileId: string,
 	projection: ProviderLaunchDefaultsProjectionV1,
 ) {
-	for (const shown of [profileId, ...othersOf(profileId, projection)]) {
+	for (const shown of show(profileId, projection)) {
 		latest.set(shown, ++reads);
 		inFlight.delete(shown);
-		patch(shown, { projection, reading: false, failed: false });
+		patch(shown, { reading: false, failed: false });
 	}
 }
 

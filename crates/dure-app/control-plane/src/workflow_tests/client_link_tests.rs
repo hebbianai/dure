@@ -2197,6 +2197,32 @@ async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_w
     }
 }
 
+/// A consent that lapsed doesn't come back beside the one given since for
+/// the same backend, when its profile points there again.
+#[tokio::test]
+async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let catalog = |first: Value| {
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            first,
+            remote_profile("remote-b", false),
+        ]
+    };
+    let mut elsewhere = remote_profile("remote-a", false);
+    elsewhere["transport"]["port"] = json!(2222);
+    write_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+
+    replace_catalog_profiles(&state.home, catalog(elsewhere));
+    assert!(!holds(&state, "remote-a").await);
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+
+    replace_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
+    assert!(!holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+}
+
 /// The person isn't asked for what would be refused: no prompt shows for a
 /// second profile of one backend, and none of the pause is spent.
 #[tokio::test]

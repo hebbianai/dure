@@ -4,6 +4,7 @@ import {
 	noticeProfiles,
 	noticeSenderAgentId,
 	noticeServerName,
+	profilesOfBackend,
 	showBackendNotice,
 } from "@/lib/agents/agentNoticeFeed";
 import type {
@@ -17,6 +18,7 @@ import type {
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 type StoreState = ReturnType<typeof useStore.getState>;
 
@@ -47,13 +49,11 @@ interface TestAgent {
 	sessionId: string;
 	/** The server's backend profile it runs on; this computer's when absent. */
 	server?: string;
-	/** The registered SSH Host it runs on. */
-	hostId?: string;
 	notificationsMuted?: boolean;
 }
 
 function asAgents(agents: TestAgent[]): StoreState["agents"] {
-	return agents.map(({ server, hostId, ...agent }) =>
+	return agents.map(({ server, ...agent }) =>
 		server === undefined
 			? agent
 			: {
@@ -63,7 +63,6 @@ function asAgents(agents: TestAgent[]): StoreState["agents"] {
 						runtime: "hmux_managed_v1",
 						source: "ssh",
 						backendProfileId: server,
-						hostId,
 						sessionId: `hmux-${agent.sessionId}`,
 					},
 				},
@@ -96,6 +95,7 @@ function dependencies(serverName: string | null = null) {
 			async (_notice: RelayedAgentNotice): Promise<number | null> => null,
 		),
 		serverName: vi.fn(async () => serverName),
+		profiles: vi.fn(async (profileId: string) => new Set([profileId])),
 		wait: vi.fn(async (_ms: number) => {}),
 	};
 }
@@ -107,11 +107,11 @@ describe("noticeSenderAgentId", () => {
 			{ id: "agent-2", sessionId: "session-2" },
 		]);
 		const from = (agentId: string, key: string) =>
-			noticeSenderAgentId("local", notice({ agentId, key, name: "x" }));
+			noticeSenderAgentId(new Set(["local"]), notice({ agentId, key, name: "x" }));
 		expect(from("agent-1", "session-9")).toBe("agent-1");
 		expect(from("agent-unknown", "session-2")).toBe("agent-2");
 		expect(from("agent-unknown", "session-9")).toBeNull();
-		expect(noticeSenderAgentId("local", notice(null))).toBeNull();
+		expect(noticeSenderAgentId(new Set(["local"]), notice(null))).toBeNull();
 		// Two agents on one session name neither.
 		withAgents([
 			{ id: "agent-1", sessionId: "session-1" },
@@ -126,7 +126,7 @@ describe("noticeSenderAgentId", () => {
 			{ id: "agent-there", sessionId: "session-there", server: SERVER },
 		]);
 		const from = (profileId: string, agentId: string, key: string) =>
-			noticeSenderAgentId(profileId, notice({ agentId, key, name: "x" }));
+			noticeSenderAgentId(new Set([profileId]), notice({ agentId, key, name: "x" }));
 		expect(from(SERVER, "agent-there", "x")).toBe("agent-there");
 		expect(from(SERVER, "x", "session-there")).toBe("agent-there");
 		// A server cannot name this computer's agents, nor this computer the
@@ -136,28 +136,67 @@ describe("noticeSenderAgentId", () => {
 		expect(from("ssh-other", "agent-there", "session-there")).toBeNull();
 	});
 
-	it("names an agent the server runs for its other registered Host, so its mute holds in both feeds", () => {
-		const host = (id: string, port = 22) =>
-			({ id, name: id, host: "10.0.0.5", port, user: "dev", auth: "auto" }) as const;
-		useStore.setState({
-			sshHosts: [host("host-1"), host("host-2"), host("host-vm", 2222)],
-		});
+	it("names an agent through any profile of the server's backend, so its mute holds in both feeds", () => {
 		withAgents([
-			{ id: "agent-1", sessionId: "s-1", server: "build", hostId: "host-1" },
-			{ id: "agent-2", sessionId: "s-2", server: "build-2", hostId: "host-2" },
-			{ id: "agent-vm", sessionId: "s-vm", server: "vm", hostId: "host-vm" },
+			{ id: "agent-1", sessionId: "s-1", server: "build" },
+			{ id: "agent-2", sessionId: "s-2", server: "build-2" },
+			{ id: "agent-vm", sessionId: "s-vm", server: "vm" },
 			{ id: "agent-here", sessionId: "s-here" },
 		]);
-		const from = (profileId: string, agentId: string) =>
-			noticeSenderAgentId(profileId, notice({ agentId, key: "x", name: "x" }));
-		for (const profileId of ["build", "build-2"]) {
-			expect(from(profileId, "agent-1")).toBe("agent-1");
-			expect(from(profileId, "agent-2")).toBe("agent-2");
-			// Not one on another server, nor one of this computer.
-			expect(from(profileId, "agent-vm")).toBeNull();
-			expect(from(profileId, "agent-here")).toBeNull();
-		}
-		expect(from("vm", "agent-1")).toBeNull();
+		const from = (agentId: string) =>
+			noticeSenderAgentId(
+				new Set(["build", "build-2"]),
+				notice({ agentId, key: "x", name: "x" }),
+			);
+		expect(from("agent-1")).toBe("agent-1");
+		expect(from("agent-2")).toBe("agent-2");
+		expect(from("agent-vm")).toBeNull();
+		expect(from("agent-here")).toBeNull();
+	});
+});
+
+describe("profilesOfBackend", () => {
+	const dialing = (id: string, host: string, port = 22) =>
+		testDureBackendProfile(id, "ssh", {
+			target: { source: "ssh", hostId: id, remote: { host, port, user: "dev" } },
+		});
+	const list = async () => [
+		testDureBackendProfile("local", "local"),
+		dialing("build", "10.0.0.5"),
+		dialing("build-2", "10.0.0.5"),
+		dialing("vm", "10.0.0.5", 2222),
+		dialing("gpu", "10.0.0.6"),
+	];
+
+	it("is each profile that dials the same server, whatever a Host's entry says now", async () => {
+		// The Host of `gpu` was edited to build's address: its profile still
+		// dials its own server, whose agents build's can't name.
+		useStore.setState({
+			sshHosts: ["build", "gpu"].map((id) => ({
+				id,
+				name: id,
+				host: "10.0.0.5",
+				port: 22,
+				user: "dev",
+				auth: "auto",
+			})),
+		});
+		expect(await profilesOfBackend("build", list)).toEqual(
+			new Set(["build", "build-2"]),
+		);
+		expect(await profilesOfBackend("gpu", list)).toEqual(new Set(["gpu"]));
+		expect(await profilesOfBackend("vm", list)).toEqual(new Set(["vm"]));
+	});
+
+	it("is that profile alone for this computer, an unknown one, or while they can't be read", async () => {
+		expect(await profilesOfBackend("local", list)).toEqual(new Set(["local"]));
+		expect(await profilesOfBackend("gone", list)).toEqual(new Set(["gone"]));
+		const unreadable = async () => {
+			throw new Error("unreadable");
+		};
+		expect(await profilesOfBackend("build", unreadable)).toEqual(
+			new Set(["build"]),
+		);
 	});
 });
 
