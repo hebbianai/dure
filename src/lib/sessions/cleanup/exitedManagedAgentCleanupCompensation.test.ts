@@ -166,6 +166,23 @@ describe("exited managed Agent cleanup compensation", () => {
 		);
 	});
 
+	it("restores the agent's name, and that Dure had suggested it", () => {
+		const storage = memoryStorage();
+		const name = "Fix the login";
+		stageExitedManagedAgentCleanupCompensation({
+			agent: { ...agent(), displayName: name, suggestedName: name },
+			sourceBinding: binding(),
+			sourceTerminalEpoch: "terminal-1",
+			desktopIds: [],
+			storage,
+			nowMs: 10_000,
+		});
+		const [record] = exitedManagedAgentCleanupCompensations(storage, 10_000);
+		expect(
+			record && replacementAgentFromCleanupCompensation(record, session()),
+		).toMatchObject({ displayName: name, suggestedName: name });
+	});
+
 	it("accepts only a live different Host generation", () => {
 		const storage = memoryStorage();
 		expect(

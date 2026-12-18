@@ -1,7 +1,6 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { activatedApproval, activatedRow, alertActions, saidTheWhole, type PushActivation } from "./pushActivation";
-import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import type { HomeMenuSection } from "./homeViewMenu";
@@ -12,7 +11,6 @@ import {
   type ServerReport,
   emptyMessage,
   failures,
-  mergeSessions,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
 import { createNativeBack } from "./nativeBack";
@@ -42,7 +40,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { heldServers } from "./hostAccounts";
+import { createHomeListing } from "./homeListing";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
@@ -146,7 +144,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { homeRows, type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
+import { homeRows, type NeedsYouCard, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -910,26 +908,14 @@ export function startApp(root: HTMLElement): () => void {
     sessionCensus.sync();
   }
 
-  /** What home lists, from every computer and server this phone asked. */
-  function homeListing() {
-    return {
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-      held: heldServers(state.hubs, state.servers, hubTitle),
-      layout: mergeLayouts(state.hubLayouts),
-    };
-  }
-
-  /**
-   * When this phone saw each listed agent come to rest, for the app's whole
-   * life (`nextHomeRests`). In memory only: a rest is timed from what this
-   * phone read, and a sighting kept across launches would date a rest nobody
-   * watched. Updated each time what home lists lands, whichever screen
-   * shows, so home's Idle fold only reads it.
-   */
-  let homeRests: ReadonlyMap<string, RestSighting> = new Map();
+  /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
+  const home = createHomeListing(() => state);
+  const homeListing = home.current;
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
-  const seenResults = createSharedSeenResults(() => homeRows({ ...homeListing(), rests: homeRests }, Date.now()).rows);
+  const seenResults = createSharedSeenResults(
+    () => homeRows({ ...homeListing(), rests: home.rests() }, Date.now()).rows,
+    home.heldAgent,
+  );
 
   /**
    * State without the redraw — for the one caller that must not redraw.
@@ -943,7 +929,7 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes who came to rest and which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
+    if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
   }
 
@@ -1070,7 +1056,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** 방금 받은 세션 목록을 "세션" 화면이 쓸 수 있게 둔다. */
   function rememberSessions(hub: HubRow, probe: HubProbe): Record<string, HubSessions> {
-    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
+    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe, state.hubSessions[hub.id]) };
   }
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
@@ -2612,7 +2598,7 @@ export function startApp(root: HTMLElement): () => void {
     return renderHomeScreen(
       {
         ...homeListing(),
-        rests: homeRests,
+        rests: home.rests(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         desktop: state.desktop,
@@ -2672,11 +2658,11 @@ export function startApp(root: HTMLElement): () => void {
     const screen = state.screen;
     if (disposed || (screen.kind === "terminal" && screen.source.kind === "hub"
       && screen.source.id === activation.hub && screen.session.session_id === activation.sessionId)) return;
-    let row = activatedRow(listedRows(), activation);
+    let row = activatedRow(listedRows(), activation, homeListing());
     if (!row) {
       await readHubs();
       if (disposed || state.screen !== screen) return;
-      row = activatedRow(listedRows(), activation);
+      row = activatedRow(listedRows(), activation, homeListing());
     }
     if (row) actionsOpenSession(row.source);
     else setState({ banner: t("notifications.push.open.unavailable") });
@@ -2692,12 +2678,12 @@ export function startApp(root: HTMLElement): () => void {
   async function answerActivatedApproval(activation: PushActivation): Promise<void> {
     const answer = activation.answer;
     if (disposed || !answer) return;
-    let card = activatedApproval(projectedHome().needsYou, activation);
+    let card = activatedApproval(projectedHome().needsYou, activation, homeListing());
     if (!card) {
       const screen = state.screen;
       await readHubs();
       if (disposed || state.screen !== screen) return;
-      card = activatedApproval(projectedHome().needsYou, activation);
+      card = activatedApproval(projectedHome().needsYou, activation, homeListing());
     }
     if (!card?.approval) setState({ banner: t("notifications.push.answer.gone") });
     else if (answer.choice === "approve" && !saidTheWhole(answer, card.approval.request))
@@ -4553,7 +4539,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome({ ...homeListing(), rests: homeRests },
+    return projectHome({ ...homeListing(), rests: home.rests() },
       state.homeOptions ?? loadHomeViewOptions(), Date.now());
   }
 

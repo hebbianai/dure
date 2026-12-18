@@ -1,7 +1,6 @@
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
@@ -377,7 +376,7 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
         throw new Error("the backend's answer named no outcome");
       }
     } catch (error) {
-      const report = backendTransportErrorReport(error, profile);
+      const report = backendRequestErrorReport(error, profile);
       // A backend that answered with an error refused the request, unless
       // the error is its own deadline: the removal may still be under way,
       // as it may be whenever the answer was lost or unreadable.
@@ -399,7 +398,7 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
           output(`  unknown ${row.label}: it may have been removed; check with dure storage`);
         }
         output(removalReport(results, inspected, profile));
-        errorOutput(errorText(report, "remove worktrees"));
+        errorOutput(errorText(report, "remove worktrees", profile));
       }
       return results.length === 0 && refused ? 2 : 1;
     }
@@ -438,13 +437,13 @@ async function whenSlow(work, notice) {
 
 const DEADLINE_CODES = new Set(["backend_transport_timeout", "backend_request_deadline_exceeded"]);
 
-function errorText(report, action) {
+function errorText(report, action, profile) {
   const { code, remoteCode, message, capability } = report.error;
   if (
     code === "backend_transport_capability_missing" ||
     code === "backend_transport_profile_capability_missing"
   ) {
-    return `This backend is too old for this dure storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
+    return `This backend is too old for this dure storage (${capability ?? STORAGE_CAPABILITY}). ${backendUpdateAdvice(profile)}.`;
   }
   if ((remoteCode ?? code) === "storage_busy") {
     return "Another storage scan is running on this backend; try again shortly.";
@@ -538,7 +537,7 @@ export async function runStorageCommand(
       profile: backend.profile,
     });
   } catch (error) {
-    const report = backendTransportErrorReport(error, backend?.profile);
+    const report = backendRequestErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
     else if (
       // The backend was found, so the measurement is what took the time.
@@ -546,7 +545,7 @@ export async function runStorageCommand(
       DEADLINE_CODES.has(report.error.remoteCode ?? report.error.code)
     ) {
       errorOutput("Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.");
-    } else errorOutput(errorText(report, "measure storage"));
+    } else errorOutput(errorText(report, "measure storage", backend?.profile));
     return 2;
   }
 }

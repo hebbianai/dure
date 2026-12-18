@@ -8,7 +8,7 @@ import type { BackgroundWorkAnswer } from "./backgroundWork";
 import type { AlertActions, PushActivation } from "./pushActivation";
 import type { ServerReport } from "./census";
 import type { ServerEntry } from "./servers";
-import type { HostAccount } from "./hostAccounts";
+import type { HostAccount, ListedBoxes, RunsOn } from "./hostAccounts";
 import type { RemoteSession } from "./sessions";
 import type { SessionAccountOutcome } from "./sessionAccountWire";
 import type { ConversationEntry, ConversationImage, ConversationToolsWire } from "./conversationEntryWire";
@@ -82,7 +82,7 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
 }
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
-export interface HubProbe {
+export interface HubProbe extends ListedBoxes {
   /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
   id: string;
   box_label: string;
@@ -575,7 +575,7 @@ export interface HubLayout {
   desktop_order: string[];
 }
 
-export interface HubProbeSession extends RemoteSession {
+export interface HubProbeSession extends RemoteSession, RunsOn {
   presentation?: SessionPresentation | null;
   /**
    * The session's own hmux name. `session_name` carries the laptop's sidebar

@@ -498,7 +498,8 @@ export async function withRegisteredSshHost(
  * known_hosts file and credential, for `step`, as `withRegisteredSshHost`
  * opens a registered app host. Neither the app nor the person's known_hosts
  * is read, and of the SSH config only the HostName and Port of the alias the
- * profile may follow. No trust material is written:
+ * profile may follow. `host.request` asks the backend `host.profile` pins,
+ * as `dials.request` does. No trust material is written:
  * `host.pin()` verifies the backend now running there and rewrites only that
  * profile's backend identity, then records on the profile's Host link which
  * instance and release it reached. `host.pinned` is the identity it pins
@@ -529,6 +530,8 @@ export async function withPinnedProfileHost(
   const root = dirname(catalogPath);
   return step({
     run: dials.run,
+    request: dials.request,
+    profile,
     destination: describeSshDestination(profile.transport),
     pinned: {
       backendId: profile.expected.backendId,

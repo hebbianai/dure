@@ -198,6 +198,7 @@ function isAgentRegistrationSuccessor(
  * each of these converges on its own and neither side's record is lost. */
 const AGENT_CLIENT_FACTS = [
 	"displayName",
+	"suggestedName",
 	"runParent",
 	"managerChoice",
 	"nameSupplied",

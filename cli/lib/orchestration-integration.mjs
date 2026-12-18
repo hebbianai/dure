@@ -14,28 +14,13 @@ import {
   ORCHESTRATION_PAYLOAD_NAMES,
   readDureCliIdentity,
 } from "./orchestration-integration-bundle.mjs";
+import { PROVIDERS, targetFor } from "./orchestration-integration-target.mjs";
 import { LAUNCH_ORCHESTRATION_PROVIDERS, integrationReceiptOf, mcpRelay } from "./orchestration-launch-integration.mjs";
 export {
   orchestrationPayloadIdentity,
   validateOrchestrationPayloadIdentity,
 } from "./orchestration-integration-bundle.mjs";
 
-const PROVIDERS = Object.freeze({
-  claude: {
-    directory: ".claude",
-    skillDirectory: ["skills", "dure-orchestration"],
-    nativeConfig: "claude-json",
-    hookFile: "settings.json",
-    hookMatcher: "",
-  },
-  codex: {
-    directory: ".codex",
-    skillDirectory: ["skills", "dure-orchestration"],
-    nativeConfig: "codex-toml",
-    hookFile: "hooks.json",
-    hookMatcher: "startup|resume|clear",
-  },
-});
 /** The providers with Dure's durable inbox, installed or launch-delivered. */
 export const ORCHESTRATION_INTEGRATION_PROVIDERS = Object.freeze([...Object.keys(PROVIDERS), ...LAUNCH_ORCHESTRATION_PROVIDERS]);
 const RECEIPT = "install-receipt.json";
@@ -79,36 +64,6 @@ function selectedProviders(provider) {
   }
   if (!Object.hasOwn(PROVIDERS, provider)) throw new Error(`unsupported provider: ${provider}`);
   return [[provider, PROVIDERS[provider]]];
-}
-
-function targetFor({ provider, adapter, homeDirectory, global, installRoot, workspaceRoot }) {
-  const workspace = path.resolve(workspaceRoot ?? process.cwd());
-  const providerRoot = global
-    ? path.join(homeDirectory, adapter.directory)
-    : path.join(workspace, adapter.directory);
-  const sharedStage = installRoot !== undefined;
-  const payloadRoot = sharedStage
-    ? path.join(installRoot, "payloads", provider)
-    : path.join(providerRoot, "dure", "orchestration");
-  const stagedProviderRoot = sharedStage ? path.join(installRoot, "provider", provider) : providerRoot;
-  return {
-    adapter,
-    provider,
-    providerRoot,
-    installRoot: payloadRoot,
-    skillRoot: installRoot
-      ? path.join(stagedProviderRoot, "skills", "dure-orchestration")
-      : path.join(providerRoot, ...adapter.skillDirectory),
-    nativeConfigPath: installRoot
-      ? path.join(stagedProviderRoot, "mcp-servers.json")
-      : adapter.nativeConfig === "claude-json"
-        ? global
-          ? path.join(homeDirectory, ".claude.json")
-          : path.join(workspace, ".mcp.json")
-        : path.join(providerRoot, "config.toml"),
-    hookPath: path.join(stagedProviderRoot, installRoot ? "lifecycle-hooks.json" : adapter.hookFile),
-    staged: sharedStage,
-  };
 }
 
 /** Install receipts that can configure `provider` for a shell in

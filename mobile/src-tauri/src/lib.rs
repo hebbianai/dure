@@ -2947,6 +2947,7 @@ fn describe(
                 paste_images: entry.paste_images,
                 last_conversation: entry.last_conversation,
                 mark_read: entry.mark_read,
+                runs_on: None,
                 box_id: entry.box_id.clone(),
                 box_label: entry.box_label.clone(),
                 presentation: entry.presentation.clone(),
@@ -3002,6 +3003,7 @@ fn describe(
             .map(hub_key_asks::HubProbeKeyAsk::from)
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
+        boxes: catalog.boxes.clone(),
     }
 }
 
@@ -3043,6 +3045,7 @@ fn chat_session_row(entry: &dure_hub_protocol::agent_chat::HubChatSession) -> Hu
         paste_images: false,
         last_conversation: false,
         mark_read: entry.mark_read,
+        runs_on: entry.runs_on.clone(),
         box_id: entry.box_id.clone(),
         box_label: entry.box_label.clone(),
         presentation: entry.presentation.clone(),
@@ -3129,6 +3132,12 @@ pub struct HubProbe {
     /// The computer takes an answer to them (`ssh_key_answer`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ssh_key_answer: bool,
+    /// The account the computer reached each of its boxes as, from the
+    /// catalog's `boxes` (#2247): the screen tells by it which of the
+    /// computer's rows a full Host's own hub brings too. None from an older
+    /// computer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<dure_hub_protocol::catalog::HubBox>,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3209,6 +3218,10 @@ pub struct HubProbeSession {
     /// `MarkAgentReadV1`, #2056). False from an older computer and for a
     /// remote box's row.
     pub mark_read: bool,
+    /// For a chat-owned agent, the box it runs on when that is a server
+    /// (`HubChatSession::runs_on`): its row is on the computer itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
     pub box_id: String,
     pub box_label: String,
     /// 세션의 hmux 이름. `session.session_name` 은 노트북 사이드바 제목이 있으면
@@ -3859,6 +3872,67 @@ mod tests {
             serde_json::to_value(chat).unwrap()["failure"],
             serde_json::Value::Null
         );
+    }
+
+    /// Which account a computer reached its boxes as, and where its chat
+    /// agents run, reach the screen as it reads them (`hostAccounts.ts`). A
+    /// computer that says neither sends neither.
+    #[test]
+    fn a_computer_s_boxes_reach_the_screen() {
+        let fingerprint = format!("SHA256:{}", "A".repeat(43));
+        let mut catalog = dure_hub_protocol::HubCatalog {
+            boxes: Vec::new(),
+            held_hosts: false,
+            hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
+            sessions: Vec::new(),
+            unreachable: Vec::new(),
+            layout: None,
+            push_registration: None,
+            chat_sessions: vec![dure_hub_protocol::agent_chat::HubChatSession {
+                runs_on: None,
+                agent_id: "agent-chat".into(),
+                provider_id: "claude".into(),
+                display_title: None,
+                presentation: None,
+                box_id: "this-laptop".into(),
+                box_label: "Laptop".into(),
+                watch: true,
+                mark_read: false,
+            }],
+            ssh_key_asks: Vec::new(),
+            ssh_key_answer: false,
+        };
+        let shown = |catalog: &dure_hub_protocol::HubCatalog| {
+            let ack = dure_hub_protocol::hello::HubHelloAck {
+                hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+                device_id: "device-1".into(),
+                device_label: "phone".into(),
+                newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
+            };
+            serde_json::to_value(describe("hub-1", "Laptop", false, ack, catalog)).unwrap()
+        };
+        let older = shown(&catalog);
+        assert_eq!(older.get("boxes"), None);
+        assert_eq!(older["sessions"][0].get("runs_on"), None);
+
+        catalog.name_box(
+            "ssh:build-box".into(),
+            dure_hub_protocol::offer::HostMachine {
+                user: "dev".into(),
+                host_key_fingerprints: vec![fingerprint.clone()],
+            },
+        );
+        catalog.chat_sessions[0].runs_on = Some("ssh:build-box".into());
+        let named = shown(&catalog);
+        assert_eq!(
+            named["boxes"],
+            serde_json::json!([{
+                "box_id": "ssh:build-box",
+                "user": "dev",
+                "host_key_fingerprints": [fingerprint],
+            }])
+        );
+        assert_eq!(named["sessions"][0]["runs_on"], "ssh:build-box");
     }
 
     #[test]

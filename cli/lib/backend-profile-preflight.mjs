@@ -1,8 +1,8 @@
 import { projectBackendProfile } from "./backend-profiles.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import {
   BackendTransportError,
-  backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
 
@@ -55,7 +55,7 @@ export async function testBackendProfile(
 }
 
 export function backendProfileTestErrorReport(error, profile) {
-  const transport = backendTransportErrorReport(error, profile);
+  const transport = backendRequestErrorReport(error, profile);
   return {
     schemaVersion: 1,
     apiVersion: API_VERSION,

@@ -1,11 +1,13 @@
 //! A host that went back (`went_back.rs`): what the app decides, sends and
 //! tells.
 
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use dure_hub_client::team::TeamHost;
 use dure_team::identity::{Change, LogEntry, LogHead, PublicKey};
 
-use super::super::client::{quit, DeviceClient};
+use super::super::client::{quit, Called, Calls, DeviceClient, Signer, Watching};
 use super::super::log_host::{Asked, LogHost};
 use super::super::membership::{Reading, Why};
 use super::super::test_host::{principal, Member, Organization, OWNER};
@@ -366,6 +368,83 @@ fn a_message_signed_on_a_history_kept_beside_the_log_is_judged_on_it() {
     }
 }
 
+/// Whose call reaches the host next, by a clock of the test's own: an app's
+/// calls each take it the same time, and the app whose time is the earliest
+/// goes next. The same calls meet in the same order on any machine, however
+/// busy it is.
+struct Turns {
+    /// When each app calls next. One without a time waits for nobody.
+    next: Mutex<Vec<Option<usize>>>,
+    moved: Condvar,
+}
+
+impl Turns {
+    fn take<T>(&self, app: usize, takes: usize, call: impl FnOnce() -> T) -> T {
+        let mut next = self.next.lock().unwrap();
+        if next[app].is_none() {
+            drop(next);
+            return call();
+        }
+        let first = |next: &Vec<Option<usize>>| {
+            let times = next.iter().enumerate();
+            times.filter_map(|(nth, at)| Some(((*at)?, nth))).min()
+        };
+        next = self
+            .moved
+            .wait_while(next, |next| first(next).is_some_and(|(_, nth)| nth != app))
+            .unwrap();
+        let answered = call();
+        next[app] = next[app].map(|at| at + takes);
+        self.moved.notify_all();
+        answered
+    }
+}
+
+/// One app's calls to the host, each in its turn.
+struct InTurn {
+    host: LogHost,
+    turns: Arc<Turns>,
+    app: usize,
+    call: usize,
+}
+
+impl Calls for InTurn {
+    fn query(&self, host: &TeamHost, sign: Signer<'_>, query: &[u8]) -> Called {
+        self.turns
+            .take(self.app, self.call, || self.host.query(host, sign, query))
+    }
+
+    fn command(
+        &self,
+        host: &TeamHost,
+        client_id: &str,
+        sign: Signer<'_>,
+        command: &[u8],
+        attestation: &[u8],
+    ) -> Called {
+        self.turns.take(self.app, self.call, || {
+            self.host
+                .command(host, client_id, sign, command, attestation)
+        })
+    }
+
+    fn watch(&self, host: &TeamHost, sign: Signer<'_>, watch: &[u8]) -> Called<Box<dyn Watching>> {
+        self.host.watch(host, sign, watch)
+    }
+}
+
+/// An app that is done, or that failed, keeps no other waiting.
+struct Leaves<'a>(&'a Turns, usize);
+
+impl Drop for Leaves<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut next) = self.0.next.lock() {
+            next[self.1] = None;
+        }
+        self.0.moved.notify_all();
+    }
+}
+
 /// The lead's ruling on #1402: apps that decide at once give a host back
 /// what it lost about once each entry, not once each app. Eight apps decide
 /// in the same moment, and each sends from its own thread, beginning apart
@@ -374,34 +453,51 @@ fn a_message_signed_on_a_history_kept_beside_the_log_is_judged_on_it() {
 /// them about once.
 ///
 /// The apps here share one record and one device, so the test spreads their
-/// beginnings itself. Apps that began in the very same instant and went at
-/// the same pace would each send every entry: each asks whether the host has
-/// it before any of them gave it.
+/// beginnings itself, by its own clock ([`Turns`]): the first few send at
+/// the same time, and the later ones find nothing left to give. Apps that
+/// began in the very same instant and went at the same pace would each send
+/// every entry: each asks whether the host has it before any of them gave it.
 #[test]
 fn apps_that_decide_at_once_give_a_host_back_its_entries_about_once() {
     const APPS: usize = 8;
     const LOST: usize = 10;
+    /// How far apart the apps begin and how long one call takes, by the
+    /// test's clock. An app alone needs two calls an entry: 60 in all.
+    const APART: usize = 20;
+    const CALL: usize = 3;
     let mut organization = Organization::new();
     let_in(&mut organization, LOST);
     let kept = organization.member.kept.clone();
     let host = LogHost::new(organization.id(), &organization.log, 50);
     on(&organization.member, &host).follow(&kept).unwrap();
     host.put_back(&organization.log[..2]);
+    let turns = Arc::new(Turns {
+        next: Mutex::new(vec![None; APPS]),
+        moved: Condvar::new(),
+    });
     let apps: Vec<DeviceClient> = (0..APPS)
-        .map(|_| {
+        .map(|app| {
             quit(&organization.member.organizations);
-            let app = on(&organization.member, &host);
+            let calls = InTurn {
+                host: host.clone(),
+                turns: Arc::clone(&turns),
+                app,
+                call: CALL,
+            };
+            let organizations = organization.member.organizations.clone();
+            let app = DeviceClient::with_calls(organizations, Box::new(calls));
             app.follow(&kept).unwrap();
             app
         })
         .collect();
     host.changes();
 
+    *turns.next.lock().unwrap() = (0..APPS).map(|app| Some(APART * app)).collect();
     std::thread::scope(|scope| {
         for (nth, app) in apps.iter().enumerate() {
-            let kept = &kept;
+            let (kept, turns) = (&kept, &turns);
             scope.spawn(move || {
-                std::thread::sleep(Duration::from_millis(40) * nth as u32);
+                let _leaves = Leaves(turns, nth);
                 loop {
                     match app.send_back(kept, later()) {
                         Ok(SendBack::Done) => break,

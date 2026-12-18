@@ -405,6 +405,7 @@ describe("persisted app field convergence policies", () => {
 				},
 				managerChoice: { agentId: "agent-lead" },
 				nameSupplied: true,
+				suggestedName: "Fix the login",
 			} satisfies Partial<Agent>;
 			const recorded: Agent = { ...before, ...facts };
 			const successor = rehosted(before);

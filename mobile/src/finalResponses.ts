@@ -122,7 +122,9 @@ export function createFinalResponseReader(options: {
 				entry.answered = observed;
 				const before = entry.line;
 				if (answer) {
-					entry.cursor = answer.cursor;
+					// Read there, if the agent is still that computer's card.
+					entry.cursor =
+						entry.card.source.hubId === source.hubId ? answer.cursor : undefined;
 					entry.line = answer.text ? answerLine(answer.text) : undefined;
 				}
 				fillPlaces();
@@ -157,7 +159,11 @@ export function createFinalResponseReader(options: {
 					card.source.session.terminal_epoch,
 				]);
 				const known = entries.get(card.key);
-				return known ? Object.assign(known, { card, observed }) : { card, observed, reading: false };
+				if (!known) return { card, observed, reading: false };
+				// Another computer lists the agent now: its answer stays, and
+				// where that computer was read to says nothing to this one.
+				if (known.card.source.hubId !== card.source.hubId) known.cursor = undefined;
+				return Object.assign(known, { card, observed });
 			});
 			entries.clear();
 			for (const entry of listed) entries.set(entry.card.key, entry);

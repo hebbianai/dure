@@ -2471,7 +2471,7 @@ describe("Chat Agents", () => {
     expect(report.recovery.relaunched).toBeUndefined();
     expect(runsCommandExitCode(report)).toBe(2);
     const text = formatRunsCommand(report);
-    expect(text).toContain("This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on the backend's host");
+    expect(text).toContain("This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on that host");
     expect(text).not.toContain("nothing was restarted.\n");
     expect(text).toContain(`Retry after checking status: dure runs resume ${f.entry.name} --confirm-restart`);
   });
