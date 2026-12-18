@@ -105,7 +105,8 @@ the doctor and `pnpm app:windows:verify` with a prepared supply; the Hmux test
 guardian does not run there. The
 [Windows desktop workflow](../../.github/workflows/windows-desktop.yml) and the
 Linux package workflow build the app on hosted runners and start it, and you
-can start them on your fork.
+can start them on your fork. The Windows one also opens a local terminal and
+runs a command in it (`windows-desktop-terminal-smoke.mjs`).
 
 In the pull request, list each smoke you ran with its host, commit and final
 lines of output, and the workflow runs you started. Name the smokes the change

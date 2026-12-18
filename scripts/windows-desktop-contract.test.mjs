@@ -315,4 +315,22 @@ describe("Windows desktop build gate", () => {
       ),
     ).toBe(true);
   });
+
+  // The step skips itself where its script is missing, for builds of commits
+  // from before it. On this commit, a script that moved would skip it unseen.
+  test("opens a terminal in the installed app between its launch and its uninstall", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const names = steps.map((step) => step.name);
+    const step = steps.find(
+      ({ name }) => name === "Open a local terminal and run a command in it",
+    );
+    const script = "scripts/qa/windows-desktop-terminal-smoke.mjs";
+
+    expect(step.run).toContain(script);
+    expect(step.if).toContain(`hashFiles('${script}')`);
+    expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
+    const at = names.indexOf(step.name);
+    expect(names[at - 1]).toBe("Install and cold-launch the packaged app");
+    expect(names[at + 1]).toBe("Stop the smoke app and uninstall it");
+  });
 });
