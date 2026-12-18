@@ -830,6 +830,7 @@ struct ServiceState {
     request_slots: Arc<Semaphore>,
     subscription_slots: Arc<Semaphore>,
     connection_slots: Arc<Semaphore>,
+    storage_inspection: storage_api::InspectionWalk,
     shutdown: Notify,
 }
 

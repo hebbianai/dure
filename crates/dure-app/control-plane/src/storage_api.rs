@@ -24,7 +24,7 @@ use dure_git_checkout::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::project_catalog::{ProjectAuthority, ProjectCatalog, ProjectProjection};
@@ -38,11 +38,29 @@ const SCHEMA_VERSION: u16 = 1;
 /// sends one at a time and reports each as it returns.
 const MAX_RECLAIM_BATCH: usize = 4;
 
-/// One inspection walk per backend at a time. A later request waits this long
-/// for it, then is told the backend is busy rather than holding a request
-/// slot behind a walk that may be stuck on a slow mount.
-static INSPECTION_WALKS: Semaphore = Semaphore::const_new(1);
+/// A request waits this long for the inspection before it, then is told the
+/// backend is busy rather than holding a request slot behind a walk that may be
+/// stuck on a slow mount.
 const WALK_WAIT: Duration = Duration::from_secs(2);
+
+/// A backend's one inspection walk at a time.
+pub(crate) struct InspectionWalk(Arc<Semaphore>);
+
+impl Default for InspectionWalk {
+    fn default() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+}
+
+impl InspectionWalk {
+    /// The turn to walk, or `None` while another inspection keeps it.
+    async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+        tokio::time::timeout(WALK_WAIT, Arc::clone(&self.0).acquire_owned())
+            .await
+            .ok()?
+            .ok()
+    }
+}
 
 /// Agents named for one worktree; `more` counts the other holders.
 const MAX_HOLDERS: usize = 8;
@@ -178,14 +196,15 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
         .map(|project| (project.projection().clone(), project.root().to_path_buf()))
         .collect();
     let protected = protected_roots(&catalog);
-    let walk = match tokio::time::timeout(WALK_WAIT, INSPECTION_WALKS.acquire()).await {
-        Ok(Ok(walk)) => walk,
-        _ => return Err("storage_busy: another storage scan is running".into()),
-    };
+    let walk = state
+        .storage_inspection
+        .turn()
+        .await
+        .ok_or("storage_busy: another storage scan is running")?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _cancel_on_drop = CancelOnDrop(Arc::clone(&cancel));
-    // The permit goes with the walk, so a walk still stopping after its
-    // request was dropped keeps the next one waiting.
+    // The turn goes with the walk, so a walk still stopping after its request
+    // was dropped keeps the next one waiting.
     let mut repositories = tokio::task::spawn_blocking(move || {
         let _walk = walk;
         inspect_repositories(located, &protected, || {
@@ -335,6 +354,16 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         drop(CancelOnDrop(Arc::clone(&cancel)));
         assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_backend_inspects_one_at_a_time_and_waits_for_no_other_backend() {
+        let walks = InspectionWalk::default();
+        let walking = walks.turn().await.expect("nothing walks yet");
+        assert!(walks.turn().await.is_none(), "the walk before it goes on");
+        assert!(InspectionWalk::default().turn().await.is_some());
+        drop(walking);
+        assert!(walks.turn().await.is_some());
     }
 
     #[test]
