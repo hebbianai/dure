@@ -38,6 +38,19 @@ const LOG_LEVEL: &str = "LogLevel=DEBUG1";
 /// resolves it.
 const NEXT_HOP: &str = "[%h]:%p";
 
+fn log_name(at: usize) -> String {
+    format!("hop-{at}.log")
+}
+
+fn config_name(at: usize) -> String {
+    format!("hop-{at}.conf")
+}
+
+/// Every name a chain gives a file in its route's folder.
+pub(super) fn file_names() -> impl Iterator<Item = String> {
+    (0..MAX_HOPS).flat_map(|at| [log_name(at), config_name(at)])
+}
+
 /// Every hop of the `ProxyJump` list `listed`, whose tokens are expanded, in
 /// the order they are taken.
 pub(super) fn every_hop(
@@ -84,11 +97,9 @@ pub(super) fn command(
     let mut logs = Vec::with_capacity(hops.len());
     let mut before = None;
     let mut arguments = |at: usize, hop: &JumpHost, before: Option<&str>, target: &str| {
-        let log = profile.path(&format!("hop-{at}.log"));
+        let log = profile.path(&log_name(at));
         let config = match before {
-            Some(command) => {
-                profile.through(&format!("hop-{at}.conf"), command, &hop.tied_options)?
-            }
+            Some(command) => profile.through(&config_name(at), command, &hop.tied_options)?,
             None => profile.config().to_path_buf(),
         };
         let arguments = hop_arguments(&config, &log, hop, target);
@@ -158,7 +169,7 @@ fn proxy_command(program: &Path, arguments: &[OsString]) -> Result<String, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route::OpenSsh;
+    use crate::route::{OpenSsh, RouteFolders};
 
     fn arguments(hop: &str) -> Vec<String> {
         hop_arguments(
@@ -268,6 +279,24 @@ mod tests {
         );
         let names: Vec<&str> = logs.iter().map(|log| log.name.as_str()).collect();
         assert_eq!(names, ["first", "ops@second", "[fd00::1]:2200"]);
+
+        // A program that removes left folders knows this one, and all in it.
+        let folders = RouteFolders::of_this_account();
+        let folder = profile.config().parent().unwrap();
+        assert_eq!(folder.parent(), Some(folders.parent.as_path()));
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let random = name.strip_prefix(folders.prefix).unwrap();
+        assert!(random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        let held = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .chain(logs.iter().map(|log| {
+                let name = log.path.file_name().unwrap();
+                name.to_str().unwrap().to_string()
+            }));
+        for file in held {
+            assert!(folders.files.contains(&file), "{file}");
+        }
     }
 
     #[test]

@@ -64,7 +64,9 @@ const SYSTEM_CONFIG: &str = "/etc/ssh/ssh_config";
 /// the OS bounds no socket pair. A `ProxyCommand` reads no profile.
 ///
 /// It is kept in a folder only its owner reads, with what each hop of a chain
-/// adds to it and logs (`chain`). The folder goes with the route.
+/// adds to it and logs (`chain`): accounts and addresses among them. The folder
+/// goes with the route, and [`RouteFolders`] says how to find one whose process
+/// ended first.
 #[derive(Debug)]
 pub(super) struct Profile {
     folder: TempDir,
@@ -76,11 +78,11 @@ impl Profile {
     pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
         let text = profile_text(&openssh.user_config, Path::new(SYSTEM_CONFIG))?;
         let folder = tempfile::Builder::new()
-            .prefix("hmux-ssh-route-")
+            .prefix(FOLDER_PREFIX)
             .permissions(Permissions::from_mode(0o700))
             .tempdir()
             .map_err(unwritten)?;
-        let config = folder.path().join("config");
+        let config = folder.path().join(CONFIG_NAME);
         write_private(&config, &text)?;
         Ok(Self {
             folder,
@@ -120,6 +122,38 @@ impl Profile {
         text.push_str(&self.text);
         write_private(&path, &text)?;
         Ok(path)
+    }
+}
+
+const FOLDER_PREFIX: &str = "hmux-ssh-route-";
+const CONFIG_NAME: &str = "config";
+
+/// The folders this computer's routes are kept in while they run, for a
+/// program to remove those that a process which ended first left.
+pub struct RouteFolders {
+    /// Where they are made.
+    pub parent: PathBuf,
+    /// What their names start with, before the random end.
+    pub prefix: &'static str,
+    /// Every file name one can hold.
+    pub files: Vec<String>,
+    /// How long after its last change one is needed. `ssh` reads what is in it
+    /// before it logs in, and the logs are read only until the server answers,
+    /// so none is needed a day later, also where its route still runs.
+    pub needed_for: Duration,
+}
+
+impl RouteFolders {
+    #[must_use]
+    pub fn of_this_account() -> Self {
+        Self {
+            parent: tempfile::env::temp_dir(),
+            prefix: FOLDER_PREFIX,
+            files: std::iter::once(CONFIG_NAME.to_string())
+                .chain(chain::file_names())
+                .collect(),
+            needed_for: Duration::from_secs(24 * 60 * 60),
+        }
     }
 }
 

@@ -409,6 +409,20 @@ fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
     Err(format!("connect {host}:{port}: {failure}"))
 }
 
+/// Removes the folders that routes of a process which ended first left, and
+/// returns how many. This app's own go with it ([`hmux_ssh_transport::end_routes`]).
+#[cfg(not(windows))]
+pub(crate) fn remove_left_route_folders() -> usize {
+    let folders = hmux_ssh_transport::RouteFolders::of_this_account();
+    let files: Vec<&str> = folders.files.iter().map(String::as_str).collect();
+    dure_private_files::LeftFolders {
+        prefix: folders.prefix,
+        files: &files,
+        unchanged_for: folders.needed_for,
+    }
+    .remove_from(&folders.parent)
+}
+
 /// The Host an alias is looked up for, as it is saved.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

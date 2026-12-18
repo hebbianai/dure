@@ -105,6 +105,7 @@ pub(crate) fn execute(args: SshRouteStdioArgs) -> Result<(), Box<dyn Error>> {
     if !args.report.is_absolute() {
         return Err("ssh-route-stdio needs an absolute --report path".into());
     }
+    crate::left_routes::remove_in_background();
     let watch = ClientWatch::start();
     match carry(&args, &watch) {
         Ok(()) => Ok(()),

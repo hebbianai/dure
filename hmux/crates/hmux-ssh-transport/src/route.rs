@@ -77,7 +77,7 @@ pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 #[cfg(unix)]
 use proxy::PendingProxy;
 #[cfg(unix)]
-pub use proxy::{ProxyStream, RouteProcess, end_routes};
+pub use proxy::{ProxyStream, RouteFolders, RouteProcess, end_routes};
 pub(crate) use rejected::keep_rejected;
 pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_keys_to};
 pub use resolve::{JumpHost, PrintedConfig};

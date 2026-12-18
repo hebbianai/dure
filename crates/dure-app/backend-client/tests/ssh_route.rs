@@ -807,7 +807,8 @@ fn built_hmux() -> PathBuf {
 /// Through the real `hmux ssh-route-stdio`, a profile whose Host sits behind
 /// a jump host reaches its backend: `other_machine` is the jump host, trusted
 /// in the person's own known_hosts, and the backend's machine is pinned by the
-/// profile alone. Both log the client in, the jump host first.
+/// profile alone. Both log the client in, the jump host first. Where the jump
+/// host stops the route, the error names it.
 #[test]
 #[ignore = "needs the hmux binary built into the same target folder"]
 fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
@@ -874,6 +875,33 @@ fn a_profile_behind_a_jump_host_reaches_its_backend_through_hmux() {
         lab.exchange_through(&root, "behind", Some(&hmux)),
         Err("backend_transport_jump_host_untrusted".to_string())
     );
+    let stopped_at = |failure: &str| {
+        let stopped = lab.on_connection_through(&root, "behind", Some(&hmux), async |connection| {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let error = connection.exchange(b"{}\n", deadline).await.unwrap_err();
+            Ok((error.code, error.details.unwrap()["jumpHost"].clone()))
+        });
+        let (code, jump_host) = stopped.unwrap();
+        assert_eq!(
+            jump_host,
+            json!({ "name": "jumpbox", "failure": failure }),
+            "{code}"
+        );
+        code
+    };
+    assert_eq!(
+        stopped_at("untrusted"),
+        "backend_transport_jump_host_untrusted"
+    );
+    let write_jump_key = |key: &str| {
+        std::fs::write(&jump_known_hosts, format!("jump-trust {key}\n")).unwrap();
+    };
+    write_jump_key(&lab.machine.host_key);
+    assert_eq!(stopped_at("hostKey"), "backend_transport_ssh_route_failed");
+    // The route gives up before the profile's own ssh does, and can say so.
+    write_jump_key(&lab.other_machine.host_key);
+    lab.other_machine.freeze();
+    assert_eq!(stopped_at("timedOut"), "backend_transport_ssh_route_failed");
     assert_eq!(lab.backend.connections.load(Ordering::SeqCst), 1);
 }
 

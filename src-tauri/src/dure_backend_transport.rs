@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::ssh::route::remove_left_route_folders;
 use dure_app::{
     is_durable_agent_observation, AgentInputOriginV1, AGENT_PERSON_INPUT_CAPABILITY_V1,
 };
@@ -36,12 +37,13 @@ use tauri::State;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
-/// Removes the temporary SSH folders earlier runs left, off the main thread,
+/// Removes the temporary SSH folders earlier runs left, of backend connections
+/// and of routes through jump hosts, off the main thread,
 /// and says how many there were.
 pub(crate) fn remove_left_ssh_folders_in_background() {
     let spawned = std::thread::Builder::new()
         .name("ssh-folders".into())
-        .spawn(|| match remove_left_ssh_folders() {
+        .spawn(|| match remove_left_ssh_folders() + remove_left_route_folders() {
             0 => {}
             count => eprintln!("[backend] removed {count} temporary SSH folders earlier runs left"),
         });

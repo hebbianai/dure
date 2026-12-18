@@ -2624,6 +2624,8 @@ pub fn run() {
             // The process ends without dropping the backend connections it
             // was still opening.
             dure_backend_transport::remove_held_ssh_folders();
+            // Nor the routes of its connections through jump hosts.
+            hmux_ssh_transport::end_routes();
         }
         #[cfg(target_os = "macos")]
         if matches!(event, tauri::RunEvent::Reopen { .. }) {
