@@ -187,6 +187,16 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    /// Lets go of this runtime's providers before the backend ends, leaving
+    /// them running for the next backend, until `deadline` (#2467). Those it
+    /// doesn't let go of end with the process, as before.
+    fn detach_for_shutdown(
+        &self,
+        _deadline: tokio::time::Instant,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(async {})
+    }
+
     /// Authoritative availability for new Chat sessions. Exact lifecycle
     /// operations remain available when this refuses a new session.
     fn new_session_availability(&self) -> Result<(), StructuredProviderRuntimeErrorV1> {
@@ -326,6 +336,17 @@ pub(crate) struct StructuredProviderRuntimeRegistry {
 }
 
 impl StructuredProviderRuntimeRegistry {
+    /// Lets go of every runtime's providers before the backend ends, all at
+    /// once, until `deadline`.
+    pub(crate) async fn detach_for_shutdown(&self, deadline: tokio::time::Instant) {
+        futures_util::future::join_all(
+            self.runtimes
+                .values()
+                .map(|runtime| runtime.detach_for_shutdown(deadline)),
+        )
+        .await;
+    }
+
     pub(crate) fn register(
         &mut self,
         provider_id: ProviderIdV1,

@@ -763,9 +763,14 @@ where
             let Some(runtime) = active.take() else {
                 return;
             };
-            let stopped = stop_exact(&configuration, &runtime.descriptor)
-                .await
-                .is_ok();
+            // A connection this backend let go of leaves its provider
+            // running for the next backend, files and all, as a backend's
+            // end always did.
+            let detached = bridge.detached();
+            let stopped = !detached
+                && stop_exact(&configuration, &runtime.descriptor)
+                    .await
+                    .is_ok();
             let _ = runtime_registry.retire(&binding.interaction_session_id, &binding.runtime);
             if stopped {
                 cleanup_runtime_files(&runtime.files);
@@ -780,8 +785,53 @@ where
                 slots.remove(&binding.interaction_session_id);
             }
             drop(slots);
-            let _ = conversation_service.invalidate_runtime(&binding).await;
+            if !detached {
+                let _ = conversation_service.invalidate_runtime(&binding).await;
+            }
         });
+    }
+
+    /// Lets go of every attached provider before this backend ends
+    /// (#2467). Each connection that can closes as a backend that goes
+    /// away, all at once, and what reached this backend is stored first;
+    /// the providers run on for the next backend. A runtime that an
+    /// operation holds, or that is still storing at `deadline`, ends with
+    /// the process as before. Each one that leaves messages unstored says
+    /// how many.
+    pub(crate) async fn detach_for_shutdown(&self, deadline: tokio::time::Instant) {
+        let slots: Vec<RuntimeSlot> = self.slots.lock().await.values().cloned().collect();
+        let attached = slots
+            .iter()
+            .filter_map(|slot| {
+                let active = slot.try_lock().ok()?;
+                let runtime = active.as_ref()?;
+                Some((
+                    runtime.binding.interaction_session_id.clone(),
+                    Arc::clone(&runtime.bridge),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let mut detaching = attached
+            .iter()
+            .filter_map(|(_, bridge)| bridge.detach())
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        let _ = tokio::time::timeout_at(deadline, async {
+            while futures_util::StreamExt::next(&mut detaching)
+                .await
+                .is_some()
+            {}
+        })
+        .await;
+        drop(detaching);
+        for (session, bridge) in &attached {
+            let unhandled = bridge.unhandled();
+            if unhandled > 0 {
+                eprintln!(
+                    "dure-control-plane: Chat {} ended with {unhandled} incoming messages unstored",
+                    session.as_str(),
+                );
+            }
+        }
     }
 
     async fn rotate_failed_binding(

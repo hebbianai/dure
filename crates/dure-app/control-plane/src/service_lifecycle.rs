@@ -146,8 +146,12 @@ pub fn activate_staged(
     })
 }
 
+/// How long a backend that is told to go waits for its Chat providers'
+/// connections to let go. A handover waits 10 s for the generation lock.
+const SHUTDOWN_DETACH_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct BoundSocket {
-    listener: UnixListener,
+    listener: Option<UnixListener>,
     path: Option<PathBuf>,
 }
 
@@ -161,7 +165,7 @@ impl BoundSocket {
         }
         let listener = UnixListener::bind(&path)?;
         let socket = Self {
-            listener,
+            listener: Some(listener),
             path: Some(path),
         };
         fs::set_permissions(socket.path(), fs::Permissions::from_mode(0o600))?;
@@ -169,7 +173,17 @@ impl BoundSocket {
     }
 
     fn listener(&self) -> &UnixListener {
-        &self.listener
+        self.listener
+            .as_ref()
+            .expect("bound control-plane socket listens while serving")
+    }
+
+    /// Stops listening and removes the socket's path, so a client finds no
+    /// backend here at once rather than waiting for this one's end. A path
+    /// that can't go yet stays for [`Self::cleanup`].
+    fn close(&mut self) {
+        self.listener = None;
+        let _ = self.cleanup();
     }
 
     fn path(&self) -> &Path {
@@ -380,6 +394,9 @@ impl PreparedControlPlane {
                 () = state.shutdown.notified() => break,
             }
         }
+        // Requests stop first. A request under way ends as before, with its
+        // connection.
+        runtime.socket.close();
         connections.abort_all();
         while connections.join_next().await.is_some() {}
         background_tasks.abort_all();
@@ -393,6 +410,15 @@ impl PreparedControlPlane {
         let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.credential_profiles.sign_ins().shutdown().await;
+        // A backend told to go lets go of its Chat providers last, before its
+        // store closes and its generation lock goes: what reached it is
+        // stored, and the providers run on for the next backend, which can't
+        // attach them before this one is gone (#2467). A signal ends the
+        // process without coming here.
+        state
+            .structured_runtimes
+            .detach_for_shutdown(tokio::time::Instant::now() + SHUTDOWN_DETACH_LIMIT)
+            .await;
         state.store.close().await;
 
         runtime.socket.cleanup()?;

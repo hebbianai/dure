@@ -560,6 +560,247 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
     );
 }
 
+/// What a test's fake Codex app-server does with this backend's Close: let
+/// go of the connection, as the connection driver does, hold it open, or
+/// break the connection at once, before any Close.
+#[derive(Clone, Copy)]
+enum Peer {
+    LetsGo,
+    Holds,
+    Breaks,
+}
+
+struct DetachFixture {
+    _root: TempDir,
+    executable: PathBuf,
+    manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
+    conversation_service: Arc<AgentConversationService<SqliteDomainStore>>,
+    runtimes: Vec<(
+        RuntimeSlot,
+        Arc<CodexTimelineBridge<SqliteDomainStore>>,
+        RuntimeFiles,
+    )>,
+}
+
+/// A Codex manager with one attached runtime per peer, its files in place.
+/// The stop broker records each call beside `executable`, and refuses.
+async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
+    let root = tempfile::Builder::new()
+        .prefix("dcr-detach-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let discovery_root = root.path().join("discovery");
+    let state_root = root.path().join("state");
+    let credential_home = root.path().join("credentials");
+    owner_directory(&discovery_root);
+    owner_directory(&state_root);
+    owner_directory(&credential_home);
+    let executable = root.path().join("fixture-executable");
+    write_fixture_executable(
+        &executable,
+        "#!/bin/sh\necho \"$2\" >>\"$0.calls\"\nexit 64\n",
+    );
+    let store = Arc::new(
+        SqliteDomainStore::open(root.path().join("domain.sqlite"))
+            .await
+            .unwrap(),
+    );
+    seed(&store, root.path(), peers.len()).await;
+    let conversation_service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    let manager = ManagedStructuredRuntimeManager::new(
+        ManagedStructuredRuntimeConfiguration::new(
+            "generation-1",
+            ManagedProviderExecutable::new(ManagedProviderKind::Codex, Some(executable.clone())),
+            executable.clone(),
+            executable.clone(),
+            discovery_root,
+            state_root.clone(),
+            state_root,
+        )
+        .unwrap(),
+        Arc::new(ProviderCredentialProfileRegistry::new(
+            credential_home,
+            Arc::clone(&store),
+        )),
+        Arc::clone(&conversation_service),
+        Arc::new(AgentConversationRuntimeRegistry::default()),
+        Arc::clone(&store),
+    );
+    let mut runtimes = Vec::new();
+    for (index, peer) in peers.iter().copied().enumerate() {
+        let agent = store
+            .agent(&AgentIdV1::new(format!("agent-codex-scale-{index}")).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = StructuredProviderOpenRequestV1 {
+            agent_id: agent.agent_id.clone(),
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            provider_conversation_ref: Some(format!("thread-{index}")),
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+        };
+        let binding = initial_binding(&agent, &request, "generation-1").unwrap();
+        conversation_service.create(&binding).await.unwrap();
+        let socket_path = root.path().join(format!("bridge-{index}.sock"));
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            if matches!(peer, Peer::Breaks) {
+                return;
+            }
+            while let Some(Ok(message)) = futures_util::StreamExt::next(&mut socket).await {
+                if message.is_close() {
+                    if matches!(peer, Peer::Holds) {
+                        // Neither reads again, which would answer the Close,
+                        // nor lets go.
+                        std::future::pending::<()>().await;
+                    }
+                    return;
+                }
+            }
+        });
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        let bridge = Arc::new(
+            CodexTimelineBridge::new(
+                binding.clone(),
+                client,
+                format!("thread-{index}"),
+                None,
+                settings.clone(),
+                Arc::clone(&conversation_service),
+            )
+            .await
+            .unwrap(),
+        );
+        let files = runtime_files(&manager.configuration, &binding).unwrap();
+        fs::create_dir_all(&files.directory).unwrap();
+        let slot = Arc::new(Mutex::new(Some(ActiveManagedRuntime {
+            binding: binding.clone(),
+            cwd: exact_directory(&root.path().join(format!("workspace-{index}"))).unwrap(),
+            descriptor: live_descriptor(&format!("session-{index}"), agent.workspace_id.as_str()),
+            files: files.clone(),
+            settings,
+            bridge: bridge.clone(),
+        })));
+        manager
+            .slots
+            .lock()
+            .await
+            .insert(binding.interaction_session_id.clone(), Arc::clone(&slot));
+        manager.watch_connection(
+            Arc::clone(&slot),
+            binding,
+            bridge.clone(),
+            bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+                early: Vec::new(),
+                incoming,
+            }),
+        );
+        runtimes.push((slot, bridge, files));
+    }
+    DetachFixture {
+        _root: root,
+        executable,
+        manager,
+        conversation_service,
+        runtimes,
+    }
+}
+
+/// Waits up to 3 s for `slot` to hold no runtime.
+async fn released(slot: &RuntimeSlot) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while slot.lock().await.is_some() {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    true
+}
+
+/// A backend that is told to go lets go of its Chat providers (#2467): the
+/// connection closes as the connection driver expects of a backend that
+/// leaves, and the provider runs on for the next backend, its files in
+/// place and its conversation not invalidated. Before, the backend's end
+/// cut the connection, and what had reached it unstored was lost.
+#[tokio::test]
+async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
+    let fixture = detach_fixture(&[Peer::LetsGo]).await;
+    let (slot, bridge, files) = &fixture.runtimes[0];
+    let mut notifications = fixture.conversation_service.subscribe();
+
+    timeout(
+        Duration::from_secs(5),
+        fixture
+            .manager
+            .detach_for_shutdown(tokio::time::Instant::now() + Duration::from_secs(3)),
+    )
+    .await
+    .expect("letting go of a provider that lets go is quick");
+
+    assert!(bridge.detached());
+    assert!(released(slot).await);
+    assert!(
+        !fixture.executable.with_extension("calls").exists(),
+        "a provider this backend let go of must not be stopped"
+    );
+    assert!(
+        files.directory.exists(),
+        "its files stay for the next backend"
+    );
+    assert!(notifications.try_recv().is_err());
+}
+
+/// A connection that breaks by itself as the backend goes is handled as
+/// before: the provider is stopped and the conversation invalidated.
+#[tokio::test]
+async fn a_connection_that_breaks_as_the_backend_goes_is_handled_as_before() {
+    let fixture = detach_fixture(&[Peer::Breaks]).await;
+    let (slot, bridge, _) = &fixture.runtimes[0];
+
+    fixture
+        .manager
+        .detach_for_shutdown(tokio::time::Instant::now() + Duration::from_secs(3))
+        .await;
+
+    assert!(released(slot).await);
+    assert!(!bridge.detached());
+    assert!(
+        fs::read_to_string(fixture.executable.with_extension("calls"))
+            .is_ok_and(|calls| !calls.is_empty()),
+        "a broken connection's provider is stopped"
+    );
+}
+
+/// One provider that never lets go holds up no other: at the limit the
+/// backend goes on to its end, and the provider that let go in time runs
+/// on.
+#[tokio::test]
+async fn a_provider_that_never_lets_go_holds_up_no_other_past_the_limit() {
+    let fixture = detach_fixture(&[Peer::Holds, Peer::LetsGo]).await;
+    let started = std::time::Instant::now();
+
+    fixture
+        .manager
+        .detach_for_shutdown(tokio::time::Instant::now() + Duration::from_millis(500))
+        .await;
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(500) && elapsed < Duration::from_secs(2),
+        "{elapsed:?}"
+    );
+    assert!(!fixture.runtimes[0].1.detached());
+    assert!(fixture.runtimes[1].1.detached());
+    assert!(released(&fixture.runtimes[1].0).await);
+    assert!(!fixture.executable.with_extension("calls").exists());
+}
+
 /// A Chat runtime's provider reaches the orchestration tools with the
 /// `HMUX_*` identity of the Session it runs in. The manager names only that
 /// exact live generation as its own; any other generation, and a slot that is
