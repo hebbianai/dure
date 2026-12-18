@@ -543,7 +543,10 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         Arc::clone(&slot),
         binding.clone(),
         bridge.clone(),
-        bridge.spawn(incoming),
+        bridge.spawn(crate::json_rpc_socket_client::HandedOverIncoming {
+            early: Vec::new(),
+            incoming,
+        }),
     );
 
     timeout(Duration::from_secs(3), notifications.recv())

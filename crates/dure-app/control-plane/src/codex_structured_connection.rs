@@ -6,7 +6,7 @@ use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
 use crate::codex_timeline_bridge::CodexTimelineBridge;
-use crate::json_rpc_socket_client::JsonRpcSocketClient;
+use crate::json_rpc_socket_client::{JsonRpcSocketClient, MAX_MESSAGE_BYTES};
 use crate::managed_provider_connection::{AttachedProviderConnection, ManagedProviderConnection};
 use crate::managed_structured_runtime::{conflict, error, launch_failed, safe_token, unavailable};
 use crate::provider_credential_profile::provider_state_directory;
@@ -15,6 +15,10 @@ use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1 as ErrorKind, StructuredProviderRuntimeErrorV1 as Error,
 };
 use dure_app::{AgentIdV1, AgentInteractionBindingV1, AgentTimelineStore};
+
+/// The most an attach holds of what arrives before its replies: four of the
+/// largest messages a connection accepts.
+const MAX_ATTACH_INCOMING_BYTES: usize = 4 * MAX_MESSAGE_BYTES;
 
 #[derive(serde::Deserialize)]
 struct InstructionConfiguration {
@@ -61,137 +65,172 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
         .await
         .map_err(|_| launch_failed())?;
-    let initialized = client
-        .initialize_codex()
-        .await
-        .map_err(|_| launch_failed())?;
-    let driver_thread_attach = supports_thread_attach(&initialized);
-    if expected_codex_home.as_ref().is_some_and(|expected| {
-        initialized
-            .get("codexHome")
-            .and_then(serde_json::Value::as_str)
-            .map(Path::new)
-            != Some(*expected)
-    }) {
-        return Err(error(
-            ErrorKind::CredentialStale,
-            "codex_app_server_credential_stale",
-        ));
-    }
-    let account = client
-        .request("account/read", serde_json::json!({ "refreshToken": false }))
-        .await
-        .map_err(|_| launch_failed())?;
-    if !dure_provider_adapter::codex_account_confirmed(&account) {
-        return Err(error(
-            ErrorKind::CredentialUnavailable,
-            "codex_app_server_credential_unavailable",
-        ));
-    }
-    let configuration = client
-        .request(
-            "config/read",
-            serde_json::json!({ "cwd": cwd, "includeLayers": false }),
-        )
-        .await
-        .map_err(|_| launch_failed())?;
-    let configuration: InstructionConfiguration =
-        serde_json::from_value(configuration).map_err(|_| launch_failed())?;
-    let context = crate::agent_goal::tool_instructions(&binding.agent_id);
-    let instructions = match configuration.config.developer_instructions {
-        Some(existing) => format!("{existing}\n\n{context}"),
-        None => context,
-    };
-    let (thread_method, mut thread_params) = match binding.provider_conversation_ref.as_deref() {
-        Some(thread_id) => (
-            "thread/resume",
-            settings.thread_resume_params(thread_id, cwd),
-        ),
-        None => ("thread/start", settings.thread_start_params(cwd)),
-    };
-    thread_params["developerInstructions"] = serde_json::Value::String(instructions);
-    let orchestration_home = conversation_service.backend_home().filter(|_| {
-        configuration
-            .config
-            .mcp_servers
-            .get("dure-orchestration")
-            .and_then(|server| server.get("command"))
-            .and_then(serde_json::Value::as_str)
-            .is_some()
-    });
-    thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
-    let response = if driver_thread_attach {
-        client
+    // What arrives before the replies, as a busy turn's notifications and
+    // those the connection driver kept while no backend was attached, is
+    // taken out while the attach waits: a full incoming channel stops the
+    // client reading, so the replies would never come (#2501). The bridge
+    // handles it first, in order, once it runs.
+    let early = incoming.collect_early(&client, MAX_ATTACH_INCOMING_BYTES);
+    let opened = async {
+        let initialized = client
+            .initialize_codex()
+            .await
+            .map_err(|_| launch_failed())?;
+        let driver_thread_attach = supports_thread_attach(&initialized);
+        if expected_codex_home.as_ref().is_some_and(|expected| {
+            initialized
+                .get("codexHome")
+                .and_then(serde_json::Value::as_str)
+                .map(Path::new)
+                != Some(*expected)
+        }) {
+            return Err(error(
+                ErrorKind::CredentialStale,
+                "codex_app_server_credential_stale",
+            ));
+        }
+        let account = client
+            .request("account/read", serde_json::json!({ "refreshToken": false }))
+            .await
+            .map_err(|_| launch_failed())?;
+        if !dure_provider_adapter::codex_account_confirmed(&account) {
+            return Err(error(
+                ErrorKind::CredentialUnavailable,
+                "codex_app_server_credential_unavailable",
+            ));
+        }
+        let configuration = client
             .request(
-                THREAD_ATTACH_METHOD,
-                thread_attach_params(thread_method, thread_params),
+                "config/read",
+                serde_json::json!({ "cwd": cwd, "includeLayers": false }),
             )
             .await
-    } else {
-        client.request(thread_method, thread_params).await
+            .map_err(|_| launch_failed())?;
+        let configuration: InstructionConfiguration =
+            serde_json::from_value(configuration).map_err(|_| launch_failed())?;
+        let context = crate::agent_goal::tool_instructions(&binding.agent_id);
+        let instructions = match configuration.config.developer_instructions {
+            Some(existing) => format!("{existing}\n\n{context}"),
+            None => context,
+        };
+        let (thread_method, mut thread_params) = match binding.provider_conversation_ref.as_deref()
+        {
+            Some(thread_id) => (
+                "thread/resume",
+                settings.thread_resume_params(thread_id, cwd),
+            ),
+            None => ("thread/start", settings.thread_start_params(cwd)),
+        };
+        thread_params["developerInstructions"] = serde_json::Value::String(instructions);
+        let orchestration_home = conversation_service.backend_home().filter(|_| {
+            configuration
+                .config
+                .mcp_servers
+                .get("dure-orchestration")
+                .and_then(|server| server.get("command"))
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+        });
+        thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
+        let response = if driver_thread_attach {
+            client
+                .request(
+                    THREAD_ATTACH_METHOD,
+                    thread_attach_params(thread_method, thread_params),
+                )
+                .await
+        } else {
+            client.request(thread_method, thread_params).await
+        }
+        .map_err(|_| launch_failed())?;
+        if response
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(Path::new)
+            != Some(cwd)
+        {
+            return Err(conflict());
+        }
+        let thread_id = response
+            .pointer("/thread/id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|thread_id| safe_token(thread_id))
+            .ok_or_else(launch_failed)?
+            .to_owned();
+        if binding
+            .provider_conversation_ref
+            .as_ref()
+            .is_some_and(|expected| expected != &thread_id)
+        {
+            return Err(conflict());
+        }
+        // The backend pages this thread's older history from the same home: the
+        // credential profile's, or the provider's default.
+        let provider_home = expected_codex_home
+            .map(Path::to_path_buf)
+            .or_else(|| provider_state_directory(&binding.provider_id, None));
+        let bridge = Arc::new(
+            CodexTimelineBridge::new(
+                binding.clone(),
+                client,
+                thread_id,
+                provider_home,
+                settings.clone(),
+                Arc::clone(&conversation_service),
+            )
+            .await
+            .map_err(|_| unavailable())?,
+        );
+        let history = bridge
+            .reconcile_history(response)
+            .await
+            .map_err(|_| unavailable())?;
+        bridge
+            .hydrate_active_turn(history.newest_turn())
+            .await
+            .map_err(|_| unavailable())?;
+        bridge
+            .record_session_ready()
+            .await
+            .map_err(|_| unavailable())?;
+        let binding = conversation_service
+            .binding(&binding.interaction_session_id)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        Ok((bridge, binding))
     }
-    .map_err(|_| launch_failed())?;
-    if response
-        .get("cwd")
-        .and_then(serde_json::Value::as_str)
-        .map(Path::new)
-        != Some(cwd)
-    {
-        return Err(conflict());
-    }
-    let thread_id = response
-        .pointer("/thread/id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|thread_id| safe_token(thread_id))
-        .ok_or_else(launch_failed)?
-        .to_owned();
-    if binding
-        .provider_conversation_ref
-        .as_ref()
-        .is_some_and(|expected| expected != &thread_id)
-    {
-        return Err(conflict());
-    }
-    // The backend pages this thread's older history from the same home: the
-    // credential profile's, or the provider's default.
-    let provider_home = expected_codex_home
-        .map(Path::to_path_buf)
-        .or_else(|| provider_state_directory(&binding.provider_id, None));
-    let bridge = Arc::new(
-        CodexTimelineBridge::new(
-            binding.clone(),
-            client,
-            thread_id,
-            provider_home,
-            settings.clone(),
-            Arc::clone(&conversation_service),
-        )
+    .await;
+    let (bridge, binding) = match opened {
+        Ok(opened) => opened,
+        Err(_) if early.overflowed() => return Err(attach_backlog_exceeded(binding)),
+        Err(error) => return Err(error),
+    };
+    let incoming = early
+        .hand_over()
         .await
-        .map_err(|_| unavailable())?,
-    );
-    let history = bridge
-        .reconcile_history(response)
-        .await
-        .map_err(|_| unavailable())?;
-    bridge
-        .hydrate_active_turn(history.newest_turn())
-        .await
-        .map_err(|_| unavailable())?;
-    bridge
-        .record_session_ready()
-        .await
-        .map_err(|_| unavailable())?;
-    let binding = conversation_service
-        .binding(&binding.interaction_session_id)
-        .await
-        .map_err(|_| unavailable())?
-        .ok_or_else(unavailable)?;
+        .map_err(|_| attach_backlog_exceeded(&binding))?;
     Ok(AttachedProviderConnection {
         binding,
         connection: bridge.clone(),
         commands: bridge.clone(),
         handler: bridge.spawn(incoming),
     })
+}
+
+/// An attach whose app-server sent more before its replies than it holds
+/// ([`MAX_ATTACH_INCOMING_BYTES`]). Not a launch failure: a provider that is
+/// already running keeps running, as one the attach could not reach.
+fn attach_backlog_exceeded(binding: &AgentInteractionBindingV1) -> Error {
+    eprintln!(
+        "dure-control-plane: Codex attach for {} closed: more than {} bytes arrived before its replies",
+        binding.interaction_session_id.as_str(),
+        MAX_ATTACH_INCOMING_BYTES,
+    );
+    error(
+        ErrorKind::RuntimeUnavailable,
+        "codex_app_server_attach_backlog_exceeded",
+    )
 }
 
 impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelineBridge<S> {
@@ -219,23 +258,74 @@ mod tests {
     use super::*;
     use crate::timeline_bridge_test_support::{conversation_fixture, newest_page};
 
+    /// The answer a fake app-server streams besides its replies, as deltas of
+    /// the words `w1`, `w2`, …: `kept` of them once a client is
+    /// `initialized`, as the connection driver replays what it kept while no
+    /// backend was attached, and `per_reply` more before each reply, as a
+    /// turn that goes on during the attach. `sent` counts them.
+    #[derive(Clone, Default)]
+    struct Streaming {
+        kept: usize,
+        per_reply: usize,
+        sent: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    fn answer_event(method: &str, mut params: Value) -> Value {
+        params["threadId"] = json!("thread-history");
+        params["turnId"] = json!("provider-turn-1");
+        json!({ "method": method, "params": params })
+    }
+
     /// A Codex app-server that answers what a Chat launch asks, for each
     /// connection: thread `thread-history` resumes in `cwd` and pages its
     /// `turns` back in one page.
-    fn app_server(socket_path: &Path, cwd: &Path, turns: Value) -> tokio::task::JoinHandle<()> {
+    fn app_server(
+        socket_path: &Path,
+        cwd: &Path,
+        turns: Value,
+        streaming: Streaming,
+    ) -> tokio::task::JoinHandle<()> {
         let listener = UnixListener::bind(socket_path).unwrap();
         let cwd = cwd.to_string_lossy().into_owned();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (cwd, turns) = (cwd.clone(), turns.clone());
+                let (cwd, turns, streaming) = (cwd.clone(), turns.clone(), streaming.clone());
                 tokio::spawn(async move {
                     let mut socket = accept_async(stream).await.unwrap();
+                    let words = |count: usize| {
+                        (0..count)
+                            .map(|_| {
+                                let sent = streaming
+                                    .sent
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                                    + 1;
+                                let delta = if sent == 1 {
+                                    "w1".to_owned()
+                                } else {
+                                    format!(" w{sent}")
+                                };
+                                answer_event(
+                                    "item/agentMessage/delta",
+                                    json!({ "itemId": "history-answer-1", "delta": delta }),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
                     while let Some(Ok(Message::Text(source))) = socket.next().await {
                         let request: Value = serde_json::from_str(&source).unwrap();
+                        let method = request["method"].as_str();
                         let Some(id) = request.get("id") else {
+                            if method == Some("initialized") {
+                                for event in words(streaming.kept) {
+                                    socket
+                                        .send(Message::Text(event.to_string().into()))
+                                        .await
+                                        .unwrap();
+                                }
+                            }
                             continue;
                         };
-                        let reply = match request["method"].as_str() {
+                        let reply = match method {
                             Some("initialize") => json!({ "id": id, "result": {} }),
                             Some("account/read") => {
                                 json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
@@ -253,31 +343,187 @@ mod tests {
                                 json!({ "id": id, "error": { "code": -32601, "message": "unavailable" } })
                             }
                         };
-                        socket
-                            .send(Message::Text(reply.to_string().into()))
-                            .await
-                            .unwrap();
+                        let mut messages = if method == Some("initialize") {
+                            Vec::new()
+                        } else {
+                            words(streaming.per_reply)
+                        };
+                        messages.push(reply);
+                        for message in messages {
+                            socket
+                                .send(Message::Text(message.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
                     }
                 });
             }
         })
     }
 
-    fn turn(answer: &str) -> Value {
+    /// Turn `provider-turn-1`: its prompt and, when given, its answer.
+    fn turn(status: &str, answer: Option<&str>) -> Value {
+        let mut items = vec![json!({
+            "type": "userMessage",
+            "id": "history-user-1",
+            "content": [{ "text": "Prompt 1" }],
+        })];
+        items.extend(
+            answer.map(
+                |text| json!({ "type": "agentMessage", "id": "history-answer-1", "text": text }),
+            ),
+        );
         json!({
             "id": "provider-turn-1",
-            "status": "completed",
+            "status": status,
             "startedAt": 1,
-            "completedAt": 2,
-            "items": [
-                {
-                    "type": "userMessage",
-                    "id": "history-user-1",
-                    "content": [{ "text": "Prompt 1" }],
-                },
-                { "type": "agentMessage", "id": "history-answer-1", "text": answer },
-            ],
+            "completedAt": (status == "completed").then_some(2),
+            "items": items,
         })
+    }
+
+    /// Seeds `binding`'s timeline from `turns`, as an earlier launch did.
+    async fn seed(
+        socket_path: &Path,
+        binding: &AgentInteractionBindingV1,
+        service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
+        turns: Value,
+    ) {
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let earlier = CodexTimelineBridge::new(
+            binding.clone(),
+            client,
+            "thread-history".into(),
+            None,
+            ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
+            Arc::clone(service),
+        )
+        .await
+        .unwrap();
+        earlier
+            .reconcile_history(json!({ "thread": { "id": "thread-history", "turns": turns } }))
+            .await
+            .unwrap();
+        drop((earlier, incoming));
+    }
+
+    /// The timeline's finished assistant answers, oldest first, and how many
+    /// live texts it holds.
+    async fn answers(
+        service: &AgentConversationService<crate::SqliteDomainStore>,
+        binding: &AgentInteractionBindingV1,
+    ) -> (Vec<String>, usize) {
+        let page = newest_page(service, binding).await;
+        let finished = page
+            .rows
+            .into_iter()
+            .filter_map(|row| match row.item.body {
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::Assistant,
+                    markdown,
+                } => Some(markdown),
+                _ => None,
+            })
+            .collect();
+        (finished, page.live_text.len())
+    }
+
+    /// Attaches to a running turn whose answer `streaming` sends. Returns the
+    /// words sent, the live text the bridge stored from them once it handled
+    /// as many, and the finished answers.
+    async fn attach_to_a_streaming_turn(streaming: Streaming) -> (usize, Vec<String>, Vec<String>) {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([turn("inProgress", None)]),
+            streaming.clone(),
+        );
+        seed(
+            &socket_path,
+            &binding,
+            &service,
+            json!([turn("inProgress", None)]),
+        )
+        .await;
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+
+        // Before the fix the attach hung until its request deadline.
+        let attached = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                None,
+                &settings,
+                Arc::clone(&service),
+            ),
+        )
+        .await
+        .expect("the attach answers before its replies' deadline")
+        .unwrap();
+
+        let sent = streaming.sent.load(std::sync::atomic::Ordering::SeqCst);
+        let live = |page: &dure_app::AgentTimelinePageV1| {
+            page.live_text
+                .iter()
+                .map(|live| live.text.clone())
+                .collect::<Vec<_>>()
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut page = newest_page(&service, &binding).await;
+        while live(&page)
+            .first()
+            .map_or(0, |text| text.split(' ').count())
+            < sent
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            page = newest_page(&service, &binding).await;
+        }
+        let (answers, _) = answers(&service, &binding).await;
+        attached.handler.abort();
+        server.abort();
+        (sent, live(&page), answers)
+    }
+
+    fn words(count: usize) -> String {
+        (1..=count)
+            .map(|word| format!("w{word}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// An attach whose app-server sends far more than the client's incoming
+    /// channel holds before its replies still gets them (#2501): what arrives
+    /// first is taken out while it waits, and handled once, in order, after.
+    /// Before, the full channel stopped the client reading, the attach timed
+    /// out, and a running provider was replaced, losing its turn.
+    #[tokio::test]
+    async fn an_attach_gets_its_replies_behind_a_large_backlog() {
+        let (sent, live, answers) = attach_to_a_streaming_turn(Streaming {
+            kept: 1000,
+            ..Streaming::default()
+        })
+        .await;
+        assert_eq!(sent, 1000);
+        assert_eq!((live, answers), (vec![words(1000)], Vec::new()));
+    }
+
+    /// The same when fewer were kept but the turn goes on during the attach,
+    /// so more arrive before each reply.
+    #[tokio::test]
+    async fn an_attach_gets_its_replies_while_the_turn_goes_on() {
+        let (sent, live, answers) = attach_to_a_streaming_turn(Streaming {
+            kept: 100,
+            per_reply: 100,
+            ..Streaming::default()
+        })
+        .await;
+        assert!(sent > 256, "only {sent} words arrived before the replies");
+        assert_eq!((live, answers), (vec![words(sent)], Vec::new()));
     }
 
     /// A Chat launch resumes a conversation whose stored answer differs from
@@ -289,26 +535,20 @@ mod tests {
     async fn a_launch_resumes_a_conversation_whose_stored_answer_differs_from_codex() {
         let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
         let socket_path = temporary.path().join("app.sock");
-        let server = app_server(&socket_path, temporary.path(), json!([turn("Answer 1")]));
-        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
-        let earlier = CodexTimelineBridge::new(
-            binding.clone(),
-            client,
-            "thread-history".into(),
-            None,
-            settings.clone(),
-            Arc::clone(&service),
+        let server = app_server(
+            &socket_path,
+            temporary.path(),
+            json!([turn("completed", Some("Answer 1"))]),
+            Streaming::default(),
+        );
+        seed(
+            &socket_path,
+            &binding,
+            &service,
+            json!([turn("completed", Some("Answer 1Answer 1"))]),
         )
-        .await
-        .unwrap();
-        earlier
-            .reconcile_history(json!({
-                "thread": { "id": "thread-history", "turns": [turn("Answer 1Answer 1")] },
-            }))
-            .await
-            .unwrap();
-        drop((earlier, incoming));
+        .await;
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
 
         let attached = attach(
             &binding,
@@ -325,19 +565,10 @@ mod tests {
             attached.binding.provider_conversation_ref.as_deref(),
             Some("thread-history")
         );
-        let answers = newest_page(&service, &binding)
-            .await
-            .rows
-            .into_iter()
-            .filter_map(|row| match row.item.body {
-                AgentTimelineItemBodyV1::Message {
-                    role: AgentTimelineMessageRoleV1::Assistant,
-                    markdown,
-                } => Some(markdown),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(answers, ["Answer 1Answer 1"]);
+        assert_eq!(
+            answers(&service, &binding).await,
+            (vec!["Answer 1Answer 1".to_owned()], 0)
+        );
         attached.handler.abort();
         server.abort();
     }
