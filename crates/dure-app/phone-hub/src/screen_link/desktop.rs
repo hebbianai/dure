@@ -122,9 +122,10 @@ impl DesktopScreen {
         state.takes_alert_rules = takes_alert_rules;
     }
 
-    /// The hub this app is attached to was turned on. Off, it kept nothing of
-    /// how to reach the sidebar's remote boxes, so it is told the sidebar again.
-    pub fn hub_turned_on(&self, layout: &LayoutState) {
+    /// The hub this app is attached to was turned on, or a phone may pair with
+    /// it now. Until then it kept nothing of how to reach the sidebar's remote
+    /// boxes, so it is told the sidebar again.
+    pub fn publish_layout_again(&self, layout: &LayoutState) {
         let state = self.state();
         if state.layout_published
             && let Some(attachment) = state.attachment.upgrade()

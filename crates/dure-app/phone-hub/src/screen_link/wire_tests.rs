@@ -476,3 +476,24 @@ fn an_older_hub_reads_the_key_asks_as_an_unknown_message() {
         message
     );
 }
+
+/// A box this hub can't read leaves the sidebar and the other boxes as told.
+#[test]
+fn a_layout_is_read_without_a_box_this_hub_cannot_read() {
+    let message = json!({
+        "type": "layout",
+        "layout": { "placements": {}, "desktop_order": ["Workspace"] },
+        "box_access": [
+            { "id": "later", "auth": "certificate" },
+            { "id": "vault", "auth": "password" },
+        ],
+    });
+    let FromScreen::Layout { layout, box_access } = serde_json::from_value(message).unwrap() else {
+        panic!("a layout");
+    };
+    assert_eq!(layout.desktop_order, ["Workspace"]);
+    assert_eq!(
+        serde_json::to_value(box_access).unwrap(),
+        json!([{ "id": "vault", "auth": "password" }])
+    );
+}

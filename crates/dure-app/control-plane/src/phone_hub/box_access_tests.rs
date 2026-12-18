@@ -1,6 +1,7 @@
 //! What a running hub keeps of how to reach the sidebar's servers (#1246): a
-//! real screen publishes it, a paired phone never sees it, and the switch and
-//! starting over end it. The record by itself is `kept_boxes_tests.rs`'s.
+//! real screen publishes it, a paired phone never sees it, and it ends with the
+//! last phone, the switch and starting over. The record by itself is
+//! `kept_boxes_tests.rs`'s.
 
 use super::*;
 
@@ -52,6 +53,17 @@ async fn publish(service: &PhoneHubService, screen: &Attachment, sidebar: Sideba
         kept.layout().get().desktop_order == order
     })
     .await;
+    service.kept_boxes().await.unwrap().flush();
+}
+
+async fn device(service: &PhoneHubService, operation_name: &str, device_id: &Value) -> Value {
+    let body = json!({ "schemaVersion": 1, "deviceId": device_id });
+    operation(service, operation_name, body).await
+}
+
+async fn draw(service: &PhoneHubService) -> Value {
+    let body = json!({ "schemaVersion": 1, "label": "My phone" });
+    operation(service, DRAW_CODE, body).await
 }
 
 async fn off(service: &PhoneHubService) -> Result<Value, BackendDispatchError> {
@@ -123,14 +135,12 @@ async fn how_servers_are_reached_is_kept_and_told_to_nobody() {
     next.shutdown().await;
 }
 
-/// A server that moved is kept at its new address alone, also while a phone is
-/// connected.
+/// A server that moved is kept at its new address alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_moved_is_kept_at_its_new_address() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
-    let phone = Phone::pair(&service).await;
-    phone.catalog().await;
+    Phone::pair(&service).await;
     let (screen, _) = attach(&service, "stable").await.expect("the owner");
     publish(&service, &screen, servers("gate.invalid")).await;
     publish(&service, &screen, servers("moved.gate.example")).await;
@@ -148,6 +158,7 @@ async fn turning_the_hub_off_ends_what_is_kept_of_servers() {
     let relay = relay();
     let service = hosting(dure_home.path()).await;
     turn_on(&service, &relay).await;
+    Phone::pair(&service).await;
     let (screen, _) = attach(&service, "stable").await.expect("the owner");
     publish(&service, &screen, servers("gate.invalid")).await;
     assert!(file(dure_home.path()).exists());
@@ -172,6 +183,7 @@ async fn a_file_that_stays_is_said_when_the_hub_is_turned_off() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = hosting(dure_home.path()).await;
     turn_on(&service, &relay()).await;
+    Phone::pair(&service).await;
     let stuck = file(dure_home.path());
     std::fs::create_dir(&stuck).unwrap();
 
@@ -198,6 +210,7 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
         let dure_home = tempfile::tempdir().unwrap();
         let service = hosting(dure_home.path()).await;
         turn_on(&service, &relay()).await;
+        Phone::pair(&service).await;
         let (screen, _) = attach(&service, "stable").await.expect("the owner");
         publish(&service, &screen, servers("gate.invalid")).await;
         std::fs::remove_file(dure_home.path().join("phone-hub/hub-certificate-key.der")).unwrap();
@@ -216,4 +229,117 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
         assert!(!file(dure_home.path()).exists());
         service.shutdown().await;
     }
+}
+
+/// It is there for a phone alone. It goes with the last one, from memory too,
+/// while the sidebar and the hub itself stay, and nothing the app publishes
+/// after that is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_goes_with_the_last_phone() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (screen, _) = attach(&service, "stable").await.expect("the owner");
+    publish(&service, &screen, servers("gate.invalid")).await;
+    assert!(!file(dure_home.path()).exists(), "no phone is paired");
+
+    let pair = json!({ "schemaVersion": 1, "label": "phone" });
+    let first = operation(&service, PAIR, pair.clone()).await;
+    let last = operation(&service, PAIR, pair).await;
+    publish(&service, &screen, servers("moved.gate.example")).await;
+    assert!(file(dure_home.path()).exists());
+    let boxes = service.kept_boxes().await.unwrap();
+
+    device(&service, REVOKE, &first["deviceId"]).await;
+    assert!(file(dure_home.path()).exists(), "a phone is left");
+    let revoked = device(&service, REVOKE, &last["deviceId"]).await;
+    assert_eq!(revoked["revoked"], true);
+    assert!(boxes.boxes().is_empty());
+    assert!(!file(dure_home.path()).exists());
+    publish(&service, &screen, servers("gate.invalid")).await;
+    assert!(boxes.boxes().is_empty());
+    assert!(!file(dure_home.path()).exists());
+    service.shutdown().await;
+}
+
+/// A code somebody may still redeem counts as a phone. It ends when the code
+/// is taken back, and when it runs out with nobody asking the hub anything.
+#[tokio::test(flavor = "multi_thread")]
+async fn it_goes_with_the_last_code_nobody_redeemed() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (screen, _) = attach(&service, "stable").await.expect("the owner");
+
+    let code = draw(&service).await;
+    publish(&service, &screen, servers("gate.invalid")).await;
+    assert!(file(dure_home.path()).exists());
+    device(&service, WITHDRAW_CODE, &code["deviceId"]).await;
+    assert!(!file(dure_home.path()).exists());
+
+    draw(&service).await;
+    publish(&service, &screen, servers("moved.gate.example")).await;
+    assert!(file(dure_home.path()).exists());
+    // A code that ran out is one the hub has forgotten.
+    let forgotten = Arc::new(PairingCodes::default());
+    service
+        .hosting
+        .lock()
+        .await
+        .as_mut()
+        .expect("hosting")
+        .codes = forgotten;
+    service.follow(&Weak::new(), true, false).await.unwrap();
+    assert!(!file(dure_home.path()).exists());
+    service.shutdown().await;
+}
+
+/// Removing the last phone works also when the file can't be deleted, and the
+/// hub deletes it as soon as it can, at the next start too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_phone_goes_though_the_file_stays() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let pair = json!({ "schemaVersion": 1, "label": "phone" });
+    let phone = operation(&service, PAIR, pair).await;
+    let stuck = file(dure_home.path());
+    std::fs::create_dir(&stuck).unwrap();
+
+    let revoked = device(&service, REVOKE, &phone["deviceId"]).await;
+    assert_eq!(revoked["revoked"], true);
+    std::fs::remove_dir(&stuck).unwrap();
+    std::fs::write(&stuck, "gate.invalid").unwrap();
+    operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert!(!stuck.exists(), "a later request deletes it");
+    service.shutdown().await;
+
+    std::fs::write(&stuck, "gate.invalid").unwrap();
+    let next = hosting(dure_home.path()).await;
+    assert!(!stuck.exists(), "the next start deletes it");
+    next.shutdown().await;
+}
+
+/// A full Host's own hub has no screen and keeps none, also with a phone, and
+/// deletes one it finds.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_hosts_own_hub_keeps_none() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    operation(
+        &service,
+        ENABLE,
+        json!({ "schemaVersion": 1, "relayEndpoint": relay(), "host": true }),
+    )
+    .await;
+    wait_registered(&service).await;
+    let code = draw(&service).await;
+    Phone::redeeming(&code, "Pixel").await.unwrap();
+    service.shutdown().await;
+
+    let good = json!({
+        "box_access_version": 1, "boxes": [{ "id": "vault", "auth": "password" }],
+    });
+    crate::private_record::write(&file(dure_home.path()), &good).unwrap();
+    let next = hosting(dure_home.path()).await;
+    assert!(next.kept_boxes().await.unwrap().boxes().is_empty());
+    assert!(!file(dure_home.path()).exists());
+    next.shutdown().await;
 }

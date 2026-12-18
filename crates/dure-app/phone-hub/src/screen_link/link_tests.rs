@@ -668,20 +668,20 @@ fn a_hubs_layout_names_a_remote_box_and_how_to_reach_it_comes_beside() {
     told(only_named);
     assert_eq!(hub_reaches().unwrap(), reached);
 
-    // A hub turned on while attached kept nothing of it until now.
-    desktop.hub_turned_on(&sidebar);
+    // A hub a phone may pair with only now kept nothing of it until then.
+    desktop.publish_layout_again(&sidebar);
     told(only_named);
     assert_eq!(hub_reaches().unwrap(), reached);
 }
 
-/// A window that has published nothing has nothing to tell a hub that was
-/// turned on: an empty sidebar would replace the one the hub kept.
+/// A window that has published nothing has nothing to tell again: an empty
+/// sidebar would replace the one the hub kept.
 #[test]
-fn a_hub_turned_on_before_anything_was_published_is_told_nothing() {
+fn nothing_is_told_again_before_anything_was_published() {
     let hub = Hub::hosting();
     let desktop = DesktopScreen::default();
     let sidebar = LayoutState::default();
-    desktop.hub_turned_on(&sidebar);
+    desktop.publish_layout_again(&sidebar);
     let (attachment, _) = hub.attach(echoing());
     let attachment = Arc::new(attachment);
     desktop.attached(
@@ -691,7 +691,7 @@ fn a_hub_turned_on_before_anything_was_published_is_told_nothing() {
         &KeyAskState::default(),
         false,
     );
-    desktop.hub_turned_on(&sidebar);
+    desktop.publish_layout_again(&sidebar);
     // Time for the hub to hear of something nobody published.
     std::thread::sleep(Duration::from_millis(100));
     assert!(hub.recorded.take().is_empty());

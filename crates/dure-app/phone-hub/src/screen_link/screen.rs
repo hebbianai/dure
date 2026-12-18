@@ -13,7 +13,7 @@ use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use crate::terminal_width::Snapshot;
-use dure_hub_protocol::frame;
+use dure_hub_protocol::frame::{self, FrameError};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::ssh_key_ask::HubSshKeyAsk;
 use serde::de::DeserializeOwned;
@@ -325,13 +325,30 @@ impl Published {
 
     fn write(&self, mut stream: UnixStream) {
         while let Some(message) = self.next() {
-            match frame::encode(&message, wire::MAX_CONTROL_BYTES) {
+            match encode(message) {
                 Ok(framed) if stream.write_all(&framed).is_ok() => {}
                 Ok(_) => break,
                 // A layout past the limit is left out; the hub keeps the last.
                 Err(error) => eprintln!("[hub] Could not tell the hub what changed: {error}"),
             }
         }
+    }
+}
+
+/// A message as the hub reads it. A layout that is past the limit only with how
+/// to reach its remote boxes goes without: the hub then reaches none by itself,
+/// and has the sidebar as it is.
+fn encode(message: FromScreen) -> Result<Vec<u8>, FrameError> {
+    let whole = frame::encode(&message, wire::MAX_CONTROL_BYTES);
+    match (whole, message) {
+        (Err(_), FromScreen::Layout { layout, box_access }) if !box_access.is_empty() => {
+            let box_access = Vec::new();
+            frame::encode(
+                &FromScreen::Layout { layout, box_access },
+                wire::MAX_CONTROL_BYTES,
+            )
+        }
+        (whole, _) => whole,
     }
 }
 
@@ -383,5 +400,45 @@ pub fn answer_round_trip<T: ScreenKind>(
     let within = Duration::from_millis(question.answer_within_ms);
     if let Ok(framed) = ask(question.request, within).encode_answer() {
         let _ = stream.write_all(&framed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sidebar goes on whole without how its boxes are reached, where only
+    /// that takes the message past the limit.
+    #[test]
+    fn a_sidebar_past_the_limit_goes_without_how_its_boxes_are_reached() {
+        let told = |order: usize| {
+            let layout = SidebarLayout {
+                desktop_order: vec!["x".repeat(order)],
+                ..SidebarLayout::default()
+            };
+            let vault = serde_json::json!({ "id": "vault", "auth": "password" });
+            let box_access = vec![serde_json::from_value(vault).unwrap()];
+            let framed = encode(FromScreen::Layout { layout, box_access }).ok()?;
+            let mut framed = framed.as_slice();
+            match frame::read(&mut framed, wire::MAX_CONTROL_BYTES).unwrap() {
+                FromScreen::Layout { layout, box_access } => {
+                    assert_eq!(layout.desktop_order[0].len(), order);
+                    Some(box_access.len())
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(told(10), Some(1));
+        // Room for the sidebar alone, then not even for that.
+        let alone = FromScreen::Layout {
+            layout: SidebarLayout {
+                desktop_order: vec![String::new()],
+                ..SidebarLayout::default()
+            },
+            box_access: Vec::new(),
+        };
+        let room = wire::MAX_CONTROL_BYTES - serde_json::to_vec(&alone).unwrap().len();
+        assert_eq!(told(room), Some(0));
+        assert_eq!(told(room + 1), None);
     }
 }
