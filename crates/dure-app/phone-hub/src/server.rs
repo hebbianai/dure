@@ -827,7 +827,12 @@ impl LiveConnections {
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        entries.retain(|entry| entry.id != id);
+        let gone = entries.iter().position(|entry| entry.id == id);
+        let gone = gone.map(|at| entries.remove(at));
+        // Not under the lock: letting go of a terminal on a server waits for the
+        // thread of its SSH connection, which may be asking [`Self::serves`].
+        drop(entries);
+        drop(gone);
     }
 
     /// 인증을 마치지 못한 채 마감을 넘긴 연결을 닫는다.

@@ -353,6 +353,8 @@ impl RemoteBoxes for OwnBoxes {
         writable: bool,
         asked: &crate::host::StillAsked,
     ) -> Result<RemoteGateway, String> {
+        // No longer than the phone waits for it.
+        let until = Instant::now() + ROUND_TRIP_DEADLINE;
         let config = self.config(host, asked).map_err(|why| why.to_string())?;
         let config = if writable {
             config.with_controller_gateway()
@@ -360,8 +362,6 @@ impl RemoteBoxes for OwnBoxes {
             config
         };
         let accepted = config.host_key.accepted().clone();
-        // No longer than the phone waits for it.
-        let until = Instant::now() + ROUND_TRIP_DEADLINE;
         let ssh = SshExecDialer::open_halves_before(config, until).map_err(|error| {
             Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()
         })?;
@@ -402,7 +402,7 @@ impl Drop for HeldReach {
 }
 
 /// One entry of [`Reach::ends`], there until this is dropped.
-struct UnderWay {
+pub struct UnderWay {
     reach: Arc<OwnReach>,
     name: u64,
 }
@@ -478,7 +478,7 @@ impl OwnReach {
 
     /// `end` ends something that is under way until what this answers is
     /// dropped. None while nothing may be.
-    fn begins(self: &Arc<Self>, end: impl Fn() + Send + 'static) -> Option<UnderWay> {
+    pub fn begins(self: &Arc<Self>, end: impl Fn() + Send + 'static) -> Option<UnderWay> {
         let mut state = self.state();
         if state.closed || state.held > 0 {
             return None;

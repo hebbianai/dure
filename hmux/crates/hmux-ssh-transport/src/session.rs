@@ -468,21 +468,27 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
         && left.created().ok() == right.created().ok()
 }
 
-/// Whether a connection is still wanted. It is asked right before one signs in and
-/// right before a command starts, so that what was asked for and given up meanwhile
-/// does neither.
-#[derive(Clone)]
-pub struct StillWanted(Arc<dyn Fn() -> bool + Send + Sync>);
+/// How often it is asked whether a connection that is being made is still wanted.
+const STILL_WANTED_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Whether a connection is still wanted. It is asked before anything signs in, the
+/// hosts on the way included, again and again while the connection is made, and right
+/// before a command starts. What was asked for and given up meanwhile goes no further.
+///
+/// It is asked on the thread that serves the connection, so whoever answers must not
+/// wait for that thread.
+#[derive(Clone, Default)]
+pub struct StillWanted(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
 
 impl StillWanted {
     #[must_use]
     pub fn new(wanted: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(wanted))
+        Self(Some(Arc::new(wanted)))
     }
 
     #[must_use]
     pub fn says_so(&self) -> bool {
-        (self.0)()
+        self.0.as_ref().is_none_or(|wanted| wanted())
     }
 
     pub(crate) fn or_refuse(&self) -> Result<(), SshTransportError> {
@@ -492,11 +498,16 @@ impl StillWanted {
             Err(SshTransportError::NotWanted)
         }
     }
-}
 
-impl Default for StillWanted {
-    fn default() -> Self {
-        Self::new(|| true)
+    /// Answers once the connection is not wanted any more: never for one that always
+    /// is.
+    async fn given_up(&self) {
+        if self.0.is_none() {
+            std::future::pending::<()>().await;
+        }
+        while self.says_so() {
+            tokio::time::sleep(STILL_WANTED_INTERVAL).await;
+        }
     }
 }
 
@@ -665,7 +676,20 @@ pub(crate) async fn open_exec(
 
 pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 
+/// A connection that has signed in, unless it is given up before that. What was begun
+/// for it then ends with it: the `ssh` of a jump host too.
 pub(crate) async fn connect_authenticated(
+    config: &SshExecConfig,
+    deadline: Instant,
+) -> Result<Handle<ClientHandler>, SshTransportError> {
+    tokio::select! {
+        biased;
+        () = config.still_wanted.given_up() => Err(SshTransportError::NotWanted),
+        connected = connect_wanted(config, deadline) => connected,
+    }
+}
+
+async fn connect_wanted(
     config: &SshExecConfig,
     deadline: Instant,
 ) -> Result<Handle<ClientHandler>, SshTransportError> {
@@ -860,8 +884,12 @@ async fn open_route(
     let route = config.route.clone();
     let saved = Saved::of(config);
     let limit = deadline.saturating_duration_since(Instant::now());
+    let still_wanted = config.still_wanted.clone();
     tokio::task::spawn_blocking(move || {
         let mut destination = route.resolve(saved.host(), limit)?;
+        // This goes on by itself where the caller gave up, and the way there may sign
+        // in to a jump host.
+        still_wanted.or_refuse()?;
         let proxy = destination.open()?;
         Ok((destination, proxy))
     })

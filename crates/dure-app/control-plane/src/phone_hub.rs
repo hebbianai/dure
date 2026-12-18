@@ -1080,6 +1080,11 @@ impl PhoneHubService {
                     .revoke(&hosted(hosting)?.registry, &request.device_id)
                     .map_err(|error| BackendDispatchError::from(error.to_string()))?;
                 hosting.link.disconnect_device(&request.device_id);
+                if matches!(hosted(hosting)?.registry.recorded(), Ok(Some(list)) if list.devices.is_empty())
+                {
+                    // Also a phone that came and went between two looks.
+                    hosting.reach.leave();
+                }
                 if revoked {
                     // Whatever it was turned on for has come and gone.
                     hosting.wanted_until = None;
