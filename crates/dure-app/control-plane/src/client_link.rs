@@ -343,7 +343,14 @@ impl Prompt {
             .map_err(|error| WIRE.store_error(error))?;
         let (destination, host_key_pin, generation) =
             profile_and_generation_now(state, &request.profile_id)?;
-        refuse_second_profile(state, &request.profile_id, &destination, &generation).await?;
+        refuse_second_profile(
+            state,
+            &request.profile_id,
+            &destination,
+            &host_key_pin,
+            &generation,
+        )
+        .await?;
         let asked = Asked::Consent(ClientLinkConsentV1 {
             schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
             consent_id: random_id()?,
@@ -1013,7 +1020,14 @@ async fn put(
                 .with_message("the host typed is not the one the profile points at"),
         );
     }
-    refuse_second_profile(state, &request.profile_id, &destination, &generation).await?;
+    refuse_second_profile(
+        state,
+        &request.profile_id,
+        &destination,
+        &host_key_pin,
+        &generation,
+    )
+    .await?;
     let consent = ClientLinkConsentV1 {
         schema_version: CLIENT_LINK_SCHEMA_VERSION_V1,
         consent_id: random_id()?,
@@ -1320,7 +1334,13 @@ async fn record(
         set.consents.retain(|kept| {
             kept.profile_id != profile_id
                 && !expected.as_ref().is_ok_and(|generation| {
-                    is_for_backend(home, kept, &consent.destination, generation)
+                    is_for_backend(
+                        home,
+                        kept,
+                        &consent.destination,
+                        &consent.host_key_pin,
+                        generation,
+                    )
                 })
         });
         set.consents.push(consent);
@@ -1380,16 +1400,20 @@ fn relay_needs_consents() -> BackendDispatchError {
     )
 }
 
-/// Whether `kept` is for the backend `destination` and `generation` name: it
-/// was given for the same place, or its profile expects that generation now,
-/// as one backend reached under two host names does.
+/// Whether `kept` is for the backend that a profile reaches at `destination`,
+/// pinning `host_key_pin` and expecting `generation`: it was given for the
+/// same place, it would hold there, also when one of the two was pinned
+/// before that backend was updated, or its profile expects that generation
+/// now, as one backend reached under two host names does.
 fn is_for_backend(
     home: &Path,
     kept: &ClientLinkConsentV1,
     destination: &ClientLinkDestinationV1,
+    host_key_pin: &str,
     generation: &str,
 ) -> bool {
     kept.destination.place() == destination.place()
+        || kept.holds_for(destination, host_key_pin)
         || profile_in(home, &kept.profile_id).is_ok_and(|(_, _, expected)| expected == generation)
 }
 
@@ -1401,13 +1425,15 @@ async fn refuse_second_profile(
     state: &ServiceState,
     profile_id: &str,
     destination: &ClientLinkDestinationV1,
+    host_key_pin: &str,
     generation: &str,
 ) -> Result<(), BackendDispatchError> {
     let holding = try_holding_consents(state)
         .await
         .map_err(|()| key_unavailable(state.consent_keys.place()))?;
     if holding.iter().any(|kept| {
-        kept.profile_id != profile_id && is_for_backend(&state.home, kept, destination, generation)
+        kept.profile_id != profile_id
+            && is_for_backend(&state.home, kept, destination, host_key_pin, generation)
     }) {
         return Err(
             BackendDispatchError::terminal("client_link_consent_same_backend").with_message(

@@ -746,6 +746,68 @@ fn a_message_waits_on_the_remote_while_consent_is_withdrawn() {
     lab.stop();
 }
 
+/// Pins `PROFILE` in the computer's catalog to the backend the remote runs
+/// now, as `dure backend repin` does.
+fn repin(computer: &Path, remote: &Descriptor) {
+    let path = computer.join("backend-profiles.json");
+    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let profile = catalog["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|profile| profile["id"] == PROFILE)
+        .unwrap();
+    profile["transport"]["endpoint"]["path"] = json!(remote.socket_path);
+    profile["expected"]["generation"] = json!(remote.generation);
+    fs::write(&path, format!("{catalog}\n")).unwrap();
+}
+
+/// Consent outlives an update of the remote. Its backend ends and the CLI
+/// there starts a new generation on the same home, as an update does, at a
+/// socket of another name. Once the computer pins that one, messages arrive
+/// again, and nobody was asked.
+#[test]
+fn messages_still_arrive_after_the_remote_is_updated_and_pinned_again() {
+    let _fixture = process_fixture_lock();
+    let lab = Lab::start(true);
+    lab.consent();
+    lab.linked();
+    let before = send(&lab.remote, RECIPIENT, "before the update");
+    assert_eq!(
+        settled(&lab.remote, &before, Duration::from_secs(20)).0,
+        "delivered"
+    );
+
+    let replaced = kill_backend(&lab.remote).expect("the remote's backend serves its home");
+    wait_owned_service_exit(&replaced);
+    // The same build started again keeps the generation its descriptor names.
+    fs::remove_file(lab.remote.join("backend/control-plane.json")).unwrap();
+    let started = output_with_recovery(&mut cli_command(
+        &lab.remote,
+        &lab.remote.join("hmux"),
+        &["backend", "reconcile", "--json"],
+    ));
+    assert!(
+        started.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let updated = read_descriptor(&lab.remote);
+    assert_ne!(updated.generation, replaced.generation);
+    assert_ne!(updated.socket_path, replaced.socket_path);
+    assert_eq!(updated.socket_path.parent(), replaced.socket_path.parent());
+    repin(&lab.computer, &updated);
+
+    let after = send(&lab.remote, RECIPIENT, "after the update");
+    assert_eq!(
+        settled(&lab.remote, &after, Duration::from_secs(60)).0,
+        "delivered"
+    );
+    assert_eq!(lab.delivered_messages().len(), 2);
+    lab.stop();
+}
+
 /// A computer whose backend is killed picks up where it left off once the
 /// CLI starts it again on its own home: what arrived while it was down is
 /// read over SSH again and delivered, and what it had settled stays settled,

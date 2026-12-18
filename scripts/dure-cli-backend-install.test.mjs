@@ -69,7 +69,10 @@ const INSTANCE = `backend-scope-${"a1".repeat(24)}`;
 // What a release from before the backend payloads has instead.
 const DEB = `Dure_${VERSION}_amd64.deb`;
 const GENERATION = "local-v1-0123456789abcdef0123456789abcdef";
-const SOCKET_PATH = "/home/dure/.dure/backend/control-plane.sock";
+/** Where a backend serves as `generation`: each generation has a socket of its
+ * own name, in the folder of its Dure home. */
+const socketPath = (generation) =>
+  `/tmp/d.1000/b.0123456789abcdef/cp.${createHash("sha256").update(generation).digest("hex").slice(0, 32)}.sock`;
 const CAPABILITIES = ["backend.transport.ssh_gateway", "projects.list", "sessions.list"];
 const TRUSTED_KEY = {
   keyType: "ssh-ed25519",
@@ -514,7 +517,7 @@ function linuxHost({
         return named[2]();
       }
       calls.push("descriptor");
-      return success(json({ backendId, generation: GENERATION, socketPath: SOCKET_PATH }));
+      return success(json({ backendId, generation: GENERATION, socketPath: socketPath(GENERATION) }));
     }
     const request = JSON.parse(input.toString("utf8"));
     calls.push(request.operation === "backend.ping" ? "ping" : request.operation);
@@ -1069,6 +1072,9 @@ function computer({ profile = {}, link } = {}) {
     }),
     ...profile,
   };
+  if (!profile.transport) {
+    pinned.transport = { ...pinned.transport, endpoint: { kind: "unix_socket", path: socketPath(OLD_GENERATION) } };
+  }
   writeFileSync(
     join(root, "backend-profiles.json"),
     `${json({
@@ -1496,10 +1502,14 @@ describe("dure backend repin", () => {
   ])("pins the same instance on %s by itself with --if-updated, and records that update", async (_, pinned, said) => {
     const machine = computer({ link: { generation: OLD_GENERATION, instanceId: INSTANCE, release: pinned } });
 
+    expect(machine.profile().transport.endpoint.path).toBe(socketPath(OLD_GENERATION));
+
     const report = await repin(linuxHost(), machine, "vm-1", { ifUpdated: true });
 
     expect(report.update).toEqual({ fromRelease: pinned, toRelease: VERSION, atMs: expect.any(Number) });
     expect(machine.profile().expected.generation).toBe(GENERATION);
+    // The update serves at a socket of another name, which the profile follows.
+    expect(machine.profile().transport.endpoint).toEqual({ kind: "unix_socket", path: socketPath(GENERATION) });
     expect(machine.link()).toEqual({
       profileId: "vm-1", hostId: "vm-host", generation: GENERATION, instanceId: INSTANCE, release: VERSION,
       lastAutomaticRepin: report.update,
@@ -1635,7 +1645,7 @@ describe("dure backend repin", () => {
       profile: { id: "vm-1", expected: { backendId: "dure-local", generation: GENERATION } },
     });
     expect(machine.profile().expected).toMatchObject({ generation: GENERATION, capabilities: CAPABILITIES });
-    expect(machine.profile().transport.endpoint).toEqual({ kind: "unix_socket", path: SOCKET_PATH });
+    expect(machine.profile().transport.endpoint).toEqual({ kind: "unix_socket", path: socketPath(GENERATION) });
     expect(machine.profile("other").expected.generation).not.toBe(GENERATION);
     expect(formatBackendProfileRepinReport(report)).toBe(
       [
@@ -1688,7 +1698,7 @@ describe("dure backend repin", () => {
     const host = linuxHost();
     const machine = computer({
       profile: {
-        transport: { kind: "local", endpoint: { kind: "unix_socket", path: SOCKET_PATH } },
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: socketPath(GENERATION) } },
         auth: { kind: "peer" },
         trust: { kind: "local_peer" },
       },

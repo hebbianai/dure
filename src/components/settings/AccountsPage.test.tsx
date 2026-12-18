@@ -324,21 +324,13 @@ describe("AccountsPage", () => {
 			setCollector: vi.fn(),
 		});
 
-		// Antigravity accounts are POSIX-only; jsdom's own platform varies.
-		const agent = vi
-			.spyOn(navigator, "userAgent", "get")
-			.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
-		try {
-			render(<AccountsPage onClose={() => {}} />);
-			const section = screen.getByText(PROVIDERS.antigravity.label).closest("section");
-			const scope = within(section as HTMLElement);
-			expect(scope.getByText(/Gemini Models/)).toBeTruthy();
-			expect(scope.getByText("23%")).toBeTruthy();
-			expect(scope.getByText(/Claude and GPT models/)).toBeTruthy();
-			expect(scope.queryByText(/No observed usage yet|아직 확인된 사용량 없음/)).toBeNull();
-		} finally {
-			agent.mockRestore();
-		}
+		render(<AccountsPage onClose={() => {}} />);
+		const section = screen.getByText(PROVIDERS.antigravity.label).closest("section");
+		const scope = within(section as HTMLElement);
+		expect(scope.getByText(/Gemini Models/)).toBeTruthy();
+		expect(scope.getByText("23%")).toBeTruthy();
+		expect(scope.getByText(/Claude and GPT models/)).toBeTruthy();
+		expect(scope.queryByText(/No observed usage yet|아직 확인된 사용량 없음/)).toBeNull();
 	});
 
 	it("says which account no agent has run on through Dure yet", () => {

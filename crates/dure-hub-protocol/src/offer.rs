@@ -239,6 +239,16 @@ impl HostMachine {
                 .any(|fingerprint| fingerprint == host_key_fingerprint)
     }
 
+    /// Whether `other` names this account: the same user, and a host key they
+    /// share.
+    #[must_use]
+    pub fn is_account_of(&self, other: &Self) -> bool {
+        other
+            .host_key_fingerprints
+            .iter()
+            .any(|key| self.is_reached_as(&other.user, key))
+    }
+
     /// Why this account can't be told from another's, if it can't: it names
     /// no usable user, or no host key, or a key in another form than
     /// `SHA256:<base64>`. A code that names such an account is refused, and
@@ -801,6 +811,19 @@ mod tests {
             };
             assert_eq!(decode(&code(scheme, &body)), Ok(later));
         }
+    }
+
+    #[test]
+    fn two_accounts_are_one_by_the_same_user_and_a_shared_key() {
+        let account = |user: &str, keys: &[&str]| HostMachine {
+            user: user.into(),
+            host_key_fingerprints: keys.iter().map(ToString::to_string).collect(),
+        };
+        let dev = account("dev", &["SHA256:a", "SHA256:b"]);
+        assert!(dev.is_account_of(&account("dev", &["SHA256:c", "SHA256:b"])));
+        assert!(!dev.is_account_of(&account("root", &["SHA256:a"])));
+        assert!(!dev.is_account_of(&account("dev", &["SHA256:c"])));
+        assert!(!dev.is_account_of(&account("dev", &[""])));
     }
 
     /// The one rule for which logins reach a Host's account, as the phone's
