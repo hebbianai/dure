@@ -42,6 +42,8 @@ const KILL_TIMEOUT: Duration = Duration::from_secs(10);
 /// A start under way when the end was asked for may still open the store. None
 /// of its own waits are longer (`service_lifecycle::START_TIMEOUT`).
 const GATE_TIMEOUT: Duration = Duration::from_secs(20);
+/// From when a process can't be looked at any more until it let go of its lock.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(40);
 
 /// Where a staged activation keeps the descriptor it replaces: the switch
@@ -323,16 +325,24 @@ impl Previous {
                 }
                 Err(error) => (listens(), line_is_full(&error)),
             };
-            match listening {
-                Some(Ok(false)) => {}
+            let silent = match listening {
+                Some(Ok(false)) => true,
                 // Its line of waiting connections is full.
-                Some(Ok(true)) if full => {}
-                _ => return Answer::Unreachable,
-            }
-            if tokio::time::Instant::now() >= deadline
-                || generation_lock::released(&self.root, &self.generation)
-            {
+                Some(Ok(true)) if full => true,
+                Some(Ok(true)) => return Answer::Unreachable,
+                // A process that is just ending can't be looked at either, so
+                // this says nothing until the time is up.
+                Some(Err(_)) | None => false,
+            };
+            if generation_lock::released(&self.root, &self.generation) {
                 return Answer::Silent;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return if silent {
+                    Answer::Silent
+                } else {
+                    Answer::Unreachable
+                };
             }
             tokio::time::sleep(POLL).await;
         }
@@ -643,8 +653,9 @@ pub async fn end_previous_backend(
         {
             Ok(verified) => verified,
             Err(reason) => {
-                // It may have ended while it was looked at.
-                ended = generation_lock::released(root, &previous.generation);
+                // It may have ended while it was looked at, or be about to: a
+                // process that is ending can't be looked at any more.
+                ended = previous.lock_released_within(EXIT_TIMEOUT).await;
                 if ended {
                     break;
                 }
@@ -737,6 +748,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("cp.sock");
         let previous = previous(root.path(), path.clone());
+        let _running = generation_lock::acquire(root.path(), GENERATION).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let answering = listener.try_clone().unwrap();
         let (mut listening, held) = idle_process(Stdio::from(OwnedFd::from(listener)));
@@ -802,6 +814,36 @@ mod tests {
         stopping.join().unwrap();
         closed.kill().unwrap();
         closed.wait().unwrap();
+    }
+
+    // While a process ends, the system says nothing of what it has open, and
+    // its lock may not be free yet.
+    #[tokio::test]
+    async fn a_backend_that_is_just_ending_is_never_out_of_reach() {
+        let root = tempfile::tempdir().unwrap();
+        let previous = previous(root.path(), root.path().join("cp.sock"));
+        let (mut ending, held) = idle_process(Stdio::null());
+        ending.kill().unwrap();
+        ending.wait().unwrap();
+        let lock = generation_lock::acquire(root.path(), GENERATION).unwrap();
+        for process in [Some(&held), None] {
+            // One that never lets go can't be told from one out of reach.
+            assert_eq!(previous.ask(process, A_MOMENT).await, Answer::Unreachable);
+        }
+
+        let let_go = Arc::new(AtomicBool::new(false));
+        let ended = Arc::clone(&let_go);
+        let exiting = std::thread::spawn(move || {
+            std::thread::sleep(A_MOMENT);
+            ended.store(true, Ordering::SeqCst);
+            drop(lock);
+        });
+        assert_eq!(
+            previous.ask(Some(&held), Duration::from_secs(60)).await,
+            Answer::Silent
+        );
+        assert!(let_go.load(Ordering::SeqCst));
+        exiting.join().unwrap();
     }
 
     #[test]
