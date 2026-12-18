@@ -569,7 +569,8 @@ fn staggered_attachment_union_stops_at_the_capture_byte_boundary() {
 
 #[test]
 fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
-    const COLUMNS: usize = 1_024;
+    // The most cells a terminal may have, and as many of its oldest rows.
+    const COLUMNS: usize = 512;
     const ROWS: u16 = 512;
     const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
     const MAX_INGEST_DELAY: std::time::Duration = std::time::Duration::from_millis(60);
@@ -594,13 +595,10 @@ fn worst_legal_capture_does_not_stall_concurrent_pty_ingest() {
         let started = std::time::Instant::now();
         adapter.lock().unwrap().process(b"x").unwrap();
         delays.push(started.elapsed());
-        assert!(matches!(
-            capture.join().unwrap(),
-            Err(TerminalReplayError::ViewportCaptureBudgetExceeded {
-                maximum: MAX_CAPTURE_BYTES,
-                ..
-            })
-        ));
+        capture
+            .join()
+            .unwrap()
+            .unwrap_or_else(|error| panic!("the largest view is refused: {error}"));
     }
 
     delays.sort_unstable();

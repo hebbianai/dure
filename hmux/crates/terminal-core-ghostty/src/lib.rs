@@ -705,8 +705,6 @@ mod external {
             return -1;
         };
         if builder.invalid
-            || cell.grapheme_len > 1024
-            || cell.hyperlink_len > 4096
             || cell.width > 2
             || (cell.grapheme_len != 0 && cell.grapheme.is_null())
             || (cell.hyperlink_len != 0 && cell.hyperlink.is_null())
@@ -736,28 +734,14 @@ mod external {
         } else {
             unsafe { std::slice::from_raw_parts(cell.hyperlink, cell.hyperlink_len) }
         };
-        let Ok(text) = std::str::from_utf8(grapheme) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Ok(hyperlink) = std::str::from_utf8(hyperlink) else {
-            builder.invalid = true;
-            return -1;
-        };
+        // What a program printed is never an error: the part that can't be
+        // shown goes (see `projected_cells`).
+        let text = std::str::from_utf8(grapheme).unwrap_or("\u{fffd}");
+        let hyperlink = std::str::from_utf8(hyperlink).unwrap_or_default();
         let style = cell.style;
-        let Some(foreground) = projected_color(style.fg_kind, style.fg_value) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Some(background) = projected_color(style.bg_kind, style.bg_value) else {
-            builder.invalid = true;
-            return -1;
-        };
-        let Some(underline_color) = projected_color(style.underline_kind, style.underline_value)
-        else {
-            builder.invalid = true;
-            return -1;
-        };
+        let foreground = projected_color(style.fg_kind, style.fg_value);
+        let background = projected_color(style.bg_kind, style.bg_value);
+        let underline_color = projected_color(style.underline_kind, style.underline_value);
         let table_bytes = builder.tables.table_bytes();
         let projected = builder.tables.cell(
             text,
@@ -787,15 +771,14 @@ mod external {
         0
     }
 
-    fn projected_color(kind: u8, value: u32) -> Option<ProjectedColor> {
-        match kind {
-            0 => Some(ProjectedColor::Default),
-            1 if value <= u32::from(u8::MAX) => Some(ProjectedColor::Palette(value as u8)),
-            2 if value <= 0x00ff_ffff => {
+    fn projected_color(kind: u8, value: u32) -> ProjectedColor {
+        match (kind, value) {
+            (1, 0..=0xff) => ProjectedColor::Palette(value as u8),
+            (2, 0..=0x00ff_ffff) => {
                 let [_, red, green, blue] = value.to_be_bytes();
-                Some(ProjectedColor::Rgb(red, green, blue))
+                ProjectedColor::Rgb(red, green, blue)
             }
-            _ => None,
+            _ => ProjectedColor::Default,
         }
     }
 
@@ -1961,8 +1944,8 @@ mod external {
 
 #[cfg(feature = "external-proof")]
 pub use external::*;
-#[cfg(feature = "external-proof")]
+#[cfg(any(test, feature = "external-proof"))]
 pub use projected_cells::{
-    ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
-    ProjectedTablesBuilder,
+    PROJECTED_INVISIBLE, PROJECTED_LINK_BYTES, PROJECTED_LONG_TEXT_BYTES, ProjectedCell,
+    ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables, ProjectedTablesBuilder,
 };

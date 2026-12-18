@@ -7,8 +7,8 @@ use hmux_runtime_contract::{
 };
 use terminal_state_protocol::{
     CellStyle, ENVELOPE_HEADER_BYTES, ENVELOPE_MAGIC, MAX_PAYLOAD_BYTES, MAX_VIEWPORT_FRAME_PARTS,
-    ProtocolError, TerminalStateRecord, UnderlineKind, ViewportFrameBatch, encode_record_for_minor,
-    encode_viewport_frame_parts, terminal_state_record,
+    ProtocolError, TerminalStateRecord, ViewportFrameBatch, encode_record_for_minor,
+    encode_viewport_frame_parts, plain_style, terminal_state_record,
 };
 
 #[derive(Debug)]
@@ -166,9 +166,9 @@ fn encode_structured_record_at(
 }
 
 /// Makes a viewport frame that is too large to send smaller: first without
-/// its links, then without its colors and styles. The text always stays. A
-/// person is better served by a plain screen than by none. Returns false when
-/// there is nothing left to leave out.
+/// its links, then without its colors and decorations. The text always stays,
+/// and text the program hid stays hidden: a part that can't be sent goes,
+/// never the view. Returns false when there is nothing left to leave out.
 fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
     let Some(terminal_state_record::Body::ViewportFrame(frame)) = record.body.as_mut() else {
         return false;
@@ -183,17 +183,24 @@ fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
         }
         return true;
     }
-    if tables.styles.len() > 1 {
-        tables.styles = vec![CellStyle {
-            underline: UnderlineKind::None as i32,
-            ..CellStyle::default()
-        }];
+    let plain = plain_style(&CellStyle::default());
+    let hidden = plain_style(&CellStyle {
+        flags: u64::MAX,
+        ..CellStyle::default()
+    });
+    if tables.styles.iter().any(|style| ![plain, hidden].contains(style)) {
+        let is_hidden = tables
+            .styles
+            .iter()
+            .map(|style| plain_style(style) == hidden)
+            .collect::<Vec<_>>();
         for cell in frame.rows.iter_mut().flat_map(|row| &mut row.cells) {
-            cell.style_index = 0;
+            cell.style_index = u32::from(is_hidden[cell.style_index as usize]);
         }
         if let Some(cursor) = frame.cursor.as_mut() {
-            cursor.style_index = 0;
+            cursor.style_index = u32::from(is_hidden[cursor.style_index as usize]);
         }
+        tables.styles = vec![plain, hidden];
         return true;
     }
     false

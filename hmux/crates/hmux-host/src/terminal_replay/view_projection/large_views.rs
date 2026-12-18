@@ -9,6 +9,7 @@ use terminal_state_protocol::{
 };
 
 use super::ViewProjection;
+use super::hostile_output::HostileOutput;
 use crate::local_protocol::SessionFence;
 use crate::terminal_replay::{TerminalReplay, TerminalReplayError, TerminalReplayLimits};
 
@@ -258,4 +259,68 @@ fn a_scroll_too_long_for_one_step_can_be_given_up_where_it_started() {
             .collect::<Vec<_>>()
     };
     assert_eq!(place(&before), place(&after));
+}
+
+/// The rows of a view as text, one per line.
+fn lines(frame: &ViewportFrame) -> String {
+    let tables = frame.tables.as_ref().unwrap();
+    let mut lines = String::new();
+    for row in &frame.rows {
+        for cell in &row.cells {
+            lines.push_str(&tables.graphemes[cell.grapheme_index as usize].text);
+        }
+        lines.push('\n');
+    }
+    lines
+}
+
+/// Whatever a program prints, a person who attaches sees the terminal.
+#[test]
+fn no_output_keeps_a_new_attach_from_showing_the_terminal() {
+    const SEEDS: u64 = 400;
+    const ROUNDS: usize = 12;
+
+    std::thread::scope(|scope| {
+        for worker in 0..4 {
+            scope.spawn(move || {
+                for seed in (1 + worker..=SEEDS).step_by(4) {
+                    let mut hostile = HostileOutput::new(seed);
+                    let columns = 20 + hostile.below(180);
+                    let rows = 3 + hostile.below(60);
+                    let mut replay = replay(columns as u16, rows as u16);
+                    for round in 0..ROUNDS {
+                        let marker = format!("SHOWN-{seed}-{round}-END");
+                        let output = hostile.round(8, columns * rows, &marker);
+                        for chunk in output.chunks(32 * 1024) {
+                            replay.ingest_output(chunk).unwrap();
+                        }
+                        let mut projection = replay.attach_view_projection().unwrap();
+                        let (_, record) =
+                            view(&mut replay, &mut projection).unwrap_or_else(|error| {
+                                panic!("seed {seed} round {round} closes the view: {error}")
+                            });
+                        assert!(sent_bytes(&record) < MAX_VIEWPORT_FRAME_BYTES);
+                        let lines = lines(frame(&record));
+                        assert!(
+                            lines.contains(&marker),
+                            "seed {seed} round {round} at {columns}x{rows} hides {marker}:\n{lines}"
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_line_of_more_than_a_million_characters_is_shown() {
+    let mut replay = replay(300, 40);
+    ingest(&mut replay, &"y".repeat(1_100_000));
+    let mut projection = replay.attach_view_projection().unwrap();
+    let (_, record) = view(&mut replay, &mut projection).unwrap();
+
+    let frame = frame(&record);
+    assert_eq!(frame.rows.len(), 40);
+    assert!(frame.rows[0].logical_cell_offset > 1 << 20);
+    assert!(texts(frame).len() >= 39 * 300);
 }

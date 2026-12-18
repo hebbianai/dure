@@ -1,5 +1,5 @@
 use super::TerminalReplayError;
-use super::cold_history::{LogicalCellAnchor, cold_row_id};
+use super::cold_history::{COLD_ROW_ID_MASK, LogicalCellAnchor, cold_row_id};
 use super::frame_tables::{FrameTables, default_style};
 use super::viewport_source::{BoundedViewportRows, ViewportProjectionWork};
 use terminal_core_ghostty::{
@@ -252,7 +252,14 @@ impl<'a> TableBuilder<'a> {
             }
             let (cells, span) = self.cells(row)?;
             projected.push(TerminalRow {
-                row_id: stable_hot_row_id(line_id, logical_offset)?,
+                row_id: stable_hot_row_id(
+                    LogicalCellAnchor {
+                        logical_line_id: line_id,
+                        logical_cell_offset: logical_offset,
+                    },
+                    span,
+                    u16::try_from(row.cells.len()).unwrap_or(u16::MAX),
+                )?,
                 continues_from_previous: logical_offset > 0,
                 cells,
                 termination: row_termination(rows, index) as i32,
@@ -327,20 +334,25 @@ impl<'a> TableBuilder<'a> {
     }
 }
 
+/// The identity of a row the terminal still holds, with the high bit clear.
+/// It is the row's place, except past a million cells into one line, where a
+/// digest of that place stands in: a long line is no reason to refuse a view.
 fn stable_hot_row_id(
-    logical_line_id: u64,
-    logical_cell_offset: u32,
+    anchor: LogicalCellAnchor,
+    span: u32,
+    columns: u16,
 ) -> Result<u64, TerminalReplayError> {
     const LOGICAL_CELL_OFFSET_LIMIT: u32 = 1 << 20;
 
-    if logical_cell_offset >= LOGICAL_CELL_OFFSET_LIMIT {
-        return Err(TerminalReplayError::ColdHistoryInvariant);
+    if anchor.logical_cell_offset >= LOGICAL_CELL_OFFSET_LIMIT {
+        return Ok((cold_row_id(anchor, span, columns) & !COLD_ROW_ID_MASK).max(1));
     }
-    logical_line_id
-        .checked_mul(1 << 20)
-        .and_then(|base| base.checked_add(u64::from(logical_cell_offset)))
+    anchor
+        .logical_line_id
+        .checked_mul(u64::from(LOGICAL_CELL_OFFSET_LIMIT))
+        .and_then(|base| base.checked_add(u64::from(anchor.logical_cell_offset)))
         .and_then(|value| value.checked_add(1))
-        .filter(|value| value & (1 << 63) == 0)
+        .filter(|value| value & COLD_ROW_ID_MASK == 0)
         .ok_or(TerminalReplayError::ColdHistoryInvariant)
 }
 

@@ -171,6 +171,20 @@ fn validate_grapheme(grapheme: &Grapheme) -> Result<(), ProtocolError> {
     Ok(())
 }
 
+/// The `CellStyle.flags` bit for text a program hides.
+const STYLE_INVISIBLE: u64 = 1 << 5;
+
+/// A style without its colors, decorations and link, for a frame that has no
+/// room for them. Text the program hid stays hidden.
+#[must_use]
+pub fn plain_style(style: &CellStyle) -> CellStyle {
+    CellStyle {
+        flags: style.flags & STYLE_INVISIBLE,
+        underline: UnderlineKind::None as i32,
+        ..CellStyle::default()
+    }
+}
+
 fn validate_style(style: &CellStyle, hyperlink_count: usize) -> Result<(), ProtocolError> {
     if style.hyperlink_index as usize > hyperlink_count {
         return Err(ProtocolError::InvalidRecord(

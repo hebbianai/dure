@@ -51,6 +51,10 @@ use terminal_state_protocol::{
     encode_record_for_minor, input_intent, input_receipt, resize_receipt, terminal_state_record,
 };
 
+#[cfg(feature = "terminal-state-stream")]
+#[path = "../../hmux-host/src/terminal_replay/view_projection/hostile_output.rs"]
+mod hostile_output;
+
 const SEMANTIC_AGENT_SESSION_NAME: &str = "semantic-state-canary";
 const TERMINAL_TEXT_AUTHORITY_SESSION_NAME: &str = "terminal-text-authority-canary";
 const OSC7_CWD_AUTHORITY_SESSION_NAME: &str = "osc7-cwd-authority-canary";
@@ -2160,18 +2164,20 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
 fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
     const COLUMNS: usize = 800;
     const ROWS: usize = 120;
+    const LINKS: usize = 1_000;
 
     let state = tempfile::tempdir().unwrap();
     let output = state.path().join("output");
-    let mut written = format!("{}\r\n", "h".repeat(COLUMNS - 10)).repeat(6_500);
+    // A row costs the same to copy however short its text is.
+    let mut written = "h\r\n".repeat(5_000);
     for cell in 0..COLUMNS * (ROWS - 1) {
-        // The first 4,000 cells link to 4,000 addresses, 8 MB in total.
-        if cell < 4_000 {
+        // The first 1,000 cells link to 1,000 addresses, 2 MB in total.
+        if cell < LINKS {
             written += &format!(
                 "\x1b]8;;https://example.invalid/{cell}/{}\x1b\\",
                 "a".repeat(1_950)
             );
-        } else if cell == 4_000 {
+        } else if cell == LINKS {
             written += "\x1b]8;;\x1b\\";
         }
         written += &format!("\x1b[38;2;{};{};7mc", cell & 255, cell >> 8);
@@ -2226,28 +2232,38 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
         .unwrap()
         .hyperlinks;
     assert!(
-        !links.is_empty() && links.len() < 4_000,
+        !links.is_empty() && links.len() < LINKS,
         "{} links",
         links.len()
     );
 
     // Up past the rows the Host keeps at hand, then down further than it can
-    // copy at once: the view stays where it was.
-    for _ in 0..3 {
+    // copy at once. The view stays where it was, or lands where it should when
+    // the rows in between are still at hand. It never closes.
+    for _ in 0..2 {
         surface
-            .scroll_rows_confirmed(2_000, Duration::from_secs(10))
+            .scroll_rows_confirmed(2_040, Duration::from_secs(10))
             .unwrap();
     }
-    let before = surface.current_frame().clone();
+    surface
+        .scroll_rows_confirmed(800, Duration::from_secs(10))
+        .unwrap();
+    let place = |surface: &TerminalSurfaceAttachment| {
+        surface.current_frame().viewport().rows[0].logical_line_id
+    };
+    let before = place(&surface);
     surface
         .scroll_rows_confirmed(-2_048, Duration::from_secs(10))
         .expect("a scroll that is too long doesn't end the view");
-    let place = |frame: &TerminalSurfaceFrame| frame.viewport().rows[0].logical_line_id;
-    assert_eq!(place(surface.current_frame()), place(&before));
+    let landed = place(&surface);
+    assert!(
+        [before, before + 2_048].contains(&landed),
+        "from {before} to {landed}"
+    );
     surface
         .scroll_rows_confirmed(-500, Duration::from_secs(10))
         .unwrap();
-    assert_eq!(place(surface.current_frame()), place(&before) + 500);
+    assert_eq!(place(&surface), landed + 500);
     surface
         .follow_tail_confirmed(Duration::from_secs(10))
         .unwrap();
@@ -2256,6 +2272,75 @@ fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
     let surface = attach();
     assert_eq!(cells_of(&surface, 'c'), COLUMNS * (ROWS - 1));
     surface.detach().unwrap();
+    fixture.terminate_and_verify();
+}
+
+/// Whatever a program prints, a person who attaches sees the terminal. Every
+/// round prints hostile output and then a line that a new attach must show.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn every_attach_shows_the_terminal_whatever_was_printed() {
+    const ROUNDS: usize = 60;
+    const COLUMNS: u32 = 120;
+    const ROWS: u32 = 40;
+
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().canonicalize().unwrap();
+    let mut hostile = hostile_output::HostileOutput::new(2_522);
+    let marker = |round: usize| format!("SHOWN-{round}-END");
+    for round in 0..ROUNDS {
+        fs::write(
+            folder.join(format!("output.{round}")),
+            hostile.round(6, (COLUMNS * ROWS) as usize, &marker(round)),
+        )
+        .unwrap();
+    }
+    // The terminal answers some sequences, so something has to read them.
+    let mut fixture = IdleRetirementFixture::create(
+        &state,
+        "standalone-hostile-output",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "stty raw -echo; cat > /dev/null < /dev/tty & cd '{}'; \
+                 for round in $(seq 0 {}); do \
+                 while [ ! -e go.$round ]; do sleep 0.01; done; cat output.$round; done; sleep 60",
+                folder.display(),
+                ROUNDS - 1
+            ),
+        ],
+    );
+    let attach = |access| {
+        fixture
+            .session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(access, None))
+            .and_then(TerminalSurfaceAttachment::from_connection)
+    };
+    let mut surface = attach(TerminalSurfaceAccess::Writer).unwrap();
+    surface
+        .send_resize_confirmed(COLUMNS, ROWS, Duration::from_secs(5))
+        .unwrap();
+    surface.detach().unwrap();
+
+    for round in 0..ROUNDS {
+        fs::write(folder.join(format!("go.{round}")), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let surface = attach(TerminalSurfaceAccess::ReadOnly)
+                .unwrap_or_else(|error| panic!("round {round} refuses an attach: {error:?}"));
+            let text = surface.current_frame().text().replace('\n', "");
+            surface.detach().unwrap();
+            if text.contains(&marker(round)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "round {round} doesn't show its last line: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     fixture.terminate_and_verify();
 }
 

@@ -2,9 +2,12 @@
 //! address is kept once and a cell only points to them, so the size of a
 //! screen follows its grid and not how much each cell carries.
 //!
-//! What a program can make arbitrarily long or varied has a total limit here.
-//! Past it a cell keeps its place and its first character, and loses the
-//! extra: a screen is never too large to show because of what is on it.
+//! The rule for everything a program can print: **a part that can't be kept or
+//! sent goes, never the view.** A cell always keeps its place and its first
+//! character. A link, a color or a long text is left out when it isn't valid
+//! or when its total limit here is used up. Returning an error for one cell
+//! instead would close the view of everyone attached, and refuse every new
+//! attach for as long as that cell is among the rows the Host copies.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,7 +16,13 @@ use std::sync::Arc;
 /// one projection keeps.
 pub const PROJECTED_LONG_TEXT_BYTES: usize = 256 * 1024;
 /// Bytes of link addresses one projection keeps.
-pub const PROJECTED_LINK_BYTES: usize = 256 * 1024;
+pub const PROJECTED_LINK_BYTES: usize = 1024 * 1024;
+/// The longest text and link address the protocol takes for one cell.
+const MAX_TEXT_BYTES: usize = 1024;
+const MAX_LINK_BYTES: usize = 4096;
+/// The style flag for text a program hides (`SGR 8`). It outlives every
+/// other part of a style, so leaving colors out never uncovers that text.
+pub const PROJECTED_INVISIBLE: u16 = 1 << 5;
 
 /// Texts other than single ASCII characters, which always have a place.
 const MAX_TEXTS: usize = 32 * 1024;
@@ -159,7 +168,8 @@ impl Default for ProjectedTablesBuilder {
 }
 
 impl ProjectedTablesBuilder {
-    /// One cell, and the address it links to, if any.
+    /// One cell, and the address it links to, if any. Takes whatever the
+    /// terminal holds and never refuses it.
     pub fn cell(
         &mut self,
         text: &str,
@@ -175,7 +185,8 @@ impl ProjectedTablesBuilder {
         }
     }
 
-    /// What the tables collected so far hold in memory.
+    /// The entries and text of the tables so far. Lookup maps and allocation
+    /// overhead, which last only while the cells are read, aren't counted.
     #[must_use]
     pub fn table_bytes(&self) -> usize {
         self.table_bytes
@@ -208,6 +219,7 @@ impl ProjectedTablesBuilder {
         characters.next();
         let first_character_end = characters.next().map(|(end, _)| end);
         if self.text_indices.len() >= MAX_TEXTS
+            || text.len() > MAX_TEXT_BYTES
             || first_character_end.is_some()
                 && self.long_text_bytes + text.len() > PROJECTED_LONG_TEXT_BYTES
         {
@@ -240,7 +252,7 @@ impl ProjectedTablesBuilder {
     }
 
     fn link(&mut self, address: &str) -> u32 {
-        if address.is_empty() {
+        if address.is_empty() || address.len() > MAX_LINK_BYTES {
             return 0;
         }
         if &*self.tables.links[self.last_link as usize] == address {
@@ -273,16 +285,31 @@ impl ProjectedTablesBuilder {
         }
         let index = match self.style_indices.get(&style) {
             Some(index) => *index,
-            None if self.tables.styles.len() >= MAX_STYLES => return 0,
-            None => {
-                let index = self.tables.styles.len() as u32;
-                self.table_bytes += size_of::<LinkedStyle>();
-                self.tables.styles.push(style);
-                self.style_indices.insert(style, index);
-                index
+            // The last place is for hidden text, the first for all other.
+            None if self.tables.styles.len() >= MAX_STYLES - 1 => {
+                let hidden = LinkedStyle {
+                    style: ProjectedStyle {
+                        flags: style.style.flags & PROJECTED_INVISIBLE,
+                        ..ProjectedStyle::default()
+                    },
+                    link: 0,
+                };
+                match self.style_indices.get(&hidden) {
+                    Some(index) => *index,
+                    None => self.push_style(hidden),
+                }
             }
+            None => self.push_style(style),
         };
         self.last_style = index;
+        index
+    }
+
+    fn push_style(&mut self, style: LinkedStyle) -> u32 {
+        let index = self.tables.styles.len() as u32;
+        self.table_bytes += size_of::<LinkedStyle>();
+        self.tables.styles.push(style);
+        self.style_indices.insert(style, index);
         index
     }
 }
@@ -414,6 +441,45 @@ mod tests {
         assert_eq!(tables.text(&cells[0]), "一");
         assert_eq!(again, cells[0]);
         assert_eq!(tables.text(cells.last().unwrap()), REPLACEMENT);
+    }
+
+    #[test]
+    fn text_a_program_hides_stays_hidden_without_a_place_for_its_style() {
+        let mut builder = ProjectedTablesBuilder::default();
+        for n in 1..=MAX_STYLES {
+            builder.cell("x", 1, colored(n), "");
+        }
+        let hidden = builder.cell(
+            "x",
+            1,
+            ProjectedStyle {
+                flags: PROJECTED_INVISIBLE | 1,
+                ..colored(MAX_STYLES + 1)
+            },
+            "",
+        );
+        let shown = builder.cell("x", 1, colored(MAX_STYLES + 2), "");
+        let tables = builder.finish();
+
+        assert_eq!(tables.style_count(), MAX_STYLES);
+        assert_eq!(tables.style(&hidden).flags, PROJECTED_INVISIBLE);
+        assert_eq!(*tables.style(&shown), ProjectedStyle::default());
+    }
+
+    #[test]
+    fn a_text_or_link_too_long_for_the_protocol_goes_alone() {
+        let mut builder = ProjectedTablesBuilder::default();
+        let cell = builder.cell(
+            &marked(1, MAX_TEXT_BYTES),
+            1,
+            colored(3),
+            &"a".repeat(MAX_LINK_BYTES + 1),
+        );
+        let tables = builder.finish();
+
+        assert_eq!(tables.text(&cell), "e");
+        assert_eq!(*tables.style(&cell), colored(3));
+        assert_eq!(tables.link(&cell), "");
     }
 
     /// Two such screens (the current rows and the oldest ones the Host keeps)

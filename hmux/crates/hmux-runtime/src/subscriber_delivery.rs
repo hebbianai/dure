@@ -1369,7 +1369,7 @@ mod tests {
         assert_eq!(detail(&sent(3_000, 500, 1, true)), (true, true));
         assert_eq!(detail(&sent(3_900, 500, 1, true)), (true, false));
         assert_eq!(detail(&sent(3_990, 500, 60_000, true)), (false, false));
-        // An older client that takes one part only gets the same choice.
+        // An older client that takes one part only gets the same.
         assert_eq!(detail(&sent(900, 500, 1, false)), (true, false));
         assert_eq!(detail(&sent(1_000, 500, 60_000, false)), (false, false));
     }

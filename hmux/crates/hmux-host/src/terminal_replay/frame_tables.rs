@@ -1,19 +1,20 @@
 //! The tables of one viewport frame: every distinct grapheme, style and link
 //! once, within the entries the protocol allows. A frame with more than that
-//! would be refused whole, so what no place is left for is shown plainly
-//! instead: a character as U+FFFD, a style as the default one, a link not at
-//! all.
+//! would be refused whole, and a part that can't be sent goes, never the view.
+//! So what no place is left for is shown plainly: a character as U+FFFD, a
+//! style as the default one (hidden text stays hidden), a link not at all.
 
 use std::collections::HashMap;
 use std::hash::Hash;
 
 use terminal_state_protocol::{
-    CellStyle, Grapheme, Hyperlink, MAX_TABLE_ENTRIES, TerminalTables, UnderlineKind,
+    CellStyle, Grapheme, Hyperlink, MAX_TABLE_ENTRIES, TerminalTables, plain_style,
 };
 
 /// U+FFFD in each width a cell can have.
 const GRAPHEME_FALLBACKS: usize = 3;
-const STYLE_FALLBACKS: usize = 1;
+/// The default style, shown and hidden.
+const STYLE_FALLBACKS: usize = 2;
 
 #[derive(Default)]
 pub(super) struct FrameTables {
@@ -72,7 +73,7 @@ impl FrameTables {
     pub(super) fn style(&mut self, style: &CellStyle) -> u32 {
         self.styles
             .index_below(style, MAX_TABLE_ENTRIES - STYLE_FALLBACKS)
-            .unwrap_or_else(|| self.styles.index(&default_style()))
+            .unwrap_or_else(|| self.styles.index(&plain_style(style)))
     }
 
     /// The index a style names its link by: 0 is no link, so entries count
@@ -102,15 +103,16 @@ impl FrameTables {
 }
 
 pub(super) fn default_style() -> CellStyle {
-    CellStyle {
-        underline: UnderlineKind::None as i32,
-        ..CellStyle::default()
-    }
+    plain_style(&CellStyle::default())
 }
 
 #[cfg(test)]
 mod tests {
+    use terminal_state_protocol::{ColorKind, TerminalColor, UnderlineKind};
+
     use super::*;
+
+    const INVISIBLE: u64 = 1 << 5;
 
     #[test]
     fn a_frame_never_has_more_entries_than_the_protocol_allows() {
@@ -127,7 +129,10 @@ mod tests {
                     display_width: 1 + (n % 2) as u32,
                 }),
                 tables.style(&CellStyle {
-                    flags: n as u64 + 2,
+                    foreground: Some(TerminalColor {
+                        kind: ColorKind::Rgb as i32,
+                        value: n as u32,
+                    }),
                     ..default_style()
                 }),
                 tables.hyperlink(&Hyperlink {
@@ -136,6 +141,11 @@ mod tests {
                 }),
             );
         }
+        let hidden = tables.style(&CellStyle {
+            flags: INVISIBLE,
+            underline: UnderlineKind::Curly as i32,
+            ..default_style()
+        });
         let again = tables.style(&CellStyle {
             flags: 1,
             ..default_style()
@@ -148,6 +158,13 @@ mod tests {
         assert_eq!(tables.hyperlinks.len(), MAX_TABLE_ENTRIES);
         assert_eq!(tables.graphemes[last.0 as usize].text, "\u{fffd}");
         assert!(tables.styles[last.1 as usize] == default_style());
+        assert!(
+            tables.styles[hidden as usize]
+                == CellStyle {
+                    flags: INVISIBLE,
+                    ..default_style()
+                }
+        );
         assert_eq!(last.2, 0);
     }
 }

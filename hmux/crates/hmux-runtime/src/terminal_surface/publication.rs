@@ -792,8 +792,9 @@ impl ServerState {
                     TerminalReplayError::ViewportCaptureBudgetExceeded { .. },
                 )) => {
                     let mut candidate = batch.pop().expect("one capture candidate remains");
-                    // Coming back from far up in the history needs every row
-                    // in between. The view stays where it is instead.
+                    // Coming back from far up in the history can need every
+                    // row up to where the scroll may land. When that is too
+                    // much to copy, the view stays where it is.
                     if candidate.projected.discard_pending_scroll() {
                         if let Some(request) = candidate.projected.capture_request() {
                             candidate.request = request;
