@@ -328,6 +328,15 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 				socket.destroy();
 			}
 		});
+		// A controller that goes away with frames it hasn't read, as a backend
+		// that crashes or is killed while a turn streams, resets the connection
+		// instead of closing it, and a write to it then fails as well. Either is
+		// a detach like any other: Node emits 'close' after 'error', and 'close'
+		// lets the controller go, once. Without this listener the error ended
+		// the Host and every Query it ran (#2467).
+		socket.on("error", (error) => {
+			process.stderr.write(`dure-claude-sdk-host: controller connection ${error?.code ?? "failed"}\n`);
+		});
 		socket.on("close", () => {
 			unsubscribe?.();
 			connection?.detach();
@@ -348,6 +357,11 @@ export async function startSharedClaudeSdkHostServer(configuration) {
 	await new Promise((resolve, reject) => {
 		server.once("listening", resolve);
 		server.once("error", reject);
+	});
+	// Once it listens, a connection it fails to accept, as when the process
+	// is out of descriptors, costs that connection only, not every Query.
+	server.on("error", (error) => {
+		process.stderr.write(`dure-claude-sdk-host: accept ${error?.code ?? "failed"}\n`);
 	});
 	fs.chmodSync(endpoint, 0o600);
 

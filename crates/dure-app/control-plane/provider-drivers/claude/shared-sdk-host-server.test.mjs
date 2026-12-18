@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -638,6 +640,95 @@ test("supervisor shutdown invalidates live Queries before closing the endpoint",
 		assert.equal(server.host.queryCount, 0);
 		assert.equal(fs.existsSync(boundary.endpoint), false);
 	} finally {
+		await server.close();
+		fs.rmSync(boundary.root, { force: true, recursive: true });
+	}
+});
+
+/** A controller in its own process: it binds `queryIdentity`, starts a turn,
+ * says so on stdout, then stops reading, as a backend that hangs or dies in
+ * the middle of an answer. */
+function controllerProcess(endpoint) {
+	const client = new URL("./shared-sdk-host-client.mjs", import.meta.url).href;
+	const script = `
+		const { connectSharedClaudeSdkHost } = await import(${JSON.stringify(client)});
+		const { client } = await connectSharedClaudeSdkHost(${JSON.stringify({
+			capability,
+			clientGeneration: "client-server-killed",
+			cursors: {},
+			endpoint,
+			hostGeneration,
+		})});
+		const identity = ${JSON.stringify(queryIdentity)};
+		await client.bind({ identity, cwd: "/workspace/server-killed", env: {} });
+		await client.startTurn(identity, { clientMessageId: "message-server-killed", input: "long" });
+		process.stdout.write("streaming\\n");
+		for (;;) {}
+	`;
+	return spawn(process.execPath, ["--input-type=module", "-e", script], {
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+}
+
+test("a controller killed while its turn streams detaches: the Host and its Query go on", async () => {
+	const boundary = createBoundary();
+	let streaming = true;
+	let streamed = 0;
+	const server = await startSharedClaudeSdkHostServer({
+		...boundary,
+		hostGeneration,
+		createQuery: async ({ emit, terminal }) => ({
+			...passiveInteractionControls(),
+			async startTurn() {
+				// A long answer: deltas until the test ends it.
+				while (streaming) {
+					emit("assistant_delta", { text: `w${++streamed} `.repeat(256) });
+					await new Promise((resolve) => setTimeout(resolve, 1));
+				}
+				return { stopReason: "end_turn" };
+			},
+			async close() {
+				terminal({ code: 0, signal: null });
+			},
+			async invalidate(reason) {
+				terminal({ reason });
+			},
+		}),
+	});
+	try {
+		const killed = controllerProcess(boundary.endpoint);
+		await once(killed.stdout, "data");
+		// The Host goes on sending while the controller reads nothing, so it
+		// dies with frames unread: on Linux its connection then resets, which
+		// ended the Host and every Query it ran (#2467).
+		const before = streamed;
+		await waitForCondition(() => streamed > before + 100);
+		killed.kill("SIGKILL");
+		await once(killed, "exit");
+		const atKill = streamed;
+		await waitForCondition(() => streamed > atKill + 20);
+
+		assert.equal(server.host.queryCount, 1);
+		const { client: next, snapshot } = await connection(
+			boundary.endpoint,
+			"client-server-after-kill",
+		);
+		assert.equal(snapshot.queries.length, 1);
+		assert.equal(snapshot.queries[0].state, "running");
+		const replay = await next.replay(queryIdentity, 0);
+		assert.ok(replay.latestSequence > atKill, "the answer went on after the controller died");
+
+		streaming = false;
+		await waitForCondition(
+			async () => (await next.snapshot()).queries[0].state === "waiting_for_input",
+		);
+		await next.beginDrain();
+		await next.closeQuery(queryIdentity);
+		await next.ack(queryIdentity, (await next.replay(queryIdentity, 0)).latestSequence);
+		await next.shutdown();
+		await server.closed;
+	} finally {
+		streaming = false;
 		await server.close();
 		fs.rmSync(boundary.root, { force: true, recursive: true });
 	}
