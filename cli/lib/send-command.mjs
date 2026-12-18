@@ -1,6 +1,5 @@
 import {
-  INVALID_STRUCTURED_PROJECTION, agentDisplayName, agentsInSession, listedChatConversation,
-  matchingAgents, qualifiedAgentName,
+  INVALID_STRUCTURED_PROJECTION, agentDisplayName, listedChatConversation, matchingAgents, qualifiedAgentName,
 } from "./client-registry.mjs";
 import { formatDureSendHeader } from "./contracts/dure-send-header.mjs";
 import { parseSlashCommandDraft } from "./contracts/slash-command.mjs";
@@ -10,8 +9,8 @@ import { extractDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.
 import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavailable } from "./send-failure.mjs";
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
-import { callerClaim } from "./contracts/caller-agent-environment.mjs";
-import { callerRunName, listedAgentsAmbiguity } from "./run-agent-selection.mjs";
+import { callerAgent } from "./caller-agent.mjs";
+import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { callerAsClient, identifyCaller, introduceCaller } from "./client-introduction.mjs";
@@ -120,8 +119,8 @@ Enter or digit, which it writes as one guarded write with the keys before it.
 Every send starts with a header the CLI builds: "[dure send · from AGENT] " when it runs
 for an Agent, in that Agent's managed Session or a Chat agent's tool shell, or
 "[dure send · unregistered] " otherwise. AGENT is the name the app's Agent list shows or,
-where no app lists Agents, as on a backend without the app, the name of the Run that
-started the Agent, when its backend has one.
+for an Agent the list does not have, the name of the Run that started it, when this
+computer's backend has one.
 There is no option to leave it off. --from adds " · label NAME" inside the header; NAME
 is chosen by the sender. A tracked message carries the header as its title and keeps its
 body exact. A provider command such as "/compact" (input whose first word is /name, as the
@@ -505,32 +504,12 @@ async function fromInput(read) {
   }
 }
 
-/** How long each backend read that names the sender may take. */
-const SENDER_LOOKUP_DEADLINE_MS = 2500;
-
-/** The Agent the dure send header names as the sender: the one the app's list
- * shows for the Agent this CLI runs for (callerClaim) or the Session it runs
- * in. Where no app lists any Agent, as on a backend without the app, it is the
- * name of the Run that started that Agent in its backend's records. None
- * outside an Agent, or when neither can say; that never stops a send. The
- * header marks agent-originated input and is not an authenticated identity. */
-async function senderName({ registry, environment, targetBackend, requestBackend }) {
-  const claim = callerClaim(environment);
-  const agents = Array.isArray(registry?.agents) ? registry.agents : [];
-  const byId = claim?.agentId ? agents.filter((entry) => entry.id === claim.agentId) : [];
-  const listed = byId.length ? byId : agentsInSession(registry, environment.HMUX_SESSION_ID);
-  if (listed.length) return listed.length === 1 ? agentDisplayName(listed[0]) : undefined;
-  if (!claim || agents.length) return undefined;
-  let backend;
-  try {
-    // The CLI runs where its caller runs, so the caller's backend is the local one.
-    backend = await targetBackend(claim.agentId ?? claim.session.sessionId);
-  } catch {
-    return undefined;
-  }
-  if (!backend?.profile || backend.error) return undefined;
-  const bounded = { ...backend, transportOptions: { ...backend.transportOptions, deadlineMs: SENDER_LOOKUP_DEADLINE_MS } };
-  return await callerRunName({ environment, backend: bounded, requestBackend }) ?? undefined;
+/** The name the dure send header gives the sender: the Agent this CLI runs
+ * for (callerAgent). None outside an Agent, or when it is not known or not one
+ * Agent; that never stops a send. */
+async function senderName(scope) {
+  const { agents } = await callerAgent(scope);
+  return agents.length === 1 ? agentDisplayName(agents[0]) : undefined;
 }
 
 export async function runSendCommand(args, dependencies) {
@@ -577,7 +556,7 @@ async function sendCommand(args, {
   requestBackend = performBackendProfileRequest, environment = process.env,
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
-  identify = identifyCaller, introduce = introduceCaller,
+  identify = identifyCaller, introduce = introduceCaller, callerBackend,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -656,7 +635,8 @@ async function sendCommand(args, {
   const client = elsewhere ? await callerAsClient(named, { environment, identify }) : undefined;
   const header = command ? undefined : formatDureSendHeader({
     agentName: client ? `${client.agentId} on client ${client.clientId}`
-      : await senderName({ registry, environment, targetBackend, requestBackend }),
+      : await senderName({ loadRegistry: named ? loadRegistry : () => registry, environment,
+        callerBackend, requestBackend }),
     label: sender,
   });
   opts.messageTitle = header;

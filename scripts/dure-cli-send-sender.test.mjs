@@ -324,7 +324,7 @@ describe("dure send header from an Agent the app's list does not name", () => {
       parseOptions: parseOpts, loadRegistry: () => ({ agents: registry }), resolveAgent: (_registry, query) => query,
       sendDelivery: vi.fn(async () => null), fail: (message) => failures.push(message), environment,
       sendExactSession: vi.fn(async (sessionId, _text, opts) => ({ sessionId, workspaceId: opts.workspace, receipt: {} })),
-      sendTracked: vi.fn(), targetBackend: async () => f.backend, requestBackend: f.requestBackend,
+      sendTracked: vi.fn(), targetBackend: async () => f.backend, callerBackend: async () => f.backend, requestBackend: f.requestBackend,
     };
     await runSendCommand(args, c);
     expect(failures).toEqual([]);
@@ -361,18 +361,19 @@ describe("dure send header from an Agent the app's list does not name", () => {
     expect(sentText(c)).toBe("[dure send · unregistered] hello");
   });
 
-  it("asks the backend nothing about the sender where the app lists Agents, even when it lists not the sender", async () => {
-    const listed = { id: "agent-other", name: "other", project: "qa", sessionId: "session-other" };
-    const c = await command(["worker", "hello"], chatToolShell, headless({ registry: [listed] }));
-    expect(sentText(c)).toBe("[dure send · unregistered] hello");
-    expect(c.f.requests.filter((request) => request.body.selector === "agent-chat")).toEqual([]);
-  });
+  it.each([["a Chat agent's tool shell", chatToolShell, ["worker", "hello"], "chatty"],
+    ["a terminal", workerTerminal, ["chatty", "hello"], "worker"]])(
+    "names the sender in %s by its Run where the app lists only other Agents", async (_case, environment, args, name) => {
+      const listed = { id: "agent-other", name: "other", project: "qa", sessionId: "session-other" };
+      const c = await command(args, environment, headless({ registry: [listed] }));
+      expect(sentText(c)).toBe(`[dure send · from ${name}] hello`);
+    });
 
-  it("names the sender by the Session the app lists when it does not list the Agent ID the environment claims", async () => {
+  it("stays unregistered when nothing knows the Agent the environment names, though the app lists one in its Session", async () => {
     const listed = { id: "agent-term", name: "worker", displayName: "Review worker", project: "qa", sessionId: "session-term" };
     const c = await command(["chatty", "hello"], { ...workerTerminal, DURE_AGENT_ID: "agent-elsewhere" },
       headless({ registry: [listed] }));
-    expect(sentText(c)).toBe("[dure send · from Review worker] hello");
+    expect(sentText(c)).toBe("[dure send · unregistered] hello");
   });
 
   it("asks nothing about the sender of a provider command, which goes without a header", async () => {
@@ -407,7 +408,7 @@ describe("dure send header from an Agent the app's list does not name", () => {
       parseOptions: parseOpts, loadRegistry: () => ({ agents: [] }), resolveAgent: (_registry, query) => query,
       sendDelivery: async () => null, fail: (message) => failures.push(message), environment: chatToolShell,
       sendExactSession, sendTracked: vi.fn(),
-      targetBackend: async (target) => (target === "agent-chat" ? { profile, transportOptions: { localExchange } } : null),
+      targetBackend: async () => null, callerBackend: async () => ({ profile, transportOptions: { localExchange } }),
     });
     expect(failures).toEqual([]);
     expect(sendExactSession.mock.calls[0][1]).toBe("[dure send · from chatty] hello");

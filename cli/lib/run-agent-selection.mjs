@@ -453,20 +453,14 @@ async function callerProjectId(scope) {
   }
 }
 
-/** The name of the Run that started the Agent this process runs for, as its
- * backend records it, or null when there is none or the backend cannot say
- * (an error with a code). Like the dure send header that shows it, it is not
- * an authenticated identity. */
-export async function callerRunName(scope) {
-  try {
-    const agentId = await callerAgentId(scope);
-    if (!agentId) return null;
-    const listed = await listRunRecords({ ...scope, selector: agentId });
-    return listed.page?.runs.find((entry) => entry.agentId === agentId)?.name ?? null;
-  } catch (error) {
-    if (typeof error?.code !== "string") throw error;
-    return null;
-  }
+/** The Run that started the Agent this process runs for, as its backend
+ * records it, or null when there is none; a backend that cannot say throws. */
+export async function callerRun(scope) {
+  const agentId = await callerAgentId(scope);
+  if (!agentId) return null;
+  const { page, error } = await listRunRecords({ ...scope, selector: agentId });
+  if (error) throw Object.assign(new Error("The backend returned an invalid Run list."), { code: error.code });
+  return page.runs.find((entry) => entry.agentId === agentId) ?? null;
 }
 
 async function sessionAgentCandidates({ selector, backend, requestBackend }) {

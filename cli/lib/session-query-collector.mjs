@@ -1,5 +1,4 @@
 import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
-import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";
 import { attachChatRuntimes } from "./session-chat-runtime.mjs";
@@ -14,11 +13,10 @@ import { attachFolderQuestions } from "./session-folder-question.mjs";
 
 /** The collector for one query. --alive (`alive`) filters every page of the
  * census; a plain listing puts every live Session of the census first. A Hmux
- * listing of this machine (no `backend`) reads its backend facts from the
- * managed local backend as its catalog records it, so listing still never
- * starts a service. */
-export function sessionQueryCollector({ alive = false, backend = null, clientVersion }) {
-  const localBackend = backend ? null : recordedLocalBackend();
+ * listing of this machine (no `backend`) reads its backend facts from
+ * `localBackend`, the managed local backend as its catalog records it
+ * (recordedLocalBackend), so listing still never starts a service. */
+export function sessionQueryCollector({ alive = false, localBackend = null, clientVersion }) {
   return withBackendRelease(
     withRecoveryWaits(
       withFolderQuestions(
@@ -35,14 +33,6 @@ export function sessionQueryCollector({ alive = false, backend = null, clientVer
     ),
     { clientVersion, localBackend },
   );
-}
-
-/** The managed local backend as this machine's catalog records it, or null:
- * a Hmux listing of this machine reads its backend facts there, and never
- * starts the service to do so. */
-export function recordedLocalBackend() {
-  const profile = recordedManagedLocalProfile();
-  return profile && { profile, transportOptions: {} };
 }
 
 /** Each row's Agents whose recovery continues them by itself after a usage

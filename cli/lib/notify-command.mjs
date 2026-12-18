@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -115,13 +116,6 @@ function describeNotifyReceipt(receipt) {
   return `${outcome} from ${sender}: desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
 }
 
-/** This host's own backend as its catalog records it, or null. Reading it
- * never starts the service. */
-async function recordedBackend() {
-  const { recordedLocalBackend } = await import("./session-query-collector.mjs");
-  return recordedLocalBackend();
-}
-
 /**
  * This host's backend's receipt for `message`, or `{ aside }` when the app's
  * path should reach the person instead, saying why: no backend that takes
@@ -198,7 +192,7 @@ function withAppDesktop(backend, app) {
  */
 export async function runNotifyCommand(args, {
   loadDescriptor,
-  loadBackend = recordedBackend,
+  loadBackend = recordedLocalBackend,
   environment = process.env,
   stdout = (text) => process.stdout.write(text),
   stderr = (text) => process.stderr.write(text),
