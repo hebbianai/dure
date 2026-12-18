@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+	act,
 	cleanup,
 	fireEvent,
 	render,
@@ -187,6 +188,45 @@ describe("AgentChatSurface", () => {
 		expect(
 			screen.getByText(t("agents.chat.answer.sensitiveHidden")),
 		).toBeTruthy();
+	});
+
+	it("measures no layout to draw streamed text, and still offers the latest row after a scroll away", async () => {
+		const value = session();
+		if (!value.page) throw new Error("expected a timeline page");
+		const { page } = value;
+		// Taller than the rows, so no correction waits for the scroller to grow.
+		const measured = vi
+			.spyOn(Element.prototype, "scrollHeight", "get")
+			.mockReturnValue(10_000);
+		vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+			function (this: HTMLElement) {
+				return this.hasAttribute("data-index") ? 2_000 : 600;
+			},
+		);
+		const view = render(<AgentChatSurface session={value} />);
+		const latest = () => screen.queryByRole("button", { name: t("agents.chat.scrollToLatest") });
+		const draw = (text: string) =>
+			view.rerender(
+				<AgentChatSurface
+					session={{ ...value, page: { ...page, liveText: [{
+						streamId: "stream-1", itemId: "live-1", kind: "assistant", text,
+						turnId: null, clientMessageId: null,
+						providerMessageId: "provider-live-1", updatedAtMs: text.length,
+					}] } }}
+				/>,
+			);
+		draw("I read");
+		measured.mockClear();
+		draw("I read the caller");
+		expect(measured).not.toHaveBeenCalled();
+		expect(latest()).toBeNull();
+
+		const scroller = screen.getByRole("log").firstElementChild as HTMLElement;
+		scroller.scrollTop = 100;
+		await act(async () => {
+			fireEvent.scroll(scroller);
+		});
+		expect(latest()).not.toBeNull();
 	});
 
 	it("announces transcript additions and initial connection states", () => {

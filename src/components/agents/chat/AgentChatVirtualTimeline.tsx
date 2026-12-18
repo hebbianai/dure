@@ -37,6 +37,9 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 	start: { column: "w-full", latest: "justify-end pr-3" },
 };
 
+/** How close to its last row a view still shows the end. */
+const END_THRESHOLD_PX = 70;
+
 export interface ChatTimelineContent {
 	key: string;
 	content: ReactNode;
@@ -200,7 +203,7 @@ export function AgentChatVirtualTimeline({
 		},
 		paddingStart: 10 + headerHeight,
 		anchorTo: "end",
-		scrollEndThreshold: 70,
+		scrollEndThreshold: END_THRESHOLD_PX,
 		observeElementRect: observeChatViewport(endFollow),
 		observeElementOffset: (instance, callback) => {
 			const element = instance.scrollElement;
@@ -281,7 +284,15 @@ export function AgentChatVirtualTimeline({
 			virtualizer.scrollToEnd();
 	}, [tailKey, virtualizer, endFollow]);
 
-	const atEnd = virtualizer.isAtEnd();
+	// From the geometry the virtualizer holds: its own isAtEnd() measures the
+	// scroller, which lays out the whole window again on every render. A view
+	// that follows the end is there once its new rows are laid out.
+	const atEnd =
+		endFollow.following ||
+		virtualizer.getTotalSize() -
+			(virtualizer.scrollRect?.height ?? 0) -
+			(virtualizer.scrollOffset ?? 0) <=
+			END_THRESHOLD_PX;
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
 
 	return (
