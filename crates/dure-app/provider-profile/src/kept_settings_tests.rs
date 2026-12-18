@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 
 const TOKEN: &str = "qa-token-value";
 
@@ -34,22 +33,40 @@ impl Account {
     }
 
     fn launch(&self) -> Vec<String> {
-        self.launch_with(None, Some("/fixture/managed-codex-notify.sh"))
-            .unwrap()
+        self.launch_with(
+            FaultInjection::default(),
+            Some("/fixture/managed-codex-notify.sh"),
+        )
+        .unwrap()
+    }
+
+    /// A launch by the backend, which names no notify program.
+    fn launch_without_notify(&self) {
+        self.launch_with(FaultInjection::default(), None).unwrap();
     }
 
     fn launch_with(
         &self,
-        fail_after: Option<usize>,
+        fault: FaultInjection,
         notify: Option<&str>,
     ) -> Result<Vec<String>, String> {
         prepare_reviewed_overlay(
             self.home.path(),
             &self.own(""),
             reviewed_overlay_policy(self.provider)?,
-            fail_after,
+            fault,
             notify,
         )
+    }
+
+    /// Every file of the account's folder with its content.
+    fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(self.own(""))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| std::fs::symlink_metadata(path).unwrap().is_file())
+            .map(|path| (path.clone(), std::fs::read(&path).unwrap()))
+            .collect()
     }
 
     /// The kept copies of `name`, oldest first.
@@ -82,10 +99,15 @@ fn server() -> String {
 }
 
 const PROJECT: &str = "\n[projects.'/fixture/project']\ntrust_level = 'trusted'\n";
+const REFUSED_PROJECT: &str = "\n[projects.'/fixture/other']\ntrust_level = 'untrusted'\n";
 
 #[test]
 fn a_setting_added_in_the_account_is_kept_and_one_added_in_the_home_is_not() {
-    for added in [server().as_str(), PROJECT, "\n[tui]\nanimations = false\n"] {
+    for added in [
+        server().as_str(),
+        REFUSED_PROJECT,
+        "\n[tui]\nanimations = false\n",
+    ] {
         let account = Account::new("codex");
         let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
         std::fs::write(&shared, "model = 'fixture'\n").unwrap();
@@ -123,7 +145,7 @@ fn a_setting_changed_in_the_account_is_kept_whatever_the_home_did_with_it() {
             let (shared, own) = (account.shared("config.toml"), account.own("config.toml"));
             std::fs::write(&shared, &base).unwrap();
             // Byte for byte the home's file, so the values can be replaced.
-            account.launch_with(None, None).unwrap();
+            account.launch_without_notify();
             std::fs::write(&own, base.replace(from, own_value)).unwrap();
             if home_changed_too {
                 std::fs::write(&shared, base.replace(from, shared_value)).unwrap();
@@ -140,7 +162,7 @@ fn a_setting_changed_in_the_account_is_kept_whatever_the_home_did_with_it() {
         for own_value in [from, shared_value] {
             let account = Account::new("codex");
             std::fs::write(account.shared("config.toml"), &base).unwrap();
-            account.launch_with(None, None).unwrap();
+            account.launch_without_notify();
             std::fs::write(account.own("config.toml"), base.replace(from, own_value)).unwrap();
             std::fs::write(
                 account.shared("config.toml"),
@@ -183,7 +205,7 @@ fn ordinary_launches_keep_nothing() {
         )
         .unwrap();
         // The backend and the app name different notify programs.
-        account.launch_with(None, None).unwrap();
+        account.launch_without_notify();
     }
     assert!(account.kept("config.toml").is_empty());
     assert!(account.kept("models_cache.json").is_empty());
@@ -261,6 +283,65 @@ fn a_loss_is_kept_once_and_only_the_last_few_copies_stay() {
         .collect();
     assert_eq!(kept, expected);
     assert!(mine.exists());
+}
+
+/// A server added once, pushed back by other changes, then added and lost
+/// again: the copy that has it counts as new.
+#[test]
+fn a_loss_that_comes_back_is_not_pushed_out_by_older_ones() {
+    let account = Account::new("codex");
+    let own = account.own("config.toml");
+    std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+    account.launch();
+    let lose = |added: &str| {
+        save(&own, added);
+        account.launch();
+    };
+    lose(&server());
+    for setting in ["a", "b", "c", "d"] {
+        lose(&format!("\n[features]\n{setting} = true\n"));
+    }
+    lose(&server());
+    for setting in ["e", "f", "g", "h"] {
+        lose(&format!("\n[features]\n{setting} = true\n"));
+    }
+    let with_the_server = |path: &PathBuf| std::fs::read_to_string(path).unwrap().contains(TOKEN);
+    let kept = account.kept("config.toml");
+    assert_eq!(kept.len(), 5);
+    assert_eq!(kept.iter().filter(|path| with_the_server(path)).count(), 1);
+    lose("\n[features]\ni = true\n");
+    assert!(!account.kept("config.toml").iter().any(with_the_server));
+}
+
+/// A Chat that skips permissions has Codex trust its repository by itself, so
+/// each new one would make a copy. A refusal is always a person's answer.
+#[test]
+fn a_project_codex_trusts_by_itself_makes_no_copy_and_a_refused_one_does() {
+    for (project, copies) in [(PROJECT, 0), (REFUSED_PROJECT, 1)] {
+        let account = Account::new("codex");
+        std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+        account.launch();
+        save(&account.own("config.toml"), project);
+        account.launch();
+        assert_eq!(account.kept("config.toml").len(), copies, "{project}");
+    }
+}
+
+/// With and without a record, and with the person's own program behind it.
+#[test]
+fn dures_own_notify_program_is_never_a_loss() {
+    for home_has_a_config in [false, true] {
+        let account = Account::new("codex");
+        let notify = "notify = ['/earlier/managed-codex-notify.sh', '/mine']\n";
+        std::fs::write(account.own("config.toml"), notify).unwrap();
+        if home_has_a_config {
+            std::fs::write(account.shared("config.toml"), "notify = ['/mine']\n").unwrap();
+        }
+        account.launch();
+        account.launch_without_notify();
+        account.launch();
+        assert!(account.kept("config.toml").is_empty());
+    }
 }
 
 #[test]
@@ -369,36 +450,66 @@ fn a_file_dure_cannot_read_is_kept_and_does_not_stop_the_launch() {
     assert_eq!(std::fs::read_to_string(&own).unwrap(), r#"{"a":1}"#);
 }
 
-/// Another session of the account may save a setting right after the launch
-/// wrote the file. The record must not take that setting for Dure's.
-#[test]
-fn a_setting_saved_before_the_launch_is_recorded_stays_the_accounts_own() {
-    let account = Account::new("codex");
-    let own = account.own("config.toml");
-    std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+/// Writes the account's `config.toml` as a launch does, up to the point where
+/// another session of the account can save to it.
+fn write_config<'a>(
+    account: &Account,
+    folder: &'a Path,
+) -> (OverlayTransaction, SettingsKeeper<'a>) {
     let mut transaction = OverlayTransaction::default();
-    let mut fault = FaultInjection::default();
-    sync_codex_overlay_config(
+    let mut keeper = SettingsKeeper::open(kept_settings::CODEX_FILES, folder, DiskFault::default());
+    let replaced = sync_codex_overlay_config(
         account.home.path(),
-        &account.own(""),
+        folder,
         None,
         &mut transaction,
-        &mut fault,
-    )
-    .unwrap();
-    save(&own, &server());
-    kept_settings::keep_replaced(
-        reviewed_overlay_policy("codex").unwrap().settings_files,
-        &account.shared(""),
-        &account.own(""),
-        &mut transaction,
-        &mut fault,
-    )
-    .unwrap();
+        &mut keeper,
+        &mut FaultInjection::default(),
+    );
+    assert!(replaced.unwrap());
+    (transaction, keeper)
+}
+
+/// The record must not take a setting another session saves right after the
+/// write for the home's.
+#[test]
+fn a_setting_another_session_saves_during_a_launch_stays_the_accounts_own() {
+    let account = Account::new("codex");
+    let folder = account.own("");
+    std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+    let (transaction, keeper) = write_config(&account, &folder);
+    save(&account.own("config.toml"), &server());
     transaction.commit().unwrap();
+    keeper.finish(&account.shared(""));
 
     account.launch();
     assert_eq!(account.kept("config.toml").len(), 1);
+}
+
+/// The copy has its own name before the file is replaced, so neither a crash
+/// nor another session's save can leave the person without it.
+#[test]
+fn the_copy_is_there_before_the_file_is_replaced_and_stays_when_it_cannot_go_back() {
+    for saved_by_another in [false, true] {
+        let account = Account::new("codex");
+        let (folder, own) = (account.own(""), account.own("config.toml"));
+        std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
+        account.launch_without_notify();
+        save(&own, &server());
+        let before = std::fs::read(&own).unwrap();
+        let (transaction, keeper) = write_config(&account, &folder);
+        if saved_by_another {
+            save(&own, "\n[tui]\nanimations = false\n");
+            drop(transaction);
+            keeper.undo();
+        } else {
+            // The process ends here.
+            std::mem::forget(transaction);
+        }
+        let kept = account.kept("config.toml");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), before);
+    }
 }
 
 #[test]
@@ -408,17 +519,12 @@ fn a_launch_that_fails_leaves_the_account_as_it_was() {
     std::fs::write(account.shared("config.toml"), "model = 'fixture'\n").unwrap();
     account.launch();
     save(&own, &server());
-    let entries = || -> BTreeSet<_> {
-        std::fs::read_dir(account.own(""))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect()
-    };
-    let (before, names) = (std::fs::read(&own).unwrap(), entries());
-    let refusal = account.launch_with(Some(1), None).unwrap_err();
+    let before = account.files();
+    let refusal = account
+        .launch_with(FaultInjection::after(Some(1)), None)
+        .unwrap_err();
     assert!(!refusal.contains(TOKEN) && !refusal.contains("kept"));
-    assert_eq!(std::fs::read(&own).unwrap(), before);
-    assert_eq!(entries(), names);
+    assert_eq!(account.files(), before);
     account.launch();
     assert_eq!(account.kept("config.toml").len(), 1);
 }
@@ -452,6 +558,127 @@ fn a_damaged_record_keeps_more_and_never_stops_a_launch() {
     std::fs::write(account.shared("config.toml"), "model = 'next'\n").unwrap();
     account.launch();
     assert_eq!(account.kept("config.toml").len(), 1);
+}
+
+/// The person's files stay as they were, byte for byte, and the launch goes on.
+#[test]
+fn a_launch_starts_with_the_accounts_files_when_they_cannot_be_written_or_kept() {
+    for (provider, name, shared, own) in [
+        (
+            "codex",
+            "config.toml",
+            "model = 'home'\n",
+            "model = 'own'\n",
+        ),
+        ("claude", "settings.json", r#"{"a":1}"#, r#"{"a":2}"#),
+    ] {
+        for step in [
+            DiskStep::Write,
+            DiskStep::Backup,
+            DiskStep::Publish,
+            DiskStep::Keep,
+        ] {
+            let account = Account::new(provider);
+            // Written before the settings, so it has to be put back too.
+            std::fs::write(account.shared(".personality_migration"), "v1").unwrap();
+            std::fs::write(account.shared("CLAUDE.md"), "Be brief.\n").unwrap();
+            std::fs::write(account.shared(name), shared).unwrap();
+            account.launch();
+            std::fs::write(account.own(name), own).unwrap();
+            std::fs::write(account.shared(".personality_migration"), "v2").unwrap();
+            std::fs::write(account.shared("CLAUDE.md"), "Be thorough.\n").unwrap();
+            let before = account.files();
+
+            let refused = FaultInjection {
+                disk: DiskFault(Some(step)),
+                ..FaultInjection::default()
+            };
+            assert_eq!(account.launch_with(refused, None).unwrap(), [""; 0]);
+            assert_eq!(account.files(), before, "{provider} {step:?}");
+
+            // Once there is room, the files are written and the old one kept.
+            account.launch();
+            assert_eq!(account.kept(name).len(), 1, "{provider} {step:?}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_written_refuses_the_refresh_and_changes_nothing() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
+    account.launch();
+    std::fs::write(account.own("config.toml"), "model = 'own'\n").unwrap();
+    let before = account.files();
+    let folder = account.own("");
+    // A launch opens the folder's own mode again, so only its refresh runs here.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = refresh_spawn_files(
+        account.home.path(),
+        &account.shared(""),
+        &folder,
+        reviewed_overlay_policy("codex").unwrap(),
+        None,
+        &mut FaultInjection::default(),
+    );
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(refused.unwrap_err().starts_with(UNWRITABLE));
+    assert_eq!(account.files(), before);
+}
+
+/// Without one of the home's settings files the account would start without
+/// the person's own rules.
+#[test]
+fn an_account_that_lacks_a_settings_file_of_the_home_does_not_start_without_it() {
+    let account = Account::new("claude");
+    std::fs::write(account.shared("settings.json"), r#"{"a":1}"#).unwrap();
+    account.launch();
+    std::fs::write(account.shared("settings.local.json"), r#"{"b":1}"#).unwrap();
+    let fault = FaultInjection {
+        disk: DiskFault(Some(DiskStep::Write)),
+        ..FaultInjection::default()
+    };
+    let refusal = account.launch_with(fault, None).unwrap_err();
+    assert!(refusal.starts_with(UNWRITABLE), "{refusal}");
+}
+
+#[test]
+fn what_is_not_about_writing_still_refuses_the_launch() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
+    account.launch();
+    let elsewhere = account.own("elsewhere.toml");
+    std::fs::rename(account.own("config.toml"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, account.own("config.toml")).unwrap();
+    let refusal = account
+        .launch_with(FaultInjection::default(), None)
+        .unwrap_err();
+    assert!(!refusal.starts_with(UNWRITABLE), "{refusal}");
+}
+
+#[test]
+fn dure_says_once_that_an_account_started_with_its_old_files() {
+    let account = Path::new("/fixture/accounts/codex-told-once");
+    assert!(unrefreshed::report(account, "Codex", "no room"));
+    assert!(!unrefreshed::report(account, "Codex", "no room"));
+    unrefreshed::clear(account);
+    assert!(unrefreshed::report(account, "Codex", "no room"));
+}
+
+/// The next launch then keeps more, instead of trusting an old record.
+#[test]
+fn a_record_that_cannot_be_saved_is_removed_and_stops_nothing() {
+    let account = Account::new("codex");
+    std::fs::write(account.shared("config.toml"), "model = 'home'\n").unwrap();
+    account.launch();
+    let record = account.own(kept_settings::RECORD_FILE);
+    let elsewhere = account.own("elsewhere");
+    std::fs::rename(&record, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+    std::fs::write(account.shared("config.toml"), "model = 'next'\n").unwrap();
+    account.launch();
+    assert!(std::fs::symlink_metadata(&record).is_err());
+    assert!(elsewhere.exists());
 }
 
 #[test]
