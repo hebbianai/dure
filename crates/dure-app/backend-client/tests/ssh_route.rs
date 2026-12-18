@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use dure_backend_client::{PersistentConnection, RuntimeConfig, selected_profile};
+use dure_backend_client::{PersistentConnection, RuntimeConfig, pinned_keys_of, selected_profile};
 use serde_json::{Value, json};
 use sshd::{Machine, current_username, keygen};
 
@@ -686,6 +686,134 @@ fn the_pinned_host_key_decides_also_for_a_key_replaced_at_the_last_moment() {
     }
     assert!(lab.machine.logins().contains("Accepted publickey"));
     assert_eq!(lab.other_machine.logins(), "", "nothing logs in there");
+}
+
+/// An address that changed hands leaves both machines' keys filed under its
+/// name, and a usual connection takes either. One held to a key is answered
+/// only by the machine that holds that key, so whoever says which machine it
+/// reached never names the other.
+#[test]
+fn a_connection_held_to_one_pinned_key_reaches_only_its_machine() {
+    let lab = Lab::start();
+    for (id, machine, other) in [
+        ("first", &lab.machine, &lab.other_machine),
+        ("second", &lab.other_machine, &lab.machine),
+    ] {
+        let both = format!(
+            "{}\n[127.0.0.1]:{} {}",
+            other.host_key, machine.port, machine.host_key
+        );
+        let root = lab.direct_home(id, machine, &both);
+        let config = RuntimeConfig::default();
+        let selected = selected_profile(&root, &config, Some(id)).unwrap();
+        assert_eq!(lab.exchange(&root, id).as_deref(), Ok(BACKEND_ANSWER));
+
+        let keys = pinned_keys_of(&selected).unwrap();
+        assert_eq!(keys.len(), 2, "{id}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for key in keys {
+            let answer = runtime.block_on(async {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                let mut connection =
+                    PersistentConnection::connect_pinned_to(&selected, &config, deadline, &key)
+                        .await
+                        .unwrap();
+                let answer = request(&mut connection).await;
+                connection.close().await;
+                answer
+            });
+            let held = format!("{} {}", key.key_type, key.blob);
+            let expected = if held == machine.host_key {
+                Ok(BACKEND_ANSWER)
+            } else {
+                assert_eq!(held, other.host_key);
+                Err("backend_transport_ssh_failed")
+            };
+            assert_eq!(answer.as_deref().map_err(String::as_str), expected, "{id}");
+        }
+    }
+}
+
+/// What proves the machine at the other end is `ssh`'s own check of the one
+/// key this connection was given. That holds only on a connection of its own:
+/// one opened earlier was checked against something else. And only while `ssh`
+/// never adds a key the server offers, and asks nobody else about one. `ssh`
+/// itself says here what the options come to, whatever list they are in.
+#[test]
+fn a_connection_held_to_one_key_shares_none_and_learns_no_key() {
+    let lab = Lab::start();
+    let root = lab.direct_home("held", &lab.machine, &lab.machine.host_key);
+    let arguments = lab.path("arguments");
+    let pinned = lab.path("pinned");
+    let config = lab.ssh_after(&format!(
+        "printf '%s\\n' \"$@\" > '{}'\n\
+         for argument in \"$@\"; do\n\
+         \x20 case \"$argument\" in UserKnownHostsFile=*) cp \"${{argument#*=}}\" '{}' ;; esac\n\
+         done",
+        arguments.display(),
+        pinned.display(),
+    ));
+    let selected = selected_profile(&root, &config, Some("held")).unwrap();
+    let key = pinned_keys_of(&selected).unwrap().remove(0);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let answer = runtime.block_on(async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut connection =
+            PersistentConnection::connect_pinned_to(&selected, &config, deadline, &key)
+                .await
+                .unwrap();
+        let answer = request(&mut connection).await;
+        connection.close().await;
+        answer
+    });
+    assert_eq!(answer.as_deref(), Ok(BACKEND_ANSWER));
+    assert_eq!(
+        std::fs::read_to_string(&pinned).unwrap(),
+        format!(
+            "[127.0.0.1]:{} {}\n",
+            lab.machine.port, lab.machine.host_key
+        ),
+        "the one key and nothing else"
+    );
+
+    let arguments = std::fs::read_to_string(&arguments).unwrap();
+    let said = Command::new("ssh")
+        .arg("-G")
+        .args(arguments.lines())
+        .output()
+        .unwrap();
+    assert!(said.status.success());
+    let said = String::from_utf8(said.stdout).unwrap();
+    let option = |name: &str| {
+        said.lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+            .filter(|value| *value != "none")
+    };
+    for (name, value) in [
+        // No connection of somebody else's, nor one left open for the next.
+        ("controlmaster", Some("false")),
+        ("controlpath", None),
+        ("controlpersist", Some("no")),
+        // Nothing but the file it was given vouches for the server.
+        ("stricthostkeychecking", Some("true")),
+        ("updatehostkeys", Some("false")),
+        ("verifyhostkeydns", Some("false")),
+        ("globalknownhostsfile", Some("/dev/null")),
+        ("knownhostscommand", None),
+        ("hostkeyalias", None),
+    ] {
+        assert_eq!(option(name), value, "{name}");
+    }
+    assert!(
+        option("userknownhostsfile").is_some_and(|files| !files.contains(' ')),
+        "one known_hosts file"
+    );
 }
 
 /// The desktop app ends without dropping its connections: it removes their

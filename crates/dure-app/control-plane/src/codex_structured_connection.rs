@@ -246,6 +246,17 @@ impl<S: AgentTimelineStore + 'static> ManagedProviderConnection for CodexTimelin
     fn cancel_drain(&self) {
         self.cancel_drain();
     }
+    fn detach(
+        &self,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>> {
+        Some(Box::pin(self.detach()))
+    }
+    fn detached(&self) -> bool {
+        self.detached()
+    }
+    fn unhandled(&self) -> u64 {
+        self.unhandled()
+    }
 }
 
 #[cfg(test)]
