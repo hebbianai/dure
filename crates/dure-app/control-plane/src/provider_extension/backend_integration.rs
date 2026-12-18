@@ -5,7 +5,10 @@
 //! its own files, and creates the integration document only where there is
 //! none. Each start rewrites the backend's files, so after an update they
 //! name the executables of the backend that runs now, and the backend's own
-//! document, should the home have moved.
+//! document, should the home have moved. An app's first start has a backend
+//! before it publishes, so the backend's files can be there beside an app's
+//! document: agents it started meanwhile run them, and they are kept current
+//! too. Otherwise they would name, and so keep, that first release for good.
 
 use std::{
     collections::BTreeMap,
@@ -48,7 +51,8 @@ pub(crate) enum BackendIntegration {
     /// this backend's executables. A provider whose files could not be
     /// written, or Codex when its config could not be read, is left out.
     Published,
-    /// A Dure app published the document; the backend left it as it is.
+    /// A Dure app published the document; the backend left it as it is, and
+    /// rewrote only files of its own that were there already.
     AppPublished,
     /// The document or its directory fails this check, so the backend left
     /// it alone; `dure doctor` names the same check.
@@ -93,8 +97,6 @@ pub(super) fn publish_at(
     let (Some(channel), Some(control_dir)) = (&source.channel, &source.control_dir) else {
         return Ok(Unavailable(Requirement::Channel));
     };
-    let hook = control_dir.join(CLAUDE_HOOK_FILE);
-    let settings = control_dir.join(CLAUDE_SETTINGS_FILE);
     let claude = ProviderIdV1::new("claude").expect("static provider ID is valid");
     // Only the backend lists its own Claude settings file; an app's document
     // never does. The file name decides, so a home reached by another path,
@@ -105,7 +107,12 @@ pub(super) fn publish_at(
     };
     let published = match source.load() {
         Ok(document) if ours(document.integration(&claude)) => Some(document),
-        Ok(_) => return Ok(AppPublished),
+        Ok(_) => {
+            if control_dir.join(CLAUDE_HOOK_FILE).try_exists()? {
+                write_files(control_dir, control_plane, hmux_runtime, codex_config_root)?;
+            }
+            return Ok(AppPublished);
+        }
         Err(Requirement::DocumentMissing) => None,
         Err(requirement) => return Ok(Unavailable(requirement)),
     };
@@ -119,35 +126,10 @@ pub(super) fn publish_at(
             return Ok(Unavailable(Requirement::Directory));
         }
     }
-    let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
-        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    private_record::replace_bytes(&hook, &shim, 0o700)?;
-    let mut contents = serde_json::to_vec_pretty(&claude_managed_hook_settings_v1(&utf8(&hook)?))
-        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
-    contents.push(b'\n');
-    private_record::replace_bytes(&settings, &contents, 0o600)?;
-    let mut integrations = BTreeMap::from([(
-        claude,
-        ProviderRuntimeIntegrationV1::SettingsFile {
-            path: utf8(&settings)?,
-        },
-    )]);
-    // Codex's config is the person's own; one the backend cannot read leaves
-    // Codex out, and Claude's integration still stands.
-    match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {
-        Ok(path) => {
-            integrations.insert(
-                ProviderIdV1::new("codex").expect("static provider ID is valid"),
-                ProviderRuntimeIntegrationV1::CommandWrapper { path },
-            );
-        }
-        Err(error) => eprintln!("left Codex out of the backend's managed integrations: {error}"),
-    }
-    publish_hooks(control_dir, hmux_runtime, &mut integrations);
     let document = ProviderRuntimeIntegrationsV1 {
         schema_version: PROVIDER_RUNTIME_INTEGRATIONS_SCHEMA_VERSION_V1,
         channel: channel.clone(),
-        integrations,
+        integrations: write_files(control_dir, control_plane, hmux_runtime, codex_config_root)?,
     };
     if published.as_ref() == Some(&document) {
         return Ok(Published);
@@ -175,6 +157,44 @@ pub(super) fn publish_at(
     // An app that published in the meantime keeps its document.
     let created = private_record::create_bytes(&path, &contents)?;
     Ok(if created { Published } else { AppPublished })
+}
+
+/// Write the backend's own files, all naming this backend's executables, and
+/// return the integration each provider has in them.
+fn write_files(
+    control_dir: &Path,
+    control_plane: &Path,
+    hmux_runtime: &Path,
+    codex_config_root: Result<PathBuf, String>,
+) -> Result<BTreeMap<ProviderIdV1, ProviderRuntimeIntegrationV1>, ControlPlaneError> {
+    let hook = control_dir.join(CLAUDE_HOOK_FILE);
+    let settings = control_dir.join(CLAUDE_SETTINGS_FILE);
+    let shim = claude_native_hook_shim_v1(control_plane, hmux_runtime)
+        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+    private_record::replace_bytes(&hook, &shim, 0o700)?;
+    let mut contents = serde_json::to_vec_pretty(&claude_managed_hook_settings_v1(&utf8(&hook)?))
+        .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
+    contents.push(b'\n');
+    private_record::replace_bytes(&settings, &contents, 0o600)?;
+    let mut integrations = BTreeMap::from([(
+        ProviderIdV1::new("claude").expect("static provider ID is valid"),
+        ProviderRuntimeIntegrationV1::SettingsFile {
+            path: utf8(&settings)?,
+        },
+    )]);
+    // Codex's config is the person's own; one the backend cannot read leaves
+    // Codex out, and Claude's integration still stands.
+    match publish_codex(control_dir, control_plane, hmux_runtime, codex_config_root) {
+        Ok(path) => {
+            integrations.insert(
+                ProviderIdV1::new("codex").expect("static provider ID is valid"),
+                ProviderRuntimeIntegrationV1::CommandWrapper { path },
+            );
+        }
+        Err(error) => eprintln!("left Codex out of the backend's managed integrations: {error}"),
+    }
+    publish_hooks(control_dir, hmux_runtime, &mut integrations);
+    Ok(integrations)
 }
 
 /// Write Codex's launcher, and the wrapper of the person's own `notify`
