@@ -118,6 +118,9 @@ pub enum JumpHostFailure {
 pub(crate) const UNCLEAR: &str =
     "it stopped on the way, and it can't be told at which jump host, or whether at the server";
 
+/// The same sentences as the app's row (`settings.backends.next.jumpHost`). One
+/// that asks the person to act names the machine again, so that they don't take
+/// it for the server.
 impl fmt::Display for FailedJumpHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self { name, failure } = self;
@@ -129,24 +132,27 @@ impl fmt::Display for FailedJumpHost {
                 )
             }
             JumpHostFailure::TimedOut => {
-                write!(formatter, "the jump host {name} did not answer in time")
+                write!(formatter, "the jump host {name} didn't answer in time")
             }
-            JumpHostFailure::NotFound => {
-                write!(
-                    formatter,
-                    "the jump host {name} has no address by that name"
-                )
-            }
-            JumpHostFailure::Untrusted => {
-                write!(formatter, "no host key is trusted for the jump host {name}")
-            }
+            JumpHostFailure::NotFound => write!(
+                formatter,
+                "no address was found for the jump host {name}. Check the name in your SSH config"
+            ),
+            JumpHostFailure::Untrusted => write!(
+                formatter,
+                "this computer doesn't trust the host key of the jump host {name}. Connect to \
+                 {name} once with ssh to check and accept the key"
+            ),
             JumpHostFailure::HostKey => write!(
                 formatter,
-                "the jump host {name} showed a host key that is not trusted for it"
+                "the host key of the jump host {name} doesn't match the one this computer \
+                 trusts. Ask whoever runs {name} whether the key was changed"
             ),
-            JumpHostFailure::SignIn => {
-                write!(formatter, "the jump host {name} refused the login")
-            }
+            JumpHostFailure::SignIn => write!(
+                formatter,
+                "the jump host {name} refused the sign-in. Check the user and key your SSH \
+                 config uses for {name}"
+            ),
             JumpHostFailure::Other => {
                 write!(formatter, "the connection stopped at the jump host {name}")
             }

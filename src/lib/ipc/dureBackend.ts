@@ -1,10 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
-import {
-	type FailedJumpHost,
-	failedJumpHostIn,
-} from "@/lib/ipc/dureBackendJumpHost";
+import { detailsWithoutJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
@@ -149,14 +146,18 @@ export type DureRequestFailureV1 =
 	| { kind: "authority_changed" };
 
 export class DureBackendRequestError extends Error {
+	/** Without the jump host that stopped the route: `failedJumpHostOf`. */
+	readonly details?: Record<string, unknown>;
+
 	constructor(
 		readonly code: string,
 		message: string,
 		readonly failure: DureRequestFailureV1,
-		readonly details?: Record<string, unknown>,
+		details?: Record<string, unknown>,
 	) {
 		super(message);
 		this.name = "DureBackendRequestError";
+		this.details = detailsWithoutJumpHost(this, details);
 	}
 }
 
@@ -219,16 +220,6 @@ export function dureBackendUnreachable(error: unknown): boolean {
 		error instanceof DureBackendRequestError &&
 		UNREACHABLE_CODES.includes(error.code)
 	);
-}
-
-/** The jump host the route to the backend did not get past, where one
- * stopped it (#2458). */
-export function dureBackendFailedJumpHost(
-	error: unknown,
-): FailedJumpHost | undefined {
-	return error instanceof DureBackendRequestError
-		? failedJumpHostIn(error.details)
-		: undefined;
 }
 
 const NOT_PINNED_CODE = "backend_transport_host_key_not_pinned";

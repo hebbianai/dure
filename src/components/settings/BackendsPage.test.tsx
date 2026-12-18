@@ -251,12 +251,16 @@ describe("BackendsPage", () => {
 
 	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
 		const reasons = {
-			refused: "the connection was refused.",
-			timedOut: "it didn't answer in time.",
-			notFound: "no address was found for that name.",
-			untrusted: "this computer doesn't trust its host key.",
-			hostKey: "its host key doesn't match the one this computer trusts.",
-			signIn: "it refused the sign-in.",
+			refused:
+				"Couldn't reach the server through ops@bastion-2: the connection was refused.",
+			timedOut:
+				"Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
+			notFound:
+				"no address was found for that name. Check the name in your SSH config.",
+			// What to do names the machine, never the server's by mistake.
+			untrusted: "Connect to ops@bastion-2 once with ssh",
+			hostKey: "Ask whoever runs ops@bastion-2 whether the key was changed.",
+			signIn: "the user and key your SSH config uses for ops@bastion-2.",
 		} as const;
 		const failures = Object.keys(reasons) as (keyof typeof reasons)[];
 		show(
@@ -275,9 +279,7 @@ describe("BackendsPage", () => {
 		);
 
 		for (const failure of failures) {
-			expect(row(failure)?.textContent).toContain(
-				`Couldn't reach the server through ops@bastion-2: ${reasons[failure]}`,
-			);
+			expect(row(failure)?.textContent).toContain(reasons[failure]);
 			expect(row(failure)?.textContent).not.toContain("pin it again");
 		}
 		expect(row("other")?.textContent).toContain(

@@ -228,8 +228,13 @@
     { "name": "one without a failure", "jumpHost": { "name": "bastion" }, "read": null },
     { "name": "an empty name", "jumpHost": { "name": "", "failure": "refused" }, "read": null },
     {
-      "name": "a name with a control character",
-      "jumpHost": { "name": "bas\u0007tion", "failure": "refused" },
+      "name": "a name with control characters",
+      "jumpHost": { "name": "bas\u001btion\n", "failure": "refused" },
+      "read": { "name": "bastion", "failure": "refused" }
+    },
+    {
+      "name": "a name of control characters alone",
+      "jumpHost": { "name": "\u0007", "failure": "refused" },
       "read": null
     },
     {

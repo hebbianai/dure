@@ -2,12 +2,14 @@ import {
 	createDureBackendRequester,
 	type DureBackendInvoke,
 	dureBackendCapabilityMissing,
-	dureBackendFailedJumpHost,
 	dureBackendNotPinned,
 	dureBackendReplaced,
 	dureBackendUnreachable,
 } from "@/lib/ipc/dureBackend";
-import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
+import {
+	type FailedJumpHost,
+	failedJumpHostOf,
+} from "@/lib/ipc/dureBackendJumpHost";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 // The Dure release a backend runs (#1133). A backend runs the release last
@@ -61,7 +63,7 @@ export function failedReleaseObservation(
 ): DureBackendReleaseObservation {
 	if (dureBackendNotPinned(error)) return NOT_PINNED;
 	if (dureBackendUnreachable(error)) {
-		const jumpHost = dureBackendFailedJumpHost(error);
+		const jumpHost = failedJumpHostOf(error);
 		return { state: "unreachable", ...(jumpHost && { jumpHost }) };
 	}
 	return dureBackendReplaced(error) ? REPLACED : UNKNOWN;

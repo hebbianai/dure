@@ -241,7 +241,7 @@ pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportErro
         .ok()?;
     let report: Value = serde_json::from_slice(&source).ok()?;
     let code = report.get("code")?.as_str()?;
-    let message = report.get("message")?.as_str()?;
+    let message = printable(report.get("message")?.as_str()?);
     if report.get("schemaVersion")?.as_u64()? != 1 {
         return None;
     }
@@ -251,9 +251,14 @@ pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportErro
     }
     Some(DureBackendTransportError::with_details(
         refusal_code(code),
-        message,
+        &message,
         Some(details),
     ))
+}
+
+/// `text` without control characters, as it is shown and printed.
+fn printable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// The jump host a report names, as `{name, failure}`: its name in the
@@ -261,10 +266,9 @@ pub(crate) fn reported_refusal(report: &Path) -> Option<DureBackendTransportErro
 /// (`JumpHostFailure` in hmux-ssh-transport). A word this client does not know
 /// is passed on.
 fn reported_jump_host(jump_host: &Value) -> Option<Value> {
-    let name = jump_host.get("name")?.as_str()?;
+    let name = printable(jump_host.get("name")?.as_str()?);
     let failure = jump_host.get("failure")?.as_str()?;
-    let is_name =
-        !name.is_empty() && name.len() <= MAX_HOST_WORD_BYTES && !name.contains(char::is_control);
+    let is_name = !name.is_empty() && name.len() <= MAX_HOST_WORD_BYTES;
     let is_word = !failure.is_empty()
         && failure.len() <= MAX_FAILURE_WORD_BYTES
         && failure.bytes().all(|byte| byte.is_ascii_alphanumeric());
@@ -542,13 +546,15 @@ mod tests {
             let mut report = json!({
                 "schemaVersion": 1,
                 "code": "hmux_ssh_jump_host_failed",
-                "message": "the jump host did not answer",
+                "message": "the jump host\u{1b}[31m did not answer",
             });
             if let Some(jump_host) = case.get("jumpHost") {
                 report["jumpHost"] = jump_host.clone();
             }
             let path = write_report(directory.path(), 0o600, &report.to_string());
-            let details = reported_refusal(&path).unwrap().details.unwrap();
+            let refusal = reported_refusal(&path).unwrap();
+            assert_eq!(refusal.message, "the jump host[31m did not answer");
+            let details = refusal.details.unwrap();
             let read = details.get("jumpHost").cloned().unwrap_or_default();
             assert_eq!(read, case["read"], "{}", case["name"]);
         }

@@ -514,7 +514,8 @@ pub(super) fn jump_host(
 /// `ssh://` hop is already a destination `ssh` accepts as written.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct JumpHost {
-    /// The hop as the configuration names it.
+    /// The hop as the configuration names it, to be shown: without control
+    /// characters, which `ssh` refuses in one anyway.
     pub(super) written: String,
     pub(super) user: Option<String>,
     pub(super) destination: String,
@@ -552,7 +553,7 @@ impl JumpHost {
         let invalid = || format!("the ProxyJump hop {hop:?} is not [user@]host[:port]");
         if hop.starts_with("ssh://") {
             return Ok(Self {
-                written: hop.into(),
+                written: hop.chars().filter(|c| !c.is_control()).collect(),
                 user: None,
                 destination: hop.into(),
                 port: None,
@@ -586,7 +587,7 @@ impl JumpHost {
             return Err(invalid());
         }
         Ok(Self {
-            written: hop.into(),
+            written: hop.chars().filter(|c| !c.is_control()).collect(),
             user: user.map(String::from),
             destination: host.into(),
             port: port.map(String::from),

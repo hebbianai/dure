@@ -40,7 +40,8 @@ pub enum BackendHubError {
     /// The backend has the capability but does not host the hub (yet): it
     /// hosts once it is the mutation authority and holds the host lock.
     NotHosted,
-    /// Anything else, as the transport or the backend said it.
+    /// Anything else, as the transport or the backend said it. It is logged,
+    /// so of a route to a server only that it failed.
     Failed { code: String, message: String },
 }
 
@@ -60,7 +61,7 @@ impl BackendHubError {
         match error.code() {
             _ if error.missing_capability() == Some(CAPABILITY) => Self::Unsupported,
             "phone_hub_not_hosted" => Self::NotHosted,
-            code => Self::failed(code, error.message()),
+            code => Self::failed(code, error.message_without_route()),
         }
     }
 
@@ -576,6 +577,16 @@ mod tests {
 
     fn hub(script: &ScriptedBackend) -> BackendHub<&ScriptedBackend> {
         BackendHub::new(script, "stable".to_string())
+    }
+
+    #[test]
+    fn a_failure_does_not_name_the_jump_host_that_stopped_the_way_there() {
+        let stopped = crate::hub::desktop_host::tests::stopped_at_jump_host();
+        let failure = BackendHubError::from_transport(&stopped);
+        assert_eq!(failure.wire_code(), stopped.code());
+        for told in [failure.to_string(), format!("{failure:?}")] {
+            assert!(!told.contains("bastion-2"), "{told}");
+        }
     }
 
     /// A hub's identities as its status names them; a backend from before it

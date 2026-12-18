@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import {
-	failedJumpHostIn,
+	failedJumpHostOf,
 	parseFailedJumpHost,
 } from "@/lib/ipc/dureBackendJumpHost";
+import { classifyWebviewDiagnostic } from "@/lib/platform/webviewDiagnostics";
 
 describe("parseFailedJumpHost", () => {
 	it("reads the jump host and why the route did not get past it", () => {
@@ -32,17 +34,46 @@ describe("parseFailedJumpHost", () => {
 	});
 });
 
-describe("failedJumpHostIn", () => {
-	it("names one only where the route did", () => {
-		const jumpHost = { name: "bastion", failure: "refused" };
+describe("a failed request", () => {
+	const NAME = "bastion-2";
+	const failed = (details?: Record<string, unknown>) =>
+		new DureBackendRequestError(
+			"backend_transport_ssh_route_failed",
+			"The backend can't be reached",
+			{ kind: "transport" },
+			details,
+		);
+
+	it("tells which jump host stopped its route only to who asks for it", () => {
+		const jumpHost = { name: NAME, failure: "refused" };
+		const error = failed({ routeCode: "hmux_ssh_jump_host_failed", jumpHost });
+
+		expect(failedJumpHostOf(error)).toEqual(jumpHost);
+		// What is stored, sent to another window or logged of it.
+		expect(error.details).toEqual({ routeCode: "hmux_ssh_jump_host_failed" });
+		expect(JSON.stringify({ ...error })).not.toContain(NAME);
 		expect(
-			failedJumpHostIn({ routeCode: "hmux_ssh_jump_host_failed", jumpHost }),
-		).toEqual(jumpHost);
-		const unclear = failedJumpHostIn({ routeCode: "hmux_ssh_route_unclear" });
+			JSON.stringify(
+				classifyWebviewDiagnostic("error", "console", ["request failed", error]),
+			),
+		).not.toContain(NAME);
+	});
+
+	it("tells that it stopped on the way where nothing proves at which machine", () => {
+		const unclear = failedJumpHostOf(
+			failed({ routeCode: "hmux_ssh_route_unclear" }),
+		);
 		expect(unclear).toEqual({ failure: "unclear" });
 		// Another window gets it the same way.
 		expect(parseFailedJumpHost(unclear)).toEqual(unclear);
-		for (const details of [undefined, {}, { routeCode: "hmux_ssh_unreachable" }])
-			expect(failedJumpHostIn(details)).toBeUndefined();
+	});
+
+	it("keeps every other detail as it is", () => {
+		for (const details of [undefined, {}, { capability: "agent_manager.v1" }]) {
+			const error = failed(details);
+			expect(error.details).toBe(details);
+			expect(failedJumpHostOf(error)).toBeUndefined();
+		}
+		expect(failedJumpHostOf(undefined)).toBeUndefined();
 	});
 });

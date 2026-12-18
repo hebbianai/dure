@@ -52,11 +52,31 @@ export function parseFailedJumpHost(value: unknown): FailedJumpHost | undefined 
 /** The route's code where no machine could be named. */
 const UNCLEAR_ROUTE_CODE = "hmux_ssh_route_unclear";
 
-/** The jump host a transport error's `details` tell of, if any. */
-export function failedJumpHostIn(
+/** Where the route of each failed request stopped. An error and its details go
+ * on to stored failures, other windows and logs, and the names in the person's
+ * SSH config are only for the screen that asks here. */
+const stoppedAt = new WeakMap<object, FailedJumpHost>();
+
+/** Keeps the jump host `details` tell of for `error`, and returns them without
+ * it. */
+export function detailsWithoutJumpHost(
+	error: object,
 	details: Record<string, unknown> | undefined,
-): FailedJumpHost | undefined {
-	return details?.routeCode === UNCLEAR_ROUTE_CODE
-		? { failure: "unclear" }
-		: parseFailedJumpHost(details?.jumpHost);
+): Record<string, unknown> | undefined {
+	const jumpHost: FailedJumpHost | undefined =
+		details?.routeCode === UNCLEAR_ROUTE_CODE
+			? { failure: "unclear" }
+			: parseFailedJumpHost(details?.jumpHost);
+	if (jumpHost) stoppedAt.set(error, jumpHost);
+	if (!details || !("jumpHost" in details)) return details;
+	const { jumpHost: _, ...rest } = details;
+	return rest;
+}
+
+/** Where the route of the request that failed with `error` stopped, if it was
+ * on the way. */
+export function failedJumpHostOf(error: unknown): FailedJumpHost | undefined {
+	return typeof error === "object" && error !== null
+		? stoppedAt.get(error)
+		: undefined;
 }

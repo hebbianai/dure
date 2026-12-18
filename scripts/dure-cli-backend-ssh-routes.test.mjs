@@ -157,7 +157,7 @@ describe("the route command a profile that follows an alias runs", () => {
   it("reads the shared reported jump hosts as the app does", () => {
     for (const { name, jumpHost, read } of routeCommands.reportedJumpHosts) {
       const path = join(createRoot(), "route-report.json");
-      const message = "the jump host did not answer";
+      const message = "the jump host\u001b[31m did not answer";
       writeFileSync(
         path,
         JSON.stringify({ schemaVersion: 1, code: "hmux_ssh_jump_host_failed", message, jumpHost }),
@@ -165,7 +165,7 @@ describe("the route command a profile that follows an alias runs", () => {
       );
       const refusal = readRouteRefusal(path);
       expect(refusal.details.jumpHost ?? null, name).toEqual(read);
-      expect(refusal.message, name).toContain(message);
+      expect(refusal.message, name).toContain("the jump host[31m did not answer");
       const report = backendTransportErrorReport(refusal);
       expect(report.error.jumpHost ?? null, name).toEqual(read);
     }

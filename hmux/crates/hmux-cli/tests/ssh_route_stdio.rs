@@ -257,7 +257,7 @@ fn a_jump_host_that_does_not_answer_is_named_before_the_client_gives_up() {
     a_failing_hop_is_named_wherever_it_is(
         "silent",
         "timedOut",
-        "the jump host silent did not answer in time",
+        "the jump host silent didn't answer in time",
     );
 }
 
@@ -266,7 +266,7 @@ fn a_jump_host_whose_key_changed_is_named() {
     a_failing_hop_is_named_wherever_it_is(
         "changed",
         "hostKey",
-        "the jump host changed showed a host key that is not trusted for it",
+        "the host key of the jump host changed doesn't match the one this computer trusts. Ask whoever runs changed whether the key was changed",
     );
 }
 
@@ -275,7 +275,7 @@ fn a_jump_host_that_refuses_the_login_is_named() {
     a_failing_hop_is_named_wherever_it_is(
         "locked",
         "signIn",
-        "the jump host locked refused the login",
+        "the jump host locked refused the sign-in. Check the user and key your SSH config uses for locked",
     );
 }
 
@@ -318,14 +318,14 @@ fn a_hop_on_a_shared_connection_is_not_blamed_for_the_next_one() {
         "shared-then-silent",
         "silent",
         "timedOut",
-        "the jump host silent did not answer in time",
+        "the jump host silent didn't answer in time",
     );
     stops_at(
         &lab,
         "shared-then-changed",
         "changed",
         "hostKey",
-        "the jump host changed showed a host key that is not trusted for it",
+        "the host key of the jump host changed doesn't match the one this computer trusts. Ask whoever runs changed whether the key was changed",
     );
     let (_, report) = lab.run("shared-then-closed", "127.0.0.1");
     let report = report.expect("a refusal is reported");

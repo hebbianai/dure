@@ -334,14 +334,17 @@ fn a_jump_host_that_stops_the_route_is_named() {
             "second-closed",
             "the connection to the jump host closed was refused",
         ),
-        ("first-locked", "the jump host locked refused the login"),
+        (
+            "first-locked",
+            "the jump host locked refused the sign-in. Check the user and key your SSH config uses for locked",
+        ),
         (
             "second-changed",
-            "the jump host changed showed a host key that is not trusted for it",
+            "the host key of the jump host changed doesn't match the one this computer trusts. Ask whoever runs changed whether the key was changed",
         ),
         (
             "second-silent",
-            "the jump host silent did not answer in time",
+            "the jump host silent didn't answer in time",
         ),
     ] {
         let refused = said(&lab.refused(alias, &pins));

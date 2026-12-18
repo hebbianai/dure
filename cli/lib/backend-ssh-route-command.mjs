@@ -94,14 +94,15 @@ export function routeRefusalCode(code) {
   }
 }
 
+/** `text` without control characters, as it is printed. */
+const printable = (text) => text.replaceAll(/\p{Cc}/gu, "");
+
 /** The jump host a report names, as `{name, failure}`: its name in the
  * person's SSH config, and the word for why the route did not get past it. */
-function reportedJumpHost(jumpHost) {
-  const { name, failure } = jumpHost ?? {};
-  return typeof name === "string" &&
-    name !== "" &&
+function reportedJumpHost({ name: written, failure } = {}) {
+  const name = typeof written === "string" ? printable(written) : "";
+  return name !== "" &&
     Buffer.byteLength(name) <= MAX_JUMP_HOST_BYTES &&
-    !CONTROL.test(name) &&
     typeof failure === "string" &&
     FAILURE_WORD.test(failure)
     ? { name, failure }
@@ -141,10 +142,10 @@ export function readRouteRefusal(report) {
     ) {
       return undefined;
     }
-    const jumpHost = reportedJumpHost(parsed.jumpHost);
+    const jumpHost = reportedJumpHost(parsed.jumpHost ?? undefined);
     return new BackendTransportError(routeRefusalCode(parsed.code), {
       details: {
-        context: parsed.message,
+        context: printable(parsed.message),
         routeCode: parsed.code,
         ...(jumpHost && { jumpHost }),
       },
