@@ -27,6 +27,9 @@ mod device_backup;
 pub mod device_identity;
 pub mod device_key;
 pub mod device_reset;
+/// Run by the iOS push sync; tested everywhere.
+#[cfg(any(target_os = "ios", test))]
+mod held_hosts;
 pub mod hub_client;
 pub mod hub_conversation;
 pub mod hub_key_asks;
@@ -57,6 +60,8 @@ pub mod shared_config;
 pub mod source_control;
 pub mod standalone;
 mod terminal_attach;
+#[cfg(test)]
+mod test_desk;
 mod unpair;
 
 use catalog::{CatalogEnum, DiscoveredSession, RemoteSession};
@@ -1223,7 +1228,7 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
     let entry = hub_target(&app, &id)?;
     let asked_with = entry.token.clone();
 
-    let probe = match tauri::async_runtime::spawn_blocking(move || connect_to(&entry))
+    let mut probe = match tauri::async_runtime::spawn_blocking(move || connect_to(&entry))
         .await
         .map_err(|error| CommandError {
             code: "hub_join".to_string(),
@@ -1244,40 +1249,26 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
         }
     };
 
-    remember_push_registration(&app, &probe, generation);
+    remember_catalog(&app, &mut probe, generation);
     Ok(remember_layout(&app, probe, generation))
 }
 
-/// Keeps what this computer's catalog says about push registration on its
-/// entry, so the next push sync speaks V2 to it only once it advertised V2
-/// (and V1 again if it stops). Written only when the value changed.
+/// Keeps what this computer's catalog says of itself on its entry, for the
+/// next push sync, and completes `probe` from there ([`HubProbe::teach`]).
 ///
 /// Best effort, like [`remember_layout`]: the connection already succeeded,
-/// and a stale value only means one more sync in the older version. The
-/// notification service extension reads catalogs too, but never writes here:
-/// it runs in its own process, outside the reset guard.
-pub(crate) fn remember_push_registration(
+/// and a stale value costs one sync in the older version of push registration,
+/// or an alert that comes twice ([`held_hosts`]). The notification service
+/// extension reads catalogs too, but never writes here: it runs in its own
+/// process, outside the reset guard.
+pub(crate) fn remember_catalog(
     app: &AppHandle,
-    probe: &HubProbe,
+    probe: &mut HubProbe,
     generation: device_reset::ConfigGeneration,
 ) {
-    let Ok(path) = hub_store_path(app) else {
-        return;
-    };
-    let Ok(_guard) = device_reset::mutation_guard(generation) else {
-        return;
-    };
-    let Ok(mut document) = hub_store::load(&path) else {
-        return;
-    };
-    let learned = hub_store::Learned {
-        push_registration: probe.push_registration,
-        device_id: &probe.device_id,
-    };
-    if hub_store::learn(&mut document, &probe.id, learned) {
-        if let Err(error) = hub_store::save(&path, &document) {
-            eprintln!("Could not remember what a computer said of this phone: {error}");
-        }
+    if let Ok(path) = hub_store_path(app) {
+        let guard = || device_reset::mutation_guard(generation);
+        hub_store::change(&path, guard, |document| probe.teach(document));
     }
 }
 
@@ -3004,6 +2995,7 @@ fn describe(
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
         boxes: catalog.boxes.clone(),
+        held_hosts: catalog.held_hosts,
     }
 }
 
@@ -3104,12 +3096,12 @@ pub struct HubProbe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_error: Option<CommandError>,
     pub unreachable: Vec<String>,
-    /// The catalog's `push_registration`, for [`remember_push_registration`].
+    /// The catalog's `push_registration`, for [`remember_catalog`].
     /// The screen has no use for it.
     #[serde(skip)]
     pub push_registration: Option<u16>,
     /// The device the computer knows this phone by, from its acknowledgement,
-    /// for [`remember_push_registration`]. The screen has no use for it.
+    /// for [`remember_catalog`]. The screen has no use for it.
     #[serde(skip)]
     pub device_id: String,
     /// The account a full Host's own hub runs as, for
@@ -3138,6 +3130,11 @@ pub struct HubProbe {
     /// computer.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub boxes: Vec<dure_hub_protocol::catalog::HubBox>,
+    /// The computer takes the list of Hosts this phone holds itself
+    /// (`HubCatalog::held_hosts`, #2247), for [`Self::teach`]. The screen has
+    /// no use for it.
+    #[serde(skip)]
+    pub held_hosts: bool,
 }
 
 /// 세션 하나가 사이드바에서 앉아 있는 자리.
@@ -3161,6 +3158,32 @@ pub struct HubLayout {
     /// hmux 세션 id → 자리. 이 허브가 나르지 않는 세션의 자리도 들어 있다.
     pub placements: std::collections::HashMap<String, HubPlacement>,
     pub desktop_order: Vec<String>,
+}
+
+impl HubProbe {
+    /// Puts what this answer says of its computer on the computer's entry, and
+    /// takes from there what the computer last said of a box it could not read
+    /// now. `true` when it said something new.
+    pub(crate) fn teach(&mut self, document: &mut hub_store::HubDocument) -> bool {
+        let used_boxes: Vec<&str> = self
+            .sessions
+            .iter()
+            .flat_map(|row| [Some(row.box_id.as_str()), row.runs_on.as_deref()])
+            .flatten()
+            .collect();
+        let learned = hub_store::Learned {
+            push_registration: self.push_registration,
+            device_id: &self.device_id,
+            held_hosts: self.held_hosts,
+            boxes: &self.boxes,
+            used_boxes: &used_boxes,
+        };
+        let changed = hub_store::learn(document, &self.id, learned);
+        if let Some(row) = document.hubs.iter().find(|row| row.id == self.id) {
+            self.boxes.clone_from(&row.boxes);
+        }
+        changed
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -3874,13 +3897,15 @@ mod tests {
         );
     }
 
-    /// Which account a computer reached its boxes as, and where its chat
-    /// agents run, reach the screen as it reads them (`hostAccounts.ts`). A
-    /// computer that says neither sends neither.
-    #[test]
-    fn a_computer_s_boxes_reach_the_screen() {
-        let fingerprint = format!("SHA256:{}", "A".repeat(43));
-        let mut catalog = dure_hub_protocol::HubCatalog {
+    fn build_box() -> dure_hub_protocol::offer::HostMachine {
+        dure_hub_protocol::offer::HostMachine {
+            user: "dev".into(),
+            host_key_fingerprints: vec![format!("SHA256:{}", "A".repeat(43))],
+        }
+    }
+
+    fn catalog_with_a_chat_agent() -> dure_hub_protocol::HubCatalog {
+        dure_hub_protocol::HubCatalog {
             boxes: Vec::new(),
             held_hosts: false,
             hub_catalog_version: dure_hub_protocol::HUB_CATALOG_VERSION,
@@ -3901,27 +3926,33 @@ mod tests {
             }],
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
+        }
+    }
+
+    fn probe_of(catalog: &dure_hub_protocol::HubCatalog) -> HubProbe {
+        let ack = dure_hub_protocol::hello::HubHelloAck {
+            hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
+            device_id: "device-1".into(),
+            device_label: "phone".into(),
+            newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
         };
+        describe("hub-1", "Laptop", false, ack, catalog)
+    }
+
+    /// Which account a computer reached its boxes as, and where its chat
+    /// agents run, reach the screen as it reads them (`hostAccounts.ts`). A
+    /// computer that says neither sends neither.
+    #[test]
+    fn a_computer_s_boxes_reach_the_screen() {
+        let mut catalog = catalog_with_a_chat_agent();
         let shown = |catalog: &dure_hub_protocol::HubCatalog| {
-            let ack = dure_hub_protocol::hello::HubHelloAck {
-                hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
-                device_id: "device-1".into(),
-                device_label: "phone".into(),
-                newest_phone_feature: dure_hub_protocol::hello::NEWEST_PHONE_FEATURE,
-            };
-            serde_json::to_value(describe("hub-1", "Laptop", false, ack, catalog)).unwrap()
+            serde_json::to_value(probe_of(catalog)).unwrap()
         };
         let older = shown(&catalog);
         assert_eq!(older.get("boxes"), None);
         assert_eq!(older["sessions"][0].get("runs_on"), None);
 
-        catalog.name_box(
-            "ssh:build-box".into(),
-            dure_hub_protocol::offer::HostMachine {
-                user: "dev".into(),
-                host_key_fingerprints: vec![fingerprint.clone()],
-            },
-        );
+        catalog.name_box("ssh:build-box".into(), build_box());
         catalog.chat_sessions[0].runs_on = Some("ssh:build-box".into());
         let named = shown(&catalog);
         assert_eq!(
@@ -3929,10 +3960,39 @@ mod tests {
             serde_json::json!([{
                 "box_id": "ssh:build-box",
                 "user": "dev",
-                "host_key_fingerprints": [fingerprint],
+                "host_key_fingerprints": build_box().host_key_fingerprints,
             }])
         );
         assert_eq!(named["sessions"][0]["runs_on"], "ssh:build-box");
+    }
+
+    /// What a catalog says of its computer is kept on the computer's entry, and
+    /// the screen gets a box the computer could not read this time from there.
+    #[test]
+    fn a_catalog_teaches_its_computer_s_entry_and_is_completed_from_it() {
+        let mut catalog = catalog_with_a_chat_agent();
+        catalog.name_box("ssh:build-box".into(), build_box());
+        catalog.chat_sessions[0].runs_on = Some("ssh:build-box".into());
+        catalog.held_hosts = true;
+        let entry = serde_json::json!({
+            "id": "hub-1", "box_label": "Laptop", "endpoint": "192.168.0.12:47823",
+            "fingerprint": "hub-1", "token": "token-1",
+        });
+        let mut document = hub_store::HubDocument::default();
+        document.hubs.push(serde_json::from_value(entry).unwrap());
+        let mut read = |catalog: &dure_hub_protocol::HubCatalog| {
+            let mut probe = probe_of(catalog);
+            (probe.teach(&mut document), probe.boxes)
+        };
+        let named = catalog.boxes.clone();
+        assert_eq!(read(&catalog), (true, named.clone()));
+        catalog.boxes.clear();
+        assert_eq!(read(&catalog), (false, named.clone()));
+        catalog.held_hosts = false;
+        assert_eq!(read(&catalog), (true, named.clone()));
+        let hub = &document.hubs[0];
+        assert_eq!(hub.device_id.as_deref(), Some("device-1"));
+        assert_eq!((hub.held_hosts, &hub.boxes), (false, &named));
     }
 
     #[test]

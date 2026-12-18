@@ -46,8 +46,10 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
+mod bounded_log;
 pub mod browser_engine;
 mod browser_service;
 mod child_result_delivery;
@@ -1080,12 +1082,6 @@ fn valid_generation(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
-#[cfg(test)]
-fn generation_socket_path(root: &Path, generation: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(generation.as_bytes()));
-    root.join(format!("cp.{}.sock", &digest[..32]))
-}
-
 fn candidate_descriptor_path(root: &Path, generation: &str) -> PathBuf {
     root.join(format!("control-plane.{generation}.candidate.json"))
 }
@@ -1259,7 +1255,7 @@ fn owner_file(path: &Path) -> Result<File, ControlPlaneError> {
 
 /// [`owner_file`], opened to append.
 fn owner_append_file(path: &Path) -> Result<File, ControlPlaneError> {
-    checked_owner_file(OpenOptions::new().append(true), path)
+    checked_owner_file(OpenOptions::new().read(true).append(true), path)
 }
 
 /// Opens or creates the owner-only regular file at `path` with `options`,

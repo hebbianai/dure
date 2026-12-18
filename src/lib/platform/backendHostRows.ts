@@ -38,12 +38,12 @@ export type BackendCatalog =
 			readonly profiles: readonly DureBackendProfileSummary[];
 	  };
 
-/** What a Host whose backend must be set up again, or here too, is told: it
- * was set up for the Host's earlier address; several profiles reach it and
+/** What a Host whose backend must be set up again, or here too, is told: its
+ * server has none any more; it was set up for the Host's earlier address; several profiles reach it and
  * none was chosen; or the backend there isn't set up for this Host, and
  * `twin`, another Host, has the same address. */
 export type HostSetupNote =
-	| { readonly reason: "moved" | "ambiguous" }
+	| { readonly reason: "gone" | "moved" | "ambiguous" }
 	| { readonly reason: "shared"; readonly twin: string };
 
 /** A Host row's offer: Set up as backend profile `profileId`, with what it is
@@ -73,8 +73,18 @@ export type BackendHostRow =
 			readonly setup: HostSetup;
 	  };
 
+/** What a backend reads as from its install until it is pinned. */
+const UNANSWERED: ReadonlySet<BackendStatus["kind"]> = new Set([
+	"checking",
+	"unreachable",
+	"replaced",
+]);
+
 /** The rows, in the order a person deals with them: backends by what they
- * need (`backendsByAttention`), then the Hosts without one by name.
+ * need (`backendsByAttention`), then the Hosts without one by name. A Host
+ * whose backend is gone stands among the first with Set up, as the profile it
+ * has, which a set-up there pins again; it keeps that row while the set-up
+ * runs (`settingUp`), until its backend answers.
  * `takenProfileIds` are the profile IDs this computer has besides the
  * catalog's, its own backend's among them. */
 export function backendHostRows(
@@ -82,6 +92,7 @@ export function backendHostRows(
 	catalog: BackendCatalog,
 	hosts: readonly SshHostConfig[],
 	takenProfileIds: readonly string[],
+	settingUp: (hostId: string) => boolean = () => false,
 ): BackendHostRow[] {
 	const profiles = catalog.kind === "read" ? catalog.profiles : [];
 	const backendOf = (host: SshHostConfig) =>
@@ -99,15 +110,27 @@ export function backendHostRows(
 				return undefined;
 		}
 	};
+	const row = (host: SshHostConfig, setup: HostSetup): BackendHostRow => ({
+		kind: "host",
+		host,
+		setup,
+	});
 	const backendRows = backendsByAttention(backends).map(
 		(backend): BackendHostRow => {
 			const profile = profiles.find(({ id }) => id === backend.profileId);
-			const host = profile && sshHostOfProfile(profile, profiles, hosts);
-			return {
-				kind: "backend",
-				backend,
-				host: host && backendOf(host).kind === "one" ? host : undefined,
-			};
+			const linked = profile && sshHostOfProfile(profile, profiles, hosts);
+			const host =
+				linked && backendOf(linked).kind === "one" ? linked : undefined;
+			const offersSetup =
+				backend.kind === "gone" ||
+				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
+			return offersSetup && host && host.auth !== "password"
+				? row(host, {
+						kind: "offer",
+						profileId: backend.profileId,
+						note: { reason: "gone" },
+					})
+				: { kind: "backend", backend, host };
 		},
 	);
 	if (catalog.kind === "reading") return backendRows;
@@ -117,11 +140,6 @@ export function backendHostRows(
 		...profiles.map(({ id }) => id),
 		...listed,
 	];
-	const row = (host: SshHostConfig, setup: HostSetup): BackendHostRow => ({
-		kind: "host",
-		host,
-		setup,
-	});
 	const hostRows = [...hosts]
 		.sort((left, right) => left.name.localeCompare(right.name))
 		.flatMap((host): BackendHostRow[] => {

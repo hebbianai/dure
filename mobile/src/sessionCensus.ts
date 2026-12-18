@@ -281,7 +281,7 @@ export function createSessionCensus(options: {
         const remembered = sessions[hub.id];
         if (remembered) sessions = { ...sessions, [hub.id]: { ...remembered, reachable: false } };
       } else {
-        sessions = { ...sessions, [hub.id]: hubListing(hub, probe, sessions[hub.id]) };
+        sessions = { ...sessions, [hub.id]: hubListing(hub, probe) };
         if (probe.layout) layouts = { ...layouts, [hub.id]: probe.layout };
       }
       const hubErrors = { ...current.hubErrors, [hub.id]: lastHubFailure(current.hubErrors[hub.id], failure) };
