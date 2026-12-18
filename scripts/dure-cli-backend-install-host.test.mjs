@@ -34,6 +34,7 @@ import {
   stepRefusal,
   stepRollsBack,
 } from "../cli/lib/backend-install-host.mjs";
+import { BOOT_SERVICE_SCRIPT } from "../cli/lib/backend-boot-service.mjs";
 import { stopsAtLogout } from "../cli/lib/host-lingering.mjs";
 import { BACKEND_PAYLOAD_ROOT, LINUX_DEB_DURE_CLI_PAYLOAD } from "../cli/lib/release-assets.mjs";
 import { writeGzipTar } from "./lib/gzip-tar.mjs";
@@ -430,67 +431,89 @@ esac
 
 describe("the record that Dure turned lingering on", () => {
   const recordOf = (home) => join(home, ".dure", "backend", "lingering-turned-on");
-  const ask = (home) => hostShell(home, undefined, HOST_LINGERING_SCRIPT);
+  const pendingOf = (home) => join(home, ".cache", "dure-backend-install-lingering");
+  const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/;
+  const EARLIER = "2026-01-01T00:00:00Z\n";
+  /** What the host printed for the install's step, and for the boot service's
+   * once the backend it started has its folder. */
+  const ask = (home) => hostShell(home, undefined, HOST_LINGERING_SCRIPT).stdout.toString();
+  const boot = (home) => {
+    mkdirSync(dirname(recordOf(home)), { recursive: true });
+    return hostShell(home, undefined, BOOT_SERVICE_SCRIPT).stdout.toString();
+  };
   const newHome = (options) =>
     hostHome(scratch("dure-backend-install-linger-"), { killUserProcesses: "yes", ...options });
 
-  it("is kept for a user who did not linger, with when, for this user alone, and not written again", () => {
+  it("waits outside Dure's folder, which only the backend makes, then is kept there with when", () => {
     const home = newHome();
 
-    expect(hostLingering(ask(home).stdout)).toEqual({ lingers: true, said: null });
+    expect(ask(home)).toBe("Linger=yes\n");
 
-    const record = readFileSync(recordOf(home), "utf8");
-    expect(record).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/);
-    const mode = (path) => statSync(path).mode & 0o777;
-    expect([mode(recordOf(home)), mode(join(home, ".dure", "backend")), mode(join(home, ".dure"))]).toEqual([
-      0o600, 0o700, 0o700,
-    ]);
-    expect(readdirSync(join(home, ".dure", "backend"))).toEqual(["lingering-turned-on"]);
-    writeFileSync(recordOf(home), "2026-01-01T00:00:00Z\n");
+    const asked = readFileSync(pendingOf(home), "utf8");
+    expect(asked).toMatch(TIME);
+    expect(statSync(pendingOf(home)).mode & 0o777).toBe(0o600);
+    expect(existsSync(join(home, ".dure"))).toBe(false);
+    expect(boot(home)).toContain("Linger=yes\n");
+    expect(readFileSync(recordOf(home), "utf8")).toBe(asked);
+    expect(existsSync(pendingOf(home))).toBe(false);
+    // Another install finds a user who lingers, and leaves the record.
+    writeFileSync(recordOf(home), EARLIER);
     ask(home);
-    expect(readFileSync(recordOf(home), "utf8")).toBe("2026-01-01T00:00:00Z\n");
+    boot(home);
+    expect(readFileSync(recordOf(home), "utf8")).toBe(EARLIER);
+  });
+
+  it("is kept where only the boot service asks", () => {
+    const home = newHome({ killUserProcesses: "no" });
+    boot(home);
+    expect(readFileSync(recordOf(home), "utf8")).toMatch(TIME);
   });
 
   it("is not kept for a user who lingered before, or whose state logind didn't give", () => {
     const lingered = newHome();
     writeFileSync(join(lingered, "lingering"), "");
-    ask(lingered);
-    expect(existsSync(recordOf(lingered))).toBe(false);
-
     const unknown = newHome();
     const loginctl = join(unknown, "bin", "loginctl");
-    writeFileSync(
-      loginctl,
-      readFileSync(loginctl, "utf8").replace(
-        "echo Linger=no;",
-        'echo "User ID 1000 is not logged in or lingering" >&2; exit 1;',
-      ),
-      { mode: 0o755 },
-    );
-    expect(hostLingering(ask(unknown).stdout).lingers).toBe(true);
-    expect(existsSync(recordOf(unknown))).toBe(false);
+    const answers = readFileSync(loginctl, "utf8");
+    const silent = answers.replace("echo Linger=no;", 'echo "not logged in or lingering" >&2; exit 1;');
+    expect(silent).not.toBe(answers);
+    writeFileSync(loginctl, silent, { mode: 0o755 });
+
+    for (const home of [lingered, unknown]) {
+      expect(ask(home)).toBe("Linger=yes\n");
+      boot(home);
+      expect([existsSync(pendingOf(home)), existsSync(recordOf(home))]).toEqual([false, false]);
+    }
   });
 
   it("goes when the user no longer lingers and the host refuses it now", () => {
     const home = newHome({ allowLingering: false });
-    mkdirSync(dirname(recordOf(home)), { recursive: true });
-    writeFileSync(recordOf(home), "2026-01-01T00:00:00Z\n");
+    for (const path of [recordOf(home), pendingOf(home)]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, EARLIER);
+    }
 
-    expect(hostLingering(ask(home).stdout)).toEqual({
-      lingers: false,
-      said: "Could not enable linger: Access denied",
-    });
-    expect(existsSync(recordOf(home))).toBe(false);
+    expect(ask(home)).toBe("Could not enable linger: Access denied\nLinger=no\n");
+    expect([existsSync(pendingOf(home)), existsSync(recordOf(home))]).toEqual([false, false]);
   });
 
-  it("is left out where it can't be written, and lingering is turned on all the same", () => {
+  it("is not kept when another turned lingering on while Dure was refused", () => {
+    const home = newHome({ allowLingering: false });
+    const loginctl = join(home, "bin", "loginctl");
+    writeFileSync(
+      loginctl,
+      readFileSync(loginctl, "utf8").replace("exit 1 ;;", ': > "$HOME/lingering"; exit 1 ;;'),
+      { mode: 0o755 },
+    );
+
+    expect(ask(home)).toBe("Could not enable linger: Access denied\nLinger=yes\n");
+    expect(existsSync(pendingOf(home))).toBe(false);
+  });
+
+  it("is left out without a word where it can't be written", () => {
     const home = newHome();
-    writeFileSync(join(home, ".dure"), "in the way");
-
-    const asked = ask(home);
-
-    expect(hostLingering(asked.stdout)).toEqual({ lingers: true, said: null });
-    expect(asked.stderr.toString()).toBe("");
+    writeFileSync(join(home, ".cache"), "in the way");
+    expect(ask(home)).toBe("Linger=yes\n");
   });
 });
 
@@ -698,8 +721,6 @@ describe("starting the backend when the host boots", () => {
 
     expect(readlinkSync(enabledLink(home))).toBe("../dure-backend.service");
     expect(existsSync(join(home, "service-active"))).toBe(true);
-    // This host ends nothing at logout: the service is what asked.
-    expect(existsSync(join(home, ".dure", "backend", "lingering-turned-on"))).toBe(true);
     // Without lingering, systemd ends every user service at the last logout.
     const unit = readFileSync(unitFile(home), "utf8");
     expect(unit).toMatch(/^ConditionPathExists=\/var\/lib\/systemd\/linger\/%u$/m);
