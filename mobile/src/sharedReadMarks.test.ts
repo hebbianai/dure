@@ -46,7 +46,6 @@ function rows(sessions: HubProbeSession[]) {
 		census: [],
 		hubs: [{ hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions }],
 		layout: { desktop_order: [], placements: {} },
-		held: new Map(),
 		rests: new Map(),
 	};
 	return homeRows(model as CensusModel, now).rows;

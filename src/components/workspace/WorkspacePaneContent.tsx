@@ -1,5 +1,7 @@
 import type { IDockviewPanelProps } from "dockview-react";
 import { BriefToasts } from "@/components/Toaster";
+import { ShimmerMoves } from "@/components/ui/text-shimmer";
+import { useDockviewGroupActive } from "./useDockviewGroupActive";
 import { usePaneVisible } from "./usePaneVisible";
 import { useWorkspaceRuntimeActive } from "./WorkspaceRuntimeContext";
 
@@ -14,6 +16,20 @@ function PaneToastColumn({ api }: { api: IDockviewPanelProps["api"] }) {
 	if (!visible || !desktopActive) return null;
 	return (
 		<BriefToasts paneId={api.id} className="absolute inset-x-0 bottom-4" />
+	);
+}
+
+/** Lets the working line's light move only in the pane in focus. A change of
+ * focus reaches the shimmering lines alone, not the pane around them. */
+function PaneShimmer({
+	api,
+	children,
+}: {
+	api: IDockviewPanelProps["api"];
+	children: React.ReactNode;
+}) {
+	return (
+		<ShimmerMoves value={useDockviewGroupActive(api)}>{children}</ShimmerMoves>
 	);
 }
 
@@ -32,7 +48,9 @@ export function activateOnPointerDown<P extends IDockviewPanelProps>(
 				if (!props.api.isActive) props.api.group.api.setActive();
 			}}
 		>
-			<Component {...props} />
+			<PaneShimmer api={props.api}>
+				<Component {...props} />
+			</PaneShimmer>
 			{/* The pane's own toast column: a report made in this pane lands at
           this pane's bottom edge, not the workspace's. */}
 			<PaneToastColumn api={props.api} />

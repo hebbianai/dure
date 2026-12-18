@@ -118,6 +118,24 @@ function wasLeftAs(
 	return number !== undefined && own === earlierName(title, Number(number));
 }
 
+/** Whether Dure left this Agent's record with the name it shows, "name (1)",
+ * when its conversation went on in another one. What a person called the
+ * record since is theirs. */
+export function leftByContinuation(
+	agents: readonly Agent[],
+	agent: Agent,
+	continued: ContinuedConversationsByEndedAgent,
+): boolean {
+	const own = agent.displayName?.trim();
+	const record = continued[agent.id];
+	if (!own || !record) return false;
+	if (record.passedOn) return own === record.passedOn.leftAs;
+	return agents.some((other) => {
+		const title = other.id === agent.id ? undefined : chosenAgentTitle(other);
+		return title !== undefined && wasLeftAs(own, title, record);
+	});
+}
+
 /** Which name moves to `continuingId`, if any. A conversation keeps the name a
  * person gave it, whatever the Agent that continues it was started as
  * (`claude-1`), and the ended record is left with the next free "name (1)", so
@@ -159,13 +177,19 @@ export function withConversationNameMoved(
 	agents: readonly Agent[],
 	{ fromAgentId, toAgentId, title, leftAs }: ConversationNameMove,
 ): readonly Agent[] {
+	// A title quick dispatch made up stays one on the Agent it moves to.
+	const suggested = agents.find(({ id }) => id === fromAgentId)?.suggestedName;
 	return agents.map((agent) => {
 		if (agent.id === fromAgentId) return { ...agent, displayName: leftAs };
 		if (agent.id !== toAgentId) return agent;
 		return title === agent.name
 			? // Its own Run name is the one the person gave.
 				{ ...agent, displayName: undefined, nameSupplied: true }
-			: { ...agent, displayName: title };
+			: {
+					...agent,
+					displayName: title,
+					...(suggested === title ? { suggestedName: title } : {}),
+				};
 	});
 }
 

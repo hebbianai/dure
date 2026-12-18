@@ -2,6 +2,7 @@ const ANIMATION_CATEGORIES = [
 	"agent-breath",
 	"other",
 	"pulse",
+	"shimmer",
 	"spin",
 	"terminal-cursor",
 ] as const;
@@ -19,10 +20,12 @@ type WindowAnimationScope = (typeof ANIMATION_SCOPES)[number];
 
 const CATEGORY_BY_ANIMATION_NAME = new Map<string, WindowAnimationCategory>([
 	// The working agent's status mark: the one ongoing motion besides the
-	// shimmer (agent-status-mark.css), and its connecting pulse. The shimmer is
-	// no animation (textShimmer.ts).
+	// shimmer (agent-status-mark.css), and its connecting pulse.
 	["agent-status-breathe", "agent-breath"],
 	["agent-status-pulse", "pulse"],
+	// One shimmering text runs both: its window and the copy inside (index.css).
+	["chat-shimmer-copy", "shimmer"],
+	["chat-shimmer-window", "shimmer"],
 	["pulse", "pulse"],
 	["spin", "spin"],
 	["terminal-viewport-blink", "terminal-cursor"],

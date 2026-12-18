@@ -12,7 +12,7 @@ import type {
 	AgentApprovalChoice,
 	AgentApprovalRequest,
 } from "@/lib/agents/approvalRequest";
-import { type UnifiedRow, sourceOpenable } from "./allSessions";
+import { agentKey, heldAgentKey, type ListingInput, type UnifiedRow, sourceOpenable } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 
@@ -82,24 +82,32 @@ export function alertActions(settings: {
 
 /**
  * The row a tap opens, or none while no paired computer lists that agent
- * where the phone can reach it.
+ * where the phone can reach it. `listing` is what those rows were made of.
  */
 export function activatedRow(
 	rows: readonly UnifiedRow[],
 	activation: PushActivation,
+	listing: ListingInput,
 ): UnifiedRow | undefined {
-	return rows.find(
-		(row) => isActivated(row, activation) && sourceOpenable(row.source),
-	);
+	const agent = alertedAgent(activation, listing);
+	return rows.find((row) => agent(row) && sourceOpenable(row.source));
 }
 
-/** The row is the alerted agent on the alerting computer. */
-function isActivated(row: UnifiedRow, activation: PushActivation): boolean {
-	return (
-		row.sessionId === activation.sessionId &&
+/**
+ * Whether a row is the alerted agent: on the alerting computer, or for an
+ * agent on a full Host's account, whichever hub its row came from. The Host's
+ * own hub and a computer both alert for such an agent, and home lists one row
+ * of it (`hostListing.ts`).
+ */
+function alertedAgent(
+	{ hub, sessionId }: PushActivation,
+	listing: ListingInput,
+): (row: UnifiedRow) => boolean {
+	const held = heldAgentKey(listing, hub, sessionId);
+	return (row) =>
+		row.sessionId === sessionId &&
 		row.source.kind === "hub" &&
-		row.source.hubId === activation.hub
-	);
+		(row.source.hubId === hub || (held !== undefined && agentKey(row.source) === held));
 }
 
 /**
@@ -110,12 +118,14 @@ function isActivated(row: UnifiedRow, activation: PushActivation): boolean {
 export function activatedApproval(
 	cards: readonly NeedsYouCard[],
 	activation: PushActivation,
+	listing: ListingInput,
 ): NeedsYouCard | undefined {
 	const answer = activation.answer;
 	if (!answer) return undefined;
+	const agent = alertedAgent(activation, listing);
 	return cards.find(
 		(card) =>
-			isActivated(card.view.row, activation) &&
+			agent(card.view.row) &&
 			card.approval?.attentionId === answer.attentionId &&
 			card.view.row.source.session.terminal_epoch === answer.terminalEpoch &&
 			card.approval.request.choices.includes(answer.choice),
