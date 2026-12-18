@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
-import { processInterrupt } from "../cli/lib/accounts-sign-in.mjs";
+import { processInterrupt } from "../cli/lib/process-interrupt.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
