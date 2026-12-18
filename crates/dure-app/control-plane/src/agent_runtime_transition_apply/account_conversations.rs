@@ -112,11 +112,43 @@ pub(super) async fn share(
 }
 
 fn refusal(
-    failure: crate::provider_credential_profile::ProviderCredentialLaunchFailureV1,
+    refusal: impl Into<crate::provider_credential_profile::SharingRefusalV1>,
 ) -> crate::BackendDispatchError {
-    let refused = crate::BackendDispatchError::terminal(failure.check_code());
+    let crate::provider_credential_profile::SharingRefusalV1 { failure, details } = refusal.into();
+    let mut refused = crate::BackendDispatchError::terminal(failure.check_code());
+    if let Some(details) = details {
+        refused = refused.with_details(details);
+    }
     match failure.check_message() {
         Some(message) => refused.with_message(message),
         None => refused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The code, the sentence and the disposition stay as they were; the
+    /// facts stand beside them in `details`.
+    #[test]
+    fn a_refusal_carries_its_facts_on_the_wire() {
+        let error = refusal(dure_provider_profile::conversation_sharing::Refusal {
+            check: "account_conversations_no_space: make room".into(),
+            fact: Some(
+                dure_provider_profile::conversation_sharing::RefusalFact::Room {
+                    needed: 34,
+                    free: 12,
+                },
+            ),
+        });
+        assert_eq!(
+            crate::backend_error_body(error),
+            serde_json::json!({
+                "code": "account_conversations_no_space",
+                "message": "make room",
+                "details": { "neededBytes": 34, "freeBytes": 12, "disposition": "terminal" },
+            })
+        );
     }
 }

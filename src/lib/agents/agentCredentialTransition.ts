@@ -1,9 +1,13 @@
+import { readAccountsToShare } from "@/lib/agents/accountConversationSharing";
 import {
-	AccountSharingNotAgreedError,
-	readAccountsToShare,
-} from "@/lib/agents/accountConversationSharing";
+	accountSwitchFailure,
+	sharingNotAgreed,
+} from "@/lib/agents/accountSwitchFailure";
 import { switchAgentRuntimeCredential } from "@/lib/agents/agentRuntimeTransitionAction";
-import { managedCredentialSwitchIdentityBlock } from "@/lib/agents/freshCredentialSwitch";
+import {
+	managedCredentialSwitchIdentityBlock,
+	switchesWithoutBackend,
+} from "@/lib/agents/freshCredentialSwitch";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	DureAgentRuntimeSourceActiveError,
@@ -45,20 +49,17 @@ export function requestAgentCredentialTransition({
 		if (!agent) {
 			throw new Error("client_agent_runtime_transition_unavailable");
 		}
-		const binding = agent.runtimeBinding;
-		const nativeSsh =
-			agent.interactionProfile === undefined &&
-			binding?.runtime === "hmux_managed_v1" &&
-			binding.source === "ssh" &&
-			binding.backendProfileId === undefined;
-		if (supportsBackendRuntime(agent.provider) && !nativeSsh) {
+		if (
+			supportsBackendRuntime(agent.provider) &&
+			!switchesWithoutBackend(agent)
+		) {
 			// Asked before anything is sent or queued, for every surface: a
 			// switch that waits for a turn can't ask the person later.
 			if (
 				!shareConversations &&
 				(await readAccountsToShare(agent, targetCredentialId)).length > 0
 			) {
-				throw new AccountSharingNotAgreedError();
+				throw sharingNotAgreed();
 			}
 			let result: Awaited<ReturnType<typeof switchAgentRuntimeCredential>>;
 			try {
@@ -68,7 +69,9 @@ export function requestAgentCredentialTransition({
 					{ shareConversations },
 				);
 			} catch (error) {
-				if (!(error instanceof DureAgentRuntimeSourceActiveError)) throw error;
+				if (!(error instanceof DureAgentRuntimeSourceActiveError)) {
+					throw await accountSwitchFailure(agentId, targetCredentialId, error);
+				}
 				if (error.expectedSourceRevision !== undefined) {
 					const scheduled = await scheduleBusyAgentCredentialSwitch(
 						agentId,

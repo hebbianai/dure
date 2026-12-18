@@ -11,9 +11,11 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
-import { AccountSharingNotAgreedError } from "@/lib/agents/accountConversationSharing";
+import {
+	AccountSwitchFailure,
+	sharingNotAgreed,
+} from "@/lib/agents/accountSwitchFailure";
 import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import type { AccountProfile, Agent, Project } from "@/types";
@@ -77,6 +79,18 @@ function Control() {
 	);
 }
 
+/** The switch completes the agent's record before the backend answers. */
+const completeRecord = () =>
+	act(() =>
+		observeRuntime({
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "home",
+				credential_generation: "generation-home",
+			},
+		}),
+	);
+
 async function chooseWork() {
 	render(<Control />);
 	fireEvent.pointerDown(screen.getByRole("button"), {
@@ -94,9 +108,11 @@ describe("an account switch that makes accounts share (#2046)", () => {
 	beforeEach(() => {
 		get.mockReset().mockResolvedValue({
 			ownConversations: [own("home", 2), own("work", 0)],
+			profiles: [],
+			policy: null,
 		});
 		port.switch.mockReset().mockImplementation(async (_account, options) => {
-			if (!options?.shareConversations) throw new AccountSharingNotAgreedError();
+			if (!options?.shareConversations) throw sharingNotAgreed();
 		});
 		useStore.setState({
 			agents: [agent],
@@ -134,6 +150,36 @@ describe("an account switch that makes accounts share (#2046)", () => {
 		});
 	});
 
+	it("says before a press that SSH without a backend can't move it", async () => {
+		render(<Control />);
+		act(() =>
+			observeRuntime({
+				runtimeBinding: {
+					...managedBindingFixture(),
+					source: "ssh",
+					hostId: "host-1",
+					commandBridgeNonce: "bridge-1",
+					createIdempotencyKey: "create-1",
+					credentialId: "home",
+				},
+			}),
+		);
+		fireEvent.pointerDown(screen.getByRole("button"), {
+			button: 0,
+			ctrlKey: false,
+			pointerType: "mouse",
+		});
+		const menu = await screen.findByRole("menu");
+		expect(menu.textContent).toContain(
+			t("agents.account.conversationStaysOnAccount", { label: "Antigravity" }),
+		);
+		expect(
+			screen
+				.getByRole("menuitem", { name: /Work/ })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
 	it("switches nothing when the person cancels", async () => {
 		await chooseWork();
 		await screen.findByRole("dialog");
@@ -161,48 +207,59 @@ describe("an account switch that makes accounts share (#2046)", () => {
 	});
 
 	it("keeps the dialog open with the reason when sharing is refused", async () => {
-		const sentence = "sharing copies 3.0 GB, and this disk has 3.2 GB free";
+		const sentence = "Sharing needs 3.4 GB, and 1.2 GB is free.";
 		await chooseWork();
 		await screen.findByRole("dialog");
 		port.switch.mockImplementation(async () => {
-			// The switch completes the agent's record before the backend refuses.
-			act(() =>
-				observeRuntime({
-					executionProfile: {
-						kind: "credential_reference",
-						reference_id: "home",
-						credential_generation: "generation-home",
-					},
-				}),
-			);
-			throw new DureBackendRequestError(
-				"account_conversations_no_space",
-				sentence,
-				{ kind: "operation", disposition: "terminal" },
-			);
+			completeRecord();
+			throw new AccountSwitchFailure("account_conversations_no_space", sentence);
 		});
 		fireEvent.click(screen.getByRole("switch"));
 		fireEvent.click(confirm());
 		const alert = await screen.findByRole("alert");
-		expect(alert.textContent).toContain(
-			t("agents.accountSharing.failed.noSpace"),
-		);
-		expect(alert.textContent).toContain(sentence);
+		expect(alert.textContent).toBe(sentence);
 		expect(confirm()).toHaveProperty("disabled", false);
 	});
 
-	it("leaves an agent that waits for repair to its own pane", async () => {
+	it("says that the agent has stopped, in the dialog and once it is closed", async () => {
+		const sentence = t("agents.accountSwitch.stopped", {
+			reason: t("agents.accountSharing.failed.inUse"),
+		});
 		await chooseWork();
 		await screen.findByRole("dialog");
-		port.switch.mockRejectedValue(new Error("agent_runtime_repair_required"));
+		port.switch.mockImplementation(async () => {
+			completeRecord();
+			throw new AccountSwitchFailure("agent_runtime_repair_required", sentence);
+		});
 		fireEvent.click(screen.getByRole("switch"));
 		fireEvent.click(confirm());
+		expect((await screen.findByRole("alert")).textContent).toBe(sentence);
+		fireEvent.click(screen.getByRole("button", { name: t("common.cancel") }));
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-		expect(
+		fireEvent.pointerDown(
 			screen.getByRole("button", {
 				name: new RegExp(t("agents.account.switchFailed")),
 			}),
-		).toBeTruthy();
+			{ button: 0, ctrlKey: false, pointerType: "mouse" },
+		);
+		const menu = await screen.findByRole("menu");
+		expect(menu.textContent).toContain(sentence);
+	});
+
+	it("shows the folder whole, ending a line only after a slash", async () => {
+		await chooseWork();
+		const dialog = await screen.findByRole("dialog");
+		const [folder] = dialog.querySelectorAll("dd");
+		expect(folder.textContent).toBe(
+			"~/.dure/accounts/antigravity-home/before-sharing",
+		);
+		expect([...folder.children].map((part) => part.textContent)).toEqual([
+			"~/",
+			".dure/",
+			"accounts/",
+			"antigravity-home/",
+			"before-sharing",
+		]);
 	});
 
 	it("says any other failure in the dialog too, where the person is looking", async () => {

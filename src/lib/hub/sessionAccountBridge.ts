@@ -46,10 +46,7 @@ import {
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
 import type { AgentCredentialTransitionResult } from "@/lib/agents/agentCredentialTransition";
-import {
-	isSharingNotAgreed,
-	sharingFailure,
-} from "@/lib/agents/accountConversationSharing";
+import { isSharingNotAgreed } from "@/lib/agents/accountSwitchFailure";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
 import {
@@ -158,10 +155,7 @@ function failure(error: unknown): Extract<Settled, { kind: "refused" }> {
 	return {
 		kind: "refused",
 		detail: t("sessions.hubAccountSwitch.failed", {
-			error:
-				sharingFailure(error)?.text ??
-				credentialSwitchFailureDescription(message) ??
-				message,
+			error: credentialSwitchFailureDescription(message) ?? message,
 		}),
 		code: "failed",
 	};

@@ -20,7 +20,7 @@ import {
 } from "@/lib/terminal/terminalBinding";
 import { currentTerminalDefaultColors } from "@/lib/theme/themePreference";
 import { useStore } from "@/store";
-import type { AccountProfile, Agent } from "@/types";
+import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 
 const inFlight = new Map<string, Promise<ManagedAgentRehostCommitReceipt>>();
 
@@ -34,7 +34,12 @@ function exactResumeLaunchSelection(
 	binding: HmuxManagedPaneBindingV1,
 	accounts: readonly AccountProfile[],
 ): ExactResumeLaunchSelection {
-	const pending = agent.pendingCredentialSwitch;
+	// This launch asks no backend. Where a conversation is found by its account
+	// (`accountsThroughDure`), only the backend can take it to a waiting
+	// switch's account, so the agent comes back on its own.
+	const pending = PROVIDERS[agent.provider].accountsThroughDure
+		? undefined
+		: agent.pendingCredentialSwitch;
 	const credentialId = pending
 		? pending.targetCredentialId
 		: (binding.credentialId ?? agent.credentialId);

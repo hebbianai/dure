@@ -34,6 +34,39 @@ pub(crate) struct OwnConversationsV1 {
     stays_behind: Option<usize>,
 }
 
+/// A switch refused before anything stopped, with what a client shows of it
+/// in its own words.
+pub(crate) struct SharingRefusalV1 {
+    pub(crate) failure: ProviderCredentialLaunchFailureV1,
+    pub(crate) details: Option<serde_json::Value>,
+}
+
+impl From<ProviderCredentialLaunchFailureV1> for SharingRefusalV1 {
+    fn from(failure: ProviderCredentialLaunchFailureV1) -> Self {
+        Self {
+            failure,
+            details: None,
+        }
+    }
+}
+
+impl From<conversation_sharing::Refusal> for SharingRefusalV1 {
+    fn from(refusal: conversation_sharing::Refusal) -> Self {
+        let details = refusal.fact.map(|fact| match fact {
+            conversation_sharing::RefusalFact::Room { needed, free } => {
+                serde_json::json!({ "neededBytes": needed, "freeBytes": free })
+            }
+            conversation_sharing::RefusalFact::Conversation(id) => {
+                serde_json::json!({ "conversationId": id })
+            }
+        });
+        Self {
+            failure: failed(refusal.check),
+            details,
+        }
+    }
+}
+
 fn failed(error: String) -> ProviderCredentialLaunchFailureV1 {
     ProviderCredentialLaunchFailureV1::unavailable(public_preparation_check(&error))
 }
@@ -177,10 +210,13 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(folders);
         };
-        for folder in [
-            self.source_folder(provider_id, profiles[0]).await?,
-            self.account_folder(provider_id, profiles[1]).await?,
-        ] {
+        let source = self.source_folder(provider_id, profiles[0]).await?;
+        let target = self.account_folder(provider_id, profiles[1]).await?;
+        // One login under two IDs: the conversation stays where it is.
+        if source == target {
+            return Ok(folders);
+        }
+        for folder in [source, target] {
             if let Some(folder) = folder
                 && self.keeps_own(provider_id, home, &folder)?
             {
@@ -200,7 +236,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         [source, target]: [&AgentExecutionProfileV1; 2],
         moving: &str,
         source_runs: bool,
-    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+    ) -> Result<(), SharingRefusalV1> {
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
         };
@@ -211,14 +247,13 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             .into_iter()
             .filter_map(|folder| folder.as_deref())
             .collect();
-        conversation_sharing::check_shareable(provider_id.as_str(), home, &accounts, moving)
-            .map_err(failed)?;
+        conversation_sharing::check_shareable(provider_id.as_str(), home, &accounts, moving)?;
         for (folder, sessions) in [(&source, usize::from(source_runs)), (&target, 0)] {
             let Some(folder) = folder else { continue };
             if self.keeps_own(provider_id, home, folder)?
                 && self.sessions_on(provider_id, folder).await? > sessions
             {
-                return Err(failed(conversation_sharing::in_use()));
+                return Err(failed(conversation_sharing::in_use()).into());
             }
         }
         Ok(())
@@ -496,9 +531,89 @@ mod tests {
         provider.wait().unwrap();
         assert_eq!(running.unwrap(), 1);
         assert_eq!(
-            refused.unwrap_err().check_code(),
+            refused.err().unwrap().failure.check_code(),
             "account_conversations_in_use"
         );
+    }
+
+    /// The app registers an account's folder under its own ID, and a sign-in
+    /// under the folder's name.
+    #[tokio::test]
+    async fn one_login_under_two_ids_is_no_move_to_another_account() {
+        let fixture = fixture().await;
+        let profile = fixture
+            .accounts
+            .register(super::super::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: 1,
+                provider_id: "antigravity".into(),
+                reference_id: "acc-work0001".into(),
+                profile_directory_name: "antigravity-work".into(),
+            })
+            .await
+            .unwrap();
+        let same = AgentExecutionProfileV1::CredentialReference {
+            reference_id: profile.reference_id,
+            credential_generation: Some(profile.credential_generation),
+        };
+        let shares = async |from, to| {
+            fixture
+                .accounts
+                .switch_shares_conversations(&fixture.agy, [from, to], CONVERSATION)
+                .await
+                .unwrap()
+        };
+        assert!(!shares(&fixture.work, &same).await);
+        assert!(shares(&fixture.work, &AgentExecutionProfileV1::ProviderDefault).await);
+    }
+
+    /// What a refusal is about travels as data, for a client to say in its
+    /// own words.
+    #[tokio::test]
+    async fn a_refusal_names_the_conversation_and_the_room_beside_its_sentence() {
+        let fixture = fixture().await;
+        let shared = fixture.root.path().join(".gemini/antigravity-cli");
+        for part in ["conversations", "presence"] {
+            fs::create_dir_all(shared.join(part)).unwrap();
+        }
+        fs::write(
+            shared.join(format!("conversations/{CONVERSATION}.db")),
+            "another",
+        )
+        .unwrap();
+        let refused = fixture
+            .accounts
+            .check_switch_shares(
+                &fixture.agy,
+                [&AgentExecutionProfileV1::ProviderDefault, &fixture.work],
+                "66666666-7777-4888-9999-000000000000",
+                false,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            refused.failure.check_code(),
+            "account_conversations_conflict"
+        );
+        assert_eq!(
+            refused.details,
+            Some(serde_json::json!({ "conversationId": CONVERSATION }))
+        );
+        let no_room = SharingRefusalV1::from(conversation_sharing::Refusal {
+            check: "account_conversations_no_space: make room".into(),
+            fact: Some(conversation_sharing::RefusalFact::Room {
+                needed: 3_400_000_000,
+                free: 1_200_000_000,
+            }),
+        });
+        assert_eq!(
+            no_room.details,
+            Some(
+                serde_json::json!({ "neededBytes": 3_400_000_000_u64, "freeBytes": 1_200_000_000 })
+            )
+        );
+        let other = conversation_sharing::Refusal::from(conversation_sharing::in_use());
+        assert_eq!(SharingRefusalV1::from(other).details, None);
     }
 
     #[tokio::test]

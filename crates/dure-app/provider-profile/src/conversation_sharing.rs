@@ -128,7 +128,12 @@ struct Change {
     before: Vec<(&'static str, Vec<Stamp>)>,
     published: Vec<Copy>,
     copies: Vec<Copy>,
+    /// The shared folders it made, outermost first.
+    made: Vec<PathBuf>,
 }
+
+/// Makes one copy; a test's can fail as a full disk does.
+type Copier<'a> = dyn Fn(&Path, &Path) -> std::io::Result<()> + 'a;
 
 /// What stands at one of an account's conversation folders.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -150,12 +155,44 @@ fn failure(code: &str, detail: impl AsRef<str>) -> String {
     typed_error(code, detail)
 }
 
+const NO_SPACE: &str = "account_conversations_no_space";
+
 fn io_failure(what: &str) -> impl Fn(std::io::Error) -> String + '_ {
-    move |error| {
-        failure(
-            "account_conversations_io",
-            format!("{what}: {}", error.kind()),
-        )
+    move |error| match error.kind() {
+        // There was room when it was asked for, and others write too.
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => failure(
+            NO_SPACE,
+            "the disk ran out of room, so no conversation was shared; make room and try again",
+        ),
+        kind => failure("account_conversations_io", format!("{what}: {kind}")),
+    }
+}
+
+/// What a refusal before the change is about, as data beside its sentence.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RefusalFact {
+    /// Bytes the copies need free, and what is.
+    Room { needed: u64, free: u64 },
+    /// The conversation that two folders have different content of.
+    Conversation(String),
+}
+
+/// Why accounts can't share, as `code: sentence`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refusal {
+    pub check: String,
+    pub fact: Option<RefusalFact>,
+}
+
+impl From<String> for Refusal {
+    fn from(check: String) -> Self {
+        Self { check, fact: None }
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        refusal.check
     }
 }
 
@@ -350,7 +387,7 @@ impl Account {
 
     /// Everything that can refuse the change, asked before it begins. Answers
     /// how many bytes it would copy.
-    fn check(&self, moving: Option<&str>) -> Result<u64, String> {
+    fn check(&self, moving: Option<&str>) -> Result<u64, Refusal> {
         self.require_one_disk()?;
         self.require_real_shared()?;
         self.require_kept_places()?;
@@ -377,6 +414,14 @@ impl Account {
     /// Makes the account share the person's conversations. `reached` hears
     /// each step as it ends, so a test can stop there as a crash would.
     fn share(&self, reached: &dyn Fn(&'static str)) -> Result<(), String> {
+        self.share_with(&copy_entry, reached)
+    }
+
+    fn share_with(
+        &self,
+        copier: &Copier<'_>,
+        reached: &dyn Fn(&'static str),
+    ) -> Result<(), String> {
         let root = self.directory.parent().ok_or_else(|| {
             failure(
                 "credential_directory_untrusted",
@@ -395,25 +440,36 @@ impl Account {
             published: self.marked()?,
             ..Change::default()
         };
-        if let Err(error) = self.change(&mut change, reached) {
+        if let Err(error) = self.change(&mut change, copier, reached) {
+            let made = std::mem::take(&mut change.made);
             self.take_back(change)?;
             self.finish()?;
+            // Only an empty one goes.
+            for folder in made.iter().rev() {
+                let _ = std::fs::remove_dir(folder);
+            }
             return Err(error);
         }
         self.finish()
     }
 
-    fn change(&self, change: &mut Change, reached: &dyn Fn(&'static str)) -> Result<(), String> {
+    fn change(
+        &self,
+        change: &mut Change,
+        copier: &Copier<'_>,
+        reached: &dyn Fn(&'static str),
+    ) -> Result<(), String> {
         self.require_one_disk()?;
         self.require_real_shared()?;
         self.require_kept_places()?;
         create_state_folder(&self.directory, &self.state, self.folders.state)?;
+        change.made = self.missing_shared()?;
         self.reserve_shared()?;
         self.clear_staging()?;
         self.drop_outdated(change)?;
         // What that took back is copied anew.
         self.clear_staging()?;
-        self.copy(change)?;
+        self.copy(change, copier)?;
         reached("copied");
         self.mark(change)?;
         reached("marked");
@@ -441,6 +497,19 @@ impl Account {
             }
         }
         Ok(count)
+    }
+
+    /// The shared folders that are not there yet, outermost first.
+    fn missing_shared(&self) -> Result<Vec<PathBuf>, String> {
+        let mut folder = self.shared_home()?;
+        let mut folders = Vec::new();
+        for component in Path::new(self.folders.state).components() {
+            folder.push(component);
+            folders.push(folder.clone());
+        }
+        folders.extend(self.names().map(|name| self.shared.join(name)));
+        folders.retain(|folder| std::fs::symlink_metadata(folder).is_err());
+        Ok(folders)
     }
 
     fn reserve_shared(&self) -> Result<(), String> {
@@ -536,7 +605,7 @@ impl Account {
 
     /// Copies what the shared folders lack, each copy compared with its
     /// original. Everything that could refuse is asked before the first copy.
-    fn copy(&self, change: &mut Change) -> Result<(), String> {
+    fn copy(&self, change: &mut Change, copier: &Copier<'_>) -> Result<(), String> {
         let mut missing = Vec::new();
         for name in self.folders.records {
             if self.place(name)? == Place::Own {
@@ -551,7 +620,7 @@ impl Account {
         for (folder, name) in missing {
             let mut copy = self.copy_of(folder, name, String::new())?;
             create_parent(&copy.staged).map_err(io_failure("prepare the copies"))?;
-            copy_entry(&copy.own, &copy.staged).map_err(io_failure("copy a conversation"))?;
+            copier(&copy.own, &copy.staged).map_err(io_failure("copy a conversation"))?;
             if !same_content(&copy.own, &copy.staged)
                 .map_err(io_failure("check a copied conversation"))?
             {
@@ -812,7 +881,7 @@ fn missing_in(
     other: &Path,
     replaced: &[&OsStr],
     moving: Option<&str>,
-) -> Result<Vec<OsString>, String> {
+) -> Result<Vec<OsString>, Refusal> {
     let grouped = |entries: Vec<OsString>| {
         let mut groups: BTreeMap<OsString, Vec<OsString>> = BTreeMap::new();
         for entry in entries {
@@ -848,14 +917,17 @@ fn missing_in(
                     .filter(|member| !present.contains(member)),
             );
         } else if !members.iter().all(|member| is_loose_file(own, member)) {
-            return Err(failure(
-                "account_conversations_conflict",
-                format!(
-                    "conversation {} is already in the shared folder or the other account with \
-                     other content, so nothing was changed",
-                    group.to_string_lossy()
+            let conversation = group.to_string_lossy().into_owned();
+            return Err(Refusal {
+                check: failure(
+                    "account_conversations_conflict",
+                    format!(
+                        "conversation {conversation} is already in the shared folder or the \
+                         other account with other content, so nothing was changed"
+                    ),
                 ),
-            ));
+                fact: Some(RefusalFact::Conversation(conversation)),
+            });
         }
     }
     // A database last: without it, nothing reads the files beside it.
@@ -918,7 +990,7 @@ pub fn check_shareable(
     home: &Path,
     accounts: &[&Path],
     moving: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     check_shareable_on(provider, home, accounts, moving, &Disk::of)
 }
 
@@ -928,7 +1000,7 @@ fn check_shareable_on(
     accounts: &[&Path],
     moving: Option<&str>,
     disk: &dyn Fn(&Path) -> std::io::Result<Disk>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let mut own: Vec<Account> = Vec::new();
     let mut bytes = 0;
     for directory in accounts {
@@ -969,21 +1041,27 @@ const SPARE_BYTES: u64 = 100_000_000;
 
 /// Refuses copies that would fill the disk. One that clones files takes no
 /// space for them.
-fn require_space(bytes: u64, disk: &Disk) -> Result<(), String> {
+fn require_space(bytes: u64, disk: &Disk) -> Result<(), Refusal> {
     let needed = bytes.saturating_add(bytes / 10).saturating_add(SPARE_BYTES);
     if bytes == 0 || disk.clones || disk.free >= needed {
         return Ok(());
     }
-    Err(failure(
-        "account_conversations_no_space",
-        format!(
-            "sharing copies {} of conversations, and this disk has {} free; make room for {} and \
-             try again. Nothing was changed",
-            shown_size(bytes),
-            shown_size(disk.free),
-            shown_size(needed),
+    Err(Refusal {
+        check: failure(
+            NO_SPACE,
+            format!(
+                "sharing copies {} of conversations, and this disk has {} free; make room for {} \
+                 and try again. Nothing was changed",
+                shown_size(bytes),
+                shown_size(disk.free),
+                shown_size(needed),
+            ),
         ),
-    ))
+        fact: Some(RefusalFact::Room {
+            needed,
+            free: disk.free,
+        }),
+    })
 }
 
 fn shown_size(bytes: u64) -> String {

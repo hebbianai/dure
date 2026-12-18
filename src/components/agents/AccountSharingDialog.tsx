@@ -35,7 +35,7 @@ export function AccountSharingDialog({
 	accounts: readonly AccountToShare[];
 	nameOf(accountId: string): string;
 	busy: boolean;
-	failure?: { readonly text: string; readonly detail?: string };
+	failure?: string;
 	onCancel(): void;
 	onConfirm(): void;
 }) {
@@ -68,8 +68,18 @@ export function AccountSharingDialog({
 						{accounts.map(({ accountId, keptFolder, staysBehind }) => (
 							<div key={accountId}>
 								<dt className="text-xs font-medium">{nameOf(accountId)}</dt>
-								<dd className="mt-0.5 font-mono text-[11px] wrap-anywhere text-muted-foreground select-text">
-									{keptFolder}
+								<dd className="mt-0.5 font-mono text-[11px] text-muted-foreground select-text">
+									{/* A line ends after a slash, inside a name only when the
+									    name alone is longer than a line. */}
+									{keptFolder.split(/(?<=\/)/u).map((part, index) => (
+										<span
+											// The parts of one path never change places.
+											key={`${index}:${part}`}
+											className="inline-block max-w-full wrap-anywhere"
+										>
+											{part}
+										</span>
+									))}
 								</dd>
 								{staysBehind > 0 && (
 									<dd className="mt-0.5 text-xs text-muted-foreground">
@@ -103,16 +113,7 @@ export function AccountSharingDialog({
 						disabled={busy}
 					/>
 				</div>
-				{failure && (
-					<ErrorText>
-						{failure.text}
-						{failure.detail && (
-							<span className="mt-1 block text-xs break-words text-muted-foreground select-text">
-								{failure.detail}
-							</span>
-						)}
-					</ErrorText>
-				)}
+				<ErrorText>{failure}</ErrorText>
 				<DialogActionFooter
 					onCancel={onCancel}
 					confirmLabel={t("agents.accountSharing.confirm")}

@@ -69,7 +69,7 @@ impl Fixture {
     }
 
     fn check(&self, moving: Option<&str>) -> Result<(), String> {
-        check_shareable(AGY, &self.home(), &[&self.account()], moving)
+        check_shareable(AGY, &self.home(), &[&self.account()], moving).map_err(String::from)
     }
 
     /// Stops the change at the `nth` time it reaches `step`, as a crash does:
@@ -696,6 +696,11 @@ fn two_accounts_with_one_conversation_are_refused_before_either_changes() {
     let accounts: Vec<&Path> = accounts.iter().map(PathBuf::as_path).collect();
     for moving in [None, Some(FIRST), Some(SECOND)] {
         let refused = check_shareable(AGY, &fixture.home(), &accounts, moving).unwrap_err();
+        assert_eq!(
+            refused.fact,
+            Some(RefusalFact::Conversation(FIRST.to_owned()))
+        );
+        let refused = refused.check;
         assert!(
             refused.starts_with("account_conversations_conflict: "),
             "{refused}"
@@ -975,8 +980,17 @@ fn a_disk_without_room_for_the_copies_refuses_before_anything_stops() {
         )
     };
     let refused = check(3_200_000_000, false).unwrap_err();
+    // What a client shows in its own words: the room it checked for.
+    assert!(
+        matches!(
+            refused.fact,
+            Some(RefusalFact::Room { needed, free: 3_200_000_000 })
+                if (3_400_000_000..3_401_000_000).contains(&needed)
+        ),
+        "{refused:?}"
+    );
     assert_eq!(
-        refused,
+        refused.check,
         "account_conversations_no_space: sharing copies 3.0 GB of conversations, and this disk \
          has 3.2 GB free; make room for 3.4 GB and try again. Nothing was changed"
     );
@@ -986,6 +1000,84 @@ fn a_disk_without_room_for_the_copies_refuses_before_anything_stops() {
     let disk = Disk::of(&fixture.state()).unwrap();
     assert!(disk.free > 0);
     assert_eq!(contents_but(&fixture.state(), SECOND), before);
+}
+
+/// Every entry of a home, folders too, but for the locks Dure keeps for all
+/// its changes of account folders.
+fn entries_below(home: &Path) -> Vec<PathBuf> {
+    contents_but(home, ".overlay-locks")
+}
+
+/// A disk with room when it was asked can fill up while the copies are made.
+/// The change goes back whole: no copy, no half of one, no link, no mark.
+#[test]
+fn a_disk_that_fills_up_halfway_leaves_nothing_behind() {
+    for full_at in 1..=6 {
+        let fixture = Fixture::new();
+        let before = entries_below(&fixture.home());
+        let texts = contents(&fixture.state());
+        let copied = std::cell::Cell::new(0);
+        let account = Account::of(AGY, &fixture.home(), &fixture.account())
+            .unwrap()
+            .unwrap();
+        let refused = account.share_with(
+            &|own, copy| {
+                copied.set(copied.get() + 1);
+                if copied.get() < full_at {
+                    return copy_entry(own, copy);
+                }
+                // What a full disk leaves of a file, and of a folder.
+                let begun = if own.is_dir() {
+                    std::fs::create_dir(copy)?;
+                    copy.join("plan.md")
+                } else {
+                    copy.to_path_buf()
+                };
+                std::fs::write(begun, "ha")?;
+                Err(ErrorKind::StorageFull.into())
+            },
+            &|_| {},
+        );
+        assert_eq!(copied.get(), full_at);
+        assert_eq!(
+            refused.unwrap_err(),
+            "account_conversations_no_space: the disk ran out of room, so no conversation was \
+             shared; make room and try again"
+        );
+        assert_eq!(entries_below(&fixture.home()), before, "copy {full_at}");
+        assert_eq!(contents(&fixture.state()), texts, "copy {full_at}");
+        // With room again it works as if it had never been tried.
+        fixture.share().unwrap();
+    }
+}
+
+/// The same on a disk that is really full. Needs a small one, without clones:
+/// `DURE_TEST_SMALL_DISK`, or a container's `/dev/shm`.
+#[test]
+#[ignore = "needs a small disk of its own"]
+fn a_small_disk_that_is_full_leaves_nothing_behind() {
+    let disk = std::env::var_os("DURE_TEST_SMALL_DISK")
+        .map_or_else(|| PathBuf::from("/dev/shm"), PathBuf::from);
+    let fixture = Fixture {
+        root: tempfile::tempdir_in(&disk).unwrap(),
+    };
+    for (id, part) in [(FIRST, 4), (SECOND, 3)] {
+        conversation(&fixture.state(), id, "begun");
+        let free = fs2::available_space(&disk).unwrap();
+        assert!(free < 512_000_000, "{} has {free} free", disk.display());
+        let bytes = vec![7; usize::try_from(free * part / 10).unwrap()];
+        std::fs::write(
+            fixture.state().join(format!("conversations/{id}.db")),
+            bytes,
+        )
+        .unwrap();
+    }
+    let entries = entries_below(&fixture.home());
+    let refused = fixture.share().unwrap_err();
+    assert!(refused.starts_with("account_conversations_no_space: the disk ran out"));
+    assert_eq!(entries_below(&fixture.home()), entries);
+    assert!(fixture.state().join("conversations").is_dir());
+    assert!(!fixture.state().join(KEPT_FOLDER).exists());
 }
 
 fn contents_but(folder: &Path, id: &str) -> Vec<PathBuf> {
@@ -1015,7 +1107,7 @@ fn a_full_disk_refuses_only_copies() {
         clones: false,
     };
     require_space(0, &full).unwrap();
-    let refused = require_space(1, &full).unwrap_err();
+    let refused = require_space(1, &full).unwrap_err().check;
     let (_, message) = refused.split_once(": ").unwrap();
     assert!(
         message.len() <= 240 && !message.contains(['/', '~', '\n']),

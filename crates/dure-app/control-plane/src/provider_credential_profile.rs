@@ -18,6 +18,7 @@ use serde::Deserialize;
 
 #[path = "provider_account_conversations.rs"]
 mod account_conversations;
+pub(crate) use account_conversations::SharingRefusalV1;
 #[path = "provider_credential_profile_marker.rs"]
 mod marker;
 

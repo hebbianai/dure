@@ -1,26 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	accountsToShare,
-	AccountSharingNotAgreedError,
-	isSharingNotAgreed,
 	readAccountsToShare,
-	sharingFailure,
 } from "@/lib/agents/accountConversationSharing";
 import { t } from "@/lib/i18n";
-import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { OwnConversations } from "@/lib/ipc/dureAccountRecovery";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import type { Project } from "@/types";
+import type { AccountProfile, Project } from "@/types";
 
-const own = (referenceId: string, staysBehind = 0): OwnConversations => ({
+/** `login` is what the IDs of one account folder have in common. */
+const own = (
+	referenceId: string,
+	staysBehind = 0,
+	login = referenceId,
+): OwnConversations => ({
 	profile: {
 		schemaVersion: 1,
 		providerId: "antigravity",
 		referenceId,
-		credentialGeneration: `generation-${referenceId}`,
+		credentialGeneration: `generation-${login}`,
 	},
-	keptFolder: `~/kept/${referenceId}`,
+	keptFolder: `~/kept/${login}`,
 	staysBehind,
 });
 
@@ -32,30 +33,40 @@ const started = agentFixture({
 	runtimeBinding: { ...managedBindingFixture(), credentialId: "home" },
 });
 
-const refused = (code: string, message: string) =>
-	new DureBackendRequestError(code, message, {
-		kind: "operation",
-		disposition: "terminal",
-	});
-
 describe("which accounts a switch changes (#2046)", () => {
 	const get = vi.fn();
 	const client = vi.fn(() => ({ get }) as never);
+	const registry = (ownConversations: OwnConversations[] | null) => ({
+		ownConversations,
+		profiles: (ownConversations ?? []).map(({ profile }) => profile),
+		policy: null,
+	});
+	const read = async (
+		agent = started,
+		target: string | null = "work",
+		refused?: boolean,
+	) =>
+		(await readAccountsToShare(agent, target, { client, refused })).map(
+			({ accountId }) => accountId,
+		);
 
 	beforeEach(() => {
-		get.mockReset().mockResolvedValue({
-			ownConversations: [own("home", 2), own("work"), own("elsewhere")],
-		});
+		get
+			.mockReset()
+			.mockResolvedValue(registry([own("home", 2), own("work"), own("other")]));
 		client.mockClear();
 		useStore.setState({
 			agents: [started],
-			projects: [{ id: "project-1", path: "/work/app", kind: "local" } as Project],
+			accounts: [],
+			projects: [
+				{ id: "project-1", path: "/work/app", kind: "local" } as Project,
+			],
 			sessionAgentRuntimeState: {},
 		});
 	});
 
 	it("names the account it leaves and the one it moves to, and no other", () => {
-		const all = [own("home", 2), own("work"), own("elsewhere")];
+		const all = [own("other"), own("work"), own("home", 2)];
 		expect(accountsToShare(all, "home", "work")).toEqual([
 			{ accountId: "home", keptFolder: "~/kept/home", staysBehind: 2 },
 			{ accountId: "work", keptFolder: "~/kept/work", staysBehind: 0 },
@@ -64,64 +75,78 @@ describe("which accounts a switch changes (#2046)", () => {
 		expect(accountsToShare([], "home", "work")).toEqual([]);
 	});
 
+	// A sign-in registers a folder under its name, and the app under its own ID
+	// only once it used the account.
+	it.each([
+		["neither", []],
+		["only the one in use", [own("acc-home", 2, "home")]],
+		["both", [own("acc-home", 2, "home"), own("acc-work", 0, "work")]],
+	])("finds each login by its folder when the app registered %s", async (_, app) => {
+		const account = (name: string): AccountProfile => ({
+			id: `acc-${name}`,
+			provider: "antigravity",
+			name,
+			dir: `/home/me/.dure/accounts/antigravity-${name}`,
+		});
+		useStore.setState({ accounts: [account("home"), account("work")] });
+		get.mockResolvedValue(
+			registry([
+				own("antigravity-home", 2, "home"),
+				own("antigravity-work", 0, "work"),
+				...app,
+			]),
+		);
+		const agent = {
+			...started,
+			runtimeBinding: { ...managedBindingFixture(), credentialId: "acc-home" },
+		};
+		expect(await readAccountsToShare(agent, "acc-work", { client })).toEqual([
+			{ accountId: "acc-home", keptFolder: "~/kept/home", staysBehind: 2 },
+			{ accountId: "acc-work", keptFolder: "~/kept/work", staysBehind: 0 },
+		]);
+		// The same login under its other ID is no move.
+		expect(await read(agent, "antigravity-home")).toEqual([]);
+	});
+
 	it("asks the agent's own backend, and only for a provider that needs it", async () => {
-		expect(
-			(await readAccountsToShare(started, "work", client)).map(
-				({ accountId }) => accountId,
-			),
-		).toEqual(["home", "work"]);
+		expect(await read()).toEqual(["home", "work"]);
 		expect(client).toHaveBeenCalledWith("local");
 		expect(get).toHaveBeenCalledWith("antigravity");
 
 		get.mockClear();
-		expect(
-			await readAccountsToShare({ ...started, provider: "claude" }, "work", client),
-		).toEqual([]);
+		expect(await read({ ...started, provider: "claude" })).toEqual([]);
 		expect(get).not.toHaveBeenCalled();
 	});
 
+	it("asks nothing of an agent without a conversation, unless the backend knew of one", async () => {
+		const project = {
+			id: "project-1",
+			path: "/srv/app",
+			kind: "ssh",
+			sshHostId: "host-1",
+		} as Project;
+		useStore.setState({ projects: [project] });
+		const fresh = agentFixture({
+			...started,
+			conversationId: undefined,
+			runtimeBinding: {
+				...managedBindingFixture(),
+				source: "ssh",
+				hostId: "host-1",
+				commandBridgeNonce: "bridge-1",
+				createIdempotencyKey: "create-1",
+				backendProfileId: "server",
+				credentialId: "home",
+			},
+		});
+		expect(await read(fresh)).toEqual([]);
+		expect(get).not.toHaveBeenCalled();
+		expect(await read(fresh, "work", true)).toEqual(["home", "work"]);
+		expect(client).toHaveBeenCalledWith("server");
+	});
+
 	it("says when the backend is too old to share, instead of switching", async () => {
-		get.mockResolvedValue({ ownConversations: null });
-		await expect(readAccountsToShare(started, "work", client)).rejects.toThrow(
-			t("agents.accountSharing.unsupported"),
-		);
-	});
-
-	it("knows a missing agreement from this app, its backend and another window", () => {
-		expect(isSharingNotAgreed(new AccountSharingNotAgreedError())).toBe(true);
-		expect(
-			isSharingNotAgreed(refused("account_switch_shares_conversations", "x")),
-		).toBe(true);
-		// A large window gets the owner's error as text.
-		expect(
-			isSharingNotAgreed(new Error(String(new AccountSharingNotAgreedError()))),
-		).toBe(true);
-		expect(isSharingNotAgreed(new Error("something else"))).toBe(false);
-	});
-
-	it("words each refusal here and keeps the backend's sentence that says more", () => {
-		const sentence = "conversation 1111 is already in the shared folder";
-		expect(
-			sharingFailure(refused("account_conversations_conflict", sentence)),
-		).toEqual({
-			text: t("agents.accountSharing.failed.conflict"),
-			detail: sentence,
-		});
-		expect(
-			sharingFailure(refused("account_conversations_no_space", "3.0 GB"))?.text,
-		).toBe(t("agents.accountSharing.failed.noSpace"));
-		expect(
-			sharingFailure(refused("account_conversations_io", "read: denied"))?.text,
-		).toBe(t("agents.accountSharing.failed.other"));
-		// No sentence, or one that names a place on that computer: ours says it.
-		for (const said of ["account_conversations_io", "read /home/x: denied"]) {
-			expect(sharingFailure(refused("account_conversations_io", said))).toEqual({
-				text: t("agents.accountSharing.failed.other"),
-			});
-		}
-		expect(sharingFailure(new AccountSharingNotAgreedError())).toEqual({
-			text: t("agents.accountSharing.notAgreed"),
-		});
-		expect(sharingFailure(new Error("agent_runtime_source_busy"))).toBeUndefined();
+		get.mockResolvedValue(registry(null));
+		await expect(read()).rejects.toThrow(t("agents.accountSharing.unsupported"));
 	});
 });

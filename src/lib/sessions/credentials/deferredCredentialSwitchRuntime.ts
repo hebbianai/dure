@@ -1,3 +1,7 @@
+import {
+	AccountSwitchFailure,
+	accountSwitchFailure,
+} from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { freshCredentialSwitchEligibility } from "@/lib/agents/freshCredentialSwitch";
 import { isCanonicalDecimalString } from "@/lib/decimalString";
@@ -118,15 +122,18 @@ function markIntentError(
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
 		error = error.requestError;
 	}
+	const worded = error instanceof AccountSwitchFailure ? error.message : undefined;
 	const candidate =
 		error && typeof error === "object" && "code" in error
 			? String(error.code)
 			: error instanceof Error
 				? error.message
 				: String(error);
-	const message = /^[a-z0-9_]+$/.test(candidate)
-		? candidate
-		: "deferred_credential_switch_failed";
+	const message =
+		worded ??
+		(/^[a-z0-9_]+$/.test(candidate)
+			? candidate
+			: "deferred_credential_switch_failed");
 	return updateIntentIfCurrent(agentId, requestId, (intent) => ({
 		...intent,
 		lastError: message,
@@ -232,8 +239,8 @@ async function executeIntent(
 					? { shareConversations: true as const }
 					: {}),
 			};
-			if (intent.targetLaunchSelection) {
-				await transitionAgentRuntime({
+			const applied = intent.targetLaunchSelection
+				? transitionAgentRuntime({
 					agentId,
 					targetInteractionProfile: "preserve",
 					...options,
@@ -245,12 +252,19 @@ async function executeIntent(
 								},
 							}
 						: {}),
-				});
-			} else {
-				await switchAgentRuntimeCredential(
+					})
+				: switchAgentRuntimeCredential(
+						agentId,
+						intent.targetCredentialId,
+						options,
+					);
+			try {
+				await applied;
+			} catch (error) {
+				throw await accountSwitchFailure(
 					agentId,
 					intent.targetCredentialId,
-					options,
+					error,
 				);
 			}
 			clearIntent(agentId, intent.requestId);
