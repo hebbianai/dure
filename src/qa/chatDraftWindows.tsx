@@ -152,6 +152,7 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 	const element = document.createElement("section");
 	element.style.cssText = "position:absolute;inset:0;width:800px;height:600px";
 	document.body.append(element);
+	const noLiveText: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
 	const session: AgentChatSessionView = {
 		draftIdentity: identity,
 		phase: "ready",
@@ -165,6 +166,7 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 		interrupting: false,
 		loadingOlder: false,
 		queuedMessages: [],
+		liveText: { subscribe: () => () => {}, read: () => noLiveText },
 		retryConnection() {},
 		loadOlder: async () => {},
 		readProviderHistory: async () => null,

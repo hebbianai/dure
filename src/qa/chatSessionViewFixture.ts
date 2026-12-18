@@ -17,6 +17,7 @@ interface QaChatIdentity {
 }
 
 const noop = async () => {};
+const NO_LIVE_TEXT: ReturnType<AgentChatSessionView["liveText"]["read"]> = [];
 
 /** The launch selection of the pane a probe draws, which owns its model
  * pills and the failure's model offer. A probe never changes launch
@@ -88,7 +89,6 @@ export function qaChatSessionView({
 				updatedAtMs: 1,
 			},
 			rows,
-			liveText: [],
 			pendingRequests: [],
 			activeTurn: activeTurn ?? null,
 			recovery: null,
@@ -98,6 +98,7 @@ export function qaChatSessionView({
 			hasMore: false,
 		},
 		putGoal: async () => true,
+		liveText: { subscribe: () => () => {}, read: () => NO_LIVE_TEXT },
 		retryConnection: () => {},
 		loadOlder: noop,
 		readProviderHistory: async () => null,

@@ -7,10 +7,12 @@
 //! uses too. Domain merge and retry policy stays in each web client, while the
 //! daemonless CLI keeps its independent one-shot transport.
 
+mod one_machine;
 mod operation_capability;
 mod profile_fit;
 pub(crate) mod subscription;
 
+pub(crate) use one_machine::OneMachine;
 #[cfg(test)]
 pub(crate) use operation_capability::operation_capability;
 use operation_capability::{

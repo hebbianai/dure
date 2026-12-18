@@ -1,6 +1,17 @@
 use super::*;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
+    fn begin_ending(&self) {
+        self.begin_ending();
+    }
+
+    fn detach_for_shutdown(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(self.detach_for_shutdown(deadline))
+    }
+
     fn new_session_availability(&self) -> Result<(), Error> {
         self.configuration
             .supports_new_sessions()

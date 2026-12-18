@@ -597,6 +597,59 @@ async fn transient_runtime_unavailability_still_retries_and_converges() {
     let _ = recovery.await;
 }
 
+/// A staged backend attaches a running Chat runtime only once the backend it
+/// replaces can no longer commit (#2467): while that backend's replacement
+/// intent remains, the new one has no mutation authority and its recovery
+/// leaves the runtime alone, however free the runtime is to accept it. The
+/// replaced backend can therefore store what it received before it ends.
+#[tokio::test]
+async fn a_staged_backend_attaches_a_chat_runtime_only_once_its_source_is_gone() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    let source = "local-v1-22222222222222222222222222222222";
+    state.descriptor.activation_source_generation = Some(source.into());
+    make_fixture_mutation_authority(&mut state);
+    let intents = state
+        .canonical_descriptor_path
+        .parent()
+        .unwrap()
+        .join("replacement-intents");
+    std::fs::create_dir_all(&intents).unwrap();
+    let intent = intents.join(format!("{source}.json"));
+    std::fs::write(&intent, b"{}").unwrap();
+    assert!(!state.is_mutation_authority());
+    let agent_id = AgentIdV1::new("staged-recovery").unwrap();
+    let provider_id = ProviderIdV1::new("provider.staged").unwrap();
+    initialize_recovery_runtime(&state, agent_id, provider_id.clone()).await;
+    let attach_count = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider_id,
+            Arc::new(TransientAttachRuntime {
+                attach_count: Arc::clone(&attach_count),
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    let recovery = tokio::spawn(agent_runtime_recovery::run(Arc::new(state)));
+
+    // Several rescans pass while the replaced backend may still commit.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        attach_count.load(Ordering::SeqCst),
+        0,
+        "a staged backend must not attach while the replacement intent remains"
+    );
+
+    std::fs::remove_file(&intent).unwrap();
+    eventually(async || attach_count.load(Ordering::SeqCst) >= 1)
+        .await
+        .expect("once the replaced backend is gone, recovery attaches the runtime");
+
+    recovery.abort();
+    let _ = recovery.await;
+}
+
 /// Red-first contract for the interval rescan: a transition admitted after
 /// the startup scan, whose wake never arrives (or whose first drive fails),
 /// must still converge. Before the rescan existed the loop parked on

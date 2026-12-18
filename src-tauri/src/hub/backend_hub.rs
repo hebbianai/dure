@@ -8,7 +8,7 @@
 //! of its own, so a caller that stops waiting never leaves an answer unread on
 //! the connection the desktop's own requests share.
 
-use dure_phone_hub::app_host::BackendStatus;
+use dure_phone_hub::app_host::{BackendStatus, Home};
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::host::LOCAL_PROFILE;
 use dure_phone_hub::pairing::OfferGrant;
@@ -45,7 +45,7 @@ pub enum BackendHubError {
 }
 
 impl BackendHubError {
-    fn failed(code: &str, message: impl Into<String>) -> Self {
+    pub(super) fn failed(code: &str, message: impl Into<String>) -> Self {
         Self::Failed {
             code: code.to_string(),
             message: message.into(),
@@ -126,6 +126,60 @@ pub(super) async fn ask<T: DeserializeOwned>(
     })
 }
 
+/// Draw a code on the hub `requests` reaches, which registers the phone that
+/// redeems it. Only a hub that lists what it takes is asked.
+pub(super) async fn draw_code(
+    requests: &impl PhoneHubRequests,
+    label: &str,
+) -> Result<BackendPairing, BackendHubError> {
+    ask(requests, "phone_hub.draw_code", json!({ "label": label })).await
+}
+
+/// Take back a one-time code nobody redeemed.
+pub(super) async fn withdraw_code(
+    requests: &impl PhoneHubRequests,
+    device_id: &str,
+) -> Result<Withdrawal, BackendHubError> {
+    #[derive(Deserialize)]
+    struct Withdrawn {
+        withdrawal: Withdrawal,
+    }
+    let body = json!({ "deviceId": device_id });
+    ask::<Withdrawn>(requests, "phone_hub.withdraw_code", body)
+        .await
+        .map(|answer| answer.withdrawal)
+}
+
+/// The paired phones. A home without an identity has none.
+pub(super) async fn devices(
+    requests: &impl PhoneHubRequests,
+) -> Result<Vec<PairedDevice>, BackendHubError> {
+    #[derive(Deserialize)]
+    struct Devices {
+        devices: Vec<PairedDevice>,
+    }
+    match ask::<Devices>(requests, "phone_hub.devices", json!({})).await {
+        Ok(answer) => Ok(answer.devices),
+        Err(error) if error.code() == Some(IDENTITY_ABSENT) => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Remove a phone and close its connections. `false` when it was not paired.
+pub(super) async fn revoke(
+    requests: &impl PhoneHubRequests,
+    device_id: &str,
+) -> Result<bool, BackendHubError> {
+    #[derive(Deserialize)]
+    struct Revoked {
+        revoked: bool,
+    }
+    let body = json!({ "deviceId": device_id });
+    ask::<Revoked>(requests, "phone_hub.revoke", body)
+        .await
+        .map(|answer| answer.revoked)
+}
+
 /// The app's own backend transport, on one backend profile.
 pub struct ProfileBackend {
     app: tauri::AppHandle,
@@ -171,6 +225,20 @@ impl PhoneHubRequests for ProfileBackend {
     }
 }
 
+/// One connection to one machine's backend: nothing but the caller's own
+/// requests goes over it, so each runs where it is awaited.
+impl PhoneHubRequests for &crate::dure_backend_transport::OneMachine {
+    async fn request(
+        &self,
+        operation: &'static str,
+        body: Value,
+    ) -> Result<Value, BackendHubError> {
+        self.request_result(operation, body)
+            .await
+            .map_err(|error| BackendHubError::from_transport(&error))
+    }
+}
+
 /// `phone_hub.status`, and what `enable` and `start_over` answer.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -204,21 +272,6 @@ pub struct BackendPairing {
     /// How long the backend takes a one-time code from now.
     #[serde(default)]
     pub redeemable_for_ms: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct Withdrawn {
-    withdrawal: Withdrawal,
-}
-
-#[derive(Deserialize)]
-struct Devices {
-    devices: Vec<PairedDevice>,
-}
-
-#[derive(Deserialize)]
-struct Revoked {
-    revoked: bool,
 }
 
 /// The hub's team operations as the team space founds and seals through
@@ -373,9 +426,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
             return Ok(None);
         }
-        let pairing = self
-            .call("phone_hub.draw_code", json!({ "label": label }))
-            .await?;
+        let pairing = draw_code(&self.requests, label).await?;
         self.requests.tell_sidebar_again();
         Ok(Some(pairing))
     }
@@ -383,12 +434,7 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// Take back a one-time code nobody redeemed. Only a backend that drew
     /// one is asked.
     pub async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, BackendHubError> {
-        self.call::<Withdrawn>(
-            "phone_hub.withdraw_code",
-            json!({ "deviceId": device_id }),
-        )
-        .await
-        .map(|answer| answer.withdrawal)
+        withdraw_code(&self.requests, device_id).await
     }
 
     /// The team organizations this backend hosts, as `phone_hub.team_list`
@@ -408,6 +454,27 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     /// name it by. None while it has no identity.
     pub async fn fingerprint(&self) -> Result<Option<String>, BackendHubError> {
         Ok(self.identities().await?.current)
+    }
+
+    /// The certificate its phones pin, by fingerprint. None only where the
+    /// home is absent, so that no phone was ever paired. One that can't be
+    /// read now may have phones, and is an error.
+    pub async fn certificate(&self) -> Result<Option<String>, BackendHubError> {
+        #[derive(Deserialize)]
+        struct Named {
+            home: Home,
+            #[serde(default)]
+            fingerprint: Option<String>,
+        }
+        let status: Named = self.call("phone_hub.status", json!({})).await?;
+        match (status.home, status.fingerprint) {
+            (Home::Absent, _) => Ok(None),
+            (Home::Hosted | Home::Copied, Some(fingerprint)) => Ok(Some(fingerprint)),
+            _ => Err(BackendHubError::failed(
+                "phone_hub_identity_broken",
+                "This computer's phone connection can't be read",
+            )),
+        }
     }
 
     /// This hub's identity now, and those Start over set aside in its home.
@@ -431,19 +498,13 @@ impl<R: PhoneHubRequests> BackendHub<R> {
 
     /// The paired phones. A home without an identity has none.
     pub async fn devices(&self) -> Result<Vec<PairedDevice>, BackendHubError> {
-        match self.call::<Devices>("phone_hub.devices", json!({})).await {
-            Ok(answer) => Ok(answer.devices),
-            Err(error) if error.code() == Some(IDENTITY_ABSENT) => Ok(Vec::new()),
-            Err(error) => Err(error),
-        }
+        devices(&self.requests).await
     }
 
     /// Remove a phone and close its connections. `false` when it was not
     /// paired.
     pub async fn revoke(&self, device_id: &str) -> Result<bool, BackendHubError> {
-        self.call::<Revoked>("phone_hub.revoke", json!({ "deviceId": device_id }))
-            .await
-            .map(|answer| answer.revoked)
+        revoke(&self.requests, device_id).await
     }
 
     /// Send an alert to the phones that accept its kind, but those in
@@ -596,6 +657,31 @@ mod tests {
         );
         let older = json!({ "fingerprint": null, "home": "absent" });
         assert_eq!(identities_of(&older), HubIdentities::default());
+    }
+
+    /// A home that can't be read now may have phones that know this computer,
+    /// so it is never taken for one without an identity.
+    #[tokio::test]
+    async fn only_an_absent_home_has_no_certificate() {
+        let at = |home: &str, fingerprint: Value| {
+            let mut answer = status(Value::Null);
+            answer["home"] = json!(home);
+            answer["fingerprint"] = fingerprint;
+            answer
+        };
+        for (home, fingerprint, named) in [
+            ("absent", Value::Null, Ok(None)),
+            ("hosted", json!("SHA256:now"), Ok(Some("SHA256:now"))),
+            ("copied", json!("SHA256:now"), Ok(Some("SHA256:now"))),
+            ("hosted", Value::Null, Err(())),
+            ("broken", Value::Null, Err(())),
+            ("a later state", Value::Null, Err(())),
+        ] {
+            let script =
+                ScriptedBackend::default().then("phone_hub.status", Ok(at(home, fingerprint)));
+            let read = hub(&script).certificate().await.map_err(drop);
+            assert_eq!(read, named.map(|name| name.map(str::to_owned)), "{home}");
+        }
     }
 
     #[tokio::test]

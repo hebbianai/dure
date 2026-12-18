@@ -11,6 +11,7 @@ use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::{Duration, Instant, timeout_at};
 
+use crate::pinned_keys::{PinnedKey, pinned_copy};
 use crate::{
     DureBackendTransportError, MAX_RESPONSE_BYTES, ProfileEndpoint, ProfileTransport,
     RuntimeConfig, SelectedProfile, ssh_arguments, ssh_references, ssh_route,
@@ -147,10 +148,33 @@ impl PersistentConnection {
         Self::connect_with_material_hook(selected, config, deadline, |_| {}).await
     }
 
+    /// [`Self::connect`], to the machine that holds `key` and no other: of all
+    /// that the profile pins, `ssh` is given that one. So once it answers, the
+    /// machine there has proved that it holds `key`. A server can write into
+    /// anything else `ssh` says of the key it was shown, its log included.
+    pub async fn connect_pinned_to(
+        selected: &SelectedProfile,
+        config: &RuntimeConfig,
+        deadline: Instant,
+        key: &PinnedKey,
+    ) -> Result<Self, DureBackendTransportError> {
+        Self::open(selected, config, deadline, Some(key), |_| {}).await
+    }
+
     pub(crate) async fn connect_with_material_hook(
         selected: &SelectedProfile,
         config: &RuntimeConfig,
         deadline: Instant,
+        after_material_open: impl Fn(&Path),
+    ) -> Result<Self, DureBackendTransportError> {
+        Self::open(selected, config, deadline, None, after_material_open).await
+    }
+
+    async fn open(
+        selected: &SelectedProfile,
+        config: &RuntimeConfig,
+        deadline: Instant,
+        only_key: Option<&PinnedKey>,
         after_material_open: impl Fn(&Path),
     ) -> Result<Self, DureBackendTransportError> {
         match &selected.profile.transport {
@@ -174,14 +198,24 @@ impl PersistentConnection {
                 verify_local_backend_peer(&stream)?;
                 Ok(Self::Local(BufReader::new(stream)))
             }
-            ProfileTransport::Ssh { endpoint, .. } => {
+            ProfileTransport::Ssh {
+                host,
+                port,
+                endpoint,
+                ..
+            } => {
                 let references = selected.ssh_references.as_ref().ok_or_else(|| {
                     DureBackendTransportError::new(
                         "backend_transport_reference_unavailable",
                         "the backend SSH references are unavailable",
                     )
                 })?;
-                let materials = ssh_references::pin_with_hook(references, after_material_open)?;
+                let one_key = only_key.map(|key| {
+                    let name = ssh_route::profile_known_hosts_name(host, *port);
+                    pinned_copy(&name, [(key.key_type.as_str(), key.blob.as_str())])
+                });
+                let materials =
+                    ssh_references::pin(references, one_key.as_deref(), after_material_open)?;
                 let proxy_command = ssh_route::proxy_command_for(
                     selected,
                     config.route_command.as_deref(),

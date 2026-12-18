@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dure_app::{
@@ -28,7 +28,8 @@ use crate::agent_conversation::{
 };
 use crate::codex_app_server_protocol::provider_catalog_from_model_list;
 use crate::json_rpc_socket_client::{
-    HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncomingV1,
+    ConnectionEnd, HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError,
+    JsonRpcSocketIncomingV1,
 };
 use crate::provider_timeline_journal::session_start;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -119,6 +120,12 @@ pub(crate) struct CodexTimelineBridge<S> {
     pending_routes: Mutex<BTreeMap<String, PendingRoute>>,
     timeline_projection: Mutex<CodexTimelineProjection>,
     replay_cover: Mutex<ReplayCover>,
+    /// The sequence through which the incoming messages are handled.
+    handled_through: AtomicU64,
+    /// Whether the connection ended because this backend let go of it.
+    detached: AtomicBool,
+    /// Set once the connection's handler has ended.
+    finished: tokio::sync::watch::Sender<bool>,
 }
 
 impl<S> CodexTimelineBridge<S>
@@ -157,6 +164,9 @@ where
             pending_routes: Mutex::new(BTreeMap::new()),
             timeline_projection: Mutex::new(CodexTimelineProjection::default()),
             replay_cover: Mutex::new(ReplayCover::default()),
+            handled_through: AtomicU64::new(0),
+            detached: AtomicBool::new(false),
+            finished: tokio::sync::watch::Sender::new(false),
         };
         bridge.reconcile_empty_pending_snapshot().await?;
         Ok(bridge)
@@ -192,17 +202,57 @@ where
             }
             let arrived = bridge.replay_cover.lock().await.without_repeats(arrived);
             let mut queued = arrived.into_iter().chain(queued).collect();
-            while let Some(event) = next_event(&mut queued, &mut incoming).await {
+            loop {
+                let Some(event) = next_event(&mut queued, &mut incoming).await else {
+                    bridge
+                        .handled_through
+                        .store(bridge.client.delivered(), Ordering::SeqCst);
+                    break;
+                };
+                let sequence = event.sequence;
                 if bridge.handle_incoming(event).await.is_err() {
                     break;
                 }
+                bridge.handled_through.store(sequence, Ordering::SeqCst);
             }
             bridge.accepting_turns.store(false, Ordering::SeqCst);
             bridge.connected.store(false, Ordering::SeqCst);
             bridge.client.disconnect();
-            let _ = bridge.reconcile_empty_pending_snapshot().await;
+            // A connection this backend let go of leaves the provider's
+            // requests standing for the next backend, as one that ends with
+            // the backend's process does.
+            if bridge.client.ended().await == ConnectionEnd::Detached {
+                bridge.detached.store(true, Ordering::SeqCst);
+            } else {
+                let _ = bridge.reconcile_empty_pending_snapshot().await;
+            }
             bridge.pending_routes.lock().await.clear();
+            bridge.finished.send_replace(true);
         })
+    }
+
+    /// Lets go of the app-server as a backend that goes away (#2467): no
+    /// turn starts from here, the connection closes as the connection
+    /// driver expects of a client that leaves, and the provider runs on for
+    /// the next backend. Resolves once what the app-server sent before it
+    /// let go is handled.
+    pub(crate) async fn detach(&self) {
+        self.accepting_turns.store(false, Ordering::SeqCst);
+        self.client.detach();
+        let mut finished = self.finished.subscribe();
+        let _ = finished.wait_for(|finished| *finished).await;
+    }
+
+    /// Whether the connection ended because this backend let go of it.
+    pub(crate) fn detached(&self) -> bool {
+        self.detached.load(Ordering::SeqCst)
+    }
+
+    /// How many incoming messages arrived and aren't handled.
+    pub(crate) fn unhandled(&self) -> u64 {
+        self.client
+            .delivered()
+            .saturating_sub(self.handled_through.load(Ordering::SeqCst))
     }
 
     pub(crate) fn is_connected(&self) -> bool {
