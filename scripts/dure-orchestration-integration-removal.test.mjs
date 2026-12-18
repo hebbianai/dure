@@ -160,18 +160,17 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
     expect(fs.existsSync(at(".claude", "dure", "orchestration"))).toBe(false);
   });
 
-  it("leaves a copy that follows a server the home keeps", () => {
+  it("takes out the entry another installation of Dure wrote, as a home has one integration", () => {
     const { at, claude, uninstall } = installed();
-    // Another installation of Dure owns the home's entry now.
-    const elsewhere = relay("claude", "0.3.0", "/elsewhere/versions");
     for (const file of [at(".claude.json"), claude(".claude.json")]) {
       const state = readJson(file);
-      state.mcpServers[NAME] = elsewhere;
+      state.mcpServers[NAME] = relay("claude", "0.3.0", "/elsewhere/versions");
       writeJson(file, state);
     }
     uninstall();
-    expect(readJson(at(".claude.json")).mcpServers[NAME]).toEqual(elsewhere);
-    expect(readJson(claude(".claude.json")).mcpServers[NAME]).toEqual(elsewhere);
+    for (const file of [at(".claude.json"), claude(".claude.json")]) {
+      expect(readJson(file).mcpServers).toEqual({ mine: { command: "mine" } });
+    }
   });
 
   it("takes what was allowed for the server's tools with it, which Codex can't start without", () => {
@@ -213,7 +212,7 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
     const person = installed();
     fs.appendFileSync(person.at(".codex", "hooks.json"), "token-secret");
     const before = tree(person.root);
-    expect(() => person.uninstall()).toThrow(/^provider lifecycle hook config is not valid JSON: .*hooks\.json$/);
+    expect(() => person.uninstall()).toThrow(/^nothing was removed: .*\.codex\/hooks\.json \(it is not valid JSON\)/);
     expect(tree(person.root)).toEqual(before);
   });
 
@@ -254,6 +253,59 @@ describe.skipIf(process.platform === "win32")("dure integration uninstall and ea
     } finally {
       fs.chmodSync(folder, 0o700);
     }
+  });
+
+  it("repairs a Codex config that an earlier uninstall left with a tool's setting and no server", () => {
+    const { at, codex, uninstall } = installed();
+    uninstall();
+    const left = `\n[mcp_servers.${NAME}.tools.ask]\napproval_mode = "approve"\n`;
+    for (const file of [at(".codex", "config.toml"), codex("config.toml")]) fs.appendFileSync(file, left);
+    uninstall();
+    for (const file of [at(".codex", "config.toml"), codex("config.toml")]) {
+      expect(codexServers(file)).toEqual({ mine: { command: "mine" } });
+    }
+  });
+
+  it("leaves a tool's setting whose server a person wrote as keys", () => {
+    const { at, uninstall } = installed();
+    uninstall();
+    const own = `[mcp_servers]\n${NAME}.command = "other"\n\n[mcp_servers.${NAME}.tools.ask]\napproval_mode = "approve"\n`;
+    fs.writeFileSync(at(".codex", "config.toml"), own);
+    uninstall();
+    expect(fs.readFileSync(at(".codex", "config.toml"), "utf8")).toBe(own);
+  });
+
+  it("takes out entries that came back into the home after the uninstall", () => {
+    const { at, uninstall } = installed();
+    const files = [at(".claude.json"), at(".claude", "settings.json"), at(".codex", "config.toml"), at(".codex", "hooks.json")];
+    const before = files.map((file) => fs.readFileSync(file));
+    uninstall();
+    const clean = files.map((file) => fs.readFileSync(file, "utf8"));
+    files.forEach((file, index) => fs.writeFileSync(file, before[index]));
+    uninstall();
+    expect(files.map((file) => fs.readFileSync(file, "utf8"))).toEqual(clean);
+  });
+
+  it("finishes an uninstall by an earlier Dure that was killed once the payload was set aside", () => {
+    const person = installed();
+    const payloads = person.at(".claude", "dure");
+    const aside = "orchestration.remove-1-00000000-0000-4000-8000-000000000000";
+    fs.renameSync(path.join(payloads, "orchestration"), path.join(payloads, aside));
+    fs.mkdirSync(path.join(payloads, "orchestration.remove-mine"));
+    person.uninstall();
+    expect(readJson(person.at(".claude.json"))).toEqual({ mcpServers: { mine: { command: "mine" } } });
+    expect(fs.existsSync(person.at(".claude", "skills", NAME))).toBe(false);
+    expect(fs.readdirSync(payloads)).toEqual(["orchestration.remove-mine"]);
+  });
+
+  it("keeps a file a person put beside the skill, and makes no file that wasn't there", () => {
+    const { at, uninstall } = installed();
+    fs.writeFileSync(at(".claude", "skills", NAME, "notes.md"), "mine");
+    fs.unlinkSync(at(".codex", "hooks.json"));
+    uninstall();
+    expect(fs.readdirSync(at(".claude", "skills", NAME))).toEqual(["notes.md"]);
+    expect(fs.existsSync(at(".codex", "skills", NAME))).toBe(false);
+    expect(fs.existsSync(at(".codex", "hooks.json"))).toBe(false);
   });
 
   it("cleans the copies an uninstall by an earlier Dure left", () => {

@@ -4,6 +4,8 @@
 import path from "node:path";
 import { tomlTables } from "./toml-statements.mjs";
 
+/** The file, beside the payload, that says what an install put there. */
+export const RECEIPT = "install-receipt.json";
 export const MCP_NAME = "dure-orchestration";
 export const MCP_SERVER_SCRIPT = "orchestration-mcp-server.mjs";
 export const LIFECYCLE_SCRIPT = "orchestration-lifecycle.mjs";
@@ -109,27 +111,27 @@ export function extractCodexBlock(content) {
   return content.slice(begin, end + CODEX_BLOCK_END.length);
 }
 
-const codexServerTables = (content) =>
-  tomlTables(content).filter(({ path: [group, name] }) => group === "mcp_servers" && name === MCP_NAME);
-
-/** Whether a Codex config has a server by Dure's name, whoever wrote it. */
-export const hasCodexServer = (content) => codexServerTables(content).length > 0;
+const namesServer = ([group, name]) => group === "mcp_servers" && name === MCP_NAME;
 
 /**
  * `content` without Dure's server: the block an install marks, or the plain
  * table the app leaves in an account's copy when it writes that without its
  * comments, if `isOwned` says so. Codex keeps what a person allowed for the
- * server's tools in tables below it and refuses to start when those are left
- * without it, so they go too. Returns `content` itself when there is none.
+ * server's tools in tables below it and refuses to start when those are there
+ * without a server, so they go with it, and so do ones left over from an
+ * earlier removal. Returns `content` itself when there is nothing to take out.
  */
 export function removeCodexServer(content, isOwned) {
   const block = extractCodexBlock(content);
   let rest = block === null ? content : content.replace(block, "");
-  const tables = codexServerTables(rest);
+  const all = tomlTables(rest);
+  const tables = all.filter(({ path }) => namesServer(path));
   const server = tables.find((table) => table.path.length === 2);
+  // A person can also write a server as keys of the table above it.
+  const byKeys = all.some((table) => !namesServer(table.path) && table.keys.some((key) => namesServer([...table.path, ...key])));
   const owned = server
     ? isOwned({ type: "stdio", command: server.values.get("command"), args: server.values.get("args") })
-    : block !== null;
+    : tables.length > 0 && !byKeys;
   if (block === null && !owned) return content;
   if (owned) {
     for (const { start, end } of tables.reverse()) {

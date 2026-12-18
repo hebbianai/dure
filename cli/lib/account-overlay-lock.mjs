@@ -7,9 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 
-/** The lock around the Claude state that the desktop app's shared-state sync
- * keeps the same in every account and in the person's own `~/.claude.json`. */
-export const CLAUDE_SHARED_STATE = "claude-shared-state-v1";
+const CLAUDE_SHARED_STATE = "claude-shared-state-v1";
 const LOCK_TIMEOUT_MS = 15_000;
 const DARWIN_O_EXLOCK = 0x20;
 const LOCK_POLL = new Int32Array(new SharedArrayBuffer(4));
@@ -62,4 +60,18 @@ export function acquireAccountOverlayLock({ dureHome, name, label, timeoutMs = L
   if (locked.error?.code === "ENOENT") return () => {};
   if (locked.status === 1) throw busy();
   throw new Error(`could not lock ${label}: ${locked.error?.message ?? locked.stderr.trim()}`);
+}
+
+/** Runs `work` while the desktop app's Claude shared-state sync can't. The sync
+ * keeps the same servers in every account and in the person's own
+ * `~/.claude.json`, and replace-writes those files under this lock. A reading, a
+ * writing and any rollback of them belong in one `work`: what a sync wrote
+ * before it is kept, and no sync reads a change that is half done. */
+export function holdingClaudeSharedState({ dureHome, timeoutMs }, work) {
+  const release = acquireAccountOverlayLock({ dureHome, name: CLAUDE_SHARED_STATE, label: "Claude shared state", timeoutMs });
+  try {
+    return work();
+  } finally {
+    release();
+  }
 }

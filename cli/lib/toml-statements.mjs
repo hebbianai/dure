@@ -145,16 +145,16 @@ class Reader {
 
 /**
  * The tables of `content` in order, each with the `path` its header names, the
- * lines from its header at `start` to the last statement in it at `end`, and
- * the `values` set directly in it: strings and arrays of strings as they are,
- * anything else as a marker that equals nothing. What comes before the first
- * header has the path `[]`. Comments after a table's last statement are in
+ * lines from its header at `start` to the last statement in it at `end`, the
+ * `keys` its statements set, each a path below it, and the `values` set directly
+ * in it: strings and arrays of strings as they are, anything else as a marker
+ * that equals nothing. What comes before the first header has the path `[]`. Comments after a table's last statement are in
  * none, as they can be about the next one. Throws when the document can't be
  * read.
  */
 export function tomlTables(content) {
   const reader = new Reader(content);
-  const tables = [{ path: [], start: 0, end: 0, values: new Map() }];
+  const tables = [{ path: [], start: 0, end: 0, keys: [], values: new Map() }];
   while (reader.at < content.length) {
     const start = reader.at;
     reader.take(SPACE);
@@ -163,13 +163,15 @@ export function tomlTables(content) {
       const list = reader.skip("[");
       const path = reader.key();
       reader.expect(list ? "]]" : "]");
-      tables.push({ path, start, end: start, values: new Map() });
+      tables.push({ path, start, end: start, keys: [], values: new Map() });
     } else if (!blank) {
       const path = reader.key();
       reader.expect("=");
       reader.take(SPACE);
       const value = reader.value();
-      if (path.length === 1) tables.at(-1).values.set(path[0], value);
+      const table = tables.at(-1);
+      table.keys.push(path);
+      if (path.length === 1) table.values.set(path[0], value);
     }
     reader.endOfLine();
     if (!blank) tables.at(-1).end = reader.at;

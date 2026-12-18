@@ -90,7 +90,7 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
 export const ORCHESTRATION_DELIVERY_INSTALLER_NAMES = Object.freeze([
   "orchestration-integration.mjs",
   "orchestration-integration-target.mjs",
-  "orchestration-integration-accounts.mjs",
+  "orchestration-integration-removal.mjs",
   "orchestration-integration-entries.mjs",
   "account-overlay-lock.mjs",
   "toml-statements.mjs",
