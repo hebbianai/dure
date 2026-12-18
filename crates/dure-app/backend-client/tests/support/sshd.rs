@@ -145,6 +145,14 @@ impl Machine {
         );
     }
 
+    /// Stops answering, as a machine that hangs does: a new connection is
+    /// accepted by the kernel and never gets a word.
+    pub fn freeze(&self) {
+        let server = libc::pid_t::try_from(self.server.id()).unwrap();
+        // SAFETY: the server is this lab's own child and is not reaped yet.
+        assert_eq!(unsafe { libc::kill(server, libc::SIGSTOP) }, 0);
+    }
+
     /// The log's `Accepted publickey` lines.
     pub fn logins(&self) -> String {
         std::fs::read_to_string(&self.log)

@@ -421,6 +421,13 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     if let Err(error) = crate::slow_statement_log::install(&backend_root) {
         eprintln!("Dure slow-statement log is off: {error}");
     }
+    // What a Dure process that ended left of its backend connections.
+    let _ = std::thread::Builder::new()
+        .name("ssh-folders".into())
+        .spawn(|| match dure_backend_client::remove_left_ssh_folders() {
+            0 => {}
+            count => eprintln!("removed {count} temporary SSH folders that earlier runs left"),
+        });
     let descriptor = &prepared.runtime.state.descriptor;
     let run = HubRun::begin(
         &backend_root,
