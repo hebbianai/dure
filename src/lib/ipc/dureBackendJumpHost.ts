@@ -1,0 +1,61 @@
+// The jump host that stopped a backend profile's route (#2458), as the route
+// command reports it (`hmux ssh-route-stdio`) and the transport passes it on
+// in an error's details. A transport or an Hmux that predates it names none,
+// and the backend then reads only as out of reach.
+
+import { asRecord } from "@/lib/payloadGuards";
+
+/** Why a route did not get past a jump host: `JumpHostFailure` in
+ * hmux-ssh-transport, which reads it from what `ssh` says there. */
+const JUMP_HOST_FAILURES = [
+	"refused",
+	"timedOut",
+	"notFound",
+	"untrusted",
+	"hostKey",
+	"signIn",
+	"other",
+] as const;
+
+/** `unclear`: one of them stopped it, and nothing proves which. */
+export type FailedJumpHost =
+	| {
+			/** As the person's SSH config writes it. */
+			readonly name: string;
+			readonly failure: (typeof JUMP_HOST_FAILURES)[number];
+	  }
+	| { readonly failure: "unclear" };
+
+const MAX_NAME_LENGTH = 512;
+
+/** The failed jump host `value` holds, or undefined for none that can be
+ * shown. A failure this app has no words for reads as `other`. */
+export function parseFailedJumpHost(value: unknown): FailedJumpHost | undefined {
+	const jumpHost = asRecord(value);
+	const name = jumpHost?.name;
+	const failure = jumpHost?.failure;
+	if (failure === "unclear") return { failure };
+	if (
+		typeof name !== "string" ||
+		name === "" ||
+		name.length > MAX_NAME_LENGTH ||
+		typeof failure !== "string"
+	)
+		return undefined;
+	return {
+		name,
+		failure: JUMP_HOST_FAILURES.find((known) => known === failure) ?? "other",
+	};
+}
+
+/** The route's code where no jump host could be named. */
+const UNCLEAR_ROUTE_CODE = "hmux_ssh_jump_host_unclear";
+
+/** The jump host a transport error's `details` tell of, if any. */
+export function failedJumpHostIn(
+	details: Record<string, unknown> | undefined,
+): FailedJumpHost | undefined {
+	return details?.routeCode === UNCLEAR_ROUTE_CODE
+		? { failure: "unclear" }
+		: parseFailedJumpHost(details?.jumpHost);
+}

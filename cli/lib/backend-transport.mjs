@@ -474,6 +474,12 @@ function sshForwardTarget(endpoint) {
   return `${host}:${endpoint.port}`;
 }
 
+/** How many seconds longer `ssh` waits for a server it reaches through a
+ * route than the route does itself. A route nothing comes through then ends
+ * first, and says at which jump host it stopped. The app waits as much
+ * longer. */
+const ROUTE_REPORT_SECONDS = 1;
+
 /** The argv that reaches `profile`'s host at the address, port and account
  * it was saved with, through `proxyCommand` where its profile follows an SSH
  * config alias (`backend-ssh-route-command.mjs`). The saved name is what its
@@ -498,6 +504,9 @@ function buildSshTransportArgv(
   if (!boundedPath(knownHostsFile)) {
     fail("backend_transport_reference_unavailable");
   }
+  const connectTimeout =
+    Math.max(1, Math.ceil(profile.transport.connectTimeoutMs / 1_000)) +
+    (proxyCommand === undefined ? 0 : ROUTE_REPORT_SECONDS);
   const argv = [
     sshCommand,
     "-F",
@@ -505,10 +514,7 @@ function buildSshTransportArgv(
     "-T",
     ...PROFILE_SSH_OPTIONS.flatMap((option) => ["-o", option]),
     "-o",
-    `ConnectTimeout=${Math.max(
-      1,
-      Math.ceil(profile.transport.connectTimeoutMs / 1_000),
-    )}`,
+    `ConnectTimeout=${connectTimeout}`,
     "-o",
     `UserKnownHostsFile=${knownHostsFile}`,
   ];

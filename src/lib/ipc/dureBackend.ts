@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
 import {
+	type FailedJumpHost,
+	failedJumpHostIn,
+} from "@/lib/ipc/dureBackendJumpHost";
+import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
 	parseDureBackendRouteAuthority,
@@ -215,6 +219,16 @@ export function dureBackendUnreachable(error: unknown): boolean {
 		error instanceof DureBackendRequestError &&
 		UNREACHABLE_CODES.includes(error.code)
 	);
+}
+
+/** The jump host the route to the backend did not get past, where one
+ * stopped it (#2458). */
+export function dureBackendFailedJumpHost(
+	error: unknown,
+): FailedJumpHost | undefined {
+	return error instanceof DureBackendRequestError
+		? failedJumpHostIn(error.details)
+		: undefined;
 }
 
 const NOT_PINNED_CODE = "backend_transport_host_key_not_pinned";

@@ -326,6 +326,30 @@ fn a_refused_route_is_told_before_any_login() {
 }
 
 #[test]
+fn a_jump_host_that_stops_the_route_is_named() {
+    let lab = AttachLab::start();
+    let pins = lab.route.pins("127.0.0.1");
+    for (alias, words) in [
+        (
+            "second-closed",
+            "the connection to the jump host closed was refused",
+        ),
+        ("first-locked", "the jump host locked refused the login"),
+        (
+            "second-changed",
+            "the jump host changed showed a host key that is not trusted for it",
+        ),
+        (
+            "second-silent",
+            "the jump host silent did not answer in time",
+        ),
+    ] {
+        let refused = said(&lab.refused(alias, &pins));
+        assert!(refused.contains(words), "{alias}: {refused}");
+    }
+}
+
+#[test]
 fn only_a_pinned_key_is_accepted_at_the_end_of_the_route() {
     let lab = AttachLab::start();
     sshd_lab::keygen("ed25519", &lab.route.lab.path("other_key"));

@@ -8,27 +8,31 @@
 //! hops of a jump chain, a helper of a command) ends with it.
 //!
 //! The commands are the ones OpenSSH builds, so they are tested without a
-//! process: which `%` tokens a route may use, and the `ssh -W` command for
-//! `ProxyJump`.
+//! process: which `%` tokens a route may use here, and the `ssh -W` of every
+//! `ProxyJump` hop in `chain`.
 
+use super::chain;
+use super::hop_log::{self, HopLog, Stopped};
 use super::process::{self, POLL_INTERVAL};
-use super::resolve::{JumpHost, Proxy};
+use super::resolve::{JumpHost, Proxy, Questions};
 use super::{OpenSsh, ProxyRoute, route_error};
 use crate::error::SshTransportError;
 use crate::session::SshEndpoint;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 /// How much of a proxy's standard error is kept: the end, where `ssh` says
@@ -58,26 +62,79 @@ const SYSTEM_CONFIG: &str = "/etc/ssh/ssh_config";
 /// the SSH client over the socket pair fails there rather than at its
 /// deadline: libssh2 cannot tell that its own keepalives went unanswered, and
 /// the OS bounds no socket pair. A `ProxyCommand` reads no profile.
+///
+/// It is kept in a folder only its owner reads, with what each hop of a chain
+/// adds to it and logs (`chain`). The folder goes with the route.
 #[derive(Debug)]
-pub(super) struct Profile(NamedTempFile);
+pub(super) struct Profile {
+    folder: TempDir,
+    config: PathBuf,
+    text: String,
+}
 
 impl Profile {
     pub(super) fn write(openssh: &OpenSsh) -> Result<Self, String> {
-        let mut file = tempfile::Builder::new()
-            .prefix("hmux-ssh-route-")
-            .suffix(".conf")
-            .tempfile()
-            .map_err(|error| format!("could not write the route profile: {error}"))?;
         let text = profile_text(&openssh.user_config, Path::new(SYSTEM_CONFIG))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.flush())
-            .map_err(|error| format!("could not write the route profile: {error}"))?;
-        Ok(Self(file))
+        let folder = tempfile::Builder::new()
+            .prefix("hmux-ssh-route-")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .map_err(unwritten)?;
+        let config = folder.path().join("config");
+        write_private(&config, &text)?;
+        Ok(Self {
+            folder,
+            config,
+            text,
+        })
+    }
+
+    pub(super) fn config(&self) -> &Path {
+        &self.config
     }
 
     pub(super) fn arguments(&self) -> Vec<&OsStr> {
-        vec![OsStr::new("-F"), self.0.path().as_os_str()]
+        vec![OsStr::new("-F"), self.config.as_os_str()]
     }
+
+    /// Where the route keeps its file `name`.
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join(name)
+    }
+
+    /// The profile of a hop reached through `proxy_command`, kept as `name`,
+    /// with the hop's own `options` ahead of it. OpenSSH takes no descriptor
+    /// from its own jump command either.
+    pub(super) fn through(
+        &self,
+        name: &str,
+        proxy_command: &str,
+        options: &[String],
+    ) -> Result<PathBuf, String> {
+        let path = self.path(name);
+        let mut text = format!("ProxyCommand {proxy_command}\nProxyUseFdpass no\n");
+        for option in options {
+            text.push_str(option);
+            text.push('\n');
+        }
+        text.push_str(&self.text);
+        write_private(&path, &text)?;
+        Ok(path)
+    }
+}
+
+fn unwritten(error: io::Error) -> String {
+    format!("could not write the route profile: {error}")
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(unwritten)
 }
 
 fn profile_text(user_config: &Path, system_config: &Path) -> Result<String, String> {
@@ -120,10 +177,20 @@ fn include(path: &Path) -> Option<String> {
 #[derive(Debug)]
 pub(super) struct PendingProxy {
     alias: String,
+    endpoint: SshEndpoint,
     route: ProxyRoute,
-    jump_hosts: Vec<JumpHost>,
-    command: Command,
+    way: Way,
+    program: PathBuf,
     profile: Profile,
+}
+
+/// What is started.
+#[derive(Debug)]
+enum Way {
+    /// The `ssh` of every jump host on the way, first to last.
+    Jump(Vec<JumpHost>),
+    /// The person's command, with its tokens expanded.
+    Command(String),
 }
 
 impl PendingProxy {
@@ -132,8 +199,7 @@ impl PendingProxy {
         alias: &str,
         endpoint: &SshEndpoint,
         user: &str,
-        openssh: &OpenSsh,
-        profile: Profile,
+        questions: Questions<'_>,
     ) -> Result<Self, String> {
         let tokens = Tokens {
             endpoint,
@@ -141,33 +207,25 @@ impl PendingProxy {
             alias,
         };
         let route = proxy.route();
-        let mut jump_hosts = Vec::new();
-        let command = match proxy {
-            Proxy::Jump(hops) => {
-                let hops = expand(&hops, &tokens)?;
-                jump_hosts = JumpHost::list(&hops)?;
-                let mut command = Command::new(&openssh.program);
-                command.args(jump_arguments(profile.0.path(), &hops, endpoint)?);
-                command
-            }
-            Proxy::Command(template) => {
-                let (shell, arguments) = shell_arguments(&expand(&template, &tokens)?);
-                let mut command = Command::new(shell);
-                command.args(arguments);
-                command
-            }
+        let way = match proxy {
+            Proxy::Jump(hops) => Way::Jump(chain::every_hop(expand(&hops, &tokens)?, &questions)?),
+            Proxy::Command(template) => Way::Command(expand(&template, &tokens)?),
         };
         Ok(Self {
             alias: alias.to_string(),
+            endpoint: endpoint.clone(),
             route,
-            jump_hosts,
-            command,
-            profile,
+            way,
+            program: questions.openssh.program.clone(),
+            profile: questions.profile,
         })
     }
 
     pub(super) fn jump_hosts(&self) -> &[JumpHost] {
-        &self.jump_hosts
+        match &self.way {
+            Way::Jump(hops) => hops,
+            Way::Command(_) => &[],
+        }
     }
 
     /// Unix starts every route.
@@ -176,22 +234,29 @@ impl PendingProxy {
     }
 
     pub(super) fn start(self) -> Result<ProxyStream, SshTransportError> {
-        let alias = self.alias;
-        spawn(self.command, self.route.to_string(), self.profile)
-            .map_err(|error| route_error(&alias, format!("could not start the proxy: {error}")))
+        let refused = |detail: String| {
+            route_error(&self.alias, format!("could not start the proxy: {detail}"))
+        };
+        let (command, logs) = match &self.way {
+            Way::Jump(hops) => chain::command(&self.program, &self.profile, hops, &self.endpoint)
+                .map_err(refused)?,
+            Way::Command(text) => (in_shell(text), Vec::new()),
+        };
+        spawn(command, self.route.to_string(), self.profile, logs)
+            .map_err(|error| refused(error.to_string()))
     }
 }
 
 /// Values for the tokens `ProxyJump` and `ProxyCommand` accept.
-struct Tokens<'a> {
-    endpoint: &'a SshEndpoint,
-    user: &'a str,
-    alias: &'a str,
+pub(super) struct Tokens<'a> {
+    pub(super) endpoint: &'a SshEndpoint,
+    pub(super) user: &'a str,
+    pub(super) alias: &'a str,
 }
 
 /// Expands `%%`, `%h`, `%p`, `%r` and `%n`, the tokens ssh_config(5) allows
 /// in a route; any other token is refused, as OpenSSH refuses it.
-fn expand(template: &str, tokens: &Tokens<'_>) -> Result<String, String> {
+pub(super) fn expand(template: &str, tokens: &Tokens<'_>) -> Result<String, String> {
     let mut expanded = String::with_capacity(template.len());
     let mut characters = template.chars();
     while let Some(character) = characters.next() {
@@ -212,43 +277,14 @@ fn expand(template: &str, tokens: &Tokens<'_>) -> Result<String, String> {
     Ok(expanded)
 }
 
-/// The arguments OpenSSH gives itself for `ProxyJump a,b,c`: connect to the
-/// last hop through the others and forward to the endpoint, as
-/// `ssh -l USER -p PORT -J a,b -W '[%h]:%p' c` with the profile handed on.
-fn jump_arguments(
-    profile: &Path,
-    hops: &str,
-    endpoint: &SshEndpoint,
-) -> Result<Vec<OsString>, String> {
-    let (earlier, last) = match hops.rsplit_once(',') {
-        Some((earlier, last)) => (Some(earlier), last),
-        None => (None, hops),
-    };
-    let last = JumpHost::parse(last)?;
-    let mut arguments: Vec<OsString> = vec!["-F".into(), profile.into()];
-    if let Some(user) = last.user {
-        arguments.extend(["-l".into(), user.into()]);
-    }
-    if let Some(port) = last.port {
-        arguments.extend(["-p".into(), port.into()]);
-    }
-    if let Some(earlier) = earlier {
-        arguments.extend(["-J".into(), earlier.into()]);
-    }
-    arguments.extend([
-        "-W".into(),
-        format!("[{}]:{}", endpoint.host, endpoint.port).into(),
-        last.destination.into(),
-    ]);
-    Ok(arguments)
-}
-
-/// How OpenSSH runs a `ProxyCommand`: `exec` under the user's shell.
-fn shell_arguments(command: &str) -> (OsString, [OsString; 2]) {
+/// `text` as OpenSSH runs a `ProxyCommand`: `exec` under the user's shell.
+fn in_shell(text: &str) -> Command {
     let shell = std::env::var_os("SHELL")
         .filter(|shell| !shell.is_empty())
-        .unwrap_or_else(|| "/bin/sh".into());
-    (shell, ["-c".into(), format!("exec {command}").into()])
+        .unwrap_or_else(|| OsString::from("/bin/sh"));
+    let mut command = Command::new(shell);
+    command.arg("-c").arg(format!("exec {text}"));
+    command
 }
 
 /// The SSH client's end of a route: a socket whose peer is the proxy.
@@ -296,6 +332,9 @@ struct Running {
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_reader: JoinHandle<()>,
     description: String,
+    /// Where each jump host's `ssh` logs, first to last; none for a
+    /// `ProxyCommand`.
+    hops: Vec<HopLog>,
 }
 
 /// A started proxy, until it is ended.
@@ -303,7 +342,7 @@ struct Slot(Mutex<Option<Proxied>>);
 
 struct Proxied {
     child: Child,
-    /// Every hop the proxy starts reads it.
+    /// Every hop reads it, and logs beside it.
     profile: Profile,
 }
 
@@ -332,14 +371,47 @@ impl RouteProcess {
         i32::try_from(proxy.as_ref()?.child.id()).ok()
     }
 
-    /// `failure`, with what the proxy wrote to its standard error. Why a route
-    /// ended is only ever there: the SSH client over it can only see that its
-    /// stream closed.
+    /// Why nothing came from the server at `target` over this route, which is
+    /// still `waiting` for it, or ended: the jump host it did not get past, or
+    /// what stopped it at the server. The hops' logs go with the proxy, so
+    /// this is asked while it is kept.
+    pub(crate) fn never_reached(&self, target: String, waiting: bool) -> SshTransportError {
+        if self.0.hops.is_empty() {
+            return nothing_came(target, waiting);
+        }
+        match hop_log::stopped(&self.0.hops, waiting) {
+            Stopped::JumpHost(jump_host) => SshTransportError::JumpHostFailed(jump_host),
+            Stopped::Unclear => SshTransportError::JumpHostUnclear { target },
+            stopped @ Stopped::Server(_) => SshTransportError::Connect {
+                target,
+                detail: stopped.to_string(),
+            },
+        }
+    }
+
+    /// `failure`, with the jump host the route did not get past, or what a
+    /// `ProxyCommand` wrote to its standard error. Why a route ended is only
+    /// ever there: the SSH client over it can only see that its stream closed.
     pub fn explain(&self, failure: impl fmt::Display) -> String {
         let deadline = Instant::now() + EXIT_GRACE;
         while !self.0.stderr_reader.is_finished() && Instant::now() < deadline {
             thread::sleep(POLL_INTERVAL);
         }
+        let why = if self.0.hops.is_empty() {
+            self.last_words()
+        } else {
+            let waiting = !self.0.stderr_reader.is_finished();
+            hop_log::stopped(&self.0.hops, waiting).to_string()
+        };
+        if why.is_empty() {
+            failure.to_string()
+        } else {
+            format!("{failure} ({}: {why})", self.0.description)
+        }
+    }
+
+    /// The last three lines the proxy wrote to its standard error.
+    fn last_words(&self) -> String {
         let stderr = self.0.stderr.lock().unwrap_or_else(PoisonError::into_inner);
         let said = String::from_utf8_lossy(&stderr);
         let lines: Vec<&str> = said
@@ -347,14 +419,16 @@ impl RouteProcess {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        match lines.len() {
-            0 => failure.to_string(),
-            count => format!(
-                "{failure} ({}: {})",
-                self.0.description,
-                lines[count.saturating_sub(3)..].join(" ")
-            ),
-        }
+        lines[lines.len().saturating_sub(3)..].join(" ")
+    }
+}
+
+/// The error of a route that brought nothing from the server at `target` by
+/// the time it was `waiting` for, or ended first.
+pub(super) fn nothing_came(target: String, waiting: bool) -> SshTransportError {
+    SshTransportError::Connect {
+        target,
+        detail: Stopped::at_the_server(waiting).to_string(),
     }
 }
 
@@ -391,7 +465,12 @@ pub fn end_routes() {
     }
 }
 
-fn spawn(mut command: Command, description: String, profile: Profile) -> io::Result<ProxyStream> {
+fn spawn(
+    mut command: Command,
+    description: String,
+    profile: Profile,
+    hops: Vec<HopLog>,
+) -> io::Result<ProxyStream> {
     // Held until the proxy is listed, so that none starts unseen.
     let mut routes = routes();
     if routes.ended {
@@ -427,6 +506,7 @@ fn spawn(mut command: Command, description: String, profile: Profile) -> io::Res
             stderr,
             stderr_reader,
             description,
+            hops,
         })),
     })
 }
@@ -437,7 +517,7 @@ pub(super) fn started(script: &str) -> ProxyStream {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", script]);
     let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
-    spawn(command, "ProxyCommand".into(), profile).unwrap()
+    spawn(command, "ProxyCommand".into(), profile, Vec::new()).unwrap()
 }
 
 /// A [`ProxyStream`] registered with the Tokio reactor, for russh.
@@ -478,21 +558,12 @@ impl AsyncWrite for AsyncProxyStream {
 mod tests {
     use super::*;
     use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
 
     fn endpoint() -> SshEndpoint {
         SshEndpoint {
             host: "10.0.0.5".into(),
             port: 2222,
         }
-    }
-
-    fn arguments(hops: &str) -> Vec<String> {
-        jump_arguments(Path::new("/profile.conf"), hops, &endpoint())
-            .unwrap()
-            .into_iter()
-            .map(|argument| argument.into_string().unwrap())
-            .collect()
     }
 
     /// Whether every process holding the proxy's end of the pair is gone by
@@ -577,7 +648,7 @@ mod tests {
             let path = directory.path().join(name);
             std::fs::write(&path, text).unwrap();
             // OpenSSH refuses an included file others may write to.
-            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+            std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
             path
         };
         // Both end inside another host's block, as a configuration may.
@@ -620,75 +691,6 @@ mod tests {
         );
         assert!(expand("%C", &tokens).unwrap_err().contains("%C"));
         assert!(expand("trailing %", &tokens).is_err());
-    }
-
-    #[test]
-    fn builds_the_command_openssh_builds_for_one_hop() {
-        assert_eq!(
-            arguments("bastion"),
-            ["-F", "/profile.conf", "-W", "[10.0.0.5]:2222", "bastion"]
-        );
-        assert_eq!(
-            arguments("ops@bastion:2200"),
-            [
-                "-F",
-                "/profile.conf",
-                "-l",
-                "ops",
-                "-p",
-                "2200",
-                "-W",
-                "[10.0.0.5]:2222",
-                "bastion",
-            ]
-        );
-    }
-
-    #[test]
-    fn reaches_the_last_hop_through_the_earlier_ones() {
-        assert_eq!(
-            arguments("first,ops@second,[fd00::1]:2200"),
-            [
-                "-F",
-                "/profile.conf",
-                "-p",
-                "2200",
-                "-J",
-                "first,ops@second",
-                "-W",
-                "[10.0.0.5]:2222",
-                "fd00::1",
-            ]
-        );
-        assert_eq!(
-            arguments("first,ssh://ops@second:2200"),
-            [
-                "-F",
-                "/profile.conf",
-                "-J",
-                "first",
-                "-W",
-                "[10.0.0.5]:2222",
-                "ssh://ops@second:2200",
-            ]
-        );
-    }
-
-    #[test]
-    fn refuses_a_hop_that_is_not_an_address() {
-        for hops in [
-            "",
-            "a,",
-            "bastion:ssh",
-            "-oProxyCommand=x",
-            "-l@bastion",
-            "[fd00::1",
-        ] {
-            assert!(
-                jump_arguments(Path::new("/p"), hops, &endpoint()).is_err(),
-                "{hops:?}"
-            );
-        }
     }
 
     #[test]

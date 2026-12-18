@@ -8,6 +8,7 @@
 
 use crate::route::{ProxyRoute, RouteChange};
 use hmux_client::ClientError;
+use serde::Serialize;
 use std::fmt;
 use std::io;
 use std::time::Duration;
@@ -39,9 +40,15 @@ pub enum SshTransportError {
         change: RouteChange,
         through: Option<ProxyRoute>,
     },
-    /// A jump host on the way to the host has no key OpenSSH would accept, so
-    /// no hop was reached. `reason` names the hop and what the person does.
-    JumpHostUntrusted { reason: String },
+    /// The jump host `name` on the way to the host has no key OpenSSH would
+    /// accept, so no hop was reached. `reason` names the hop and what the
+    /// person does.
+    JumpHostUntrusted { name: String, reason: String },
+    /// The route started, and did not get past one of its jump hosts.
+    JumpHostFailed(FailedJumpHost),
+    /// The route to `target` did not get past one of its jump hosts, and
+    /// nothing proves which.
+    JumpHostUnclear { target: String },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -77,6 +84,73 @@ pub enum SshTransportError {
     /// The Host's SSH server would not open a connection to `to` for a
     /// forward, while the SSH connection itself stayed up.
     ForwardRefused { to: String, refusal: ForwardRefusal },
+}
+
+/// The jump host a route did not get past, and why.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct FailedJumpHost {
+    /// As the person's SSH configuration names it.
+    pub name: String,
+    pub failure: JumpHostFailure,
+}
+
+/// Why a route did not get past a jump host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JumpHostFailure {
+    /// Its address refused the connection.
+    Refused,
+    /// Nothing answered in time.
+    TimedOut,
+    /// Its name has no address.
+    NotFound,
+    /// No key is trusted for it yet, so nothing was dialled.
+    Untrusted,
+    /// It showed a host key other than a trusted one.
+    HostKey,
+    /// It refused the login.
+    SignIn,
+    /// Anything else, or nothing said why.
+    Other,
+}
+
+/// What is said where a route stopped at a jump host and nothing proves which.
+pub(crate) const UNCLEAR: &str = "it stopped at one of the jump hosts, and which one can't be told";
+
+impl fmt::Display for FailedJumpHost {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, failure } = self;
+        match failure {
+            JumpHostFailure::Refused => {
+                write!(
+                    formatter,
+                    "the connection to the jump host {name} was refused"
+                )
+            }
+            JumpHostFailure::TimedOut => {
+                write!(formatter, "the jump host {name} did not answer in time")
+            }
+            JumpHostFailure::NotFound => {
+                write!(
+                    formatter,
+                    "the jump host {name} has no address by that name"
+                )
+            }
+            JumpHostFailure::Untrusted => {
+                write!(formatter, "no host key is trusted for the jump host {name}")
+            }
+            JumpHostFailure::HostKey => write!(
+                formatter,
+                "the jump host {name} showed a host key that is not trusted for it"
+            ),
+            JumpHostFailure::SignIn => {
+                write!(formatter, "the jump host {name} refused the login")
+            }
+            JumpHostFailure::Other => {
+                write!(formatter, "the connection stopped at the jump host {name}")
+            }
+        }
+    }
 }
 
 /// Why a Host's SSH server would not connect a forward.
@@ -145,7 +219,11 @@ impl fmt::Display for SshTransportError {
                      it is the same server. Edit the Host and save it only if you made this change"
                 )
             }
-            Self::JumpHostUntrusted { reason } => formatter.write_str(reason),
+            Self::JumpHostUntrusted { reason, .. } => formatter.write_str(reason),
+            Self::JumpHostFailed(jump_host) => jump_host.fmt(formatter),
+            Self::JumpHostUnclear { target } => {
+                write!(formatter, "could not reach {target} over SSH: {UNCLEAR}")
+            }
             Self::HostKeyRejected {
                 target,
                 fingerprint,
@@ -222,6 +300,19 @@ impl std::error::Error for SshTransportError {
 }
 
 impl SshTransportError {
+    /// The jump host that stopped the route, where one is known to have.
+    #[must_use]
+    pub fn jump_host(&self) -> Option<FailedJumpHost> {
+        match self {
+            Self::JumpHostUntrusted { name, .. } => Some(FailedJumpHost {
+                name: name.clone(),
+                failure: JumpHostFailure::Untrusted,
+            }),
+            Self::JumpHostFailed(jump_host) => Some(jump_host.clone()),
+            _ => None,
+        }
+    }
+
     /// A stable code for callers that branch on the failure rather than
     /// display it.
     #[must_use]
@@ -234,6 +325,8 @@ impl SshTransportError {
             Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
             Self::AliasRerouted { .. } => "hmux_ssh_alias_rerouted",
             Self::JumpHostUntrusted { .. } => "hmux_ssh_jump_host_untrusted",
+            Self::JumpHostFailed(_) => "hmux_ssh_jump_host_failed",
+            Self::JumpHostUnclear { .. } => "hmux_ssh_jump_host_unclear",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

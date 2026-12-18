@@ -95,6 +95,13 @@ describe("backendStatus", () => {
 		}
 	});
 
+	it("names the jump host that stopped the way to it", () => {
+		const jumpHost = { name: "bastion-2", failure: "signIn" } as const;
+		expect(
+			backendStatus(observed({ state: "unreachable", jumpHost }), APP),
+		).toEqual({ profileId: "vm", remote: REMOTE, kind: "unreachable", jumpHost });
+	});
+
 	it("was replaced when another generation runs there, whatever its profile lacks", () => {
 		for (const profile of [{}, LACKS]) {
 			expect(

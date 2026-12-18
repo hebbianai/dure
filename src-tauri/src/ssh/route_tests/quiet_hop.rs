@@ -88,10 +88,9 @@ fn appears(path: &std::path::Path) -> bool {
 /// How long a command over `ProxyJump jump,middle,last` takes to fail once
 /// the link into `middle` goes quiet, and the error it fails with. The lab's
 /// server plays every hop and the endpoint. In the person's config `middle`
-/// has `middle_options`, and `last` turns keepalives off: Dure's own `ssh -W`
-/// goes to `last`, so only the hop OpenSSH starts for `middle`, which reads
-/// the profile from the `-F` handed on to it, can notice. The machine's own
-/// ssh_config must set no keepalives, as stock ones don't.
+/// has `middle_options`, and `last` turns keepalives off: only the `ssh -W` to
+/// `middle`, which reads a copy of the route's profile, can notice. The
+/// machine's own ssh_config must set no keepalives, as stock ones don't.
 fn quiet_middle_hop(middle_options: &str) -> (Duration, String) {
     let lab = Lab::start();
     let link = Link::to(lab.port);

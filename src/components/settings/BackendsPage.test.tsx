@@ -249,6 +249,45 @@ describe("BackendsPage", () => {
 		);
 	});
 
+	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
+		const reasons = {
+			refused: "the connection was refused.",
+			timedOut: "it didn't answer in time.",
+			notFound: "no address was found for that name.",
+			untrusted: "this computer doesn't trust its host key.",
+			hostKey: "its host key doesn't match the one this computer trusts.",
+			signIn: "it refused the sign-in.",
+		} as const;
+		const failures = Object.keys(reasons) as (keyof typeof reasons)[];
+		show(
+			[
+				...[...failures, "other" as const].map((failure) => ({
+					name: "ops@bastion-2",
+					failure,
+				})),
+				{ failure: "unclear" as const },
+			].map((jumpHost) => ({
+				profileId: jumpHost.failure,
+				remote,
+				kind: "unreachable",
+				jumpHost,
+			})),
+		);
+
+		for (const failure of failures) {
+			expect(row(failure)?.textContent).toContain(
+				`Couldn't reach the server through ops@bastion-2: ${reasons[failure]}`,
+			);
+			expect(row(failure)?.textContent).not.toContain("pin it again");
+		}
+		expect(row("other")?.textContent).toContain(
+			"Couldn't reach the server through ops@bastion-2. The app asks again",
+		);
+		expect(row("unclear")?.textContent).toContain(
+			"Dure can't tell which one stopped the connection.",
+		);
+	});
+
 	it("opens the update steps from a backend that needs an update", () => {
 		show([
 			{

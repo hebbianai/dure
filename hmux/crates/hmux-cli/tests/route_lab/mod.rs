@@ -4,8 +4,9 @@
 //! The server on loopback plays every machine: the jump hosts and the
 //! endpoint. Its log counts logins, which is how each test proves the route
 //! it claims: a direct alias logs in once, one jump twice, two jumps three
-//! times. The command reads the lab's client config as the person's own,
-//! through HOME; nothing reads the user's `~/.ssh`.
+//! times. A jump host can also fail each way one does ([`FAILING`]). The
+//! command reads the lab's client config as the person's own, through HOME;
+//! nothing reads the user's `~/.ssh`.
 // Each test file that includes this uses a different part of it.
 #![allow(dead_code)]
 
@@ -16,12 +17,25 @@ use sshd_lab::{Lab, current_username};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// The jump hosts that fail, each in its own way. `first-<name>` reaches the
+/// endpoint through that one and then `jump`, `second-<name>` through `jump`
+/// first.
+pub const FAILING: [&str; 4] = ["closed", "silent", "changed", "locked"];
+
+/// A port nothing listens on: only root could.
+const CLOSED_PORT: u16 = 1;
+
 pub struct RouteLab {
     pub lab: Lab,
+    /// What `silent` dials: connections are made, and nothing answers them.
+    silent: TcpListener,
+    /// Where `ssh` puts the sockets of shared connections. Their paths are
+    /// short enough for a socket only under `/tmp`.
+    sockets: tempfile::TempDir,
     /// The HOME the command runs with: its `.ssh/config` stands in for
     /// the person's own.
     pub home: PathBuf,
@@ -39,11 +53,14 @@ impl RouteLab {
     /// [`Self::start`], with `overrides` first in the server's configuration.
     pub fn start_with(overrides: &str) -> Self {
         let lab = Lab::start_sshd(overrides);
+        sshd_lab::keygen("ed25519", &lab.path("unaccepted_key"));
         let home = lab.path("home");
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         let local_forward_port = free_port();
         let route_lab = Self {
             local_command_marker: lab.path("local-command-ran"),
+            silent: TcpListener::bind("127.0.0.1:0").unwrap(),
+            sockets: tempfile::tempdir_in("/tmp").unwrap(),
             lab,
             home,
             local_forward_port,
@@ -53,7 +70,11 @@ impl RouteLab {
     }
 
     pub fn host_key_line(&self) -> String {
-        std::fs::read_to_string(self.lab.path("host_key.pub"))
+        self.public_key("host_key")
+    }
+
+    fn public_key(&self, name: &str) -> String {
+        std::fs::read_to_string(self.lab.path(&format!("{name}.pub")))
             .unwrap()
             .trim()
             .to_string()
@@ -62,15 +83,21 @@ impl RouteLab {
     /// Every alias reaches the one server. Jump hosts are known by name
     /// (`HostKeyAlias`): `jump` is trusted in the person's known_hosts, and
     /// `stranger` is not. Each hop's own config asks for an agent, a forward
-    /// and a local command, which the route must never honour.
+    /// and a local command, which the route must never honour. Of the hops
+    /// that fail, known_hosts holds another key for `changed`, and `locked`
+    /// is offered a key its server does not take.
     fn write_client_config(&self) {
         let known_hosts = self.lab.path("known_hosts");
         std::fs::write(
             &known_hosts,
-            format!("jump-trust {}\n", self.host_key_line()),
+            format!(
+                "jump-trust {}\nchanged-trust {}\n",
+                self.host_key_line(),
+                self.public_key("unaccepted_key")
+            ),
         )
         .unwrap();
-        let hop = |alias: &str, trust: &str| {
+        let hop_at = |alias: &str, port: u16, trust: &str, key: &str, route: &str| {
             format!(
                 "Host {alias}\n\
                  HostName 127.0.0.1\n\
@@ -79,19 +106,22 @@ impl RouteLab {
                  IdentityFile \"{key}\"\n\
                  IdentitiesOnly yes\n\
                  HostKeyAlias {trust}\n\
+                 {route}\n\
                  UserKnownHostsFile \"{known_hosts}\"\n\
                  ForwardAgent yes\n\
-                 LocalForward 127.0.0.1:{forward} 127.0.0.1:{port}\n\
+                 LocalForward 127.0.0.1:{forward} 127.0.0.1:{server}\n\
                  PermitLocalCommand yes\n\
                  LocalCommand touch \"{marker}\"\n",
-                port = self.lab.port,
                 user = current_username(),
-                key = self.lab.path("client_key").display(),
+                key = self.lab.path(key).display(),
                 known_hosts = known_hosts.display(),
                 forward = self.local_forward_port,
                 marker = self.local_command_marker.display(),
+                // The hop's own server, which a `LocalForward` would expose.
+                server = self.lab.port,
             )
         };
+        let hop = |alias: &str, trust: &str| hop_at(alias, self.lab.port, trust, "client_key", "");
         let endpoint = |alias: &str, host_name: &str, route: &str| {
             format!(
                 "Host {alias}\n HostName {host_name}\n Port {port}\n User {user}\n {route}\n",
@@ -99,9 +129,77 @@ impl RouteLab {
                 user = current_username(),
             )
         };
+        let silent_port = self.silent.local_addr().unwrap().port();
+        let share = format!("ControlPath \"{}/%C\"", self.sockets.path().display());
+        let failing = FAILING.map(|name| {
+            let first = format!("ProxyJump {name},jump");
+            let second = format!("ProxyJump jump,{name}");
+            [
+                endpoint(&format!("first-{name}"), "127.0.0.1", &first),
+                endpoint(&format!("second-{name}"), "127.0.0.1", &second),
+            ]
+            .concat()
+        });
         let config = [
             hop("jump", "jump-trust"),
             hop("stranger", "stranger-trust"),
+            hop_at("closed", CLOSED_PORT, "jump-trust", "client_key", ""),
+            hop_at("silent", silent_port, "jump-trust", "client_key", ""),
+            hop_at("changed", self.lab.port, "changed-trust", "client_key", ""),
+            hop_at("locked", self.lab.port, "jump-trust", "unaccepted_key", ""),
+            failing.concat(),
+            // Hops their own configuration reaches through another one.
+            hop_at(
+                "inner",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                "ProxyJump jump",
+            ),
+            hop_at(
+                "cut-off",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                "ProxyJump closed",
+            ),
+            hop_at(
+                "behind-stranger",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                "ProxyJump stranger",
+            ),
+            hop_at(
+                "itself",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                "ProxyJump itself",
+            ),
+            endpoint("nested", "127.0.0.1", "ProxyJump inner"),
+            endpoint("nested-closed", "127.0.0.1", "ProxyJump cut-off"),
+            endpoint("nested-unknown", "127.0.0.1", "ProxyJump behind-stranger"),
+            endpoint("looped", "127.0.0.1", "ProxyJump itself"),
+            // A hop that rides on a connection the person has open.
+            hop_at("shared", self.lab.port, "jump-trust", "client_key", &share),
+            // `%C` hashes the jump host the person reaches it through.
+            hop_at(
+                "shared-inner",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                &format!("ProxyJump jump\n{share}"),
+            ),
+            endpoint("nested-shared", "127.0.0.1", "ProxyJump shared-inner"),
+            endpoint("listed-shared", "127.0.0.1", "ProxyJump jump,shared-inner"),
+            endpoint("shared-then-silent", "127.0.0.1", "ProxyJump shared,silent"),
+            endpoint("shared-then-closed", "127.0.0.1", "ProxyJump shared,closed"),
+            endpoint(
+                "shared-then-changed",
+                "127.0.0.1",
+                "ProxyJump shared,changed",
+            ),
             endpoint("direct", "127.0.0.1", ""),
             endpoint("one-jump", "127.0.0.1", "ProxyJump jump"),
             endpoint("two-jumps", "127.0.0.1", "ProxyJump jump,jump"),
@@ -115,6 +213,12 @@ impl RouteLab {
                     "ProxyCommand ssh -F \"{config}\" -W 127.0.0.1:%p jump",
                     config = self.home.join(".ssh/config").display()
                 ),
+            ),
+            // Nothing listens where the last hop is asked to go.
+            format!(
+                "Host server-closed\n HostName 127.0.0.1\n Port {CLOSED_PORT}\n User {}\n \
+                 ProxyJump jump,jump\n",
+                current_username()
             ),
             // Every question about `slow` takes four seconds to answer.
             "Match originalhost slow exec \"sleep 4\"\n".to_string(),
@@ -133,6 +237,27 @@ impl RouteLab {
         std::fs::write(&path, format!("{name} {}\n", self.host_key_line())).unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
         path
+    }
+
+    /// The connection the hop `alias` rides on, opened as the person opens it,
+    /// until it is dropped. `shared` and `shared-inner` ride on one.
+    pub fn share_a_connection(&self, alias: &str) -> SharedConnection {
+        let sockets = self.sockets.path();
+        let ssh = Command::new("ssh")
+            .arg("-F")
+            .arg(self.home.join(".ssh/config"))
+            .args(["-o", "ControlMaster=yes", "-o", "PermitLocalCommand=no"])
+            .args(["-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no"])
+            .args(["-N", alias])
+            .spawn()
+            .unwrap();
+        let shared = SharedConnection(ssh);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read_dir(sockets).unwrap().next().is_none() {
+            assert!(Instant::now() < deadline, "no shared connection opened");
+            thread::sleep(Duration::from_millis(20));
+        }
+        shared
     }
 
     /// The temporary folder the route command writes its route profile in.
@@ -170,6 +295,15 @@ impl RouteLab {
     pub fn hops_forwarded_nothing(&self) -> bool {
         !self.local_command_marker.exists()
             && TcpListener::bind(("127.0.0.1", self.local_forward_port)).is_ok()
+    }
+}
+
+pub struct SharedConnection(Child);
+
+impl Drop for SharedConnection {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

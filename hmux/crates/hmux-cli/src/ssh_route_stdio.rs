@@ -25,13 +25,18 @@
 //! up no hop has started, and the command leaves within a second.
 //!
 //! A refusal is written to `--report` as one JSON object, `{schemaVersion,
-//! code, message}`, so the caller can tell the person why without reading
-//! OpenSSH's own output. The file is created here, never over an existing
-//! file or through a link, owner-only, and its message is bounded.
+//! code, message, jumpHost}`, so the caller can tell the person why without
+//! reading OpenSSH's own output. `jumpHost` is there only where a jump host
+//! stopped the route: its `name`, as the person's configuration writes it, and
+//! its `failure` ([`JumpHostFailure`]). The file is created here, never over an
+//! existing file or through a link, owner-only, and its message is bounded.
+//!
+//! [`JumpHostFailure`]: hmux_ssh_transport::JumpHostFailure
 
 use clap::Args;
 use hmux_ssh_transport::{
-    OpenSsh, SavedAlias, SavedHost, SshEndpoint, SshRoute, SshTransportError, Stopper,
+    FailedJumpHost, OpenSsh, SavedAlias, SavedHost, SshEndpoint, SshRoute, SshTransportError,
+    Stopper,
 };
 use serde::Serialize;
 use std::error::Error;
@@ -67,7 +72,8 @@ pub(crate) struct SshRouteStdioArgs {
     #[arg(long)]
     pub(crate) user: String,
 
-    /// Bounds resolving the route, checking its jump hosts and starting it.
+    /// Bounds resolving the route, checking its jump hosts, starting it and
+    /// hearing from the server.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..=45_000))]
     pub(crate) connect_timeout_ms: u64,
 
@@ -82,6 +88,7 @@ pub(crate) struct SshRouteStdioArgs {
 struct Refusal {
     code: &'static str,
     message: String,
+    jump_host: Option<FailedJumpHost>,
 }
 
 impl From<SshTransportError> for Refusal {
@@ -89,6 +96,7 @@ impl From<SshTransportError> for Refusal {
         Self {
             code: error.code(),
             message: error.to_string(),
+            jump_host: error.jump_host(),
         }
     }
 }
@@ -136,7 +144,7 @@ fn carry(args: &SshRouteStdioArgs, watch: &ClientWatch) -> Result<(), Refusal> {
         return Ok(());
     }
     joint
-        .carry(std::io::stdin(), std::io::stdout())
+        .carry(std::io::stdin(), std::io::stdout(), left(deadline))
         .map(drop)
         .map_err(Refusal::from)
 }
@@ -155,6 +163,8 @@ struct Report<'a> {
     schema_version: u8,
     code: &'a str,
     message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    jump_host: Option<&'a FailedJumpHost>,
 }
 
 /// Writes `refusal` to `path`, which must not exist yet: created owner-only,
@@ -164,6 +174,7 @@ fn write_report(path: &Path, refusal: &Refusal) -> std::io::Result<()> {
         schema_version: REPORT_SCHEMA_VERSION,
         code: refusal.code,
         message: bounded(&refusal.message),
+        jump_host: refusal.jump_host.as_ref(),
     };
     let mut file = OpenOptions::new()
         .write(true)
@@ -369,6 +380,7 @@ mod tests {
         let refusal = Refusal {
             code: "hmux_ssh_alias_lost",
             message: "é".repeat(MAX_REPORT_MESSAGE_BYTES),
+            jump_host: None,
         };
         let path = directory.path().join("report.json");
         write_report(&path, &refusal).unwrap();
@@ -381,6 +393,7 @@ mod tests {
         let message = report["message"].as_str().unwrap();
         assert!(message.len() <= MAX_REPORT_MESSAGE_BYTES);
         assert!(message.chars().all(|c| c == 'é'));
+        assert!(report.get("jumpHost").is_none());
         // Never a second time, and never through a link.
         assert!(write_report(&path, &refusal).is_err());
         let target = directory.path().join("target");

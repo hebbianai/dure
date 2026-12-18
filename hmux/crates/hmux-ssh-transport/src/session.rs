@@ -568,6 +568,11 @@ pub(crate) async fn open_exec(
 
 pub(crate) type AuthenticatedSession = Handle<ClientHandler>;
 
+/// How long before its deadline a handshake through a proxy gives up: what is
+/// left is for saying where the route stopped, since the caller waits no
+/// longer than the deadline itself.
+const STOPPED_ROUTE_REPORT: Duration = Duration::from_millis(250);
+
 pub(crate) async fn connect_authenticated(
     config: &SshExecConfig,
     deadline: Instant,
@@ -596,17 +601,26 @@ pub(crate) async fn connect_authenticated(
             )
             .await
         }
-        Some(proxy) => match proxy.into_async() {
-            Ok(stream) => {
-                russh::client::connect_stream(
-                    client_config(&config.host_key.known_types),
-                    stream,
-                    handler,
-                )
-                .await
+        Some(proxy) => {
+            let process = proxy.process();
+            match proxy.into_async() {
+                Ok(stream) => {
+                    let connecting = russh::client::connect_stream(
+                        client_config(&config.host_key.known_types),
+                        stream,
+                        handler,
+                    );
+                    let give_up = deadline
+                        .checked_sub(STOPPED_ROUTE_REPORT)
+                        .unwrap_or(deadline);
+                    match tokio::time::timeout_at(give_up.into(), connecting).await {
+                        Ok(connected) => connected,
+                        Err(_) => return Err(process.never_reached(target, true)),
+                    }
+                }
+                Err(error) => Err(russh::Error::IO(error)),
             }
-            Err(error) => Err(russh::Error::IO(error)),
-        },
+        }
     };
     let offered = offered_key.lock().expect("offered key lock").clone();
     if let Some(offered) = &offered {

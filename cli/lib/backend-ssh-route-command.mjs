@@ -19,6 +19,9 @@ export const ROUTE_REPORT_FILE = "route-report.json";
 const MAX_ROUTE_CONNECT_TIMEOUT_MS = 45_000;
 /** A report is one small JSON object; its message is bounded at 2 KiB. */
 const MAX_REPORT_BYTES = 8 * 1024;
+const MAX_JUMP_HOST_BYTES = 512;
+/** The word a report gives for why a route did not get past a jump host. */
+const FAILURE_WORD = /^[a-zA-Z0-9]{1,64}$/;
 const MAX_CAPABILITIES_BYTES = 256 * 1024;
 const CAPABILITIES_TIMEOUT_MS = 2_500;
 const CONTROL = /\p{Cc}/u;
@@ -91,6 +94,20 @@ export function routeRefusalCode(code) {
   }
 }
 
+/** The jump host a report names, as `{name, failure}`: its name in the
+ * person's SSH config, and the word for why the route did not get past it. */
+function reportedJumpHost(jumpHost) {
+  const { name, failure } = jumpHost ?? {};
+  return typeof name === "string" &&
+    name !== "" &&
+    Buffer.byteLength(name) <= MAX_JUMP_HOST_BYTES &&
+    !CONTROL.test(name) &&
+    typeof failure === "string" &&
+    FAILURE_WORD.test(failure)
+    ? { name, failure }
+    : undefined;
+}
+
 /**
  * The route command's refusal at `report`, as the transport's error, or
  * undefined where it wrote none: the route was carried, or never started.
@@ -124,8 +141,13 @@ export function readRouteRefusal(report) {
     ) {
       return undefined;
     }
+    const jumpHost = reportedJumpHost(parsed.jumpHost);
     return new BackendTransportError(routeRefusalCode(parsed.code), {
-      details: { context: parsed.message, routeCode: parsed.code },
+      details: {
+        context: parsed.message,
+        routeCode: parsed.code,
+        ...(jumpHost && { jumpHost }),
+      },
     });
   } catch {
     return undefined;

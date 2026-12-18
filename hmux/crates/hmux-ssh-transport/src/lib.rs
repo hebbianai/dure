@@ -84,7 +84,7 @@ pub use catalog::{
 pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
 pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
-pub use error::{ForwardRefusal, SshTransportError};
+pub use error::{FailedJumpHost, ForwardRefusal, JumpHostFailure, SshTransportError};
 pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
 pub use host_key::{ObservedHostKey, observe_server_host_key};
@@ -98,8 +98,9 @@ pub use route::{
     ConnectCommand, Destination, HostKey, JumpHost, KnownHost, LearnedRoute, Located, NotLocated,
     OnFile, OpenSsh, OtherHostKey, Place, Presentation, PrintedConfig, ProxyRoute, ProxyStream,
     RejectedKey, RejectedKeyReport, RouteChange, RouteDigest, RouteProcess, SavedAlias, SavedHost,
-    ShownKey, SshRoute, Untrusted, filed_in, forget_known_host_lookups, report_rejected_keys_to,
-    superseded_in_dure, tell_learned_routes_to, trusted_fingerprints, trusted_keys, types_of,
+    ShownKey, SshRoute, Untrusted, UntrustedJumpHost, filed_in, forget_known_host_lookups,
+    report_rejected_keys_to, superseded_in_dure, tell_learned_routes_to, trusted_fingerprints,
+    trusted_keys, types_of,
 };
 #[cfg(unix)]
 pub use route::{Joined, Joint, Stopper, end_routes};

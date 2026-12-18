@@ -18,6 +18,10 @@
 // (#2232).
 
 import { linkedHostId } from "@/lib/ipc/dureBackendProfiles";
+import {
+	type FailedJumpHost,
+	parseFailedJumpHost,
+} from "@/lib/ipc/dureBackendJumpHost";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import {
 	isDureBackendProfileIdV1,
@@ -47,7 +51,13 @@ export type BackendStatus = Pick<ObservedBackend, "remote"> & {
 		readonly atMs: number;
 	};
 } & (
-		| { readonly kind: "checking" | "unreachable" }
+		| { readonly kind: "checking" }
+		| {
+				readonly kind: "unreachable";
+				/** The jump host that stopped the way there, when one did
+				 * (#2458). */
+				readonly jumpHost?: FailedJumpHost;
+		  }
 		| {
 				readonly kind: "replaced";
 				/** Why it was not pinned again by itself; absent while that is
@@ -100,8 +110,10 @@ export function backendStatus(
 			updatedElsewhere: { release: followed.toRelease, atMs: followed.atMs },
 		}),
 	};
-	if (observation.state === "unreachable")
-		return { ...base, kind: "unreachable" };
+	if (observation.state === "unreachable") {
+		const { jumpHost } = observation;
+		return { ...base, kind: "unreachable", ...(jumpHost && { jumpHost }) };
+	}
 	const version = observation.state === "reported" ? observation.version : null;
 	if (version !== null && !isNewerVersion(appVersion, version))
 		return { ...base, kind: "current", version };
@@ -221,8 +233,12 @@ function parseStatus(value: unknown): BackendStatus | undefined {
 	};
 	switch (entry.kind) {
 		case "checking":
-		case "unreachable":
-			return { ...base, kind: entry.kind };
+			return { ...base, kind: "checking" };
+		case "unreachable": {
+			if (entry.jumpHost === undefined) return { ...base, kind: "unreachable" };
+			const jumpHost = parseFailedJumpHost(entry.jumpHost);
+			return jumpHost && { ...base, kind: "unreachable", jumpHost };
+		}
 		case "replaced": {
 			const failedCheck = parseFailedCheck(entry.failedCheck);
 			if (failedCheck === undefined || updatedElsewhere) return undefined;

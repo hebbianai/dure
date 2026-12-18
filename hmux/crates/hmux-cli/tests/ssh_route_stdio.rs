@@ -11,7 +11,7 @@ mod route_lab;
 
 use route_lab::sshd_lab::{self, current_username};
 use route_lab::{RouteLab, children, gone_by};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 
 const HMUX: &str = env!("CARGO_BIN_EXE_hmux");
 const CONNECT_TIMEOUT_MS: u64 = 10_000;
+/// For a hop that never answers. Every other hop has answered well before.
+const SILENT_TIMEOUT_MS: u64 = 3_000;
 
 fn shared() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -49,9 +51,20 @@ impl RouteLab {
     /// The route command for `alias` and a Host saved at `saved_host`, quoted
     /// as the shared vectors quote it, with its report at `report`.
     fn proxy_command(&self, hmux: &Path, alias: &str, saved_host: &str, report: &Path) -> String {
+        self.proxy_command_within(CONNECT_TIMEOUT_MS, hmux, alias, saved_host, report)
+    }
+
+    fn proxy_command_within(
+        &self,
+        connect_timeout_ms: u64,
+        hmux: &Path,
+        alias: &str,
+        saved_host: &str,
+        report: &Path,
+    ) -> String {
         format!(
             "{} ssh-route-stdio --alias {} --host {} --port {} --user {} \
-             --connect-timeout-ms {CONNECT_TIMEOUT_MS} --report {}",
+             --connect-timeout-ms {connect_timeout_ms} --report {}",
             quoted(hmux.to_str().unwrap()),
             quoted(alias),
             quoted(saved_host),
@@ -99,8 +112,18 @@ impl RouteLab {
     }
 
     fn run(&self, alias: &str, saved_host: &str) -> (Output, Option<Value>) {
+        self.run_within(CONNECT_TIMEOUT_MS, alias, saved_host)
+    }
+
+    fn run_within(
+        &self,
+        connect_timeout_ms: u64,
+        alias: &str,
+        saved_host: &str,
+    ) -> (Output, Option<Value>) {
         let report = self.lab.path(&format!("report-{alias}.json"));
-        let proxy = self.proxy_command(Path::new(HMUX), alias, saved_host, &report);
+        let hmux = Path::new(HMUX);
+        let proxy = self.proxy_command_within(connect_timeout_ms, hmux, alias, saved_host, &report);
         let output = self
             .profile_ssh(saved_host, &proxy, "printf routed")
             .output()
@@ -182,7 +205,170 @@ fn an_untrusted_hop_is_named_before_any_hop_starts_the_second_one_too() {
         message.contains("the jump host stranger-trust"),
         "{message}"
     );
+    assert_eq!(
+        report["jumpHost"],
+        json!({ "name": "stranger", "failure": "untrusted" })
+    );
     assert_eq!(lab.logins(), 0);
+}
+
+/// The route of `alias` stops at `jump_host`, told in the report by its name
+/// in the person's configuration and by why, and nothing else of the logs.
+fn stops_at(lab: &RouteLab, alias: &str, jump_host: &str, failure: &str, message: &str) {
+    let (output, report) = lab.run_within(SILENT_TIMEOUT_MS, alias, "127.0.0.1");
+    assert!(!output.status.success(), "{alias}");
+    let report = report.unwrap_or_else(|| panic!("{alias}: nothing was reported: {output:?}"));
+    assert_eq!(
+        report,
+        json!({
+            "schemaVersion": 1,
+            "code": "hmux_ssh_jump_host_failed",
+            "message": message,
+            "jumpHost": { "name": jump_host, "failure": failure },
+        }),
+        "{alias}"
+    );
+    assert_eq!(lab.route_profiles_left(), Vec::<String>::new(), "{alias}");
+}
+
+/// Fails `hop` as the first and as the second of two jump hosts.
+fn a_failing_hop_is_named_wherever_it_is(hop: &str, failure: &str, message: &str) {
+    assert!(route_lab::FAILING.contains(&hop));
+    let lab = RouteLab::start();
+    for place in ["first", "second"] {
+        stops_at(&lab, &format!("{place}-{hop}"), hop, failure, message);
+    }
+    // Only `jump` was logged in to, on the way to the second one.
+    assert_eq!(lab.await_logins(1), 1);
+}
+
+#[test]
+fn a_jump_host_that_refuses_the_connection_is_named() {
+    a_failing_hop_is_named_wherever_it_is(
+        "closed",
+        "refused",
+        "the connection to the jump host closed was refused",
+    );
+}
+
+#[test]
+fn a_jump_host_that_does_not_answer_is_named_before_the_client_gives_up() {
+    a_failing_hop_is_named_wherever_it_is(
+        "silent",
+        "timedOut",
+        "the jump host silent did not answer in time",
+    );
+}
+
+#[test]
+fn a_jump_host_whose_key_changed_is_named() {
+    a_failing_hop_is_named_wherever_it_is(
+        "changed",
+        "hostKey",
+        "the jump host changed showed a host key that is not trusted for it",
+    );
+}
+
+#[test]
+fn a_jump_host_that_refuses_the_login_is_named() {
+    a_failing_hop_is_named_wherever_it_is(
+        "locked",
+        "signIn",
+        "the jump host locked refused the login",
+    );
+}
+
+/// A hop can have a `ProxyJump` of its own in the person's configuration.
+#[test]
+fn a_hop_another_hop_goes_through_is_taken_checked_and_named() {
+    let lab = RouteLab::start();
+    let (output, report) = lab.run("nested", "127.0.0.1");
+    assert!(routed(&output), "{output:?}");
+    assert!(report.is_none());
+    assert_eq!(lab.await_logins(3), 3);
+    stops_at(
+        &lab,
+        "nested-closed",
+        "closed",
+        "refused",
+        "the connection to the jump host closed was refused",
+    );
+    let (_, report) = lab.run("nested-unknown", "127.0.0.1");
+    let report = report.expect("a refusal is reported");
+    assert_eq!(report["code"], "hmux_ssh_jump_host_untrusted");
+    assert_eq!(
+        report["jumpHost"],
+        json!({ "name": "stranger", "failure": "untrusted" })
+    );
+    let (_, report) = lab.run("looped", "127.0.0.1");
+    let report = report.expect("a refusal is reported");
+    assert_eq!(report["code"], "hmux_ssh_route_unavailable");
+    assert_eq!(lab.logins(), 3);
+}
+
+/// `ssh` logs no login where it rides on a connection that is open already,
+/// and only that connection learns why the next hop was not reached.
+#[test]
+fn a_hop_on_a_shared_connection_is_not_blamed_for_the_next_one() {
+    let lab = RouteLab::start();
+    let shared = lab.share_a_connection("shared");
+    stops_at(
+        &lab,
+        "shared-then-silent",
+        "silent",
+        "timedOut",
+        "the jump host silent did not answer in time",
+    );
+    stops_at(
+        &lab,
+        "shared-then-changed",
+        "changed",
+        "hostKey",
+        "the jump host changed showed a host key that is not trusted for it",
+    );
+    let (_, report) = lab.run("shared-then-closed", "127.0.0.1");
+    let report = report.expect("a refusal is reported");
+    assert_eq!(report["code"], "hmux_ssh_jump_host_unclear");
+    assert!(report.get("jumpHost").is_none(), "{report}");
+    let message = report["message"].as_str().unwrap();
+    assert!(
+        message.contains("ProxyJump shared,closed") && message.contains("which one can't be told"),
+        "{message}"
+    );
+    drop(shared);
+    assert_eq!(lab.logins(), 1, "the hop logged in by itself");
+}
+
+/// A person can be logged in to a jump host that asks for more than a key, and
+/// keep that connection open. The route finds it by the path their own `ssh`
+/// gave it, which names the hop before it.
+#[test]
+fn a_hop_behind_another_rides_on_the_connection_the_person_has_open() {
+    let lab = RouteLab::start();
+    let shared = lab.share_a_connection("shared-inner");
+    let opened = lab.await_logins(2);
+    assert_eq!(opened, 2, "the jump host, and the one behind it");
+    for (count, alias) in ["nested-shared", "listed-shared"].iter().enumerate() {
+        let (output, report) = lab.run(alias, "127.0.0.1");
+        assert!(routed(&output), "{alias}: {output:?}");
+        assert!(report.is_none(), "{alias}");
+        // Only the endpoint is logged in to.
+        assert_eq!(lab.await_logins(opened + count + 1), opened + count + 1);
+    }
+    drop(shared);
+}
+
+#[test]
+fn a_server_nothing_answers_at_is_not_a_jump_host_that_failed() {
+    let lab = RouteLab::start();
+    let (output, report) = lab.run("server-closed", "127.0.0.1");
+    assert!(!output.status.success());
+    let report = report.expect("a refusal is reported");
+    assert_eq!(report["code"], "hmux_ssh_unreachable");
+    assert!(report.get("jumpHost").is_none(), "{report}");
+    let message = report["message"].as_str().unwrap();
+    assert!(message.contains("the connection was refused"), "{message}");
+    assert_eq!(lab.await_logins(2), 2);
 }
 
 #[test]

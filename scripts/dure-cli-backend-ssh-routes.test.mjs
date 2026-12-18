@@ -151,6 +151,21 @@ describe("the route command a profile that follows an alias runs", () => {
     }
   });
 
+  it("reads the shared reported jump hosts as the app does", () => {
+    for (const { name, jumpHost, read } of routeCommands.reportedJumpHosts) {
+      const report = join(createRoot(), "route-report.json");
+      const message = "the jump host did not answer";
+      writeFileSync(
+        report,
+        JSON.stringify({ schemaVersion: 1, code: "hmux_ssh_jump_host_failed", message, jumpHost }),
+        { mode: 0o600 },
+      );
+      const refusal = readRouteRefusal(report);
+      expect(refusal.details.jumpHost ?? null, name).toEqual(read);
+      expect(refusal.message, name).toContain(message);
+    }
+  });
+
   it("reads a report once, owner-only, bounded and never through a link", () => {
     const root = createRoot();
     const report = join(root, "route-report.json");
@@ -260,6 +275,9 @@ describe("an SSH backend profile that follows its alias", () => {
     expect(dial.some((argument) => argument.startsWith("HostKeyAlias="))).toBe(false);
     expect(dial.join(" ")).toContain("-p 2222 -l dure");
     expect(dial[dial.indexOf("--") + 1]).toBe("192.0.2.1");
+    // A route gets a second to say where it stopped before ssh gives up.
+    const seconds = Math.ceil(profile.transport.connectTimeoutMs / 1_000) + 1;
+    expect(dial).toContain(`ConnectTimeout=${seconds}`);
     expect(runner.calls).toHaveLength(2);
 
     // What it dialled and how ssh ended, never ssh's own output.

@@ -94,6 +94,20 @@ describe("observeDureBackendRelease", () => {
 		}
 	});
 
+	it("names the jump host that stopped the way to it", async () => {
+		const jumpHost = { name: "bastion-2", failure: "refused" };
+		const invoke = vi.fn(async () => {
+			throw {
+				code: "backend_transport_ssh_route_failed",
+				message: "the connection to the jump host bastion-2 was refused",
+				details: { routeCode: "hmux_ssh_jump_host_failed", jumpHost },
+			};
+		});
+		await expect(observeDureBackendRelease(authority, invoke)).resolves.toEqual(
+			{ state: "unreachable", jumpHost },
+		);
+	});
+
 	it("reads a backend another generation replaced as replaced", async () => {
 		const invoke = vi.fn(async () => {
 			throw {
