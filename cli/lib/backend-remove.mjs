@@ -27,7 +27,7 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 
 const MESSAGES = Object.freeze({
   backend_remove_ssh_failed:
-    "that server can't be reached, so nothing there can be removed. Its backend and agents keep running",
+    "that server can't be reached, so nothing there was removed or changed",
   backend_remove_host_unreadable:
     "what Dure has on that server couldn't be read whole, so nothing can be planned. Try again",
   backend_remove_host_unsupported: "only a Linux server's backend can be removed this way",
