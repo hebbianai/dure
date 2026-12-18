@@ -85,7 +85,7 @@ pub struct HubState {
     /// them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
-    host_turns: super::host_hub::HostTurns,
+    pub(super) host_turns: super::host_hub::HostTurns,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -643,6 +643,16 @@ impl PhoneHost for InAppHub<'_> {
         self.registry()?
             .list(origin.as_deref())
             .map_err(|error| error.to_string())
+    }
+
+    /// Also while the hub is off: its phones know this computer by it.
+    async fn certificate(&self) -> Result<Option<String>, String> {
+        use dure_phone_hub::identity::{load_certificate, IdentityError};
+        match load_certificate(&hub_root(self.app)?) {
+            Ok(certificate) => Ok(Some(certificate.fingerprint())),
+            Err(IdentityError::Missing(_)) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn alert(
@@ -1397,11 +1407,14 @@ pub async fn hub_tell_host_alert_choices(
     profile_id: String,
     choices: super::host_hub::AlertChoices,
 ) -> Result<(), String> {
-    let hub = super::host_hub::HostHub::on(&app, &profile_id);
-    app.state::<HubState>()
-        .host_turns
-        .take(&profile_id, hub.follow(&choices))
+    let hub = &super::host_hub::HostHub::on(&app, &profile_id);
+    let turns = &app.state::<HubState>().host_turns;
+    turns.note(&profile_id, choices);
+    turns
+        .take(&profile_id, |latest| async move { hub.follow(&latest).await })
         .await
+        .transpose()
+        .map(drop)
         .map_err(|error| error.wire_code().to_owned())
 }
 
@@ -1734,7 +1747,7 @@ const MAX_SERVER_NAME: usize = 64;
 /// without the characters the notice rules refuse (controls, and those nobody
 /// sees or that reorder text), cut to 64 code points. None when nothing is
 /// left.
-fn shown_server_name(name: &str) -> Option<String> {
+pub(super) fn shown_server_name(name: &str) -> Option<String> {
     let line = name.split(['\n', '\r']).next().unwrap_or_default();
     let kept: String = line
         .chars()

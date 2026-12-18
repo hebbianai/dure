@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use dure_backend_client::{PersistentConnection, RuntimeConfig, selected_profile};
+use dure_backend_client::{PersistentConnection, RuntimeConfig, pinned_keys_of, selected_profile};
 use serde_json::{Value, json};
 use sshd::{Machine, current_username, keygen};
 
@@ -686,6 +686,55 @@ fn the_pinned_host_key_decides_also_for_a_key_replaced_at_the_last_moment() {
     }
     assert!(lab.machine.logins().contains("Accepted publickey"));
     assert_eq!(lab.other_machine.logins(), "", "nothing logs in there");
+}
+
+/// An address that changed hands leaves both machines' keys filed under its
+/// name, and a usual connection takes either. One held to a key is answered
+/// only by the machine that holds that key, so whoever says which machine it
+/// reached never names the other.
+#[test]
+fn a_connection_held_to_one_pinned_key_reaches_only_its_machine() {
+    let lab = Lab::start();
+    for (id, machine, other) in [
+        ("first", &lab.machine, &lab.other_machine),
+        ("second", &lab.other_machine, &lab.machine),
+    ] {
+        let both = format!(
+            "{}\n[127.0.0.1]:{} {}",
+            other.host_key, machine.port, machine.host_key
+        );
+        let root = lab.direct_home(id, machine, &both);
+        let config = RuntimeConfig::default();
+        let selected = selected_profile(&root, &config, Some(id)).unwrap();
+        assert_eq!(lab.exchange(&root, id).as_deref(), Ok(BACKEND_ANSWER));
+
+        let keys = pinned_keys_of(&selected).unwrap();
+        assert_eq!(keys.len(), 2, "{id}");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for key in keys {
+            let answer = runtime.block_on(async {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                let mut connection =
+                    PersistentConnection::connect_pinned_to(&selected, &config, deadline, &key)
+                        .await
+                        .unwrap();
+                let answer = request(&mut connection).await;
+                connection.close().await;
+                answer
+            });
+            let held = format!("{} {}", key.key_type, key.blob);
+            let expected = if held == machine.host_key {
+                Ok(BACKEND_ANSWER)
+            } else {
+                assert_eq!(held, other.host_key);
+                Err("backend_transport_ssh_failed")
+            };
+            assert_eq!(answer.as_deref().map_err(String::as_str), expected, "{id}");
+        }
+    }
 }
 
 /// The desktop app ends without dropping its connections: it removes their

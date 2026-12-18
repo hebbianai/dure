@@ -72,6 +72,8 @@ pub(super) trait PhoneHost: Send + Sync {
     /// for it; `false` when there was neither.
     fn revoke(&self, device_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<PairedDevice>, String>> + Send;
+    /// The certificate its phones pin, by fingerprint. None while it has none.
+    fn certificate(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
     /// Alert the phones, but those in `told_by_host`, by device id.
     fn alert(
         &self,
@@ -315,6 +317,15 @@ pub(super) async fn revoke_device(
     })
 }
 
+/// The certificate of the hub that serves this app's phones: who a phone says
+/// it is here when it redeems a Host's code (#2247). None while there is none.
+pub(super) async fn certificate(
+    hubs: &impl Hubs,
+    route: Route,
+) -> Result<Option<String>, String> {
+    on_route!(hubs, route, |host| PhoneHost::certificate(host).await)
+}
+
 /// The push service the serving hub's alerts go to, for Settings.
 pub(super) async fn push_service_in_use(
     hubs: &impl Hubs,
@@ -524,23 +535,68 @@ async fn remove_abandoned(host: &impl PhoneHost, invites: &impl SshInvites) {
 }
 
 async fn registered(host: &impl PhoneHost) -> Result<RelayStatus, String> {
-    let deadline = tokio::time::Instant::now() + RELAY_REGISTRATION_TIMEOUT;
+    registered_by(RELAY_STATUS_POLL_INTERVAL, LastFailure::IsNew, || {
+        host.relay()
+    })
+    .await
+}
+
+/// What a relay link's last failure means to whoever waits for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LastFailure {
+    /// The link was started for this, so it failed now.
+    IsNew,
+    /// A link that ran already tries again by itself, and keeps saying why it
+    /// failed before. That counts only when the time is up.
+    MayBeOld,
+}
+
+/// Wait until the hub whose relay link `relay` reads has registered, reading
+/// it again after each `pause`.
+pub(super) async fn registered_by<F, E>(
+    pause: Duration,
+    last_failure: LastFailure,
+    relay: impl Fn() -> F,
+) -> Result<RelayStatus, E>
+where
+    F: Future<Output = Result<RelayStatus, E>>,
+    E: From<String>,
+{
+    registered_within(RELAY_REGISTRATION_TIMEOUT, pause, last_failure, relay).await
+}
+
+async fn registered_within<F, E>(
+    limit: Duration,
+    pause: Duration,
+    last_failure: LastFailure,
+    relay: impl Fn() -> F,
+) -> Result<RelayStatus, E>
+where
+    F: Future<Output = Result<RelayStatus, E>>,
+    E: From<String>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
     loop {
-        let relay = host.relay().await?;
+        let relay = relay().await?;
         if relay.registered {
             return Ok(relay);
         }
+        let late = tokio::time::Instant::now() >= deadline;
         if let Some(detail) = relay.detail.as_deref() {
-            return Err(format!("Could not register with the relay: {detail}"));
+            if late || last_failure == LastFailure::IsNew {
+                return Err(format!("Could not register with the relay: {detail}").into());
+            }
         }
-        if tokio::time::Instant::now() >= deadline {
+        if late {
             return Err(
-                "Relay registration timed out. Check the network and try again".to_string(),
+                "Relay registration timed out. Check the network and try again"
+                    .to_string()
+                    .into(),
             );
         }
         // ponytail: one pairing action waits on one relay; add a notification
         // channel only if concurrent pairing becomes a measured requirement.
-        tokio::time::sleep(RELAY_STATUS_POLL_INTERVAL).await;
+        tokio::time::sleep(pause).await;
     }
 }
 
@@ -641,6 +697,12 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
 
     async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
         BackendHub::devices(self)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    async fn certificate(&self) -> Result<Option<String>, String> {
+        BackendHub::certificate(self)
             .await
             .map_err(|error| error.to_string())
     }
