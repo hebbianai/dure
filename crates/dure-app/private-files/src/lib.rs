@@ -15,6 +15,9 @@
 //! start-time pass ([`tighten`]) removes partial files a writer that stopped
 //! left behind.
 //!
+//! [`LeftFolders`] removes the temporary folders another writer left the same
+//! way: the backend client's, which hold what one `ssh` is started with.
+//!
 //! # Who uses it
 //!
 //! - The desktop app (`src-tauri/src/dropped_files.rs`): a paste or drop
@@ -35,6 +38,8 @@
 
 #[cfg(unix)]
 mod account_folder;
+#[cfg(unix)]
+mod left_folders;
 pub mod names;
 #[cfg(unix)]
 mod open_under;
@@ -52,6 +57,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 pub use account_folder::is_this_accounts_folder;
+#[cfg(unix)]
+pub use left_folders::LeftFolders;
 pub use names::{
     MAX_FILE_NAME_BYTES, MAX_STORED_NAME_BYTES, check_file_name, check_file_names, safe_file_name,
     stored_file_name,

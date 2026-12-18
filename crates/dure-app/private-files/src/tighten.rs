@@ -188,7 +188,7 @@ fn clear_open_bits(fd: RawFd, status: &libc::stat, changed: &mut usize, failed: 
     }
 }
 
-fn status_of(fd: RawFd) -> Option<libc::stat> {
+pub(crate) fn status_of(fd: RawFd) -> Option<libc::stat> {
     // SAFETY: an all-zero `stat` is valid for the call to fill.
     let mut status: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: `fd` is an open descriptor and `status` a valid out-pointer.
@@ -196,10 +196,10 @@ fn status_of(fd: RawFd) -> Option<libc::stat> {
 }
 
 /// The names in an open folder, read through a descriptor of their own.
-struct Entries(*mut libc::DIR);
+pub(crate) struct Entries(*mut libc::DIR);
 
 impl Entries {
-    fn open(folder: &OwnedFd) -> Option<Self> {
+    pub(crate) fn open(folder: &OwnedFd) -> Option<Self> {
         // SAFETY: `folder` is an open descriptor; the copy is owned by the
         // listing, and closed with it (or here when the listing fails).
         let copy = unsafe { libc::fcntl(folder.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
