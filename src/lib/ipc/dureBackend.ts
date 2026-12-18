@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "@/lib/i18n";
 import { dureBackendAnswers } from "@/lib/ipc/dureBackendAnswers";
-import { detailsWithoutJumpHost } from "@/lib/ipc/dureBackendJumpHost";
+import {
+	detailsWithoutJumpHost,
+	failedJumpHostIn,
+} from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type DureBackendRouteAuthorityV1,
 	exactDureBackendRoute,
@@ -145,8 +148,10 @@ export type DureRequestFailureV1 =
 	| { kind: "contract" }
 	| { kind: "authority_changed" };
 
+/** An error is stored, logged and sent in a crash report, so one whose route
+ * stopped on the way names no jump host, neither in `message` nor in `details`:
+ * `failedJumpHostOf` does, for Settings → Backends (#2458). */
 export class DureBackendRequestError extends Error {
-	/** Without the jump host that stopped the route: `failedJumpHostOf`. */
 	readonly details?: Record<string, unknown>;
 
 	constructor(
@@ -155,7 +160,11 @@ export class DureBackendRequestError extends Error {
 		readonly failure: DureRequestFailureV1,
 		details?: Record<string, unknown>,
 	) {
-		super(message);
+		super(
+			failedJumpHostIn(details)
+				? t("ipc.dureBackend.stoppedOnTheWay")
+				: message,
+		);
 		this.name = "DureBackendRequestError";
 		this.details = detailsWithoutJumpHost(this, details);
 	}

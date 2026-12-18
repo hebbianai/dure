@@ -57,16 +57,23 @@ const UNCLEAR_ROUTE_CODE = "hmux_ssh_route_unclear";
  * SSH config are only for the screen that asks here. */
 const stoppedAt = new WeakMap<object, FailedJumpHost>();
 
+/** The jump host a transport error's `details` tell of, if its route stopped on
+ * the way. */
+export function failedJumpHostIn(
+	details: Record<string, unknown> | undefined,
+): FailedJumpHost | undefined {
+	return details?.routeCode === UNCLEAR_ROUTE_CODE
+		? { failure: "unclear" }
+		: parseFailedJumpHost(details?.jumpHost);
+}
+
 /** Keeps the jump host `details` tell of for `error`, and returns them without
  * it. */
 export function detailsWithoutJumpHost(
 	error: object,
 	details: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
-	const jumpHost: FailedJumpHost | undefined =
-		details?.routeCode === UNCLEAR_ROUTE_CODE
-			? { failure: "unclear" }
-			: parseFailedJumpHost(details?.jumpHost);
+	const jumpHost = failedJumpHostIn(details);
 	if (jumpHost) stoppedAt.set(error, jumpHost);
 	if (!details || !("jumpHost" in details)) return details;
 	const { jumpHost: _, ...rest } = details;

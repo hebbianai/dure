@@ -4,6 +4,10 @@ import {
 	failedJumpHostOf,
 	parseFailedJumpHost,
 } from "@/lib/ipc/dureBackendJumpHost";
+import {
+	buildErrorReportBundle,
+	createErrorIncident,
+} from "@/lib/platform/errorIncident";
 import { classifyWebviewDiagnostic } from "@/lib/platform/webviewDiagnostics";
 
 describe("parseFailedJumpHost", () => {
@@ -39,7 +43,7 @@ describe("a failed request", () => {
 	const failed = (details?: Record<string, unknown>) =>
 		new DureBackendRequestError(
 			"backend_transport_ssh_route_failed",
-			"The backend can't be reached",
+			`the connection to the jump host ${NAME} was refused`,
 			{ kind: "transport" },
 			details,
 		);
@@ -49,20 +53,23 @@ describe("a failed request", () => {
 		const error = failed({ routeCode: "hmux_ssh_jump_host_failed", jumpHost });
 
 		expect(failedJumpHostOf(error)).toEqual(jumpHost);
-		// What is stored, sent to another window or logged of it.
 		expect(error.details).toEqual({ routeCode: "hmux_ssh_jump_host_failed" });
-		expect(JSON.stringify({ ...error })).not.toContain(NAME);
-		expect(
-			JSON.stringify(
-				classifyWebviewDiagnostic("error", "console", ["request failed", error]),
+		const elsewhere = {
+			stored: { ...error, message: error.message },
+			logged: classifyWebviewDiagnostic("error", "console", [error]),
+			inACrashReport: buildErrorReportBundle(
+				createErrorIncident({ boundary: "app", surface: "main", error }),
 			),
-		).not.toContain(NAME);
+		};
+		for (const [where, told] of Object.entries(elsewhere))
+			expect(JSON.stringify(told), where).not.toContain(NAME);
 	});
 
 	it("tells that it stopped on the way where nothing proves at which machine", () => {
-		const unclear = failedJumpHostOf(
-			failed({ routeCode: "hmux_ssh_route_unclear" }),
-		);
+		const error = failed({ routeCode: "hmux_ssh_route_unclear" });
+		// Hmux's sentence lists the route's jump hosts.
+		expect(error.message).not.toContain(NAME);
+		const unclear = failedJumpHostOf(error);
 		expect(unclear).toEqual({ failure: "unclear" });
 		// Another window gets it the same way.
 		expect(parseFailedJumpHost(unclear)).toEqual(unclear);
@@ -71,6 +78,7 @@ describe("a failed request", () => {
 	it("keeps every other detail as it is", () => {
 		for (const details of [undefined, {}, { capability: "agent_manager.v1" }]) {
 			const error = failed(details);
+			expect(error.message).toContain("was refused");
 			expect(error.details).toBe(details);
 			expect(failedJumpHostOf(error)).toBeUndefined();
 		}
