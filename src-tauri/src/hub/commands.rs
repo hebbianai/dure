@@ -33,7 +33,7 @@ use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
 use dure_phone_hub::listener;
 use dure_phone_hub::pairing::OfferGrant;
-use dure_phone_hub::pairing_codes::{PairingCodes, Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::pairing_codes::{PairingCodes, Whom, Withdrawal, CODE_LIFETIME};
 use dure_phone_hub::push::{PushService, ServiceInUse};
 use dure_phone_hub::relay_dial;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
@@ -677,8 +677,9 @@ impl PhoneHost for InAppHub<'_> {
         let revoked = self
             .state()
             .codes
-            .revoke(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())?;
+            .revoke(self.registry()?.as_ref(), Whom::One(device_id))
+            .map_err(|error| error.to_string())?
+            .any();
         if revoked {
             self.state().server.disconnect_device(device_id);
             self.state().relay.disconnect_device(device_id);
