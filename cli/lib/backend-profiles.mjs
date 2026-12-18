@@ -8,7 +8,7 @@ import {
   readSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
@@ -518,6 +518,16 @@ export function resolveBackendProfilesPath({
     return join(override, BACKEND_PROFILES_FILE);
   }
   return join(homeDirectory, ".dure", BACKEND_PROFILES_FILE);
+}
+
+/** The Dure home this CLI acts on: where its profile catalog is. */
+export function appHome(environment = process.env) {
+  return dirname(
+    resolveBackendProfilesPath({
+      environment,
+      homeDirectory: environment.HOME || homedir(),
+    }),
+  );
 }
 
 function sameFileSnapshot(left, right) {
