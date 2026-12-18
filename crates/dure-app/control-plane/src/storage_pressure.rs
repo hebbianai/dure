@@ -225,8 +225,8 @@ pub(crate) fn warning_message(
     }
     body.push_str(&format!(
         " Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n\
-         - `dure storage` shows which worktrees hold the build output.\n\
-         - `dure storage reclaim --yes` removes the finished worktrees Dure created; branches and commits are kept.\n\n\
+         - `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
+         - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
          This is the only warning until free space has recovered {} above its lowest point for an hour, or for 24 hours.",
         gib(line),
     ));
@@ -490,8 +490,8 @@ mod tests {
             "Free space on the volume holding Dure, Tools is **65.0 GiB of 1000.0 GiB**. \
              It is falling about 15.0 GiB an hour, which reaches the 20.0 GiB line in about 3.0 hours. \
              Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n\
-             - `dure storage` shows which worktrees hold the build output.\n\
-             - `dure storage reclaim --yes` removes the finished worktrees Dure created; branches and commits are kept.\n\n\
+             - `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
+             - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
              This is the only warning until free space has recovered 20.0 GiB above its lowest point for an hour, or for 24 hours."
         );
         let (title, body) = warning_message(&volume(12), Some(15 * GIB), &names[..1]);

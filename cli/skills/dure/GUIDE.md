@@ -91,7 +91,7 @@ build output before anyone deletes anything:
 ```sh
 dure storage                       # free space, then build output per worktree, largest first
 dure storage --project ID --all    # every worktree of one registered project
-dure storage reclaim               # finished worktrees Dure created that can go
+dure storage reclaim               # list finished worktrees Dure created; removes nothing
 dure storage reclaim --yes         # remove them; branches and commits are kept
 ```
 
@@ -102,8 +102,12 @@ has not locked it, and its commits are on a branch; `merged` marks one whose
 branch is already on the default branch. `reclaim --yes` checks each worktree
 again and removes it with `git worktree remove`; a worktree that changed in
 between is kept and named. Worktrees Dure did not create are listed but never
-removed. Measuring reads every build-output folder, so it takes a while on a
-busy host; `--json` returns the backend's full answer.
+removed. `--json` returns the backend's full answer.
+
+Measuring reads every build-output folder, so on a large host give the command
+up to 3 minutes. When the time runs out it shows what it measured and prints the
+command that measures each remaining project alone; `--json` lists what is left
+under `unmeasured`. `dure projects list` shows the IDs `--project` takes.
 
 When a volume holding registered projects runs low, or its free space falls
 fast, the backend sends one Message per episode to the lead of each live Run

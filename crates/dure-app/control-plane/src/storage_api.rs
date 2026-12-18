@@ -4,7 +4,9 @@
 //! Both operations reuse `dure-git-checkout`'s inspection and reclaim, the
 //! same owner the desktop's Settings → Storage calls. Nothing is measured until
 //! asked; one inspection walks at a time, at background priority, and stops
-//! when its request is dropped. A removal re-checks every worktree, keeps one
+//! when its request is dropped: at the response deadline, or once its client
+//! has gone. A client that names a time limit gets what was measured by then,
+//! with the checkouts left over (#2372). A removal re-checks every worktree, keeps one
 //! that holds another checkout or a registered project, and runs plain
 //! `git worktree remove`, so branches and commits are kept. A worktree in use
 //! says which Agents hold it, so a person knows whom to remove (#2424).
@@ -13,13 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dure_app::{GitCheckoutRegistrationV1, OperationIdV1};
 use dure_git_checkout::{
-    GitCheckoutInstanceError, GitCheckoutInstanceV1, git_repository_identity,
-    inspect_checkout_storage, read_git_checkout_claims, read_working_directory_claims,
-    reclaim_checkout,
+    GitCheckoutInstanceError, GitCheckoutInstanceV1, git_repository_identity, list_checkouts,
+    read_git_checkout_claims, read_working_directory_claims, reclaim_checkout,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,7 +47,7 @@ const WALK_WAIT: Duration = Duration::from_secs(2);
 /// Agents named for one worktree; `more` counts the other holders.
 const MAX_HOLDERS: usize = 8;
 
-/// Stops the walk once its request is dropped, as on its response deadline.
+/// Stops the walk once its request is dropped.
 struct CancelOnDrop(Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
@@ -61,6 +62,12 @@ struct Inspect {
     schema_version: u16,
     #[serde(default)]
     project_id: Option<String>,
+    /// Stop measuring after this long and answer with what there is, each
+    /// checkout left over named under `unmeasured`. A client that sends it
+    /// (`storage.time_limit.v1`) says so to its person; without it the
+    /// inspection is whole or fails at the response deadline.
+    #[serde(default)]
+    time_limit_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -113,23 +120,28 @@ fn by_repository<T>(
         .collect()
 }
 
+/// Every repository is listed before the first is measured, so a walk that
+/// `stopped` ends still names every checkout.
 fn inspect_repositories(
     projects: Vec<(ProjectProjection, PathBuf)>,
     protected_roots: &[PathBuf],
-    cancel: &AtomicBool,
+    stopped: impl Fn() -> bool + Sync,
 ) -> Vec<Value> {
-    by_repository(projects, |root| git_repository_identity(root).ok())
+    let listed: Vec<_> = by_repository(projects, |root| git_repository_identity(root).ok())
         .into_iter()
-        .take_while(|_| !cancel.load(Ordering::Relaxed))
-        .map(
-            |(members, root)| match inspect_checkout_storage(&root, protected_roots, cancel) {
-                Ok(storage) => json!({ "projects": members, "storage": storage }),
-                Err(error) => json!({
-                    "projects": members,
-                    "error": { "code": error.code, "message": error.message },
-                }),
-            },
-        )
+        .map(|(members, root)| (members, list_checkouts(&root, protected_roots)))
+        .collect();
+    listed
+        .into_iter()
+        .map(|(members, listing)| match listing {
+            Ok(listing) => {
+                json!({ "projects": members, "storage": listing.measure(&stopped) })
+            }
+            Err(error) => json!({
+                "projects": members,
+                "error": { "code": error.code, "message": error.message },
+            }),
+        })
         .collect()
 }
 
@@ -153,6 +165,9 @@ fn registered(
 async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDispatchError> {
     let request: Inspect = parse(body)?;
     supported(request.schema_version)?;
+    let ends = request
+        .time_limit_ms
+        .and_then(|limit| Instant::now().checked_add(Duration::from_millis(limit)));
     let catalog = projects_catalog(state).await?;
     let projects = match request.project_id.as_deref() {
         None => catalog.projects().collect(),
@@ -173,7 +188,9 @@ async fn inspect(state: &ServiceState, body: &Value) -> Result<Value, BackendDis
     // request was dropped keeps the next one waiting.
     let mut repositories = tokio::task::spawn_blocking(move || {
         let _walk = walk;
-        inspect_repositories(located, &protected, &cancel)
+        inspect_repositories(located, &protected, || {
+            cancel.load(Ordering::Relaxed) || ends.is_some_and(|ends| Instant::now() >= ends)
+        })
     })
     .await
     .map_err(|_| "storage_inspection_failed")?;

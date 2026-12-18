@@ -4673,10 +4673,13 @@ fn execution_result(
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        RequestExecutionOutcome::ResponseDeadlineExceeded => Err(BackendDispatchError::retry_same(
-            "backend_request_deadline_exceeded",
-            "backend request deadline exceeded",
-        )),
+        // A client that has gone reads no answer; this one is for the record.
+        RequestExecutionOutcome::ResponseDeadlineExceeded | RequestExecutionOutcome::ClientGone => {
+            Err(BackendDispatchError::retry_same(
+                "backend_request_deadline_exceeded",
+                "backend request deadline exceeded",
+            ))
+        }
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",
@@ -4774,8 +4777,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                             WORKFLOW_REQUEST_DEADLINE,
                         );
                         let dispatch_state = Arc::clone(&state);
+                        let gone = request_execution::client_gone(reader.get_ref());
                         execution_result(
-                            request_execution::execute(policy, permit, async move {
+                            request_execution::execute(policy, permit, gone, async move {
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
                             .await,

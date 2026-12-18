@@ -57,8 +57,33 @@ const inspected = {
   ],
 };
 
-function backend(result = inspected) {
-  const profile = { id: "local" };
+/** What a backend answers when the time ran out: the first project measured but
+ * for two worktrees, the second not reached. */
+function cutOff() {
+  const result = structuredClone(inspected);
+  const [app] = result.repositories;
+  app.storage.checkouts.splice(3);
+  app.storage.unmeasured = [
+    { path: "/work/app/.worktrees/large", branch: "large", main: false, buildOutputAtLeastBytes: 118 * GIB },
+    { path: "/work/app/.worktrees/waiting", branch: "waiting", main: false, buildOutputAtLeastBytes: 0 },
+  ];
+  result.repositories[1] = {
+    projects: [{ id: "tools", displayName: "Tools", rootId: "root_c", repositoryId: "repo_c" }],
+    storage: {
+      repositoryPath: "/work/tools",
+      volume,
+      checkouts: [],
+      unmeasured: [
+        { path: "/work/tools", branch: "main", main: true, buildOutputAtLeastBytes: 0 },
+        { path: "/work/tools/.worktrees/fix", branch: "fix", main: false, buildOutputAtLeastBytes: 0 },
+      ],
+    },
+  };
+  return result;
+}
+
+function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1"], deadlineMs = 185_000 } = {}) {
+  const profile = { id: "local", deadlineMs, expected: { capabilities } };
   const transportOptions = { resolveSshReferences: () => [] };
   const requests = [];
   const requestBackend = vi.fn(async (_profile, request) => {
@@ -117,7 +142,7 @@ describe("dure storage", () => {
     expect(() => parseStorageCommand(["prune"])).toThrow(/Unknown argument prune/u);
   });
 
-  it("asks the selected backend once with the long storage deadline", async () => {
+  it("asks the selected backend once, to answer within the long storage deadline", async () => {
     const fake = backend();
     const { status } = await run(["--project", "app", "--backend", "local"], fake);
     expect(status).toBe(0);
@@ -126,11 +151,80 @@ describe("dure storage", () => {
       fake.profile,
       {
         operation: "storage.inspect",
-        body: { schemaVersion: 1, projectId: "app" },
-        requiredCapabilities: ["storage.v1"],
+        body: { schemaVersion: 1, projectId: "app", timeLimitMs: 150_000 },
+        requiredCapabilities: ["storage.v1", "storage.time_limit.v1"],
       },
       { ...fake.transportOptions, deadlineMs: 180_000, maxResponseBytes: 2 * 1024 * 1024 },
     );
+  });
+
+  it("asks an older backend for everything and leaves a short profile time to answer", async () => {
+    const older = backend(inspected, { capabilities: ["storage.v1"] });
+    await run([], older);
+    expect(older.requests).toEqual([
+      { operation: "storage.inspect", body: { schemaVersion: 1 }, requiredCapabilities: ["storage.v1"] },
+    ]);
+    const short = backend(inspected, { deadlineMs: 10_000 });
+    await run([], short);
+    expect(short.requests[0].body.timeLimitMs).toBe(5_000);
+  });
+
+  it("shows what was measured when the time ran out, and how to measure the rest", async () => {
+    expect((await run([], backend(cutOff()))).text).toBe(
+      [
+        "Free space   40.0 GiB free of 400.0 GiB (10%)",
+        "Not complete: time ran out after 150 seconds. A size with ≥ is what was read by then.",
+        "",
+        "App, App docs",
+        "  /work/app",
+        "  Build output at least 168.0 GiB; 2 of 5 checkouts not measured in time",
+        "    ≥118.0 GiB  .worktrees/large    not measured in full",
+        "      30.0 GiB  .worktrees/shipped  reclaimable · merged",
+        "      12.0 GiB  .worktrees/running  in use",
+        "       8.0 GiB  (main checkout)",
+        "  Reclaimable 1 worktree, 31.0 GiB",
+        "  Measure it alone: dure storage --project app --backend local",
+        "",
+        "Tools",
+        "  /work/tools",
+        "  Build output unknown; 2 of 2 checkouts not measured in time",
+        "  Measure it alone: dure storage --project tools --backend local",
+        "",
+        "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)",
+      ].join("\n"),
+    );
+    const all = (await run(["--all"], backend(cutOff()))).text;
+    expect(all).toContain("\n                .worktrees/waiting  not measured\n");
+  });
+
+  it("offers no narrower command when one project was measured alone", async () => {
+    const one = cutOff();
+    one.repositories.pop();
+    const { text } = await run(["--project", "app"], backend(one));
+    expect(text).toContain("2 of 5 checkouts not measured in time");
+    expect(text).not.toContain("Measure it alone");
+  });
+
+  it("says how long a slow measurement may take, on stderr and not with --json", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const [args, errors] of [
+        [[], "Measuring build output. This can take up to 150 seconds on a large host."],
+        [["--json"], ""],
+      ]) {
+        const fake = backend();
+        fake.requestBackend.mockImplementation(
+          () => new Promise((resolve) => setTimeout(() => resolve({ result: inspected }), 20_000)),
+        );
+        const running = run(args, fake);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect((await running).errors).toBe(errors);
+      }
+      expect((await run([])).errors).toBe("");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows free space and the largest build output first, with each worktree's state", async () => {
@@ -212,7 +306,7 @@ describe("dure storage", () => {
     expect((await run([], backend(held))).text).toContain("remove it with dure remove agent-lead --backend local");
     // A backend chosen another way than --backend, such as DURE_BACKEND_PROFILE.
     const build = backend(held);
-    build.resolveBackend = vi.fn(async () => ({ profile: { id: "build" }, transportOptions: build.transportOptions }));
+    build.resolveBackend = vi.fn(async () => ({ profile: { ...build.profile, id: "build" }, transportOptions: build.transportOptions }));
     expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
@@ -244,6 +338,33 @@ describe("dure storage reclaim", () => {
         "Remove them with dure storage reclaim --yes. Branches and commits are kept.",
       ].join("\n"),
     );
+  });
+
+  it("names the worktrees the time ran out for, since more may be reclaimable", async () => {
+    const unchecked = [
+      "",
+      "Not checked, because time ran out:",
+      "  2 worktrees of App, App docs: dure storage reclaim --project app --backend local",
+      "  1 worktree of Tools: dure storage reclaim --project tools --backend local",
+    ];
+    expect((await run(["reclaim"], backend(cutOff()))).text.split("\n").slice(-4)).toEqual(unchecked);
+    expect((await run(["reclaim", "--yes"], backend(cutOff()))).text).toBe(
+      [
+        "Removing 1 worktree, one at a time:",
+        "  removed .worktrees/shipped (31.0 GiB)",
+        "Removed 1 worktree, freed 31.0 GiB",
+        ...unchecked,
+      ].join("\n"),
+    );
+    const left = [
+      { projectId: "app", path: "/work/app/.worktrees/large", branch: "large" },
+      { projectId: "app", path: "/work/app/.worktrees/waiting", branch: "waiting" },
+      { projectId: "tools", path: "/work/tools/.worktrees/fix", branch: "fix" },
+    ];
+    for (const args of [["reclaim", "--json"], ["reclaim", "--yes", "--json"]]) {
+      expect(JSON.parse((await run(args, backend(cutOff()))).text).unchecked).toEqual(left);
+      expect(JSON.parse((await run(args)).text)).not.toHaveProperty("unchecked");
+    }
   });
 
   it("removes them one request at a time and reports each as it returns", async () => {
@@ -396,8 +517,24 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.",
+      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID; dure projects list shows the IDs.",
     );
+  });
+
+  it("suggests one project when measuring them all outlasts the deadline", async () => {
+    for (const failure of [
+      new BackendTransportError("backend_transport_timeout"),
+      new BackendTransportError("backend_transport_remote_error", {
+        details: { code: "backend_request_deadline_exceeded", disposition: "retry_same" },
+      }),
+    ]) {
+      const fake = backend();
+      fake.requestBackend.mockRejectedValue(failure);
+      expect((await run([], fake)).errors).toBe(
+        "Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.",
+      );
+      expect((await run(["--project", "app"], fake)).errors).toMatch(/^Could not measure storage: /u);
+    }
   });
 
   it("tells an older backend to update and activate", async () => {

@@ -5,9 +5,17 @@ import {
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
+/** The backend takes `timeLimitMs`: it answers by then with what it measured
+ * and names the checkouts left over. */
+const TIME_LIMIT_CAPABILITY = "storage.time_limit.v1";
 /** Measuring every checkout reads every file of its build output; the backend
  * allows these requests its long response deadline. */
 const STORAGE_DEADLINE_MS = 180_000;
+/** Kept back from that deadline for the answer: a walk that stops first ends
+ * the Git checks it is in. */
+const ANSWER_RESERVE_MS = 30_000;
+/** A measurement this long says how long it may still take. */
+const SLOW_NOTICE_MS = 3_000;
 /** A host with hundreds of worktrees answers with more than the default
  * 256 KiB; the backend caps its own responses here too. */
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -21,8 +29,13 @@ const STORAGE_HELP = `dure storage — free space and build output on the backen
 dure storage shows the free space of the volumes holding the backend's
 registered projects and, for each repository, the build output (target
 folders) of its main checkout and every linked worktree, largest first.
---all lists every worktree. Measuring reads those folders, so it can take a
-while on a large host; nothing is measured in the background.
+--all lists every worktree. --project measures one project; dure projects list
+shows the IDs. Nothing is measured in the background.
+
+Measuring reads those folders, so it can take minutes on a large host. When the
+time runs out, what was measured is shown, a size with ≥ is what was read by
+then, and the projects left over are named with the command that measures each.
+With --json those checkouts are under "unmeasured".
 
 A worktree in use names the agents that hold it and counts other holders, such as
 an open shell. A stopped agent holds its worktree until it is removed; when only
@@ -30,8 +43,9 @@ stopped agents hold one, the command that removes them is shown.
 
 A worktree Dure created for a Run is reclaimable when no session uses it, it
 has no uncommitted or untracked changes, Git has not locked it, its commits are
-on a branch, and no other worktree, clone or registered project lies inside it. "merged" means everything its branch changed is already on
-the default branch. dure storage reclaim lists the reclaimable worktrees; with
+on a branch, and no other worktree, clone or registered project lies inside it.
+"merged" means everything its branch changed is already on the default branch.
+dure storage reclaim lists the reclaimable worktrees and removes nothing; with
 --yes it removes them with git worktree remove, checking each one again first.
 Branches and commits are kept, so a worktree can be created again. Worktrees
 Dure did not create are never removed.
@@ -133,6 +147,18 @@ function checkoutState(checkout, backendId) {
   return `reclaimable · ${REASON_LABELS[checkout.reclaimReason] ?? "no session"}`;
 }
 
+/** The checkouts a measurement cut off by its time limit left over. */
+function unmeasured(repository) {
+  return repository.storage?.unmeasured ?? [];
+}
+
+/** What measures or checks one repository alone, when others took the time. */
+function aloneCommand(result, repository, command, backendId) {
+  return result.repositories.length > 1
+    ? dureCommandLine([...command, "--project", repository.projects[0].id, "--backend", backendId])
+    : null;
+}
+
 function isReclaimable(checkout) {
   return Boolean(checkout.reclaim) && checkout.reclaim.hold === null;
 }
@@ -178,7 +204,34 @@ function volumeLines(result) {
   ];
 }
 
-function repositoryLines(repository, { all, backendId }) {
+/** One line per checkout: what it holds, where it is and its state. */
+function checkoutRow(storage, checkout, backendId) {
+  return {
+    bytes: checkout.buildOutputBytes,
+    size: formatBytes(checkout.buildOutputBytes),
+    label: checkoutLabel(storage, checkout),
+    state: checkoutState(checkout, backendId),
+  };
+}
+
+function unmeasuredRow(storage, checkout) {
+  const bytes = checkout.buildOutputAtLeastBytes;
+  return {
+    bytes,
+    size: bytes > 0 ? `≥${formatBytes(bytes)}` : "",
+    label: checkoutLabel(storage, checkout),
+    state: bytes > 0 ? "not measured in full" : "not measured",
+  };
+}
+
+function buildOutputLine(building, left, count) {
+  const bytes = formatBytes(sum(building.map((row) => row.bytes)));
+  if (left === 0) return `  Build output ${bytes} in ${building.length} of ${count} checkouts`;
+  return `  Build output ${building.length > 0 ? `at least ${bytes}` : "unknown"}; ` +
+    `${left} of ${count} checkouts not measured in time`;
+}
+
+function repositoryLines(result, repository, { all, backendId }) {
   const lines = [projectNames(repository)];
   if (!repository.storage) {
     lines.push(`  Not measured: ${repository.error.message} (${repository.error.code})`);
@@ -186,25 +239,20 @@ function repositoryLines(repository, { all, backendId }) {
   }
   const { storage } = repository;
   lines.push(`  ${storage.repositoryPath}`);
-  const building = storage.checkouts.filter((checkout) => checkout.buildOutputBytes > 0);
-  lines.push(
-    `  Build output ${formatBytes(sum(building.map((checkout) => checkout.buildOutputBytes)))} ` +
-      `in ${building.length} of ${storage.checkouts.length} checkouts`,
-  );
-  const ordered = [...(all ? storage.checkouts : building)].sort(
-    (left, right) => right.buildOutputBytes - left.buildOutputBytes,
-  );
+  const left = unmeasured(repository);
+  const rows = [
+    ...storage.checkouts.map((checkout) => checkoutRow(storage, checkout, backendId)),
+    ...left.map((checkout) => unmeasuredRow(storage, checkout)),
+  ].sort((one, other) => other.bytes - one.bytes);
+  const building = rows.filter((row) => row.bytes > 0);
+  lines.push(buildOutputLine(building, left.length, rows.length));
+  const ordered = all ? rows : building;
   const shown = all ? ordered : ordered.slice(0, LARGEST_ROWS);
-  const labels = shown.map((checkout) => checkoutLabel(storage, checkout));
-  const width = Math.max(0, ...labels.map((label) => label.length));
-  shown.forEach((checkout, index) => {
-    const state = checkoutState(checkout, backendId);
-    lines.push(
-      `    ${formatBytes(checkout.buildOutputBytes).padStart(9)}  ${
-        state ? labels[index].padEnd(width) : labels[index]
-      }${state ? `  ${state}` : ""}`,
-    );
-  });
+  const sizeWidth = Math.max(9, ...shown.map((row) => row.size.length));
+  const width = Math.max(0, ...shown.map((row) => row.label.length));
+  for (const { size, label, state } of shown) {
+    lines.push(`    ${size.padStart(sizeWidth)}  ${state ? `${label.padEnd(width)}  ${state}` : label}`);
+  }
   if (ordered.length > shown.length) {
     lines.push(`    … ${ordered.length - shown.length} more with build output (--all lists every worktree)`);
   }
@@ -215,22 +263,59 @@ function repositoryLines(repository, { all, backendId }) {
         formatBytes(sum(reclaimable.map((checkout) => checkout.reclaim.sizeBytes ?? 0))),
     );
   }
+  const alone = left.length > 0 ? aloneCommand(result, repository, ["storage"], backendId) : null;
+  if (alone) lines.push(`  Measure it alone: ${alone}`);
   return lines;
 }
 
-/** `backendId` is the backend that answered, for the commands printed. */
-export function formatStorage(result, { all = false, backendId } = {}) {
+/** `backendId` is the backend that answered, for the commands printed, and
+ * `timeLimitMs` how long it was asked to measure. */
+export function formatStorage(result, { all = false, backendId, timeLimitMs } = {}) {
   if (result.repositories.length === 0) {
     return "No projects are registered on this backend.";
   }
   const lines = [...volumeLines(result)];
+  if (result.repositories.some((repository) => unmeasured(repository).length > 0)) {
+    lines.push(
+      `Not complete: time ran out after ${seconds(timeLimitMs)}. A size with ≥ is what was read by then.`,
+    );
+  }
   for (const repository of result.repositories) {
-    lines.push("", ...repositoryLines(repository, { all, backendId }));
+    lines.push("", ...repositoryLines(result, repository, { all, backendId }));
   }
   if (reclaimableWorktrees(result).length > 0) {
     lines.push("", "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)");
   }
   return lines.join("\n");
+}
+
+/** The linked worktrees the time ran out for, which may be reclaimable too. */
+function uncheckedWorktrees(result) {
+  return result.repositories.flatMap((repository) => {
+    const worktrees = unmeasured(repository).filter((checkout) => !checkout.main);
+    return worktrees.length > 0 ? [{ repository, worktrees }] : [];
+  });
+}
+
+function uncheckedLines(result, backendId) {
+  const unchecked = uncheckedWorktrees(result);
+  if (unchecked.length === 0) return [];
+  return [
+    "",
+    "Not checked, because time ran out:",
+    ...unchecked.map(({ repository, worktrees }) => {
+      const alone = aloneCommand(result, repository, ["storage", "reclaim"], backendId);
+      return `  ${worktrees.length} worktree${worktrees.length === 1 ? "" : "s"} of ` +
+        `${projectNames(repository)}${alone ? `: ${alone}` : ""}`;
+    }),
+  ];
+}
+
+/** The same for `--json`; absent when every worktree was checked. */
+function uncheckedRecord(result) {
+  const unchecked = uncheckedWorktrees(result).flatMap(({ repository, worktrees }) =>
+    worktrees.map(({ path, branch }) => ({ projectId: repository.projects[0].id, path, branch })));
+  return unchecked.length > 0 ? { unchecked } : {};
 }
 
 function formatReclaimPlan(rows) {
@@ -274,7 +359,7 @@ function resultRecord({ projectId, checkout, outcome }) {
 
 /** Removes the offered worktrees one request at a time, reporting each as it
  * returns, so a request cut off by its deadline loses no earlier result. */
-async function removeWorktrees(rows, request, { json, output, errorOutput, profile }) {
+async function removeWorktrees(rows, request, { json, inspected, output, errorOutput, profile }) {
   const results = [];
   if (!json) output(`Removing ${rows.length} worktree${rows.length === 1 ? "" : "s"}, one at a time:`);
   for (const row of rows) {
@@ -302,6 +387,7 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
           JSON.stringify({
             schemaVersion: 1,
             results: results.map(resultRecord),
+            ...uncheckedRecord(inspected),
             ...(refused ? {} : { unknown: { projectId: row.projectId, path: row.checkout.path } }),
             error: report.error,
           }),
@@ -321,11 +407,34 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
   }
   output(
     json
-      ? JSON.stringify({ schemaVersion: 1, results: results.map(resultRecord) })
-      : removalSummary(results),
+      ? JSON.stringify({ schemaVersion: 1, results: results.map(resultRecord), ...uncheckedRecord(inspected) })
+      : [removalSummary(results), ...uncheckedLines(inspected, profile.id)].join("\n"),
   );
   return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
 }
+
+function seconds(milliseconds) {
+  return `${Math.round(milliseconds / 1_000)} seconds`;
+}
+
+/** How long to measure for an answer within `deadlineMs`, or undefined for a
+ * backend that measures everything or fails at its own deadline. */
+function timeLimit(profile, deadlineMs) {
+  if (!profile.expected.capabilities.includes(TIME_LIMIT_CAPABILITY)) return undefined;
+  return deadlineMs - Math.min(ANSWER_RESERVE_MS, Math.floor(deadlineMs / 2));
+}
+
+/** Awaits `work`, calling `notice` once if it is still under way after a moment. */
+async function whenSlow(work, notice) {
+  const timer = setTimeout(notice, SLOW_NOTICE_MS);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const DEADLINE_CODES = new Set(["backend_transport_timeout", "backend_request_deadline_exceeded"]);
 
 function errorText(report, action) {
   const { code, remoteCode, message, capability } = report.error;
@@ -339,10 +448,10 @@ function errorText(report, action) {
     return "Another storage scan is running on this backend; try again shortly.";
   }
   if (code === "backend_transport_output_limit") {
-    return "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID.";
+    return "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID; dure projects list shows the IDs.";
   }
   if ((remoteCode ?? code) === "backend_project_not_found") {
-    return "No project with that ID is registered on this backend. dure storage lists the registered projects.";
+    return "No project with that ID is registered on this backend. dure projects list shows the registered projects.";
   }
   return `Could not ${action}: ${message} (${remoteCode ?? code}).`;
 }
@@ -369,11 +478,11 @@ export async function runStorageCommand(
       backendSpecified: parsed.backend !== undefined,
     });
     if (backend.error) throw backend.error;
-    const request = async (operation, body) =>
+    const request = async (operation, body, capabilities = [STORAGE_CAPABILITY]) =>
       (
         await requestBackend(
           backend.profile,
-          { operation, body, requiredCapabilities: [STORAGE_CAPABILITY] },
+          { operation, body, requiredCapabilities: capabilities },
           {
             ...backend.transportOptions,
             deadlineMs: STORAGE_DEADLINE_MS,
@@ -381,12 +490,23 @@ export async function runStorageCommand(
           },
         )
       ).result;
-    const inspected = await request("storage.inspect", {
-      schemaVersion: 1,
-      ...(parsed.project ? { projectId: parsed.project } : {}),
-    });
+    const deadlineMs = Math.min(STORAGE_DEADLINE_MS, backend.profile.deadlineMs);
+    const timeLimitMs = timeLimit(backend.profile, deadlineMs);
+    const measuring = request(
+      "storage.inspect",
+      {
+        schemaVersion: 1,
+        ...(parsed.project ? { projectId: parsed.project } : {}),
+        ...(timeLimitMs === undefined ? {} : { timeLimitMs }),
+      },
+      [STORAGE_CAPABILITY, ...(timeLimitMs === undefined ? [] : [TIME_LIMIT_CAPABILITY])],
+    );
+    const inspected = await (parsed.json ? measuring : whenSlow(measuring, () => errorOutput(
+      `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,
+    )));
     if (parsed.action === "inspect") {
-      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, { ...parsed, backendId: backend.profile.id }));
+      output(parsed.json ? JSON.stringify(inspected)
+        : formatStorage(inspected, { ...parsed, backendId: backend.profile.id, timeLimitMs }));
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);
@@ -402,13 +522,15 @@ export async function runStorageCommand(
                 sizeBytes: checkout.reclaim.sizeBytes,
                 reason: checkout.reclaimReason,
               })),
+              ...uncheckedRecord(inspected),
             })
-          : formatReclaimPlan(rows),
+          : [formatReclaimPlan(rows), ...uncheckedLines(inspected, backend.profile.id)].join("\n"),
       );
       return 0;
     }
     return await removeWorktrees(rows, request, {
       json: parsed.json,
+      inspected,
       output,
       errorOutput,
       profile: backend.profile,
@@ -416,7 +538,9 @@ export async function runStorageCommand(
   } catch (error) {
     const report = backendTransportErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
-    else errorOutput(errorText(report, "measure storage"));
+    else if (!parsed.project && DEADLINE_CODES.has(report.error.remoteCode ?? report.error.code)) {
+      errorOutput("Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.");
+    } else errorOutput(errorText(report, "measure storage"));
     return 2;
   }
 }

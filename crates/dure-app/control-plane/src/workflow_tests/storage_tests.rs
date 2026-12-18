@@ -153,6 +153,62 @@ async fn storage_is_inspected_per_repository_and_finished_worktrees_reclaimed_ov
     assert_eq!(repeated["result"]["outcomes"][0]["outcome"], "failed");
 }
 
+/// A host too large to measure within the client's time limit answers with
+/// what it measured and the checkouts left over, none of them offered for
+/// removal (#2372).
+#[tokio::test]
+async fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
+    let (_root, mut state, _launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let repository = crate::workspace_git::tests::repository().await;
+    let repository_root = repository.path().canonicalize().unwrap();
+    register_project(
+        &state.projects_catalog_path,
+        "app".into(),
+        "app".into(),
+        repository_root.to_string_lossy().into_owned(),
+    )
+    .unwrap();
+    let finished = finished_worktree(&repository_root, "finished");
+    let state = Arc::new(state);
+    let inspect = async |time_limit_ms: u64| {
+        let inspected = request_over_test_connection(
+            Arc::clone(&state),
+            "storage.inspect",
+            "storage.time_limit.v1",
+            json!({ "schemaVersion": 1, "timeLimitMs": time_limit_ms }),
+        )
+        .await;
+        assert_eq!(inspected["kind"], BACKEND_RESPONSE_KIND, "{inspected}");
+        inspected["result"]["repositories"][0]["storage"].clone()
+    };
+
+    let cut = inspect(0).await;
+    assert!(cut["volume"]["freeBytes"].is_u64(), "{cut}");
+    assert_eq!(cut["checkouts"], json!([]));
+    assert_eq!(
+        cut["unmeasured"],
+        json!([
+            {
+                "path": repository_root.to_string_lossy(),
+                "branch": "main",
+                "main": true,
+                "buildOutputAtLeastBytes": 0,
+            },
+            {
+                "path": finished.to_string_lossy(),
+                "branch": "finished",
+                "main": false,
+                "buildOutputAtLeastBytes": 0,
+            },
+        ]),
+    );
+    for whole in [inspect(120_000).await, inspect(u64::MAX).await] {
+        assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
+        assert_eq!(whole["unmeasured"], Value::Null);
+    }
+}
+
 /// A worktree in use says who holds it, by the claims on it, and that a stopped
 /// Agent still does, so a person who wants the space back knows whom to remove
 /// (#2424). A holder that is no Agent is counted: removing the Agents alone
