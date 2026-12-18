@@ -103,6 +103,11 @@ pub trait PhoneHubRequests: Send + Sync {
         operation: &'static str,
         body: Value,
     ) -> impl Future<Output = Result<Value, BackendHubError>> + Send;
+
+    /// The hub said it is on, or that a phone may pair with it. Until then it
+    /// kept nothing of how to reach the sidebar's servers, so the screen
+    /// attached to it tells it the sidebar again (#1246).
+    fn tell_sidebar_again(&self) {}
 }
 
 /// Ask `operation` of the hub `requests` reaches, and read its answer.
@@ -157,6 +162,12 @@ impl PhoneHubRequests for ProfileBackend {
             )
         })?
         .map_err(|error| BackendHubError::from_transport(&error))
+    }
+
+    fn tell_sidebar_again(&self) {
+        use tauri::Manager as _;
+        let state = self.app.state::<super::commands::HubState>();
+        state.screen.publish_layout_again(&state.layout);
     }
 }
 
@@ -326,7 +337,9 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if let Some(app_data) = &self.app_data {
             body["appData"] = json!(app_data.to_string_lossy());
         }
-        self.call("phone_hub.enable", body).await
+        let status = self.call("phone_hub.enable", body).await?;
+        self.requests.tell_sidebar_again();
+        Ok(status)
     }
 
     /// Turn team chat on or off for this computer. The answer is the status
@@ -348,7 +361,9 @@ impl<R: PhoneHubRequests> BackendHub<R> {
     }
 
     pub async fn pair(&self, label: &str) -> Result<BackendPairing, BackendHubError> {
-        self.call("phone_hub.pair", json!({ "label": label })).await
+        let pairing = self.call("phone_hub.pair", json!({ "label": label })).await?;
+        self.requests.tell_sidebar_again();
+        Ok(pairing)
     }
 
     /// Draw a code that registers the phone that redeems it. `None` when this
@@ -358,9 +373,11 @@ impl<R: PhoneHubRequests> BackendHub<R> {
         if !status.hub.features.iter().any(|name| name == ONE_TIME_CODES) {
             return Ok(None);
         }
-        self.call("phone_hub.draw_code", json!({ "label": label }))
-            .await
-            .map(Some)
+        let pairing = self
+            .call("phone_hub.draw_code", json!({ "label": label }))
+            .await?;
+        self.requests.tell_sidebar_again();
+        Ok(Some(pairing))
     }
 
     /// Take back a one-time code nobody redeemed. Only a backend that drew
@@ -486,6 +503,8 @@ pub(super) mod script {
     pub struct ScriptedBackend {
         answers: Mutex<VecDeque<(&'static str, Result<Value, BackendHubError>)>>,
         pub asked: Mutex<Vec<(&'static str, Value)>>,
+        /// How often the screen was asked to tell the sidebar again.
+        pub told_again: std::sync::atomic::AtomicUsize,
     }
 
     impl ScriptedBackend {
@@ -527,6 +546,10 @@ pub(super) mod script {
                 .unwrap_or_else(|| panic!("nothing scripted for {operation}"));
             assert_eq!(expected, operation, "the script expected another operation");
             answer
+        }
+
+        fn tell_sidebar_again(&self) {
+            self.told_again.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -629,6 +652,30 @@ mod tests {
             json!({ "schemaVersion": 1, "relayEndpoint": "relay:1", "ownerChannel": "stable" })
         );
         assert_eq!(asked[1].1["appData"], "/app/data");
+    }
+
+    /// Whoever turns the hub on or begins a pairing, the hub is told the
+    /// sidebar again once it said so, and not when it refused.
+    #[tokio::test]
+    async fn the_sidebar_is_told_again_once_the_hub_may_keep_it() {
+        use std::sync::atomic::Ordering;
+        let relay = json!({ "running": true, "registered": false, "endpoint": "relay:1", "server_id": null, "detail": null });
+        let mut drawing = status(relay.clone());
+        drawing["features"] = json!([ONE_TIME_CODES]);
+        let refused = || Err(BackendHubError::failed("phone_hub_storage_failed", "full"));
+        let script = ScriptedBackend::default()
+            .then("phone_hub.enable", Err(BackendHubError::NotHosted))
+            .then("phone_hub.pair", refused())
+            .then("phone_hub.status", Ok(drawing))
+            .then("phone_hub.draw_code", refused())
+            .then("phone_hub.enable", Ok(status(relay)));
+        let hub = hub(&script);
+        assert!(hub.enable("relay:1").await.is_err());
+        assert!(hub.pair("phone").await.is_err());
+        assert!(hub.draw_code("phone").await.is_err());
+        assert_eq!(script.told_again.load(Ordering::Relaxed), 0);
+        hub.enable("relay:1").await.unwrap();
+        assert_eq!(script.told_again.load(Ordering::Relaxed), 1);
     }
 
     /// Asked through the operations the app's transport sends, as every one

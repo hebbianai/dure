@@ -27,6 +27,9 @@ mod who_hosts;
 #[path = "phone_hub/host_hub_tests.rs"]
 mod host_hub;
 
+#[path = "phone_hub/box_access_tests.rs"]
+mod box_access;
+
 /// A toolchain nobody runs: these tests never reach a Host.
 fn toolchain(root: &Path) -> HmuxToolchainIdentity {
     HmuxToolchainIdentity {

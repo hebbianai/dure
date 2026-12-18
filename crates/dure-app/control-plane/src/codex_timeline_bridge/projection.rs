@@ -129,6 +129,10 @@ pub(super) struct AssistantTextPlan {
     pub(super) suffix: String,
     pub(super) finish: bool,
     pub(super) final_text: String,
+    /// The snapshot no longer extends the live text, as after a reattach in
+    /// the middle of the answer stored part of it twice (#2467). The live
+    /// text is kept as it was shown: the timeline cannot rewrite it.
+    pub(super) diverges: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -607,26 +611,22 @@ pub(super) fn assistant_text_plan(
     live_text: &str,
     snapshot_text: &str,
     terminal: bool,
-) -> Result<AssistantTextPlan, AgentProviderCommandErrorV1> {
-    let suffix = if let Some(suffix) = snapshot_text.strip_prefix(live_text) {
-        suffix.to_owned()
-    } else if live_text.starts_with(snapshot_text) {
-        String::new()
-    } else {
-        return Err(history_conflict(
-            "assistant live text is not a prefix of the Codex thread snapshot",
-        ));
+) -> AssistantTextPlan {
+    let (suffix, diverges) = match snapshot_text.strip_prefix(live_text) {
+        Some(suffix) => (suffix.to_owned(), false),
+        None => (String::new(), !live_text.starts_with(snapshot_text)),
     };
     let final_text = if suffix.is_empty() {
         live_text.to_owned()
     } else {
         snapshot_text.to_owned()
     };
-    Ok(AssistantTextPlan {
+    AssistantTextPlan {
         suffix,
         finish: terminal,
         final_text,
-    })
+        diverges,
+    }
 }
 
 pub(super) fn history_conflict(detail: impl Into<String>) -> AgentProviderCommandErrorV1 {

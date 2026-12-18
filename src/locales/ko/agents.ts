@@ -414,7 +414,7 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.replaced": "{host}에서 지금 다른 백엔드가 실행 중입니다. 설정 → 백엔드에서 다시 고정한 뒤 다시 시도하세요.",
 	"agents.hostBackend.outdated": "{host}의 Dure 백엔드가 오래되어 이 에이전트를 시작할 수 없습니다. 설정 → 백엔드에서 업데이트한 뒤 다시 시도하세요.",
 	"agents.hostBackend.moved": "{host} 호스트의 백엔드가 예전 주소로 설정되어 있습니다. 설정 → 백엔드에서 다시 설정하세요.",
-	"agents.hostBackend.shared": "다른 호스트가 {host} 호스트와 같은 주소를 쓰고 있어 이 앱이 이 백엔드의 에이전트를 보여 줄 수 없습니다. 이 백엔드를 쓰려면 두 호스트 중 하나를 제거하세요.",
+	"agents.hostBackend.shared": "다른 호스트가 {host} 호스트와 같은 주소를 쓰는데, 그곳의 백엔드가 {host} 호스트용으로는 설정되어 있지 않습니다. 설정 → 백엔드에서 설정하세요.",
 	"agents.hostBackend.codeMode.on": "Code Mode는 {host}의 설정을 따르며, 지금 켜져 있습니다.",
 	"agents.hostBackend.codeMode.off": "Code Mode는 {host}의 설정을 따르며, 지금 꺼져 있습니다.",
 	"agents.hostBackend.codeMode.unsupported": "{host}의 백엔드가 Code Mode를 지원하기에 너무 오래되어, 이 에이전트는 Code Mode 없이 시작합니다. 설정 → 백엔드에서 업데이트하세요.",

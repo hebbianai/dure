@@ -27,7 +27,7 @@ import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP }
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
-import { appBackendContext, backendProfileQueryContext, listedAgentBackend } from "./lib/backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
@@ -163,9 +163,11 @@ function prepareInvocation() {
 }
 
 // Callers take a name's one match as the Agent: a registry read in part is none.
-function loadRegistry() {
+// With `mayBeAbsent`, a computer where no app wrote one has undefined.
+function loadRegistry({ mayBeAbsent = false } = {}) {
   const { state, registry } = readAgentRegistryFile(REG);
   if (state === "available") return registry;
+  if (state === "absent" && mayBeAbsent) return undefined;
   fail(state === "partial" ? `The agent registry could only be read in part: ${REG}\nRestart the Dure app so it writes it again.`
     : `Cannot read the agent registry: ${REG}\nLaunch the Dure app once to create it.`);
 }
@@ -1473,7 +1475,7 @@ async function emitSessionQuery(action, sessionId, opts) {
   const { sessionQueryCollector } = await import("./lib/session-query-collector.mjs");
   const collect = sessionQueryCollector({
     alive: action === "list" && opts.alive,
-    backend,
+    localBackend: backend ? null : await recordedLocalBackend(),
     clientVersion: cliPackageVersion(CLI_SCRIPT_PATH),
   });
   const allBackends = opts.allBackends
@@ -2829,7 +2831,6 @@ async function cmdTui(opts) {
     runSessionTui,
   } = await import("./lib/session-tui.mjs");
   const { loadSessionClientProjection } = await import("./lib/client-registry.mjs");
-  const { recordedLocalBackend } = await import("./lib/session-query-collector.mjs");
   // Across backends, as with dure ls, DURE_BACKEND_PROFILE does not narrow the list.
   const allBackends = opts.allBackends === true;
   const backendRequested = !allBackends &&
@@ -2850,7 +2851,7 @@ async function cmdTui(opts) {
       collect: collectManagedAgents({
         allBackends,
         backend,
-        localBackend: backend ? null : recordedLocalBackend(),
+        localBackend: backend ? null : await recordedLocalBackend(),
         hmuxCommand: hmuxCommand(),
         resolveBackend,
         loadRegistry: () => loadSessionClientProjection({ registryPath: REG, clientId }),
@@ -3230,7 +3231,7 @@ function formatSkillsStatusLines(inspection) {
   return lines.length ? lines.join("\n") : "  (none)";
 }
 
-function cmdSkills(reg, sub, opts) {
+function cmdSkills(sub, opts) {
   const src = skillSrcDir();
   if (sub === "get") {
     // Validate the raw request: the legacy option parser consumes unknown
@@ -4368,7 +4369,7 @@ async function main() {
   if (cmd === "diagnostics") return await cmdDiagnostics(opts);
   if (cmd === "profiles") return await cmdProfiles(opts);
   if (cmd === "integration") return await cmdIntegration(opts.rest[0], opts);
-  if (cmd === "skills") return cmdSkills(null, opts.rest[0], opts);
+  if (cmd === "skills") return cmdSkills(opts.rest[0], opts);
   if (cmd === "hmux") return await cmdHmux(opts.rest[0], opts);
   if (cmd === "perf") return await cmdPerf(opts.rest[0], opts);
   if (cmd === "ls" || cmd === "list") return await cmdLs(opts);
@@ -4462,21 +4463,12 @@ async function main() {
   }
   if (cmd === "attach") return await cmdAttach(opts);
   if (cmd === "tui") return await cmdTui(opts);
-  const reg = loadRegistry();
-  switch (cmd) {
-    case "logs":
-      await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
-      break;
-    case "whoami":
-    case "name":
-      runWhoamiCommand(reg, opts, { fail });
-      break;
-    case "skills":
-      cmdSkills(reg, opts.rest[0], opts);
-      break;
-    default:
-      fail(`Unknown command: ${cmd}\n\n${HELP}`);
+  if (cmd === "whoami" || cmd === "name") return await runWhoamiCommand(opts, { loadRegistry, fail });
+  if (cmd === "logs") {
+    const reg = loadRegistry();
+    return await cmdLogs(reg, await resolve(reg, opts.rest[0], "logs"), opts.lines || 2000);
   }
+  fail(`Unknown command: ${cmd}\n\n${HELP}`);
 }
 
 await runEntryPoint(async () => {

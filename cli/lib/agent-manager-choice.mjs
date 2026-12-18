@@ -3,6 +3,7 @@
 // under) and the parent its Run recorded. `dure runs parent` records the
 // choice; `dure runs show` reads the link.
 import { randomUUID } from "node:crypto";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
@@ -80,8 +81,8 @@ export async function collectAgentManagerChoice({ selectors, parent, runParent =
   try {
     if (!keepsManagerLinks(backend)) {
       throw new AgentManagerError("backend_capability_missing",
-        `Backend ${backend.profile.id} can't record where agents go; update it to a Dure release with ` +
-          `${AGENT_MANAGER_CAPABILITY}.`);
+        `Backend ${backend.profile.id} can't record where agents go (${AGENT_MANAGER_CAPABILITY}). ` +
+          `${backendUpdateAdvice(backend.profile)}.`);
     }
     const named = new Map();
     for (const selector of selectors) {

@@ -17,8 +17,17 @@ use super::*;
 use crate::capability_wire::clock;
 use crate::client_link::{AskPresence, ConsentAsking, PROMPT_WAIT};
 
+/// `remote-b`, another server than `remote-a`'s: the same host name on
+/// another port.
+fn second_server() -> Value {
+    let mut profile = remote_profile("remote-b", false);
+    profile["transport"]["port"] = json!(2222);
+    profile
+}
+
 /// The fixture's home holds the SSH profiles `remote-a` and `remote-b`
-/// (pinned to `known-hosts-a` and `-b`) and the local one.
+/// (pinned to `known-hosts-a` and `-b`), each of its own server, and the
+/// local one.
 pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<String, PathBuf> {
     let paths = write_ssh_reference_fixture(&state.home);
     write_catalog_profiles(
@@ -26,7 +35,7 @@ pub(super) fn profiles(state: &ServiceState) -> std::collections::BTreeMap<Strin
         vec![
             local_profile(&state.home.join("backend.sock")),
             remote_profile("remote-a", false),
-            remote_profile("remote-b", false),
+            second_server(),
         ],
     );
     paths
@@ -322,7 +331,7 @@ async fn the_backend_asks_at_the_systems_prompt_with_its_own_code() {
     assert_eq!(
         presence.asked.lock().unwrap()[1].0,
         format!(
-            "allow messages from agents on the server build.example.test (port 22, user \
+            "allow messages from agents on the server build.example.test (port 2222, user \
              dure_runner) to reach any agent on this Mac (code {})",
             wider["code"].as_str().unwrap()
         )
@@ -577,10 +586,7 @@ async fn consent_for_a_removed_profile_is_forgotten() {
     assert_eq!(list["consents"][0]["holds"], true);
     replace_catalog_profiles(
         &state.home,
-        vec![
-            remote_profile("remote-a", false),
-            remote_profile("remote-b", false),
-        ],
+        vec![remote_profile("remote-a", false), second_server()],
     );
     assert_eq!(
         listed(&state).await["consents"].as_array().unwrap().len(),
@@ -2120,6 +2126,132 @@ async fn a_mac_asks_for_a_relay_at_its_prompt_naming_both_servers() {
     );
 }
 
+/// One backend's messages are on through one of its profiles at a time, given
+/// at a terminal or at the prompt: what is delivered is kept by profile, so a
+/// second would deliver again. Two that were on before this rule both go on,
+/// and either can be withdrawn.
+#[tokio::test]
+async fn a_second_profile_of_one_backend_is_refused_consent_until_the_first_is_withdrawn() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let local = || local_profile(&state.home.join("backend.sock"));
+    // The same place, and the same backend under another host name.
+    let same_place = remote_profile("remote-b", false);
+    let mut alias = remote_profile("remote-b", false);
+    alias["transport"]["host"] = json!(GPU);
+    alias["expected"]["generation"] = json!("generation-remote-a");
+    let remove = |profile: &str| json!({ "schemaVersion": 1, "profileId": profile });
+    write_catalog_profiles(&state.home, vec![local()]);
+    for (second, host) in [(same_place, HOST), (alias, GPU)] {
+        replace_catalog_profiles(
+            &state.home,
+            vec![local(), remote_profile("remote-a", false), second],
+        );
+        give(&state, put("remote-a", Some(HOST))).await.unwrap();
+        assert_eq!(
+            refused(give(&state, put("remote-b", Some(host))).await),
+            "client_link_consent_same_backend"
+        );
+        // Its own scope can change.
+        give(&state, put("remote-a", Some(HOST))).await.unwrap();
+        link_request(&state, "client_link.consent.remove", remove("remote-a"))
+            .await
+            .unwrap();
+        give(&state, put("remote-b", Some(host))).await.unwrap();
+        assert_eq!(
+            refused(give(&state, put("remote-a", Some(HOST))).await),
+            "client_link_consent_same_backend"
+        );
+        link_request(&state, "client_link.consent.remove", remove("remote-b"))
+            .await
+            .unwrap();
+    }
+
+    // Both on already: `remote-b` was found to reach `remote-a`'s backend
+    // only later, as when it is pinned again.
+    let catalog = |expected: &str| {
+        let mut later = remote_profile("remote-b", false);
+        later["transport"]["host"] = json!(GPU);
+        later["expected"]["generation"] = json!(expected);
+        vec![local(), remote_profile("remote-a", false), later]
+    };
+    for withdrawn in ["remote-a", "remote-b"] {
+        replace_catalog_profiles(&state.home, catalog("generation-remote-b"));
+        give(&state, put("remote-a", Some(HOST))).await.unwrap();
+        give(&state, put("remote-b", Some(GPU))).await.unwrap();
+        replace_catalog_profiles(&state.home, catalog("generation-remote-a"));
+        assert!(holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+        link_request(&state, "client_link.consent.remove", remove(withdrawn))
+            .await
+            .unwrap();
+        assert_eq!(holds(&state, "remote-a").await, withdrawn != "remote-a");
+        assert_eq!(holds(&state, "remote-b").await, withdrawn != "remote-b");
+        let left = if withdrawn == "remote-a" {
+            "remote-b"
+        } else {
+            "remote-a"
+        };
+        link_request(&state, "client_link.consent.remove", remove(left))
+            .await
+            .unwrap();
+    }
+}
+
+/// A consent that lapsed doesn't come back beside the one given since for
+/// the same backend, when its profile points there again.
+#[tokio::test]
+async fn a_lapsed_consent_never_holds_again_beside_another_for_its_backend() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    let catalog = |first: Value| {
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            first,
+            remote_profile("remote-b", false),
+        ]
+    };
+    let mut elsewhere = remote_profile("remote-a", false);
+    elsewhere["transport"]["port"] = json!(2222);
+    write_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
+    give(&state, put("remote-a", Some(HOST))).await.unwrap();
+
+    replace_catalog_profiles(&state.home, catalog(elsewhere));
+    assert!(!holds(&state, "remote-a").await);
+    give(&state, put("remote-b", Some(HOST))).await.unwrap();
+
+    replace_catalog_profiles(&state.home, catalog(remote_profile("remote-a", false)));
+    assert!(!holds(&state, "remote-a").await && holds(&state, "remote-b").await);
+}
+
+/// The person isn't asked for what would be refused: no prompt shows for a
+/// second profile of one backend, and none of the pause is spent.
+#[tokio::test]
+async fn no_prompt_shows_for_a_second_profile_of_one_backend() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    write_ssh_reference_fixture(&state.home);
+    write_catalog_profiles(
+        &state.home,
+        vec![
+            local_profile(&state.home.join("backend.sock")),
+            remote_profile("remote-a", false),
+            remote_profile("remote-b", false),
+        ],
+    );
+    let presence = prompt(Ok(()));
+    state.consent_asking = shows(&presence);
+    let asked_for = ask(&state, "remote-a", "any").await.unwrap();
+    wait(&state, &asked_for).await.unwrap();
+    pause_ends(&state, 0).await;
+    assert_eq!(
+        refused(ask(&state, "remote-b", "any").await),
+        "client_link_consent_same_backend"
+    );
+    assert_eq!(presence.asked.lock().unwrap().len(), 1);
+    // Its own can be asked for again.
+    let again = ask(&state, "remote-a", "introduced").await.unwrap();
+    wait(&state, &again).await.unwrap();
+}
+
 /// Two profiles that reach one backend are no pair to relay between: one
 /// backend under another host name, which expects the same generation, or
 /// the same place.
@@ -2139,7 +2271,6 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
         ],
     );
     give(&state, put("remote-a", Some(HOST))).await.unwrap();
-    give(&state, put("remote-b", Some(GPU))).await.unwrap();
     assert_eq!(
         refused(give_relay(&state, "remote-a", "remote-b", Some(GPU)).await),
         "client_link_relay_same_backend"
@@ -2156,7 +2287,6 @@ async fn a_relay_between_two_profiles_of_one_backend_is_refused() {
             same,
         ],
     );
-    give(&state, put("remote-b", Some(HOST))).await.unwrap();
     assert_eq!(
         refused(give_relay(&state, "remote-a", "remote-b", Some(HOST)).await),
         "client_link_relay_same_backend"

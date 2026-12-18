@@ -27,7 +27,7 @@ Do this once, before the first issue or Run.
 dure version                       # the CLI you have; its --help is the truth for flags
 dure projects list --json          # the registered project id this goal belongs to
 gh auth status && gh repo view --json nameWithOwner,defaultBranchRef
-dure whoami --json                 # your own identity, when a client registered you
+dure whoami --json                 # your own identity
 ```
 
 - Pick the project **id** (not its display name) and the repository

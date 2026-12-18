@@ -727,7 +727,7 @@ it("never asks a backend without the ended-provider recover to recover a Chat Ag
   expect(output.code).toBe(1);
   expect(JSON.parse(output.stderr)).toMatchObject({ ok: false, state: "unknown",
     error: { capability: "agent_conversation.recover.provider_exit.v1" } });
-  expect(output.stderr).toContain("Update Dure on the backend's host");
+  expect(output.stderr).toContain("Update Dure on that host");
   expect(calls.map((request) => request.operation)).toEqual(["agent_runtime.projection.inspect"]);
   expect(nativeCalls()).toEqual([]);
 });

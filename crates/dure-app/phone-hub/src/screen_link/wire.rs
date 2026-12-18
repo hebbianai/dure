@@ -13,6 +13,7 @@
 //! feature in `phone_hub.status`.
 
 use crate::alerts::AlertRules;
+use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
 use crate::layout::SidebarLayout;
 use crate::terminal_width::Snapshot;
@@ -116,7 +117,19 @@ pub enum Refusal {
 pub enum FromScreen {
     /// The sidebar as the main window published it. Replaces the hub's whole.
     /// A screen whose window has published nothing yet sends none.
-    Layout { layout: SidebarLayout },
+    Layout {
+        layout: SidebarLayout,
+        /// How the hub reaches the layout's remote boxes itself once this
+        /// screen is gone. Whole, as the layout is: a box that is not here is
+        /// one the hub may not reach. A screen before it sends none, and a
+        /// hub before it reads the layout alone.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "crate::box_access::readable"
+        )]
+        box_access: Vec<BoxAccess>,
+    },
     /// Where a phone may start an agent. Replaces the hub's whole.
     LaunchOffer { offer: HubLaunchOffer },
     /// The person's alert rules, for the alerts the hub raises itself.
@@ -182,7 +195,7 @@ pub enum ToScreen {
     /// List one remote box for a phone's catalog.
     RemoteRowsAsk {
         id: String,
-        /// The box's id in the screen's layout. Its credentials stay there.
+        /// The box's id in the screen's layout, which reaches it.
         host_id: String,
         within_ms: u64,
     },

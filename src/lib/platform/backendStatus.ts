@@ -17,6 +17,7 @@
 // pins no host key must be pinned again by a person, from a key they accept
 // (#2232).
 
+import { linkedHostId } from "@/lib/ipc/dureBackendProfiles";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
 import {
 	isDureBackendProfileIdV1,
@@ -89,7 +90,7 @@ export function backendStatus(
 			profileId: profile.id,
 			remote,
 			kind: "notPinned",
-			hostId: profile.hostId ?? null,
+			hostId: linkedHostId(profile) ?? null,
 		};
 	const followed = profile.lastAutomaticRepin;
 	const base = {

@@ -19,6 +19,7 @@
 use super::wire::{self, Detached, FromScreen, Greeting, HelloError, Refusal, Stream, ToScreen};
 use super::{ScreenKind, UntilStream};
 use crate::alerts::AlertRules;
+use crate::box_access::BoxAccess;
 use crate::host::ListedBox;
 use crate::roundtrip::Deliver;
 use crate::terminal_width::TerminalWidths;
@@ -54,7 +55,9 @@ const ANSWER_MARGIN: Duration = Duration::from_millis(250);
 /// and return, and never call back into the link: until one returns, the link
 /// waits.
 pub trait Published: Send + Sync {
-    fn layout(&self, layout: crate::layout::SidebarLayout);
+    /// The sidebar, and how to reach its remote boxes without this screen.
+    /// Both replace what was told before.
+    fn layout(&self, layout: crate::layout::SidebarLayout, box_access: Vec<BoxAccess>);
     fn launch_offer(&self, offer: HubLaunchOffer);
     /// The person's alert rules. They stay when the screen leaves.
     fn alert_rules(&self, rules: AlertRules);
@@ -310,7 +313,9 @@ impl HubLink {
                 break;
             }
             match message {
-                FromScreen::Layout { layout } => self.published.layout(layout),
+                FromScreen::Layout { layout, box_access } => {
+                    self.published.layout(layout, box_access);
+                }
                 FromScreen::LaunchOffer { offer } => self.published.launch_offer(offer),
                 FromScreen::AlertRules { rules } => self.published.alert_rules(rules),
                 FromScreen::SshKeyAsks { asks } => self.published.ssh_key_asks(asks),

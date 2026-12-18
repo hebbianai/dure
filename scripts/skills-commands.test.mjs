@@ -33,17 +33,10 @@ afterEach(() => {
 });
 
 /** The CLI's real top-level command groups, derived from its dispatch: the
- *  `cmd === "x"` guards that run before the registry loads, plus the labels
- *  of the one `switch (cmd)` that handles the rest. */
+ *  `cmd === "x"` guards. */
 function dispatchedCommands(source) {
 	const names = new Set(BACKEND_MODULE_COMMAND_NAMES);
 	for (const match of source.matchAll(/\bcmd === "([^"]+)"/g)) names.add(match[1]);
-	const switchStart = source.indexOf("switch (cmd) {");
-	if (switchStart < 0) throw new Error("cli/dure.mjs no longer has a switch (cmd) dispatch");
-	const switchEnd = source.indexOf("default:", switchStart);
-	for (const match of source.slice(switchStart, switchEnd).matchAll(/\bcase "([^"]+)":/g)) {
-		names.add(match[1]);
-	}
 	return names;
 }
 
