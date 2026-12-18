@@ -472,8 +472,8 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
 const STILL_WANTED_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Whether a connection is still wanted. It is asked before anything signs in, the
-/// hosts on the way included, again and again while the connection is made, and right
-/// before a command starts. What was asked for and given up meanwhile goes no further.
+/// hosts on the way included, again and again while the connection is made or waited
+/// for, and right before a command starts. What was asked for and given up meanwhile goes no further.
 ///
 /// It is asked on the thread that serves the connection, so whoever answers must not
 /// wait for that thread.
@@ -496,6 +496,15 @@ impl StillWanted {
             Ok(())
         } else {
             Err(SshTransportError::NotWanted)
+        }
+    }
+
+    /// How long to wait, of `left`, before asking again. All of it for one that always
+    /// is wanted.
+    pub(crate) fn step(&self, left: Duration) -> Duration {
+        match self.0 {
+            Some(_) => left.min(STILL_WANTED_INTERVAL),
+            None => left,
         }
     }
 

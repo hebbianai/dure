@@ -81,6 +81,27 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     let refused = SshExecDialer::open_halves(made).err().unwrap();
     assert_eq!(refused.code(), "hmux_ssh_not_wanted");
 
+    // Given up while it waits for one that another made: it waits no longer. The other
+    // goes on until its own time is over.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut to_silent = waiting(&lab);
+    to_silent.endpoint.port = silent.local_addr().unwrap().port();
+    std::thread::scope(|scope| {
+        let began = Instant::now();
+        let other = to_silent.clone();
+        let other = scope.spawn(move || {
+            SshExecDialer::open_halves_before(other, began + Duration::from_secs(4)).err()
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        to_silent.still_wanted =
+            StillWanted::new(move || began.elapsed() < Duration::from_millis(600));
+        let until = began + Duration::from_secs(20);
+        let refused = SshExecDialer::open_halves_before(to_silent, until).err();
+        assert_eq!(refused.unwrap().code(), "hmux_ssh_not_wanted");
+        assert!(began.elapsed() < Duration::from_secs(3) && !other.is_finished());
+        assert_eq!(other.join().unwrap().unwrap().code(), "hmux_ssh_timed_out");
+    });
+
     // One that is asked for afterwards is made anew.
     let again = SshExecDialer::open_halves(waiting(&lab)).unwrap();
     again.interrupt.interrupt();

@@ -284,9 +284,15 @@ impl ConnectionSlot {
             let remaining = deadline.remaining("waiting for the shared SSH connection")?;
             state = self
                 .changed
-                .wait_timeout(state, remaining)
+                .wait_timeout(state, config.still_wanted.step(remaining))
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
+            if state.connecting {
+                // Not under the lock: whoever answers may take locks of its own.
+                drop(state);
+                config.still_wanted.or_refuse()?;
+                state = self.lock();
+            }
         }
         deadline.remaining("opening the SSH connection")?;
         if let Some(connection) = state
