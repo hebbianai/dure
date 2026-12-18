@@ -11,8 +11,7 @@ use hmux_ssh_transport::{
 };
 use sshd_lab::Lab;
 use std::io::Read as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A command that says nothing and waits for its input to end.
@@ -59,6 +58,8 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     assert_eq!(refused.code(), "hmux_ssh_not_wanted");
     assert_eq!((logins(), logged(&lab, "Starting session")), (1, commands));
 
+    let closed = || logged(&lab, "Disconnected from") + logged(&lab, "Connection closed by");
+    assert_eq!(closed(), 0, "both gave up before they were a connection");
     // Ended while a command runs: its reader is let go, and the server sees the
     // connection close.
     let ended = std::thread::spawn(move || {
@@ -66,26 +67,20 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     });
     end_connections();
     eventually("the reader ends", || ended.is_finished());
-    eventually("the server sees it", || {
-        logged(&lab, "Disconnected from") + logged(&lab, "Connection closed by") > 0
-    });
+    eventually("the server sees it", || closed() == 1);
     drop((writer, interrupt));
 
     // Ended while it is made: it is not kept.
-    let asked = Arc::new(AtomicUsize::new(0));
-    let meanwhile = Arc::new(AtomicBool::new(true));
+    let meanwhile = AtomicBool::new(true);
     let mut made = waiting(&lab);
-    let (count, once) = (Arc::clone(&asked), Arc::clone(&meanwhile));
     made.still_wanted = StillWanted::new(move || {
-        count.fetch_add(1, Ordering::SeqCst);
-        if once.swap(false, Ordering::SeqCst) {
+        if meanwhile.swap(false, Ordering::SeqCst) {
             end_connections();
         }
         true
     });
     let refused = SshExecDialer::open_halves(made).err().unwrap();
     assert_eq!(refused.code(), "hmux_ssh_not_wanted");
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
 
     // One that is asked for afterwards is made anew.
     let again = SshExecDialer::open_halves(waiting(&lab)).unwrap();

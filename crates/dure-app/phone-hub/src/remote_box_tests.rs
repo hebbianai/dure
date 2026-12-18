@@ -10,6 +10,7 @@ use crate::server::{CatalogSource, HubServices, LocalSessions};
 use crate::terminal_width::TerminalWidths;
 use crate::test_hub::{BOX_ID, PhoneStream, TestHub};
 use dure_hub_protocol::hello::HubRequest;
+use hmux_client::transport::TransportError;
 use std::io::Write as _;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -393,4 +394,156 @@ fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
     go_on.send(()).unwrap();
     assert!(!was_wanted.recv_timeout(PATIENCE).unwrap());
     assert_eq!(box_end.read(&mut [0_u8; 1]).expect("it is closed"), 0);
+}
+
+/// A gateway over a link that died: it takes what is typed, ends with nothing but its
+/// interrupt, and says when that comes.
+struct DeadLink {
+    typed: std::sync::mpsc::Sender<Vec<u8>>,
+    ended: std::sync::mpsc::Sender<()>,
+}
+
+impl DeadLink {
+    fn gateway(self) -> RemoteGateway {
+        struct Waits(std::sync::mpsc::Receiver<()>);
+        impl Read for Waits {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(0)
+            }
+        }
+        struct Takes(std::sync::mpsc::Sender<Vec<u8>>);
+        impl FrameWriter for Takes {
+            fn write_frame(&mut self, encoded: &[u8]) -> Result<(), TransportError> {
+                let _ = self.0.send(encoded.to_vec());
+                Ok(())
+            }
+
+            fn close_write(&mut self) -> Result<(), TransportError> {
+                Ok(())
+            }
+        }
+        struct Ends(
+            Mutex<Option<std::sync::mpsc::Sender<()>>>,
+            std::sync::mpsc::Sender<()>,
+        );
+        impl TransportInterrupt for Ends {
+            fn interrupt(&self) {
+                if self.0.lock().unwrap().take().is_some() {
+                    let _ = self.1.send(());
+                }
+            }
+        }
+        let (ends, waits) = std::sync::mpsc::channel();
+        RemoteGateway {
+            reader: Box::new(Waits(waits)),
+            writer: Box::new(Takes(self.typed)),
+            interrupt: Arc::new(Ends(Mutex::new(Some(ends)), self.ended)),
+        }
+    }
+}
+
+struct Opens(Mutex<Option<DeadLink>>);
+
+impl RemoteBoxes for Opens {
+    fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+        rows_of(&host.id).map(ListedBox::from)
+    }
+
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        let link = self.0.lock().unwrap().take().ok_or("no more")?;
+        Ok(link.gateway())
+    }
+}
+
+/// A removed phone's terminal on a server ends at once, also where the server says
+/// nothing more: the hub ends it and waits for neither side.
+#[test]
+fn a_removed_phones_terminal_is_ended_by_the_hub() {
+    let (typed, was_typed) = std::sync::mpsc::channel();
+    let (ended, has_ended) = std::sync::mpsc::channel();
+    let boxes = Opens(Mutex::new(Some(DeadLink { typed, ended })));
+    let (hub, mut phone) = attach(sessions_reaching(Arc::new(boxes)), Arc::default());
+    let before = frame(b"before");
+    phone.write_all(&before).unwrap();
+    assert_eq!(was_typed.recv_timeout(PATIENCE).unwrap(), before);
+    assert!(has_ended.try_recv().is_err());
+
+    hub.remove_phone_now();
+    has_ended.recv_timeout(PATIENCE).expect("the hub ends it");
+}
+
+/// What still arrives from a phone that was removed is passed on to no server,
+/// whatever becomes of its socket.
+#[test]
+fn a_server_gets_nothing_more_from_a_removed_phone() {
+    let (typed, was_typed) = std::sync::mpsc::channel();
+    let (ended, _has_ended) = std::sync::mpsc::channel();
+    let boxes = Opens(Mutex::new(Some(DeadLink { typed, ended })));
+    let (hub, mut phone) = attach(sessions_reaching(Arc::new(boxes)), Arc::default());
+    let before = frame(b"before");
+    phone.write_all(&before).unwrap();
+    assert_eq!(was_typed.recv_timeout(PATIENCE).unwrap(), before);
+
+    hub.connections().let_go_of_all();
+    phone.write_all(&frame(b"after")).unwrap();
+    phone.flush().unwrap();
+    // The input ended, rather than that nothing came for a while.
+    let more = was_typed.recv_timeout(PATIENCE);
+    assert_eq!(more, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+    // Ends the gateway too, which waits for nothing else.
+    hub.remove_phone_now();
+    phone.sock.shutdown(Shutdown::Both).unwrap();
+}
+
+/// The same for a terminal on this computer, whose gateway is a program here.
+#[test]
+fn a_session_here_gets_nothing_more_from_a_removed_phone() {
+    let folder = tempfile::tempdir().unwrap();
+    let (program, typed) = (folder.path().join("gateway"), folder.path().join("typed"));
+    // Written by a process of its own, so that no other test's child holds it open.
+    // It keeps its own output open for as long as it reads.
+    let script = format!("#!/bin/sh\ncat > '{}'\n", typed.display());
+    let written = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"",
+            "sh",
+            &script,
+        ])
+        .arg(&program)
+        .status()
+        .unwrap();
+    assert!(written.success());
+    let hub = TestHub::start(|services| HubServices {
+        gateway: Some(crate::server::GatewayProcess::new(
+            BOX_ID.into(),
+            program,
+            folder.path().into(),
+        )),
+        ..services
+    });
+    let mut phone = hub.ask(HubRequest::Attach {
+        writable: true,
+        box_id: BOX_ID.into(),
+    });
+    let before = frame(b"before");
+    phone.write_all(&before).unwrap();
+    phone.flush().unwrap();
+    let until = std::time::Instant::now() + PATIENCE;
+    while std::fs::read(&typed).unwrap_or_default() != before {
+        assert!(std::time::Instant::now() < until, "nothing was typed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    hub.connections().let_go_of_all();
+    phone.write_all(&frame(b"after")).unwrap();
+    phone.flush().unwrap();
+    assert_ended(&mut phone);
+    assert_eq!(std::fs::read(&typed).unwrap(), before);
 }

@@ -5,7 +5,7 @@ use super::catalog::{HUB_CATALOG_VERSION, HubCatalog};
 use super::devices::DeviceRegistry;
 use super::identity::{self, DeviceToken};
 use super::pairing_codes::PairingCodes;
-use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices};
+use super::server::{CatalogSource, GatewayProcess, HubServer, HubServices, LiveConnections};
 use dure_hub_protocol::hello::{self, HubRequest};
 use hmux_client::SessionDescriptor;
 use std::io::Write;
@@ -107,6 +107,11 @@ impl TestHub {
     /// The paired phone's device token.
     pub fn token(&self) -> &str {
         &self.phone.token
+    }
+
+    /// What the listener holds open.
+    pub(super) fn connections(&self) -> Arc<LiveConnections> {
+        self.server.connections()
     }
 
     /// Remove the paired phone, as the person does on this computer.

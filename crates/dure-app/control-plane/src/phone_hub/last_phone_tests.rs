@@ -4,6 +4,8 @@
 
 use super::host_hub::{link_runs, paced, turned_on_long_ago};
 use super::*;
+use dure_phone_hub::own_boxes::UnderWay;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn revoke(hub: &PhoneHubService, phone: &Phone) {
     let body = json!({ "schemaVersion": 1, "deviceId": phone.field("deviceId") });
@@ -423,4 +425,65 @@ async fn a_record_that_is_lost_cuts_nobody_off() {
     assert!(!link_runs(&service).await);
     assert!(!home.join("screen-layout.json").exists());
     service.shutdown().await;
+}
+
+/// What the hub has under way with a server, and whether it was ended.
+async fn under_way(hub: &PhoneHubService) -> (UnderWay, Arc<AtomicBool>) {
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = Arc::clone(&ended);
+    let hosting = hub.hosting.lock().await;
+    let reach = &hosting.as_ref().expect("hosting").reach;
+    let held = reach.begins(move || end.store(true, Ordering::SeqCst));
+    (held.expect("reaching"), ended)
+}
+
+/// What is under way with a server ends when the last phone goes, not before, and
+/// when the connection is turned off or the backend stops.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_under_way_with_a_server_ends_with_the_last_phone() {
+    let is = |ended: &Arc<AtomicBool>| ended.load(Ordering::SeqCst);
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    let (first, last) = (Phone::pair(&service).await, Phone::pair(&service).await);
+    let (_held, ended) = under_way(&service).await;
+    revoke(&service, &first).await;
+    paced(&service).await;
+    assert!(!is(&ended), "a phone is left");
+    revoke(&service, &last).await;
+    assert!(is(&ended), "nobody is left");
+
+    // One that came and went before the hub looked again.
+    let short = Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    service.hosting.lock().await.as_mut().unwrap().no_phone = true;
+    revoke(&service, &short).await;
+    assert!(is(&ended), "nobody is left");
+
+    // One that left the list by another way, which the hub sees as it looks.
+    let other = Phone::pair(&service).await;
+    paced(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    let registry = {
+        let hosting = service.hosting.lock().await;
+        let identity = hosted(hosting.as_ref().expect("hosting")).ok().unwrap();
+        Arc::clone(&identity.registry)
+    };
+    let device = other.field("deviceId");
+    assert!(registry.revoke(device).unwrap());
+    assert!(!is(&ended));
+    paced(&service).await;
+    assert!(is(&ended), "nobody is left");
+
+    Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    operation(&service, DISABLE, json!({ "schemaVersion": 1 })).await;
+    assert!(is(&ended), "turned off");
+    service.shutdown().await;
+
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    Phone::pair(&service).await;
+    let (_held, ended) = under_way(&service).await;
+    service.shutdown().await;
+    assert!(is(&ended), "the backend stops");
 }

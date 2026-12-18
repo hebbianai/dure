@@ -25,7 +25,7 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
-use super::identity::HubCertificate;
+use super::identity::{self, DeviceToken, HubCertificate};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};
@@ -162,6 +162,14 @@ pub(super) struct ServedHub<'a> {
 }
 
 impl ServedHub<'_> {
+    /// Whether whoever asked still may have it: no longer once their phone is removed.
+    pub(super) fn still_asked(&self) -> super::host::StillAsked {
+        self.connection.map_or_else(
+            super::host::StillAsked::always,
+            ConnectionRegistration::still_asked,
+        )
+    }
+
     /// Whether a request's box is this desktop's own, a remote host it
     /// reaches, or neither — the same distinction `Attach` makes.
     pub(super) fn box_route(&self, box_id: &str) -> conversation::BoxRoute {
@@ -938,6 +946,14 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
+    /// As a removal does, except that every socket stays: what still comes is read.
+    #[cfg(test)]
+    pub(super) fn let_go_of_all(&self) {
+        for entry in self.entries.lock().unwrap().iter_mut() {
+            entry.let_go = true;
+        }
+    }
+
     /// A phone's connections, with what they have open elsewhere. The phones' ids
     /// are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
@@ -1448,6 +1464,12 @@ impl HubServer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn connections(&self) -> Arc<LiveConnections> {
+        let state = self.state.lock().unwrap();
+        Arc::clone(&state.running.as_ref().unwrap().connections)
+    }
+
     pub fn disconnect_device(&self, device_id: &str) {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(running) = state.running.as_ref() {
@@ -1546,6 +1568,28 @@ fn serve_loop(
     }
 }
 
+/// Give `connection` a place as `device`'s, or say that it has none. From then on it
+/// is cut with its phone, so the list is read again only then: a phone is answered
+/// while it is on the list.
+fn takes_a_phones_place(
+    connection: &ConnectionRegistration,
+    registry: &DeviceRegistry,
+    device: &DeviceToken,
+) -> bool {
+    if !connection.prove_phone(&device.device_id) {
+        return false;
+    }
+    match registry.snapshot() {
+        Ok(list) => identity::authenticate(&device.token, &list.devices).is_some(),
+        Err(error) => {
+            eprintln!(
+                "[hub] Rejecting the connection because the device list could not be read: {error}"
+            );
+            false
+        }
+    }
+}
+
 /// Serve one phone, on a connection the listener accepted or the relay paired
 /// with this hub.
 pub(super) fn serve_one(
@@ -1633,8 +1677,9 @@ pub(super) fn serve_one(
     // 타이핑할 때만 말한다.
     //
     // A phone whose places are all taken is cut off, as it was when the hub did
-    // not answer its dial. It knows no other word for it.
-    if !connection.prove_phone(&hello.device.device_id) {
+    // not answer its dial. It knows no other word for it. One that left the list
+    // meanwhile hears so when it connects again.
+    if !takes_a_phones_place(connection, registry, hello.device) {
         return;
     }
     if hello
@@ -1660,7 +1705,8 @@ mod tests {
     use super::*;
     use crate::host::ListedChats;
     use crate::layout::{ChatAgent, LayoutState, RemoteHost, SidebarLayout};
-    use std::io::Read as _;
+    use dure_hub_protocol::hello;
+    use std::io::{Read as _, Write as _};
 
     static HUB_TEST_NETWORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -2539,6 +2585,61 @@ mod tests {
         assert!(!strangers[0].1.prove_phone("device-2"));
     }
 
+    /// The list is read again once a phone has its place: one that left it meanwhile
+    /// keeps none.
+    #[test]
+    fn a_phone_removed_before_its_connection_has_a_place_gets_none() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        for label in ["removed", "stays"] {
+            registry.register(label.into()).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = || {
+            let peer = std::net::TcpStream::connect(endpoint).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let registration = connections
+                .register(&accepted, std::time::Duration::from_secs(60))
+                .unwrap();
+            (peer, registration)
+        };
+        // Both tokens are checked against the list as it is now.
+        let checked = registry.snapshot().unwrap().devices;
+        let ((_removed, of_removed), (_stays, of_stays)) = (dial(), dial());
+
+        assert!(registry.revoke(&checked[0].device_id).unwrap());
+        connections.close_device(&checked[0].device_id);
+
+        assert!(!takes_a_phones_place(&of_removed, &registry, &checked[0]));
+        assert!(takes_a_phones_place(&of_stays, &registry, &checked[1]));
+    }
+
+    /// The same over a real connection, which waits for its place while its phone is
+    /// removed. A hub slower than that reads the list without it, and answers neither.
+    #[test]
+    fn a_phone_removed_while_it_connects_hears_nothing() {
+        let hub = crate::test_hub::TestHub::start(|services| services);
+        let mut phone = hub.connect();
+        let connections = hub.connections();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while connections.len() == 0 {
+            assert!(std::time::Instant::now() < until, "never accepted");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let places = connections.entries.lock().unwrap();
+        let hello = hello::encode_phone_hello_for(hub.token(), HubRequest::Catalog).unwrap();
+        // The hub answers the handshake, and then nothing while it waits.
+        phone.write_all(&hello).unwrap();
+        phone.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        hub.remove_phone();
+        drop(places);
+
+        assert!(hello::read_ack(&mut phone).is_err(), "it was answered");
+    }
+
     /// What a phone asked for is wanted while its connection is there: not once its
     /// phone is removed, nor by work that outlives the connection.
     #[test]
@@ -2565,6 +2666,40 @@ mod tests {
         assert!(!of_removed.says_so() && of_left.says_so());
         drop(left);
         assert!(!of_left.says_so());
+    }
+
+    /// What a connection has open elsewhere is let go without the list's lock: the
+    /// thread that ends it may be asking whether a connection is still there.
+    #[test]
+    fn a_connection_that_ends_lets_go_without_the_lists_lock() {
+        struct AsksAsItGoes(
+            super::super::host::StillAsked,
+            std::sync::mpsc::Sender<bool>,
+        );
+        impl Drop for AsksAsItGoes {
+            fn drop(&mut self) {
+                let (asked, (answers, answer)) = (self.0.clone(), std::sync::mpsc::channel());
+                std::thread::spawn(move || answers.send(asked.says_so()));
+                let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
+                self.1.send(answer.is_ok()).unwrap();
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = || {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            (peer, connections.register(&accepted, minute).unwrap())
+        };
+        let ((_one, ends), (_two, other)) = (dial(), dial());
+        let (answered, was_answered) = std::sync::mpsc::channel();
+        let held = AsksAsItGoes(other.still_asked(), answered);
+        ends.ends_with(move || {
+            let _ = &held;
+        });
+        drop(ends);
+        assert!(was_answered.recv().unwrap(), "it waited for the list");
     }
 
     /// The connections of a team link, without the link.

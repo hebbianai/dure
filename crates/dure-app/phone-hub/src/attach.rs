@@ -9,7 +9,7 @@
 
 use super::host::{RemoteGateway, StillAsked};
 use super::listener::TlsConnection;
-use super::server::{ConnectionRegistration, GatewayProcess, ServedHub};
+use super::server::{GatewayProcess, ServedHub};
 use super::terminal_width::{self, ConnectionObserver, Direction};
 use hebbian_bounded_process::person_launch;
 use hmux_client::transport::DEFAULT_MAX_FRAME_BYTES;
@@ -22,9 +22,7 @@ use std::sync::Arc;
 /// A phone that is removed meanwhile loses it at once, and nothing it typed is
 /// passed on after that.
 pub(super) fn serve(tls: TlsConnection, hub: &ServedHub<'_>, writable: bool, box_id: &str) {
-    let asked = hub
-        .connection
-        .map_or_else(StillAsked::always, ConnectionRegistration::still_asked);
+    let asked = hub.still_asked();
     if let Some(gateway) = hub.gateway.filter(|gateway| gateway.box_id == box_id) {
         let observer = hub
             .terminal_widths
