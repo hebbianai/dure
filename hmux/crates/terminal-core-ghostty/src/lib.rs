@@ -1286,10 +1286,31 @@ mod external {
             })
         }
 
-        pub fn index_rows(&self, maximum_rows: usize) -> Result<AnchoredRowIndex, CoreError> {
-            if maximum_rows > usize::from(u16::MAX) {
-                return Err(CoreError(-100));
+        /// Up to `maximum_rows` rows from this anchor on, which moves to where
+        /// the last pass began. One pass of the core numbers 65,535 rows; a
+        /// long line has more once its terminal gets narrow.
+        pub fn index_rows(&mut self, maximum_rows: usize) -> Result<AnchoredRowIndex, CoreError> {
+            let mut index = self.index_rows_in_one_pass(maximum_rows)?;
+            let mut pass = index.rows.len();
+            while index.has_more_after && index.rows.len() < maximum_rows {
+                let forward = i64::try_from(pass).map_err(|_| CoreError(-100))?;
+                if self.move_rows(forward)? != forward {
+                    return Err(CoreError(-100));
+                }
+                let next = self.index_rows_in_one_pass(maximum_rows - index.rows.len())?;
+                pass = next.rows.len();
+                index.rows.extend(next.rows);
+                index.visited_rows += next.visited_rows;
+                index.has_more_after = next.has_more_after;
             }
+            Ok(index)
+        }
+
+        fn index_rows_in_one_pass(
+            &self,
+            maximum_rows: usize,
+        ) -> Result<AnchoredRowIndex, CoreError> {
+            let maximum_rows = maximum_rows.min(usize::from(u16::MAX));
             let mut builder = RowIndexBuilder::default();
             builder.rows.reserve(maximum_rows);
             let mut visited_rows = 0;

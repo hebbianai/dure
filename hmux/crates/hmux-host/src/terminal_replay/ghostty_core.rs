@@ -917,7 +917,7 @@ impl GhosttyCoreAdapter {
         } else {
             self.next_logical_line_id
         };
-        let anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
+        let mut anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
             self.core.track_screen_row(0)
         } else {
             self.core.track_history_row(0)
@@ -1008,7 +1008,7 @@ impl GhosttyCoreAdapter {
         } else {
             self.next_logical_line_id
         };
-        let anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
+        let mut anchor = if observation.alternate_screen || observation.scrollback_rows == 0 {
             self.core.track_screen_row(0)
         } else {
             self.core.track_history_row(0)

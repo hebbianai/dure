@@ -285,10 +285,15 @@ fn no_output_keeps_a_new_attach_from_showing_the_terminal() {
             scope.spawn(move || {
                 for seed in (1 + worker..=SEEDS).step_by(4) {
                     let mut hostile = HostileOutput::new(seed);
-                    let columns = 20 + hostile.below(180);
-                    let rows = 3 + hostile.below(60);
+                    let mut columns = 20 + hostile.below(180);
+                    let mut rows = 3 + hostile.below(60);
                     let mut replay = replay(columns as u16, rows as u16);
                     for round in 0..ROUNDS {
+                        // Someone else's window decides the size.
+                        if round % 4 == 3 {
+                            (columns, rows) = (20 + hostile.below(180), 3 + hostile.below(60));
+                            replay.resize(rows as u16, columns as u16).unwrap();
+                        }
                         let marker = format!("SHOWN-{seed}-{round}-END");
                         let output = hostile.round(8, columns * rows, &marker);
                         for chunk in output.chunks(32 * 1024) {
@@ -323,4 +328,21 @@ fn a_line_of_more_than_a_million_characters_is_shown() {
     assert_eq!(frame.rows.len(), 40);
     assert!(frame.rows[0].logical_cell_offset > 1 << 20);
     assert!(texts(frame).len() >= 39 * 300);
+}
+
+/// A file that is one line, shown in a wide window and then on a phone. The
+/// line is never finished, so the terminal holds all of it.
+#[test]
+fn a_long_unfinished_line_is_shown_after_the_terminal_gets_narrow() {
+    let mut replay = replay(240, 50);
+    ingest(&mut replay, &"y".repeat(4_000_000));
+    for (columns, rows) in [(45, 40), (80, 24), (240, 50), (132, 50)] {
+        replay.resize(rows, columns).unwrap();
+        let mut projection = replay.attach_view_projection().unwrap();
+        let (_, record) = view(&mut replay, &mut projection)
+            .unwrap_or_else(|error| panic!("{columns} columns close the view: {error}"));
+        let frame = frame(&record);
+        assert_eq!(frame.canonical_columns, u32::from(columns));
+        assert!(texts(frame).len() >= usize::from(columns) * (usize::from(rows) - 1));
+    }
 }
