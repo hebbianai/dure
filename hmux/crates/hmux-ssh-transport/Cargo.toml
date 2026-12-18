@@ -16,6 +16,8 @@ hmux-session-protocol = { path = "../hmux-session-protocol" }
 hmux-runtime-contract = { path = "../hmux-runtime-contract" }
 # Key fingerprints of the known_hosts lines `ssh-keygen -F` prints (`route`).
 base64.workspace = true
+# The lock Dure's file of accepted host keys is changed under (`route::accepted`).
+fs2.workspace = true
 libc.workspace = true
 russh.workspace = true
 serde.workspace = true

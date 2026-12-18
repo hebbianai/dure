@@ -40,6 +40,7 @@
 //! still resolved, and a direct one is dialled at the address OpenSSH names.
 //! A proxied one is refused rather than dialled directly.
 
+mod accepted;
 mod digest;
 mod known_host;
 mod located;
@@ -63,6 +64,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub use accepted::{AcceptedKeys, AcceptedKeysLock};
 pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
@@ -78,10 +80,10 @@ pub use rejected::{RejectedKey, RejectedKeyReport, ShownKey, report_rejected_key
 pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
+pub use trusted::filed_in;
 pub use trusted::{
     HostKey, Untrusted, forget_known_host_lookups, trusted_fingerprints, trusted_keys, types_of,
 };
-pub use trusted::{filed_in, superseded_in_dure};
 #[cfg(not(unix))]
 use unsupported::PendingProxy;
 #[cfg(not(unix))]
