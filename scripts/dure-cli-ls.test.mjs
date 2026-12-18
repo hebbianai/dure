@@ -1,14 +1,11 @@
 import { spawn } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,6 +20,7 @@ import {
 } from "./lib/dure-session-test-fixture.mjs";
 import { FUNCTIONAL_DEADLINE_MS, sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 import { trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { RECOVERY_WAITS_CAPABILITY } from "../cli/lib/recovery-waits.mjs";
 import { collectLiveFirstSessionQuery } from "../cli/lib/session-census.mjs";
@@ -1208,71 +1206,6 @@ function requestedOperations(remote) {
 
 function rowOf(stdout, sessionId) {
   return stdout.trim().split("\n").find((line) => line.startsWith(`${sessionId}\t`)).split("\t");
-}
-
-function managedLocalCatalog(root, capabilities) {
-  const socketPath = join(root, "backend", "control-plane.sock");
-  const profile = {
-    id: "local",
-    default: true,
-    transport: { kind: "local", endpoint: { kind: "unix_socket", path: socketPath } },
-    auth: { kind: "peer" },
-    trust: { kind: "local_peer" },
-    expected: {
-      backendId: "dure-local",
-      generation: `local-v1-${"1".repeat(32)}`,
-      protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
-      capabilities,
-    },
-    deadlineMs: FUNCTIONAL_DEADLINE_MS,
-  };
-  mkdirSync(join(root, "backend"), { recursive: true, mode: 0o700 });
-  writeFileSync(
-    join(root, "backend-profiles.json"),
-    JSON.stringify({ schemaVersion: 1, kind: "dure.backend_profiles", profiles: [profile] }),
-    { mode: 0o600 },
-  );
-  return { profile, socketPath };
-}
-
-// Answers each request with `resultOf(request)`, as this machine's backend.
-function localBackendServer(profile, resultOf) {
-  const requests = [];
-  const server = createServer((socket) => {
-    let source = "";
-    socket.on("data", (chunk) => {
-      source += chunk.toString("utf8");
-      if (!source.includes("\n")) return;
-      const request = JSON.parse(source.trim());
-      requests.push(request);
-      socket.end(`${JSON.stringify({
-        schemaVersion: 1,
-        apiVersion: "dure.backend-transport/v1",
-        kind: "dure.backend.response",
-        requestId: request.requestId,
-        backend: {
-          id: profile.expected.backendId,
-          generation: profile.expected.generation,
-          protocol: { major: 1, minor: 0 },
-          capabilities: profile.expected.capabilities,
-          observedAtMs: Date.now(),
-        },
-        result: resultOf(request),
-      })}\n`);
-    });
-  });
-  return { requests, server };
-}
-
-function listen(server, socketPath) {
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => {
-      server.off("error", reject);
-      chmodSync(socketPath, 0o600);
-      resolve();
-    });
-  });
 }
 
 // The listing must not block this process: the backend answers from here.
