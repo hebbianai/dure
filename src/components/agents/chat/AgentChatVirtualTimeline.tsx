@@ -291,9 +291,11 @@ export function AgentChatVirtualTimeline({
 	useLayoutEffect(() => {
 		const scroller = scrollRef.current;
 		if (!scroller) return;
-		const below =
-			scroller.scrollHeight - scroller.clientHeight - deviation.offset();
-		setAtEnd(below <= END_THRESHOLD_PX);
+		const showsEnd =
+			scroller.scrollHeight - scroller.clientHeight - deviation.offset() <=
+			END_THRESHOLD_PX;
+		// Setting the value it has would still render the list once more.
+		if (showsEnd !== atEnd) setAtEnd(showsEnd);
 	});
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
 
