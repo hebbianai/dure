@@ -211,6 +211,30 @@ export function shownItems(items: readonly AgentChatItem[]): readonly AgentChatI
   });
 }
 
+/** The statuses that end a turn without an answer. */
+const UNANSWERED_TURN_ENDS: ReadonlySet<string> = new Set(["turn_failed", "turn_canceled"]);
+
+/**
+ * The answer the conversation's last turn ended on: the agent's last message
+ * since that turn began, as the computer's backend reads a chat agent's final
+ * response (`completed_turn` in `agent_conversation_outcome.rs`). The search
+ * stops at the message or notice that opened the turn, and at a turn that
+ * failed or was canceled, so a turn that only ran tools shows no earlier
+ * one's words. One the agent opened itself, such as a goal's next turn, has
+ * no row here that says where it began: if it only ran tools, the answer
+ * before it still stands. None while a turn runs: its last message is not its
+ * answer yet.
+ */
+export function finalAnswer({ items, turn }: Pick<AgentChatTimeline, "items" | "turn">): string | undefined {
+  if (turn) return undefined;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.kind === "message") return item.role === "agent" ? item.text : undefined;
+    if (item.kind === "status" && UNANSWERED_TURN_ENDS.has(item.state)) return undefined;
+  }
+  return undefined;
+}
+
 /** What the phone does about a failed turn, with what it needs to. */
 export type AgentChatRecovery = { readonly kind: "retry"; readonly text: string };
 
