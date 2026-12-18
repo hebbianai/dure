@@ -12,12 +12,13 @@ use std::io;
 /// process shows this user, could not be read. What the kernel hides from this
 /// user is not an error: another user's environment, and the program of a
 /// process that hides itself (`sshd`'s per-login process, Codex). Their
-/// arguments are read where the kernel shows them.
-#[cfg(target_os = "linux")]
+/// arguments are read where the kernel shows them. macOS also leaves out the
+/// environment of the system's own programs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn processes_naming(names: &[String]) -> io::Result<BTreeMap<String, Vec<u32>>> {
     let mut naming = BTreeMap::<String, Vec<u32>>::new();
     for pid in super::listing::pids()? {
-        let shown = linux::shown(pid)?;
+        let shown = imp::shown(pid)?;
         for name in names {
             if shown.iter().any(|bytes| contains(bytes, name.as_bytes())) {
                 naming.entry(name.clone()).or_default().push(pid);
@@ -27,21 +28,115 @@ pub fn processes_naming(names: &[String]) -> io::Result<BTreeMap<String, Vec<u32
     Ok(naming)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn processes_naming(_names: &[String]) -> io::Result<BTreeMap<String, Vec<u32>>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "which processes name a path can only be read on Linux",
+        "which processes name a path can only be read on Linux and macOS",
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn contains(bytes: &[u8], name: &[u8]) -> bool {
     !name.is_empty() && bytes.windows(name.len()).any(|window| window == name)
 }
 
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    /// What the kernel shows of one process: its program where it is now, its
+    /// working folder, and one block that holds the path it was started by,
+    /// its arguments and its environment.
+    pub(super) fn shown(pid: u32) -> io::Result<Vec<Vec<u8>>> {
+        let mut shown = Vec::with_capacity(3);
+        shown.extend(program(pid)?);
+        shown.extend(crate::os::process_cwd(pid).map(|path| path.into_os_string().into_vec()));
+        shown.extend(arguments(pid)?);
+        Ok(shown)
+    }
+
+    fn program(pid: u32) -> io::Result<Option<Vec<u8>>> {
+        let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the call writes at most `path.len()` bytes into `path`.
+        let length = unsafe {
+            libc::proc_pidpath(
+                pid as libc::c_int,
+                path.as_mut_ptr().cast::<c_void>(),
+                path.len() as u32,
+            )
+        };
+        if length <= 0 {
+            return hidden(pid, "the program", io::Error::last_os_error());
+        }
+        path.truncate(length as usize);
+        Ok(Some(path))
+    }
+
+    /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.
+    fn arguments(pid: u32) -> io::Result<Option<Vec<u8>>> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let mut bytes = vec![0_u8; argument_limit()?];
+        let mut size = bytes.len();
+        // SAFETY: `size` is the length of `bytes`, which the call writes at
+        // most `size` bytes into and then sets `size` to.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                bytes.as_mut_ptr().cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return hidden(pid, "the arguments", io::Error::last_os_error());
+        }
+        bytes.truncate(size);
+        Ok(Some(bytes))
+    }
+
+    fn argument_limit() -> io::Result<usize> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        let mut limit: libc::c_int = 0;
+        let mut size = std::mem::size_of::<libc::c_int>();
+        // SAFETY: the call writes one `c_int` into `limit`, whose size it is told.
+        let read = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                (&raw mut limit).cast::<c_void>(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        usize::try_from(limit).map_err(io::Error::other)
+    }
+
+    /// `None` for what a process that exited, the kernel, a zombie or another
+    /// user's process does not show.
+    fn hidden(pid: u32, what: &str, error: io::Error) -> io::Result<Option<Vec<u8>>> {
+        match error.raw_os_error() {
+            // A program deleted under its process has no path (ENOENT); the
+            // arguments still name the one it was started by.
+            Some(libc::ESRCH | libc::EPERM | libc::EINVAL | libc::ENOENT) => Ok(None),
+            _ => Err(io::Error::new(
+                error.kind(),
+                format!("cannot read {what} of process {pid}: {error}"),
+            )),
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
-mod linux {
+mod imp {
     use std::fs::{self, File};
     use std::io::{self, Read as _};
     use std::os::unix::ffi::OsStringExt as _;
@@ -96,9 +191,10 @@ mod linux {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+    use std::io::{BufRead as _, BufReader};
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
 
@@ -111,16 +207,51 @@ mod tests {
         }
     }
 
+    const WAITS: &str = "ZZ_NAMING_CHILD_WAITS";
+
+    /// Not a test of its own: the program the tests start and look for. It is
+    /// their own one because macOS ends a copy of a system program such as
+    /// `sleep`, and hides a system program's environment.
+    #[test]
+    fn a_child_waits_for_its_input() {
+        if std::env::var_os(WAITS).is_some() {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        }
+    }
+
+    /// `program`, a copy of this test's own or a link to one, waiting.
+    fn waiting(program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .args(["--exact", "os::naming::tests::a_child_waits_for_its_input"])
+            .env(WAITS, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        command
+    }
+
+    fn copy_to(program: &Path) {
+        std::fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+    }
+
     fn name(label: &str) -> String {
         format!("0.2.1+{label}-{}", std::process::id())
     }
 
     /// Starts `command`. A program just copied is busy while a process another
     /// test is starting still holds the descriptor that wrote it.
-    fn sleeping(command: &mut Command) -> Running {
+    fn started(command: &mut Command) -> Running {
         loop {
             match command.spawn() {
-                Ok(child) => return Running(child),
+                Ok(mut child) => {
+                    // Its first line: only a program that has loaded whole
+                    // outlives its folder.
+                    let stdout = child.stdout.as_mut().unwrap();
+                    BufReader::new(stdout)
+                        .read_line(&mut String::new())
+                        .unwrap();
+                    return Running(child);
+                }
                 Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
                     std::thread::yield_now();
                 }
@@ -147,29 +278,28 @@ mod tests {
         for directory in [&program, &cwd] {
             std::fs::create_dir(folder.path().join(directory)).unwrap();
         }
-        let copied = folder.path().join(&program).join("sleep");
-        std::fs::copy("/bin/sleep", &copied).unwrap();
+        let copied = folder.path().join(&program).join("program");
+        copy_to(&copied);
         // Started by a name that says nothing, so only the program it runs does.
         let alias = folder.path().join("alias");
         std::os::unix::fs::symlink(&copied, &alias).unwrap();
 
-        let runs_it = sleeping(Command::new(&alias).arg("60"));
-        let works_there = sleeping(
-            Command::new("sleep")
-                .arg("60")
-                .current_dir(folder.path().join(&cwd)),
+        let runs_it = started(&mut waiting(&alias));
+        let works_there = started(
+            waiting(&std::env::current_exe().unwrap()).current_dir(folder.path().join(&cwd)),
         );
         // A shell waiting on its input, which shows the argument as given.
-        let given_it = sleeping(
+        let given_it = started(
             Command::new("sh")
                 .args([
                     "-c",
-                    "read -r line; :",
+                    "echo started; read -r line; :",
                     &format!("/install/versions/{argument}/bin/dure.mjs"),
                 ])
-                .stdin(Stdio::piped()),
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
         );
-        let on_its_path = sleeping(Command::new("sleep").arg("60").env(
+        let on_its_path = started(waiting(&std::env::current_exe().unwrap()).env(
             "ZZ_PATH",
             format!("/install/versions/{variable}/commands:/bin"),
         ));
@@ -183,6 +313,8 @@ mod tests {
         assert_eq!(found.get(&nobody), None);
     }
 
+    // Linux cuts a name at 15 bytes; macOS keeps its own copy of it whole.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_process_whose_name_the_kernel_cut_inside_a_character_is_not_missed() {
         let folder = tempfile::tempdir().unwrap();
@@ -190,8 +322,8 @@ mod tests {
         std::fs::create_dir(folder.path().join(&release)).unwrap();
         // 15 bytes end inside the last character the kernel keeps.
         let copied = folder.path().join(&release).join("deploy-서버시작");
-        std::fs::copy("/bin/sleep", &copied).unwrap();
-        let running = sleeping(Command::new(&copied).arg("60"));
+        copy_to(&copied);
+        let running = started(&mut waiting(&copied));
         let stat = std::fs::read(format!("/proc/{}/stat", running.0.id())).unwrap();
         assert!(std::str::from_utf8(&stat).is_err());
 
@@ -208,12 +340,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let program = name("removed");
         std::fs::create_dir(folder.path().join(&program)).unwrap();
-        let copied = folder.path().join(&program).join("sleep");
-        std::fs::copy("/bin/sleep", &copied).unwrap();
-        let running = sleeping(Command::new(&copied).arg("60"));
+        let copied = folder.path().join(&program).join("program");
+        copy_to(&copied);
+        let running = started(&mut waiting(&copied));
         std::fs::remove_dir_all(copied.parent().unwrap()).unwrap();
 
-        assert!(Path::new(&format!("/proc/{}", running.0.id())).exists());
         assert!(naming(&[&program])[&program].contains(&running.0.id()));
     }
 
@@ -223,12 +354,12 @@ mod tests {
         let release = name("moved");
         let versions = folder.path().join("versions").join(&release);
         std::fs::create_dir_all(&versions).unwrap();
-        let copied = versions.join("sleep");
-        std::fs::copy("/bin/sleep", &copied).unwrap();
+        let copied = versions.join("program");
+        copy_to(&copied);
         // Started by a name that says nothing, so only the program it runs does.
         let alias = folder.path().join("alias");
         std::os::unix::fs::symlink(&copied, &alias).unwrap();
-        let running = sleeping(Command::new(&alias).arg("60"));
+        let running = started(&mut waiting(&alias));
 
         std::fs::rename(
             &versions,
@@ -246,7 +377,7 @@ mod tests {
     fn what_the_kernel_hides_and_a_process_that_exited_are_no_errors() {
         // The first process's program and environment are hidden from every
         // user but its own.
-        assert!(linux::shown(1).is_ok());
-        assert!(linux::shown(u32::MAX).unwrap().is_empty());
+        assert!(imp::shown(1).is_ok());
+        assert!(imp::shown(i32::MAX as u32).unwrap().is_empty());
     }
 }
