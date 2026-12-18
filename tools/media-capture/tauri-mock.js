@@ -1498,6 +1498,11 @@
           content,
         };
       }
+      // One page is every window here, so it always sees the newest write.
+      case "durable_write_take":
+        return args.shown + 1;
+      case "durable_write_newest":
+        return args.shown;
       // A recording shows a window in front, where a working agent breathes.
       case "plugin:window|is_focused":
         return true;

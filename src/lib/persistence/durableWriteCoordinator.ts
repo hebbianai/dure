@@ -1,4 +1,9 @@
 import type { StorageValue } from "zustand/middleware";
+import {
+	type DurableTurn,
+	type DurableWriteNumbers,
+	durableWriteNumbers,
+} from "@/lib/persistence/durableWriteNumbers";
 
 export interface ExclusiveLockAuthority {
 	request<T>(name: string, operation: () => Promise<T> | T): Promise<T>;
@@ -8,6 +13,8 @@ export interface DurableWriteRunOptions {
 	readonly failureScope?: object;
 	readonly failureDomain?: string;
 	readonly clearsFailureDomains?: readonly string[];
+	/** `read` for an operation that stores nothing. */
+	readonly turn?: DurableTurn;
 }
 
 class BrowserWebLockAuthority implements ExclusiveLockAuthority {
@@ -23,7 +30,8 @@ class BrowserWebLockAuthority implements ExclusiveLockAuthority {
 /**
  * A realm FIFO prevents a later local projection from overtaking an earlier
  * one. The Web Lock is the origin-wide authority that extends the same order
- * across independently running WebViews.
+ * across independently running WebViews, and the write numbers make each turn
+ * see the one before it.
  */
 export class DurableWriteCoordinator {
 	private tail: Promise<void> = Promise.resolve();
@@ -32,6 +40,7 @@ export class DurableWriteCoordinator {
 
 	constructor(
 		private readonly authority: ExclusiveLockAuthority = new BrowserWebLockAuthority(),
+		private readonly numbers?: DurableWriteNumbers,
 	) {}
 
 	run<T>(
@@ -48,8 +57,19 @@ export class DurableWriteCoordinator {
 		const clearsFailureDomains = options.clearsFailureDomains ?? [
 			failureDomain,
 		];
+		const { numbers } = this;
+		const turn = numbers
+			? async () => {
+					const close = await numbers.open(storageKey, options.turn ?? "write");
+					try {
+						return await operation();
+					} finally {
+						close();
+					}
+				}
+			: operation;
 		const pending = this.tail.then(() =>
-			this.authority.request(`dure:durable-store:${storageKey}`, operation),
+			this.authority.request(`dure:durable-store:${storageKey}`, turn),
 		);
 		this.tail = pending.then(
 			() => {
@@ -374,4 +394,7 @@ export function convergePersistedStorageValues<
 	};
 }
 
-export const durableWriteCoordinator = new DurableWriteCoordinator();
+export const durableWriteCoordinator = new DurableWriteCoordinator(
+	undefined,
+	durableWriteNumbers,
+);
