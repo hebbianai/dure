@@ -1,6 +1,7 @@
 //! On Windows no copy of a terminal's files reaches its server yet, so they
-//! are refused while the terminal runs SSH: the path of a file on this
-//! computer names nothing on the other one.
+//! are refused while `ssh.exe` runs in the terminal: the path of a file on
+//! this computer names nothing on the other one. SSH that runs inside WSL is
+//! no Windows process and is not seen.
 
 use super::Fence;
 use crate::windows_process_generation::{ProcessHandle, process_object_disappeared};
@@ -35,10 +36,11 @@ pub(super) fn route(fence: &Fence<'_>, paths: Vec<String>) -> Result<Vec<String>
 }
 
 /// Whether a program of this name runs in the terminal `terminal_process_id`
-/// was started in, which is to be attached to the same console. Windows has no
-/// foreground process group to ask for. A program that a tool in the terminal
-/// starts with a hidden console of its own, as an agent's `git fetch` starts
-/// `ssh`, takes none of the terminal's input and does not count.
+/// was started in, which is to be attached to the same console. A program that
+/// a tool in the terminal starts with a hidden console of its own, as an
+/// agent's `git fetch` starts `ssh`, does not count. One started into the
+/// background of the same console, such as a tunnel, does: Windows has no
+/// foreground process group to tell it from the program in front.
 fn terminal_runs(terminal_process_id: u32, executable: &str) -> io::Result<bool> {
     let candidates = processes_named(executable)?;
     if candidates.is_empty() {

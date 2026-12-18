@@ -216,11 +216,6 @@ jobs:
           path: ${{ runner.temp }}/windows-installer/*.exe
           if-no-files-found: error
           retention-days: 14
-      - name: Hand files to a terminal that runs ssh.exe
-        # With a real ssh.exe in a real Hmux terminal (#2469).
-        run: >-
-          cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
-          --test windows_native_runtime session_files
       - name: Install and cold-launch the packaged app
         env:
           DURE_HOME: ${{ runner.temp }}/dure-windows-home-${{ github.run_id }}
@@ -237,6 +232,13 @@ jobs:
         shell: pwsh
         run: |
           & "$env:GITHUB_WORKSPACE\scripts\qa\windows-desktop-smoke.ps1" -Mode VerifyAndStop
+      - name: Hand files to a terminal that runs ssh.exe
+        # With a real ssh.exe in a real Hmux terminal (#2469). A build of a
+        # commit from before this test has none to run.
+        if: ${{ hashFiles('hmux/crates/hmux-runtime/tests/windows_native_runtime/session_files.rs') != '' }}
+        run: >-
+          cargo test --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+          --test windows_native_runtime session_files
 
   # Nothing else builds the Windows app on main, so a failed night opens an issue.
   report:
