@@ -348,7 +348,8 @@ function nextStep(
 	}
 }
 
-/** A row's line under its title: what it says, the docs it links to, and
+/** A row's line, under its title, status and button at the row's full width:
+ * what it says, the docs it links to, and
  * the command it says to run. */
 function StepLine({ step }: { step: RowLine }) {
 	const { link, command } = step;
@@ -367,6 +368,7 @@ function StepLine({ step }: { step: RowLine }) {
 		<span
 			aria-live={step.tone ? "polite" : undefined}
 			className={cn(
+				"text-xs text-muted-foreground",
 				step.tone === "done" && "text-foreground",
 				step.tone === "failed" && "text-destructive",
 			)}
@@ -517,8 +519,14 @@ function BackendRow({
 								)}
 								{version && remote && <span aria-hidden>·</span>}
 								{remote && (
-									<span className="truncate">
-										{`${remote.user}@${remote.host}:${remote.port}`}
+									<span className="min-w-0">
+										<KeepWhole
+											text={`${remote.user}@${remote.host}:${remote.port}`}
+											name={`${remote.host}:${remote.port}`}
+											// On its own line when it doesn't fit beside the
+											// user, and broken only when no line holds it.
+											className="inline-block max-w-full whitespace-normal wrap-anywhere"
+										/>
 									</span>
 								)}
 							</span>
@@ -531,7 +539,6 @@ function BackendRow({
 								})}
 							</span>
 						)}
-						{step && <StepLine step={step} />}
 					</span>
 				}
 			>
@@ -549,6 +556,7 @@ function BackendRow({
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
 			<RunDetails run={run} />
 			{children}
 		</div>
@@ -628,10 +636,7 @@ function HostRow({
 			data-action-phase={run?.phase}
 			className="flex flex-col gap-2"
 		>
-			<SettingRow
-				title={host.name}
-				desc={step ? <StepLine step={step} /> : undefined}
-			>
+			<SettingRow title={host.name}>
 				<RowControls
 					status={status && t(status)}
 					warns={false}
@@ -642,6 +647,7 @@ function HostRow({
 					}}
 				/>
 			</SettingRow>
+			{step && <StepLine step={step} />}
 			<RunDetails run={run} />
 		</div>
 	);

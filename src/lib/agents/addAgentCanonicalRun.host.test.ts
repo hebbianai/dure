@@ -15,9 +15,16 @@ const mocks = vi.hoisted(() => ({
 	presentStructuredBackground: vi.fn(),
 	recheckBackends: vi.fn(),
 }));
+/** The Backends page's statuses. */
+const page = vi.hoisted(() => ({
+	backends: [] as { profileId: string; kind: string }[],
+}));
 
 vi.mock("@/lib/platform/backendCompatibilityStore", () => ({
 	recheckBackends: mocks.recheckBackends,
+	useBackendCompatibilityStore: {
+		getState: () => page,
+	},
 }));
 vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 	resolveSshHostDureBackendRouteAuthority: mocks.hostRoute,
@@ -325,6 +332,36 @@ describe("a new agent in an SSH project", () => {
 		await expect(prepareCanonicalAddAgentRun(policy)).rejects.toMatchObject(
 			named,
 		);
+	});
+
+	it("says the Host has no backend any more only as its row does, and only for a backend that gave no answer", async () => {
+		const failWith = (code: string) =>
+			mocks.run.mockRejectedValue(Object.assign(new Error("words"), { code }));
+		const said = () =>
+			runCanonicalAddAgentPresenting(policy, pane).then(
+				() => "",
+				(error: Error) => error.message,
+			);
+		const { profileId } = await mocks.hostRoute();
+		const gone = t("agents.hostBackend.gone", { host: host.name });
+		const unreachable = t("agents.hostBackend.unreachable", {
+			host: host.name,
+		});
+
+		failWith("backend_transport_ssh_failed");
+		page.backends = [{ profileId, kind: "gone" }];
+		expect(await said()).toBe(gone);
+		page.backends = [
+			{ profileId, kind: "unreachable" },
+			{ profileId: "another", kind: "gone" },
+		];
+		expect(await said()).toBe(unreachable);
+		page.backends = [{ profileId, kind: "gone" }];
+		failWith("backend_transport_generation_mismatch");
+		expect(await said()).toBe(
+			t("agents.hostBackend.replaced", { host: host.name }),
+		);
+		page.backends = [];
 	});
 
 	it("doesn't blame the Host when this computer's own backend is down", async () => {

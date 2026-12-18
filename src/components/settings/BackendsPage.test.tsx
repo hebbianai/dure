@@ -670,7 +670,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		);
 
 		expect(hostRow("ssh-build")?.textContent).toBe(
-			"Build boxThe server answers, but Dure isn't installed on it. Set it up again to use it here.No backend there any moreSet up…",
+			"Build boxNo backend there any moreSet up…The server answers, but Dure isn't installed on it. Set it up again to use it here.",
 		);
 		expect(row("build")).toBeNull();
 		// A profile of no Host here says the same, with the steps instead.
