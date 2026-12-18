@@ -157,6 +157,22 @@ impl Lab {
         self.directory.path().join(name)
     }
 
+    /// Whether the connection of the first login has closed, as the server saw it.
+    pub fn first_login_ended(&self) -> bool {
+        let log = std::fs::read_to_string(self.path("sshd.log")).unwrap_or_default();
+        let after = |line: &str| line.split(" port ").nth(1).map(str::to_string);
+        let port = log
+            .lines()
+            .find(|line| line.contains("Accepted publickey"))
+            .and_then(after)
+            .and_then(|rest| rest.split(' ').next().map(str::to_string))
+            .expect("a login");
+        log.lines()
+            .filter(|line| line.contains("Disconnected from") || line.contains("Connection closed"))
+            .filter_map(after)
+            .any(|rest| rest.split_whitespace().next() == Some(port.as_str()))
+    }
+
     pub fn fingerprint(&self, key: &str) -> String {
         let listed = Command::new("ssh-keygen")
             .arg("-lf")

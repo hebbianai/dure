@@ -58,8 +58,7 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     assert_eq!(refused.code(), "hmux_ssh_not_wanted");
     assert_eq!((logins(), logged(&lab, "Starting session")), (1, commands));
 
-    let closed = || logged(&lab, "Disconnected from") + logged(&lab, "Connection closed by");
-    assert_eq!(closed(), 0, "both gave up before they were a connection");
+    assert!(!lab.first_login_ended());
     // Ended while a command runs: its reader is let go, and the server sees the
     // connection close.
     let ended = std::thread::spawn(move || {
@@ -67,7 +66,7 @@ fn a_connection_nobody_wants_signs_in_nowhere_and_stays_nowhere() {
     });
     end_connections();
     eventually("the reader ends", || ended.is_finished());
-    eventually("the server sees it", || closed() == 1);
+    eventually("the server sees it", || lab.first_login_ended());
     drop((writer, interrupt));
 
     // Ended while it is made: it is not kept.

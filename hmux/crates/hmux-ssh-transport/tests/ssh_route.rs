@@ -624,15 +624,11 @@ fn giving_a_connection_up_ends_the_login_on_its_jump_host() {
             lab.run_while("silent", openssh, move || still.load(Ordering::SeqCst))
         });
         assert_eq!(lab.await_logins(1), 1);
-        assert!(!asks.is_finished());
+        assert!(!asks.is_finished() && !lab.first_login_ended());
         let given_up = Instant::now();
         wanted.store(false, Ordering::SeqCst);
         assert_eq!(asks.join().unwrap(), "hmux_ssh_not_wanted");
-        let gone = || {
-            let log = std::fs::read_to_string(lab.path("sshd.log")).unwrap();
-            log.contains("Disconnected from") || log.contains("Connection closed by")
-        };
-        while !gone() {
+        while !lab.first_login_ended() {
             assert!(given_up.elapsed() < Duration::from_secs(5), "it stays");
             thread::sleep(Duration::from_millis(20));
         }
