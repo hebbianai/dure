@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActivityDot } from "@/components/agents/StatusBits";
@@ -73,6 +74,23 @@ describe("ActivityDot", () => {
     expect(screen.getByRole("img", { name: "입력 대기" }).className).toContain(
       "ring-2",
     );
+  });
+
+  it("strengthens both rings for someone who asked for more contrast", () => {
+    render(<ActivityDot activity="working" unread />);
+    expect(screen.getByRole("img").className).toContain("contrast-more:ring-foreground");
+
+    const css = readFileSync("src/components/agents/agent-status-mark.css", "utf8");
+    const rule = css.slice(css.indexOf("@media (prefers-contrast: more)"));
+    const usual = (file: string) =>
+      [...readFileSync(file, "utf8").matchAll(/--agent-status-breath: ([\d.]+);/g)].map(
+        ([, strength]) => Number(strength),
+      );
+    const [strong] = /--agent-status-breath: ([\d.]+);/.exec(rule)?.slice(1).map(Number) ?? [];
+
+    for (const strength of [...usual("src/index.css"), ...usual("mobile/src/styles.css")]) {
+      expect(strong).toBeGreaterThan(strength);
+    }
   });
 
   it("상태가 없으면 색·라벨 없는 자리 표시 점만 남는다", () => {

@@ -56,7 +56,11 @@ export function ActivityDot({
         style={breath}
         className={cn(
           "agent-status-dot",
-          activity && activity !== "exited" && unread && "ring-2 ring-ring/50",
+          activity &&
+            activity !== "exited" &&
+            unread &&
+            // With more contrast the breath's stronger ring lies over this one.
+            "ring-2 ring-ring/50 contrast-more:ring-foreground",
           className,
         )}
         aria-label={label}
