@@ -1,6 +1,10 @@
 use super::*;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
+    fn begin_ending(&self) {
+        self.begin_ending();
+    }
+
     fn detach_for_shutdown(
         &self,
         deadline: tokio::time::Instant,

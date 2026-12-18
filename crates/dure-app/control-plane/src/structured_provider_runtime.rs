@@ -187,6 +187,11 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    /// Marks the backend as ending: from then on a provider whose
+    /// connection ends is left to the next backend rather than stopped
+    /// (#2467).
+    fn begin_ending(&self) {}
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -336,6 +341,13 @@ pub(crate) struct StructuredProviderRuntimeRegistry {
 }
 
 impl StructuredProviderRuntimeRegistry {
+    /// Marks the backend as ending for every runtime.
+    pub(crate) fn begin_ending(&self) {
+        for runtime in self.runtimes.values() {
+            runtime.begin_ending();
+        }
+    }
+
     /// Lets go of every runtime's providers before the backend ends, all at
     /// once, until `deadline`.
     pub(crate) async fn detach_for_shutdown(&self, deadline: tokio::time::Instant) {

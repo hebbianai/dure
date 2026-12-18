@@ -562,12 +562,13 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
 
 /// What a test's fake Codex app-server does with this backend's Close: let
 /// go of the connection, as the connection driver does, hold it open, or
-/// break the connection at once, before any Close.
+/// break the connection at once, before any Close, or when the test cues it.
 #[derive(Clone, Copy)]
 enum Peer {
     LetsGo,
     Holds,
     Breaks,
+    BreaksOnCue,
 }
 
 struct DetachFixture {
@@ -575,6 +576,8 @@ struct DetachFixture {
     executable: PathBuf,
     manager: ManagedStructuredRuntimeManager<SqliteDomainStore>,
     conversation_service: Arc<AgentConversationService<SqliteDomainStore>>,
+    /// Breaks the connections of the `BreaksOnCue` peers.
+    cue: tokio::sync::watch::Sender<bool>,
     runtimes: Vec<(
         RuntimeSlot,
         Arc<CodexTimelineBridge<SqliteDomainStore>>,
@@ -626,6 +629,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
         Arc::new(AgentConversationRuntimeRegistry::default()),
         Arc::clone(&store),
     );
+    let cue = tokio::sync::watch::Sender::new(false);
     let mut runtimes = Vec::new();
     for (index, peer) in peers.iter().copied().enumerate() {
         let agent = store
@@ -645,11 +649,17 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
         conversation_service.create(&binding).await.unwrap();
         let socket_path = root.path().join(format!("bridge-{index}.sock"));
         let listener = UnixListener::bind(&socket_path).unwrap();
+        let mut cued = cue.subscribe();
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async(stream).await.unwrap();
-            if matches!(peer, Peer::Breaks) {
-                return;
+            match peer {
+                Peer::Breaks => return,
+                Peer::BreaksOnCue => {
+                    let _ = cued.wait_for(|cued| *cued).await;
+                    return;
+                }
+                Peer::LetsGo | Peer::Holds => {}
             }
             while let Some(Ok(message)) = futures_util::StreamExt::next(&mut socket).await {
                 if message.is_close() {
@@ -707,6 +717,7 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
         executable,
         manager,
         conversation_service,
+        cue,
         runtimes,
     }
 }
@@ -756,17 +767,12 @@ async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
     assert!(notifications.try_recv().is_err());
 }
 
-/// A connection that breaks by itself as the backend goes is handled as
-/// before: the provider is stopped and the conversation invalidated.
+/// A connection that breaks while the backend runs on is handled as
+/// before: the provider is stopped and its runtime released.
 #[tokio::test]
-async fn a_connection_that_breaks_as_the_backend_goes_is_handled_as_before() {
+async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
     let fixture = detach_fixture(&[Peer::Breaks]).await;
     let (slot, bridge, _) = &fixture.runtimes[0];
-
-    fixture
-        .manager
-        .detach_for_shutdown(tokio::time::Instant::now() + Duration::from_secs(3))
-        .await;
 
     assert!(released(slot).await);
     assert!(!bridge.detached());
@@ -775,6 +781,36 @@ async fn a_connection_that_breaks_as_the_backend_goes_is_handled_as_before() {
             .is_ok_and(|calls| !calls.is_empty()),
         "a broken connection's provider is stopped"
     );
+}
+
+/// Once the backend has begun to end, a connection that ends leaves its
+/// provider to the next backend, files and all, whatever ended it: this
+/// backend's store closing under a streaming bridge, or a runtime that
+/// can't let go, such as Pi's or OpenCode's (#2467). Before, the provider
+/// was stopped in the middle of its turn, and the next backend replaced it.
+#[tokio::test]
+async fn a_connection_that_ends_once_the_backend_is_ending_leaves_its_provider_running() {
+    let fixture = detach_fixture(&[Peer::BreaksOnCue]).await;
+    let (slot, bridge, files) = &fixture.runtimes[0];
+    let mut notifications = fixture.conversation_service.subscribe();
+
+    fixture.manager.begin_ending();
+    fixture.cue.send_replace(true);
+
+    assert!(released(slot).await);
+    assert!(
+        !bridge.detached(),
+        "the connection broke; nothing let go of it"
+    );
+    assert!(
+        !fixture.executable.with_extension("calls").exists(),
+        "a provider whose connection ends as the backend ends must not be stopped"
+    );
+    assert!(
+        files.directory.exists(),
+        "its files stay for the next backend"
+    );
+    assert!(notifications.try_recv().is_err());
 }
 
 /// One provider that never lets go holds up no other: at the limit the

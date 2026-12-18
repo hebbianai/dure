@@ -118,6 +118,9 @@ where
         + 'static,
 {
     slots: Arc<Mutex<BTreeMap<AgentInteractionSessionIdV1, RuntimeSlot>>>,
+    /// Set once this backend has begun to end, and never cleared: from
+    /// then on a connection's end leaves its provider to the next backend.
+    ending: Arc<std::sync::atomic::AtomicBool>,
     configuration: ManagedStructuredRuntimeConfiguration,
     credential_profiles: Arc<ProviderCredentialProfileRegistry<S>>,
     conversation_service: Arc<AgentConversationService<S>>,
@@ -142,6 +145,7 @@ where
     ) -> Self {
         Self {
             slots: Arc::new(Mutex::new(BTreeMap::new())),
+            ending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             configuration,
             credential_profiles,
             conversation_service,
@@ -746,6 +750,7 @@ where
         handler: tokio::task::JoinHandle<()>,
     ) {
         let slots = Arc::clone(&self.slots);
+        let ending = Arc::clone(&self.ending);
         let configuration = self.configuration.clone();
         let conversation_service = Arc::clone(&self.conversation_service);
         let runtime_registry = Arc::clone(&self.runtime_registry);
@@ -763,10 +768,12 @@ where
             let Some(runtime) = active.take() else {
                 return;
             };
-            // A connection this backend let go of leaves its provider
-            // running for the next backend, files and all, as a backend's
-            // end always did.
-            let detached = bridge.detached();
+            // A connection this backend let go of, or one that ends once
+            // this backend has begun to end, leaves its provider to the next
+            // backend, files and all. Before, the store closing under a
+            // streaming bridge ended it, and this stopped the provider in
+            // the middle of its turn (#2467).
+            let detached = bridge.detached() || ending.load(std::sync::atomic::Ordering::SeqCst);
             let stopped = !detached
                 && stop_exact(&configuration, &runtime.descriptor)
                     .await
@@ -789,6 +796,15 @@ where
                 let _ = conversation_service.invalidate_runtime(&binding).await;
             }
         });
+    }
+
+    /// Marks this backend as ending, before anything of it stops (#2467).
+    /// From then on a provider's connection that ends doesn't stop the
+    /// provider: the next backend finds it running, or ended, and goes on
+    /// from there. A stop that a person or an operation asks for still
+    /// stops it.
+    pub(crate) fn begin_ending(&self) {
+        self.ending.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Lets go of every attached provider before this backend ends

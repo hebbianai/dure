@@ -394,6 +394,9 @@ impl PreparedControlPlane {
                 () = state.shutdown.notified() => break,
             }
         }
+        // Before anything stops, a Chat provider whose connection ends is no
+        // longer this backend's to stop (#2467).
+        state.structured_runtimes.begin_ending();
         // Requests stop first. A request under way ends as before, with its
         // connection.
         runtime.socket.close();
