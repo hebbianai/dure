@@ -521,10 +521,10 @@ describe("the plan for removing a backend", () => {
     await expect(computer({ ssh }).plan()).rejects.toMatchObject({ code: "backend_remove_host_unreadable" });
   });
 
-  it("says a server it can't reach keeps its backend and agents", async () => {
+  it("says only that it changed nothing on a server it can't reach, which may be off", async () => {
     await expect(computer({ ssh: { kind: "nonzero", code: 255 } }).plan()).rejects.toMatchObject({
       code: "backend_remove_ssh_failed",
-      message: expect.stringContaining("Its backend and agents keep running"),
+      message: expect.stringMatching(/^(?!.*running).*nothing there was removed or changed/),
     });
   });
 
