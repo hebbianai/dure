@@ -382,6 +382,14 @@ async fn a_phone_that_pairs_while_the_home_is_broken_stays() {
     assert_eq!(status["home"], "broken");
     let phone = Phone::redeeming(&code, "My phone").await.unwrap();
     turned_on_long_ago(&service).await;
+    // A code that was used counts until its time is over, too.
+    service
+        .hosting
+        .lock()
+        .await
+        .as_mut()
+        .expect("hosting")
+        .codes = Arc::default();
     paced(&service).await;
     assert!(link_runs(&service).await);
     mode(0o700).unwrap();
