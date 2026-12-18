@@ -36,6 +36,12 @@ pub(super) struct Notices {
     remembered: VecDeque<String>,
 }
 
+impl Notices {
+    pub(super) fn waits(&self, event_id: &str) -> bool {
+        self.waiting.contains(event_id)
+    }
+}
+
 pub(super) fn sends() -> Arc<tokio::sync::Semaphore> {
     Arc::new(tokio::sync::Semaphore::new(SENDS_AT_ONCE))
 }
@@ -58,21 +64,25 @@ impl Drop for WaitingNotice<'_> {
         while notices.remembered.len() > MAX_REMEMBERED {
             notices.remembered.pop_front();
         }
+        drop(state);
+        self.owner.landed.notify_waiters();
     }
 }
 
 impl AlertOwner {
     /// Send the notice `alert` to the paired phones that take messages, once
-    /// each, and try again those it did not reach. Returns once every phone
-    /// is dealt with or the notice is too old to try. The person's rules hold
-    /// a notice back as they hold the watch's alerts, given what is known of
-    /// the agent (`facts`), and are read again before each try.
+    /// each, but those in `told_by_host`, which have it from the sender's own
+    /// Host (#2247), and try again those it did not reach. Returns once every
+    /// phone is dealt with or the notice is too old to try. The person's rules
+    /// hold a notice back as they hold the watch's alerts, given what is known
+    /// of the agent (`facts`), and are read again before each try.
     pub(crate) async fn raise_notice(
         &self,
         registry: Arc<DeviceRegistry>,
         push: Arc<PushService>,
         alert: Alert,
         facts: AgentFacts,
+        told_by_host: &[String],
     ) -> Raised {
         if !matches!(alert.occasion, Occasion::Notice(_)) {
             return Raised::Failed("Only a notice is sent within its budget".into());
@@ -89,7 +99,7 @@ impl AlertOwner {
         };
         let provider = alert.provider().map(str::to_string);
         let started = tokio::time::Instant::now();
-        let mut done: HashSet<String> = HashSet::new();
+        let mut done: HashSet<String> = told_by_host.iter().cloned().collect();
         let mut phones = 0;
         let mut tries = 0;
         // A phone the service refused for good, which the result names.
@@ -147,7 +157,10 @@ impl AlertOwner {
                     }
                 });
                 match sending.await {
-                    Ok(Ok(answers)) => delivered = answers,
+                    Ok(Ok(answers)) => {
+                        self.note_told(&alert.event_id, &answers);
+                        delivered = answers;
+                    }
                     Ok(Err(why)) => return Raised::Failed(why),
                     Err(_) => return Raised::Failed("Phone notification delivery stopped".into()),
                 }

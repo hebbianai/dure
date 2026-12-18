@@ -153,6 +153,7 @@ impl Hub {
                 alert,
                 from,
                 facts,
+                &[],
             )
             .await
     }
@@ -203,6 +204,57 @@ fn approval(id: &str) -> Alert {
 
 fn sent(to: &str, event: &Alert) -> (String, String) {
     (to.to_string(), event.event_id.clone())
+}
+
+/// The owner says who it told once the alert being sent has landed, and only
+/// for the phones the push service took it for. Nothing of it is kept for the
+/// next host, whose computers then send their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_was_told_is_known_once_the_alert_landed() {
+    let hub = Arc::new(Hub::new());
+    hub.phone("aa");
+    hub.phone("bb");
+    let owner = hub.owner();
+    let phones: Vec<String> = hub
+        .registry
+        .load()
+        .unwrap()
+        .into_iter()
+        .map(|device| device.device_id)
+        .collect();
+    hub.service.answer("bb", Ok(Answer::from(503)));
+    let event = finished("1").event_id;
+    assert_eq!(owner.told(&event, &phones).await, Vec::<String>::new());
+    let (arrives, arrived) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    *hub.service.gate.lock().unwrap() = Some((arrives, Arc::new(Mutex::new(released))));
+    let sending = tokio::spawn({
+        let (hub, owner) = (Arc::clone(&hub), Arc::clone(&owner));
+        async move { hub.raise(&owner, finished("1")).await }
+    });
+    // Kept for the other phone's send, which says it arrived too.
+    let _arrived = tokio::task::spawn_blocking(move || {
+        arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+        arrived
+    })
+    .await
+    .unwrap();
+    let asking = tokio::spawn({
+        let (owner, event, phones) = (Arc::clone(&owner), event.clone(), phones.clone());
+        async move { owner.told(&event, &phones).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!asking.is_finished(), "it is still being sent");
+    // One for each phone.
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(asking.await.unwrap(), phones[..1]);
+    sending.await.unwrap();
+    assert_eq!(owner.told_by_now(&event, &phones), phones[..1]);
+    assert_eq!(
+        hub.owner().told(&event, &phones).await,
+        Vec::<String>::new()
+    );
 }
 
 #[tokio::test]
@@ -1175,6 +1227,7 @@ impl Hub {
                 Arc::clone(&self.push),
                 alert,
                 AgentFacts::default(),
+                &[],
             )
             .await
     }
@@ -1243,6 +1296,7 @@ async fn a_muted_agents_notice_and_a_phone_for_approvals_only_take_none() {
             Arc::clone(&hub.push),
             notice("2"),
             muted,
+            &[],
         )
         .await;
     assert_eq!(raised, Raised::Held(Held::Muted));
@@ -1307,7 +1361,7 @@ async fn a_notice_is_tried_again_when_the_service_asks_and_a_refusal_is_final() 
     let (registry, push) = (Arc::clone(&hub.registry), Arc::clone(&hub.push));
     let later = tokio::spawn(async move {
         owner_for_later
-            .raise_notice(registry, push, notice("2"), AgentFacts::default())
+            .raise_notice(registry, push, notice("2"), AgentFacts::default(), &[])
             .await
     });
     while hub.service.sent.lock().unwrap().len() < 2 {
@@ -1360,6 +1414,7 @@ async fn notices_leave_the_record_as_it_was() {
             Arc::clone(&hub.push),
             notice("2"),
             muted,
+            &[],
         )
         .await;
     assert_eq!(held, Raised::Held(Held::Muted));
@@ -1461,6 +1516,7 @@ async fn messages_from_agents_off_holds_every_notice() {
             Arc::clone(&hub.push),
             notice("1"),
             AgentFacts::default(),
+            &[],
         )
         .await;
     assert_eq!(raised, Raised::Held(Held::MessagesOff));

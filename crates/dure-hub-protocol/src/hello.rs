@@ -643,6 +643,20 @@ pub enum HubRequest {
         terminal_epoch: String,
         read_through: u64,
     },
+    /// The Hosts this phone reaches by itself, through the phone hub each of
+    /// them runs (`held_hosts.rs`, #2247): all of them, in place of the last
+    /// list. None is an empty list. The phone names a Host once that Host's
+    /// hub alerts it.
+    ///
+    /// The computer then leaves out an alert such a Host says this phone has
+    /// from it already. Answered with a `held_hosts::HubHeldHostsResult`. The
+    /// phone sends it only where the catalog says `held_hosts`; a computer
+    /// that predates it reads it as [`Self::Unsupported`].
+    HeldHostsV1 {
+        /// One this computer cannot read is left out of the list.
+        #[serde(deserialize_with = "crate::frame::readable_entries")]
+        hosts: Vec<crate::held_hosts::HeldHost>,
+    },
     /// Redeem a one-time pairing code (`offer::OfferGrant::Secret`): register
     /// this phone, and get the device token it greets with from then on.
     ///
@@ -1092,6 +1106,46 @@ mod tests {
         assert_eq!(
             read_hello(&mut framed.as_slice()).expect("reads").request,
             request
+        );
+    }
+
+    #[test]
+    fn held_hosts_round_trip_and_what_a_newer_phone_adds_costs_no_other_host() {
+        let request = HubRequest::HeldHostsV1 {
+            hosts: vec![crate::held_hosts::HeldHost {
+                box_id: "ssh:build-box".to_string(),
+                device_id: "device_0123456789abcdef".to_string(),
+            }],
+        };
+        let mut written = serde_json::to_value(&request).expect("to value");
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "kind": "held_hosts_v1",
+                "hosts": [{
+                    "box_id": "ssh:build-box",
+                    "device_id": "device_0123456789abcdef",
+                }],
+            })
+        );
+        let framed = encode_hello_for("token-1", request.clone()).expect("encodes");
+        assert_eq!(
+            read_hello(&mut framed.as_slice()).expect("reads").request,
+            request
+        );
+        written["hosts"][0]["since"] = serde_json::json!(7);
+        written["note"] = serde_json::json!("newer");
+        // A Host of a shape this build does not know is left out, alone.
+        let newer = serde_json::json!({ "box_id": "ssh:other", "account": { "user": "dev" } });
+        written["hosts"].as_array_mut().unwrap().push(newer);
+        assert_eq!(
+            serde_json::from_value::<HubRequest>(written.clone()).expect("reads"),
+            request
+        );
+        written["hosts"] = serde_json::json!("all");
+        assert_eq!(
+            serde_json::from_value::<HubRequest>(written).expect("reads"),
+            HubRequest::HeldHostsV1 { hosts: Vec::new() }
         );
     }
 

@@ -23,6 +23,7 @@ use super::{
     start_agent,
 };
 use dure_hub_protocol::frame::{self, FrameError};
+use dure_hub_protocol::held_hosts::{self, HubHeldHostsResult};
 use dure_hub_protocol::hello::{GitStatusWant, HubRequest};
 use dure_hub_protocol::launch_offer::HubLaunchOffer;
 use dure_hub_protocol::session_file::SessionFileResult;
@@ -118,6 +119,16 @@ pub(super) fn serve(
             )),
             "the push registration result",
         ),
+
+        // The catalog offers it (`held_hosts`, #2247).
+        HubRequest::HeldHostsV1 { hosts } => {
+            let saved = registry.hold_hosts(&device.token, hosts).is_ok();
+            write_frame(
+                &mut tls,
+                held_hosts::encode(&HubHeldHostsResult::of(saved)),
+                "the held Hosts answer",
+            );
+        }
 
         // Files
         // The file follows the greeting: read before the answer.

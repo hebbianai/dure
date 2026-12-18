@@ -40,6 +40,7 @@ pub mod fingerprint;
 pub mod folder_browser;
 pub mod frame;
 pub mod git_status;
+pub mod held_hosts;
 pub mod hello;
 pub mod launch_offer;
 pub mod notice;

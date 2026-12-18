@@ -18,6 +18,7 @@
 
 use super::identity::{self, DeviceToken, IdentityError, Redeemed};
 use super::push::{AlertState, PushApi};
+use dure_hub_protocol::held_hosts::HeldHost;
 use dure_hub_protocol::push::{PushGrant, PushSubscription};
 use dure_hub_protocol::redemption::KnownAs;
 use fs2::FileExt as _;
@@ -94,6 +95,18 @@ impl From<Vec<DeviceToken>> for DeviceList {
     }
 }
 
+/// The device `pairing_token` names among `devices`, while it is paired.
+fn paired<'a>(
+    pairing_token: &str,
+    devices: &'a mut [DeviceToken],
+) -> Result<&'a mut DeviceToken, IdentityError> {
+    let id = identity::authenticate(pairing_token, devices).map(|device| device.device_id.clone());
+    devices
+        .iter_mut()
+        .find(|device| Some(&device.device_id) == id.as_ref())
+        .ok_or(IdentityError::Corrupt("Device pairing was revoked"))
+}
+
 /// A removed token is kept only as this digest. It no longer opens anything,
 /// but there is no reason to keep the secret itself.
 fn token_digest(token: &str) -> String {
@@ -133,6 +146,10 @@ pub struct PairedDevice {
     /// Host's own hub (#2247): that computer removes it here with its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_as: Option<KnownAs>,
+    /// The Hosts this phone takes alerts from by itself, so a computer asks
+    /// each before it alerts the phone too (#2247).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_hosts: Vec<HeldHost>,
 }
 
 impl PairedDevice {
@@ -218,6 +235,7 @@ impl DeviceRegistry {
                 label: device.label,
                 redeemed: device.redeemed,
                 known_as: device.known_as,
+                held_hosts: device.held_hosts,
             })
             .collect())
     }
@@ -346,6 +364,26 @@ impl DeviceRegistry {
         })
     }
 
+    /// The phone `pairing_token` names takes alerts by itself from `hosts`,
+    /// and from no other Host. One of another shape is left out
+    /// ([`HeldHost::is_well_formed`]). Rechecked under the writer lock, as a
+    /// subscription is ([`Self::set_push`]).
+    pub fn hold_hosts(
+        &self,
+        pairing_token: &str,
+        mut hosts: Vec<HeldHost>,
+    ) -> Result<(), IdentityError> {
+        hosts.retain(HeldHost::is_well_formed);
+        let _guard = self.writer()?;
+        let mut list = self.snapshot()?;
+        let device = paired(pairing_token, &mut list.devices)?;
+        if device.held_hosts == hosts {
+            return Ok(());
+        }
+        device.held_hosts = hosts;
+        self.save(&list)
+    }
+
     /// The device `pairing_token` names, given the subscription `change`
     /// returns. The service has not answered about another subscription yet:
     /// what it took of the one before is not this one's. A phone sends the
@@ -358,15 +396,7 @@ impl DeviceRegistry {
     ) -> Result<DeviceToken, IdentityError> {
         let _guard = self.writer()?;
         let mut list = self.snapshot()?;
-        let id = identity::authenticate(pairing_token, &list.devices)
-            .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?
-            .device_id
-            .clone();
-        let device = list
-            .devices
-            .iter_mut()
-            .find(|device| device.device_id == id)
-            .ok_or(IdentityError::Corrupt("Device pairing was revoked"))?;
+        let device = paired(pairing_token, &mut list.devices)?;
         let subscription = change(device);
         if device.push != subscription {
             device.registered = false;
@@ -839,10 +869,47 @@ mod tests {
                 redeemed: None,
                 alerts: Some(AlertState::Off),
                 known_as: None,
+                held_hosts: Vec::new(),
             }]
         );
         let rendered = serde_json::to_string(&listed).unwrap();
         assert!(!rendered.contains(&phone.token), "{rendered}");
+    }
+
+    /// The whole list each time, kept with the phone and gone with it.
+    #[test]
+    fn a_phone_s_held_hosts_are_replaced_whole_and_only_while_it_is_paired() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeviceRegistry::new(root.path());
+        let phone = registry.register("Phone".into()).unwrap();
+        let other = registry.register("Other".into()).unwrap();
+        let held = |box_id: &str| HeldHost {
+            box_id: box_id.into(),
+            device_id: "device_there".into(),
+        };
+        let listed = || -> Vec<Vec<HeldHost>> {
+            let devices = registry.list(None).unwrap();
+            devices
+                .into_iter()
+                .map(|device| device.held_hosts)
+                .collect()
+        };
+        registry
+            .hold_hosts(&phone.token, vec![held("ssh:a"), held(""), held("ssh:b")])
+            .unwrap();
+        assert_eq!(listed(), [vec![held("ssh:a"), held("ssh:b")], vec![]]);
+        registry
+            .hold_hosts(&phone.token, vec![held("ssh:c")])
+            .unwrap();
+        registry.hold_hosts(&other.token, vec![]).unwrap();
+        assert_eq!(listed(), [vec![held("ssh:c")], vec![]]);
+        registry.revoke(&phone.device_id).unwrap();
+        assert!(
+            registry
+                .hold_hosts(&phone.token, vec![held("ssh:a")])
+                .is_err()
+        );
+        assert_eq!(listed(), [vec![]]);
     }
 
     /// A phone can hold its token and stay away for days, and one that has
@@ -856,6 +923,7 @@ mod tests {
             redeemed,
             alerts: None,
             known_as: None,
+            held_hosts: Vec::new(),
         };
         let redeemed = |ago_ms: u64, connected| {
             device(Some(Redeemed {

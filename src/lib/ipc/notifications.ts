@@ -8,6 +8,14 @@ import {
 } from "@tauri-apps/plugin-notification";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
+/** The Host an agent runs on through its own backend (`host_hub.rs`). */
+export interface AlertingHost {
+	/** The SSH Host, as the phones' catalog names its box. */
+	readonly boxId: string;
+	/** The backend profile that reaches it. */
+	readonly profileId: string;
+}
+
 export const pushAgentNotification = (
 	event: {
 		kind: "approval" | "done" | "input";
@@ -21,10 +29,14 @@ export const pushAgentNotification = (
 	},
 	/** Not sent on: the desktop offers a reply only where it serves prompts. */
 	provider?: string,
+	/** The Host whose own phone hub may have told a phone already: such a phone
+	 * is left out (#2247). */
+	onHost?: AlertingHost,
 ) =>
 	invoke<void>("hub_push_agent_notification", {
 		event,
 		provider: provider ?? null,
+		onHost: onHost ?? null,
 	});
 
 /** What became of one backend's notice on the desktop, under the subscriber
@@ -56,6 +68,9 @@ export interface RelayedAgentNotice {
 	/** The key the phone lists the sender under, when it is an agent. */
 	readonly key?: string;
 	readonly text: string;
+	/** The Host whose own phone hub may have told a phone already: such a phone
+	 * is left out (#2247). */
+	readonly onHost?: AlertingHost;
 }
 
 /** The person's name for a server as the hub takes it: its first line,
@@ -70,7 +85,11 @@ export const shownServerName = (name: string) =>
  * rate-limited it, else null. */
 export const relayAgentNotice = (notice: RelayedAgentNotice) =>
 	invoke<number | null>("hub_relay_notice", {
-		notice: { ...notice, key: notice.key ?? null },
+		notice: {
+			...notice,
+			key: notice.key ?? null,
+			onHost: notice.onHost ?? null,
+		},
 	});
 
 /** Why the app refused a notice's text. The Rust admission owns the rules. */

@@ -1120,6 +1120,7 @@ mod tests {
     fn the_catalog_the_hub_wrote_is_the_catalog_the_phone_reads() {
         let sent = HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,
@@ -1147,6 +1148,7 @@ mod tests {
         let listed = |hub_catalog_version| {
             let catalog = HubCatalog {
                 boxes: Vec::new(),
+                held_hosts: false,
                 chat_sessions: Vec::new(),
                 hub_catalog_version,
                 layout: None,
