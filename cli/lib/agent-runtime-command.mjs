@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { scheduledUntold } from "./background-work-summary.mjs";
@@ -69,6 +70,7 @@ when it is idle.
 --share-conversations agrees that an Antigravity account shares its conversations
 with the others, which the first switch that keeps one needs. Without it such a
 switch is refused before anything stops; runs switch-account previews what changes.
+It is for a person to give: inside an agent's session it is refused.
 An explicit --account changes credentials through that same transition. A named
 account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
@@ -134,6 +136,8 @@ export async function collectAgentRuntimeCommand({
   credentialGeneration,
   onlyIfEnded = false,
   shareConversations = false,
+  // Whether the caller asked `refuseSharingByAgent` already.
+  agreementChecked = false, environment, loadRegistry,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
@@ -183,6 +187,9 @@ export async function collectAgentRuntimeCommand({
   ) {
     return failure({ code: "runtime_command_invalid", message: RUNTIME_HELP });
   }
+  const byAgent = shareConversations && !agreementChecked
+    ? await refuseSharingByAgent({ environment, loadRegistry }) : null;
+  if (byAgent) return failure(byAgent);
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
     return failure(backendRequestFailure(backend?.error, backend?.profile));

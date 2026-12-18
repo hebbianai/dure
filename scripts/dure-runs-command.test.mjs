@@ -789,7 +789,8 @@ describe("Run account switching", () => {
           profiles.filter(({ referenceId }) => own.includes(referenceId))
             .map((one) => ({ ...one, keptFolder: kept(one.referenceId), ...(staysBehind === undefined ? {} : { staysBehind }) })) }) } }
         : answer(profile, request));
-      const run = (opts) => collectRunsCommand({ ...f, opts: { ...f.opts, account, ...opts } });
+      // Not the environment of whoever runs the tests, which may be an agent's.
+      const run = (opts, scope) => collectRunsCommand({ ...f, environment: {}, opts: { ...f.opts, account, ...opts }, ...scope });
       const sent = () => f.requestBackend.mock.calls.map(([, request]) => request)
         .filter(({ operation }) => operation === "agent_runtime.transition").map(({ body }) => body);
       return { ...f, run, sent };
@@ -945,6 +946,28 @@ describe("Run account switching", () => {
         const report = await collectRunsCommand({ ...f, opts: parseRunsOptions(args) });
         expect(report).toMatchObject({ ok: false, error: { code: "runs_request_invalid" } });
       });
+
+    it.each([["switch-account", {}],
+      ["resume --conversation", { rest: ["resume"], conversation: "conversation-1", provider: "antigravity" }]])(
+      "never takes the agreement from an agent in %s, before anything else is asked", async (_name, opts) => {
+        const f = sharingFixture();
+        const resolveBackend = vi.fn();
+        const agree = { confirmRestart: true, shareConversations: true, ...opts };
+        const refused = await f.run(agree, { resolveBackend, environment: { DURE_AGENT_ID: "agent-hurried" } });
+        expect(refused).toMatchObject({ ok: false, error: { code: "person_agreement_required" } });
+        expect(refused.error.message).toContain("--share-conversations is for the person to give");
+        expect(refused.error.message).toContain("switch this agent in the Dure app, from its account menu, " +
+          "or to run the same command in their own terminal");
+        expect(resolveBackend).not.toHaveBeenCalled();
+        expect(f.requestBackend).not.toHaveBeenCalled();
+        expect(runsCommandExitCode(refused)).toBe(2);
+      });
+
+    it("still shows an agent the preview, which agrees to nothing", async () => {
+      const f = sharingFixture();
+      expect(await f.run({}, { environment: { DURE_AGENT_ID: "agent-hurried" } }))
+        .toMatchObject({ ok: true, accountSwitch: { state: "preview" } });
+    });
   });
 
   it("names resume, not a replay of the refused switch, when the new account's provider does not start", async () => {

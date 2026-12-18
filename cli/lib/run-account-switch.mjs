@@ -122,7 +122,8 @@ export async function collectRunAccountSwitch({
   let conversation = recorded;
   const send = () => collectAgentRuntimeCommand({
     args: ["switch", run.agentId, target], account, credentialGeneration,
-    expectedRevision: sourceRevision, requestId, onlyIfEnded, shareConversations: sharesConversations.length > 0,
+    expectedRevision: sourceRevision, requestId, onlyIfEnded,
+    shareConversations: sharesConversations.length > 0, agreementChecked: true,
     resolveBackend: async () => backend, requestBackend,
   });
   // A report for a try that sent nothing; it ends the wait as refused.

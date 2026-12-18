@@ -348,15 +348,19 @@ impl Account {
         self.require_kept_places()?;
         self.require_exchange()?;
         self.require_closed(moving)?;
+        let (outdated, _) = self.outdated(self.marked()?, moving)?;
         let mut bytes = 0;
-        for name in self.folders.records {
-            if self.place(name)? == Place::Own {
-                let own = self.state.join(name);
-                stamps(&own).map_err(io_failure("read a conversation folder"))?;
-                for entry in missing_in(&own, &self.shared.join(name), moving)? {
-                    bytes +=
-                        size(&own.join(entry)).map_err(io_failure("measure a conversation"))?;
-                }
+        for name in self.own_records()? {
+            let own = self.state.join(name);
+            stamps(&own).map_err(io_failure("read a conversation folder"))?;
+            let replaced: Vec<&OsStr> = outdated
+                .values()
+                .flatten()
+                .filter(|copy| copy.folder == name)
+                .map(|copy| copy.name.as_os_str())
+                .collect();
+            for entry in missing_in(&own, &self.shared.join(name), &replaced, moving)? {
+                bytes += size(&own.join(entry)).map_err(io_failure("measure a conversation"))?;
             }
         }
         Ok(bytes)
@@ -398,7 +402,7 @@ impl Account {
         create_state_folder(&self.directory, &self.state, self.folders.state)?;
         self.reserve_shared()?;
         self.clear_staging()?;
-        self.drop_unfinished(change)?;
+        self.drop_outdated(change)?;
         // What that took back is copied anew.
         self.clear_staging()?;
         self.copy(change)?;
@@ -466,15 +470,51 @@ impl Account {
         Ok(copies)
     }
 
-    /// Takes a conversation back of which an interruption left only some
-    /// files in the shared folders, so that it is copied whole again.
-    fn drop_unfinished(&self, change: &mut Change) -> Result<(), String> {
-        for (conversation, copies) in by_conversation(std::mem::take(&mut change.published)) {
-            if copies.iter().all(Copy::is_published) {
-                change.published.extend(copies);
-            } else {
-                self.take_conversation_back(&conversation, &copies)?;
+    /// The folders that are still the account's own.
+    fn own_records(&self) -> Result<Vec<&'static str>, String> {
+        let mut own = Vec::new();
+        for name in self.folders.records {
+            if self.place(name)? == Place::Own {
+                own.push(*name);
             }
+        }
+        Ok(own)
+    }
+
+    /// Of an interrupted change's copies, those to make again, by
+    /// conversation, and the others. Only some files of a conversation got
+    /// their names, or the agent went on in its own folders since: its files
+    /// are then the later ones, as long as nobody touched the copies. What is
+    /// linked already needs nothing: the agent wrote there through the link.
+    /// `moving` is the conversation the switch's source still has open.
+    fn outdated(
+        &self,
+        marked: Vec<Copy>,
+        moving: Option<&str>,
+    ) -> Result<(BTreeMap<OsString, Vec<Copy>>, Vec<Copy>), String> {
+        let own = self.own_records()?;
+        let (mut outdated, mut current) = (BTreeMap::new(), Vec::new());
+        for (conversation, copies) in by_conversation(marked) {
+            let (open, linked): (Vec<_>, Vec<_>) = copies
+                .into_iter()
+                .partition(|copy| own.contains(&copy.folder));
+            current.extend(linked);
+            let differs = |copy: &Copy| !same_content(&copy.own, &copy.shared).unwrap_or(false);
+            if open.iter().any(differs) && self.is_untouched(&conversation, &open, &own, moving)? {
+                outdated.insert(conversation, open);
+            } else {
+                current.extend(open);
+            }
+        }
+        Ok((outdated, current))
+    }
+
+    fn drop_outdated(&self, change: &mut Change) -> Result<(), String> {
+        let (outdated, current) = self.outdated(std::mem::take(&mut change.published), None)?;
+        change.published = current;
+        let own = self.own_records()?;
+        for (conversation, copies) in outdated {
+            self.take_conversation_back(&conversation, &copies, &own)?;
         }
         Ok(())
     }
@@ -499,7 +539,7 @@ impl Account {
                 let own = self.state.join(name);
                 let now = stamps(&own).map_err(io_failure("read a conversation folder"))?;
                 change.before.push((name, now));
-                for entry in missing_in(&own, &self.shared.join(name), None)? {
+                for entry in missing_in(&own, &self.shared.join(name), &[], None)? {
                     missing.push((*name, entry));
                 }
             }
@@ -573,7 +613,7 @@ impl Account {
         if self.require_real_shared().is_ok() {
             let copies = change.copies.into_iter().chain(change.published);
             for (conversation, copies) in by_conversation(copies) {
-                self.take_conversation_back(&conversation, &copies)?;
+                self.take_conversation_back(&conversation, &copies, self.folders.records)?;
             }
         }
         Ok(())
@@ -582,24 +622,23 @@ impl Account {
     /// Takes the copies of one conversation back, all or none. Somebody who
     /// went on in it may have changed one file, or only added one: the whole
     /// conversation stays, since its other files are needed to read that.
-    fn take_conversation_back(&self, conversation: &OsStr, copies: &[Copy]) -> Result<(), String> {
-        let lock = self
-            .shared
-            .join(self.folders.locks)
-            .join(lock_name(conversation));
-        let published: Vec<&Copy> = copies.iter().filter(|copy| copy.is_published()).collect();
-        if is_held(&lock)
-            || self.has_others(conversation, copies)?
-            || !published.iter().all(|copy| copy.is_as_made(&copy.shared))
-        {
+    /// `folders` are the ones that count: all that this change may undo.
+    fn take_conversation_back(
+        &self,
+        conversation: &OsStr,
+        copies: &[Copy],
+        folders: &[&'static str],
+    ) -> Result<(), String> {
+        if !self.is_untouched(conversation, copies, folders, None)? {
             return Ok(());
         }
+        let published: Vec<&Copy> = copies.iter().filter(|copy| copy.is_published()).collect();
         // The database leaves first and comes back last: without it, nothing
         // reads the files beside it. Then asked again, for a write between.
         for copy in published.iter().rev() {
             copy.take_back().map_err(io_failure("take a copy back"))?;
         }
-        if self.has_others(conversation, copies)?
+        if self.has_others(conversation, copies, folders)?
             || !published.iter().all(|copy| copy.is_as_made(&copy.staged))
         {
             for copy in &published {
@@ -610,10 +649,34 @@ impl Account {
         Ok(())
     }
 
+    /// Whether the shared `folders` have of `conversation` only `copies`, as
+    /// Dure made them, and no provider has it open.
+    fn is_untouched(
+        &self,
+        conversation: &OsStr,
+        copies: &[Copy],
+        folders: &[&'static str],
+        moving: Option<&str>,
+    ) -> Result<bool, String> {
+        let lock = self.shared.join(self.folders.locks);
+        let closed = (moving.is_some() && conversation.to_str() == moving)
+            || !is_held(&lock.join(lock_name(conversation)));
+        Ok(closed
+            && copies
+                .iter()
+                .all(|copy| !copy.is_published() || copy.is_as_made(&copy.shared))
+            && !self.has_others(conversation, copies, folders)?)
+    }
+
     /// Whether the shared folders have a file of `conversation` that is none
     /// of `copies`.
-    fn has_others(&self, conversation: &OsStr, copies: &[Copy]) -> Result<bool, String> {
-        for folder in self.folders.records {
+    fn has_others(
+        &self,
+        conversation: &OsStr,
+        copies: &[Copy],
+        folders: &[&'static str],
+    ) -> Result<bool, String> {
+        for folder in folders {
             let other = list(&self.shared.join(folder))?.into_iter().any(|entry| {
                 group_of(&entry) == conversation
                     && !copies
@@ -738,18 +801,26 @@ fn is_database(name: &OsStr) -> bool {
 
 /// The entries of `own` that `other` lacks, by name. One `other` has with the
 /// same content needs no copy. A conversation `other` has any other file of
-/// refuses; a loose file stays where it is.
-fn missing_in(own: &Path, other: &Path, moving: Option<&str>) -> Result<Vec<OsString>, String> {
-    let grouped = |folder: &Path| -> Result<BTreeMap<OsString, Vec<OsString>>, String> {
+/// refuses; a loose file stays where it is. `replaced` are entries of `other`
+/// that Dure made and takes away first.
+fn missing_in(
+    own: &Path,
+    other: &Path,
+    replaced: &[&OsStr],
+    moving: Option<&str>,
+) -> Result<Vec<OsString>, String> {
+    let grouped = |entries: Vec<OsString>| {
         let mut groups: BTreeMap<OsString, Vec<OsString>> = BTreeMap::new();
-        for entry in list(folder)? {
+        for entry in entries {
             groups.entry(group_of(&entry)).or_default().push(entry);
         }
-        Ok(groups)
+        groups
     };
-    let theirs = grouped(other)?;
+    let mut theirs = list(other)?;
+    theirs.retain(|entry| !replaced.contains(&entry.as_os_str()));
+    let theirs = grouped(theirs);
     let mut missing = Vec::new();
-    for (group, members) in grouped(own)? {
+    for (group, members) in grouped(list(own)?) {
         let Some(present) = theirs.get(&group) else {
             missing.extend(members);
             continue;
@@ -868,7 +939,12 @@ fn check_shareable_on(
         for other in &own {
             for name in account.folders.records {
                 if account.place(name)? == Place::Own && other.place(name)? == Place::Own {
-                    missing_in(&account.state.join(name), &other.state.join(name), moving)?;
+                    missing_in(
+                        &account.state.join(name),
+                        &other.state.join(name),
+                        &[],
+                        moving,
+                    )?;
                 }
             }
         }

@@ -221,10 +221,7 @@ fn an_account_shares_the_persons_conversations_and_keeps_its_own_folders() {
         let path = path.to_str().unwrap();
         path.contains("token") || path.contains("summaries") || path.contains(".dure-sharing")
     }));
-    assert_eq!(
-        kept_in(AGY, &fixture.home(), &fixture.account()),
-        Ok(None)
-    );
+    assert_eq!(kept_in(AGY, &fixture.home(), &fixture.account()), Ok(None));
     fixture.share().unwrap();
     assert_eq!(contents(&fixture.shared()).len(), shared.len());
 }
@@ -611,11 +608,7 @@ fn a_persons_folder_that_is_a_link_refuses_the_change_but_no_new_account() {
 
     let home = fixture.home();
     let new = create_account_profile_directory(AGY, home.to_str().unwrap(), "new").unwrap();
-    assert!(
-        kept_in(AGY, &home, &new)
-            .unwrap()
-            .is_some()
-    );
+    assert!(kept_in(AGY, &home, &new).unwrap().is_some());
 }
 
 #[test]
@@ -753,10 +746,7 @@ fn half_a_published_database_never_meets_a_newer_one() {
         "newer",
     );
     prepare_launch(AGY, &fixture.home(), &fixture.account());
-    assert_eq!(
-        kept_in(AGY, &fixture.home(), &fixture.account()),
-        Ok(None)
-    );
+    assert_eq!(kept_in(AGY, &fixture.home(), &fixture.account()), Ok(None));
     assert_eq!(read(shared("db")), "newer");
     assert!(!shared("db-wal").exists());
 }
@@ -1082,4 +1072,83 @@ fn a_folder_or_database_with_other_content_refuses_whatever_its_name() {
         }
         assert_eq!(contents(&fixture.state()), before);
     }
+}
+
+/// Interrupted between two links, and then the agent went on before anything
+/// finished the change: its database in its own folder, its artifacts through
+/// the link in the shared one. The next change that goes through, a launch's
+/// or a switch's, brings the halves together, also of a new conversation.
+#[test]
+fn a_conversation_in_two_halves_comes_together_again() {
+    const LATER: &str = "12345678-1234-4234-8234-123456789abc";
+    for by_launch in [true, false] {
+        let fixture = Fixture::new();
+        // `presence` and `brain` are linked, the other two are not.
+        fixture.interrupt("linked", 2);
+        for (id, database) in [(FIRST, "with a later turn"), (LATER, "a new one")] {
+            write(
+                &fixture.state().join(format!("conversations/{id}.db")),
+                database,
+            );
+            write(
+                &fixture.state().join(format!("brain/{id}/later.md")),
+                "written later",
+            );
+        }
+        assert_eq!(
+            read(fixture.shared().join(format!("brain/{FIRST}/later.md"))),
+            "written later"
+        );
+        if by_launch {
+            prepare_launch(AGY, &fixture.home(), &fixture.account());
+        } else {
+            fixture.check(None).unwrap();
+            fixture.share().unwrap();
+        }
+        assert_eq!(
+            own_conversations(AGY, &fixture.home(), &fixture.account()),
+            Ok(None)
+        );
+        for folder in [fixture.shared(), fixture.state()] {
+            for (id, database) in [(FIRST, "with a later turn"), (LATER, "a new one")] {
+                assert_eq!(
+                    read(folder.join(format!("conversations/{id}.db"))),
+                    database
+                );
+                assert_eq!(
+                    read(folder.join(format!("brain/{id}/later.md"))),
+                    "written later"
+                );
+            }
+            assert_eq!(
+                read(folder.join(format!("brain/{FIRST}/plan.md"))),
+                format!("{FIRST} on the account")
+            );
+            assert!(folder.join(format!("conversations/{SECOND}.db")).exists());
+        }
+    }
+}
+
+/// The same, but somebody else went on in the published copy as well: two
+/// later versions, of which neither may be dropped.
+#[test]
+fn two_later_versions_of_one_conversation_are_never_merged() {
+    let fixture = Fixture::new();
+    fixture.interrupt("linked", 2);
+    let name = format!("conversations/{FIRST}.db");
+    write(&fixture.state().join(&name), "the agent's later turn");
+    write(&fixture.shared().join(&name), "the person's later turn");
+    assert!(
+        fixture
+            .check(None)
+            .unwrap_err()
+            .starts_with("account_conversations_conflict: ")
+    );
+    prepare_launch(AGY, &fixture.home(), &fixture.account());
+    assert!(is_back_on_its_own(&fixture));
+    assert_eq!(read(fixture.state().join(&name)), "the agent's later turn");
+    assert_eq!(
+        read(fixture.shared().join(&name)),
+        "the person's later turn"
+    );
 }

@@ -5,9 +5,15 @@
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { isSharingRefusal } from "./contracts/conversation-sharing-refusal.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
+import { refuseAgreementByAgent } from "./person-agreement.mjs";
 
 /** The flag that agrees to it. Confirming the restart never does. */
 export const SHARE_CONVERSATIONS_FLAG = "--share-conversations";
+
+/** Refuses the flag inside an Agent's session, before anything else is done. */
+export const refuseSharingByAgent = (scope) => refuseAgreementByAgent({ ...scope, flag: SHARE_CONVERSATIONS_FLAG,
+  decision: "it decides how somebody's conversations are stored and listed",
+  elsewhere: "switch this agent in the Dure app, from its account menu" });
 
 /** The accounts this switch changes, each with the folder that keeps its own
  * conversations. `sourceAccount` is the account ID the Agent runs on, null for

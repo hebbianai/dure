@@ -466,8 +466,10 @@ account's folder, so the first switch that keeps one makes an account share its
 conversations: from then on they are listed with those of the person's other
 Antigravity accounts. The preview's `sharesConversations` names each account and
 where its old folder stays. Applying it also needs `--share-conversations`;
-`--confirm-restart` alone is refused. Show the person the preview and let them
-decide. It is also refused while another Antigravity process runs on the account.
+`--confirm-restart` alone is refused. The flag is for the person to give, so it
+is refused inside an agent's session: show them the preview, and they switch the
+agent in the app or run the Apply command in their own terminal. It is also
+refused while another Antigravity process runs on the account.
 
 ```sh
 dure accounts list                # each login once, per provider: IDs, profile name, sign-in, usage, pace
