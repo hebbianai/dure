@@ -6,6 +6,7 @@ import {
   agentChatResponding,
   applyTimelineAnswer,
   choose,
+  finalAnswer,
   mergeNewest,
   mergeOlder,
   pollDelay,
@@ -42,6 +43,39 @@ const commandError = (code: string) => ({ code, message: code });
 
 const sequences = (items: readonly AgentChatItem[]) =>
   items.map((item) => (item.kind === "unknown" ? undefined : item.sequence));
+
+describe("the last turn's answer", () => {
+  const person = (sequence: number): AgentChatItem => ({ kind: "message", sequence, role: "user", text: "Fix it" });
+  const tool = (sequence: number): AgentChatItem => ({ kind: "tool", sequence, name: "Bash", state: "completed" });
+  const ended = (sequence: number, state: "turn_failed" | "turn_canceled" | "session_exited"): AgentChatItem => ({
+    kind: "status",
+    sequence,
+    state,
+  });
+
+  it("is the agent's last message since the turn began", () => {
+    const items = [person(1), message(2, "Looking."), tool(3), message(4, "Fixed.")];
+    expect(finalAnswer(timeline(items))).toBe("Fixed.");
+    // What follows the answer without ending a turn of its own hides nothing:
+    // a compaction, the program's exit, a row a later computer sends.
+    expect(
+      finalAnswer(
+        timeline([...items, { kind: "conversation_summary", sequence: 5 }, ended(6, "session_exited"), { kind: "unknown" }]),
+      ),
+    ).toBe("Fixed.");
+    // A page that starts inside the turn still holds its answer.
+    expect(finalAnswer(timeline([tool(3), message(4, "Fixed.")], 3))).toBe("Fixed.");
+  });
+
+  it("is never an earlier turn's, nor a stopped or running one's", () => {
+    const first = [person(1), message(2, "First answer")];
+    expect(finalAnswer(timeline([...first, person(3), tool(4)]))).toBeUndefined();
+    expect(finalAnswer(timeline([...first, person(3), message(4, "Half"), ended(5, "turn_failed")]))).toBeUndefined();
+    expect(finalAnswer(timeline([...first, person(3), message(4, "Half"), ended(5, "turn_canceled")]))).toBeUndefined();
+    expect(finalAnswer({ ...timeline(first), turn: { turn_id: "turn-2" } })).toBeUndefined();
+    expect(finalAnswer(timeline([]))).toBeUndefined();
+  });
+});
 
 describe("agent chat timeline", () => {
   it("shows a timeline and says when it changed", () => {

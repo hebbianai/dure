@@ -50,11 +50,74 @@ pub(super) async fn native_recovery_adopted(
     claimed: Option<&str>,
     adopted: Adopted,
 ) -> NativeRecovery {
+    native_recovery_running(key, claimed, adopted, "#!/bin/sh\nexec sleep 300\n").await
+}
+
+/// The provider of `native_recovery_reporting_status`: it also writes to its
+/// terminal each state a test sends it (`program_reports`), as Claude Code
+/// reports its own status (OSC 7501).
+const STATUS_REPORTING_PROVIDER: &str = r#"#!/bin/sh
+states="${0%/*}/program-states"
+[ -p "$states" ] || mkfifo "$states" || exit 1
+exec 3<>"$states"
+while read -r state <&3; do
+    printf '\033]7501;state=%s:app=claude-code\007' "$state"
+done
+"#;
+
+/// `native_recovery` whose provider reports its own status when told to
+/// (`program_reports`).
+async fn native_recovery_reporting_status(key: &str) -> NativeRecovery {
+    native_recovery_running(
+        key,
+        Some(CONVERSATION),
+        Adopted::WithItsLogin,
+        STATUS_REPORTING_PROVIDER,
+    )
+    .await
+}
+
+/// Has the provider of `native_recovery_reporting_status` write `program`
+/// to its terminal, and waits until its Host publishes it.
+fn program_reports(
+    hmux: &RealHmux,
+    source: &WorkflowSessionGenerationV1,
+    program: hmux_client::ProgramStatusState,
+) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let states = hmux.root.join("program-states");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Until the provider reads its states, a write that does not wait fails.
+    let mut provider = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&states)
+        {
+            Ok(provider) => break provider,
+            Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let token = serde_json::to_value(program).unwrap();
+    writeln!(provider, "{}", token.as_str().unwrap()).unwrap();
+    state_reporter::await_agent_state(hmux, source, |state| {
+        state
+            .program_status
+            .as_ref()
+            .is_some_and(|status| status.state == program)
+    });
+}
+
+async fn native_recovery_running(
+    key: &str,
+    claimed: Option<&str>,
+    adopted: Adopted,
+    provider: &str,
+) -> NativeRecovery {
     let (root, mut state, _, _) = fixture(Vec::new()).await;
-    write_fixture_executable(
-        root.path().join("codex-fixture"),
-        "#!/bin/sh\nexec sleep 300\n",
-    );
+    write_fixture_executable(root.path().join("codex-fixture"), provider);
     make_fixture_mutation_authority(&mut state);
     let directory = state
         .descriptor
@@ -1272,13 +1335,32 @@ async fn a_person_who_resumed_first_supersedes_the_attempt() {
     else {
         panic!("the settled limit failure prepares a native attempt");
     };
-    // Then the person resumed the conversation in the terminal.
+    // Then the person resumed the conversation in the terminal. Nothing
+    // switches under their turn, and its end decides.
     state_reporter::report(
         &hmux,
         &source,
         AgentRuntimeActivity::Working,
         AgentRuntimeAttention::None,
         false,
+    );
+    assert!(
+        agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap()
+            .owns()
+    );
+    assert_eq!(
+        native_attempt(&state, &prepared.attempt_id).await.stopped,
+        None
+    );
+    assert_eq!(hmux.requests().len(), 1, "no account switch started");
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
     );
     assert!(
         !agent_recovery::advance(&state, &agent_id)
@@ -1460,13 +1542,28 @@ async fn a_limit_with_a_recorded_reset_waits_for_it_without_typing() {
             resume_at_ms
         ))
     );
-    // A person who answers in the terminal takes over the wait.
+    // A person who answers in the terminal takes over the wait once their
+    // turn ends. While it runs, the wait stands.
     state_reporter::report(
         &hmux,
         &source,
         AgentRuntimeActivity::Working,
         AgentRuntimeAttention::None,
         false,
+    );
+    assert_eq!(
+        agent_recovery::advance(&state, &agent_id).await,
+        Ok(agent_recovery::AgentRecoveryHoldV1::WaitsUntil(
+            resume_at_ms
+        ))
+    );
+    assert_eq!(recovery_rows(&state, &agent_id).await, 1);
+    state_reporter::report(
+        &hmux,
+        &source,
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        true,
     );
     assert!(
         !agent_recovery::advance(&state, &agent_id)
@@ -1479,6 +1576,74 @@ async fn a_limit_with_a_recorded_reset_waits_for_it_without_typing() {
     agent_runtime_close_apply::apply(
         &state,
         "close-native-reset-wait-fixture",
+        agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// While Claude Code waits at its limit, its cron jobs go on firing. It takes
+/// each prompt up and drops it (#2463), which reads as a turn until the Host
+/// shows the same stop again. A look at the Host in between leaves the wait
+/// to that turn's end, and the wait outlives the prompt (#2466).
+#[tokio::test]
+#[ignore = "requires isolated real Hmux binaries; run pnpm test:hmux-native-account-recovery"]
+async fn a_prompt_dropped_at_the_limit_keeps_the_wait_uses_real_hmux() {
+    let NativeRecovery {
+        hmux,
+        state,
+        agent_id,
+        source,
+        prompts,
+        ..
+    } = native_recovery_reporting_status("native-dropped-prompt").await;
+    continue_after_reset_only(&state, "native-dropped-prompt").await;
+    record_full_window(&state, (now_ms().unwrap() / 1000 + 60 * 60) * 1000);
+    program_reports(&hmux, &source, hmux_client::ProgramStatusState::Error);
+    state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::UsageLimit));
+    let stop = host(&state, &source)
+        .await
+        .attention_id()
+        .unwrap()
+        .to_owned();
+    let hold = agent_recovery::advance(&state, &agent_id).await.unwrap();
+    assert!(
+        matches!(hold, agent_recovery::AgentRecoveryHoldV1::WaitsUntil(_)),
+        "{hold:?}"
+    );
+
+    // A cron job fires, and Claude Code takes its prompt up.
+    program_reports(&hmux, &source, hmux_client::ProgramStatusState::Working);
+    state_reporter::report_prompt_taken_up(&hmux, &source, 1, "cron-1");
+    assert!(host(&state, &source).await.is_agent_working());
+    assert_eq!(agent_recovery::advance(&state, &agent_id).await, Ok(hold));
+    assert_eq!(recovery_rows(&state, &agent_id).await, 1);
+
+    // It drops the prompt and shows its error again, and the Host stands at
+    // the same stop.
+    program_reports(&hmux, &source, hmux_client::ProgramStatusState::Error);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let shown = host(&state, &source).await;
+        if shown.settled_turn_failure().is_some() {
+            assert_eq!(shown.attention_id(), Some(stop.as_str()));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Host never stood at the stop again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(agent_recovery::advance(&state, &agent_id).await, Ok(hold));
+    assert_eq!(recovery_rows(&state, &agent_id).await, 1);
+    assert!(prompts.requests().is_empty());
+    agent_runtime_close_apply::apply(
+        &state,
+        "close-native-dropped-prompt-fixture",
         agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
             schema_version: 1,
             agent_id,

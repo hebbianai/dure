@@ -15,6 +15,7 @@ import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { isManagedByAnAgent } from "@/lib/agents/relations/agentRelationFacts";
+import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { agentSeatKey, chatOwnedAgent } from "@/lib/hub/sidebarLayout";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -243,6 +244,7 @@ function pushToPhone(
       ...(reply ? { reply } : {}),
     },
     agent.provider,
+    agentOnHost(agent, useStore.getState().projects),
   ).catch(() => {
     console.warn("Could not deliver the agent event to paired phone notifications");
   });

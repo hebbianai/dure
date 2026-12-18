@@ -60,6 +60,7 @@ function asAgents(agents: TestAgent[]): StoreState["agents"] {
 					runtimeBinding: {
 						runtime: "hmux_managed_v1",
 						source: "ssh",
+						hostId: `host-of-${server}`,
 						backendProfileId: server,
 						sessionId: `hmux-${agent.sessionId}`,
 					},
@@ -318,6 +319,8 @@ describe("showBackendNotice", () => {
 					notice: "n.7",
 					key: "hmux-session-there",
 					text: "Tests pass",
+					// Its own phone hub may have told a phone already.
+					onHost: { boxId: `host-of-${SERVER}`, profileId: SERVER },
 				},
 			],
 		]);
@@ -614,9 +617,14 @@ describe("installAgentNoticeFeed", () => {
 			},
 		);
 		const seen: [string, DureAgentNoticeV1][] = [];
-		const stop = installAgentNoticeFeed(subscribe, async (profileId, next) => {
-			seen.push([profileId, next]);
-		});
+		const servers = { opened: vi.fn(), withdraw: vi.fn() };
+		const stop = installAgentNoticeFeed(
+			servers,
+			subscribe,
+			async (profileId, next) => {
+				seen.push([profileId, next]);
+			},
+		);
 		await vi.waitFor(() => expect(deliver.size).toBe(2));
 		expect([...deliver.keys()].sort()).toEqual(["local", SERVER]);
 		deliver.get("local")?.(notice(null));
@@ -626,6 +634,11 @@ describe("installAgentNoticeFeed", () => {
 			["local", notice(null)],
 			[SERVER, { ...notice(null), id: "n.8" }],
 		]);
+		// A server's own phone hub is told of its connection, never this
+		// computer's.
+		expect(servers.opened.mock.calls).toEqual([[SERVER]]);
+		expect(servers.withdraw).not.toHaveBeenCalled();
 		stop();
+		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
 	});
 });

@@ -241,6 +241,8 @@ struct State {
     awaiting: HashMap<String, Vec<oneshot::Sender<()>>>,
     /// The notices being sent, and those dealt with lately, in memory only.
     notices: notices::Notices,
+    /// The phones that got each alert lately, in memory only.
+    told: told::Told,
 }
 
 /// How the watch compares an agent the first time it reads it after it
@@ -350,6 +352,9 @@ pub(crate) struct AlertOwner {
     now_ms: Box<dyn Fn() -> u64 + Send + Sync>,
     /// The notices being sent at once (`alert_notices.rs`).
     notice_sends: Arc<tokio::sync::Semaphore>,
+    /// An alert reached a phone, or is no longer being sent
+    /// (`alert_told.rs`).
+    landed: tokio::sync::Notify,
 }
 
 /// Where an episode stands before it is sent.
@@ -403,9 +408,11 @@ impl AlertOwner {
                 watching: false,
                 awaiting: HashMap::new(),
                 notices: notices::Notices::default(),
+                told: told::Told::default(),
             }),
             now_ms,
             notice_sends: notices::sends(),
+            landed: tokio::sync::Notify::new(),
         })
     }
 
@@ -413,7 +420,9 @@ impl AlertOwner {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// Send `alert` to the paired phones that take its kind, once each.
+    /// Send `alert` to the paired phones that take its kind, once each, but
+    /// those in `told_by_host`, by device id, which have it already from the
+    /// agent's own Host (#2247).
     ///
     /// An alert of the hub's own watch is held when the person's rules hold
     /// it, given what the watch knows of the agent (`facts`). It is not
@@ -427,6 +436,7 @@ impl AlertOwner {
         alert: Alert,
         from: Producer,
         facts: AgentFacts,
+        told_by_host: &[String],
     ) -> Raised {
         let event_id = alert.event_id.clone();
         if event_id.is_empty() || event_id.len() > MAX_EVENT_ID_BYTES {
@@ -447,7 +457,7 @@ impl AlertOwner {
             }
         }
         let now = (self.now_ms)();
-        let (done, first_tried_ms) = match self.start(&event_id, now) {
+        let (mut done, first_tried_ms) = match self.start(&event_id, now) {
             Start::Go {
                 done,
                 first_tried_ms,
@@ -455,6 +465,7 @@ impl AlertOwner {
             Start::Settled => return Raised::AlreadySent,
             Start::NotYet => return Raised::Failed("Not yet time to try again".into()),
         };
+        done.extend(told_by_host.iter().cloned());
         let _flight = Flight {
             owner: Arc::clone(self),
             event_id: event_id.clone(),
@@ -507,6 +518,7 @@ impl AlertOwner {
             Ok(delivered) => delivered,
             Err(why) => return Raised::Failed(why),
         };
+        self.note_told(&event_id, &delivered);
         // The service has not taken these, so nothing is asked of it. They
         // are tried again as if it had not answered: an episode still open
         // once it takes one is told then, and a finished turn gets old.
@@ -721,19 +733,23 @@ impl AlertOwner {
     }
 
     /// Learn when the watch next looked at `key`. Asked before that look can
-    /// happen, and given up with [`AlertOwner::stop_awaiting`].
-    pub(crate) fn await_look(&self, key: &str) -> oneshot::Receiver<()> {
-        let (sender, receiver) = oneshot::channel();
+    /// happen, and given up as the answer is dropped.
+    pub(crate) fn await_look<'a>(&'a self, key: &'a str) -> AwaitedLook<'a> {
+        let (sender, looked) = oneshot::channel();
         self.state()
             .awaiting
             .entry(key.to_owned())
             .or_default()
             .push(sender);
-        receiver
+        AwaitedLook {
+            owner: self,
+            key,
+            looked,
+        }
     }
 
     /// Forgets those no longer waiting for a look at `key`.
-    pub(crate) fn stop_awaiting(&self, key: &str) {
+    fn stop_awaiting(&self, key: &str) {
         let mut state = self.state();
         if let Some(waiting) = state.awaiting.get_mut(key) {
             waiting.retain(|sender| !sender.is_closed());
@@ -920,6 +936,28 @@ impl AlertOwner {
     }
 }
 
+/// Someone waiting for the watch's next look at `key`. However the wait ends,
+/// nothing of it stays.
+pub(crate) struct AwaitedLook<'a> {
+    owner: &'a AlertOwner,
+    key: &'a str,
+    looked: oneshot::Receiver<()>,
+}
+
+impl AwaitedLook<'_> {
+    /// Once the watch looked, or never will here.
+    pub(crate) async fn looked(&mut self) {
+        let _ = (&mut self.looked).await;
+    }
+}
+
+impl Drop for AwaitedLook<'_> {
+    fn drop(&mut self) {
+        self.looked.close();
+        self.owner.stop_awaiting(self.key);
+    }
+}
+
 /// One episode being sent. It is not being sent once this is dropped.
 struct Flight {
     owner: Arc<AlertOwner>,
@@ -929,6 +967,7 @@ struct Flight {
 impl Drop for Flight {
     fn drop(&mut self) {
         self.owner.state().in_flight.remove(&self.event_id);
+        self.owner.landed.notify_waiters();
     }
 }
 
@@ -972,6 +1011,8 @@ pub(super) fn now_ms() -> u64 {
 
 #[path = "alert_notices.rs"]
 mod notices;
+#[path = "alert_told.rs"]
+mod told;
 
 #[cfg(test)]
 #[path = "alerts_tests.rs"]

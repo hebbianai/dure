@@ -14,7 +14,7 @@
 //! service's challenge without a banner).
 
 use dure_hub_protocol::push::{
-    PushGrant, PushGrantClaims, PushGrantClaimsRead, PushPreference, PushSubscription,
+    PushGrant, PushGrantClaims, PushGrantClaimsRead, PushKind, PushPreference, PushSubscription,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -129,6 +129,18 @@ pub enum AlertState {
 }
 
 impl AlertState {
+    /// Whether this computer would send the phone an alert of `kind`, as far
+    /// as the state says: only a phone that asked for none of that kind is
+    /// ruled out.
+    #[must_use]
+    pub fn may_take(self, kind: PushKind) -> bool {
+        match self {
+            Self::On { preference, .. } => preference.accepts(kind),
+            Self::Off => false,
+            Self::Paused | Self::UpdatePhone | Self::Unknown => true,
+        }
+    }
+
     /// Read a device's `alerts` from a computer that may be newer: a value
     /// this app cannot read is unknown, and never fails the device list.
     pub fn read_lenient<'de, D: Deserializer<'de>>(

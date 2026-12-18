@@ -1,6 +1,7 @@
 use super::test_support::{Phone, Socket, attach_as, operation, relay, turn_on, wait_registered};
 use super::*;
 use dure_hub_protocol::frame::FrameError;
+use dure_hub_protocol::held_hosts::{HeldHost, HubHeldHostsResult};
 use dure_hub_protocol::hello::{HelloError, HubRequest};
 use dure_hub_protocol::push::{
     ApnsEnvironment, PushLanguage, PushPreference, PushSubscription, PushSubscriptionResult,
@@ -618,6 +619,78 @@ async fn a_send_that_outlives_its_host_writes_nothing() {
     let record = std::fs::read_to_string(dure_home.path().join("phone-hub/alerts.json")).unwrap();
     assert!(record.contains("turn:2"), "{record}");
     next.shutdown().await;
+}
+
+/// A phone paired with a full Host's own hub says so here, and a computer
+/// that learned the Host told it leaves its own copy out, for that phone
+/// alone. Nobody is sent the alert later either (#2247).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_its_host_told_is_not_sent_the_alert_again() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let (push, service) = RecordedPush::answering(|| Ok(202));
+    let service = hosting_on_relay(dure_home.path(), service).await;
+    let phone = Phone::pair(&service).await;
+    assert!(phone.catalog().await.held_hosts);
+    let held = vec![HeldHost {
+        box_id: "ssh:build-box".into(),
+        device_id: "device_there".into(),
+    }];
+    let answer: HubHeldHostsResult = phone
+        .ask(HubRequest::HeldHostsV1 {
+            hosts: held.clone(),
+        })
+        .await;
+    assert_eq!(answer, HubHeldHostsResult::of(true));
+    let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(
+        devices["devices"][0]["held_hosts"],
+        serde_json::to_value(held).unwrap()
+    );
+
+    let holder = phone_with_alerts(&service, "aa", PushPreference::All).await;
+    phone_with_alerts(&service, "bb", PushPreference::All).await;
+    push.take();
+    let told = |episode: &str| {
+        let mut alert = done(episode);
+        alert["toldByHost"] = json!([holder]);
+        alert
+    };
+    operation(&service, ALERT, told("1")).await;
+    assert_eq!(push.take(), [alerted("bb", "1")]);
+    operation(&service, ALERT, done("1")).await;
+    assert_eq!(push.take(), []);
+    operation(&service, ALERT, done("2")).await;
+    assert_eq!(push.take().len(), 2, "the next alert is its own");
+
+    messages_on(&service);
+    let one = [holder.clone()];
+    let part = to_phones_but(&service, "n.1", Some("managed_1"), &one);
+    assert_eq!(part, notices::PhonePart::Queued);
+    let sent = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let sent = push.take();
+            if !sent.is_empty() {
+                return sent;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the other phone's notice");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "bb".repeat(32));
+    let devices = operation(&service, DEVICES, json!({ "schemaVersion": 1 })).await;
+    let all: Vec<String> = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| device["device_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        to_phones_but(&service, "n.2", Some("managed_1"), &all),
+        notices::PhonePart::NotSent("told_by_host")
+    );
+    service.shutdown().await;
 }
 
 /// The hub's state is not held while an alert goes out, so a phone can be
@@ -2035,6 +2108,15 @@ fn messages_on(service: &PhoneHubService) {
 }
 
 fn to_phones(service: &PhoneHubService, id: &str, key: Option<&str>) -> notices::PhonePart {
+    to_phones_but(service, id, key, &[])
+}
+
+fn to_phones_but(
+    service: &PhoneHubService,
+    id: &str,
+    key: Option<&str>,
+    told_by_host: &[String],
+) -> notices::PhonePart {
     let sender = notice_sender();
     service.notice_to_phones(notices::PhoneNotice {
         id,
@@ -2042,6 +2124,7 @@ fn to_phones(service: &PhoneHubService, id: &str, key: Option<&str>) -> notices:
         server: None,
         key,
         sender: key.map(|_| &sender),
+        told_by_host,
     })
 }
 

@@ -8,7 +8,6 @@ use super::refusal::{record, HostRefusal, Reason};
 use hmux_ssh_transport::{SavedAlias, SshEndpoint};
 use hmux_ssh_transport::{trusted_fingerprints, KnownHost, Untrusted};
 
-pub(super) use hmux_ssh_transport::keys_of_one_machine;
 pub(crate) use hmux_ssh_transport::types_of;
 
 /// The pins for a Host saved as `user` at `endpoint` with what it `reached`

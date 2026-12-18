@@ -17,8 +17,10 @@
 //! redeems codes is out (#1407).
 
 use super::backend_hub::{BackendHub, BackendPairing, PhoneHubRequests};
+use super::host_hub::{HostHub, OnHost};
 use super::open_codes::OpenCodes;
 use crate::mobile_pairing::PairingRevokeFailure;
+use dure_hub_protocol::push::{PushId, PushKind};
 use dure_phone_hub::app_host::Route;
 use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::pairing::{self, OfferGrant};
@@ -32,6 +34,9 @@ use std::time::Duration;
 pub(super) const DEFAULT_RELAY_ENDPOINT: &str = "dure-relay.fly.dev:8787";
 const RELAY_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(15);
 const RELAY_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long a Host has to say whether a phone has an alert from it. Past it
+/// this computer sends its own: a duplicate is better than a missed approval.
+const HOST_TOLD_WITHIN: Duration = Duration::from_secs(2);
 
 pub(super) const NO_ADDRESS: &str =
     "Could not find a network address the phone can use to reach this computer";
@@ -67,10 +72,12 @@ pub(super) trait PhoneHost: Send + Sync {
     /// for it; `false` when there was neither.
     fn revoke(&self, device_id: &str) -> impl Future<Output = Result<bool, String>> + Send;
     fn devices(&self) -> impl Future<Output = Result<Vec<PairedDevice>, String>> + Send;
+    /// Alert the phones, but those in `told_by_host`, by device id.
     fn alert(
         &self,
         event: PushEvent,
         provider: Option<&str>,
+        told_by_host: &[String],
     ) -> impl Future<Output = Result<(), String>> + Send;
     /// The push service its alerts go to now. None when it does not say,
     /// as a backend from before #660.
@@ -123,11 +130,13 @@ pub(super) trait SshInvites: Sync {
     fn close_code(&self, device_id: &str) -> Result<(), String>;
 }
 
-/// The two hubs a route can pick, and the SSH side every pairing shares.
-/// The app's are [`AppHubs`]; tests script them.
+/// The two hubs a route can pick, the Hosts' own hubs, and the SSH side every
+/// pairing shares. The app's are [`AppHubs`]; tests script them.
 pub(super) trait Hubs: Sync {
     fn in_app(&self) -> impl PhoneHost + '_;
     fn backend(&self) -> Result<impl PhoneHost + '_, String>;
+    /// The hub of the Host the backend profile `profile_id` reaches.
+    fn host(&self, profile_id: &str) -> HostHub<impl PhoneHubRequests + '_>;
     fn invites(&self) -> impl SshInvites + '_;
 }
 
@@ -314,23 +323,85 @@ pub(super) async fn push_service_in_use(
     on_route!(hubs, route, |host| PhoneHost::push_service_in_use(host).await)
 }
 
-/// Send one agent's alert to the phones. A failed alert, and one raised
-/// while the phone connection moves, is logged and dropped: nobody waits on
-/// it, and the next alert goes on as usual.
+/// Send one agent's alert to the phones, but those that have it from the Host
+/// the agent runs on already ([`told_by_host`]). A failed alert, and one
+/// raised while the phone connection moves, is logged and dropped: nobody
+/// waits on it, and the next alert goes on as usual.
 pub(super) async fn alert(
     hubs: &impl Hubs,
     route: Route,
     event: PushEvent,
     provider: Option<&str>,
+    on_host: Option<&OnHost>,
 ) {
+    let asked = AskedAlert {
+        kind: event.kind(),
+        event_id: event.event_id(),
+        key: event.session_id().map(PushId::as_str),
+    };
+    let told = told_by_host(hubs, route, on_host, asked).await;
     let sent: Result<(), String> = async {
-        on_route!(hubs, route, |host| PhoneHost::alert(host, event, provider)
-            .await)
+        on_route!(hubs, route, |host| PhoneHost::alert(
+            host, event, provider, &told
+        )
+        .await)
     }
     .await;
     if let Err(error) = sent {
         eprintln!("[hub] A phone alert was not sent: {error}");
     }
+}
+
+/// The alert a Host is asked about.
+pub(super) struct AskedAlert<'a> {
+    pub kind: PushKind,
+    /// The id both hubs give it.
+    pub event_id: &'a str,
+    /// The phones' key for the agent it is about.
+    pub key: Option<&'a str>,
+}
+
+/// The phones that have `alert` from the phone hub of the Host its agent runs
+/// on, by their device ids here (#2247).
+///
+/// Only a phone that said it holds that Host, and that takes such an alert
+/// from here, is asked about, and the Host is not reached while there is none.
+/// The Host answers for each by the id the phone has there. Without an answer
+/// in time there are none, and the computer alerts them all.
+pub(super) async fn told_by_host(
+    hubs: &impl Hubs,
+    route: Route,
+    on_host: Option<&OnHost>,
+    alert: AskedAlert<'_>,
+) -> Vec<String> {
+    let Some(on_host) = on_host else {
+        return Vec::new();
+    };
+    let phones = devices(hubs, route).await.unwrap_or_default();
+    let (here, there): (Vec<String>, Vec<String>) = phones
+        .into_iter()
+        .filter(|phone| phone.alerts.is_none_or(|alerts| alerts.may_take(alert.kind)))
+        .filter_map(|phone| {
+            let held = phone
+                .held_hosts
+                .into_iter()
+                .find(|held| held.box_id == on_host.box_id)?;
+            Some((phone.device_id, held.device_id))
+        })
+        .unzip();
+    if there.is_empty() {
+        return Vec::new();
+    }
+    let host = hubs.host(&on_host.profile_id);
+    let asked = host.told(alert.event_id, alert.key, &there);
+    let Ok(Ok(told)) = tokio::time::timeout(HOST_TOLD_WITHIN, asked).await else {
+        return Vec::new();
+    };
+    here.into_iter()
+        .zip(there)
+        .filter(|(_, there)| told.contains(there))
+        .map(|(here, _)| here)
+        .collect()
 }
 
 /// One complete pairing offer. A QR is never returned before the relay
@@ -574,8 +645,13 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
             .map_err(|error| error.to_string())
     }
 
-    async fn alert(&self, event: PushEvent, provider: Option<&str>) -> Result<(), String> {
-        BackendHub::alert(self, &event, provider)
+    async fn alert(
+        &self,
+        event: PushEvent,
+        provider: Option<&str>,
+        told_by_host: &[String],
+    ) -> Result<(), String> {
+        BackendHub::alert(self, &event, provider, told_by_host)
             .await
             .map_err(|error| error.to_string())
     }
@@ -598,6 +674,10 @@ impl Hubs for AppHubs<'_> {
 
     fn backend(&self) -> Result<impl PhoneHost + '_, String> {
         BackendHub::local(self.0)
+    }
+
+    fn host(&self, profile_id: &str) -> HostHub<impl PhoneHubRequests + '_> {
+        HostHub::on(self.0, profile_id)
     }
 
     fn invites(&self) -> impl SshInvites + '_ {

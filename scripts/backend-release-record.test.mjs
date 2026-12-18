@@ -211,6 +211,6 @@ describe("a refusal over a capability the backend lacks", () => {
     });
     expect(JSON.parse(printed[0]).error.message).toContain(ADVICE);
     expect(await said(runStorageCommand, []))
-      .toMatch(new RegExp(`^This backend cannot report storage \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
+      .toMatch(new RegExp(`^This backend is too old for this dure storage \\(.+\\)\\. ${ADVICE.replace(/[.()]/g, "\\$&")}\\.$`));
   });
 });

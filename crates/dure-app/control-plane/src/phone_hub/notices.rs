@@ -230,6 +230,10 @@ struct Origin {
     /// The sender's phone key, when the sender is an agent there.
     #[serde(default)]
     key: Option<String>,
+    /// This computer's phones that have the notice from that server's own
+    /// phone hub, by device id (#2247). None is sent it again.
+    #[serde(default)]
+    told_by_host: Vec<String>,
 }
 
 /// Its `Debug` leaves the server's name out: it is caller text.
@@ -785,7 +789,7 @@ async fn relay(
     // A relayed notice is for the phones alone, so one no phone would take is
     // answered before anything is charged: it would only spend this
     // computer's day and pace, and hold back its own notices.
-    if let Err(not_sent) = state.phone_hub.relay_reaches_a_phone(origin.key.as_deref()) {
+    if let Err(not_sent) = state.phone_hub.relay_reaches_a_phone(&origin) {
         return Ok(not_relayed(&not_sent));
     }
     let claim = match notices.claim_relayed(&origin.server, &origin.notice, Instant::now()) {
@@ -793,14 +797,7 @@ async fn relay(
         Err(answer) => return Ok(answer),
     };
     let key = format!("server:{}", origin.server);
-    let answer = send(
-        state,
-        text,
-        key,
-        None,
-        Some((origin.server.clone(), origin.key.clone())),
-    )
-    .await?;
+    let answer = send(state, text, key, None, Some(&origin)).await?;
     // A rate-limited one is not sent: a retry may send it.
     if answer["status"] != "rate_limited" {
         claim.answered(&answer);
@@ -873,7 +870,7 @@ async fn send(
     text: String,
     key: String,
     sender: Option<Sender>,
-    relayed: Option<(String, Option<String>)>,
+    relayed: Option<&Origin>,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     let agent = sender.as_ref().map_or(Value::Null, Sender::json);
@@ -908,18 +905,18 @@ async fn send(
         Some(_) => None,
         None => notices.tell(&event),
     };
-    let (server, phone_key) = match relayed {
-        Some((server, key)) => (Some(server), key),
-        None => (None, sender.as_ref().map(|sender| sender.key.clone())),
-    };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
         id: &id,
         text: &text,
-        server: server.as_deref(),
-        key: phone_key.as_deref(),
+        server: relayed.map(|origin| origin.server.as_str()),
+        key: match relayed {
+            Some(origin) => origin.key.as_deref(),
+            None => sender.as_ref().map(|sender| sender.key.as_str()),
+        },
         sender: sender.as_ref(),
+        told_by_host: relayed.map_or(&[], |origin| &origin.told_by_host),
     });
-    let desktop = match server {
+    let desktop = match relayed {
         Some(_) => DesktopReceipt::not_sent("relayed"),
         None => notices.desktop(told).await,
     };
@@ -942,6 +939,8 @@ pub(crate) struct PhoneNotice<'a> {
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
     pub(crate) sender: Option<&'a Sender>,
+    /// The phones that have it from the sender's own Host.
+    pub(crate) told_by_host: &'a [String],
 }
 
 impl PhoneHubService {
@@ -951,7 +950,8 @@ impl PhoneHubService {
     /// registered with it.
     pub(crate) fn notice_to_phones(&self, notice: PhoneNotice<'_>) -> PhonePart {
         let agent_id = notice.sender.map(|sender| sender.agent_id.as_str());
-        let (alerting, subject, phones) = match self.notice_route(notice.key, agent_id) {
+        let route = self.notice_route(notice.key, agent_id, notice.told_by_host);
+        let (alerting, subject, phones) = match route {
             Ok(route) => route,
             Err(not_sent) => return not_sent,
         };
@@ -979,15 +979,15 @@ impl PhoneHubService {
             }),
             occasion: Occasion::Notice(notice_id),
         };
-        tokio::spawn(raise(alerting, alert));
+        tokio::spawn(raise(alerting, alert, notice.told_by_host.to_vec()));
         PhonePart::Queued
     }
 
-    /// Whether a phone would be sent a relayed notice from the sender `key`
-    /// now, as [`Self::notice_to_phones`] decides it, without keeping or
-    /// sending anything.
-    fn relay_reaches_a_phone(&self, key: Option<&str>) -> Result<(), PhonePart> {
-        if key.is_none() {
+    /// Whether a phone would be sent a relayed notice from `origin` now, as
+    /// [`Self::notice_to_phones`] decides it, without keeping or sending
+    /// anything.
+    fn relay_reaches_a_phone(&self, origin: &Origin) -> Result<(), PhonePart> {
+        if origin.key.is_none() {
             return Err(PhonePart::NotSent("no_agent"));
         }
         #[cfg(test)]
@@ -998,17 +998,20 @@ impl PhoneHubService {
         {
             return Ok(());
         }
-        self.notice_route(key, None).map(drop)
+        self.notice_route(origin.key.as_deref(), None, &origin.told_by_host)
+            .map(drop)
     }
 
     /// The phones a notice from the sender `key` would go to now, the key
-    /// they list it under and those phones' ids, or why it would go to none. `agent_id` is the
-    /// agent's own id when the sender is one of this backend's; a muted
-    /// seat holds either.
+    /// they list it under and those phones' ids, or why it would go to none.
+    /// `agent_id` is the agent's own id when the sender is one of this
+    /// backend's; a muted seat holds either. None of `told_by_host` is sent
+    /// it again.
     fn notice_route(
         &self,
         key: Option<&str>,
         agent_id: Option<&str>,
+        told_by_host: &[String],
     ) -> Result<(Alerting, Option<PushId>, Vec<String>), PhonePart> {
         let Some(alerting) = self.alerting() else {
             return Err(PhonePart::NotSent("no_phone"));
@@ -1025,7 +1028,7 @@ impl PhoneHubService {
         if !alerting.push.configured() {
             return Err(PhonePart::NotSent("no_push_service"));
         }
-        let takers: Vec<_> = match alerting.registry.load() {
+        let mut takers: Vec<_> = match alerting.registry.load() {
             Ok(devices) => devices
                 .into_iter()
                 .filter(|device| {
@@ -1040,6 +1043,10 @@ impl PhoneHubService {
         if takers.is_empty() {
             return Err(PhonePart::NotSent("no_phone"));
         }
+        takers.retain(|device| !told_by_host.contains(&device.device_id));
+        if takers.is_empty() {
+            return Err(PhonePart::NotSent("told_by_host"));
+        }
         if !takers.iter().any(|device| device.alerted().is_some()) {
             return Err(PhonePart::NotSent("not_registered"));
         }
@@ -1053,7 +1060,7 @@ impl PhoneHubService {
     }
 }
 
-async fn raise(alerting: Alerting, alert: Alert) {
+async fn raise(alerting: Alerting, alert: Alert, told_by_host: Vec<String>) {
     let raised = alerting
         .owner
         .raise_notice(
@@ -1061,6 +1068,7 @@ async fn raise(alerting: Alerting, alert: Alert) {
             alerting.push,
             alert,
             AgentFacts::default(),
+            &told_by_host,
         )
         .await;
     if let dure_phone_hub::alerts::Raised::Failed(why) = raised {

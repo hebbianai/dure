@@ -7,8 +7,8 @@
  *
  * Which results count is `homeProjection.recentlyFinished`; their answers
  * are read by `finalResponses.ts`. This file only draws the cards that have
- * one: an agent whose turn left no answer, or whose answer has not arrived
- * yet, stays in the list below only.
+ * one, up to `RECENTLY_FINISHED_LIMIT`: an agent whose turn left no answer, or
+ * whose answer has not arrived yet, stays in the list below only.
  *
  * Each card is dismissed by the close glyph after its time or by swiping it
  * left (`swipeDismiss.ts`). There is no undo: dismissing hides a summary, and
@@ -18,7 +18,7 @@
 import iconX from "./assets/icon-x.svg";
 import { element, glyph } from "./dom";
 import { homeCardHead, homeCardSection } from "./homeCard";
-import type { FinishedCard } from "./homeProjection";
+import { type FinishedCard, RECENTLY_FINISHED_LIMIT } from "./homeProjection";
 import { t } from "./i18n";
 import { relativeTime } from "./relativeTime";
 import type { UnifiedSource } from "./allSessions";
@@ -36,7 +36,7 @@ export function renderRecentlyFinished(
 		readonly dismissFinished?: (card: FinishedCard) => void;
 	},
 ): HTMLElement | undefined {
-	const shown = cards.filter((card) => answers[card.key]);
+	const shown = cards.filter((card) => answers[card.key]).slice(0, RECENTLY_FINISHED_LIMIT);
 	if (shown.length === 0) return undefined;
 	const items = shown.map((card) => renderCard(card, answers[card.key], now, actions.open));
 	const section = homeCardSection("finished", t("home.finished.title"), items);

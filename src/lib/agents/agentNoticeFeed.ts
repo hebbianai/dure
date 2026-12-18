@@ -5,19 +5,22 @@
 // here again: the desktop shows it as today's message from an agent, under the
 // person's switches and mutes.
 //
-// This computer's own backend raises its phones' part itself. A server's
-// backend has no phones of this person, so this window hands an agent's
-// notice from a server to this computer's backend as well, under the person's
-// name for the server (PR 8c). That backend tells no app of a relayed notice,
-// so none is shown or relayed twice.
+// This computer's own backend raises its phones' part itself. The phones
+// paired with this computer are not a server's, so this window hands an
+// agent's notice from a server to this computer's backend as well, under the
+// person's name for the server (PR 8c). That backend tells no app of a relayed
+// notice, so none is shown or relayed twice. A phone that is paired with the
+// server too, and has the notice from there, is left out (#2247).
 
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
+	type BackendProfileFeed,
 	installBackendProfileFeedWatch,
 	type SubscribeBackendFeed,
 } from "@/lib/agents/backendProfileFeedWatch";
+import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
@@ -30,6 +33,7 @@ import {
 import {
 	agentNoticeAdmit,
 	agentNoticeReceipt,
+	type RelayedAgentNotice,
 	relayAgentNotice,
 	shownServerName,
 } from "@/lib/ipc/notifications";
@@ -137,14 +141,17 @@ function warnRelay(error: unknown): void {
 }
 
 /** The key the phones list the agent `agentId` of the backend `profileId`
- * by, while a relay of its notice may go: the agent is still on that
- * backend, not muted, and messages from agents are on. Null otherwise. */
-function relayKey(profileId: string, agentId: string | null): string | null {
-	const agent = useStore
-		.getState()
-		.agents.find(
-			(each) => each.id === agentId && backendProfileOf(each) === profileId,
-		);
+ * by, and the Host it runs on, while a relay of its notice may go: the agent
+ * is still on that backend, not muted, and messages from agents are on. Null
+ * otherwise. */
+function relaySender(
+	profileId: string,
+	agentId: string | null,
+): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
+	const { agents, projects } = useStore.getState();
+	const agent = agents.find(
+		(each) => each.id === agentId && backendProfileOf(each) === profileId,
+	);
 	const key = agent && agentSeatKey(agent);
 	if (
 		!agent ||
@@ -154,7 +161,7 @@ function relayKey(profileId: string, agentId: string | null): string | null {
 		!currentHubAlertRules().agentMessages
 	)
 		return null;
-	return key;
+	return { key, onHost: agentOnHost(agent, projects) };
 }
 
 /** Hands a server agent's notice to this computer's backend for its phones,
@@ -175,12 +182,12 @@ async function relayToPhones(
 ): Promise<void> {
 	try {
 		for (let tried = 1; ; tried += 1) {
-			const key = relayKey(profileId, agentId);
-			if (key === null) return;
+			const sender = relaySender(profileId, agentId);
+			if (sender === null) return;
 			const retryAfterMs = await dependencies.relay({
 				server,
 				notice: notice.id,
-				key,
+				...sender,
 				text: notice.text,
 			});
 			if (retryAfterMs === null || tried >= RELAY_TRIES) return;
@@ -264,9 +271,16 @@ export async function showBackendNotice(
 	await relayed;
 }
 
+/** Who hears as the connection to a server's backend opens and ends. */
+type ServerConnections = Required<
+	Pick<BackendProfileFeed<DureAgentNoticeEventV1>, "opened" | "withdraw">
+>;
+
 /** Follows the notices of this computer's backend and of each backend this
- * app's Agents run on, while this window shows the app's alerts. */
+ * app's Agents run on, while this window shows the app's alerts. `servers`
+ * hears of each backend but this computer's as its feed opens and ends. */
 export function installAgentNoticeFeed(
+	servers?: ServerConnections,
 	subscribe: SubscribeBackendFeed<DureAgentNoticeEventV1> = subscribeDureAgentNotices,
 	show: (
 		profileId: string,
@@ -279,7 +293,12 @@ export function installAgentNoticeFeed(
 		apply: (profileId, event) => {
 			if (event.kind === "notice") void show(profileId, event);
 		},
+		opened: (profileId) => {
+			if (profileId !== LOCAL_PROFILE) servers?.opened(profileId);
+		},
 		// A notice missed while the feed was closed is not sent again.
-		withdraw: () => {},
+		withdraw: (profileId) => {
+			if (profileId !== LOCAL_PROFILE) servers?.withdraw(profileId);
+		},
 	});
 }

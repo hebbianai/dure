@@ -39,6 +39,9 @@ pub enum SshTransportError {
         change: RouteChange,
         through: Option<ProxyRoute>,
     },
+    /// A jump host on the way to the host has no key OpenSSH would accept, so
+    /// no hop was reached. `reason` names the hop and what the person does.
+    JumpHostUntrusted { reason: String },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -142,6 +145,7 @@ impl fmt::Display for SshTransportError {
                      it is the same server. Edit the Host and save it only if you made this change"
                 )
             }
+            Self::JumpHostUntrusted { reason } => formatter.write_str(reason),
             Self::HostKeyRejected {
                 target,
                 fingerprint,
@@ -229,6 +233,7 @@ impl SshTransportError {
             Self::AliasLost { .. } => "hmux_ssh_alias_lost",
             Self::AliasMoved { .. } => "hmux_ssh_alias_moved",
             Self::AliasRerouted { .. } => "hmux_ssh_alias_rerouted",
+            Self::JumpHostUntrusted { .. } => "hmux_ssh_jump_host_untrusted",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

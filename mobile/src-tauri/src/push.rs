@@ -1020,6 +1020,7 @@ mod tests {
         };
         let catalog = dure_hub_protocol::catalog::HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             hub_catalog_version: dure_hub_protocol::catalog::HUB_CATALOG_VERSION,
             sessions: sessions.iter().map(entry).collect(),
             unreachable: Vec::new(),

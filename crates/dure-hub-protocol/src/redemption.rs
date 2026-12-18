@@ -59,13 +59,17 @@ impl KnownAs {
     /// letters, digits, `_` and `-`. A hub keeps none of another shape.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
-        crate::fingerprint::is_fingerprint(&self.computer)
-            && (1..=LONGEST_DEVICE_ID).contains(&self.device_id.len())
-            && self
-                .device_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        crate::fingerprint::is_fingerprint(&self.computer) && is_device_id(&self.device_id)
     }
+}
+
+/// Whether `id` has the shape of a device id, as a hub keeps one a phone
+/// names itself by elsewhere.
+pub(crate) fn is_device_id(id: &str) -> bool {
+    (1..=LONGEST_DEVICE_ID).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 /// A phone's own name for its redemption of one computer's code.
