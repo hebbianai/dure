@@ -238,15 +238,19 @@ fn removing_a_device_also_takes_its_code_away() {
 
     // Before anyone redeemed it.
     let unused = hub.codes.draw("My phone".into()).unwrap();
-    assert!(hub.codes.revoke(registry, &unused.device_id).unwrap());
-    assert!(!hub.codes.revoke(registry, &unused.device_id).unwrap());
+    let one = |device_id| hub.codes.revoke(registry, Whom::One(device_id)).unwrap();
+    let taken = one(&unused.device_id);
+    assert!(taken.code && taken.phones.is_empty());
+    assert!(!one(&unused.device_id).any());
     let late = redeem(&hub, &unused.secret, "name-1", "Phone");
     assert!(is_clean_close(&late), "{late:?}");
 
     // And after: the phone that redeemed it cannot come back with it.
     let used = hub.codes.draw("My phone".into()).unwrap();
     let (device_id, token) = redeem(&hub, &used.secret, "name-1", "Phone").unwrap();
-    assert!(hub.codes.revoke(registry, &device_id).unwrap());
+    let removed = one(&device_id).phones;
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].device_id, device_id);
     let again = redeem(&hub, &used.secret, "name-1", "Phone");
     assert!(is_clean_close(&again), "{again:?}");
     assert!(greet(&hub, &token).is_err());
