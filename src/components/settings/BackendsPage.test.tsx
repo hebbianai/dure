@@ -238,6 +238,47 @@ describe("BackendsPage", () => {
 		);
 	});
 
+	it("names the jump host that stopped the way to a backend, and why, instead of the pin", () => {
+		const reasons = {
+			refused:
+				"Couldn't reach the server through ops@bastion-2: the connection was refused.",
+			timedOut:
+				"Couldn't reach the server through ops@bastion-2: it didn't answer in time.",
+			notFound:
+				"no address was found for that name. Check the name in your SSH config.",
+			// What to do names the machine, never the server's by mistake.
+			untrusted: "Connect to ops@bastion-2 once with ssh",
+			hostKey: "Ask whoever runs ops@bastion-2 whether the key was changed.",
+			signIn: "the user and key your SSH config uses for ops@bastion-2.",
+		} as const;
+		const failures = Object.keys(reasons) as (keyof typeof reasons)[];
+		show(
+			[
+				...[...failures, "other" as const].map((failure) => ({
+					name: "ops@bastion-2",
+					failure,
+				})),
+				{ failure: "unclear" as const },
+			].map((jumpHost) => ({
+				profileId: jumpHost.failure,
+				remote,
+				kind: "unreachable",
+				jumpHost,
+			})),
+		);
+
+		for (const failure of failures) {
+			expect(row(failure)?.textContent).toContain(reasons[failure]);
+			expect(row(failure)?.textContent).not.toContain("pin it again");
+		}
+		expect(row("other")?.textContent).toContain(
+			"Couldn't reach the server through ops@bastion-2. The app asks again",
+		);
+		expect(row("unclear")?.textContent).toContain(
+			"Dure can't tell whether one of them or the server itself stopped the connection.",
+		);
+	});
+
 	it("opens the update steps from a backend that needs an update", () => {
 		show([
 			{

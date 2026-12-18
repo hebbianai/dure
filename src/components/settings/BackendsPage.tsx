@@ -19,6 +19,7 @@ import { useBackendsPageState } from "@/components/settings/useBackendsPageState
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
+import type { FailedJumpHost } from "@/lib/ipc/dureBackendJumpHost";
 import {
 	type BackendAction,
 	type BackendActionFailure,
@@ -187,7 +188,7 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
-	/** A Host `text` names, kept on one line. */
+	/** A Host or jump host `text` names, kept on one line. */
 	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
@@ -303,6 +304,14 @@ function replacedLine(failed: BackendFailedCheck | undefined): string {
 	return t(`settings.backends.next.replacedCheck.${failed.check}`);
 }
 
+/** Which jump host stopped the way to a backend, and why. */
+function jumpHostLine(jumpHost: FailedJumpHost): RowLine {
+	const key = `settings.backends.next.jumpHost.${jumpHost.failure}`;
+	if (jumpHost.failure === "unclear") return { text: t(key) };
+	const { name } = jumpHost;
+	return { text: t(key, { jumpHost: name }), host: name };
+}
+
 /** What to do about a backend. */
 function nextStep(
 	backend: BackendStatus,
@@ -339,6 +348,8 @@ function nextStep(
 				link: actionSteps("setup", "settings.backends.setupSteps"),
 			};
 		case "unreachable":
+			// The way out is at the jump host, not in the pin.
+			if (backend.jumpHost) return jumpHostLine(backend.jumpHost);
 			return {
 				text: t("settings.backends.next.unreachable"),
 				link: actionSteps("repin", "settings.backends.repinSteps"),

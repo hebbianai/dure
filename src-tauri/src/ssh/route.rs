@@ -13,7 +13,7 @@ use super::SshOptions;
 use hmux_ssh_transport::{
     ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, Located,
     NotLocated, OpenSsh, Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess,
-    SavedAlias, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
+    SavedAlias, SavedHost, ShownKey, SshEndpoint, SshTransportError, UntrustedJumpHost,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -116,7 +116,7 @@ impl Local {
     pub(super) fn untrusted_jump_host(
         &self,
         destination: &Destination,
-    ) -> Result<Option<(KnownHost, Untrusted)>, String> {
+    ) -> Result<Option<UntrustedJumpHost>, String> {
         self.openssh
             .untrusted_jump_host(destination, CONNECT_TIMEOUT)
             .map_err(|error| error.to_string())
@@ -125,9 +125,10 @@ impl Local {
     /// The keys the endpoint must offer, when `ssh` can get that far. A jump
     /// host `ssh` would refuse is named first, with the command that enrols it.
     fn pins(&self, located: &Located) -> Result<Vec<String>, String> {
-        if let Some((jump_host, why)) = self.untrusted_jump_host(&located.destination)? {
-            let refusal = known_hosts::refusal(&jump_host, true, &why);
-            return Err(format!("{refusal}{}", self.jump_host_note(&jump_host)));
+        if let Some(jump_host) = self.untrusted_jump_host(&located.destination)? {
+            let UntrustedJumpHost { known_host, why, .. } = jump_host;
+            let refusal = known_hosts::refusal(&known_host, true, &why);
+            return Err(format!("{refusal}{}", self.jump_host_note(&known_host)));
         }
         self.retire_superseded(&located.known_host);
         let pins = located
@@ -406,6 +407,20 @@ fn dial(endpoint: &SshEndpoint, limit: Duration) -> Result<TcpStream, String> {
         }
     }
     Err(format!("connect {host}:{port}: {failure}"))
+}
+
+/// Removes the folders that routes of a process which ended first left, and
+/// returns how many. This app's own go with it ([`hmux_ssh_transport::end_routes`]).
+#[cfg(not(windows))]
+pub(crate) fn remove_left_route_folders() -> usize {
+    let folders = hmux_ssh_transport::RouteFolders::of_this_account();
+    let files: Vec<&str> = folders.files.iter().map(String::as_str).collect();
+    dure_private_files::LeftFolders {
+        prefix: folders.prefix,
+        files: &files,
+        unchanged_for: folders.needed_for,
+    }
+    .remove_from(&folders.parent)
 }
 
 /// The Host an alias is looked up for, as it is saved.
