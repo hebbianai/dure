@@ -65,8 +65,27 @@ import type { SshHostConfig } from "@/types";
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
  * Mode (#2263). */
-export function BackendsPage({ onClose }: { onClose: () => void }) {
+export function BackendsPage({
+	onClose,
+	shown,
+}: {
+	onClose: () => void;
+	/** The backend profile whose row the person was sent to, if any. */
+	shown?: string;
+}) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
+	const listed = rows.some(
+		(row) => row.kind === "backend" && row.backend.profileId === shown,
+	);
+	useEffect(() => {
+		if (shown === undefined || !listed) return;
+		const row = document.querySelector<HTMLElement>(
+			`[data-backend-row="${CSS.escape(shown)}"]`,
+		);
+		row?.scrollIntoView({ block: "center" });
+		// So the keyboard goes on from there.
+		row?.focus({ preventScroll: true });
+	}, [shown, listed]);
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
@@ -514,6 +533,7 @@ function BackendRow({
 	return (
 		<div
 			data-backend-row={backend.profileId}
+			tabIndex={-1}
 			data-status={kind}
 			data-action={run?.action}
 			data-action-phase={run?.phase}

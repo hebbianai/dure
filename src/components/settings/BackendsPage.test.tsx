@@ -129,6 +129,33 @@ const COPY_LINGERING = "Copy sudo loginctl enable-linger $USER";
 const hostRow = (hostId: string) =>
 	document.querySelector<HTMLElement>(`[data-backend-host-row="${hostId}"]`);
 
+describe("a backend another page sent the person to", () => {
+	const two = ["build-vm", "gpu-box"].map((profileId) => ({
+		profileId,
+		remote,
+		kind: "current" as const,
+		version: "0.2.117",
+	}));
+
+	it("is brought into view and takes the focus, once the list names it", () => {
+		const seen: (string | null)[] = [];
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function scroll(this: Element) {
+			seen.push(this.getAttribute("data-backend-row"));
+		};
+		try {
+			useBackendCompatibilityStore.setState({ backends: [] });
+			render(<BackendsPage onClose={() => {}} shown="gpu-box" />);
+			expect(seen).toEqual([]);
+			act(() => useBackendCompatibilityStore.setState({ backends: two }));
+			expect(seen).toEqual(["gpu-box"]);
+			expect(document.activeElement?.getAttribute("data-backend-row")).toBe("gpu-box");
+		} finally {
+			Element.prototype.scrollIntoView = original;
+		}
+	});
+});
+
 describe("BackendsPage", () => {
 	it("says how each backend stands, with its release and where it runs", () => {
 		show([
