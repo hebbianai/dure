@@ -152,9 +152,11 @@ impl Home {
             .map(|line| line["stage"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         let told = outcome["outcome"] != "refused" || outcome.get("signal").is_some();
+        // One that is refused the start lock asks nothing.
+        let asked = outcome["reason"] != "starting";
         assert_eq!(
             stages,
-            &["asking", "ending"][..if told { 2 } else { 1 }],
+            &["asking", "ending"][..usize::from(asked) + usize::from(told)],
             "{outcome}: {progress}"
         );
         (status.code(), outcome)
@@ -285,6 +287,19 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
     assert_eq!((status, &refused["reason"]), (Some(1), &json!("answers")));
     assert!(refused.get("signal").is_none(), "{refused}");
     assert!(paused.runs());
+    // Nor one that answers only while it is asked, as after the computer slept
+    // while it was busy and the person pressed the button on waking.
+    paused.pause_again();
+    let (status, refused) = thread::scope(|scope| {
+        let end = scope.spawn(|| home.end_previous(process));
+        thread::sleep(Duration::from_secs(3));
+        assert!(!end.is_finished(), "it was not asked for long");
+        paused.resume();
+        end.join().unwrap()
+    });
+    assert_eq!((status, &refused["reason"]), (Some(1), &json!("answers")));
+    assert!(refused.get("signal").is_none(), "{refused}");
+    assert!(paused.runs());
     let answering = home.previous();
     assert_eq!(answering["state"], "answers");
     assert!(answering.get("process").is_none());
@@ -326,7 +341,21 @@ fn a_hung_owner_is_ended_by_the_process_shown_while_activations_keep_retrying() 
             }
             switched
         });
-        let ended = home.end_previous(process);
+        // Asked for twice at the same moment, as by a second press or by the
+        // app and a terminal: one acts, and the other says that it didn't.
+        let second = scope.spawn(|| home.end_previous(process));
+        let first = home.end_previous(process);
+        let second = second.join().unwrap();
+        let (ended, refused) = if first.0 == Some(0) {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        assert_eq!(
+            (refused.0, &refused.1["reason"], refused.1.get("signal")),
+            (Some(1), &json!("starting"), None),
+            "{refused:?}"
+        );
         // A retry under way may still fail; the next one finishes the switch.
         let deadline = Instant::now() + 2 * APP_ACTIVATION_LIMIT;
         while read_descriptor(root).generation == owner.generation && Instant::now() < deadline {

@@ -143,6 +143,9 @@ describe("dure backend end-previous", () => {
       expect(code, reason).toBe(1);
       expect(out.trim(), reason).not.toBe("Nothing was ended.");
     }
+    // A second end at the same time can't tell that from a backend that starts.
+    expect((await end({ outcome: "refused", reason: "starting" })).out)
+      .toContain("or the older one is being ended already");
     expect((await end({ outcome: "stillRunning" })).code).toBe(1);
     expect(formatEndPrevious({ outcome: "refused", reason: "answers", signal: "SIGTERM" }))
       .toContain("It was sent SIGTERM before that.");
