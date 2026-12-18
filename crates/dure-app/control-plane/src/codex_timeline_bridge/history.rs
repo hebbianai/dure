@@ -593,14 +593,11 @@ where
                 // the snapshot would refuse every later launch of the
                 // conversation (#2467). The answer stays as it was shown.
                 if kind == AgentTimelineTextKindV1::Assistant && existing_text != snapshot_text {
-                    eprintln!(
-                        "dure-control-plane: Codex thread {} keeps stored answer {} \
-                         ({} bytes), which differs from its snapshot of item {item_id:?} \
-                         ({} bytes)",
-                        self.thread_id,
-                        provider_message_id.as_str(),
-                        existing_text.len(),
-                        snapshot_text.len(),
+                    self.report_kept_answer(
+                        &provider_message_id,
+                        item_id,
+                        &existing_text,
+                        &snapshot_text,
                     );
                 }
                 projection.text.insert(
@@ -649,7 +646,15 @@ where
                     .into_iter()
                     .next()
                     .expect("one matching stream was proven");
-                let plan = assistant_text_plan(&live.text, &snapshot_text, terminal)?;
+                let plan = assistant_text_plan(&live.text, &snapshot_text, terminal);
+                if plan.diverges {
+                    self.report_kept_answer(
+                        &provider_message_id,
+                        item_id,
+                        &live.text,
+                        &snapshot_text,
+                    );
+                }
                 if !plan.suffix.is_empty() {
                     mutations.push(AgentTimelineMutationV1::AppendText {
                         fragment: AgentTimelineTextFragmentV1 {
@@ -734,5 +739,24 @@ where
             }
         }
         Ok(mutations)
+    }
+
+    /// Logs an answer the timeline keeps although Codex's snapshot of it
+    /// differs (#2467): its ids and both lengths, never its text.
+    fn report_kept_answer(
+        &self,
+        provider_message_id: &AgentProviderMessageIdV1,
+        item_id: &str,
+        kept: &str,
+        snapshot: &str,
+    ) {
+        eprintln!(
+            "dure-control-plane: Codex thread {} keeps answer {} ({} bytes) as shown; \
+             its snapshot of item {item_id:?} differs ({} bytes)",
+            self.thread_id,
+            provider_message_id.as_str(),
+            kept.len(),
+            snapshot.len(),
+        );
     }
 }
