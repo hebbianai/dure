@@ -71,9 +71,11 @@ const answered = (asked: Promise<unknown>, ms: number) =>
  * number shows, so does the text.
  */
 export class DurableWriteNumbers {
-	/** Up to which number a store's writes need no more looking for: this
-	 * window's own last one, which it sees at once, or one it has given up. */
-	private readonly settled = new Map<string, number>();
+	/** The number of this window's last write to a store, which it sees at once. */
+	private readonly own = new Map<string, number>();
+	/** The number this window has given up looking for. Only a turn that reads
+	 * goes by it: the write may still show, and must not be written over. */
+	private readonly givenUp = new Map<string, number>();
 	private readonly unanswered = new Set<string>();
 	/** Stores another window has saved since this one last looked. */
 	private readonly heard = new Set<string>();
@@ -101,8 +103,15 @@ export class DurableWriteNumbers {
 			waitMs,
 		);
 		const newest = number === undefined ? undefined : number - (writes ? 1 : 0);
-		if (newest === undefined || !(await this.sees(store, newest, deadline))) {
-			if (newest !== undefined) this.settled.set(store, newest);
+		const known = Math.max(
+			this.own.get(store) ?? 0,
+			writes ? 0 : (this.givenUp.get(store) ?? 0),
+		);
+		if (
+			newest === undefined ||
+			(newest > known && !(await this.sees(store, newest, deadline)))
+		) {
+			if (newest !== undefined) this.givenUp.set(store, newest);
 			void this.reportUnseen(store, authority);
 		}
 		return writes ? () => this.show(store, number) : () => {};
@@ -113,7 +122,6 @@ export class DurableWriteNumbers {
 		number: number,
 		deadline: number,
 	): Promise<boolean> {
-		if (number <= (this.settled.get(store) ?? 0)) return true;
 		const eager = performance.now() + EAGER_MS;
 		while (this.shown(store) < number) {
 			const now = performance.now();
@@ -141,7 +149,7 @@ export class DurableWriteNumbers {
 	/** Without a number from the app the turn counts on from what it sees, so a
 	 * window that shows its write later still knows it is newer. */
 	private show(store: string, number: number | undefined): void {
-		if (number !== undefined) this.settled.set(store, number);
+		if (number !== undefined) this.own.set(store, number);
 		try {
 			this.storage().setItem(
 				durableWriteNumberKey(store),

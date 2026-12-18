@@ -51,14 +51,23 @@ class OneLock implements ExclusiveLockAuthority {
  * and another's, in their order, a little later. */
 class SharedStorage {
 	private readonly views: Map<string, string>[] = [];
+	/** While set, what the others wrote waits here instead. */
+	held: (() => void)[] | undefined;
 	constructor(private readonly lateMs: number) {}
+	release() {
+		for (const arrive of this.held ?? []) arrive();
+		this.held = undefined;
+	}
 	open(from?: Map<string, string>) {
 		const view = new Map(from);
 		this.views.push(view);
 		const write = (change: (view: Map<string, string>) => void) => {
 			change(view);
-			for (const other of this.views)
-				if (other !== view) setTimeout(() => change(other), this.lateMs);
+			for (const other of this.views) {
+				if (other === view) continue;
+				if (this.held) this.held.push(() => change(other));
+				else setTimeout(() => change(other), this.lateMs);
+			}
 		};
 		return {
 			view,
@@ -82,13 +91,16 @@ function windows(
 	const app = new AppProcess();
 	const lock = new OneLock();
 	const shared = new SharedStorage(4);
+	const limit = { waitMs };
 	const open = () => {
 		const storage = shared.open();
 		const numbers = numbered
 			? new DurableWriteNumbers({
 					authority: () => app,
 					storage: () => storage,
-					waitMs,
+					get waitMs() {
+						return limit.waitMs;
+					},
 				})
 			: undefined;
 		const coordinator = new DurableWriteCoordinator(lock, numbers);
@@ -114,7 +126,7 @@ function windows(
 			number: () => storage.getItem(durableWriteNumberKey(STORE)),
 		};
 	};
-	return { app, windows: Array.from({ length: count }, open) };
+	return { app, shared, limit, windows: Array.from({ length: count }, open) };
 }
 
 describe("durable write numbers", () => {
@@ -204,6 +216,26 @@ describe("durable write numbers", () => {
 		for (let read = 0; read < 3; read += 1) await b?.changes();
 		expect(app.missed).toBe(1);
 	});
+
+	it.each(["changes", "glance"] as const)(
+		"keeps a write that shows only after a %s has given up on it",
+		async (look) => {
+			const { app, shared, limit, windows: [a, b] } = windows(2, { waitMs: SOON_MS });
+			shared.held = [];
+			await a?.change();
+			b?.numbers?.hear(STORE);
+			expect(await b?.[look]()).toBe(0);
+			expect(app.missed).toBe(1);
+
+			// The save must wait for it all the same.
+			limit.waitMs = NEVER_MS;
+			const saved = b?.change();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			shared.release();
+			expect(await saved).toBe(2);
+			expect(app.missed).toBe(1);
+		},
+	);
 
 	it("does not wait for its own write when its number could not be stored", async () => {
 		const { app, windows: [a] } = windows(1);
