@@ -769,7 +769,7 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-gpu", "gpu");
 		expect(
-			screen.getByText("It needs about 1011MB in dure's home there; 128GB is free."),
+			screen.getByText("It needs about 1011 MB in dure's home there; 128 GB is free."),
 		).toBeTruthy();
 		expect(
 			screen.getByText(/Anyone who can log in as dure there controls this backend/),

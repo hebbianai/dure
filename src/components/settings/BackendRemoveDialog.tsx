@@ -29,7 +29,7 @@ import {
 	folderInHome,
 	removalFreesBytes,
 } from "@/lib/platform/backendRemoval";
-import { formatBytes } from "@/lib/usage/systemResources";
+import { formatSize } from "@/lib/usage/systemResources";
 import type { Provider } from "@/types";
 
 /** Asks before removing the Dure backend `profileId` from the server called
@@ -88,7 +88,12 @@ export function BackendRemoveDialog({
 				onClose={onClose}
 			>
 				<DialogDescription>
-					{t("settings.backends.remove.unreachable.text")}
+					<KeepWhole
+						text={t("settings.backends.remove.unreachable.text", {
+							host: name,
+						})}
+						name={name}
+					/>
 				</DialogDescription>
 				<Details text={read.message} />
 				<DialogFooter className="sm:justify-between">
@@ -286,7 +291,7 @@ function PlanAndConfirm({
 								<p>
 									<KeepWhole
 										text={t("settings.backends.remove.frees.text", {
-											size: formatBytes(freed),
+											size: formatSize(freed),
 											host: name,
 										})}
 										name={name}
@@ -409,55 +414,50 @@ function Details({ text }: { text: string }) {
 	);
 }
 
-/** Asks before this computer forgets a backend. Nothing on the server changes:
- * one that still runs keeps running. */
+/** Asks before this computer forgets a backend. Nothing on the server changes,
+ * and whether a backend runs there isn't known: it says only what is. */
 export function BackendForgetDialog({
 	name,
 	gone,
+	isHost,
 	onConfirm,
 	onClose,
 }: {
 	name: string;
 	/** Whether the server answered that no backend is there any more. */
 	gone: boolean;
+	/** Whether `name` is a Host registered here, which stays. */
+	isHost: boolean;
 	onConfirm: () => void;
 	onClose: () => void;
 }) {
+	const say = (key: string) => (
+		<KeepWhole
+			text={t(`settings.backends.forget.${key}`, { host: name })}
+			name={name}
+		/>
+	);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onClose()}>
 			<DialogContent
 				className="sm:max-w-md"
 				showCloseButton={false}
-				data-backend-forget-dialog={gone ? "gone" : "running"}
+				data-backend-forget-dialog={gone ? "gone" : "unknown"}
 			>
 				<DialogHeader>
-					<DialogTitle>
-						<KeepWhole
-							text={t("settings.backends.forget.title", { host: name })}
-							name={name}
-						/>
-					</DialogTitle>
-					<DialogDescription asChild>
-						<div className="flex flex-col gap-3">
-							{!gone && (
-								<p className="text-foreground">
-									<KeepWhole
-										text={t("settings.backends.forget.keepsRunning", {
-											host: name,
-										})}
-										name={name}
-									/>
-								</p>
-							)}
-							<p>
-								<KeepWhole
-									text={t("settings.backends.forget.text", { host: name })}
-									name={name}
-								/>
-							</p>
-						</div>
-					</DialogDescription>
+					<DialogTitle>{say("title")}</DialogTitle>
 				</DialogHeader>
+				<DialogDescription asChild>
+					<div className="flex flex-col gap-3">
+						<p className="text-foreground">
+							{say(gone ? "gone" : "nothingChanges")}
+						</p>
+						<p>
+							{say("text")}
+							{isHost && <> {say("hostStays")}</>}
+						</p>
+					</div>
+				</DialogDescription>
 				<DialogActionFooter
 					onCancel={onClose}
 					confirmLabel={t("settings.backends.forget.confirm")}

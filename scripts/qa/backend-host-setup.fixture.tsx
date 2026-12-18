@@ -240,7 +240,7 @@ const PLANS: Record<string, BackendRemovalPlanRead> = {
 	"remove-unreachable": {
 		kind: "unreachable",
 		message:
-			"that server can't be reached, so nothing there can be removed. Its backend and agents keep running (ssh: connect to host build.example.test port 22: Operation timed out)",
+			"that server can't be reached, so nothing there was removed or changed (ssh: connect to host build.example.test port 22: Operation timed out)",
 	},
 	"remove-team": plan({
 		refusal: { code: "backend_remove_team_hosted", message: "that backend hosts a team, whose members would lose it (Studio North)" },

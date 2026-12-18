@@ -25,8 +25,9 @@ export function InlineConfirmRow({
 	className,
 }: {
 	question: string;
-	/** Shows every line of the question, the row growing to fit, where each
-	 * sentence matters; otherwise it stops at two lines. */
+	/** Shows every line of the question at the row's full width, with the
+	 * buttons below it, where each sentence matters; otherwise it stops at two
+	 * lines beside them. */
 	wholeQuestion?: boolean;
 	/** Names the exact result, e.g. "Remove" — never a bare "OK". */
 	confirmLabel: string;
@@ -53,6 +54,7 @@ export function InlineConfirmRow({
 			aria-label={question}
 			className={cn(
 				"flex min-w-0 items-center gap-2 rounded-md bg-glass-tint px-3 py-1.5",
+				wholeQuestion && "flex-wrap justify-end py-2.5",
 				className,
 			)}
 			onKeyDown={(event) => {
@@ -68,8 +70,10 @@ export function InlineConfirmRow({
 			    outweighed the 13px rows around it (owner call 2026-09-14). */}
 			<span
 				className={cn(
-					"min-w-0 flex-1 text-meta leading-[15px] font-medium text-foreground",
-					wholeQuestion ? "[overflow-wrap:anywhere]" : "line-clamp-2",
+					"min-w-0 text-meta leading-[15px] font-medium text-foreground",
+					wholeQuestion
+						? "basis-full [overflow-wrap:anywhere]"
+						: "line-clamp-2 flex-1",
 				)}
 			>
 				{question}
@@ -78,7 +82,7 @@ export function InlineConfirmRow({
 						type="button"
 						disabled={busy}
 						onClick={instead.onClick}
-						className="mt-1 block text-left underline underline-offset-4 hover:no-underline"
+						className="mt-1.5 block text-left underline underline-offset-4 hover:no-underline"
 					>
 						{instead.label}
 					</button>

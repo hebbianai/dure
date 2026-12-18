@@ -127,7 +127,11 @@ describe("the dialog that removes a backend", () => {
 			{ kind: "unreachable", message: "timed out" },
 			read(),
 		]);
-		await screen.findByText(t("settings.backends.remove.unreachable.text"));
+		await waitFor(() =>
+			expect(screen.getByRole("dialog").textContent).toContain(
+				t("settings.backends.remove.unreachable.text", { host: "build-box" }),
+			),
+		);
 		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
 		fireEvent.click(button("settings.backends.forget.action"));
 		expect(onForget).toHaveBeenCalledOnce();
@@ -161,30 +165,35 @@ describe("the dialog that removes a backend", () => {
 });
 
 describe("the dialog that forgets a backend on this computer", () => {
-	it("says that the backend and its agents keep running, unless it is gone", () => {
-		const keeps = t("settings.backends.forget.keepsRunning", {
-			host: "gpu-rig",
-		});
+	const words = (props: { gone: boolean; isHost: boolean }) => {
 		const onConfirm = vi.fn();
-		const { rerender } = render(
+		render(
 			<BackendForgetDialog
 				name="gpu-rig"
-				gone={false}
+				{...props}
 				onConfirm={onConfirm}
 				onClose={() => {}}
 			/>,
 		);
-		expect(screen.getByRole("dialog").textContent).toContain(keeps);
-		rerender(
-			<BackendForgetDialog
-				name="gpu-rig"
-				gone
-				onConfirm={onConfirm}
-				onClose={() => {}}
-			/>,
-		);
-		expect(screen.getByRole("dialog").textContent).not.toContain(keeps);
+		return { onConfirm, text: screen.getByRole("dialog").textContent ?? "" };
+	};
+	const says = (key: string) =>
+		t(`settings.backends.forget.${key}`, { host: "gpu-rig" });
+
+	it("never says that a backend it can't reach runs", () => {
+		const { text, onConfirm } = words({ gone: false, isHost: true });
+		expect(text).toContain(says("nothingChanges"));
+		expect(text).not.toContain(says("gone"));
+		expect(text).toContain(says("hostStays"));
 		fireEvent.click(button("settings.backends.forget.confirm"));
 		expect(onConfirm).toHaveBeenCalledOnce();
+	});
+
+	it("says that none is left where the server answered so", () => {
+		const { text } = words({ gone: true, isHost: false });
+		expect(text).toContain(says("gone"));
+		expect(text).not.toContain(says("nothingChanges"));
+		// No Host is registered for it here, so none stays.
+		expect(text).not.toContain(says("hostStays"));
 	});
 });

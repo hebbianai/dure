@@ -96,6 +96,8 @@ export function BackendsPage({
 		readonly ask: "remove" | "forget";
 		readonly backend: BackendStatus;
 		readonly name: string;
+		/** Whether `name` is a registered Host's. */
+		readonly isHost: boolean;
 	} | null>(null);
 	const agentName = useAgentNameBySession();
 	// Add Host asks for the confirmation of the Host it just added, once the
@@ -150,6 +152,7 @@ export function BackendsPage({
 											ask,
 											backend: row.backend,
 											name: row.host?.name ?? row.backend.profileId,
+											isHost: row.host !== undefined,
 										}))
 								}
 							>
@@ -188,7 +191,12 @@ export function BackendsPage({
 								onForget={
 									removal &&
 									((backend) =>
-										setLeaving({ ask: "forget", backend, name: row.host.name }))
+										setLeaving({
+											ask: "forget",
+											backend,
+											name: row.host.name,
+											isHost: true,
+										}))
 								}
 								backend={backends.find(
 									({ profileId }) =>
@@ -222,6 +230,7 @@ export function BackendsPage({
 				<BackendForgetDialog
 					name={leaving.name}
 					gone={leaving.backend.kind === "gone"}
+					isHost={leaving.isHost}
 					onConfirm={() => removal.forget(leaving.backend.profileId)}
 					onClose={() => setLeaving(null)}
 				/>
@@ -249,6 +258,7 @@ function removalLine(run: BackendRemovalRun | undefined): RowLine | null {
 			return {
 				text: t(`settings.backends.remove.stage.${run.stage ?? "starting"}`),
 				tone: "progress",
+				spins: true,
 			};
 		case "done":
 			return {
@@ -307,6 +317,8 @@ interface RowLine {
 	readonly text: string;
 	readonly link?: StepsLink;
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
+	/** Work under way that no button of the row shows: the line does. */
+	readonly spins?: true;
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
 	/** A Host `text` names, kept on one line. */
@@ -493,8 +505,10 @@ function StepLine({ step }: { step: RowLine }) {
 				"text-xs text-muted-foreground",
 				step.tone === "done" && "text-foreground",
 				step.tone === "failed" && "text-destructive",
+				step.spins && "flex items-center gap-2",
 			)}
 		>
+			{step.spins && <DureLoader decorative />}
 			<KeepWhole
 				text={step.text}
 				name={step.code ?? step.host}
@@ -567,38 +581,6 @@ function RowControls({
 			)}
 			{instead}
 		</span>
-	);
-}
-
-/** The one control a row has while its backend is being removed, or once that
- * stopped halfway. */
-function RemovalControl({
-	run,
-	onGoOn,
-}: {
-	run: BackendRemovalRun;
-	onGoOn: () => void;
-}) {
-	if (run.phase === "done") return null;
-	const running = run.phase === "running";
-	return (
-		<Button
-			size="sm"
-			variant="outline"
-			className="aria-busy:pointer-events-none"
-			aria-busy={running}
-			aria-disabled={running}
-			onClick={() => {
-				if (!running) onGoOn();
-			}}
-		>
-			{running && <DureLoader decorative />}
-			{t(
-				running
-					? "settings.backends.remove.busy"
-					: "settings.backends.remove.goOn",
-			)}
-		</Button>
 	);
 }
 
@@ -715,19 +697,26 @@ function BackendRow({
 					// While it is removed, and once that stopped, its line says it.
 					status={removal ? null : t(`settings.backends.status.${kind}`)}
 					warns={warns}
-					action={action}
+					action={removal ? null : action}
 					instead={
-						removal ? (
-							<RemovalControl run={removal} onGoOn={() => onLeave?.("remove")} />
-						) : (
-							unreachable &&
-							onLeave && (
-								<Button size="sm" variant="outline" onClick={() => recheckBackends()}>
-									<RefreshCw className="size-3" />
-									{t("settings.backends.remove.tryAgain")}
-								</Button>
-							)
-						)
+						removal?.phase === "stopped" ? (
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => onLeave?.("remove")}
+							>
+								{t("settings.backends.remove.goOn")}
+							</Button>
+						) : unreachable && onLeave ? (
+							<Button
+								size="sm"
+								variant="outline"
+								onClick={() => recheckBackends()}
+							>
+								<RefreshCw className="size-3" />
+								{t("settings.backends.remove.tryAgain")}
+							</Button>
+						) : undefined
 					}
 					running={run?.phase === "running"}
 					onAct={(action) => {
