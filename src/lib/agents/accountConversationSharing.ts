@@ -11,11 +11,13 @@ import {
 	createAccountRecoveryClient,
 	type OwnConversations,
 } from "@/lib/ipc/dureAccountRecovery";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
+	sharingRefusalSentence,
 } from "../../../cli/lib/contracts/conversation-sharing-refusal.mjs";
 
 /** An account a switch changes, and what it keeps to itself. */
@@ -130,11 +132,11 @@ export function sharingFailure(
 	const code = sharingCode(error);
 	if (!code) return undefined;
 	const text = t(FAILURES[code] ?? "agents.accountSharing.failed.other");
-	const said = error instanceof Error ? error.message : undefined;
-	return {
-		text,
-		...(said && code !== SHARING_NOT_AGREED && !said.startsWith(code)
-			? { detail: said }
-			: {}),
-	};
+	// Only the backend's own refusal carries one; a code in a text does not.
+	const detail =
+		error instanceof DureBackendRequestError && code !== SHARING_NOT_AGREED
+			? sharingRefusalSentence(error)
+			: undefined;
+	// A refusal without a sentence repeats its code.
+	return { text, ...(detail && detail !== code ? { detail } : {}) };
 }

@@ -113,6 +113,12 @@ describe("which accounts a switch changes (#2046)", () => {
 		expect(
 			sharingFailure(refused("account_conversations_io", "read: denied"))?.text,
 		).toBe(t("agents.accountSharing.failed.other"));
+		// No sentence, or one that names a place on that computer: ours says it.
+		for (const said of ["account_conversations_io", "read /home/x: denied"]) {
+			expect(sharingFailure(refused("account_conversations_io", said))).toEqual({
+				text: t("agents.accountSharing.failed.other"),
+			});
+		}
 		expect(sharingFailure(new AccountSharingNotAgreedError())).toEqual({
 			text: t("agents.accountSharing.notAgreed"),
 		});

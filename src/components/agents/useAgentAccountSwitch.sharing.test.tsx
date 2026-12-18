@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { useAgentAccountSwitch } from "@/components/agents/useAgentAccountSwitch";
@@ -8,7 +16,7 @@ import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
-import type { AccountProfile, Project } from "@/types";
+import type { AccountProfile, Agent, Project } from "@/types";
 
 const get = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/ipc/dureAccountRecovery", async (original) => ({
@@ -48,9 +56,14 @@ const port = {
 	cancelPending: vi.fn(),
 };
 
+/** What the switch reads from the backend before it asks for the change. */
+let observeRuntime: (patch: Partial<Agent>) => void = () => {};
+
 function Control() {
+	const [observed, setObserved] = useState<Partial<Agent>>({});
+	observeRuntime = setObserved;
 	const { switcher, dialog } = useAgentAccountSwitch({
-		agent,
+		agent: { ...agent, ...observed },
 		binding,
 		port,
 		transitioning: false,
@@ -143,7 +156,9 @@ describe("an account switch that makes accounts share (#2046)", () => {
 	it("asks nothing where nothing changes", async () => {
 		port.switch.mockResolvedValue(undefined);
 		await chooseWork();
-		await waitFor(() => expect(port.switch).toHaveBeenCalledWith("work"));
+		await waitFor(() =>
+			expect(port.switch).toHaveBeenCalledWith("work", undefined),
+		);
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
@@ -151,12 +166,23 @@ describe("an account switch that makes accounts share (#2046)", () => {
 		const sentence = "sharing copies 3.0 GB, and this disk has 3.2 GB free";
 		await chooseWork();
 		await screen.findByRole("dialog");
-		port.switch.mockRejectedValue(
-			new DureBackendRequestError("account_conversations_no_space", sentence, {
-				kind: "operation",
-				disposition: "terminal",
-			}),
-		);
+		port.switch.mockImplementation(async () => {
+			// The switch completes the agent's record before the backend refuses.
+			act(() =>
+				observeRuntime({
+					executionProfile: {
+						kind: "credential_reference",
+						reference_id: "home",
+						credential_generation: "generation-home",
+					},
+				}),
+			);
+			throw new DureBackendRequestError(
+				"account_conversations_no_space",
+				sentence,
+				{ kind: "operation", disposition: "terminal" },
+			);
+		});
 		fireEvent.click(screen.getByRole("switch"));
 		fireEvent.click(confirm());
 		const alert = await screen.findByRole("alert");
@@ -165,5 +191,32 @@ describe("an account switch that makes accounts share (#2046)", () => {
 		);
 		expect(alert.textContent).toContain(sentence);
 		expect(confirm()).toHaveProperty("disabled", false);
+	});
+
+	it("leaves an agent that waits for repair to its own pane", async () => {
+		await chooseWork();
+		await screen.findByRole("dialog");
+		port.switch.mockRejectedValue(new Error("agent_runtime_repair_required"));
+		fireEvent.click(screen.getByRole("switch"));
+		fireEvent.click(confirm());
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(
+			screen.getByRole("button", {
+				name: new RegExp(t("agents.account.switchFailed")),
+			}),
+		).toBeTruthy();
+	});
+
+	it("says any other failure in the dialog too, where the person is looking", async () => {
+		await chooseWork();
+		await screen.findByRole("dialog");
+		port.switch.mockRejectedValue(
+			new Error("agent_runtime_provider_conversation_unavailable"),
+		);
+		fireEvent.click(screen.getByRole("switch"));
+		fireEvent.click(confirm());
+		expect((await screen.findByRole("alert")).textContent).toContain(
+			t("agents.account.conversationUnavailable"),
+		);
 	});
 });

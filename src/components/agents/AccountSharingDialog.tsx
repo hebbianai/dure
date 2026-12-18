@@ -43,6 +43,7 @@ export function AccountSharingDialog({
 	const choice = useId();
 	const label = PROVIDERS[provider].label;
 	const several = accounts.length > 1;
+	const first = nameOf(accounts[0]?.accountId ?? "");
 	return (
 		<Dialog open onOpenChange={(open) => !open && !busy && onCancel()}>
 			<DialogContent className="sm:max-w-md">
@@ -55,7 +56,7 @@ export function AccountSharingDialog({
 							several
 								? "agents.accountSharing.introMany"
 								: "agents.accountSharing.introOne",
-							{ provider: label },
+							{ provider: label, account: first },
 						)}
 					</DialogDescription>
 				</DialogHeader>
@@ -67,7 +68,7 @@ export function AccountSharingDialog({
 						{accounts.map(({ accountId, keptFolder, staysBehind }) => (
 							<div key={accountId}>
 								<dt className="text-xs font-medium">{nameOf(accountId)}</dt>
-								<dd className="mt-0.5 font-mono text-[11px] break-all text-muted-foreground select-text">
+								<dd className="mt-0.5 font-mono text-[11px] wrap-anywhere text-muted-foreground select-text">
 									{keptFolder}
 								</dd>
 								{staysBehind > 0 && (
@@ -92,7 +93,7 @@ export function AccountSharingDialog({
 							several
 								? "agents.accountSharing.agreeMany"
 								: "agents.accountSharing.agreeOne",
-							{ account: nameOf(accounts[0]?.accountId ?? "") },
+							{ account: first },
 						)}
 					</Label>
 					<Switch
