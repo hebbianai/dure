@@ -284,7 +284,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs } = 
     lines.push("", ...repositoryLines(result, repository, { all, backendId }));
   }
   if (reclaimableWorktrees(result).length > 0) {
-    lines.push("", "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)");
+    lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).");
   }
   return lines.join("\n");
 }

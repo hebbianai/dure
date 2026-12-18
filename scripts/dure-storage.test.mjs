@@ -190,7 +190,7 @@ describe("dure storage", () => {
         "  Build output unknown; 2 of 2 checkouts not measured in time",
         "  Measure it alone: dure storage --project tools --backend local",
         "",
-        "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
       ].join("\n"),
     );
     const all = (await run(["--all"], backend(cutOff()))).text;
@@ -245,7 +245,7 @@ describe("dure storage", () => {
         "Notes",
         "  Not measured: not a git repository (worktree_git_failed)",
         "",
-        "Remove the reclaimable worktrees: dure storage reclaim --yes (branches are kept)",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
       ].join("\n"),
     );
   });
