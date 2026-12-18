@@ -11,7 +11,10 @@ import {
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
 
 const STORE = "agent-ide";
-const WAIT_MS = 60;
+/** For a test in which no turn may reach its limit, on however slow a machine. */
+const NEVER_MS = 60_000;
+/** For a test of the limit itself. */
+const SOON_MS = 60;
 
 /** The app process: what durable_writes.rs answers. */
 class AppProcess implements DurableWriteNumberAuthority {
@@ -71,11 +74,11 @@ type State = { stats: { changes: number } };
 
 function windows(
 	count: number,
-	{ numbered = true, lateMs = 4 }: { numbered?: boolean; lateMs?: number } = {},
+	{ numbered = true, waitMs = NEVER_MS }: { numbered?: boolean; waitMs?: number } = {},
 ) {
 	const app = new AppProcess();
 	const lock = new OneLock();
-	const shared = new SharedStorage(lateMs);
+	const shared = new SharedStorage(4);
 	const open = () => {
 		const storage = shared.open();
 		const coordinator = new DurableWriteCoordinator(
@@ -84,7 +87,7 @@ function windows(
 				? new DurableWriteNumbers({
 						authority: () => app,
 						storage: () => storage,
-						waitMs: WAIT_MS,
+						waitMs,
 					})
 				: undefined,
 		);
@@ -162,17 +165,39 @@ describe("durable write numbers", () => {
 	});
 
 	it("goes ahead after a window that reserved its number and was gone, once", async () => {
-		const { app, windows: [a, b] } = windows(2);
+		const { app, windows: [a, b] } = windows(2, { waitMs: SOON_MS });
 		await a?.change();
 		// Reserved, never written: the window died in between.
 		await app.take(STORE, 1);
 		const started = performance.now();
 		expect(await b?.change()).toBe(2);
-		expect(performance.now() - started).toBeGreaterThanOrEqual(WAIT_MS - 5);
+		expect(performance.now() - started).toBeGreaterThanOrEqual(SOON_MS - 5);
 		expect(app.missed).toBe(1);
 		expect(warn).toHaveBeenCalledOnce();
-		expect(await a?.change()).toBe(3);
+	});
+
+	it("waits only once for a number that never comes", async () => {
+		const { app, windows: [a, b] } = windows(2, { waitMs: SOON_MS });
+		await a?.change();
+		await app.take(STORE, 1);
+		expect(await b?.changes()).toBe(1);
 		expect(app.missed).toBe(1);
+		// The window knows now; reading again costs it nothing.
+		for (let read = 0; read < 3; read += 1) await b?.changes();
+		expect(app.missed).toBe(1);
+	});
+
+	it("does not wait for its own write when its number could not be stored", async () => {
+		const { app, windows: [a] } = windows(1);
+		if (!a) throw new Error("expected a window");
+		const { setItem } = a.storage;
+		a.storage.setItem = (key, text) => {
+			if (key === durableWriteNumberKey(STORE)) throw new Error("storage is full");
+			setItem(key, text);
+		};
+		expect([await a.change(), await a.change(), await a.change()]).toEqual([1, 2, 3]);
+		expect(a.number()).toBeNull();
+		expect(app.missed).toBe(0);
 	});
 
 	it("does not fall behind a write the app never heard of", async () => {
@@ -212,10 +237,22 @@ describe("durable write numbers", () => {
 	});
 
 	it("does not wait for an app that never answers longer than its limit", async () => {
-		const { app, windows: [a] } = windows(1);
+		const { app, windows: [a] } = windows(1, { waitMs: SOON_MS });
 		app.take = () => new Promise(() => {});
 		app.unseen = async () => ++app.missed;
-		expect(await a?.change()).toBe(1);
+		vi.useFakeTimers();
+		try {
+			let changed: number | undefined;
+			void a?.change().then((changes) => {
+				changed = changes;
+			});
+			await vi.advanceTimersByTimeAsync(SOON_MS - 1);
+			expect(changed).toBeUndefined();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(changed).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
 		expect(a?.number()).toBe("1");
 		await vi.waitFor(() => expect(app.missed).toBe(1));
 	});
@@ -231,6 +268,15 @@ describe("durable write numbers", () => {
 			expect.stringContaining("(1 since the app started)"),
 			expect.stringContaining("(10 since the app started)"),
 		]);
+	});
+
+	it("says it once when the app cannot count either", async () => {
+		const { app, windows: [a] } = windows(1);
+		app.answers = false;
+		for (let turn = 0; turn < 12; turn += 1) await a?.change();
+		await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+		expect(warn).toHaveBeenCalledOnce();
+		expect(warn.mock.calls[0]?.[0]).toContain("the app did not answer");
 	});
 
 	it("stores no number outside the app", async () => {

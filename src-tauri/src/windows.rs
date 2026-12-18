@@ -319,6 +319,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),
         ))
+        .manage(crate::durable_writes::DurableWrites::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -328,6 +329,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_caps,
             home_dir,
+            crate::durable_writes::durable_write_take,
+            crate::durable_writes::durable_write_newest,
+            crate::durable_writes::durable_write_unseen,
             crate::spawn::spawn_saga_create,
             crate::spawn::spawn_journal_append,
             crate::spawn::spawn_receipt_get,

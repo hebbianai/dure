@@ -70,6 +70,11 @@ const answered = (asked: Promise<unknown>, ms: number) =>
  * number shows, so does the text.
  */
 export class DurableWriteNumbers {
+	/** Up to which number a store's writes need no more looking for: this
+	 * window's own last one, which it sees at once, or one it has given up. */
+	private readonly settled = new Map<string, number>();
+	private readonly unanswered = new Set<string>();
+
 	constructor(private readonly options: DurableWriteNumbersOptions) {}
 
 	/** Waits for the newest write of `store`. Resolves with what a writing turn
@@ -86,8 +91,10 @@ export class DurableWriteNumbers {
 			waitMs,
 		);
 		const newest = number === undefined ? undefined : number - (writes ? 1 : 0);
-		if (newest === undefined || !(await this.sees(store, newest, deadline)))
+		if (newest === undefined || !(await this.sees(store, newest, deadline))) {
+			if (newest !== undefined) this.settled.set(store, newest);
 			void this.reportUnseen(store, authority);
+		}
 		return writes ? () => this.show(store, number) : () => {};
 	}
 
@@ -96,6 +103,7 @@ export class DurableWriteNumbers {
 		number: number,
 		deadline: number,
 	): Promise<boolean> {
+		if (number <= (this.settled.get(store) ?? 0)) return true;
 		const eager = performance.now() + EAGER_MS;
 		while (this.shown(store) < number) {
 			const now = performance.now();
@@ -123,25 +131,29 @@ export class DurableWriteNumbers {
 	/** Without a number from the app the turn counts on from what it sees, so a
 	 * window that shows its write later still knows it is newer. */
 	private show(store: string, number: number | undefined): void {
+		if (number !== undefined) this.settled.set(store, number);
 		try {
 			this.storage().setItem(
 				durableWriteNumberKey(store),
 				String(number ?? this.shown(store) + 1),
 			);
 		} catch {
-			// The text was stored or refused on its own; the next turn waits for
-			// this number and then goes ahead.
+			// The text was stored or refused on its own. Another window's next turn
+			// waits for this number and then goes ahead.
 		}
 	}
 
 	/** Says it the first time since the app started, then at 10, 100 and so on,
-	 * counted over every window. */
+	 * counted over every window; without a count, once for each store. */
 	private async reportUnseen(
 		store: string,
 		authority: DurableWriteNumberAuthority,
 	): Promise<void> {
 		const count = await answered(authority.unseen(store), WAIT_MS);
-		if (count !== undefined && !/^10*$/.test(String(count))) return;
+		if (count === undefined) {
+			if (this.unanswered.has(store)) return;
+			this.unanswered.add(store);
+		} else if (!/^10*$/.test(String(count))) return;
 		console.warn(
 			`[persistStorage] ${store}: a window went ahead without seeing the newest write (${count ?? "the app did not answer"}${count === undefined ? "" : " since the app started"})`,
 		);
