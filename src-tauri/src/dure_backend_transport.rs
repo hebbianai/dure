@@ -848,7 +848,7 @@ mod tests {
             serde_json::to_value(ProfileSummary::of(&selected.profile, &[followed("remote-v0")]))
                 .unwrap();
         assert!(stale.get("lastAutomaticRepin").is_none());
-        assert_eq!(stale["hostId"], "ssh-build");
+        assert_eq!(stale["target"]["appHostId"], "ssh-build");
     }
 
     /// `backend.ping` needs nothing beyond the connection itself, so a profile
