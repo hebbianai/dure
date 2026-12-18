@@ -29,6 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.unsupported": "このコンピューターのバックエンドは、そこのエージェントからのメッセージへの同意を保持できません。このコンピューターの Dure を更新してください。",
 	"settings.backends.messages.unreadable": "このコンピューターのバックエンドが保持している内容を今は読めません。自動で再試行します。",
 	"settings.backends.messages.off": "そこのエージェントは手元のエージェントにメッセージを送れません。",
+	"settings.backends.messages.onFor": "このバックエンドからのメッセージは {host} でオンになっています。ここでオンにするには、先にそちらでオフにしてください。",
 	"settings.backends.messages.on.introduced": "そこのエージェントは、そこで Run を始めたかメッセージを送った手元のエージェントにメッセージを送れます。",
 	"settings.backends.messages.on.any": "そこのエージェントは手元のすべてのエージェントにメッセージを送れます。",
 	"settings.backends.messages.lapsed.moved": "別のアドレスまたは鍵に対してオンにされていました。ここで使うにはもう一度オンにしてください。",

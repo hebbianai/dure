@@ -5,13 +5,18 @@ import {
 	reachesSshHost,
 	resolveBackendPresentationSshHost,
 } from "@/lib/cli/backendPresentationTarget";
+import { t } from "@/lib/i18n";
 import {
+	DureBackendRequestError,
 	HOST_BACKEND_MOVED_CODE,
 	HOST_BACKEND_SHARED_CODE,
 	resolveSelectedDureBackendRouteAuthority,
 } from "@/lib/ipc/dureBackend";
 import { isBackendReleaseVersion } from "@/lib/ipc/dureBackendRelease";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import {
+	type DureBackendRouteAuthorityV1,
+	resolveExactDureBackendSshHost,
+} from "@/lib/ipc/dureBackendRoute";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import type { SshHostConfig } from "@/types";
@@ -248,6 +253,24 @@ function pinnedForHost(
 	);
 }
 
+/** `route`, when its runs are shown on `hostId`. The catalog that chose the
+ * profile and the route are read one after the other, so a link rewritten in
+ * between can name another Host by then: nothing starts on such a route. */
+function shownOnHost(
+	route: DureBackendRouteAuthorityV1,
+	hostId: string,
+	hosts: readonly SshHostConfig[],
+): DureBackendRouteAuthorityV1 {
+	resolveExactDureBackendSshHost(route, hostId, hosts, () => {
+		throw new DureBackendRequestError(
+			"backend_transport_authority_changed",
+			t("ipc.dureBackend.generationChanged"),
+			{ kind: "authority_changed" },
+		);
+	});
+	return route;
+}
+
 /** The route of the one backend profile that serves a registered SSH Host
  * (`hostBackend`). Undefined when none does, or several profiles pinned
  * before Hosts were recorded reach it and none was chosen. Rejects when the
@@ -273,7 +296,7 @@ export async function resolveSshHostDureBackendRouteAuthority(
 	);
 	switch (backend.kind) {
 		case "one":
-			return runtime.resolve(backend.profileId);
+			return shownOnHost(await runtime.resolve(backend.profileId), hostId, hosts);
 		case "moved":
 			throw Object.assign(
 				new Error("the Host's backend profile dials the Host's earlier address"),

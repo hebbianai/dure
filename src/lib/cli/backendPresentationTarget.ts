@@ -1,5 +1,6 @@
 import { isDureSshHostIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import { isRecord } from "@/lib/payloadGuards";
+import { type SshAddress, sameSshAddress } from "@/lib/ssh/sshAddress";
 import type { SshHostConfig } from "@/types";
 
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,511}$/;
@@ -14,7 +15,7 @@ export interface SshBackendPresentationTarget {
 	 * (`backend-hosts.json`); absent for a profile linked to none, and from a
 	 * CLI that doesn't send it. */
 	appHostId?: string;
-	remote: { host: string; port: number; user: string };
+	remote: SshAddress;
 }
 
 export type BackendPresentationTarget =
@@ -96,12 +97,7 @@ export function reachesSshHost(
 	target: BackendPresentationTarget,
 	host: SshHostConfig,
 ): boolean {
-	return (
-		target.source === "ssh" &&
-		host.host === target.remote.host &&
-		host.port === target.remote.port &&
-		host.user === target.remote.user
-	);
+	return target.source === "ssh" && sameSshAddress(target.remote, host);
 }
 
 /** Resolves backend transport coordinates to exactly one registered SSH host:

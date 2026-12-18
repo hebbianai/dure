@@ -61,6 +61,16 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
 	listDureBackendProfilesIfAny: catalog.read,
 }));
 
+const messages = vi.hoisted(() => ({
+	read: vi.fn(async (): Promise<unknown> => {
+		throw new Error("no backend here");
+	}),
+}));
+vi.mock("@/lib/ipc/dureClientLinkConsents", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureClientLinkConsents")>()),
+	readClientLinkConsents: messages.read,
+}));
+
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
 
 const sshHost = (
@@ -683,6 +693,42 @@ describe("BackendsPage with SSH Hosts", () => {
 		);
 		expect(twinRow?.textContent).not.toContain("No backend");
 		expect(within(twinRow!).getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("turns one backend's messages on from only one of two Hosts it is set up for", async () => {
+		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
+		const second = testDureBackendProfile("build-2", "ssh", {
+			target: {
+				source: "ssh",
+				hostId: "build-2",
+				appHostId: twin.id,
+				remote: { host: build.host, port: 22, user: "dure" },
+			},
+		});
+		messages.read.mockResolvedValue({
+			asks: "presence",
+			keyUsable: true,
+			consents: [
+				{ profileId: "build", scope: "any", grantedVia: "presence", grantedAtMs: 1, holds: true },
+			],
+			relays: null,
+		});
+		await showRead(
+			[pinned(), second],
+			["build", "build-2"].map((profileId): BackendStatus => ({
+				...linked,
+				profileId,
+				remote: { host: build.host, port: 22, user: "dure" },
+			})),
+			[build, twin],
+		);
+		const line = (profileId: string) =>
+			row(profileId)?.querySelector("[data-backend-messages]");
+
+		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
+		expect(line("build-2")?.textContent).toBe(
+			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		);
 	});
 
 	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {

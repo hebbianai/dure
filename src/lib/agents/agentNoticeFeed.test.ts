@@ -47,11 +47,13 @@ interface TestAgent {
 	sessionId: string;
 	/** The server's backend profile it runs on; this computer's when absent. */
 	server?: string;
+	/** The registered SSH Host it runs on. */
+	hostId?: string;
 	notificationsMuted?: boolean;
 }
 
 function asAgents(agents: TestAgent[]): StoreState["agents"] {
-	return agents.map(({ server, ...agent }) =>
+	return agents.map(({ server, hostId, ...agent }) =>
 		server === undefined
 			? agent
 			: {
@@ -61,6 +63,7 @@ function asAgents(agents: TestAgent[]): StoreState["agents"] {
 						runtime: "hmux_managed_v1",
 						source: "ssh",
 						backendProfileId: server,
+						hostId,
 						sessionId: `hmux-${agent.sessionId}`,
 					},
 				},
@@ -131,6 +134,30 @@ describe("noticeSenderAgentId", () => {
 		expect(from(SERVER, "agent-here", "session-here")).toBeNull();
 		expect(from("local", "agent-there", "session-there")).toBeNull();
 		expect(from("ssh-other", "agent-there", "session-there")).toBeNull();
+	});
+
+	it("names an agent the server runs for its other registered Host, so its mute holds in both feeds", () => {
+		const host = (id: string, port = 22) =>
+			({ id, name: id, host: "10.0.0.5", port, user: "dev", auth: "auto" }) as const;
+		useStore.setState({
+			sshHosts: [host("host-1"), host("host-2"), host("host-vm", 2222)],
+		});
+		withAgents([
+			{ id: "agent-1", sessionId: "s-1", server: "build", hostId: "host-1" },
+			{ id: "agent-2", sessionId: "s-2", server: "build-2", hostId: "host-2" },
+			{ id: "agent-vm", sessionId: "s-vm", server: "vm", hostId: "host-vm" },
+			{ id: "agent-here", sessionId: "s-here" },
+		]);
+		const from = (profileId: string, agentId: string) =>
+			noticeSenderAgentId(profileId, notice({ agentId, key: "x", name: "x" }));
+		for (const profileId of ["build", "build-2"]) {
+			expect(from(profileId, "agent-1")).toBe("agent-1");
+			expect(from(profileId, "agent-2")).toBe("agent-2");
+			// Not one on another server, nor one of this computer.
+			expect(from(profileId, "agent-vm")).toBeNull();
+			expect(from(profileId, "agent-here")).toBeNull();
+		}
+		expect(from("vm", "agent-1")).toBeNull();
 	});
 });
 

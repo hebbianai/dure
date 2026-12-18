@@ -148,7 +148,11 @@ describe("SSH Host backend routes", () => {
 		const twin: SshHostConfig = { ...hosts[0], id: "host-a-twin", name: "A2" };
 		const both = [...hosts, twin];
 		const pinned = sshProfile("profile-pinned", A, { appHostId: "host-a" });
-		const pinnedRoute = route("profile-pinned", A);
+		const unlinkedRoute = route("profile-pinned", A);
+		const pinnedRoute = {
+			...unlinkedRoute,
+			target: { ...unlinkedRoute.target, appHostId: "host-a" },
+		} as DureBackendRouteAuthorityV1;
 		const backends = runtime([pinned], { "profile-pinned": pinnedRoute });
 
 		await expect(
@@ -192,6 +196,32 @@ describe("SSH Host backend routes", () => {
 		expect(hostBackend("host-a", [sshProfile("profile-b", B)], both)).toEqual({
 			kind: "none",
 		});
+	});
+
+	it("starts nothing when the route it got is shown on another Host than the one chosen", async () => {
+		// The link is rewritten, or can't be read, between the catalog and the
+		// route.
+		const both = [...hosts, { ...hosts[0], id: "host-a-twin", name: "A2" }];
+		const pinned = sshProfile("profile-pinned", A, { appHostId: "host-a" });
+		const read = route("profile-pinned", A);
+		const linkedTo = (appHostId: string) => ({
+			...read,
+			target: { ...read.target, appHostId },
+		});
+		const resolved = (answer: DureBackendRouteAuthorityV1) =>
+			resolveSshHostDureBackendRouteAuthority(
+				"host-a",
+				both,
+				runtime([pinned], { "profile-pinned": answer }),
+			);
+
+		for (const answer of [read, linkedTo("host-a-twin")]) {
+			await expect(resolved(answer)).rejects.toMatchObject({
+				code: "backend_transport_authority_changed",
+			});
+		}
+		const right = linkedTo("host-a");
+		await expect(resolved(right)).resolves.toEqual(right);
 	});
 
 	it.each([

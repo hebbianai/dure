@@ -11,6 +11,7 @@
 // person's name for the server (PR 8c). That backend tells no app of a relayed
 // notice, so none is shown or relayed twice.
 
+import { agentSshHostId } from "@/lib/agents/agentHostReferences";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentManagerLinkSync";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
@@ -34,6 +35,7 @@ import {
 	relayAgentNotice,
 	shownServerName,
 } from "@/lib/ipc/notifications";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -68,6 +70,25 @@ export function noticeProfiles(state: Pick<StoreState, "agents">): Set<string> {
 	return profiles;
 }
 
+/** The Agents of this app on the backend `profileId` reaches: those that run
+ * through that profile and, for a server registered as two Hosts, through
+ * the other Host's. Each profile's feed brings every notice of the backend. */
+function agentsOfBackend(profileId: string): readonly Agent[] {
+	const { agents, projects, sshHosts } = useStore.getState();
+	const hostOf = (agent: Agent) =>
+		sshHosts.find(({ id }) => id === agentSshHostId(agent, projects));
+	const own = agents.filter((agent) => backendProfileOf(agent) === profileId);
+	const address = own.map(hostOf).find((host) => host !== undefined);
+	if (!address) return own;
+	return agents.filter((agent) => {
+		const profile = backendProfileOf(agent);
+		if (profile === profileId || profile === LOCAL_PROFILE)
+			return profile === profileId;
+		const host = hostOf(agent);
+		return host !== undefined && sameSshAddress(host, address);
+	});
+}
+
 /** The app's agent a notice of the backend `profileId` is from: the one with
  * the backend's agent id, else the one bound to the session the sender's key
  * names. Only that backend's own Agents count, so a server cannot name an
@@ -77,9 +98,7 @@ export function noticeSenderAgentId(
 	notice: DureAgentNoticeV1,
 ): string | null {
 	if (!notice.sender) return null;
-	const agents = useStore
-		.getState()
-		.agents.filter((agent) => backendProfileOf(agent) === profileId);
+	const agents = agentsOfBackend(profileId);
 	const { agentId, key } = notice.sender;
 	const byId = agents.find((agent) => agent.id === agentId);
 	if (byId) return byId.id;

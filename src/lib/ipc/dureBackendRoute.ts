@@ -8,6 +8,7 @@ import {
 	isDureWireTokenV1,
 } from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord as record } from "@/lib/payloadGuards";
+import { sameSshAddress } from "@/lib/ssh/sshAddress";
 import type { Project, SshHostConfig } from "@/types";
 
 const REVISION = /^sha256:[0-9a-f]{64}$/;
@@ -103,9 +104,7 @@ export function sameDureBackendRouteTarget(
 		(left.source === "local" ||
 			(right.source === "ssh" &&
 				left.hostId === right.hostId &&
-				left.remote.host === right.remote.host &&
-				left.remote.port === right.remote.port &&
-				left.remote.user === right.remote.user))
+				sameSshAddress(left.remote, right.remote)))
 	);
 }
 

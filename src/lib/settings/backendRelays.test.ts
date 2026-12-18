@@ -4,7 +4,11 @@ import type {
 	ClientLinkConsentViewV1,
 	ClientLinkRelayViewV1,
 } from "@/lib/ipc/dureClientLinkConsents";
-import { relayLinesOf, relayTargetsOf } from "@/lib/settings/backendRelays";
+import {
+	messagesOnThroughOther,
+	relayLinesOf,
+	relayTargetsOf,
+} from "@/lib/settings/backendRelays";
 
 const consent = (profileId: string, holds = true): ClientLinkConsentViewV1 => ({
 	profileId,
@@ -43,6 +47,39 @@ const backends = [
 	backend("gpu-box", "gpu.example.test"),
 	backend("ci-box", "ci.example.test"),
 ];
+
+describe("messagesOnThroughOther", () => {
+	const at = (profileId: string, host: string, port = 22) => ({
+		profileId,
+		remote: { host, port, user: "dev" },
+	});
+	const reached = [
+		{ profileId: "local", remote: null },
+		at("build-box", "build.example.test"),
+		at("build-box-2", "build.example.test"),
+		at("build-box-vm", "build.example.test", 2222),
+	];
+	const through = (profileId: string, held: ClientLinkConsentsV1["consents"]) =>
+		messagesOnThroughOther(profileId, consents({ consents: held }), reached);
+
+	it("names the profile that has one backend's messages on, for the other that reaches it", () => {
+		const on = [consent("build-box")];
+		expect(through("build-box-2", on)).toBe("build-box");
+		expect(through("build-box", on)).toBeUndefined();
+		// Another port is another server.
+		expect(through("build-box-vm", on)).toBeUndefined();
+		expect(through("local", on)).toBeUndefined();
+	});
+
+	it("names none while neither's are on, or both are", () => {
+		expect(through("build-box-2", [])).toBeUndefined();
+		expect(through("build-box-2", [consent("build-box", false)])).toBeUndefined();
+		// Turned on for both at a terminal: each row can still turn its own off.
+		const both = [consent("build-box"), consent("build-box-2")];
+		expect(through("build-box", both)).toBeUndefined();
+		expect(through("build-box-2", both)).toBeUndefined();
+	});
+});
 
 describe("relayLinesOf", () => {
 	it("shows each relay on both backends' cards, from each one's side, those from it first", () => {

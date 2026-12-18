@@ -29,6 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.unsupported": "这台计算机的后端无法保存对那里智能体消息的同意。请更新这台计算机上的 Dure。",
 	"settings.backends.messages.unreadable": "此应用现在无法读取这台计算机的后端所保存的内容。它会自行重试。",
 	"settings.backends.messages.off": "那里的智能体无法给你的智能体发消息。",
+	"settings.backends.messages.onFor": "这个后端的消息已在 {host} 上开启。要在这里开启，请先在那里关闭。",
 	"settings.backends.messages.on.introduced": "那里的智能体可以给在那里启动过 Run 或发过消息的你的智能体发消息。",
 	"settings.backends.messages.on.any": "那里的智能体可以给你的任何智能体发消息。",
 	"settings.backends.messages.lapsed.moved": "它是为另一个地址或密钥开启的。要在这里使用，请重新开启。",

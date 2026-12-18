@@ -106,10 +106,14 @@ function linkText(link: ClientLinkStateV1 | undefined): string {
 export function BackendMessages({
 	backend,
 	read,
+	onFor,
 	onChanged,
 }: {
 	backend: BackendStatus;
 	read: ClientLinkConsentsRead;
+	/** The other Host of the same backend whose row has its messages on
+	 * (`messagesOnThroughOther`): they aren't turned on here as well. */
+	onFor?: string;
 	onChanged: () => Promise<void>;
 }) {
 	const [asking, setAsking] = useState(false);
@@ -163,7 +167,9 @@ export function BackendMessages({
 			<div className="flex items-start justify-between gap-3">
 				<p className="flex min-w-0 flex-col gap-0.5 text-xs text-muted-foreground">
 					<span className="text-foreground">
-						{lineText(consent, consents.keyUsable)}
+						{onFor === undefined
+							? lineText(consent, consents.keyUsable)
+							: t("settings.backends.messages.onFor", { host: onFor })}
 					</span>
 					{consent && state === "on" && (
 						<>
@@ -175,7 +181,7 @@ export function BackendMessages({
 				<div className="flex shrink-0 gap-1.5">
 					{/* The person types the profile's host: without it, there
 					    is nothing to ask. */}
-					{state !== "on" && remote && (
+					{state !== "on" && onFor === undefined && remote && (
 						<Button size="sm" variant="outline" onClick={() => setAsking(true)}>
 							{t(
 								state === "lapsed"

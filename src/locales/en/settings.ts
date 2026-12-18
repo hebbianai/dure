@@ -32,6 +32,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.messages.unsupported": "This computer's backend can't keep consent for messages from agents there. Update Dure on this computer.",
 	"settings.backends.messages.unreadable": "This app can't read what this computer's backend holds now. It tries again by itself.",
 	"settings.backends.messages.off": "Agents there can't message your agents.",
+	"settings.backends.messages.onFor": "Messages from this backend are on for {host}. To turn them on here, turn them off there first.",
 	"settings.backends.messages.on.introduced": "Agents there may message your agents that started a Run or sent a message there.",
 	"settings.backends.messages.on.any": "Agents there may message any of your agents.",
 	"settings.backends.messages.lapsed.moved": "It was turned on for another address or key. Turn it on again to use it here.",

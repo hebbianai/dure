@@ -29,6 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.unsupported": "이 컴퓨터의 백엔드는 그곳 에이전트의 메시지에 대한 동의를 보관할 수 없습니다. 이 컴퓨터의 Dure를 업데이트하세요.",
 	"settings.backends.messages.unreadable": "지금은 이 컴퓨터의 백엔드가 보관한 내용을 읽을 수 없습니다. 스스로 다시 시도합니다.",
 	"settings.backends.messages.off": "그곳의 에이전트는 내 에이전트에게 메시지를 보낼 수 없습니다.",
+	"settings.backends.messages.onFor": "이 백엔드의 메시지는 {host} 호스트에서 켜져 있습니다. 여기서 켜려면 그곳에서 먼저 끄세요.",
 	"settings.backends.messages.on.introduced": "그곳의 에이전트가, 그곳에서 Run을 시작했거나 메시지를 보낸 내 에이전트에게 메시지를 보낼 수 있습니다.",
 	"settings.backends.messages.on.any": "그곳의 에이전트가 내 모든 에이전트에게 메시지를 보낼 수 있습니다.",
 	"settings.backends.messages.lapsed.moved": "다른 주소나 키로 켜져 있었습니다. 여기서 쓰려면 다시 켜세요.",

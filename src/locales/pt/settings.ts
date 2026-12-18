@@ -29,6 +29,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.messages.unsupported": "O backend deste computador não pode guardar o consentimento para mensagens dos agentes de lá. Atualize o Dure neste computador.",
 	"settings.backends.messages.unreadable": "Este app não consegue ler agora o que o backend deste computador guarda. Ele tenta de novo sozinho.",
 	"settings.backends.messages.off": "Os agentes de lá não podem enviar mensagens aos seus agentes.",
+	"settings.backends.messages.onFor": "As mensagens deste backend estão ativadas para {host}. Para ativá-las aqui, desative-as lá primeiro.",
 	"settings.backends.messages.on.introduced": "Os agentes de lá podem enviar mensagens aos seus agentes que iniciaram um Run ou enviaram uma mensagem lá.",
 	"settings.backends.messages.on.any": "Os agentes de lá podem enviar mensagens a qualquer um dos seus agentes.",
 	"settings.backends.messages.lapsed.moved": "Foi ativado para outro endereço ou chave. Ative de novo para usá-lo aqui.",

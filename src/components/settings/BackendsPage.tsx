@@ -45,6 +45,7 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
+import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -82,6 +83,18 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
+	/** The name of the other Host whose row has this backend's messages on. */
+	const messagesOnFor = ({ profileId }: BackendStatus) => {
+		const other =
+			read.kind === "read"
+				? messagesOnThroughOther(profileId, read.consents, backends)
+				: undefined;
+		const row = rows.find(
+			(candidate) =>
+				candidate.kind === "backend" && candidate.backend.profileId === other,
+		);
+		return row?.host?.name ?? other;
+	};
 	return (
 		<>
 			<PageTitle
@@ -111,6 +124,7 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 										<BackendMessages
 											backend={row.backend}
 											read={read}
+											onFor={messagesOnFor(row.backend)}
 											onChanged={reload}
 										/>
 										<BackendRelays
