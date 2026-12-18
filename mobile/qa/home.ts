@@ -57,7 +57,8 @@ import { watchTextSize } from "../src/textSize";
 // `&unreadable=one|two|many` adds one, two or three paired computers whose
 // lists this version can't read, and `&unreadable=only` makes the served one
 // such a computer, so nothing is listed.
-// `&finished=founder` is the founder's Has a result case (#1958);
+// `&finished=founder` is the founder's Has a result case (#1958), and
+// `&finished=chat` has chat-owned agents' results beside a terminal one's;
 // `&swipe=<px>` holds the first result card that far into a swipe,
 // `&dismiss=all` closes every card with its close button, and `&demo` plays
 // a swipe back, a swipe out and a close for a recording.

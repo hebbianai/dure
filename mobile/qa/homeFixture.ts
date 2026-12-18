@@ -121,11 +121,12 @@ const finishedAnswers = {
 
 /**
  * Whose results the finished agents are, for the design captures (#1958):
- * the two answered agents above (`few`), or the founder's case, where the
+ * the two answered agents above (`few`), the founder's case, where the
  * second is a worker a lead manages ("dure lead" › "roadmap-1804") beside
- * two of the person's own agents with an answer.
+ * two of the person's own agents with an answer, or two chat-owned agents,
+ * which serve no transcript, beside a terminal one (`chat`).
  */
-export type FinishedScenario = "few" | "founder";
+export type FinishedScenario = "few" | "founder" | "chat";
 
 function withFinished(
 	sessions: HubProbeSession[],
@@ -140,6 +141,21 @@ function withFinished(
 			presentation: { ...rows[index].presentation, ...patch.presentation },
 		};
 	};
+	if (scenario === "chat") {
+		const chat = { session_class: "chat_owned", workspace_id: "", terminal_epoch: "", conversation: false, agent_chat: true };
+		at(0, { ...chat, session_name: "Release notes", provider_id: "claude", presentation: { provider: "claude" } });
+		at(2, { ...chat, session_name: "모바일 홈 다듬기", provider_id: "codex", presentation: { provider: "codex" } });
+		return {
+			sessions: rows,
+			answers: {
+				...finishedAnswers,
+				[queueKey("qa", "this-laptop", "", "qa-0")]:
+					"The release notes are ready: 14 changes, grouped by what people will notice first.",
+				[queueKey("qa", "this-laptop", "", "qa-2")]:
+					"홈 화면의 여백과 카드 순서를 정리했고, 테스트가 모두 통과했어요.",
+			},
+		};
+	}
 	at(13, {
 		session_name: "dure lead",
 		presentation: { agentId: "qa-dure-lead", displayState: "working" },

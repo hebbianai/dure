@@ -47,6 +47,7 @@ import {
 } from "./allSessions";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
+import { servesLastAnswer } from "./chat";
 import { queueKey } from "./chatQueue";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
@@ -349,8 +350,8 @@ function reportsToAgent(view: HomeRow): boolean {
  * agent's result that another agent reads (`reportsToAgent`), or that the
  * person is done with (`doneWith`), has no card: read anywhere, by its
  * backend's read mark, or seen here. An agent with no answer yet shows none
- * either. Only agents whose conversation the computer serves
- * (`conversation`) are listed: the answer is read from there.
+ * either. Only agents whose last answer the computer serves
+ * (`servesLastAnswer`) are listed: the card shows it.
  */
 export function recentlyFinished(
 	rows: readonly HomeRow[],
@@ -365,7 +366,7 @@ export function recentlyFinished(
 			source.kind !== "hub" ||
 			!source.reachable ||
 			!source.session.ready ||
-			source.session.conversation !== true ||
+			!servesLastAnswer(source.session) ||
 			view.activityAt === undefined ||
 			reportsToAgent(view) ||
 			!hasResultSince(view, now - RECENTLY_FINISHED_WINDOW_MS)

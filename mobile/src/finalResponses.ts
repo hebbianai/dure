@@ -1,18 +1,22 @@
 /**
  * The last answer of each agent home lists as recently finished, read from
- * the computer that runs it.
+ * the computer that runs it, where that agent keeps it:
  *
- * The answer is the conversation's `final_response`: the computer's own
- * transcript reader marks it, and only while the agent's latest turn is
- * complete. It is asked with `limit: 0`, which carries that answer and the
- * cursor and no messages, and with the previous cursor, so a turn that has not
- * moved is answered `unchanged` without the computer reading the transcript.
+ * - **A terminal agent's** is its transcript's `final_response`: the
+ *   computer's own reader marks it, and only while the agent's latest turn is
+ *   complete. It is asked with `limit: 0`, which carries that answer and the
+ *   cursor and no messages, and with the previous cursor, so a turn that has
+ *   not moved is answered `unchanged` without the computer reading the
+ *   transcript.
+ * - **A chat-owned agent's** is in its timeline's newest page, the one its
+ *   chat opens with (`finalAnswer`). It has no transcript to read.
  *
- * Transcripts stay out of the catalog on purpose (reading one scans a provider
- * file), so this asks only for the few agents home shows, and once per
- * finished turn: again only when the row's activity or process moves.
+ * Conversations stay out of the catalog on purpose (reading one scans a
+ * provider file), so this asks only for the few agents home shows, and once
+ * per finished turn: again only when the row's activity or process moves.
  */
 
+import { AGENT_CHAT_PAGE, finalAnswer } from "./agentChat";
 import type { FinishedCard } from "./homeProjection";
 import type { ConversationCursor, ipc } from "./ipc";
 import { chatBlocks, type ChatInline } from "./chatMarkdown";
@@ -32,6 +36,41 @@ export interface FinalResponseReader {
 	dispose(): void;
 }
 
+/** The requests a computer answers for an agent's last words with. */
+type AnswerRequests = Pick<typeof ipc, "hubConversationTranscript" | "hubAgentChatTimeline">;
+
+/** What one read found: the last answer, none when the turn left none, and
+ * the cursor to read on from. */
+interface AnswerRead {
+	readonly text?: string;
+	readonly cursor?: ConversationCursor;
+}
+
+/** Read what `source`'s agent last answered. Undefined when the computer had
+ * nothing new to say, so what is known stands. */
+async function readAnswer(
+	computer: AnswerRequests,
+	{ hubId, session }: FinishedCard["source"],
+	cursor: ConversationCursor | undefined,
+): Promise<AnswerRead | undefined> {
+	if (session.agent_chat === true) {
+		const target = { boxId: session.box_id, agentId: session.session_id };
+		const answer = await computer.hubAgentChatTimeline(hubId, target, undefined, AGENT_CHAT_PAGE);
+		if (answer.outcome === "timeline" && answer.timeline)
+			return { text: finalAnswer(answer.timeline) };
+		return answer.outcome === "refused" ? {} : undefined;
+	}
+	const target = {
+		boxId: session.box_id,
+		workspaceId: session.workspace_id,
+		sessionId: session.session_id,
+	};
+	const answer = await computer.hubConversationTranscript(hubId, target, cursor, 0);
+	if (answer.outcome === "transcript")
+		return { text: answer.final_response ?? undefined, cursor: answer.cursor ?? undefined };
+	return answer.outcome === "refused" ? {} : undefined;
+}
+
 interface Entry {
 	/** The agent as home last listed it: a read asks for this one. */
 	card: FinishedCard;
@@ -44,12 +83,9 @@ interface Entry {
 	again: boolean;
 }
 
-/**
- * @param transcript asks a computer for a conversation's transcript.
- * @param changed is told, after a read lands, that `lines()` changed.
- */
+/** @param changed is told, after a read lands, that `lines()` changed. */
 export function createFinalResponseReader(options: {
-	readonly transcript: (typeof ipc)["hubConversationTranscript"];
+	readonly computer: AnswerRequests;
 	readonly changed: () => void;
 }): FinalResponseReader {
 	const entries = new Map<string, Entry>();
@@ -63,22 +99,15 @@ export function createFinalResponseReader(options: {
 
 	function read(entry: Entry): void {
 		const { key, source } = entry.card;
-		const { box_id, workspace_id, session_id } = source.session;
-		const target = { boxId: box_id, workspaceId: workspace_id, sessionId: session_id };
 		entry.reading = true;
-		void options.transcript(source.hubId, target, entry.cursor, 0).then(
+		void readAnswer(options.computer, source, entry.cursor).then(
 			(answer) => {
 				if (disposed || entries.get(key) !== entry) return;
 				entry.reading = false;
 				const before = entry.line;
-				if (answer.outcome === "transcript") {
-					entry.cursor = answer.cursor ?? undefined;
-					entry.line = answer.final_response
-						? answerLine(answer.final_response)
-						: undefined;
-				} else if (answer.outcome === "refused") {
-					entry.cursor = undefined;
-					entry.line = undefined;
+				if (answer) {
+					entry.cursor = answer.cursor;
+					entry.line = answer.text ? answerLine(answer.text) : undefined;
 				}
 				if (entry.again) {
 					entry.again = false;
