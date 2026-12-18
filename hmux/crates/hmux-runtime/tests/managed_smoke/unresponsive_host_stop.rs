@@ -3,6 +3,7 @@
 //! listening at its endpoint. A fenced stop does so only once its provider is
 //! provably gone.
 use super::*;
+use hmux_client::ManagedStopProviderNotGone;
 use hmux_host::local_protocol::{FrameBody as HostFrameBody, FrameCodec, FrameLimits};
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -266,7 +267,7 @@ fn fenced_stop_keeps_an_unanswering_host_whose_provider_runs() {
 
     let request = fenced_stop_request("fenced-live-stop", &descriptor, true);
     let provider_gone =
-        LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
+        LocalSessionCatalog::new(&discovery_root).require_managed_stop_provider_gone(&request);
     let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root)
         .stop(request);
@@ -279,7 +280,7 @@ fn fenced_stop_keeps_an_unanswering_host_whose_provider_runs() {
     wait_for_process_absent(&descriptor.provider_process);
     wait_for_process_absent(&descriptor.host_process);
 
-    assert!(!provider_gone);
+    assert_eq!(provider_gone, Err(ManagedStopProviderNotGone::ProviderLive));
     let error = result.expect_err("a fenced stop must not end a provider it cannot see");
     assert_eq!(error.code(), "hmux_managed_stop_outcome_unknown");
     assert_eq!(host_status, LocalProcessGenerationStatus::Live);
@@ -305,7 +306,7 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_is_gone() {
         let stopped =
             fenced_stop_after_provider_exit(&state, name, sleeping_provider(), None, quiescent);
 
-        assert!(stopped.provider_gone, "{name}");
+        assert_eq!(stopped.provider_gone, Ok(()), "{name}");
         stopped.assert_retired(name);
     }
 }
@@ -335,7 +336,7 @@ fn fenced_stop_retires_an_unanswering_host_whose_provider_left_a_detached_proces
     terminate_owned_test_process_if_live(detached);
     wait_for_process_absent(detached);
 
-    assert!(stopped.provider_gone);
+    assert_eq!(stopped.provider_gone, Ok(()));
     stopped.assert_retired("gone-detached");
     assert_eq!(
         detached_status,
@@ -364,7 +365,12 @@ fn fenced_stop_names_the_provider_session_member_it_waits_for() {
     terminate_owned_test_process_if_live(member);
     wait_for_process_absent(member);
 
-    assert!(!stopped.provider_gone);
+    assert_eq!(
+        stopped.provider_gone,
+        Err(ManagedStopProviderNotGone::SessionMemberLive(
+            member.process_id
+        ))
+    );
     let error = stopped
         .result
         .expect_err("a fenced stop must not retire a Host whose provider session runs");
@@ -379,7 +385,7 @@ struct StopAfterProviderExit {
     descriptor: hmux_client::SessionDescriptor,
     /// The process the provider published before it was killed, if any.
     published: Option<ProcessDescriptor>,
-    provider_gone: bool,
+    provider_gone: Result<(), ManagedStopProviderNotGone>,
     result: Result<hmux_client::ManagedStopReceipt, hmux_client::ClientError>,
     host_status: LocalProcessGenerationStatus,
     manifest: DiscoveryManifest,
@@ -440,7 +446,7 @@ fn fenced_stop_after_provider_exit(
 
     let request = fenced_stop_request(format!("{name}-stop"), &descriptor, quiescent);
     let provider_gone =
-        LocalSessionCatalog::new(&discovery_root).managed_stop_provider_gone(&request);
+        LocalSessionCatalog::new(&discovery_root).require_managed_stop_provider_gone(&request);
     let result = ManagedSessionStopper::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
         .with_discovery_root(&discovery_root)
         .stop(request);
