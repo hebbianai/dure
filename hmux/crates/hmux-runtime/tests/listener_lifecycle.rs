@@ -21,11 +21,14 @@ use hmux_client::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
+/// Waits for a file its writer has filled. The writers here create it first
+/// and then write everything at once, so it can be empty in between.
 fn wait_for_file(path: &Path) -> String {
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Ok(text) = fs::read_to_string(path) {
-            return text;
+        match fs::read_to_string(path) {
+            Ok(text) if !text.is_empty() => return text,
+            _ => {}
         }
         assert!(
             Instant::now() < deadline,
@@ -45,6 +48,31 @@ fn attach(session: &LocalSession) -> TerminalSurfaceAttachment {
             .expect("the original Host listener must accept the next connection"),
     )
     .unwrap()
+}
+
+/// Waits until the Host counts no connection worker. A confirmed detach reaches
+/// the client just before the Host counts its worker out, and a client's last
+/// record is written after that.
+fn wait_for_connection_workers_to_leave(diagnostics: &Path) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let newest = fs::read_to_string(diagnostics)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .rfind(|record| record.get("connectionWorkers").is_some());
+        if newest
+            .as_ref()
+            .is_some_and(|record| record["connectionWorkers"] == 0)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a connection worker did not leave: {newest:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn shell_quote(value: &str) -> String {
@@ -135,6 +163,8 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
             .unwrap();
         assert_eq!(wait_for_file(&first), "FIRST_OK");
         surface.detach_confirmed(WAIT).unwrap();
+        let diagnostics = discovery.join(".diagnostics/runtime-v1/runtime.jsonl");
+        wait_for_connection_workers_to_leave(&diagnostics);
 
         let accept_fault = fault_environment == "HMUX_RUNTIME_TEST_ACCEPT_FAILURE";
         let failures = if accept_fault { 3 } else { 1 };
@@ -196,8 +226,7 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
         eprintln!("rendered marker: {:?}", surface.current_frame().text());
         surface.detach_confirmed(WAIT).unwrap();
         assert!(session.descriptor().same_generation(&source));
-        let diagnostics =
-            fs::read_to_string(discovery.join(".diagnostics/runtime-v1/runtime.jsonl")).unwrap();
+        let diagnostics = fs::read_to_string(&diagnostics).unwrap();
         let rejection = diagnostics
             .lines()
             .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
