@@ -67,6 +67,14 @@ pub enum PushPreference {
     Approvals,
 }
 
+impl PushPreference {
+    /// Whether a phone with this preference takes alerts of `kind`.
+    #[must_use]
+    pub fn accepts(self, kind: PushKind) -> bool {
+        self == Self::All || kind == PushKind::Approval
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PushKind {
@@ -100,7 +108,7 @@ pub struct PushSubscription {
 
 impl PushSubscription {
     pub fn accepts(&self, kind: PushKind) -> bool {
-        self.preference == PushPreference::All || kind == PushKind::Approval
+        self.preference.accepts(kind)
     }
 }
 

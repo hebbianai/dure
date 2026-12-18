@@ -1121,6 +1121,9 @@ impl CatalogSource for LocalSessions {
             let shown = names.as_ref().unwrap_or(&layout);
             let mut catalog = HubCatalog {
                 boxes: Vec::new(),
+                // Kept by every hub. One that lists no Host of another hub,
+                // as a full Host's own, is named none (#2247).
+                held_hosts: true,
                 chat_sessions: shown.chat_sessions(chats.agents, &self.box_id, &self.box_label),
                 hub_catalog_version: HUB_CATALOG_VERSION,
                 layout: layout.to_catalog_layout(),
@@ -1614,6 +1617,7 @@ mod tests {
     fn empty_catalog() -> Arc<dyn CatalogSource> {
         Arc::new(FixedCatalog(HubCatalog {
             boxes: Vec::new(),
+            held_hosts: false,
             chat_sessions: Vec::new(),
             hub_catalog_version: HUB_CATALOG_VERSION,
             layout: None,

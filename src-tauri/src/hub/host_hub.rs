@@ -23,6 +23,16 @@ pub struct AlertChoices {
     muted: Vec<String>,
 }
 
+/// The Host an agent of this app runs on, through its own backend.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OnHost {
+    /// The Host as this computer's catalog names its box.
+    pub(super) box_id: String,
+    /// The backend profile that reaches it.
+    pub(super) profile_id: String,
+}
+
 /// One turn at a time to tell each Host, by backend profile. Requests on one
 /// profile may each go over a connection of their own, and the window that
 /// sends them may change or connect again, so nothing else keeps an older
@@ -52,6 +62,33 @@ impl HostHub {
 }
 
 impl<R: PhoneHubRequests> HostHub<R> {
+    #[cfg(test)]
+    pub(super) fn through(requests: R) -> Self {
+        Self(requests)
+    }
+
+    /// Which of `phones`, by their device ids at the Host, have the alert
+    /// `event_id` about the agent `key` from the Host's hub. An older backend
+    /// fails.
+    pub(super) async fn told(
+        &self,
+        event_id: &str,
+        key: Option<&str>,
+        phones: &[String],
+    ) -> Result<Vec<String>, BackendHubError> {
+        #[derive(Deserialize)]
+        struct Told {
+            devices: Vec<String>,
+        }
+        ask::<Told>(
+            &self.0,
+            "phone_hub.alert_told",
+            json!({ "eventId": event_id, "sessionId": key, "devices": phones }),
+        )
+        .await
+        .map(|told| told.devices)
+    }
+
     /// The hub's status, or none when that backend serves no Host's hub: it
     /// predates one, nobody turned one on, or its hub is an app's.
     async fn status(&self) -> Result<Option<BackendHubStatus>, BackendHubError> {

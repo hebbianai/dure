@@ -444,16 +444,25 @@ fn now_secs() -> Result<u64, String> {
 }
 
 /// Send one agent's alert to every paired phone whose alerts accept its
-/// kind, signed by this hub's certificate, and retire a subscription the
-/// push service says will never deliver again. Fails when one phone was not
-/// sent it.
+/// kind, but those in `told_by_host`, by device id, which have it from the
+/// agent's own Host (#2247). It is signed by this hub's certificate, and a
+/// subscription the push service says will never deliver again is retired.
+/// Fails when one phone was not sent it.
 pub async fn send_agent_notification(
     registry: Arc<DeviceRegistry>,
     push: Arc<PushService>,
     event: PushEvent,
     provider: Option<&str>,
+    told_by_host: &[String],
 ) -> Result<(), String> {
-    deliver_alert(registry, push, event, provider, None)
+    let only = registry
+        .load()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|device| device.device_id)
+        .filter(|id| !told_by_host.contains(id))
+        .collect();
+    deliver_alert(registry, push, event, provider, Some(only))
         .await?
         .into_iter()
         .find_map(|(_, delivery)| match delivery {
@@ -1625,6 +1634,46 @@ mod tests {
         assert_eq!(registry.load().unwrap()[0].alerted(), None);
     }
 
+    /// The app hosting the hub leaves out the phone its agent's own Host told,
+    /// and no other (#2247).
+    #[tokio::test]
+    async fn the_app_s_hub_leaves_out_a_phone_the_host_told() {
+        struct Tokens(Mutex<Vec<String>>);
+        impl PushHttp for Tokens {
+            fn post(&self, _: &Url, request: &SignedRequest) -> Result<Answer, Unreachable> {
+                let message = STANDARD.decode(&request.message).unwrap();
+                let message: serde_json::Value = serde_json::from_slice(&message).unwrap();
+                let token = message["subscription"]["token"].as_str().unwrap();
+                self.0.lock().unwrap().push(token[..2].to_owned());
+                Ok(Answer::from(202))
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        identity::load_or_create_certificate(root.path()).unwrap();
+        let registry = Arc::new(DeviceRegistry::new(root.path()));
+        let [told, _] = ["aaaa", "bbbb"].map(|to| {
+            let phone = registry.register("Phone".into()).unwrap();
+            let wish = subscription(to);
+            registry.set_push(&phone.token, Some(wish.clone())).unwrap();
+            registry
+                .note_registration(&phone.device_id, &wish, true)
+                .unwrap();
+            phone.device_id
+        });
+        let event = serde_json::from_value(serde_json::json!({
+            "kind": "done",
+            "eventId": "hmux:pane-1:7:turn:1",
+        }))
+        .unwrap();
+        let sent = Arc::new(Tokens(Mutex::default()));
+        let service =
+            PushService::reached_through(Some("https://push.invalid/".into()), sent.clone());
+        send_agent_notification(registry, Arc::new(service), event, None, &[told])
+            .await
+            .unwrap();
+        assert_eq!(*sent.0.lock().unwrap(), ["bb"]);
+    }
+
     /// The app hosting the hub sends to a phone the service never took, as it
     /// did before: each refused alert is one request, not two.
     #[tokio::test]
@@ -1642,7 +1691,7 @@ mod tests {
         }))
         .unwrap();
         let (answers, service) = answering(Some(403), Some(403));
-        let sent = send_agent_notification(registry, Arc::new(service), event, None).await;
+        let sent = send_agent_notification(registry, Arc::new(service), event, None, &[]).await;
         assert!(sent.is_err());
         let asked = &answers.registrations;
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -1695,6 +1744,7 @@ mod tests {
                 fn catalog(&self) -> HubCatalog {
                     HubCatalog {
                         boxes: Vec::new(),
+                        held_hosts: false,
                         chat_sessions: Vec::new(),
                         hub_catalog_version: HUB_CATALOG_VERSION,
                         layout: None,
