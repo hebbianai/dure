@@ -13,9 +13,10 @@ import { commandUsage } from "./command-help.mjs";
 import { appHome } from "./backend-profiles.mjs";
 import { shellQuote } from "./dure-cli-channel-launcher.mjs";
 import { resolveLocalBackendExecutable } from "./local-backend.mjs";
-import { execFile } from "./program-launch.mjs";
 import { iso } from "./owner-record.mjs";
-import { currentChannelLauncher } from "./runtime-diagnostics.mjs";
+import { comparePackageVersions } from "./package-version.mjs";
+import { execFile } from "./program-launch.mjs";
+import { cliPackageVersion, currentChannelLauncher } from "./runtime-diagnostics.mjs";
 
 const API_VERSION = "dure.backend-previous/v1";
 const MAX_OUTPUT_BYTES = 64 * 1024;
@@ -104,14 +105,15 @@ const atHome = (path) => {
   return path?.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
 };
 
-/** Names this CLI in the commands of `text` by its full path when another build
- * is installed. After a failed server update the installed `dure` is the older
- * release again, which may not know these commands. */
+/** Names this CLI in the commands of `text` by its full path when an older
+ * release is installed. A failed server update leaves it so: the server has its
+ * old `dure` back, which may not know these commands. */
 function namingThisCli(text, { cliScriptPath, environment }) {
-  if (!currentChannelLauncher(cliScriptPath, environment)) return text;
+  const installed = currentChannelLauncher(cliScriptPath, environment)?.packageVersion;
+  if (!(comparePackageVersions(installed, cliPackageVersion(cliScriptPath)) < 0)) return text;
   const dure = shellQuote(join(dirname(cliScriptPath), "dure"));
   return text
-    .replace("`dure backend activate` puts the current one in its place.", "Run the update again to finish it.")
+    .replace("`dure backend activate` puts the current one in its place.", "To finish the update, run it again from your own computer.")
     .replaceAll(/(`|^ {2})dure backend /gm, (_, before) => `${before}${dure} backend `);
 }
 

@@ -76,14 +76,15 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
   });
 
   // After a failed server update the installed `dure` is the older one again.
-  it("names its own full path in every command while another build is installed", async () => {
+  it("names its own full path in every command while an older release is installed", async () => {
     const executable = join(root, "hmux");
     writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     const installRoot = join(root, "cli");
-    const updated = writeLauncherVersion({ buildId: "0.1.4+new", executable, installRoot });
+    const updated = writeLauncherVersion({ buildId: "0.1.5+new", packageVersion: "0.1.5", executable, installRoot });
     const installed = writeLauncherVersion({ buildId: "0.1.4+old", executable, installRoot });
     selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: installed.versionRoot });
-    const there = { cliScriptPath: updated.scriptPath, environment: { HOME: root, DURE_APP_CHANNEL: "stable" } };
+    const environment = { HOME: root, DURE_APP_CHANNEL: "stable" };
+    const there = { cliScriptPath: updated.scriptPath, environment };
     const dure = `'${join(dirname(updated.scriptPath), "dure")}'`;
     const end = (answer) => run(runBackendEndPreviousCommand, ["end-previous", "--process", TOKEN], answer, there);
 
@@ -91,7 +92,13 @@ keep running; a Chat reply it was still running stops. It is asked once more fir
       .toContain(`\n  ${dure} backend end-previous --process ${TOKEN}\n`);
     expect((await end({ outcome: "refused", reason: "changed" })).out).toContain(`\`${dure} backend previous\` shows it.`);
     expect((await end({ outcome: "ended", release: "0.2.146", signal: "SIGKILL" })).out)
-      .toBe("Ended the older backend (Dure 0.2.146) with SIGKILL. Run the update again to finish it.\n");
+      .toBe("Ended the older backend (Dure 0.2.146) with SIGKILL. " +
+        "To finish the update, run it again from your own computer.\n");
+
+    // A Session from before an update keeps its older CLI, and `dure` is newer.
+    selectLauncherVersion({ commandDirectory: join(root, "bin"), installRoot, versionRoot: updated.versionRoot });
+    expect((await run(runBackendPreviousCommand, ["previous"], HUNG, { cliScriptPath: installed.scriptPath, environment })).out)
+      .toContain(`\n  dure backend end-previous --process ${TOKEN}\n`);
   });
 
   it("names the check that failed, and offers no end", async () => {
