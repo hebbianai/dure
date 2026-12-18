@@ -51,6 +51,7 @@ import type { CensusModel } from "./censusView";
 import { servesLastAnswer } from "./chat";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
+import { type Arrangement, type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing } from "./hostListing";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
@@ -559,7 +560,7 @@ function restFacts(view: HomeRow): AgentRestFacts {
  */
 export function nextHomeRests(
 	previous: ReadonlyMap<string, RestSighting>,
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
 	nowMs: number,
 ): ReadonlyMap<string, RestSighting> {
 	const facts = new Map<string, AgentRestFacts>();
@@ -570,9 +571,16 @@ export function nextHomeRests(
 	return nextRestSightings(previous, [...facts.values()], nowMs);
 }
 
+/** The pin and project a row on a full Host's account keeps from a computer's
+ * sidebar (`hostArrangement.ts`). */
+function lentTo(row: UnifiedRow, arranged: Arrangements): Omit<Arrangement, "from"> {
+	const { from: _from, ...lent } = arranged.get(row.key) ?? { from: "" };
+	return lent;
+}
+
 /** Every row home lists, with what the answering computers say about it. */
 function homeViews(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
 ): { views: HomeRow[]; hidden: number } {
 	const listing = buildUnifiedListing(model);
 	const placed = model.layout.desktop_order.length > 0;
@@ -587,24 +595,7 @@ function homeViews(
 	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
-	// A row on a Host's account keeps the pin and the project the person gave
-	// it in a computer's sidebar, as it keeps its seat there, also while that
-	// computer is off: so it stays in its place whichever hub brings it.
-	const arranged = new Map<string, Pick<PresentedSession, "pinned" | "projectId" | "projectName">>();
-	for (const hub of model.hubs) {
-		if (hub.account) continue;
-		for (const session of hub.sessions) {
-			if (!hosts.holder(hub, session) || !session.presentation) continue;
-			const key = hubSessionKey(hosts, hub, session);
-			const { pinned, projectId, projectName } = session.presentation;
-			if (!arranged.has(key))
-				arranged.set(key, {
-					...(pinned === undefined ? {} : { pinned }),
-					...(projectId === undefined ? {} : { projectId }),
-					...(projectName === undefined ? {} : { projectName }),
-				});
-		}
-	}
+	const arranged = arrangementsOf(model, hosts);
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
@@ -671,7 +662,7 @@ function homeViews(
 						? undefined
 						: source.session.provider_id,
 			...presentation,
-			...arranged.get(row.key),
+			...lentTo(row, arranged),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,
 			desktopName: row.hostGroup ? row.hostGroup.label : seat?.desktop,
 			branch: row.branch,
@@ -688,7 +679,7 @@ function homeViews(
  * rest sightings (`nextHomeRests`); without them nothing is idle.
  */
 export function homeRows(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "rests">,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "rests">,
 	now: number,
 ): { rows: HomeRow[]; hidden: number } {
 	const { views, hidden } = homeViews(model);
@@ -772,7 +763,7 @@ function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
 export function projectHome(
 	model: Pick<
 		CensusModel,
-		"census" | "hubs" | "layout" | "held" | "rests" | "seenResults" | "sentReadMarks"
+		"census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "seenResults" | "sentReadMarks"
 	>,
 	options: SpacesViewOptions,
 	now: number,

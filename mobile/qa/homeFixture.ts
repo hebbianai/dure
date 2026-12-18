@@ -586,11 +586,13 @@ export const HOST_TAB = hostGroupId(HOST_HUB);
 /** `model`, with a full Host's own hub paired beside its computer: two of the
  * Host's agents the computer's sidebar placed, and two it never placed, which
  * sit in the Host's own group. The computer lists them all too. With
- * `dismissed`, the person dismissed the Host's result by its computer's card. */
+ * `dismissed`, the person dismissed the Host's result by its computer's card;
+ * with `renamed`, they renamed the first of them on the computer. */
 export function withHost(
 	model: CensusModel,
 	scenario: HostScenario | null,
 	dismissed = false,
+	renamed = false,
 ): CensusModel {
 	if (!scenario) return model;
 	const result = heldRowKey(HOST_HUB, HOST_RESULT.sessionId);
@@ -613,8 +615,9 @@ export function withHost(
 			: {}),
 	}));
 	// The computer saw each turn end a little before the Host's hub did.
-	const listedByComputer = hostSessions.map((session): HubProbeSession => ({
+	const listedByComputer = hostSessions.map((session, index): HubProbeSession => ({
 		...session,
+		...(renamed && index === 0 ? { session_name: "Nightly build (release 0.3)" } : {}),
 		mark_read: false,
 		...(session.agent_chat
 			? { runs_on: HOST_BOX }
@@ -622,6 +625,7 @@ export function withHost(
 		presentation: {
 			...session.presentation,
 			activityAt: (session.presentation?.activityAt ?? 0) - 20_000,
+			...(renamed && index === 0 ? { titleGiven: true as const } : {}),
 		},
 	}));
 	const host = {

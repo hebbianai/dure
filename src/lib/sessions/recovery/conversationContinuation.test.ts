@@ -134,6 +134,16 @@ describe("withConversationNameMoved", () => {
 		expect(moved.map(({ name }) => name)).toEqual(["lead", "claude-1"]);
 	});
 
+	it("keeps a title Dure suggested apart from one a person gave, on the Agent it moves to", () => {
+		const suggested = onSession("first", { displayName: "Fix the login", suggestedName: "Fix the login" });
+		const [, next] = move([suggested, resumed], ["first"], "claude-1");
+		expect([next.displayName, next.suggestedName]).toEqual(["Fix the login", "Fix the login"]);
+		useContinuedConversations.setState({ continued: {} });
+		const renamed = { ...suggested, displayName: "Login" };
+		const [, given] = move([renamed, resumed], ["first"], "claude-1");
+		expect([given.displayName, given.suggestedName]).toEqual(["Login", undefined]);
+	});
+
 	it("moves a name once: what a person calls the Agent afterwards stays", () => {
 		const moved = move([lead, resumed], ["lead"], "claude-1");
 		expect(move(moved, ["lead"], "claude-1")).toBe(moved);

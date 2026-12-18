@@ -31,6 +31,7 @@
 import type { CensusRow } from "./census";
 import { queueKey } from "./chatQueue";
 import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
+import { type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing, type HostListing } from "./hostListing";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
 import type { HubKeyAsk } from "./keyAskWire";
@@ -212,14 +213,24 @@ function laptopTitles(
   hosts: HostListing,
 ): ReadonlyMap<string, string> {
   const titles = new Map<string, string>();
-  // A Host's own word for its rows comes before a computer's.
-  for (const hub of [...hubs].sort((left, right) => Number(!left.account) - Number(!right.account))) {
-    for (const session of hub.sessions) {
+  // A row on a full Host's account has the title a person gave it on a
+  // computer, whichever hub brings it: the Host knows only the name the agent
+  // was started with. Else the Host's, since a computer's may be made up, and
+  // a computer names what the Host does not.
+  const rank = (hub: HubSessions, session: HubProbeSession): number => {
+    if (hub.account) return 1;
+    return session.presentation?.titleGiven && hosts.holder(hub, session) ? 0 : 2;
+  };
+  const said = (from: readonly HubSessions[]) =>
+    from.flatMap((hub) => hub.sessions.map((session) => ({ hub, session })));
+  // Of two given titles the first by hub id, as a seat is picked.
+  const given = said([...hubs].sort((left, right) => left.hubId.localeCompare(right.hubId)));
+  for (const [turn, entries] of [given, said(hubs), said(hubs)].entries()) {
+    for (const { hub, session } of entries) {
       const name = session.session_name?.trim();
+      if (!name || rank(hub, session) !== turn) continue;
       const key = hubSessionKey(hosts, hub, session);
-      if (name && name.length > 0 && !titles.has(key)) {
-        titles.set(key, name);
-      }
+      if (!titles.has(key)) titles.set(key, name);
     }
   }
   return titles;
@@ -231,11 +242,12 @@ function fromSource(
   seat: HubPlacement,
   titles: ReadonlyMap<string, string>,
 ): UnifiedRow {
-  // A Host's row takes a computer's word for its title only where its own
-  // hub has none: a Host's hub never titles another machine's row.
+  // A row from a hub is named by what was said of that row alone: no hub
+  // titles another machine's session of the same id. One from this phone's
+  // own server takes a computer's word for the session.
   const name =
     titles.get(rowKey(source)) ??
-    titles.get(source.session.session_id) ??
+    (source.kind === "ssh" ? titles.get(source.session.session_id) : undefined) ??
     source.session.session_name?.trim();
   return {
     key: rowKey(source),
@@ -271,6 +283,9 @@ export interface ListingInput {
   readonly census: readonly CensusRow[];
   readonly hubs: readonly HubSessions[];
   readonly held?: HeldAccounts;
+  /** What this phone kept of the computers' sidebars for the rows on a Host's
+   *  account (`hostArrangement.ts`). */
+  readonly arranged?: Arrangements;
 }
 
 /**
@@ -461,6 +476,8 @@ export function buildUnifiedListing(
 ): UnifiedListing {
   const { hubs, layout } = input;
   const accounts = hostListing(input);
+  const arranged = arrangementsOf(input, accounts);
+  const own = new Set(hubs.filter((hub) => hub.account).map((hub) => hub.hubId));
   const titles = laptopTitles(hubs, accounts);
   const known = new Set(layout.desktop_order);
   const byDesktop = new Map<string, UnifiedRow[]>();
@@ -472,9 +489,12 @@ export function buildUnifiedListing(
     const key = rowKey(source);
     if (seen.has(key)) return;
     seen.add(key);
-    // A computer's sidebar places a Host's session too, by its id, also
-    // while that computer is off: the phone remembers it.
-    const seat = layout.placements[source.session.session_id];
+    // A computer's sidebar places a Host's session too, also while that
+    // computer is off: the phone remembers it. The Host's own row takes the
+    // seat only where a computer listed that session on this account: a
+    // session id alone may be another machine's.
+    const lent = source.kind === "ssh" || !own.has(source.hubId) || arranged.has(key);
+    const seat = lent ? layout.placements[source.session.session_id] : undefined;
     if (seat && known.has(seat.desktop)) {
       const rows = byDesktop.get(seat.desktop);
       const row = fromSource(source, seat, titles);

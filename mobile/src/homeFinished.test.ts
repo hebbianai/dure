@@ -856,6 +856,41 @@ describe("Recently finished in the app", () => {
 		expect(card()).toBeNull();
 	});
 
+	/** The moment a full Host's own hub is for: the computer is off and the
+	 * phone starts the app again. The Host's agent stands where the person
+	 * pinned it on that computer. */
+	it("keeps a Host's agent pinned over a launch with the computer off", async () => {
+		const account = { user: "dev", host_key_fingerprints: ["SHA256:key"] };
+		native.hubList.mockResolvedValue([hub, { ...hub, id: "host-hub", box_label: "Build box", account }]);
+		const row = (name: string, patch: Partial<HubProbeSession>, pinned?: true) =>
+			session("done", "working", { session_name: name, ...patch, presentation: { pinned, ...(pinned ? { titleGiven: true } : {}) } });
+		let off = false;
+		native.hubOpen.mockImplementation(async (id: string) => {
+			if (id === "host-hub") return { ...probe([row("Started as", {})]), id, layout: null };
+			if (off) throw { code: "connect_failed", message: "off" };
+			return { ...probe([row("Renamed here", { box_id: "ssh:build" }, true)]), boxes: [{ ...account, box_id: "ssh:build" }] };
+		});
+		const listed = () => ({
+			names: [...root.querySelectorAll('[data-session-id="done"] .session-row__title')].map(
+				(title) => title.textContent,
+			),
+			pinned: [...root.querySelectorAll(".list__heading")].some((heading) =>
+				heading.textContent?.includes(t("spaces.pane.pinned")),
+			),
+		});
+		dispose = startApp(root);
+		await settle();
+		expect(listed()).toEqual({ names: ["Renamed here"], pinned: true });
+
+		dispose();
+		off = true;
+		dispose = startApp(root);
+		await settle();
+		// No title is written to the phone: until the computer answers, the
+		// name is the one the Host knows.
+		expect(listed()).toEqual({ names: ["Started as"], pinned: true });
+	});
+
 	it("on a computer that takes marks, a result watched landing stays read and reaches the computer", async () => {
 		const chatAgent = (turns: number, readThrough: number, activityAt: number) =>
 			chatSession("done", "waiting", {

@@ -1,7 +1,6 @@
 import { notificationPermission, sendLocalNotification } from "./notificationDelivery";
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { activatedApproval, activatedRow, alertActions, saidTheWhole, type PushActivation } from "./pushActivation";
-import type { RestSighting } from "@/lib/agents/agentIdle";
 import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import type { HomeMenuSection } from "./homeViewMenu";
@@ -12,14 +11,14 @@ import {
   type ServerReport,
   emptyMessage,
   failures,
-  mergeSessions,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
   type UnifiedSource,
-  allSessionRows, flattenRows, heldAgentKey,
+  allSessionRows,
+  flattenRows,
   hubKnowing,
   mergeLayouts,
   notificationsMutedFor,
@@ -41,7 +40,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { heldAccounts } from "./hostAccounts";
+import { createHomeListing } from "./homeListing";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
@@ -145,7 +144,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { homeRows, type NeedsYouCard, nextHomeRests, projectHome } from "./homeProjection";
+import { homeRows, type NeedsYouCard, projectHome } from "./homeProjection";
 import { createFinalResponseReader } from "./finalResponses";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
@@ -909,26 +908,14 @@ export function startApp(root: HTMLElement): () => void {
     sessionCensus.sync();
   }
 
-  /** What home lists, from every computer and server this phone asked. */
-  function homeListing() {
-    return {
-      census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
-      hubs: Object.values(state.hubSessions),
-      held: heldAccounts(state.hubs, state.servers, Object.values(state.hubSessions), hubTitle),
-      layout: mergeLayouts(state.hubLayouts),
-    };
-  }
-
-  /**
-   * When this phone saw each listed agent come to rest, for the app's whole
-   * life (`nextHomeRests`). In memory only: a rest is timed from what this
-   * phone read, and a sighting kept across launches would date a rest nobody
-   * watched. Updated each time what home lists lands, whichever screen
-   * shows, so home's Idle fold only reads it.
-   */
-  let homeRests: ReadonlyMap<string, RestSighting> = new Map();
+  /** What home lists, and what this phone remembers of it (`homeListing.ts`). */
+  const home = createHomeListing(() => state);
+  const homeListing = home.current;
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
-  const seenResults = createSharedSeenResults(() => homeRows({ ...homeListing(), rests: homeRests }, Date.now()).rows, (hubId, sessionId) => heldAgentKey(homeListing(), hubId, sessionId));
+  const seenResults = createSharedSeenResults(
+    () => homeRows({ ...homeListing(), rests: home.rests() }, Date.now()).rows,
+    home.heldAgent,
+  );
 
   /**
    * State without the redraw — for the one caller that must not redraw.
@@ -942,7 +929,7 @@ export function startApp(root: HTMLElement): () => void {
     // Every write of what home lists or of the screen passes here, with or without a redraw,
     // so this is where the phone notes who came to rest and which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
-    if (listed) homeRests = nextHomeRests(homeRests, homeListing(), Date.now());
+    if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
   }
 
@@ -2611,7 +2598,7 @@ export function startApp(root: HTMLElement): () => void {
     return renderHomeScreen(
       {
         ...homeListing(),
-        rests: homeRests,
+        rests: home.rests(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
         desktop: state.desktop,
@@ -4552,7 +4539,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome({ ...homeListing(), rests: homeRests },
+    return projectHome({ ...homeListing(), rests: home.rests() },
       state.homeOptions ?? loadHomeViewOptions(), Date.now());
   }
 

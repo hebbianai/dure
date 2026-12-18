@@ -18,7 +18,7 @@ import {
 import { quickDispatchAgentId, runRemoteQuickDispatch } from "./quickDispatchRemote";
 import { quickDispatchRemoteTarget, sameQuickDispatchRemoteTarget } from "./quickDispatchDefaults";
 import { gitExec } from "@/lib/scm/history/git";
-import { renameAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
+import { suggestAgentDisplayName } from "@/lib/agents/agentDisplayNameState";
 import { resolveAgentLaunchCredential } from "@/lib/agents/agentLaunchCredential";
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { resolveQuickDispatchBaseRef } from "@/lib/agents/quickDispatch/quickDispatchBaseRef";
@@ -99,7 +99,7 @@ export interface QuickDispatchRunDependencies {
 	readRepoBranchState: (project: Project) => Promise<RepoBranchState>;
 	/** Adopts the late AI suggestion as the spawned agent's display name;
 	 *  creation slug, worktree, branch, and session identity stay immutable. */
-	renameDisplayName: (agentId: string, displayName: string) => void;
+	suggestDisplayName: (agentId: string, displayName: string) => void;
 	resolveBaseRef: (project: Project) => Promise<string>;
 	/** Bounded `rev-parse --verify <ref>^{commit}`. An absent result may trigger
 	 *  one HEAD resolution; mutation never receives a moving ref. */
@@ -181,7 +181,7 @@ const defaultDependencies: QuickDispatchRunDependencies = {
 	suggestName: suggestQuickDispatchName,
 	deterministicName: deterministicQuickDispatchName,
 	readRepoBranchState: (project) => loadRepoBranchState(project, useStore.getState().sshHosts),
-	renameDisplayName: renameAgentDisplayName,
+	suggestDisplayName: suggestAgentDisplayName,
 	resolveBaseRef: (project) =>
 		resolveQuickDispatchBaseRef((args, timeoutMs) =>
 			project.kind === "ssh" ? gitExec(project, args) : gitExecLocalBounded(project.path, args, timeoutMs),
@@ -449,7 +449,7 @@ async function runIntent(
 			void suggestedDisplayName
 				.then((displayName) => {
 					if (displayName && displayName !== agentName) {
-						deps.renameDisplayName(spawnedAgentId, displayName);
+						deps.suggestDisplayName(spawnedAgentId, displayName);
 					}
 				})
 				.catch(() => {});
