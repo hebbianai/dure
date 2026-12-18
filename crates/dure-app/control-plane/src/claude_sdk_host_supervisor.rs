@@ -4,8 +4,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,9 @@ pub use lease::{
 };
 use lease::{HostLaunchLock, PublishedHost, process_is_live};
 use sha2::{Digest, Sha256};
+
+use crate::backend_log;
+use crate::backend_log::event::{HelperEnd, HelperStage, SystemCode, chat_helper_gone};
 
 const HOST_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_MARKER_MAX_BYTES: u64 = 64 * 1024;
@@ -377,6 +381,9 @@ impl ClaudeSdkHostSupervisor {
             &runtime_directory.join("host.json"),
             &self.configuration.host_generation,
         ) {
+            let ended = child.try_wait().ok().flatten();
+            let (end, code) = ended.map_or((HelperEnd::NotReady, None), helper_end);
+            backend_log::record(chat_helper_gone(HelperStage::Starting, end, code));
             let _ = child.kill();
             let _ = child.wait();
             let stderr_tail = read_stderr_tail(&stderr_log_path);
@@ -509,16 +516,21 @@ impl ClaudeSdkHostSupervisor {
                 runtime_directory,
                 ..
             } => {
-                let live = if let Some(child) = child {
-                    child
-                        .try_wait()
-                        .map_err(|_| ClaudeSdkHostSupervisorError::contract("host_observe_failed"))?
-                        .is_none()
-                } else {
-                    process_is_live(process)?
-                };
-                if live {
+                let (end, code) = if let Some(child) = child {
+                    match child.try_wait().map_err(|_| {
+                        ClaudeSdkHostSupervisorError::contract("host_observe_failed")
+                    })? {
+                        Some(status) => helper_end(status),
+                        None => return Ok(false),
+                    }
+                } else if process_is_live(process)? {
                     return Ok(false);
+                } else {
+                    (HelperEnd::Unknown, None)
+                };
+                // A helper that was drained leaves with 0.
+                if (end, code) != (HelperEnd::Exited, Some(SystemCode(0))) {
+                    backend_log::record(chat_helper_gone(HelperStage::Running, end, code));
                 }
                 runtime_directory.clone()
             }
@@ -591,6 +603,14 @@ impl Drop for ClaudeSdkHostSupervisor {
                     let _ = child.wait();
                 });
         }
+    }
+}
+
+/// How a helper that is gone ended, in the log's terms.
+fn helper_end(status: ExitStatus) -> (HelperEnd, Option<SystemCode>) {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => (HelperEnd::Exited, Some(SystemCode(code))),
+        (None, signal) => (HelperEnd::Signaled, signal.map(SystemCode)),
     }
 }
 
@@ -1178,6 +1198,23 @@ mod tests {
         assert_eq!(adopted.process_id(), published.process_id());
         assert_eq!(supervisor.launch_count(), 0);
         assert!(supervisor.predecessors().unwrap().live.is_empty());
+    }
+
+    #[test]
+    fn the_log_tells_an_exit_from_a_signal() {
+        let ended = |script: &str| {
+            helper_end(
+                Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .status()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(ended("exit 7"), (HelperEnd::Exited, Some(SystemCode(7))));
+        assert_eq!(
+            ended("kill -9 $$"),
+            (HelperEnd::Signaled, Some(SystemCode(9)))
+        );
     }
 
     #[test]

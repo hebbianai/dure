@@ -838,6 +838,18 @@ describe("Dure backend status CLI", () => {
     expect(JSON.parse(degraded.stdout).view).toBe("health");
   });
 
+  test("names the backend's log on this computer and none for a server", () => {
+    const fx = fixture();
+    const result = run(fx, "status");
+    const report = JSON.parse(result.stdout);
+    expect(report.target.transport).toBe("local_process");
+    const log = path.join(fx.appHome, "backend", "logs", "backend.log");
+    expect(report.backendLog).toBe(log);
+    expect(formatBackendStatus(report)).toContain(`  log: ${log}\n`);
+    // A server's log is on that server, where this command names it.
+    expect(formatBackendStatus({ ...report, backendLog: null })).not.toContain("  log:");
+  });
+
   test("renders bounded partial census counts instead of unavailable", () => {
     expect(
       formatBackendStatus({

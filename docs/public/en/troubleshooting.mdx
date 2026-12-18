@@ -45,3 +45,9 @@ For a macOS warning, confirm the official download and follow [Apple's guidance]
 ## Collect a useful report
 
 Include the app version, provider and CLI version, local/SSH context, exact action and error. **Settings → Privacy and telemetry** explains diagnostic reports you can review, then copy, save or send to the Dure team; the [privacy page](/en/privacy-and-telemetry) lists the anonymous usage data the app can send and how to turn it off. Remove credentials, private paths and unrelated conversations before sharing a report.
+
+### The backend's log
+
+Dure's backend keeps a small log of what it could otherwise tell nobody: a crash of the backend, with the place in Dure's code where it happened, and of the program that runs Claude Chats, with its exit code. `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
+
+Each line has the time, the Dure version, an ID of that backend run, the event's name, and numbers or fixed codes. It never holds text from a conversation, an error message, a token, a path, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.

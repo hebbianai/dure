@@ -421,6 +421,11 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     if let Err(error) = crate::slow_statement_log::install(&backend_root) {
         eprintln!("Dure slow-statement log is off: {error}");
     }
+    if let Err(error) =
+        crate::backend_log::install(&backend_root, &prepared.runtime.state.descriptor.generation)
+    {
+        eprintln!("Dure backend log is off: {error}");
+    }
     // What a Dure process that ended left of its backend connections.
     let _ = std::thread::Builder::new()
         .name("ssh-folders".into())

@@ -14,15 +14,10 @@
 //! into the text, so no conversation text, ID or path reaches the log. Only
 //! the domain store's connections report; the team store is not SQLx.
 //!
-//! The log is bounded. At [`MAX_LOG_BYTES`] it moves to one previous file,
-//! which it replaces, so it never holds more than twice that. Its directory
-//! and files are the owner's only, as every backend file is. Writing it never
+//! The log is bounded and the owner's only ([`BoundedLog`]). Writing it never
 //! fails a statement: a line that cannot be written is dropped.
 
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,13 +25,10 @@ use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_append_file};
+use crate::ControlPlaneError;
+use crate::bounded_log::BoundedLog;
 
-/// How large the log grows before it moves to the previous file.
-pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
-const LOGS_DIRECTORY: &str = "logs";
 const LOG_FILE: &str = "slow-statements.log";
-const PREVIOUS_LOG_FILE: &str = "slow-statements.log.1";
 /// Where SQLx reports the statements it ran.
 const SQLX_TARGET: &str = "sqlx::query";
 
@@ -51,54 +43,21 @@ pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
 
 /// The log, as a subscriber of this process's reports.
 pub struct SlowStatementLog {
-    directory: PathBuf,
-    file: Mutex<Option<File>>,
+    log: Mutex<BoundedLog>,
 }
 
 impl SlowStatementLog {
     pub fn open(backend_root: &Path) -> Result<Self, ControlPlaneError> {
         Ok(Self {
-            directory: ensure_owner_subdirectory(backend_root, LOGS_DIRECTORY)?,
-            file: Mutex::new(None),
+            log: Mutex::new(BoundedLog::open(backend_root, LOG_FILE)?),
         })
     }
 
     fn write(&self, line: &[u8]) -> Result<(), ControlPlaneError> {
-        let mut open = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        let path = self.directory.join(LOG_FILE);
-        // Another backend generation on this home may have moved the file
-        // since: follow the path rather than the file.
-        if open
-            .as_ref()
-            .is_some_and(|file| !is_the_file_at(file, &path))
-        {
-            *open = None;
-        }
-        let written = match open.as_ref() {
-            Some(file) => file.metadata()?.len(),
-            None => fs::symlink_metadata(&path).map_or(0, |metadata| metadata.len()),
-        };
-        if written + line.len() as u64 > MAX_LOG_BYTES {
-            *open = None;
-            match fs::rename(&path, self.directory.join(PREVIOUS_LOG_FILE)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        let file = match open.as_mut() {
-            Some(file) => file,
-            None => open.insert(owner_append_file(&path)?),
-        };
-        file.write_all(line)?;
-        Ok(())
-    }
-}
-
-fn is_the_file_at(file: &File, path: &Path) -> bool {
-    match (file.metadata(), fs::symlink_metadata(path)) {
-        (Ok(open), Ok(named)) => open.dev() == named.dev() && open.ino() == named.ino(),
-        _ => false,
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append(line)
     }
 }
 
