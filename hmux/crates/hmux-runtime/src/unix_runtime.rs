@@ -166,7 +166,8 @@ use host::{
     inject_managed_create_fault, pending_host_is_gone, spawn_host_after_preflight,
 };
 use host_resource_budget::{
-    ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
+    ConnectionClass, ConnectionPermit, ConnectionRejection, ConnectionWorkerGuard,
+    HostResourceBudget, HostResourceLimits,
 };
 use idle_retirement::{IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement};
 use managed_authorization::ManagedAuthorizationGrants;
@@ -2657,9 +2658,10 @@ fn run_host(packet: HostLaunchPacket) -> Result<()> {
     lock(&state.host)?.activate_durable_terminal_history(&fence)?;
     discovery.publish_ready(&lifetime_lock, ready)?;
     pause_at_guardian_cut_for_test(TestGuardianCutPhase::HostReadyPublished)?;
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::HostReady,
-        RuntimeDiagnosticFields::transport("listening").with_resources(state.resources.snapshot()),
+        || RuntimeDiagnosticFields::transport("listening"),
+        &state.resources,
     );
 
     configure_accept_listener(&listener)?;
@@ -3367,12 +3369,8 @@ impl ServerState {
     }
 
     /// Called while `attach_gate` is held at the attach commit point.
-    fn register_attachment_locked(&self, client_id: u64) -> Result<usize> {
-        let count = {
-            let mut attachments = lock(&self.attachments)?;
-            attachments.insert(client_id);
-            attachments.len()
-        };
+    fn register_attachment_locked(&self, client_id: u64) -> Result<()> {
+        lock(&self.attachments)?.insert(client_id);
         let mut schedule = self
             .retirement_timer
             .lock_schedule()
@@ -3380,7 +3378,14 @@ impl ServerState {
         schedule.cancel_and_advance();
         drop(schedule);
         self.retirement_timer.notify_changed();
-        Ok(count)
+        Ok(())
+    }
+
+    fn attachment_count(&self) -> Option<usize> {
+        self.attachments
+            .lock()
+            .ok()
+            .map(|attachments| attachments.len())
     }
 
     /// Removes one protocol attachment from lifecycle accounting. Delivery
@@ -4384,24 +4389,21 @@ impl ClientRegistration {
         }
     }
 
-    fn cleanup(&mut self) -> Result<usize> {
-        let subscriber_count = {
+    fn cleanup(&mut self) -> Result<()> {
+        {
             let _attach = lock_attach_gate(&self.state.attach_gate);
-            let attachment_count = if self.session_retirement_admin {
-                lock(&self.state.attachments)?.len()
-            } else {
-                self.state.remove_attachment_locked(self.client_id)?
-            };
+            if !self.session_retirement_admin {
+                self.state.remove_attachment_locked(self.client_id)?;
+            }
             self.state.subscribers.remove(self.client_id)?;
-            attachment_count
-        };
+        }
         if self.owns_control {
             release_client_control(&self.state, self.client_id);
         }
         #[cfg(feature = "terminal-state-stream")]
         self.state.remove_terminal_surface(self.client_id);
         self.active = false;
-        Ok(subscriber_count)
+        Ok(())
     }
 }
 
@@ -4431,10 +4433,10 @@ fn reject_overloaded_connection(
     state: &ServerState,
     rejection: ConnectionRejection,
 ) {
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::ConnectionRejected,
-        RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code())
-            .with_resources(state.resources.snapshot()),
+        || RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+        &state.resources,
     );
     if stream.set_nonblocking(false).is_err() || verify_pathname_socket_same_user(&stream).is_err()
     {
@@ -4499,6 +4501,7 @@ fn serve_client(
     state: Arc<ServerState>,
     token: &str,
     mut permit: ConnectionPermit,
+    worker: &mut ConnectionWorkerGuard,
 ) -> Result<()> {
     // Accepted sockets can inherit the nonblocking flag from the listener on
     // macOS. Each connection owns a dedicated reader thread, so restore
@@ -4565,10 +4568,10 @@ fn serve_client(
         &hello.requested_mode,
         &hello.requested_capabilities,
     )) {
-        state.diagnostics.record(
+        state.diagnostics.record_with_resources(
             RuntimeDiagnosticEvent::ConnectionRejected,
-            RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code())
-                .with_resources(state.resources.snapshot()),
+            || RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+            &state.resources,
         );
         write_error_before(
             &codec,
@@ -4990,7 +4993,7 @@ fn serve_client(
         state.diagnostics.clone(),
         snapshot_projection,
     );
-    let (ack, reply, exit, subscriber_count) = {
+    let (ack, reply, exit) = {
         #[cfg(feature = "terminal-state-stream")]
         let mut host = lock(&state.host)?;
         #[cfg(not(feature = "terminal-state-stream"))]
@@ -5086,19 +5089,14 @@ fn serve_client(
                 }
             }
         };
-        let subscriber_count = match if session_retirement_admin {
-            lock(&state.attachments).map(|attachments| attachments.len())
-        } else {
-            state.register_attachment_locked(client_id)
-        } {
-            Ok(count) => count,
-            Err(error) => {
+        if !session_retirement_admin {
+            if let Err(error) = state.register_attachment_locked(client_id) {
                 drop(host);
                 drop(publish_order);
                 release_control_if_owned(&state, client_id, owns_control);
                 return Err(error);
             }
-        };
+        }
         if let Err(error) = state
             .subscribers
             .insert(client_id, Arc::clone(&delivery), Some(permit))
@@ -5163,7 +5161,7 @@ fn serve_client(
                 return Err(error);
             }
         }
-        (ack, reply, exit, subscriber_count)
+        (ack, reply, exit)
     };
     // Registration is the attach commit point. Socket backpressure after this
     // point must not hold up Host-owned provider termination.
@@ -5177,15 +5175,15 @@ fn serve_client(
     let current_output_seq = ack.current_output_seq;
     let controller_generation = ack.controller_generation;
     send_body(&codec, &writer, 1, FrameBody::HelloAck(ack))?;
-    state.diagnostics.record(
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachReady,
-        RuntimeDiagnosticFields::attach_ready(
+        || RuntimeDiagnosticFields::attach_ready(
             attach_mode,
             current_output_seq,
             controller_generation,
-            subscriber_count,
-        )
-        .with_resources(state.resources.snapshot()),
+            state.attachment_count(),
+        ),
+        &state.resources,
     );
     let mut frame_id = 2_u64;
     match reply {
@@ -5296,7 +5294,7 @@ fn serve_client(
             terminal_base_protocol_minor,
         },
     );
-    let subscriber_count = registration.cleanup()?;
+    registration.cleanup()?;
     // Closing registration seals the queue. Let the outbound worker drain any
     // ordered terminal receipt, but never let a blocked peer hold Host cleanup.
     drop(writer);
@@ -5307,10 +5305,11 @@ fn serve_client(
         SUBSCRIBER_OUTBOUND_DRAIN_TIMEOUT,
     );
     transport.interrupt();
-    state.diagnostics.record(
+    worker.stop_serving();
+    state.diagnostics.record_with_resources(
         RuntimeDiagnosticEvent::AttachDetached,
-        RuntimeDiagnosticFields::attach_detached(attach_mode, subscriber_count)
-            .with_resources(state.resources.snapshot()),
+        || RuntimeDiagnosticFields::attach_detached(attach_mode, state.attachment_count()),
+        &state.resources,
     );
     read_result.map(|_| ())
 }
