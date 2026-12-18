@@ -1,10 +1,9 @@
 import { spawnSync } from "./program-launch.mjs";
 import { realpathSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { ageAgo, repositoryDisplay } from "./phrases.mjs";
 
 const CLAIM_CAPABILITY = "work_claim.v1";
@@ -233,10 +232,10 @@ export function formatClaimList(result, nowMs = Date.now()) {
   return lines.join("\n");
 }
 
-function errorText(report, action) {
+function errorText(report, action, profile) {
   const { code, remoteCode, message, capability } = report.error;
   if (code === "backend_transport_capability_missing" || code === "backend_transport_profile_capability_missing") {
-    return `This backend does not support work claims (${capability ?? CLAIM_CAPABILITY}). Update Dure on the backend host.`;
+    return `This backend does not support work claims (${capability ?? CLAIM_CAPABILITY}). ${backendUpdateAdvice(profile)}.`;
   }
   return `Could not ${action}: ${message} (${remoteCode ?? code}).`;
 }
@@ -355,13 +354,14 @@ export async function runClaimCommand(
     if (!parsed.json) output(formatClaimReceipt(result, nowMs));
     return result.overlaps.length > 0 ? CLAIM_OVERLAP_EXIT_CODE : 0;
   } catch (error) {
-    const report = backendTransportErrorReport(error, backend?.profile);
+    const report = backendRequestErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
     else {
       errorOutput(
         errorText(
           report,
           { list: "list claims", release: "release the claim", check: "check the claim", put: "record the claim" }[parsed.action],
+          backend?.profile,
         ),
       );
     }

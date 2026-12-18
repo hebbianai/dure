@@ -2,11 +2,13 @@
 // agents on one remote backend messaging agents on another, through this
 // computer, one way. Each relay shows on both backends' cards, each from
 // its own side; a new one is offered from the backend whose agents send.
+// And which card of a backend that two Hosts reach has its messages on.
 
 import type {
 	ClientLinkConsentsV1,
 	ClientLinkRelayViewV1,
 } from "@/lib/ipc/dureClientLinkConsents";
+import { type SshAddress, sameSshAddress } from "@/lib/ssh/sshAddress";
 
 /** One relay as a card shows it: from its backend (`from`) or to it
  * (`to`); whether it passes now; and, when it doesn't, whether it can be
@@ -39,6 +41,30 @@ function messagesOn(consents: ClientLinkConsentsV1, profileId: string) {
 			(consent) => consent.profileId === profileId && consent.holds,
 		)
 	);
+}
+
+/** The other profile of `profileId`'s own backend, at the same address, whose
+ * messages are on while this one's are off. This computer keeps what it
+ * delivers by profile, so one backend read over two would deliver a message
+ * twice: its messages are on through one of them at a time. */
+export function messagesOnThroughOther(
+	profileId: string,
+	consents: ClientLinkConsentsV1,
+	backends: readonly {
+		readonly profileId: string;
+		readonly remote: SshAddress | null;
+	}[],
+): string | undefined {
+	if (messagesOn(consents, profileId)) return undefined;
+	const own = backends.find((backend) => backend.profileId === profileId);
+	return backends.find(
+		({ profileId: other, remote }) =>
+			other !== profileId &&
+			own?.remote &&
+			remote &&
+			sameSshAddress(own.remote, remote) &&
+			messagesOn(consents, other),
+	)?.profileId;
 }
 
 /** The relays from and to `profileId`'s backend: from it first, then to it,

@@ -1109,6 +1109,7 @@ mod tests {
                 deadline_ms: 10_000,
             },
             ssh_references: None,
+            app_host_id: None,
             catalog_profile_ids: ["local".into()].into_iter().collect(),
         }
     }

@@ -53,10 +53,18 @@ const B = { host: "b.example.test", port: 2222, user: "dure" };
 function sshProfile(
 	id: string,
 	remote: { host: string; port: number; user: string },
-	overrides: Partial<DureBackendProfileSummary> = {},
+	{ appHostId, ...overrides }: Partial<DureBackendProfileSummary> & {
+		/** The Host it was pinned for. */
+		appHostId?: string;
+	} = {},
 ) {
 	return testDureBackendProfile(id, "ssh", {
-		target: { source: "ssh", hostId: id, remote },
+		target: {
+			source: "ssh",
+			hostId: id,
+			...(appHostId === undefined ? {} : { appHostId }),
+			remote,
+		},
 		...overrides,
 	});
 }
@@ -125,7 +133,7 @@ describe("SSH Host backend routes", () => {
 		const backends = runtime(
 			[
 				sshProfile("profile-old", A),
-				sshProfile("profile-pinned", A, { hostId: "host-a" }),
+				sshProfile("profile-pinned", A, { appHostId: "host-a" }),
 			],
 			{ "profile-old": route("profile-old", A), "profile-pinned": pinned },
 		);
@@ -136,42 +144,53 @@ describe("SSH Host backend routes", () => {
 		expect(backends.resolve.mock.calls).toEqual([["profile-pinned"]]);
 	});
 
-	it("starts nothing on a backend whose address another Host has too, whose runs it couldn't show", async () => {
-		// Runs are placed on a Host by the address their backend dials, which
-		// names both Hosts here: an agent started there would run unseen.
+	it("serves each of two Hosts at one address by the profile pinned for it, and neither by the other's", async () => {
 		const twin: SshHostConfig = { ...hosts[0], id: "host-a-twin", name: "A2" };
 		const both = [...hosts, twin];
-		const pinned = sshProfile("profile-pinned", A, { hostId: "host-a" });
-		const backends = runtime([pinned], {
-			"profile-pinned": route("profile-pinned", A),
-		});
+		const pinned = sshProfile("profile-pinned", A, { appHostId: "host-a" });
+		const unlinkedRoute = route("profile-pinned", A);
+		const pinnedRoute = {
+			...unlinkedRoute,
+			target: { ...unlinkedRoute.target, appHostId: "host-a" },
+		} as DureBackendRouteAuthorityV1;
+		const backends = runtime([pinned], { "profile-pinned": pinnedRoute });
 
 		await expect(
 			resolveSshHostDureBackendRouteAuthority("host-a", both, backends),
-		).rejects.toMatchObject({ code: "backend_host_shared" });
+		).resolves.toEqual(pinnedRoute);
+		expect(hostBackend("host-a", [pinned], both)).toEqual({
+			kind: "one",
+			profileId: "profile-pinned",
+		});
+		// The backend there is the other Host's: nothing starts through it, or
+		// outside it, for this one.
+		backends.resolve.mockClear();
 		await expect(
 			resolveSshHostDureBackendRouteAuthority("host-a-twin", both, backends),
 		).rejects.toMatchObject({ code: "backend_host_shared" });
 		expect(backends.resolve).not.toHaveBeenCalled();
-		expect(hostBackend("host-a", [pinned], both)).toEqual({
-			kind: "shared",
-			profileId: "profile-pinned",
-			pinned: true,
-			twinHostId: "host-a-twin",
-		});
 		expect(hostBackend("host-a-twin", [pinned], both)).toEqual({
 			kind: "shared",
-			profileId: "profile-pinned",
-			pinned: false,
 			twinHostId: "host-a",
 		});
 
-		// One pinned before Hosts were recorded: the same, pinned for neither.
+		// Set up for both, each has its own.
+		const second = sshProfile("profile-twin", A, { appHostId: "host-a-twin" });
+		expect(
+			["host-a", "host-a-twin"].map((id) => hostBackend(id, [pinned, second], both)),
+		).toEqual([
+			{ kind: "one", profileId: "profile-pinned" },
+			{ kind: "one", profileId: "profile-twin" },
+		]);
+
+		// One pinned before Hosts were recorded could be either's.
 		const old = sshProfile("profile-old", A);
-		expect(hostBackend("host-a", [old], both)).toMatchObject({
+		await expect(
+			resolveSshHostDureBackendRouteAuthority("host-a", both, runtime([old], {})),
+		).rejects.toMatchObject({ code: "backend_host_shared" });
+		expect(hostBackend("host-a", [old], both)).toEqual({
 			kind: "shared",
-			profileId: "profile-old",
-			pinned: false,
+			twinHostId: "host-a-twin",
 		});
 		// No backend at that address: nothing shared.
 		expect(hostBackend("host-a", [sshProfile("profile-b", B)], both)).toEqual({
@@ -179,20 +198,68 @@ describe("SSH Host backend routes", () => {
 		});
 	});
 
+	it("starts nothing when the route it got is shown on another Host than the one chosen", async () => {
+		// The link is rewritten, or can't be read, between the catalog and the
+		// route.
+		const both = [...hosts, { ...hosts[0], id: "host-a-twin", name: "A2" }];
+		const pinned = sshProfile("profile-pinned", A, { appHostId: "host-a" });
+		const read = route("profile-pinned", A);
+		const linkedTo = (appHostId: string) => ({
+			...read,
+			target: { ...read.target, appHostId },
+		});
+		const resolved = (answer: DureBackendRouteAuthorityV1) =>
+			resolveSshHostDureBackendRouteAuthority(
+				"host-a",
+				both,
+				runtime([pinned], { "profile-pinned": answer }),
+			);
+
+		for (const answer of [read, linkedTo("host-a-twin")]) {
+			await expect(resolved(answer)).rejects.toMatchObject({
+				code: "backend_transport_authority_changed",
+			});
+		}
+		const right = linkedTo("host-a");
+		await expect(resolved(right)).resolves.toEqual(right);
+	});
+
+	it.each([
+		["was removed", "host-gone"],
+		["has another address now", "host-b"],
+	])(
+		"refuses on both Hosts at a backend's address when the Host it was pinned for %s",
+		async (_why, appHostId) => {
+			const both = [...hosts, { ...hosts[0], id: "host-a-twin", name: "A2" }];
+			const left = sshProfile("profile-left", A, { appHostId });
+			const backends = runtime([left], { "profile-left": route("profile-left", A) });
+			for (const [id, twinHostId] of [
+				["host-a", "host-a-twin"],
+				["host-a-twin", "host-a"],
+			]) {
+				expect(hostBackend(id, [left], both)).toEqual({ kind: "shared", twinHostId });
+				await expect(
+					resolveSshHostDureBackendRouteAuthority(id, both, backends),
+				).rejects.toMatchObject({ code: "backend_host_shared" });
+			}
+			expect(backends.resolve).not.toHaveBeenCalled();
+		},
+	);
+
 	it("gives a pinned profile no Host once their addresses differ", () => {
-		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { hostId: "host-a" });
+		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { appHostId: "host-a" });
 		const old = sshProfile("profile-old", A);
 
 		expect(sshHostOfProfile(moved, [moved, old], hosts)).toBeUndefined();
 		// The Host is then reached as before the link: by its address.
 		expect(sshHostOfProfile(old, [moved, old], hosts)?.id).toBe("host-a");
 		// A profile pinned for a Host that is gone has none.
-		const gone = sshProfile("profile-gone", B, { hostId: "host-gone" });
+		const gone = sshProfile("profile-gone", B, { appHostId: "host-gone" });
 		expect(sshHostOfProfile(gone, [gone], hosts)).toBeUndefined();
 	});
 
 	it("rejects for a Host whose pinned backend dials its earlier address, never finding none", async () => {
-		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { hostId: "host-a" });
+		const moved = sshProfile("profile-pinned", { ...A, port: 2200 }, { appHostId: "host-a" });
 		const backends = runtime([moved], { "profile-pinned": route("profile-pinned", A) });
 
 		await expect(
@@ -206,7 +273,7 @@ describe("SSH Host backend routes", () => {
 	});
 
 	it("answers what runs on each Host by one rule", () => {
-		const pinned = sshProfile("profile-pinned", A, { hostId: "host-a" });
+		const pinned = sshProfile("profile-pinned", A, { appHostId: "host-a" });
 		const old = sshProfile("profile-old", B);
 		const twinOld = sshProfile("profile-old-2", B);
 
@@ -279,7 +346,10 @@ describe("listDureBackendProfiles", () => {
 	});
 
 	it("reads the Host a profile was pinned for", async () => {
-		const linked = { ...entry, hostId: "ssh-V1StGXR8_Z5jdHi6B-myT" };
+		const linked = {
+			...entry,
+			target: { ...entry.target, appHostId: "ssh-V1StGXR8_Z5jdHi6B-myT" },
+		};
 		vi.mocked(invoke).mockResolvedValueOnce({
 			schemaVersion: 1,
 			profiles: [linked],
@@ -339,9 +409,9 @@ describe("listDureBackendProfiles", () => {
 			{ ...entry, protocolSupported: "yes" },
 			{ ...entry, target: undefined },
 			{ ...entry, target: { source: "local", hostId: "local" } },
-			{ ...entry, hostId: "" },
-			{ ...entry, hostId: "ssh.host" },
-			{ ...entry, hostId: 7 },
+			{ ...entry, target: { ...entry.target, appHostId: "" } },
+			{ ...entry, target: { ...entry.target, appHostId: "ssh.host" } },
+			{ ...entry, target: { ...entry.target, appHostId: 7 } },
 		]) {
 			vi.mocked(invoke).mockResolvedValueOnce({
 				schemaVersion: 1,

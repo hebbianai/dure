@@ -362,6 +362,7 @@ describe("handleCliStructuredRunPresentation", () => {
 				backendProfileId: "remote-a",
 				source: "ssh",
 				hostId: "remote-a",
+				appHostId: "ssh-dev",
 				remote: { host: "dev.example.test", port: 2222, user: "dev" },
 				projectPath: "/srv/repo",
 			},
@@ -382,6 +383,7 @@ describe("handleCliStructuredRunPresentation", () => {
 				executionTarget: {
 					source: "ssh",
 					hostId: "remote-a",
+					appHostId: "ssh-dev",
 					remote: { host: "dev.example.test", port: 2222, user: "dev" },
 				},
 			}),

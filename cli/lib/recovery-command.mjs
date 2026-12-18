@@ -1,9 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import {
-  backendTransportErrorReport,
-  performBackendProfileRequest,
-} from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { formatRegisteredAccounts, readRegisteredAccounts } from "./recovery-accounts.mjs";
 import { RECOVERY_BOUNDARY_CAPABILITY } from "./recovery-pin.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
@@ -253,7 +251,7 @@ export async function runRecoveryCommand(args, {
     else output(formatRegisteredAccounts({ backend, listings: [listing], nowMs: now(), environment, homeDirectory }));
     return true;
   } catch (error) {
-    output(JSON.stringify({ ...backendTransportErrorReport(error),
+    output(JSON.stringify({ ...backendRequestErrorReport(error),
       ...(command.action === "put" ? { idempotencyKey: command.body.idempotencyKey } : {}) }));
     return false;
   }

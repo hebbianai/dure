@@ -28,7 +28,7 @@ use crate::agent_conversation::{
 };
 use crate::codex_app_server_protocol::provider_catalog_from_model_list;
 use crate::json_rpc_socket_client::{
-    JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncoming, JsonRpcSocketIncomingV1,
+    HandedOverIncoming, JsonRpcSocketClient, JsonRpcSocketClientError, JsonRpcSocketIncomingV1,
 };
 use crate::provider_timeline_journal::session_start;
 use crate::provider_turn_settings::ProviderTurnSettings;
@@ -154,13 +154,27 @@ where
         Ok(bridge)
     }
 
+    /// Handles what arrived while the attach waited, in order, then the
+    /// rest as it arrives.
     pub(crate) fn spawn(
         self: &Arc<Self>,
-        mut incoming: JsonRpcSocketIncoming,
+        handed: HandedOverIncoming,
     ) -> tokio::task::JoinHandle<()> {
         let bridge = Arc::clone(self);
+        let HandedOverIncoming {
+            early,
+            mut incoming,
+        } = handed;
         tokio::spawn(async move {
-            while let Some(event) = incoming.recv().await {
+            let mut early = early.into_iter();
+            loop {
+                let event = match early.next() {
+                    Some(event) => event,
+                    None => match incoming.recv().await {
+                        Some(event) => event,
+                        None => break,
+                    },
+                };
                 if bridge.handle_incoming(event).await.is_err() {
                     break;
                 }
@@ -579,6 +593,7 @@ mod tests {
     use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     use super::*;
+    use crate::json_rpc_socket_client::JsonRpcSocketIncoming;
     use crate::timeline_bridge_test_support::{
         conversation_fixture, newest_page, replace_runtime_during_a_turn, session_starts,
         told_activity, told_failure, turn_ends,

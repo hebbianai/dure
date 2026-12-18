@@ -1,3 +1,4 @@
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { agentPlacement, backendProfileId, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
@@ -142,7 +143,7 @@ export function resolveRunParent({
     if (!backendRecordsParent(backend, parent)) {
       fail(
         "run_parent_unsupported",
-        "The selected backend can't record a parent link. Update Dure on that host, or drop --parent.",
+        `The selected backend can't record a parent link. ${backendUpdateAdvice(backend?.profile)}. Or drop --parent.`,
       );
     }
     return { parent, source: "explicit" };
