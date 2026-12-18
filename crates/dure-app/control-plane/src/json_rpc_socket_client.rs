@@ -13,7 +13,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FRAME_BYTES: usize = MAX_MESSAGE_BYTES;
 const COMMAND_CAPACITY: usize = 64;
 const INCOMING_CAPACITY: usize = 256;
@@ -114,6 +114,91 @@ impl JsonRpcSocketIncoming {
     pub(crate) async fn recv(&mut self) -> Option<JsonRpcSocketIncomingV1> {
         self.receiver.recv().await
     }
+
+    /// Takes messages out as they arrive while the caller still waits for
+    /// replies, until [`EarlyIncoming::hand_over`]. A full incoming channel
+    /// stops the connection's reader, and then the replies are never read
+    /// (#2501). The collection is bounded by the messages' encoded size, not
+    /// their count: past `max_bytes` it closes `client`'s connection, so
+    /// every waiting request fails at once, and nothing is handed over.
+    pub(crate) fn collect_early(
+        mut self,
+        client: &JsonRpcSocketClient,
+        max_bytes: usize,
+    ) -> EarlyIncoming {
+        let (stop, mut stopped) = oneshot::channel::<()>();
+        let overflowed = Arc::new(AtomicBool::new(false));
+        let over = Arc::clone(&overflowed);
+        let client = client.clone();
+        let collector = tokio::spawn(async move {
+            let mut early = Vec::new();
+            let mut bytes = 0_usize;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut stopped => break,
+                    event = self.receiver.recv() => {
+                        let Some(event) = event else { break };
+                        bytes = bytes.saturating_add(encoded_len(&event));
+                        early.push(event);
+                        if bytes > max_bytes {
+                            over.store(true, Ordering::SeqCst);
+                            client.disconnect();
+                            break;
+                        }
+                    }
+                }
+            }
+            (early, self)
+        });
+        EarlyIncoming {
+            stop,
+            overflowed,
+            collector,
+        }
+    }
+}
+
+/// The messages a connection delivers while its opener waits for replies
+/// ([`JsonRpcSocketIncoming::collect_early`]).
+pub(crate) struct EarlyIncoming {
+    stop: oneshot::Sender<()>,
+    overflowed: Arc<AtomicBool>,
+    collector: tokio::task::JoinHandle<(Vec<JsonRpcSocketIncomingV1>, JsonRpcSocketIncoming)>,
+}
+
+/// What arrived while the opener waited, in order, and the channel the
+/// messages after it arrive on.
+pub(crate) struct HandedOverIncoming {
+    pub early: Vec<JsonRpcSocketIncomingV1>,
+    pub incoming: JsonRpcSocketIncoming,
+}
+
+impl EarlyIncoming {
+    /// Whether the collection passed its bound and closed the connection.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.overflowed.load(Ordering::SeqCst)
+    }
+
+    /// Stops collecting and hands over what arrived, then the channel.
+    pub(crate) async fn hand_over(self) -> Result<HandedOverIncoming, JsonRpcSocketClientError> {
+        let _ = self.stop.send(());
+        let (early, incoming) = self.collector.await.map_err(|_| {
+            JsonRpcSocketClientError::new("incoming_collector_failed", "collector ended")
+        })?;
+        if self.overflowed.load(Ordering::SeqCst) {
+            return Err(JsonRpcSocketClientError::new(
+                "incoming_backlog_exceeded",
+                "messages before the replies passed their bound",
+            ));
+        }
+        Ok(HandedOverIncoming { early, incoming })
+    }
+}
+
+/// The bytes a message takes, as a bound on what is held for it.
+fn encoded_len(event: &JsonRpcSocketIncomingV1) -> usize {
+    event.method.len() + event.params.to_string().len()
 }
 
 impl JsonRpcSocketClient {
@@ -490,6 +575,106 @@ mod tests {
         assert_eq!(request.method, "item/commandExecution/requestApproval");
         fixture.await.expect("fixture task");
         assert!(incoming.recv().await.is_none());
+    }
+
+    /// A fixture that answers one request after `before` notifications with
+    /// a server request among them, then sends one more notification.
+    fn backlog_fixture(socket_path: &Path, before: usize) -> tokio::task::JoinHandle<()> {
+        let listener = UnixListener::bind(socket_path).expect("bind fixture");
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            let request = socket.next().await.expect("request").expect("frame");
+            let request: Value =
+                serde_json::from_str(request.to_text().expect("text")).expect("request json");
+            for index in 0..before {
+                let message = if index == before / 2 {
+                    json!({ "id": "approval-1", "method": "item/commandExecution/requestApproval",
+                        "params": { "index": index } })
+                } else {
+                    json!({ "method": "item/agentMessage/delta", "params": { "index": index } })
+                };
+                if socket
+                    .send(Message::Text(message.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            for message in [
+                json!({ "id": request["id"], "result": { "ok": true } }),
+                json!({ "method": "item/agentMessage/delta", "params": { "index": before } }),
+            ] {
+                if socket
+                    .send(Message::Text(message.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+    }
+
+    /// Messages taken out while a request waits never hold up its reply, and
+    /// are handed over once, in order, before the ones after them (#2501).
+    #[tokio::test]
+    async fn early_messages_are_taken_out_while_a_request_waits() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let fixture = backlog_fixture(&socket_path, 1000);
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let early = incoming.collect_early(&client, usize::MAX);
+
+        let reply = client.request("fixture/read", json!({})).await;
+
+        assert_eq!(reply, Ok(json!({ "ok": true })));
+        let HandedOverIncoming {
+            early,
+            mut incoming,
+        } = early.hand_over().await.expect("hand over");
+        let mut indexes = early
+            .iter()
+            .map(|event| event.params["index"].as_u64().expect("index"))
+            .collect::<Vec<_>>();
+        while indexes.len() < 1001 {
+            let event = incoming.recv().await.expect("after");
+            indexes.push(event.params["index"].as_u64().expect("index"));
+        }
+        assert_eq!(indexes, (0..=1000).collect::<Vec<_>>());
+        assert_eq!(early[500].id, Some(json!("approval-1")));
+        fixture.await.expect("fixture task");
+    }
+
+    /// Past its bound the collection fails the waiting request at once and
+    /// says so, instead of dropping a message.
+    #[tokio::test]
+    async fn an_early_backlog_past_its_bound_fails_the_waiting_request() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let fixture = backlog_fixture(&socket_path, 1000);
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path)
+            .await
+            .expect("connect");
+        let early = incoming.collect_early(&client, 10_000);
+
+        let started = std::time::Instant::now();
+        let reply = client.request("fixture/read", json!({})).await;
+
+        assert_eq!(
+            reply.map_err(|error| error.code),
+            Err("connection_closed".to_owned())
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(early.overflowed());
+        assert_eq!(
+            early.hand_over().await.err().map(|error| error.code),
+            Some("incoming_backlog_exceeded".to_owned())
+        );
+        fixture.await.expect("fixture task");
     }
 
     #[tokio::test]

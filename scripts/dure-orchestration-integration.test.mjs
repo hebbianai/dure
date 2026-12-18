@@ -16,7 +16,7 @@ import {
 import {
   ORCHESTRATION_INTEGRATION_PROVIDERS,
   orchestrationIntegrationFiles,
-} from "../cli/lib/orchestration-integration-targets.mjs";
+} from "../cli/lib/orchestration-integration-target.mjs";
 import { readIntegrationFolders, runRecordedIntegrationAction } from "../cli/lib/integration-folders.mjs";
 import { refreshApprovedIntegrations } from "../cli/lib/orchestration-integration-dependency.mjs";
 import { orchestrationLaunchIntegration } from "../cli/lib/orchestration-launch-integration.mjs";

@@ -414,7 +414,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.hostBackend.replaced": "Another backend runs on {host} now. Pin it again in Settings → Backends, then try again.",
 	"agents.hostBackend.outdated": "The Dure backend on {host} is too old to start this agent. Update it in Settings → Backends, then try again.",
 	"agents.hostBackend.moved": "{host}'s backend was set up for the address it had before. Set it up again in Settings → Backends.",
-	"agents.hostBackend.shared": "Another Host has {host}'s address, so this app couldn't show this backend's agents. Remove one of the two Hosts to use it.",
+	"agents.hostBackend.shared": "Another Host has {host}'s address, and the backend there isn't set up for {host}. Set it up in Settings → Backends.",
 	"agents.hostBackend.codeMode.on": "Code Mode follows {host}'s setting, which is on.",
 	"agents.hostBackend.codeMode.off": "Code Mode follows {host}'s setting, which is off.",
 	"agents.hostBackend.codeMode.unsupported": "{host}'s backend is too old for Code Mode, so this agent starts without it. Update it in Settings → Backends.",

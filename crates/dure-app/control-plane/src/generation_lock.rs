@@ -101,6 +101,22 @@ mod tests {
 
     const GENERATION: &str = "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
+    /// What `attempt` gives once no process holds the lock the test dropped.
+    /// The tests beside this one start processes, and between its fork and
+    /// its exec such a child holds a copy of every file open here, this lock's
+    /// included.
+    fn once_let_go<T>(mut attempt: impl FnMut() -> Result<T, ControlPlaneError>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match attempt() {
+                Err(ControlPlaneError::GenerationRunning) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }
+
     #[test]
     fn a_generation_is_released_only_while_no_process_holds_it() {
         let root = tempfile::tempdir().unwrap();
@@ -119,15 +135,18 @@ mod tests {
         ));
 
         drop(serving);
-        let held = hold_stopped(root.path(), GENERATION).unwrap();
+        let held = once_let_go(|| hold_stopped(root.path(), GENERATION));
         assert!(held.is_some());
         assert!(matches!(
             acquire(root.path(), GENERATION),
             Err(ControlPlaneError::GenerationRunning)
         ));
         drop(held);
-        assert!(released(root.path(), GENERATION));
-        drop(acquire(root.path(), GENERATION).unwrap());
+        drop(once_let_go(|| acquire(root.path(), GENERATION)));
+        once_let_go(|| match released(root.path(), GENERATION) {
+            true => Ok(()),
+            false => Err(ControlPlaneError::GenerationRunning),
+        });
     }
 
     #[test]

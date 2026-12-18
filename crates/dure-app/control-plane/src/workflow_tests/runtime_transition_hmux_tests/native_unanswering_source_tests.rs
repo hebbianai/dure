@@ -60,6 +60,12 @@ async fn an_admitted_switch_waits_while_its_unanswering_source_may_still_run() {
     end_if_live(&before.host_process);
 
     assert_eq!(refused.code, "hmux_descriptor_unavailable", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .ends_with("the source's Host does not answer, and its provider still runs"),
+        "a waiting switch says what it waits for: {refused:?}"
+    );
     assert!(after.same_generation(&before));
     assert_eq!(after.lifecycle, SessionLifecycle::Ready);
     assert_eq!(provider, LocalProcessGenerationStatus::Live);
@@ -88,6 +94,12 @@ async fn an_admitted_switch_without_a_conversation_leaves_an_unanswering_source(
     end_if_live(&before.host_process);
 
     assert_eq!(refused.code, "hmux_descriptor_unavailable", "{refused:?}");
+    assert!(
+        refused
+            .message
+            .ends_with("this switch recorded no conversation to continue"),
+        "{refused:?}"
+    );
     assert!(after.same_generation(&before));
     assert_eq!(after.lifecycle, SessionLifecycle::Ready);
     assert_eq!(observed["stage"], "admitted");

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { clientProjectBackendGuidance, formatClientProjectBackendGuidance } from "../cli/lib/client-project-backend.mjs";
 
@@ -126,15 +129,20 @@ describe("client project backend guidance", () => {
 
     it("matches by address when the link file can't be read", async () => {
       const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, project: { id: "operations" }, root: "/srv/operations" } }));
-      const result = await guidance(sshRegistration, {
-        loadProfiles: () => ({ profiles: [local, buildbox] }),
-        loadLinks: () => {
-          throw Object.assign(new Error("a later link format"), { code: "backend_host_links_unsupported" });
-        },
-        lookupHost,
-        requestBackend,
-      });
-      expect(result).toMatchObject({ state: "registered", backendProfileId: "buildbox" });
+      const root = mkdtempSync(join(tmpdir(), "dure-project-links-"));
+      try {
+        writeFileSync(join(root, "backend-hosts.json"),
+          '{"schemaVersion":2,"kind":"dure.backend_hosts","links":[]}', { mode: 0o600 });
+        const result = await clientProjectBackendGuidance(sshRegistration, {
+          environment: { DURE_HOME: root },
+          loadProfiles: () => ({ profiles: [local, buildbox] }),
+          lookupHost,
+          requestBackend,
+        });
+        expect(result).toMatchObject({ state: "registered", backendProfileId: "buildbox" });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     it("uses none of several profiles that reach the host, and names them instead of offering another", async () => {

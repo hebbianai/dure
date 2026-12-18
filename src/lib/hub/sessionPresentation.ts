@@ -52,6 +52,11 @@ export interface SessionPresentation
 	 * (`agentNotificationMute.ts`). The phone sends no local alert for it;
 	 * the desktop already sends it no push. Absent means not muted. */
 	readonly notificationsMuted?: boolean;
+	/** A person gave the row's title on this desktop (`agentNameGiven.ts`):
+	 * the flag alone, never the text. A phone keeps it over the name a full
+	 * Host's own hub knows the same agent by. Absent for a made-up title and
+	 * from older desktops. */
+	readonly titleGiven?: true;
 	/** The Agent the row shows. The phone keys who manages whom by it, so it
 	 * never rebuilds this desktop's row keys. Absent for a row that is no
 	 * Agent. */
@@ -124,6 +129,7 @@ type PresentationRow = SpacesFacetSource & {
 	readonly pinned?: boolean;
 	readonly approval?: PendingApproval;
 	readonly notificationsMuted?: boolean;
+	readonly titleGiven?: boolean;
 	readonly continuesAtMs?: number;
 	readonly heldReason?: RecoveryHold;
 	readonly heldAccount?: string;
@@ -180,6 +186,7 @@ export function sessionPresentation(
 		...(account ? { account } : {}),
 		...(row.approval ? { approval: row.approval } : {}),
 		...(row.notificationsMuted ? { notificationsMuted: true } : {}),
+		...(row.titleGiven ? { titleGiven: true as const } : {}),
 		...(relation
 			? {
 					agentId: relation.agentId,

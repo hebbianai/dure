@@ -4,6 +4,7 @@ import {
   publicAppControlIdentity,
   requestAppControl,
 } from "./app-control-client.mjs";
+import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent-spawn-query.mjs";
 import { stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
@@ -27,7 +28,23 @@ function fail(code, message) {
   throw new RunPresentationError(code, message);
 }
 
-function runtimeSource(profile) {
+/** Feature of the `agent.run_background_v1` contract: the presentation of an
+ * SSH backend's Run or Agent may carry `appHostId` (#2245). */
+export const APP_HOST_TARGET_FEATURE = "app_host_target_v1";
+
+/** The app SSH Host `profile` is linked to, for an app that reads it: which
+ * of its Hosts at the backend's address shows the Run. An older app rejects
+ * unknown request keys and finds the Host by the address. */
+function presentedAppHost({ profile, descriptor, loadLinks = backendHostLinksOrNone }) {
+  if (!appCapabilityFeature(descriptor, RUN_BACKGROUND_CAPABILITY, APP_HOST_TARGET_FEATURE)) return {};
+  const appHostId = loadLinks().get(profile.id)?.hostId;
+  return appHostId === undefined ? {} : { appHostId };
+}
+
+/** Where a Run's backend is, as a presentation request names it: `hostId` is
+ * the profile's ID, `appHostId` the app's own Host. */
+function runtimeSource(destination) {
+  const { profile } = destination;
   if (!SAFE_TOKEN.test(profile?.id ?? "")) {
     fail(
       "client_backend_target_invalid",
@@ -57,6 +74,7 @@ function runtimeSource(profile) {
     return {
       source: "ssh",
       hostId: profile.id,
+      ...presentedAppHost(destination),
       remote: { host, port, user },
     };
   }
@@ -369,10 +387,8 @@ function presentedWorkerColumnFloor(target, workerColumnFloor, descriptor) {
     : {};
 }
 
-function managedRunPresentationRequestFromPlan(
-  projected,
-  { target, profile, projectPath, descriptor, workerColumnFloor },
-) {
+function managedRunPresentationRequestFromPlan(projected, destination) {
+  const { target, profile, projectPath, descriptor, workerColumnFloor } = destination;
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
   }
@@ -385,7 +401,7 @@ function managedRunPresentationRequestFromPlan(
     runtimeGeneration,
     workspace,
   } = projected;
-  const runtime = runtimeSource(profile);
+  const runtime = runtimeSource(destination);
   const isPreparedRuntime =
     runtimeGeneration.sessionId === launch.sessionId &&
     launchIdempotencyKey === `spawn-runtime:${receipt.operationId}`;
@@ -429,15 +445,13 @@ function managedRunPresentationRequestFromPlan(
   };
 }
 
-function structuredRunPresentationRequestFromPlan(
-  projected,
-  { target, profile, projectPath, descriptor, workerColumnFloor },
-) {
+function structuredRunPresentationRequestFromPlan(projected, destination) {
+  const { target, profile, projectPath, descriptor, workerColumnFloor } = destination;
   if (target?.state !== "requested" && target?.state !== "background") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
   }
   const { receipt, plan, request, binding, workspace } = projected;
-  const runtime = runtimeSource(profile);
+  const runtime = runtimeSource(destination);
   return {
     schemaVersion: 1,
     interactionProfile: "structured_protocol",
@@ -491,7 +505,8 @@ export function appPresentsAgentRuntime(descriptor) {
 /** Build the receipt-free presentation of an Agent's current native runtime.
  * The backend's runtime projection is the only identity source; the app
  * re-verifies the live Hmux generation and never launches a provider. */
-export function agentRuntimePresentationRequest({ agent, currentRuntime, target, profile }) {
+export function agentRuntimePresentationRequest({ agent, currentRuntime, ...destination }) {
+  const { target, profile } = destination;
   if (target?.state !== "requested") {
     fail("client_space_target_invalid", "A Space is required to open the pane.");
   }
@@ -525,7 +540,7 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, target,
     schemaVersion: 1,
     runtime: "hmux_managed_v1",
     identity: "agent_runtime",
-    ...runtimeSource(profile),
+    ...runtimeSource(destination),
     backendProfileId: profile.id,
     agentId: agent.agentId,
     // The backend keeps no display name; the Agent ID is a unique fallback.
@@ -550,11 +565,11 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, target,
 /** Place an Agent's current native runtime in a pane through an app that
  * advertises the receipt-free contract. Callers check the capability first. */
 export async function presentAgentRuntime({ agent, currentRuntime, target, profile, descriptor,
-  fetchImpl } = {}) {
+  loadLinks, fetchImpl } = {}) {
   if (target?.state === "headless") {
     return { schemaVersion: 1, apiVersion: API_VERSION, state: "headless", reason: target.reason };
   }
-  const body = agentRuntimePresentationRequest({ agent, currentRuntime, target, profile });
+  const body = agentRuntimePresentationRequest({ agent, currentRuntime, target, profile, descriptor, loadLinks });
   const payload = await requestAppControl({ descriptor, path: "/hmux/attach", body, fetchImpl });
   return {
     schemaVersion: 1,
@@ -662,6 +677,7 @@ export async function presentAgentRunRuntime({
   projectPath,
   descriptor,
   workerColumnFloor,
+  loadLinks,
   fetchImpl,
 } = {}) {
   if (target?.state === "headless") {
@@ -680,6 +696,7 @@ export async function presentAgentRunRuntime({
     projectPath,
     descriptor,
     workerColumnFloor,
+    loadLinks,
   });
   const structured = body.interactionProfile === "structured_protocol";
   const payload = await requestAppControl({

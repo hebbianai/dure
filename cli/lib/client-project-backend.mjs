@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { basename, dirname } from "node:path";
-import { readBackendHostLinks } from "./backend-host-links.mjs";
+import { basename } from "node:path";
+import { backendHostLinksOrNone } from "./backend-host-links.mjs";
 import {
-  backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles,
-  resolveBackendProfilesPath, selectBackendProfile,
+  backendProfileAddCommand, backendProfilesForSshHost, loadBackendProfiles, selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -66,24 +65,13 @@ function localBackendProfile(loadProfiles, environment) {
   return profile;
 }
 
-/** Links only narrow which profile is a host's backend: a link file this
- * CLI can't read (a later release's, a hand edit) leaves each profile matched
- * by address, as before links, as the app does. */
-function readableLinks(loadLinks, environment) {
-  try {
-    return loadLinks({ environment });
-  } catch {
-    return new Map();
-  }
-}
-
 /** The backend profiles that reach an app SSH host from here; none when the
  * app cannot say where that host is or there is no profile catalog. */
 async function sshHostBackendProfiles(hostId, { environment, loadProfiles, loadLinks, lookupHost }) {
   try {
     const host = await lookupHost(hostId);
     if (!host) return [];
-    return backendProfilesForSshHost(loadProfiles({ environment }), host, readableLinks(loadLinks, environment));
+    return backendProfilesForSshHost(loadProfiles({ environment }), host, loadLinks({ environment }));
   } catch {
     return [];
   }
@@ -121,8 +109,7 @@ export async function clientProjectBackendGuidance(registration, {
   environment = process.env,
   requestBackend = performBackendProfileRequest,
   loadProfiles = loadBackendProfiles,
-  loadLinks = ({ environment: env }) =>
-    readBackendHostLinks(dirname(resolveBackendProfilesPath({ environment: env }))),
+  loadLinks = backendHostLinksOrNone,
   lookupHost = async () => null,
   registerBackend = false,
 } = {}) {

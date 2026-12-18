@@ -66,12 +66,12 @@ mod report_agent_state;
 #[cfg(feature = "local-runtime")]
 mod runtime_broker;
 mod session;
-#[cfg(feature = "local-runtime")]
-mod session_builds;
 #[cfg(all(unix, feature = "local-runtime"))]
 pub mod session_files;
 /// CLI capability for resolving staged file paths through the session's SSH route.
 pub const SESSION_FILE_ROUTE_CAPABILITY: &str = "session_file_route_v1";
+#[cfg(feature = "local-runtime")]
+mod session_builds;
 mod session_liveness;
 mod shell_bridge;
 #[cfg(feature = "local-runtime")]
@@ -282,6 +282,7 @@ pub use managed_rehost::{
 #[cfg(feature = "local-runtime")]
 pub use managed_stop::{
     MANAGED_STOP_OUTCOME_UNKNOWN_CODE, MANAGED_STOP_REFUSED_CODE, ManagedSessionStopper,
+    ManagedStopProviderNotGone,
 };
 pub use observer::{
     AgentIdentityDescriptor, AgentRuntimeStateDescriptor, AgentRuntimeStateSource,

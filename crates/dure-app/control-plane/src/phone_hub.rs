@@ -54,13 +54,16 @@
 //! It keeps the sidebar layout the screen last published (`kept_layout.rs`),
 //! and seats this backend's running agents that layout does not place
 //! (`unplaced.rs`), so a phone that remembers the sidebar lists an agent
-//! started while the app was closed.
+//! started while the app was closed. How to reach the sidebar's remote servers
+//! it keeps apart, without a secret, and only while the hub is on and a phone
+//! is paired or may still redeem a code (`kept_boxes.rs`).
 
 mod alerts;
 mod chat_watch;
 mod chats;
 mod home;
 mod inbox_wakes;
+mod kept_boxes;
 mod kept_layout;
 mod live_states;
 mod local_box;
@@ -106,6 +109,7 @@ use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
+use kept_boxes::{KeptBoxes, Switch};
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
 use local_box::NudgedConversations;
@@ -357,13 +361,14 @@ struct Hosting {
     /// The organizations whose stores failed to judge a member's hello, for
     /// as long as this hosting lasts.
     team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
-    lock: HostLock,
     state: HomeState,
     /// The identities Start over set aside in this home.
     retired: Vec<String>,
     link: Arc<RelayLink>,
     /// The sidebar layout this hub keeps for its phones.
     kept: Arc<KeptLayout>,
+    /// How its remote servers are reached, while a phone may use it.
+    boxes: Arc<KeptBoxes>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
     /// What the hub's readers read of each agent, in memory only.
@@ -382,6 +387,9 @@ struct Hosting {
     wanted_until: Option<Instant>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
+    /// Last, so that it goes last: whatever above still writes to the home does
+    /// so before another process may host it.
+    lock: HostLock,
 }
 
 impl Hosting {
@@ -389,7 +397,43 @@ impl Hosting {
     fn read(&mut self, home: &HubHome) {
         self.state = home.state(&self.lock);
         self.retired = home.retired(&self.lock);
+        // Before a screen may attach, which tells it at once.
+        self.tend_boxes();
         self.screen.link.set_owner(self.screen_channel());
+    }
+
+    /// Keep how servers are reached exactly while somebody may use it: the
+    /// person keeps the hub on, and a phone is paired or may still redeem a
+    /// code. Phones come and go without the hub being asked, so this is looked
+    /// at again after every request and at the backend's own pace.
+    fn tend_boxes(&self) {
+        self.boxes.tend(self.boxes_switch());
+    }
+
+    fn boxes_switch(&self) -> Switch {
+        if matches!(self.state, HomeState::Broken(_)) {
+            Switch::Unknown
+        } else if self.phone_may_come() && !self.is_host() {
+            Switch::On
+        } else {
+            // Also a full Host's own hub: no screen tells it of servers.
+            Switch::Off
+        }
+    }
+
+    /// Whether a phone may come to this hub: the hub is on, and a phone is
+    /// paired or may still redeem a code drawn here. A phone list that can't be
+    /// read counts as one with a phone, so a read error never ends anything.
+    fn phone_may_come(&self) -> bool {
+        let HomeState::Hosted(identity) = &self.state else {
+            return false;
+        };
+        // A copy of a home has no record.
+        let on = identity
+            .record
+            .as_ref()
+            .is_some_and(|record| record.relay_endpoint.is_some());
+        on && (self.codes.any_open() || paired(identity))
     }
 
     /// Whose home this is, as its record names it, also for a copy.
@@ -423,16 +467,15 @@ impl Hosting {
     /// may still be redeemed, or a computer turned it on to draw one: so
     /// an unused hub holds no place at the relay.
     fn link_wanted(&self) -> bool {
-        let HomeState::Hosted(identity) = &self.state else {
+        if !matches!(self.state, HomeState::Hosted(_)) {
             return false;
-        };
+        }
         if !self.is_host() {
             return true;
         }
         self.wanted_until
             .is_some_and(|until| Instant::now() < until)
-            || self.codes.any_open()
-            || paired(identity)
+            || self.phone_may_come()
     }
 
     /// Stop the relay link and wait for it. The threads that serve phones may
@@ -609,6 +652,7 @@ impl PhoneHubService {
             self.stopped_unsaved.notify_one();
         }
         self.tend_link(hosting).await;
+        hosting.tend_boxes();
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
         self.hold_alerting(Some(hosting));
@@ -746,6 +790,12 @@ impl PhoneHubService {
                 if hosting.is_host() {
                     return Err(BackendDispatchError::from(NO_SWITCH));
                 }
+                // One put right since it was last read is off only once its
+                // record says so. One that was good is gone by as it was: it
+                // may have broken since, and its record still has to.
+                if matches!(hosting.state, HomeState::Broken(_)) {
+                    hosting.read(&self.home);
+                }
                 hosting.stop_link().await;
                 // Without a record there is no relay to forget. A copy has
                 // none, and only turning the hub on may make it a home.
@@ -756,7 +806,12 @@ impl PhoneHubService {
                         .remember_relay(&hosting.lock, identity, None, &record.owner())
                         .map_err(storage_failure)?;
                 }
+                // Also where the home is broken and can't say that it is off.
+                // The link has stopped either way, and the caller hears what
+                // stayed.
+                let forgotten = hosting.boxes.follow(Switch::Off);
                 hosting.read(&self.home);
+                forgotten.map_err(storage_failure)?;
                 Ok(status(hosting, &self.push))
             }
             START_OVER => {
@@ -771,6 +826,8 @@ impl PhoneHubService {
                 }
                 // It may have broken while its hub was on.
                 hosting.stop_link().await;
+                // The folder is kept aside, so this goes first.
+                hosting.boxes.leave_home().map_err(storage_failure)?;
                 let begun = self.home.start_over(&hosting.lock, &owner);
                 // The notices were read under the identity that is gone.
                 self.notices.store.clear();
@@ -993,6 +1050,7 @@ impl PhoneHubService {
             self.shutdown().await;
         } else if let Some(hosting) = self.hosting.lock().await.as_mut() {
             self.tend_link(hosting).await;
+            hosting.tend_boxes();
         }
         Ok(())
     }
@@ -1070,6 +1128,7 @@ impl PhoneHubService {
 
     async fn begin(&self, lock: HostLock, backend: Weak<ServiceState>) {
         let directory = self.home.directory();
+        let boxes = Arc::new(KeptBoxes::new(&directory));
         let (kept, alerts) = tokio::task::spawn_blocking(move || {
             (
                 Arc::new(KeptLayout::open(&directory)),
@@ -1087,6 +1146,7 @@ impl PhoneHubService {
             self.runtime_root.clone(),
             &self.generation,
             Arc::clone(&kept),
+            Arc::clone(&boxes),
             Arc::clone(&alerts),
         );
         let rows = Arc::new(WatchedRows::timed(
@@ -1111,6 +1171,7 @@ impl PhoneHubService {
             link: Arc::new(RelayLink::default()),
             screen,
             kept,
+            boxes,
             alerts,
             rows,
             registrations: Arc::default(),
@@ -1338,6 +1399,8 @@ impl PhoneHubService {
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
         let kept = Arc::clone(&hosting.kept);
         let _ = tokio::task::spawn_blocking(move || kept.close()).await;
+        let boxes = Arc::clone(&hosting.boxes);
+        let _ = tokio::task::spawn_blocking(move || boxes.close()).await;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         drop(hosting.lock);
@@ -1367,6 +1430,13 @@ impl PhoneHubService {
         backend: Weak<ServiceState>,
     ) -> Arc<dyn dure_phone_hub::host::UnplacedAgents> {
         Arc::new(chats::BackendChats::new(backend))
+    }
+
+    /// What this hub keeps of how servers are reached, while it hosts.
+    #[cfg(test)]
+    async fn kept_boxes(&self) -> Option<Arc<KeptBoxes>> {
+        let hosting = self.hosting.lock().await;
+        hosting.as_ref().map(|hosting| Arc::clone(&hosting.boxes))
     }
 
     /// The sidebar layout this hub keeps, while it hosts.

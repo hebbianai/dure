@@ -55,15 +55,15 @@ const ACCEPTED = { sessionId: "session-term", workspaceId: "workspace-term",
 /** runSendCommand where `--backend` selects `named` (build-box over `f` by
  * default), and this computer's backend names the calling agent `client`. */
 async function command(args, { f = headless(), named = remote(f), environment = {}, client = CLIENT,
-  sendTracked = vi.fn(async () => ACCEPTED), introduced = client, requestBackend = f.requestBackend,
-  here = { error: new Error("this computer's backend names no sender here") } } = {}) {
+  sendTracked = vi.fn(async () => ACCEPTED), introduced = client, requestBackend = f.requestBackend, listed = [],
+  here = null } = {}) {
   const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   const failures = [];
   const c = {
-    parseOptions: parseOpts, loadRegistry: vi.fn(() => ({ agents: [] })), resolveAgent: (_registry, query) => query,
+    parseOptions: parseOpts, loadRegistry: vi.fn(() => ({ agents: listed })), resolveAgent: (_registry, query) => query,
     send: vi.fn(), sendExactSession: vi.fn(), sendTracked, sendDelivery: vi.fn(async () => null),
-    targetBackend: vi.fn(async () => here),
+    targetBackend: vi.fn(async () => null), callerBackend: async () => here,
     namedBackend: vi.fn(async () => named), identify: vi.fn(async () => client), introduce: vi.fn(async () => introduced),
     requestBackend, fail: (message) => failures.push(message), environment,
   };
@@ -249,6 +249,16 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(here.operations()).toContain("agent_spawn.list");
     expect(JSON.stringify(f.requests)).not.toContain("agent-local");
     expect(c.introduce).not.toHaveBeenCalled();
+  });
+
+  it("names the sender as the app's list shows it, which --backend leaves out only for the target", async () => {
+    const f = headless();
+    const listed = [{ id: "agent-app", name: "codex-1", displayName: "Release QA", sessionId: CALLER.sessionId },
+      { id: "agent-other", name: "worker", sessionId: "session-other" }];
+    const c = await command(["--backend", "local", "worker", "hello"], { f, named: f.backend, environment: CALLER_ENV, listed });
+    expect(c.failures).toEqual([]);
+    expect(c.sendTracked).toHaveBeenCalledWith(WORKER, "hello", expect.objectContaining({
+      messageTitle: "[dure send · from Release QA]" }), c.named);
   });
 
   it("says so on stderr, and still reports the message, when this computer's backend didn't record the " +

@@ -24,9 +24,9 @@ const profile = (id: string, hostId?: string) =>
 		target: {
 			source: "ssh",
 			hostId: id,
+			...(hostId === undefined ? {} : { appHostId: hostId }),
 			remote: { host: "build.example.test", port: 22, user: "dure" },
 		},
-		...(hostId === undefined ? {} : { hostId }),
 	});
 
 afterEach(() => {

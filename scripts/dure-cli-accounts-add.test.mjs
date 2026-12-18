@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { ACCOUNTS_HELP, parseAccountsCommand, runAccountsCommand } from "../cli/lib/accounts-command.mjs";
-import { processInterrupt } from "../cli/lib/accounts-sign-in.mjs";
+import { processInterrupt } from "../cli/lib/process-interrupt.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { LOGIN_OBSERVATION_CAPABILITY, SIGN_IN_CAPABILITY } from "../cli/lib/recovery-accounts.mjs";
 
@@ -314,8 +314,8 @@ test("a backend that predates add says to update it or register a login signed i
   };
   assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--backend", "vm"], f.options), false);
   assert.deepEqual(f.requests, []);
-  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, or sign in " +
-    "there and register the folder with dure accounts register (see dure accounts help)."]);
+  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, then run " +
+    "`dure backend activate` there. Or sign in on that host and register the folder with dure accounts register (see dure accounts help)."]);
 
   // A backend its profile says signs in, but that no longer does.
   const live = fixture(backend({ start: [new BackendTransportError("backend_transport_capability_missing",

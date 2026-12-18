@@ -1,6 +1,8 @@
-// Where `dure integration install` writes each provider's integration: the
-// provider's own settings, its hook file and the folder Dure's payload and
-// receipt lie in, in the person's home, in a project or in a folder of its own.
+// Where `dure integration` writes for each provider: the provider's own
+// settings, its hook file and the folder Dure's payload and receipt lie in, in
+// the person's home, in a project or in a folder of its own. The installer
+// writes there, `dure backend remove` names the same places in its plan, and
+// release-uses.mjs reads which release they name.
 
 import path from "node:path";
 import { LAUNCH_ORCHESTRATION_PROVIDERS } from "./orchestration-launch-integration.mjs";
@@ -97,4 +99,20 @@ export function orchestrationIntegrationReceiptPaths({ provider, homeDirectory, 
       targetFor({ provider: name, adapter, homeDirectory, global, workspaceRoot }).installRoot,
       RECEIPT,
     ));
+}
+
+/** What a global integration writes in a home, for every provider, relative to
+ * that home and with `/` between names: the `settings` files that hold Dure's
+ * entries beside the person's own, and the `folders` that hold only Dure's. */
+export function globalIntegrationPaths() {
+  const home = path.resolve("/");
+  return Object.entries(PROVIDERS).map(([provider, adapter]) => {
+    const target = targetFor({ provider, adapter, homeDirectory: home, global: true });
+    const inHome = (location) => path.relative(home, location).split(path.sep).join("/");
+    return {
+      provider,
+      settings: [target.nativeConfigPath, target.hookPath].map(inHome),
+      folders: [target.installRoot, target.skillRoot].map(inHome),
+    };
+  });
 }

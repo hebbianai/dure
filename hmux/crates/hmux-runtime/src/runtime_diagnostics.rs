@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::host_resource_budget::HostResourceSnapshot;
+use crate::host_resource_budget::{HostResourceBudget, HostResourceSnapshot};
 
 pub(crate) mod broker_timing;
 
@@ -230,13 +230,13 @@ impl RuntimeDiagnosticFields {
         mode: &'static str,
         output_sequence: u64,
         controller_generation: u64,
-        subscriber_count: usize,
+        subscriber_count: Option<usize>,
     ) -> Self {
         Self {
             attach_mode: Some(mode),
             output_sequence: Some(output_sequence.to_string()),
             controller_generation: Some(controller_generation.to_string()),
-            subscriber_count: Some(subscriber_count),
+            subscriber_count,
             ..Self::default()
         }
     }
@@ -248,10 +248,10 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: usize) -> Self {
+    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: Option<usize>) -> Self {
         Self {
             attach_mode: Some(mode),
-            subscriber_count: Some(subscriber_count),
+            subscriber_count,
             ..Self::default()
         }
     }
@@ -337,7 +337,7 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn with_resources(mut self, snapshot: HostResourceSnapshot) -> Self {
+    fn with_resources(mut self, snapshot: HostResourceSnapshot) -> Self {
         self.connection_workers = Some(snapshot.connection_workers);
         self.peak_connection_workers = Some(snapshot.peak_connection_workers);
         self.pending_connections = Some(snapshot.pending_connections);
@@ -420,7 +420,31 @@ impl RuntimeDiagnostics {
         event: RuntimeDiagnosticEvent,
         fields: RuntimeDiagnosticFields,
     ) -> bool {
+        self.write(event, || fields)
+    }
+
+    /// Records `event` with a reading of `resources`. The reading and `fields`
+    /// are taken in this record's turn to write: counts read before their turn
+    /// could land on top of newer ones. `fields` must not record or wait for a
+    /// lock whose holder records.
+    pub(crate) fn record_with_resources(
+        &self,
+        event: RuntimeDiagnosticEvent,
+        fields: impl FnOnce() -> RuntimeDiagnosticFields,
+        resources: &HostResourceBudget,
+    ) -> bool {
+        self.write(event, || fields().with_resources(resources.snapshot()))
+    }
+
+    fn write(
+        &self,
+        event: RuntimeDiagnosticEvent,
+        fields: impl FnOnce() -> RuntimeDiagnosticFields,
+    ) -> bool {
         let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        let Ok(mut sink) = inner.sink.lock() else {
             return false;
         };
         let record = RuntimeDiagnosticRecord {
@@ -428,15 +452,9 @@ impl RuntimeDiagnostics {
             timestamp_unix_ms: unix_time_ms().to_string(),
             event,
             context: &inner.context,
-            fields: &fields,
+            fields: &fields(),
         };
-        let Some(payload) = record_payload(&record) else {
-            return false;
-        };
-        inner
-            .sink
-            .lock()
-            .is_ok_and(|mut sink| sink.append(&payload).is_ok())
+        record_payload(&record).is_some_and(|payload| sink.append(&payload).is_ok())
     }
 }
 
@@ -616,7 +634,9 @@ mod file_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_resource_budget::HostResourceLimits;
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     fn context() -> RuntimeDiagnosticContext {
@@ -800,6 +820,56 @@ mod tests {
         assert!(raw.contains("\"rejectedQueuePushes\":2"));
         assert!(!raw.contains("capabilityToken"));
         assert!(!raw.contains("payload"));
+    }
+
+    #[test]
+    fn concurrent_records_are_written_in_the_order_their_counts_were_read() {
+        const WRITERS: usize = 8;
+        const RECORDS: usize = 200;
+        let root = tempfile::tempdir().unwrap();
+        let diagnostics =
+            RuntimeDiagnostics::open_with_limits(root.path(), context(), u64::MAX, 1).unwrap();
+        let resources = HostResourceBudget::new(HostResourceLimits {
+            max_pending_connections: 1,
+            max_active_connections: 1,
+            reserved_priority_connections: 0,
+            max_queued_bytes: 1,
+        });
+        let _pending = resources.try_acquire_pending().unwrap();
+        let subscribers = AtomicUsize::new(0);
+
+        std::thread::scope(|scope| {
+            for _ in 0..WRITERS {
+                scope.spawn(|| {
+                    for _ in 0..RECORDS {
+                        assert!(resources.try_acquire_pending().is_err());
+                        subscribers.fetch_add(1, Ordering::Relaxed);
+                        assert!(diagnostics.record_with_resources(
+                            RuntimeDiagnosticEvent::AttachDetached,
+                            || RuntimeDiagnosticFields::attach_detached(
+                                "observer",
+                                Some(subscribers.load(Ordering::Relaxed)),
+                            ),
+                            &resources,
+                        ));
+                    }
+                });
+            }
+        });
+
+        let raw = fs::read_to_string(runtime_file(root.path())).unwrap();
+        // Both counts only grow, so a line below its predecessor was read
+        // before that predecessor and written after it.
+        for count in ["rejectedPendingConnections", "subscriberCount"] {
+            let readings = raw
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .map(|record| record[count].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(readings.len(), WRITERS * RECORDS);
+            assert!(readings.is_sorted(), "{count} went back");
+            assert_eq!(readings.last(), Some(&((WRITERS * RECORDS) as u64)));
+        }
     }
 
     #[test]

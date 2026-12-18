@@ -14,3 +14,16 @@ export function renameAgentDisplayName(agentId: string, value: string): void {
 		),
 	}));
 }
+
+/** Quick dispatch names the agent by its prompt, once it runs. A name a person
+ * gave it meanwhile stands. */
+export function suggestAgentDisplayName(agentId: string, value: string): void {
+	useStore.setState((state) => ({
+		agents: state.agents.map((agent) => {
+			const suggestedName = normalizeAgentDisplayName(agent.name, value);
+			return agent.id === agentId && suggestedName && !agent.displayName?.trim()
+				? { ...agent, displayName: suggestedName, suggestedName }
+				: agent;
+		}),
+	}));
+}

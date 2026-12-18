@@ -854,6 +854,47 @@ it.each([
 	},
 );
 
+it("reopens a saved browser on the same route when its profile was linked to a Host since", async () => {
+	const remoteRoute = {
+		...route,
+		profileId: "build",
+		target: {
+			source: "ssh",
+			hostId: "build",
+			remote: { host: "build.example.test", port: 22, user: "dure" },
+		},
+	};
+	const linkedRoute = {
+		...remoteRoute,
+		target: { ...remoteRoute.target, appHostId: "ssh-build" },
+	};
+	const params = {
+		url: "about:blank",
+		backendProfileId: "build",
+		browserBinding: { authority: remoteRoute, resource, pageId: "page:selected" },
+	};
+	const f = fixture(params);
+	const respondFromFixture = mocks.invoke.getMockImplementation()!;
+	const asserted: unknown[] = [];
+	mocks.invoke.mockImplementation(async (command, args) => {
+		if (command !== "dure_backend_route_assert")
+			return respondFromFixture(command, args);
+		asserted.push(args.route);
+		return linkedRoute;
+	});
+	const pane = f.mount();
+	try {
+		await waitFor(() => expect(pane.result.current.busy).toBe(false));
+		expect(pane.result.current.error).toBeUndefined();
+		expect(pane.result.current.session?.resource).toEqual(resource);
+		// The saved route itself was good: none was selected in its place.
+		expect(asserted).toEqual([{ kind: "exact", authority: remoteRoute }]);
+		expect(f.requests("list")[0]?.route.authority).toEqual(linkedRoute);
+	} finally {
+		pane.unmount();
+	}
+});
+
 it("keeps an uncertain create on its obsolete exact route even after explicit reconnect", async () => {
 	const pending = {
 		authority: route,

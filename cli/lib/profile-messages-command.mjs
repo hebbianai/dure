@@ -93,6 +93,9 @@ const REFUSALS = {
     "password set. Nothing was changed."],
   client_link_consent_host_mismatch: () => ["profile_messages_host_mismatch",
     "That isn't the host the profile points at. Nothing was changed."],
+  client_link_consent_same_backend: (profileId) => ["profile_messages_same_backend",
+    `Messages from the backend ${profileId} reaches are on through another of its profiles. Turn them off there ` +
+    "first: dure profiles messages <ID> off. Nothing was changed."],
   client_link_profile_not_remote: (profileId) => ["profile_messages_not_remote",
     `${profileId} isn't a backend reached over SSH. Nothing was changed.`],
   client_link_profile_unavailable: (profileId) => ["profile_messages_profile_unavailable",

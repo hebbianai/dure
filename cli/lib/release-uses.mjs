@@ -20,7 +20,7 @@ import { readIntegrationFolders } from "./integration-folders.mjs";
 import {
   orchestrationIntegrationAccountFiles,
   orchestrationIntegrationFiles,
-} from "./orchestration-integration-targets.mjs";
+} from "./orchestration-integration-target.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 /** More than any settings file or record Dure reads here should hold. */

@@ -246,7 +246,10 @@ async fn stop_unreachable_source(
         .as_option()
         .is_none()
     {
-        return Err(ExactStopFailure::Unreachable.into());
+        return Err(ExactStopFailure::Unreachable(
+            "this switch recorded no conversation to continue".into(),
+        )
+        .into());
     }
     stop_unreachable(
         state,
@@ -593,8 +596,9 @@ async fn sleep_until_retry(deadline: Instant) {
 enum ExactStopFailure {
     RequestInvalid,
     Refused,
-    /// Nothing answers for the source, and its provider may still run.
-    Unreachable,
+    /// Nothing answers for the source, and this keeps the stop from going on
+    /// without it: its provider may still run, for example.
+    Unreachable(String),
     Failed(String),
 }
 
@@ -602,11 +606,10 @@ impl From<ExactStopFailure> for SourceStopFailure {
     fn from(error: ExactStopFailure) -> Self {
         match error {
             ExactStopFailure::RequestInvalid | ExactStopFailure::Refused => Self::SourceRetained,
-            ExactStopFailure::Unreachable => Self::Failed(
-                HmuxSessionInspectionFailure::DescriptorUnavailable
-                    .code()
-                    .into(),
-            ),
+            ExactStopFailure::Unreachable(reason) => Self::Failed(format!(
+                "{}: the source's Host does not answer, and {reason}",
+                HmuxSessionInspectionFailure::DescriptorUnavailable.code()
+            )),
             ExactStopFailure::Failed(code) => Self::Failed(code),
         }
     }

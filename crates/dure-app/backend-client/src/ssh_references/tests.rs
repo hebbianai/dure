@@ -91,3 +91,66 @@ fn current_user_ownership_rejects_a_foreign_uid_without_changing_credentials() {
     assert!(current_user_owns(current_uid));
     assert!(!current_user_owns(current_uid.wrapping_add(1)));
 }
+
+fn references(root: &Path) -> SshReferences {
+    write_ssh_reference_fixture(root);
+    let auth = ProfileAuth::IdentityFile {
+        reference: "credential-profile:remote-a".into(),
+    };
+    let trust = ProfileTrust::KnownHosts {
+        reference: "known-hosts-profile:remote-a".into(),
+    };
+    from_catalog(root, &auth, &trust).unwrap().unwrap()
+}
+
+/// The folder holds only names the start-time removal knows, the key file is
+/// linked by its resolved path, and the folder goes with its last holder.
+#[test]
+fn a_connections_folder_links_the_key_and_goes_with_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let real = temporary.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    // A folder on the way may be a link, as `~/.ssh` can be.
+    let root = temporary.path().join("linked");
+    std::os::unix::fs::symlink(&real, &root).unwrap();
+    let pinned = pin_with_hook(&references(&root), |_| {}).unwrap();
+    let identity = pinned.identity_file().unwrap();
+    assert_eq!(
+        std::fs::read_link(identity).unwrap(),
+        std::fs::canonicalize(real.join("identity-a")).unwrap()
+    );
+    let folder = identity.parent().unwrap().to_path_buf();
+    let mut names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [IDENTITY_NAME, KNOWN_HOSTS_NAME]);
+    for name in names
+        .iter()
+        .map(String::as_str)
+        .chain([ssh_route::ROUTE_REPORT_FILE])
+    {
+        assert!(LEFT_MATERIAL.files.contains(&name), "{name}");
+    }
+    let name = folder.file_name().unwrap().to_str().unwrap();
+    let random = name.strip_prefix(LEFT_MATERIAL.prefix).unwrap();
+    assert_eq!(random.len(), 6, "{name}");
+    drop(pinned);
+    assert!(!folder.exists());
+    assert!(real.join("identity-a").is_file());
+}
+
+#[test]
+fn a_key_changed_after_it_was_selected_is_not_linked() {
+    let root = tempfile::tempdir().unwrap();
+    let references = references(root.path());
+    let key = root.path().join("identity-a");
+    let next = root.path().join("next");
+    crate::test_support::write_owner_file(&next, b"another-material\n", false);
+    std::fs::rename(&next, &key).unwrap();
+    assert!(pin_with_hook(&references, |_| {}).is_err());
+    std::fs::rename(&key, &next).unwrap();
+    std::os::unix::fs::symlink(&next, &key).unwrap();
+    assert!(pin_with_hook(&references, |_| {}).is_err());
+}

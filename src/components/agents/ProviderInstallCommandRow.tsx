@@ -1,3 +1,4 @@
+import { KeepWhole } from "@/components/common/KeepWhole";
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
@@ -35,7 +36,7 @@ export function ProviderInstallGuidance({
 		<div className="space-y-2">
 			<SshFailure error={errorMessage(failure.cause)} className="max-w-none">
 				<p className="text-meta break-words text-destructive">
-					{errorMessage(failure.cause)}
+					<KeepWhole text={errorMessage(failure.cause)} name={hostName} />
 				</p>
 			</SshFailure>
 			{failure.guide && (
