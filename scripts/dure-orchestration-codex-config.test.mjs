@@ -10,6 +10,7 @@ import {
   inspectOrchestrationIntegrations,
   mutateOrchestrationIntegrations,
 } from "../cli/lib/orchestration-integration.mjs";
+import { assertPersonsKept } from "../cli/lib/codex-dure-server.mjs";
 import { addedServer, droppingComments, keepingComments } from "./lib/codex-config-writers.mjs";
 
 const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../cli/dure.mjs");
@@ -144,7 +145,7 @@ describe("Dure's server in a person's Codex config", () => {
     expect(Object.keys(servers())).toEqual(["before", "github", "later"]);
   }, 30_000);
 
-  it("keeps on an update what the person set for Dure's server, and takes it along when that goes", () => {
+  it("keeps on an update what the person set for Dure's server, and as comments when that goes", () => {
     const { run, read, write, servers } = person();
     run("install");
     const own = "enabled = false\n# slow machine\nstartup_timeout_sec = 60\n";
@@ -159,7 +160,85 @@ describe("Dure's server in a person's Codex config", () => {
     expect(read()).toBe(updated);
     run("uninstall");
     expect(servers()).toEqual({ before: { command: "true" } });
-    expect(read()).toBe(PERSONS);
+    expect(read()).toBe(`${PERSONS}\n# enabled = false\n# slow machine\n# startup_timeout_sec = 60\n`);
+  });
+
+  // Codex saves what it adds at the end, so a person who types there lands in
+  // whatever table Codex wrote last, such as one for a tool of Dure's.
+  it.each([
+    ["below a tool of Dure's", (content) => content.replace(END, `${ALLOWED}${END}\nmodel_reasoning_effort = "high"`)],
+    ["in Dure's own table", (content) => content.replace(END, `${END}\n# mine\nmodel_reasoning_effort = "high"`)],
+    ["between two marks", (content) => content.replace(END, `${END}\n${ALLOWED}${BEGIN}\nmodel_reasoning_effort = "high"\n${END}`)],
+  ])("keeps what the person typed %s, and the server after it", (_where, type) => {
+    for (const action of ["update", "refresh", "uninstall"]) {
+      const { run, read, write, servers, options } = person();
+      run("install");
+      write(`${type(read())}\n${addedServer("github", "my-secret")}`);
+      if (action === "refresh") expect(approvedOrchestrationIntegrationRefreshProviders(options)).toEqual(["codex"]);
+      run(action);
+      expect(servers().github).toEqual({ command: "npx", args: ["github"], env: { GITHUB_TOKEN: "my-secret" } });
+      expect(read()).toContain(addedServer("github", "my-secret"));
+      expect(read()).toContain('model_reasoning_effort = "high"');
+      expect(read().split(END)).toHaveLength(action === "uninstall" ? 1 : 2);
+      expect(servers()["dure-orchestration"] === undefined).toBe(action === "uninstall");
+    }
+  });
+
+  it("keeps the person's comment on what they allowed beside it", () => {
+    const { run, read, write } = person();
+    run("install");
+    const allowed = ALLOWED.replace("\n", "\n# I trust this one\n");
+    write(read().replace(END, `${allowed}${END}`));
+    run("update");
+    expect(block(read())).toContain(allowed);
+  });
+
+  it("writes nothing when a setting or a comment of the person's would differ", () => {
+    const dures = `${BEGIN}\n[mcp_servers.dure-orchestration]\ncommand = "dure"\n${END}\n`;
+    const twice = `${PERSONS}\n# about before\n[more]\na = 1\n`;
+    expect(assertPersonsKept(`${twice}${dures}`, twice)).toBe(twice);
+    for (const after of [
+      twice.replace('model = "m"', 'model = "n"'),
+      twice.replace('command = "true"\n', ""),
+      twice.replace("# about before\n", ""),
+      twice.replace("[more]\n", ""),
+      twice.replace("not a mark", "changed"),
+      `[more]\na = 1\n# about before\n${PERSONS.replace(/^.*model.*\n/m, "")}`,
+    ]) {
+      expect(() => assertPersonsKept(`${twice}${dures}`, after)).toThrow(/without changing your other settings/);
+    }
+  });
+
+  it("keeps a comment between Dure's own lines in front of the marks, and stays the same after that", () => {
+    const { run, read, write } = person();
+    run("install");
+    write(read().replace(/\nargs = /, "\n# my note\nargs = "));
+    run("update");
+    const updated = read();
+    expect(updated.indexOf("# my note")).toBeLessThan(updated.lastIndexOf(BEGIN));
+    run("update");
+    expect(read()).toBe(updated);
+    run("uninstall");
+    expect(read()).toBe(`${PERSONS}\n# my note\n`);
+  });
+
+  it.each([["mcp_servers = { mine = { command = \"x\" } }\n"], ["mcp_servers = {}\n"]])(
+    "doesn't add a table Codex would refuse to %j",
+    (settings) => {
+      const { run, read, keptBeside } = person({ settings });
+      expect(() => run("install")).toThrow(/config\.toml can't be changed: mcp_servers is one value there; write each server/);
+      expect(read()).toBe(settings);
+      expect(keptBeside()).toEqual([]);
+    },
+  );
+
+  it.each(["update", "uninstall"])("leaves a config that isn't UTF-8 alone on %s", (action) => {
+    const { run, config } = person();
+    run("install");
+    const bytes = Buffer.concat([Buffer.from([0x23, 0x20, 0xe9, 0x0a]), fs.readFileSync(config)]);
+    fs.writeFileSync(config, bytes);
+    expect(() => run(action)).toThrow(/config\.toml can't be changed: it is not UTF-8 text$/);
+    expect(fs.readFileSync(config).equals(bytes)).toBe(true);
   });
 
   it("gives back the very bytes after an install and an uninstall, also with Windows line ends", () => {

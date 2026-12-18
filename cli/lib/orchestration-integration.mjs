@@ -696,6 +696,10 @@ const isDureCodexEntry = (receipt) => (entry) =>
 function editCodexConfig(configPath, edit) {
   const content = readTextFile(configPath);
   try {
+    // Any other text would come back with its odd characters replaced.
+    if (content.includes("\ufffd") && !fs.readFileSync(configPath).equals(Buffer.from(content))) {
+      throw new Error("it is not UTF-8 text");
+    }
     return edit(content);
   } catch (error) {
     throw new Error(`${configPath} can't be changed: ${error.message}`);
