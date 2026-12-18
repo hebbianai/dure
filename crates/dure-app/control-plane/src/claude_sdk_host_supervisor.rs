@@ -270,7 +270,8 @@ impl ClaudeSdkHostSupervisor {
                 };
                 return Ok(lease);
             }
-            drop_gone_host(&launch_lock, &record, &published)?;
+            // What it left is in nobody's way when it can't be removed.
+            let _ = drop_gone_host(&launch_lock, &record, &published);
         }
 
         let runtime_token = random_hex::<8>()?;
@@ -461,7 +462,7 @@ impl ClaudeSdkHostSupervisor {
             if self.watches(&published) || published.live()? {
                 seen.insert(published.runtime_directory);
             } else {
-                drop_gone_host(&launch_lock, &own, &published)?;
+                let _ = drop_gone_host(&launch_lock, &own, &published);
             }
         }
         let mut predecessors = ClaudeSdkHostPredecessors::default();
@@ -636,10 +637,11 @@ fn drop_gone_host(
     cleanup_runtime_directory(&published.runtime_directory)
 }
 
-/// Whether a host that is gone ended before it should have, with nobody
-/// watching. One that ends as it should removes its own folder last
-/// (`shared-sdk-host-process.mjs`), and a supervisor that saw one end has
-/// removed it too.
+/// Whether a host that is gone was lost with nobody watching. One that can
+/// still end in order removes its own folder last
+/// (`shared-sdk-host-process.mjs`), also when a signal from outside ended it,
+/// which nobody can tell afterwards. A supervisor that saw one end has removed
+/// the folder too.
 fn was_lost(runtime_directory: &Path) -> bool {
     fs::symlink_metadata(runtime_directory).is_ok()
 }

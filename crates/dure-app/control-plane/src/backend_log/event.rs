@@ -114,7 +114,8 @@ fn source_file(path: &str) -> String {
         })
         .collect();
     let after = |folders: &[&str], then: usize| {
-        let at = names.windows(folders.len()).position(|at| at == folders)?;
+        // The last one: a person's own folders can have the same names.
+        let at = names.windows(folders.len()).rposition(|at| at == folders)?;
         names
             .get(at + folders.len() + then..)
             .filter(|rest| !rest.is_empty())
@@ -334,6 +335,10 @@ mod tests {
             (
                 "/rustc/abc/library/core/src/option.rs",
                 "library/core/src/option.rs",
+            ),
+            (
+                "/srv/registry/src/acme/jane/.cargo/registry/src/index-1/a-1.0.0/src/b.rs",
+                "a-1.0.0/src/b.rs",
             ),
             // Anywhere else, such as a build folder of its own.
             ("/home/jane/src/dure-2/target/out/gen.rs", "gen.rs"),

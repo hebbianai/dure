@@ -464,7 +464,6 @@ impl Drop for HubRun {
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.abort();
         }
-        backend_log::flush();
         if self.finished || !std::thread::panicking() {
             return;
         }

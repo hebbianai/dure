@@ -128,6 +128,16 @@ pub fn flush() {
     let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
+/// Flushes when the backend ends, however it ends: by returning, by an error
+/// or by a panic.
+pub(crate) struct FlushAtEnd;
+
+impl Drop for FlushAtEnd {
+    fn drop(&mut self) {
+        flush();
+    }
+}
+
 fn write_all(receiver: &Receiver<Message>, mut lines: Lines) {
     loop {
         let message = receiver.recv_timeout(lines.next_due(Instant::now()));

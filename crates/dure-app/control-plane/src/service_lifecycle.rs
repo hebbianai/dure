@@ -414,6 +414,7 @@ pub async fn serve(options: ServeOptions, launch: HubLaunch) -> Result<(), Contr
     // Before anything else, so that a crash while preparing leaves its line.
     // The very first start has no folder for it yet.
     let logging = crate::backend_log::install(&backend_root);
+    let _flush_at_end = crate::backend_log::FlushAtEnd;
     let prepared = prepare_with_agent_conversation_runtimes(
         options,
         Arc::new(agent_conversation_api::AgentConversationRuntimeRegistry::default()),
