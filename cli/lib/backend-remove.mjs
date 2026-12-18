@@ -9,6 +9,7 @@
 // could lose without being told is then a refusal, never a gap in the list.
 
 import { backendProfileAddErrorReport, withPinnedProfileHost } from "./backend-profile-add.mjs";
+import { hostText } from "./backend-install-host.mjs";
 import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "./backend-remove-host.mjs";
 import { loadBackendProfiles, reachesSshDestination } from "./backend-profiles.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
@@ -27,7 +28,8 @@ const PHONE_HUB_CAPABILITY = "phone_hub.v1";
 const MESSAGES = Object.freeze({
   backend_remove_ssh_failed:
     "that server can't be reached, so nothing there can be removed. Its backend and agents keep running",
-  backend_remove_host_unreadable: "what Dure has on that server couldn't be read whole. Try again",
+  backend_remove_host_unreadable:
+    "what Dure has on that server couldn't be read whole, so nothing can be planned. Try again",
   backend_remove_host_unsupported: "only a Linux server's backend can be removed this way",
   backend_remove_nothing_there: "there is no Dure backend on that server any more",
   backend_remove_app_installed:
@@ -36,9 +38,9 @@ const MESSAGES = Object.freeze({
     "another backend runs there than the one this profile pins. Pin it again with dure backend repin, then look again",
   backend_remove_backend_silent:
     "its backend doesn't answer, so the agents it runs can't be listed",
-  backend_remove_unknown: "it can't be told what would stop there",
+  backend_remove_unknown: "some of what is there couldn't be read, so it can't be told what would stop or go",
   backend_remove_team_hosted: "that backend hosts a team, whose members would lose it",
-  backend_remove_agents_running: "agents are running there. Stop them first",
+  backend_remove_agents_running: "agents are running there, or may be. Stop them first",
 });
 
 class BackendRemoveError extends Error {
@@ -59,7 +61,16 @@ async function readFacts(host) {
     maxResponseBytes: MAX_FACTS_BYTES,
   });
   if (exchange?.kind !== "success") {
-    throw new BackendRemoveError("backend_remove_ssh_failed", { detail: describeSshFailure(exchange) });
+    // ssh ends with 255 when it got no connection. A script that took too long
+    // or wrote too much ran on a server it did reach.
+    const reached =
+      exchange?.kind === "timeout" ||
+      exchange?.kind === "output_limit" ||
+      (exchange?.kind === "nonzero" && exchange.code !== 255);
+    throw new BackendRemoveError(
+      reached ? "backend_remove_host_unreadable" : "backend_remove_ssh_failed",
+      { detail: describeSshFailure(exchange) },
+    );
   }
   const facts = parseRemoveFacts(exchange.stdout);
   if (facts === null) throw new BackendRemoveError("backend_remove_host_unreadable");
@@ -69,26 +80,31 @@ async function readFacts(host) {
 /** The code the backend refused with, or the transport's own. */
 const codeOf = (error) => error?.details?.code ?? error?.code;
 
-/** Whether the backend this profile pins answers now. */
-async function backendState(host) {
+/** Whether the backend this profile pins answers now, and then the profile as
+ * it stands: with the capabilities the backend declares now, not those it had
+ * when it was pinned, so that nothing it does goes unasked. */
+async function askedBackend(host) {
   try {
-    await host.request(host.profile, { operation: "backend.ping", body: { schemaVersion: 1 } }, {
-      deadlineMs: REQUEST_DEADLINE_MS,
-    });
-    return "answers";
+    const { backend } = await host.request(
+      host.profile,
+      { operation: "backend.ping", body: { schemaVersion: 1 } },
+      { deadlineMs: REQUEST_DEADLINE_MS },
+    );
+    const expected = { ...host.profile.expected, capabilities: backend.capabilities };
+    return { state: "answers", profile: { ...host.profile, expected } };
   } catch (error) {
-    return codeOf(error) === "backend_transport_generation_mismatch" ? "replaced" : "silent";
+    return { state: codeOf(error) === "backend_transport_generation_mismatch" ? "replaced" : "silent" };
   }
 }
 
 /** The agents running there, terminal and Chat, whichever computer started
  * them, over every page of the listing; null when one could be missing from
  * it. One whose state can't be told counts as running. */
-async function runningAgents(host) {
+async function runningAgents({ profile, request: requestBackend }) {
   const report = await collectFilteredSessionQuery(
     {
-      backend: { profile: host.profile },
-      requestBackend: (_profile, request, options) => host.request(host.profile, request, options),
+      backend: { profile },
+      requestBackend,
       deadlineMs: REQUEST_DEADLINE_MS,
     },
     ({ liveness }) => liveness.state !== "exited",
@@ -97,33 +113,33 @@ async function runningAgents(host) {
   return report.sessions
     .filter(({ provider }) => provider.id !== "local-shell")
     .map((session) => ({
-      sessionId: session.sessionId,
-      provider: session.provider.id,
-      name: session.clientProjection?.agents?.[0]?.name ?? null,
-      cwd: session.cwd ?? null,
+      sessionId: shown(session.sessionId),
+      provider: shown(session.provider.id),
+      cwd: session.cwd ? shown(session.cwd) : null,
+      stateKnown: session.liveness.state === "alive",
     }));
 }
 
 /** The schedules that would no longer run; null when they can't be read. */
-async function activeSchedules(host) {
+async function activeSchedules({ profile, request: requestBackend }) {
   const report = await collectScheduleCommand({
     action: "list",
-    backend: { profile: host.profile },
-    requestBackend: (_profile, request, options) => host.request(host.profile, request, options),
+    backend: { profile },
+    requestBackend,
     deadlineMs: REQUEST_DEADLINE_MS,
   });
   if (!Array.isArray(report.schedules) || report.complete !== true) return null;
-  return report.schedules.filter(({ enabled }) => enabled).map(({ scheduleId }) => scheduleId);
+  return report.schedules.filter(({ enabled }) => enabled).map(({ scheduleId }) => shown(scheduleId));
 }
 
 /** `key`'s list from the phone hub's `operation`, as `pick` reads each entry:
  * empty where the backend has no hub, or one that was never set up, and null
  * when it can't be read. */
-async function hubList(host, operation, key, pick) {
-  if (!host.profile.expected.capabilities.includes(PHONE_HUB_CAPABILITY)) return [];
+async function hubList({ profile, request }, operation, key, pick) {
+  if (!profile.expected.capabilities.includes(PHONE_HUB_CAPABILITY)) return [];
   try {
-    const { result } = await host.request(
-      host.profile,
+    const { result } = await request(
+      profile,
       { operation, body: { schemaVersion: 1 }, requiredCapabilities: [PHONE_HUB_CAPABILITY] },
       { deadlineMs: REQUEST_DEADLINE_MS },
     );
@@ -134,15 +150,17 @@ async function hubList(host, operation, key, pick) {
   }
 }
 
-const named = (value) => (typeof value === "string" && value ? value : "unnamed");
+/** A name from the server as a terminal may print it: on one line, without
+ * control characters. */
+const shown = (value) => hostText(value) || "unnamed";
 
 /** What stops with the backend, each list null when it can't be read. */
-async function whatStops(host) {
+async function whatStops(backend) {
   const [agents, schedules, phones, teams] = await Promise.all([
-    runningAgents(host),
-    activeSchedules(host),
-    hubList(host, "phone_hub.devices", "devices", ({ label }) => named(label)),
-    hubList(host, "phone_hub.team_list", "organizations", ({ name }) => named(name)),
+    runningAgents(backend),
+    activeSchedules(backend),
+    hubList(backend, "phone_hub.devices", "devices", (device) => shown(device?.label)),
+    hubList(backend, "phone_hub.team_list", "organizations", (team) => shown(team?.name)),
   ]);
   return { agents, schedules, phones, teams };
 }
@@ -154,13 +172,14 @@ function refusalOf(facts, backend, stops) {
     return refusal("backend_remove_host_unsupported", facts.system ?? "an unknown system");
   }
   if (facts.app) return refusal("backend_remove_app_installed");
+  if (facts.unread.length > 0) return refusal("backend_remove_unknown", facts.unread.join(", "));
   if (facts.releases.length === 0 && facts.commands.length === 0 && !facts.service) {
     return refusal("backend_remove_nothing_there");
   }
   if (backend === "replaced") return refusal("backend_remove_other_backend");
   if (backend === "silent") return refusal("backend_remove_backend_silent");
-  const unread = Object.keys(stops).filter((kind) => stops[kind] === null);
-  if (unread.length > 0) return refusal("backend_remove_unknown", `unread: ${unread.join(", ")}`);
+  const unlisted = Object.keys(stops).filter((kind) => stops[kind] === null);
+  if (unlisted.length > 0) return refusal("backend_remove_unknown", `not listed: ${unlisted.join(", ")}`);
   if (stops.teams.length > 0) return refusal("backend_remove_team_hosted", stops.teams.join(", "));
   if (stops.agents.length > 0) return refusal("backend_remove_agents_running");
   return null;
@@ -183,10 +202,10 @@ function profilesHere(profile, environment) {
 export function planBackendRemoval({ profileId }, { environment = process.env, ...given } = {}) {
   return withPinnedProfileHost({ profileId }, { environment, ...given }, async (host) => {
     const facts = await readFacts(host);
-    const backend = await backendState(host);
+    const { state: backend, profile } = await askedBackend(host);
     const stops =
       backend === "answers"
-        ? await whatStops(host)
+        ? await whatStops({ profile, request: host.request })
         : { agents: null, schedules: null, phones: null, teams: null };
     return {
       schemaVersion: 1,
@@ -203,13 +222,16 @@ export function planBackendRemoval({ profileId }, { environment = process.env, .
         commands: facts.commands,
         service: facts.service,
         providerSettings: facts.settings,
+        providerFolders: facts.folders,
       },
       keeps: {
         data: facts.data && { path: `${facts.home}/.dure`, bytes: facts.data.bytes },
         otherCommands: facts.otherCommands,
         unknownReleases: facts.unknownReleases,
         serviceDropIn: facts.serviceDropIn,
+        skills: facts.skills,
       },
+      unread: facts.unread,
       here: { profiles: profilesHere(host.profile, environment) },
     };
   });
@@ -233,8 +255,9 @@ const counted = (list, one, many, label = (item) => item) =>
   `${list.length} ${list.length === 1 ? one : many}: ${list.map(label).join(", ")}`;
 
 /** An agent as a person knows it: a server's listing has no names, so by what
- * it runs and where. */
-const agentLabel = ({ name, provider, cwd }) => name ?? `${provider} in ${cwd ?? "an unknown folder"}`;
+ * it runs and where, or by its session when the listing has no folder for it. */
+const agentLabel = ({ sessionId, provider, cwd, stateKnown }) =>
+  `${provider} ${cwd ? `in ${cwd}` : `session ${sessionId}`}${stateKnown ? "" : " (may have ended)"}`;
 
 function stopLines({ agents, schedules, phones }) {
   return [
@@ -271,10 +294,13 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(removes.chatRuntime
         ? [`the Claude chat runtime (${megabytes(removes.chatRuntime.bytes)}); a later install downloads it again`]
         : []),
-      ...(removes.commands.length > 0 ? [`the commands ${removes.commands.join(", ")}`] : []),
+      ...(removes.commands.length > 0 ? [`the ${removes.commands.length === 1 ? "command" : "commands"} ${removes.commands.join(", ")}`] : []),
       ...(removes.service ? ["the dure-backend service, which starts it when the server starts"] : []),
       ...(removes.providerSettings.length > 0
         ? [`Dure's own entries in ${removes.providerSettings.join(", ")}`]
+        : []),
+      ...(removes.providerFolders.length > 0
+        ? [`Dure's own folders ${removes.providerFolders.join(", ")}`]
         : []),
     ]),
     ...section("Stays on the server:", [
@@ -293,6 +319,11 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
         ? [`folders among the releases that Dure doesn't know: ${keeps.unknownReleases.join(", ")}`]
         : []),
       ...(keeps.serviceDropIn ? ["your own changes to the dure-backend service"] : []),
+      ...(keeps.skills
+        ? ["skills put there with dure skills install; dure skills remove takes each out, while the command is there"]
+        : []),
+      "Dure's entries in a project's own settings, which this can't look for: where you ran dure integration " +
+        "install without --global, run dure integration uninstall first",
     ]),
     ...section("Removed from this computer:", [
       `backend ${here.profiles.length === 1 ? "profile" : "profiles"} ${here.profiles.join(", ")}, with the ` +

@@ -1,61 +1,111 @@
 // What `dure backend remove` reads on the host, and how it reads the answers.
-// The script is fixed text and changes nothing there. What the host prints is
-// data: names are shown, never used as a path or a command.
+// The script is fixed text and changes nothing there. Where Dure writes comes
+// from the modules that write it, so a file one of them adds is read here too.
+// What the host prints is data: names are shown, never used as a path or a
+// command. Whatever is there and can't be read is an `unread` answer with its
+// path, so that a gap is never mistaken for nothing.
 
-import { hostText } from "./backend-install-host.mjs";
+import { SERVICE, SERVICE_FOLDER } from "./backend-boot-service.mjs";
+import { COMMAND_FOLDER, GLOBAL_COMMANDS, hostText, INSTALL_ROOT } from "./backend-install-host.mjs";
+import { globalIntegrationPaths } from "./orchestration-integration-target.mjs";
+import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { RETIRED_CHECKPOINT_HOOK } from "./retired-hooks.mjs";
 
-/** What a name in a list may hold. Another one is counted, not printed: a
- * line break in it would read as a line of the script's own. */
+/** What a name in a list may hold. Another one is told of, not printed: a line
+ * break in it would read as a line of the script's own. */
 const ODD_NAME = "*[!A-Za-z0-9._+@-]*";
 
-/** The global commands `dure install --global` links into its own folder. */
-const COMMANDS = "dure dure-control-plane hebbian-ade hebbian-ide";
+const INTEGRATIONS = globalIntegrationPaths();
+/** The provider settings files that can hold Dure's entries, in the home. */
+const SETTINGS = [...new Set(INTEGRATIONS.flatMap(({ settings }) => settings))];
+/** The same files in an account's own folder, which holds them by name. */
+const ACCOUNT_SETTINGS = [...new Set(SETTINGS.map((path) => path.split("/").at(-1)))];
+/** The folders in providers' homes that hold only Dure's files. */
+const FOLDERS = [...INTEGRATIONS.flatMap(({ folders }) => folders), ...LIFECYCLE_EXTENSION_LOCATIONS];
 
-/** Read-only facts as `key=value` lines. A key can come more than once.
- * `settings` names each provider settings file that mentions Dure's program
- * files or its inbox tools, which `dure integration` writes there, each
- * account's own copy included. */
+/** Read-only facts as `key=value` lines; a key can come more than once. `root`
+ * is the program files' folder behind any link, which the installer's own
+ * links name. A settings file counts when it mentions that folder, Dure's
+ * inbox tools or a hook an older CLI added. `closed` says that a folder, or
+ * one on the way to it, is there and can't be read. */
 export const HOST_REMOVE_FACTS_SCRIPT = `# dure-backend-remove facts
-root="$HOME/.local/share/hebbian-ide-cli"
-units="$HOME/.config/systemd/user"
-kib() { du -sk "$1" 2>/dev/null | awk 'NR == 1 { print $1 }'; }
+listed="${INSTALL_ROOT}"
+root=$(cd "$listed" 2>/dev/null && pwd -P) || root=
+real=\${root:-$listed}
+unread() { echo "unread=$1"; }
+present() { [ -e "$1" ] || [ -L "$1" ]; }
+folder() { [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; }
+closed() {
+  [ "$1" = "$HOME" ] && { ! folder "$HOME"; return; }
+  way=$HOME
+  rest=\${1#"$HOME"/}
+  while :; do
+    way="$way/\${rest%%/*}"
+    present "$way" && ! folder "$way" && return 0
+    case "$rest" in */*) rest=\${rest#*/};; *) return 1;; esac
+  done
+}
+kib() { size=$(du -sk "$1/." 2>/dev/null) && echo "\${size%%[!0-9]*}"; }
 printf 'system=%s\\n' "$(uname -s)"
 printf 'home=%s\\n' "$HOME"
-for entry in "$root"/versions/*; do
-  [ -e "$entry" ] || [ -L "$entry" ] || continue
-  name=\${entry##*/}
-  case "$name" in ${ODD_NAME}) echo unknownRelease=unnamed; continue;; esac
-  if [ -d "$entry" ] && [ ! -L "$entry" ] && [ -O "$entry" ] && [ -f "$entry/bin/dure.mjs" ]; then
-    printf 'release=%s %s\\n' "$(kib "$entry")" "$name"
-  else
-    printf 'unknownRelease=%s\\n' "$name"
-  fi
-done
-for name in ${COMMANDS}; do
-  path="$HOME/.local/bin/$name"
+closed "$HOME" && unread "~"
+if closed "$listed" || closed "$listed/versions" || [ -L "$listed/versions" ]; then
+  unread "${INSTALL_ROOT.replace("$HOME", "~")}"
+else
+  for entry in "$listed"/versions/*; do
+    present "$entry" || continue
+    name=\${entry##*/}
+    case "$name" in ${ODD_NAME}) echo unknownRelease=unnamed; continue;; esac
+    if folder "$entry" && [ ! -L "$entry" ] && [ -O "$entry" ] && [ -f "$entry/bin/dure.mjs" ]; then
+      printf 'release=%s %s\\n' "$(kib "$entry")" "$name"
+    else
+      printf 'unknownRelease=%s\\n' "$name"
+    fi
+  done
+fi
+closed "${COMMAND_FOLDER}" && unread "${COMMAND_FOLDER.replace("$HOME", "~")}"
+for name in ${GLOBAL_COMMANDS.join(" ")}; do
+  path="${COMMAND_FOLDER}/$name"
   if [ -L "$path" ]; then
-    case "$(readlink "$path")" in "$root"/*) echo "command=$name";; *) echo "otherCommand=$name";; esac
+    case "$(readlink "$path")" in
+      "$listed"/*|"$real"/*) echo "command=$name";;
+      *) echo "otherCommand=$name";;
+    esac
   elif [ -e "$path" ]; then
     echo "otherCommand=$name"
   fi
 done
-[ -f "$units/dure-backend.service" ] && echo service=present
-[ -d "$units/dure-backend.service.d" ] && echo serviceDropIn=present
-[ -d "$HOME/.dure/runtimes" ] && printf 'chatRuntimeKiB=%s\\n' "$(kib "$HOME/.dure/runtimes")"
-[ -d "$HOME/.dure" ] && printf 'dataKiB=%s\\n' "$(kib "$HOME/.dure")"
-[ -d "\${XDG_DATA_HOME:-$HOME/.local/share}/io.hebbian.ade" ] && echo app=present
+closed "${SERVICE_FOLDER}" && unread "${SERVICE_FOLDER.replace("$HOME", "~")}"
+present "${SERVICE_FOLDER}/${SERVICE}" && echo service=present
+present "${SERVICE_FOLDER}/${SERVICE}.d" && echo serviceDropIn=present
+closed "$HOME/.dure" && unread "~/.dure"
+folder "$HOME/.dure/runtimes" && printf 'chatRuntimeKiB=%s\\n' "$(kib "$HOME/.dure/runtimes")"
+folder "$HOME/.dure" && printf 'dataKiB=%s\\n' "$(kib "$HOME/.dure")"
+present "$HOME/.dure/skills/receipts" && echo skills=present
+closed "$HOME/.local/share" && unread "~/.local/share"
+if [ -n "\${XDG_DATA_HOME:-}" ] && present "$XDG_DATA_HOME" && ! folder "$XDG_DATA_HOME"; then
+  unread XDG_DATA_HOME
+fi
+for data in "$HOME/.local/share" "\${XDG_DATA_HOME:-}"; do
+  [ -n "$data" ] && present "$data/io.hebbian.ade" && echo app=present
+done
 mentions() {
-  [ -f "$1" ] && grep -qF -e "$root/" -e dure-orchestration "$1" 2>/dev/null && printf 'settings=%s\\n' "$2"
+  if closed "\${1%/*}"; then unread "$2"; return; fi
+  present "$1" || return 0
+  if [ ! -f "$1" ] || [ ! -r "$1" ]; then unread "$2"; return; fi
+  grep -qF -e "$listed/" -e "$real/" -e dure-orchestration -e /dure/orchestration/ -e "${RETIRED_CHECKPOINT_HOOK}" "$1" 2>/dev/null
+  case $? in 0) printf 'settings=%s\\n' "$2";; 1) ;; *) unread "$2";; esac
 }
-mentions "$HOME/.claude.json" "~/.claude.json"
-mentions "$HOME/.claude/settings.json" "~/.claude/settings.json"
-mentions "$HOME/.codex/config.toml" "~/.codex/config.toml"
+for file in ${SETTINGS.join(" ")}; do mentions "$HOME/$file" "~/$file"; done
+closed "$HOME/.dure/accounts" && unread "~/.dure/accounts"
 for account in "$HOME"/.dure/accounts/*; do
+  [ -d "$account" ] || continue
   name=\${account##*/}
-  case "$name" in ${ODD_NAME}) [ -d "$account" ] && echo unreadSettings=unnamed; continue;; esac
-  for file in .claude.json settings.json config.toml; do
-    mentions "$account/$file" "~/.dure/accounts/$name/$file"
-  done
+  case "$name" in ${ODD_NAME}) unread "an account in ~/.dure/accounts with an unusual name"; continue;; esac
+  for file in ${ACCOUNT_SETTINGS.join(" ")}; do mentions "$account/$file" "~/.dure/accounts/$name/$file"; done
+done
+for path in ${FOLDERS.join(" ")}; do
+  if closed "$HOME/\${path%/*}"; then unread "~/\${path%/*}"; elif present "$HOME/$path"; then echo "folder=~/$path"; fi
 done
 echo read=all
 `;
@@ -66,7 +116,7 @@ const bytesOf = (kib) => (KIB.test(kib ?? "") ? Number(kib) * 1024 : null);
 /**
  * The script's answers, or null when it was cut short: what is missing then
  * can't be told from what isn't there. Sizes are bytes, or null where the host
- * didn't say.
+ * didn't say. `unread` names each path that is there and couldn't be read.
  */
 export function parseRemoveFacts(stdout) {
   const values = new Map();
@@ -84,11 +134,10 @@ export function parseRemoveFacts(stdout) {
   return {
     system: one("system"),
     home: one("home"),
+    // A size the host couldn't give leaves the name alone on its line.
     releases: all("release").map((value) => {
-      const [kib, ...name] = value.split(" ");
-      return name.length === 0
-        ? { name: kib, bytes: null }
-        : { name: name.join(" "), bytes: bytesOf(kib) };
+      const [first, name] = value.split(" ");
+      return name === undefined ? { name: first, bytes: null } : { name, bytes: bytesOf(first) };
     }),
     unknownReleases: all("unknownRelease"),
     commands: all("command"),
@@ -102,7 +151,9 @@ export function parseRemoveFacts(stdout) {
         ? null
         : { bytes: dataBytes === null ? null : Math.max(0, dataBytes - (chatRuntimeBytes ?? 0)) },
     settings: all("settings"),
-    unreadSettings: all("unreadSettings").length > 0,
+    folders: all("folder"),
+    skills: one("skills") === "present",
     app: one("app") === "present",
+    unread: [...new Set(all("unread"))],
   };
 }

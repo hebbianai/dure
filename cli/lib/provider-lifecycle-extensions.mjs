@@ -20,6 +20,11 @@ const LIFECYCLE_EXTENSIONS = Object.freeze(["dure-lifecycle-v2", "dure-inbox-v1"
     providerRemoveCommand: `agy plugin uninstall ${name}`,
   })));
 
+/** Where each extension lies, relative to the person's home. */
+export const LIFECYCLE_EXTENSION_LOCATIONS = Object.freeze(
+  LIFECYCLE_EXTENSIONS.map(({ location }) => location.join("/")),
+);
+
 /** Whether `location` is `kind`; one Dure cannot read counts as absent, so a
  * provider home in an odd state never stops the doctor. */
 function exists(location, kind) {

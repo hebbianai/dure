@@ -1,12 +1,15 @@
 import { spawnSync } from "node:child_process";
 import {
-  mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { HOST_REMOVE_FACTS_SCRIPT, parseRemoveFacts } from "../cli/lib/backend-remove-host.mjs";
 import { formatBackendRemovalPlan, planBackendRemoval } from "../cli/lib/backend-remove.mjs";
+import { mutateOrchestrationIntegrations } from "../cli/lib/orchestration-integration.mjs";
 import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
@@ -55,10 +58,11 @@ function serverHome() {
   return { home, file };
 }
 
-const readHome = (home) =>
+const readHome = (home, environment = {}) =>
   spawnSync("/bin/sh", ["-s"], {
-    input: HOST_REMOVE_FACTS_SCRIPT, env: { HOME: home, PATH: process.env.PATH },
+    input: HOST_REMOVE_FACTS_SCRIPT, env: { HOME: home, PATH: process.env.PATH, ...environment },
   });
+const factsOf = (home, environment) => parseRemoveFacts(readHome(home, environment).stdout);
 
 describe("what dure backend remove reads on the server", () => {
   it("finds what the install put there, names what it doesn't know, and changes nothing", () => {
@@ -76,7 +80,9 @@ describe("what dure backend remove reads on the server", () => {
       service: true,
       serviceDropIn: true,
       settings: ["~/.claude.json", "~/.dure/accounts/work/.claude.json"],
-      unreadSettings: false,
+      folders: [],
+      skills: false,
+      unread: [],
       app: false,
     });
     expect(facts.releases[0].bytes).toBeGreaterThan(0);
@@ -93,6 +99,101 @@ describe("what dure backend remove reads on the server", () => {
     });
     mkdirSync(join(home, ".local/share/io.hebbian.ade"), { recursive: true });
     expect(parseRemoveFacts(readHome(home).stdout).app).toBe(true);
+  });
+
+  it("finds every file the real integration installer writes", () => {
+    const { home } = serverHome();
+    rmSync(join(home, ".claude.json"));
+    const files = () => readdirSync(home, { recursive: true }).map(String)
+      .filter((name) => statSync(join(home, name)).isFile());
+    const before = new Map(files().map((name) => [name, readFileSync(join(home, name), "utf8")]));
+    mutateOrchestrationIntegrations({
+      action: "install", global: true, approval: true, homeDirectory: home, workspaceRoot: home,
+      cliScriptPath: fileURLToPath(new URL("../cli/dure.mjs", import.meta.url)),
+      channel: "stable", transportRef: "direct-outbound",
+    });
+    const written = files().filter((name) =>
+      readFileSync(join(home, name), "utf8") !== before.get(name) && !name.startsWith(".dure/"));
+
+    const { settings, folders, unread } = factsOf(home);
+
+    expect(unread).toEqual([]);
+    expect(written).toEqual(expect.arrayContaining([
+      ".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json",
+    ]));
+    const named = [...settings, ...folders].map((name) => name.slice(2));
+    expect(written.filter((name) => !named.some((path) => name === path || name.startsWith(`${path}/`)))).toEqual([]);
+  });
+
+  it("finds an agy plugin, an account's copied hooks and the hook an older CLI added", () => {
+    const { home, file } = serverHome();
+    file(".gemini/config/plugins/dure-orchestration-v1/plugin.json", "{}");
+    file(".dure/accounts/work/hooks.json", `{"command":"${home}/.codex/dure/orchestration/hook.mjs"}`);
+    file(".claude/settings.json", '{"command":"dure checkpoint --hook-json"}');
+    const facts = factsOf(home);
+    expect(facts.folders).toEqual(["~/.gemini/config/plugins/dure-orchestration-v1"]);
+    expect(facts.settings).toEqual(expect.arrayContaining([
+      "~/.claude/settings.json", "~/.dure/accounts/work/hooks.json",
+    ]));
+  });
+
+  // A file's mode stops nobody who runs as root.
+  it.skipIf(process.getuid?.() === 0).each([
+    ["a settings file", ".claude.json", "~/.claude.json"],
+    ["an account's settings file", ".dure/accounts/work/.claude.json", "~/.dure/accounts/work/.claude.json"],
+    ["the accounts", ".dure/accounts", "~/.dure/accounts"],
+    ["the releases", ".local/share/hebbian-ide-cli/versions", "~/.local/share/hebbian-ide-cli"],
+    ["a folder above the releases", ".local/share", "~/.local/share"],
+    ["a provider's home", ".codex", "~/.codex/config.toml"],
+  ])("says that %s can't be read", (_what, path, unread) => {
+    const { home } = serverHome();
+    chmodSync(join(home, path), 0);
+    try {
+      expect(factsOf(home).unread).toContain(unread);
+    } finally {
+      chmodSync(join(home, path), 0o700);
+    }
+  });
+
+  it("says that an account with an unusual name wasn't read, and passes over a file beside the accounts", () => {
+    const { home, file } = serverHome();
+    file(".dure/accounts/index.json", "{}");
+    expect(factsOf(home).unread).toEqual([]);
+    file(".dure/accounts/my work/.claude.json", '{"mcpServers":{"dure-orchestration":{}}}');
+    expect(factsOf(home).unread).toEqual(["an account in ~/.dure/accounts with an unusual name"]);
+  });
+
+  it("knows the install's own commands and settings in a home behind a link", () => {
+    const { home, file } = serverHome();
+    const linked = join(temporary("dure-remove-link-"), "home");
+    symlinkSync(home, linked);
+    const real = realpathSync(join(home, ".local/share/hebbian-ide-cli"));
+    rmSync(join(home, ".local/bin/dure"));
+    symlinkSync(join(real, "launcher/dure.mjs"), join(home, ".local/bin/dure"));
+    file(".claude.json", `{"command":"${real}/current/bin/node"}`);
+    const facts = factsOf(linked);
+    expect(facts.commands).toEqual(["dure"]);
+    expect(facts.otherCommands).toEqual(["hebbian-ide"]);
+    expect(facts.settings).toContain("~/.claude.json");
+  });
+
+  it("finds the app's folder in both places it can be", () => {
+    const { home } = serverHome();
+    const data = temporary("dure-remove-data-");
+    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe(false);
+    mkdirSync(join(data, "io.hebbian.ade"));
+    expect(factsOf(home, { XDG_DATA_HOME: data }).app).toBe(true);
+    mkdirSync(join(home, ".local/share/io.hebbian.ade"));
+    expect(factsOf(home, { XDG_DATA_HOME: temporary("dure-remove-data-") }).app).toBe(true);
+  });
+
+  it("measures a ~/.dure that is a link to another disk", () => {
+    const { home } = serverHome();
+    const disk = temporary("dure-remove-disk-");
+    writeFileSync(join(disk, "store"), Buffer.alloc(3 * 1024 * 1024, 1));
+    rmSync(join(home, ".dure"), { recursive: true });
+    symlinkSync(disk, join(home, ".dure"));
+    expect(factsOf(home).data.bytes).toBeGreaterThanOrEqual(3 * 1024 * 1024);
   });
 
   it("lets no name on the server pass for a line of its own", () => {
@@ -116,16 +217,19 @@ const FACTS = [
 
 const success = (stdout) => ({ kind: "success", stdout: Buffer.from(stdout) });
 
+const CAPABILITIES = [
+  "backend.transport.ssh_gateway", "phone_hub.v1", "schedule.list", "sessions.list", "sessions.list.pagination_v1",
+];
+
 /** A computer whose profiles `build` and `build-2` reach one server, and that
  * server: `facts` as its script answers, `answers` by operation. */
-function computer({ facts = FACTS, answers = {}, reachable = true, generation = GENERATION } = {}) {
+function computer({ facts = FACTS, answers = {}, ssh = null, generation = GENERATION, pinned = null } = {}) {
   const root = temporary("dure-remove-computer-");
   const knownHosts = join(root, "known_hosts");
   writeFileSync(knownHosts, "build.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIpinned\n", { mode: 0o600 });
   const profile = (id, overrides = {}) => sshBackendProfile({
     id, host: "build.example.test", backendId: "dure-local", generation: GENERATION,
-    capabilities: ["backend.transport.ssh_gateway", "phone_hub.v1", "schedule.list", "sessions.list",
-      "sessions.list.pagination_v1"], ...overrides,
+    capabilities: pinned ?? CAPABILITIES, ...overrides,
   });
   const catalog = {
     schemaVersion: 1, kind: "dure.backend_profiles",
@@ -142,7 +246,7 @@ function computer({ facts = FACTS, answers = {}, reachable = true, generation = 
   }), { mode: 0o600 });
   const asked = [];
   const sshExchange = async (argv, input) => {
-    if (!reachable) return { kind: "exit", code: 255, stdout: Buffer.alloc(0), stderr: Buffer.from("no route to host") };
+    if (ssh) return ssh;
     if (argv.at(-1) === "/bin/sh -s") {
       expect(input.toString("utf8")).toBe(HOST_REMOVE_FACTS_SCRIPT);
       return success(facts);
@@ -164,7 +268,7 @@ function computer({ facts = FACTS, answers = {}, reachable = true, generation = 
       kind: refused ? "dure.backend.error" : "dure.backend.response",
       backend: {
         id: "dure-local", generation, protocol: { major: 1, minor: 0 }, observedAtMs: Date.now(),
-        capabilities: profile("build").expected.capabilities,
+        capabilities: CAPABILITIES,
       },
       ...(refused ? { error: { code: refused, message: "refused" } } : { result: answer }),
     }));
@@ -206,6 +310,11 @@ describe("the plan for removing a backend", () => {
   it.each([
     ["a Mac", { facts: FACTS.replace("system=Linux", "system=Darwin") }, "backend_remove_host_unsupported"],
     ["the app used there", { facts: FACTS.replace("read=all", "app=present\nread=all") }, "backend_remove_app_installed"],
+    ["settings it couldn't read", { facts: FACTS.replace("read=all", "unread=~/.codex/hooks.json\nread=all") },
+      "backend_remove_unknown"],
+    ["releases it couldn't read",
+      { facts: "system=Linux\nhome=/home/dure\nunread=~/.local/share/hebbian-ide-cli\nread=all\n" },
+      "backend_remove_unknown"],
     ["nothing there any more", { facts: "system=Linux\nhome=/home/dure\nread=all\n" }, "backend_remove_nothing_there"],
     ["another backend", { generation: `local-v1-${"b".repeat(32)}` }, "backend_remove_other_backend"],
     ["a backend that fails to answer", { answers: { "backend.ping": { refused: "backend_recovering" } } },
@@ -258,8 +367,57 @@ describe("the plan for removing a backend", () => {
     expect(report.refusal).toBeNull();
   });
 
+  it("names what it couldn't read", async () => {
+    const facts = FACTS.replace("read=all", "unread=~/.codex/hooks.json\nread=all");
+    expect((await computer({ facts }).plan()).refusal.message).toContain("(~/.codex/hooks.json)");
+  });
+
+  it("asks for what the backend does now, not only for what it did when it was pinned", async () => {
+    const report = await computer({
+      pinned: CAPABILITIES.filter((capability) => capability !== "phone_hub.v1"),
+      answers: { "phone_hub.team_list": { schemaVersion: 1, organizations: [{ name: "Labs" }] } },
+    }).plan();
+    expect(report.stops.teams).toEqual(["Labs"]);
+    expect(report.refusal.code).toBe("backend_remove_team_hosted");
+  });
+
+  it("prints a name from the backend on its own line, without control characters", async () => {
+    const label = "Pixel\u001b[2J\nIt can be removed now";
+    const report = await computer({
+      answers: {
+        "phone_hub.devices": { schemaVersion: 1, devices: [{ label }] },
+        "phone_hub.team_list": { schemaVersion: 1, organizations: [{ name: label }] },
+      },
+    }).plan();
+    const text = formatBackendRemovalPlan(report);
+    expect(text).not.toContain("\u001b");
+    expect(text.split("\n")).not.toContain("It can be removed now");
+    expect(text).toContain("1 paired phone: Pixel [2J It can be removed now");
+  });
+
+  it("says when an agent may have ended already", async () => {
+    const report = await computer({
+      answers: {
+        "sessions.list": {
+          schemaVersion: 1, complete: true,
+          sessions: [hmuxSession(1, { provider_id: "claude", health: "stale_transport" })],
+        },
+      },
+    }).plan();
+    expect(report.refusal.code).toBe("backend_remove_agents_running");
+    expect(formatBackendRemovalPlan(report)).toMatch(/1 agent: claude session \S+ \(may have ended\)/);
+  });
+
+  it.each([
+    ["took too long", { kind: "timeout" }],
+    ["wrote too much", { kind: "output_limit" }],
+    ["failed there", { kind: "nonzero", code: 1 }],
+  ])("doesn't call a server unreachable whose script %s", async (_what, ssh) => {
+    await expect(computer({ ssh }).plan()).rejects.toMatchObject({ code: "backend_remove_host_unreadable" });
+  });
+
   it("says a server it can't reach keeps its backend and agents", async () => {
-    await expect(computer({ reachable: false }).plan()).rejects.toMatchObject({
+    await expect(computer({ ssh: { kind: "nonzero", code: 255 } }).plan()).rejects.toMatchObject({
       code: "backend_remove_ssh_failed",
       message: expect.stringContaining("Its backend and agents keep running"),
     });
