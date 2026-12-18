@@ -7,9 +7,9 @@
 //! provider's lifecycle, begin a turn or count one the provider did not
 //! report ending, and are published only beside a running agent. They change
 //! the agent's activity and attention, and when a reported end settles, only
-//! as the last two items below say; nothing else lets them. The one key they
-//! ever lead the Host to write is a brief's Enter the program never read
-//! (`brief_submit`, below). The Host reads them in eight places:
+//! as the last three items below say; nothing else lets them. The one key
+//! they ever lead the Host to write is a brief's Enter the program never read
+//! (`brief_submit`, below). The Host reads them in nine places:
 //! - while the program reports `blocked`, nothing admitted for a sender
 //!   answers its dialog: a prompt to a running conversation refuses, and a
 //!   fresh brief and draft-guarded input wait
@@ -36,6 +36,10 @@
 //!   to rest (`idle` or `done`) or stop reporting, whichever comes first. A
 //!   program that keeps saying `working` after a turn with nothing submitted
 //!   into it changes nothing (`queued_turn`);
+//! - a prompt that began while the agent stood at its provider's limit, after
+//!   which the program shows its `error` again and the provider reports
+//!   nothing more, was dropped, and the agent stands at that limit still
+//!   (`dropped_prompt`);
 //! - where the provider is reported through ordered events, the question or
 //!   approval it reported is raised once the program shows a dialog and ends
 //!   when that dialog closes. Elsewhere a dialog that closes after key input

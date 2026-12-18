@@ -182,6 +182,48 @@ fn key_input_since_the_failure_keeps_the_session() {
     assert!(!replay.is_stop_boundary());
 }
 
+/// One Escape at a limit cancels the wait for the reset that Claude Code shows
+/// there and answers nothing, so the session may still be moved. A second one
+/// may have opened its rewind, which its program status does not report. Any
+/// other key, another failure and a program that does not say it rests keep
+/// the session, as before.
+#[test]
+fn one_escape_at_a_limit_leaves_it_a_stop_boundary() {
+    let admits = |failure, program: Option<&str>, escapes: usize, others: usize| {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay
+            .apply_agent_state_report_at(failed_turn_report(failure), Instant::now())
+            .unwrap();
+        if let Some(state) = program {
+            replay
+                .ingest_output(format!("\x1b]7501;state={state}:app=claude-code\x07").as_bytes())
+                .unwrap();
+        }
+        for _ in 0..escapes {
+            replay.record_controller_key_input();
+            replay.record_controller_interrupt_request().unwrap();
+        }
+        for _ in 0..others {
+            replay.record_controller_key_input();
+        }
+        replay.is_stop_boundary()
+    };
+    let limit = AgentTurnFailure::RateLimit;
+    assert!(admits(limit, Some("error"), 1, 0));
+    assert!(!admits(limit, Some("error"), 2, 0));
+    assert!(!admits(limit, Some("error"), 0, 1));
+    assert!(!admits(limit, Some("error"), 1, 1));
+    for busy in [None, Some("working"), Some("blocked")] {
+        assert!(!admits(limit, busy, 1, 0), "{busy:?}");
+    }
+    assert!(!admits(
+        AgentTurnFailure::ProviderError,
+        Some("error"),
+        1,
+        0
+    ));
+}
+
 fn unix_ms_now() -> u64 {
     u64::try_from(
         std::time::SystemTime::now()

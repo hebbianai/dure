@@ -17,6 +17,7 @@ mod composite_viewport_source;
 mod delta_retention;
 mod draft_resolution;
 mod draft_text;
+mod dropped_prompt;
 mod execution_location;
 mod first_run_prompt;
 #[cfg(feature = "ghostty-core")]
@@ -63,7 +64,7 @@ pub use agent_runtime::{
     AgentRuntimeObservation, AgentStateReportFold, AgentStateReportObservation, AttentionResponse,
     ControllerDraftEdit, DraftGuardScope, ProgramStatusRead, SubmitWrite,
 };
-use agent_runtime::{ControllerDraft, PendingControllerInput, SubmittedInput};
+use agent_runtime::{ControllerDraft, KeysSinceRaised, PendingControllerInput, SubmittedInput};
 pub use canonical_snapshot::TerminalProjections;
 pub use draft_resolution::MAX_RESOLVABLE_DRAFT_CHARS;
 pub use draft_text::DraftText;
@@ -692,11 +693,15 @@ pub struct TerminalReplay {
     // provider report or accepted submit clears it. See
     // `record_controller_interrupt_request`.
     interrupt_requested: bool,
-    // Key input reached the PTY after the current attention was raised, so a
-    // person may already have answered it in the terminal. Host-owned and not
-    // on the wire: a new attention identity clears it. See
+    // The key input that reached the PTY after the current attention was
+    // raised: a person may already have answered it in the terminal. Host-owned
+    // and not on the wire: a new attention identity clears it. See
     // `attention_response_admitted`.
-    attention_input_since_raised: bool,
+    keys_since_raised: KeysSinceRaised,
+    // The provider limit the running turn began at, while the provider may have
+    // dropped its prompt there. Host-owned and not on the wire. See
+    // `dropped_prompt`.
+    limit_behind_prompt: Option<dropped_prompt::LimitBehindPrompt>,
     // Since when the raised approval's dialog takes an answer from outside
     // the terminal, for the attention it is raised as. Host-owned and not on
     // the wire. See `attention_response_waits`.
@@ -1063,7 +1068,8 @@ impl TerminalReplay {
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
-            attention_input_since_raised: false,
+            keys_since_raised: KeysSinceRaised::default(),
+            limit_behind_prompt: None,
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
@@ -1133,7 +1139,8 @@ impl TerminalReplay {
             held_fresh_prompt: None,
             awaited_fresh_prompts: 0,
             interrupt_requested: false,
-            attention_input_since_raised: false,
+            keys_since_raised: KeysSinceRaised::default(),
+            limit_behind_prompt: None,
             answerable_since: None,
             always_rule: None,
             provider_prompt: ProviderPrompt::default(),
@@ -1588,7 +1595,7 @@ impl TerminalReplay {
             interrupt_requested: self.interrupt_requested,
             program_working: self.program_state() == Some(ProgramStatusState::Working),
             dialog_open: self.terminal_dialog_open() || self.first_run_prompt_may_show(),
-            attention_input_since_raised: self.attention_input_since_raised,
+            attention_input_since_raised: self.keys_since_raised.any(),
             now_unix_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| {
@@ -1816,6 +1823,7 @@ impl TerminalReplay {
                 // its identity so a delayed retry cannot resurrect it after
                 // this newer boundary has been observed.
                 self.retire_pending_turn_completion();
+                self.limit_behind_prompt = None;
                 self.remember_report_causality(&report);
                 self.remember_turn_end(&report);
                 // The provider itself reports how the turn ended.
@@ -1954,6 +1962,7 @@ impl TerminalReplay {
         let completion_id = report.turn_completion_id.clone();
         let proves_only_scheduled_work = delivered && self.proves_only_scheduled_work(&report);
         let ends_turn = self.ends_turn(&report);
+        let limit_behind_prompt = self.limit_behind(&report);
         // Background work is no evidence that the provider read submitted input.
         let acknowledges_input = delivered
             && report.expected_observation.is_none()
@@ -2001,6 +2010,7 @@ impl TerminalReplay {
                 self.agent_progress = previous_progress;
                 self.sign_in_confirmation = previous_sign_in_confirmation;
             })?;
+        self.limit_behind_prompt = limit_behind_prompt;
         // The end of a turn takes the prompts queued into it.
         let queued_behind = delivered && self.take_queued_prompts(&report);
         // A later report supersedes a pending candidate, even when its
@@ -2116,10 +2126,14 @@ impl TerminalReplay {
         // program took off the line; the program back at its empty prompt
         // may end the wait of an Enter that started no turn. A dialog the
         // program reports open, or prompts unsent text holds, is raised once
-        // its grace is up.
+        // its grace is up. A prompt the provider dropped at its limit leaves
+        // the agent there.
         self.read_person_line(now);
         self.end_counted_draft_gone_from_line(now);
         self.settle_turnless_submit(now);
+        if let Some(projection) = self.settle_dropped_prompt(now)? {
+            return Ok(Some(projection));
+        }
         if let Some(projection) = self.republish_presentation(now)? {
             return Ok(Some(projection));
         }
@@ -2234,7 +2248,8 @@ impl TerminalReplay {
         let previous_agent_runtime_state = self.agent_runtime_state.clone();
         let previous_published_agent_runtime_state = self.published_agent_runtime_state.clone();
         let previous_provider_attention_cleared_at = self.provider_attention_cleared_at;
-        let previous_attention_input_since_raised = self.attention_input_since_raised;
+        let previous_keys_since_raised = self.keys_since_raised;
+        let previous_limit_behind_prompt = self.limit_behind_prompt.clone();
         let previous_agent_runtime_changed_at = self.agent_runtime_changed_at;
         let previous_controller_input = self.pending_controller_input;
         let previous_interrupt_requested = self.interrupt_requested;
@@ -2271,7 +2286,8 @@ impl TerminalReplay {
             self.agent_runtime_state = previous_agent_runtime_state;
             self.published_agent_runtime_state = previous_published_agent_runtime_state;
             self.provider_attention_cleared_at = previous_provider_attention_cleared_at;
-            self.attention_input_since_raised = previous_attention_input_since_raised;
+            self.keys_since_raised = previous_keys_since_raised;
+            self.limit_behind_prompt = previous_limit_behind_prompt;
             self.agent_runtime_changed_at = previous_agent_runtime_changed_at;
             self.pending_controller_input = previous_controller_input;
             self.interrupt_requested = previous_interrupt_requested;

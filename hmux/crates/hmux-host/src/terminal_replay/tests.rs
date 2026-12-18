@@ -8,6 +8,7 @@ mod dialog_answer;
 mod dismissed_prompt;
 mod draft_guard_scope;
 mod draft_resolution;
+mod dropped_prompt;
 mod emptied_line;
 mod first_run_prompt;
 mod held_brief;

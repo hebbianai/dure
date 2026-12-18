@@ -67,9 +67,10 @@ use std::time::{Duration, Instant};
 /// Host that reads the terminal late ever needs it.
 const DIALOG_READ_DELAY: Duration = Duration::from_secs(1);
 
-/// How long after its dialog opened a request may be reported. The program
-/// opens it as it runs the reporter, which gives up before this.
-const REPORT_DELAY: Duration = Duration::from_secs(3);
+/// How long after the program shows something its report may come: a request
+/// after its dialog opened, a turn's failure after the program's `error`. The
+/// program shows it as it runs the reporter, which gives up before this.
+pub(super) const REPORT_DELAY: Duration = Duration::from_secs(3);
 
 /// More prompts than this at once drop the oldest, which then waits as any
 /// dialog no provider reported (`terminal_dialog`).
@@ -468,7 +469,7 @@ impl TerminalReplay {
     /// again when it comes (`attention_response_admitted`).
     pub(super) fn answerable(&self) -> Option<Answerable<'_>> {
         let state = self.reported_prompt()?;
-        if self.attention_input_since_raised || !self.program_status.named_dialog_unanswered() {
+        if self.keys_since_raised.any() || !self.program_status.named_dialog_unanswered() {
             return None;
         }
         let status = self
@@ -764,7 +765,7 @@ impl TerminalReplay {
     /// completion alone shows neither: its reporter may leave out that the
     /// prompt still stands.
     pub(super) fn attention_may_be_answered(&self) -> bool {
-        self.attention_input_since_raised
+        self.keys_since_raised.any()
             || (self.reported_prompt().is_some()
                 && self.agent_startup_gate().is_none()
                 && self
@@ -804,7 +805,7 @@ impl TerminalReplay {
                     .or(published);
             }
         } else if dialog_closed
-            && self.attention_input_since_raised
+            && self.keys_since_raised.any()
             && self.has_open_provider_prompt()
             && self.agent_startup_gate().is_none()
         {
