@@ -57,6 +57,9 @@ const UNRECOVERED_RUNTIME_HOLD: Duration = if cfg!(test) {
 /// takes it (`request_stable`). Dropping the coordinator aborts all child
 /// tasks during control-plane shutdown.
 pub(crate) async fn run(state: Arc<ServiceState>) {
+    // Conversation handoffs of switches that finished or vanished while no
+    // backend ran end before any switch is driven again.
+    crate::agent_runtime_transition_apply::release_unused_handoffs(&state, None).await;
     let mut active = HashSet::new();
     let mut workers = JoinSet::new();
     let wakes = RecoveryWakes::default();

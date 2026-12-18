@@ -9,6 +9,9 @@ import { withAgentId } from "./run-reference.mjs";
 
 /** The Hmux create refusal for a conversation another managed session holds. */
 const CONVERSATION_WRITER_CONFLICT = "hmux_managed_conversation_writer_conflict";
+/** The Agent whose runtime switch holds the conversation, as Hmux's refusal
+ * names it, and whether that switch still waits for its old session to stop. */
+const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128}), (which waits|whose old session \S+ has stopped)/;
 
 
 /** Start a new Agent on an exact provider conversation that no Agent the
@@ -131,9 +134,15 @@ export async function collectRunConversationResume({
   }
   const code = receipt.terminalCode ?? receipt.recovery?.error_code ?? "agent_spawn_incomplete";
   if (code === CONVERSATION_WRITER_CONFLICT) {
+    const [, holder, waits] = SWITCH_HOLDER.exec(receipt.recovery?.error_detail ?? "") ?? [];
     return { ...prepared, ok: false, state: "refused", execution: "refused", receipt, error: { code,
-      message: "Another session still holds this conversation, so nothing started and that session was " +
-        "left running. Continue it with its own Agent (dure ls), or run this Apply again after it exits." } };
+      message: holder
+        ? `Agent ${holder} is moving this conversation to a new session` +
+          (waits === "which waits" ? " and waits for its old session to stop" : ", which starts next") +
+          `, so nothing started. Once its switch has finished (dure runtime get ${holder}), continue the ` +
+          "conversation with that Agent."
+        : "Another session still holds this conversation, so nothing started and that session was " +
+          "left running. Continue it with its own Agent (dure ls), or run this Apply again after it exits." } };
   }
   return { ...prepared, ok: false, state: "unconfirmed", execution: receipt.state, receipt,
     error: { code, message: `The new Agent's launch is ${receipt.state}. Inspect status before retrying this Apply.` } };

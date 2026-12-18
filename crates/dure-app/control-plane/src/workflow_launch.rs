@@ -40,7 +40,7 @@ const MANAGED_CREATE_PENDING_CODE: &str = "hmux_managed_create_pending";
 mod checkout;
 pub(crate) use checkout::launch_independent;
 mod managed_create;
-use managed_create::managed_create_request;
+pub(crate) use managed_create::managed_create_request;
 
 #[derive(Clone)]
 pub(crate) struct HmuxWorkflowSessionLauncher {

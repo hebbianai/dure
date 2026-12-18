@@ -69,6 +69,7 @@ pub fn claim_continued_conversation(
         conversation_identity: continued.clone(),
         owner,
         continued_from: Some(created),
+        handoff: None,
     })?;
     Ok(ConversationContinuationClaim::Claimed)
 }

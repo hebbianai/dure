@@ -38,6 +38,7 @@ pub(super) async fn admit_replacement(
         })
         .await
         .map_err(repair_store_error)?;
+    super::release_unused_handoffs(state, Some(&current.intent.source.agent_id)).await;
     let (AgentRuntimeTransitionEffectAuthorizationV1::Authorized(successor)
     | AgentRuntimeTransitionEffectAuthorizationV1::Replayed(successor)) = authorization;
     Ok(AdmissionOutcome::Transition(Box::new(successor)))

@@ -3,6 +3,8 @@
 use super::*;
 use hmux_client::{LocalProcessGenerationStatus, ProcessDescriptor, SessionLifecycle};
 
+mod handoff;
+
 const OPERATION: &str = "admitted-while-its-host-answered";
 
 /// Once the provider and its session are gone, the stop retires the

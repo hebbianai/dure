@@ -52,6 +52,14 @@ pub fn prepare_root_request(
     }
 }
 
+/// The digest the ledger binds an exact create request to.
+pub(super) fn create_request_digest(request: &ManagedCreateRequest) -> Result<String, String> {
+    let serialized = request
+        .canonical_create_identity_json()
+        .map_err(|error| format!("managed create request digest failed: {error}"))?;
+    Ok(request_fingerprint(&[&serialized]))
+}
+
 fn admit_request(
     discovery_root: &Path,
     request: &ManagedCreateRequest,
@@ -59,10 +67,7 @@ fn admit_request(
     defer_writer: bool,
 ) -> Result<ManagedCreateLedgerState, ManagedCreateAdmissionError> {
     request.validate().map_err(|error| error.to_string())?;
-    let serialized = request
-        .canonical_create_identity_json()
-        .map_err(|error| format!("managed create request digest failed: {error}"))?;
-    let digest = request_fingerprint(&[&serialized]);
+    let digest = create_request_digest(request)?;
     let rehost_recipe = ManagedRehostSourceRecipe::from_create_request(request)
         .map_err(|error| error.to_string())?
         .map(|recipe| {

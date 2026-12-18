@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 #[cfg(any(feature = "local-runtime", test))]
 mod cleanup;
 mod conversation_continuation;
+mod conversation_handoff;
 mod conversation_writer_exit;
 #[cfg(test)]
 mod launch_colour_resolution_tests;
@@ -41,6 +42,13 @@ pub use cleanup::{
     closed_retired_chain_receipt, resolve_create_origin,
 };
 pub use conversation_continuation::{ConversationContinuationClaim, claim_continued_conversation};
+use conversation_handoff::ManagedConversationWriterHandoff;
+pub use conversation_handoff::{
+    ConversationWriterHandoffPreparation, ConversationWriterHandoffRelease,
+    ConversationWriterSession, PendingConversationWriterHandoff,
+    pending_conversation_writer_handoffs, prepare_conversation_writer_handoff,
+    release_conversation_writer_handoff,
+};
 use conversation_writer_exit::completed_conversation_writer_has_exited;
 use request_admission::decode_canonical_rehost_recipe;
 pub use request_admission::{
@@ -79,6 +87,12 @@ const CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 1;
 /// A claim on a conversation its owner's provider continued into. Older
 /// runtimes refuse the whole shard rather than rewrite it without the marker.
 const CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 2;
+/// A claim whose owner hands the conversation to one exact create. It exists
+/// only while that handoff is pending; older runtimes refuse the whole shard
+/// meanwhile rather than rewrite it without the handoff.
+const HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 3;
+/// What a runtime says of conversation writer records a newer one wrote.
+const MANAGED_CONVERSATION_WRITER_NEWER: &str = "hmux_managed_conversation_writer_newer: a newer Hmux on this computer recorded who writes this conversation; update Dure here to continue it";
 const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
 const MANAGED_STOP_SCHEMA: &str = "hmux-managed-stop-v1";
 const ARCHIVED_UNTOUCHED_STOP_RECEIPT_VERSION: u64 = 3;
@@ -418,7 +432,23 @@ pub enum ManagedCreateAdmissionError {
         owner_workspace_id: String,
         owner_session_id: String,
     },
+    /// The conversation's owner hands it to another exact create.
+    ConversationWriterHandoffPending(Box<ConversationWriterHandoffRefusal>),
     Ledger(String),
+}
+
+/// Who holds a conversation that its owner hands to another create.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConversationWriterHandoffRefusal {
+    pub provider_id: String,
+    /// The label its preparer gave the handoff, such as the switching Agent.
+    pub holder: String,
+    pub source_workspace_id: String,
+    pub source_session_id: String,
+    pub target_workspace_id: String,
+    pub target_session_id: String,
+    /// Whether the switch's old session has already released the claim.
+    pub source_stopped: bool,
 }
 
 impl ManagedCreateAdmissionError {
@@ -434,7 +464,7 @@ impl ManagedCreateAdmissionError {
             Self::SuccessorRequestDigestConflict => {
                 Some(hmux_runtime_contract::MANAGED_CREATE_SUCCESSOR_DIGEST_CONFLICT_CODE)
             }
-            Self::ConversationWriterConflict { .. } => {
+            Self::ConversationWriterConflict { .. } | Self::ConversationWriterHandoffPending(_) => {
                 Some(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE)
             }
             Self::CanonicalConversationIdentityConflict
@@ -494,6 +524,26 @@ impl std::fmt::Display for ManagedCreateAdmissionError {
             } => write!(
                 formatter,
                 "{MANAGED_CONVERSATION_WRITER_CONFLICT_CODE}: provider {provider_id} conversation is already reserved by managed session {owner_workspace_id}/{owner_session_id}"
+            ),
+            Self::ConversationWriterHandoffPending(refusal) if refusal.source_stopped => write!(
+                formatter,
+                "{MANAGED_CONVERSATION_WRITER_CONFLICT_CODE}: provider {} conversation is held for the runtime switch of {}, whose old session {}/{} has stopped; it starts {}/{} next",
+                refusal.provider_id,
+                refusal.holder,
+                refusal.source_workspace_id,
+                refusal.source_session_id,
+                refusal.target_workspace_id,
+                refusal.target_session_id,
+            ),
+            Self::ConversationWriterHandoffPending(refusal) => write!(
+                formatter,
+                "{MANAGED_CONVERSATION_WRITER_CONFLICT_CODE}: provider {} conversation is held for the runtime switch of {}, which waits for its old session {}/{} to stop before it starts {}/{}",
+                refusal.provider_id,
+                refusal.holder,
+                refusal.source_workspace_id,
+                refusal.source_session_id,
+                refusal.target_workspace_id,
+                refusal.target_session_id,
             ),
             Self::Ledger(message) => formatter.write_str(message),
         }
@@ -884,6 +934,9 @@ struct ManagedConversationWriterClaim {
     /// it into this one. The owner record keeps that create-time identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     continued_from: Option<ProviderConversationIdentitySeed>,
+    /// The one create the owner hands this conversation to, while pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<ManagedConversationWriterHandoff>,
 }
 
 impl ManagedConversationWriterClaim {
@@ -892,6 +945,17 @@ impl ManagedConversationWriterClaim {
         self.continued_from
             .as_ref()
             .unwrap_or(&self.conversation_identity)
+    }
+
+    /// The schema version this claim's optional parts require.
+    fn required_schema_version(&self) -> u16 {
+        if self.handoff.is_some() {
+            HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION
+        } else if self.continued_from.is_some() {
+            CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION
+        } else {
+            CONVERSATION_WRITER_SCHEMA_VERSION
+        }
     }
 }
 
@@ -5093,11 +5157,17 @@ impl ManagedConversationWriterAdmission {
         identity: &ProviderConversationIdentitySeed,
         owner: ManagedConversationWriterOwner,
     ) -> Result<(), String> {
+        // The owner admitting itself again leaves its claim, and a handoff it
+        // prepared, as they are.
+        if self.claim().is_some_and(|claim| claim.owner == owner) {
+            return Ok(());
+        }
         let claim = ManagedConversationWriterClaim {
             schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
             conversation_identity: identity.clone(),
             owner,
             continued_from: None,
+            handoff: None,
         };
         self.write_claim(claim)
     }
@@ -5180,6 +5250,11 @@ fn ensure_successor_conversation_writer_available(
         idempotency_key: successor.idempotency_key().to_string(),
         request_digest: successor_canonical_request_digest(successor).to_string(),
     };
+    if let Some(handoff) = &claim.handoff
+        && handoff.target != target_owner
+    {
+        return Err(handoff.refusal(claim, released_claim.is_some()));
+    }
     if (claim.owner == source_owner
         && source_record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
         || claim.owner == target_owner
@@ -5214,6 +5289,12 @@ fn ensure_conversation_writer_available(
     };
     if claim.owner == *candidate {
         return Ok(());
+    }
+    if let Some(handoff) = &claim.handoff
+        && handoff.target != *candidate
+    {
+        let stopped = conversation_writer_owner_is_released(discovery_root, directory, claim)?;
+        return Err(handoff.refusal(claim, stopped));
     }
     if claim.owner.workspace_id == candidate.workspace_id
         && claim.owner.session_id == candidate.session_id
@@ -5254,6 +5335,9 @@ fn conversation_writer_successor_owner(
     directory: &Path,
     claim: &ManagedConversationWriterClaim,
 ) -> Result<Option<ManagedConversationWriterOwner>, String> {
+    if let Some(handoff) = &claim.handoff {
+        return Ok(Some(handoff.target.clone()));
+    }
     let source = ManagedCreateReconcileRequest::new(
         &claim.owner.idempotency_key,
         &claim.owner.session_id,
@@ -5499,6 +5583,14 @@ fn validate_conversation_writer_shard(
     shard: &ManagedConversationWriterShard,
     expected_index: usize,
 ) -> Result<(), String> {
+    if shard.schema_version > CONVERSATION_WRITER_SCHEMA_VERSION
+        || shard
+            .claims
+            .values()
+            .any(|claim| claim.schema_version > HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION)
+    {
+        return Err(MANAGED_CONVERSATION_WRITER_NEWER.to_string());
+    }
     if shard.schema_version != CONVERSATION_WRITER_SCHEMA_VERSION
         || shard.claims.len() > MAX_SHARD_RECORDS
     {
@@ -5518,15 +5610,16 @@ fn validate_conversation_writer_shard(
             &claim.owner.idempotency_key,
             &claim.owner.request_digest,
         )?;
-        let continuation_valid = match &claim.continued_from {
-            None => claim.schema_version == CONVERSATION_WRITER_SCHEMA_VERSION,
-            Some(created) => {
-                claim.schema_version == CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION
-                    && created.validate().is_ok()
-                    && *created != claim.conversation_identity
-            }
-        };
-        if !continuation_valid
+        let continuation_valid = claim.continued_from.as_ref().is_none_or(|created| {
+            created.validate().is_ok() && *created != claim.conversation_identity
+        });
+        let handoff_valid = claim
+            .handoff
+            .as_ref()
+            .is_none_or(|handoff| handoff.validate(&claim.owner).is_ok());
+        if claim.schema_version != claim.required_schema_version()
+            || !continuation_valid
+            || !handoff_valid
             || conversation_writer_key(&claim.conversation_identity) != *key
             || shard_index(key)? != expected_index
         {
