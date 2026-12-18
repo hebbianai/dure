@@ -27,6 +27,7 @@ import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -44,15 +45,6 @@ vi.mock("@/lib/ssh/sshHostTrust", () => ({
 	sshKeyCardAnswered: vi.fn(),
 }));
 import { askOnSshKeyCard, sshKeyCardAnswered } from "@/lib/ssh/sshHostTrust";
-// The platform comes from its one adapter, never the test machine's own
-// navigator: jsdom names the OS it runs on in its user agent.
-const platform = vi.hoisted(() => ({
-	current: "linux" as "macos" | "linux" | "windows" | "unknown",
-}));
-vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
-	detectDesktopPlatform: () => platform.current,
-}));
 const catalog = vi.hoisted(() => ({
 	read: vi.fn(async (): Promise<unknown[]> => []),
 }));
@@ -121,9 +113,6 @@ const row = (profileId: string) =>
 
 beforeEach(() => {
 	setLang("en");
-	// The Windows app lists no Host: the page reads as on Linux, wherever the
-	// test runs.
-	platform.current = "linux";
 });
 afterEach(() => {
 	cleanup();
@@ -964,7 +953,7 @@ describe("BackendsPage with SSH Hosts", () => {
 	});
 
 	it("lists no Host in the Windows app", async () => {
-		platform.current = "windows";
+		setDesktopPlatform("windows");
 		await showRead([], [], [gpu]);
 		expect(hostRow("ssh-gpu")).toBeNull();
 	});
