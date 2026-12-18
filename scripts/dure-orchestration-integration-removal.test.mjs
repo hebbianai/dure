@@ -463,13 +463,13 @@ mutateOrchestrationIntegrations(${JSON.stringify({ ...person.options, action: "u
   it.runIf(process.platform === "darwin")("removes nothing when the system locks a file, for either provider", () => {
     const person = installed();
     const locked = person.at(".codex", "hooks.json");
-    expect(spawnSync("chflags", ["uchg", locked]).status).toBe(0);
+    expect(spawnSync("/usr/bin/chflags", ["uchg", locked]).status).toBe(0);
     try {
       const before = tree(person.root);
       expect(() => person.uninstall()).toThrow(/nothing was removed: .*\.codex\/hooks\.json \(it is locked\)/);
       expect(tree(person.root)).toEqual(before);
     } finally {
-      spawnSync("chflags", ["nouchg", locked]);
+      spawnSync("/usr/bin/chflags", ["nouchg", locked]);
     }
   });
 
