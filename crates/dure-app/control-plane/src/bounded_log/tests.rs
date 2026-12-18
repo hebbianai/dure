@@ -88,7 +88,8 @@ fn a_logs_directory_someone_else_may_read_is_refused() {
     assert!(open(root.path()).is_err());
 }
 
-/// A full disk can take a part of a line. What follows is readable again.
+/// A full disk can take a part of a line, and a backend can end there. What
+/// the next one writes is readable again.
 #[test]
 fn a_line_after_a_failed_one_starts_on_its_own() {
     let root = backend_root();
@@ -99,7 +100,7 @@ fn a_line_after_a_failed_one_starts_on_its_own() {
         .open(log.path())
         .unwrap();
     file.write_all(b"{\"b\":").unwrap();
-    log.torn = true;
+    let mut log = open(root.path()).unwrap();
     log.append(b"{\"c\":3}\n").unwrap();
     log.append(b"{\"d\":4}\n").unwrap();
     assert_eq!(

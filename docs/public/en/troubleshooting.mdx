@@ -48,6 +48,12 @@ Include the app version, provider and CLI version, local/SSH context, exact acti
 
 ### The backend's log
 
-Dure's backend keeps a small log of what it could otherwise tell nobody: a crash of the backend, with the place in Dure's code where it happened, and of the program that runs Claude Chats, with its exit code. `dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
+Dure's backend keeps a small log of what it could otherwise tell nobody:
 
-Each line has the time, the Dure version, an ID of that backend run, the event's name, and numbers or fixed codes. It never holds text from a conversation, an error message, a token, a path, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.
+- an internal error (a crash in its code), with the place in Dure's code
+- an earlier backend that ended without a word, for example because it was killed or the power went, with how long it had run
+- the program that runs Claude Chats being gone, with its exit code or signal if a backend saw it end
+
+`dure backend status` names the file, `~/.dure/backend/logs/backend.log`; for a server, run the command there.
+
+Each line has the time, the Dure version, an ID of that backend run and the event's name, with numbers, fixed codes or a place in Dure's code. It never holds text from a conversation, an error message, a token, a path on your computer, or a host or account name. The file and the one before it are at most 1 MB each, and only you can read them. They stay on that computer: neither a diagnostic report nor feedback includes them.

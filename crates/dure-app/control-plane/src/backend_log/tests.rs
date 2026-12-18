@@ -10,7 +10,9 @@ fn lines() -> (tempfile::TempDir, Lines) {
     let root = tempfile::tempdir().unwrap();
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let log = BoundedLog::open(root.path(), LOG_FILE).unwrap();
-    (root, Lines::new(log, GENERATION))
+    let mut lines = Lines::new(log);
+    lines.generation = Generation::of(GENERATION);
+    (root, lines)
 }
 
 fn written(lines: &Lines) -> Vec<Value> {
@@ -120,6 +122,10 @@ fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
     for code in 0..3 {
         lines.take(gone(code), SystemTime::now(), Instant::now());
     }
+    for _ in 0..4 {
+        lines.take(gone(2), SystemTime::now(), Instant::now());
+    }
+    lines.settle(None);
     mode(0o700);
     assert!(written(&lines).is_empty());
     lines.take(gone(9), SystemTime::now(), Instant::now());
@@ -127,7 +133,7 @@ fn a_write_that_fails_loses_the_line_and_says_how_many_later() {
     assert_eq!(written.len(), 2);
     assert_eq!(
         (&written[0]["event"], &written[0]["count"]),
-        (&"events_not_written".into(), &3.into())
+        (&"events_not_written".into(), &7.into())
     );
     assert_eq!(written[1]["code"], 9);
 }

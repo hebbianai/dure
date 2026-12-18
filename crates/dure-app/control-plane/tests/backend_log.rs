@@ -17,13 +17,15 @@ fn a_panic_leaves_its_place_and_not_its_message() {
     backend_log::record(event::events_not_written(event::Count(1)));
     backend_log::flush();
 
-    backend_log::install(root.path(), GENERATION).unwrap();
-    assert!(backend_log::install(root.path(), GENERATION).is_err());
+    backend_log::install(root.path()).unwrap();
+    assert!(backend_log::install(root.path()).is_err());
+    backend_log::runs_as(GENERATION);
 
     let secret = String::from("sk-a-token-in-a-message");
     let place = line!() + 1;
     let crashed = std::thread::spawn(move || panic!("could not use {secret}")).join();
     assert!(crashed.is_err());
+    backend_log::flush();
 
     let started = Instant::now();
     for _ in 0..100_000 {
@@ -42,8 +44,9 @@ fn a_panic_leaves_its_place_and_not_its_message() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(lines[0]["event"], "backend_panicked");
+    assert_eq!(lines[0]["generation"], GENERATION);
     let file = lines[0]["place"].as_str().unwrap();
-    assert_eq!(file, format!("backend_log.rs:{place}"));
+    assert_eq!(file, format!("control-plane/tests/backend_log.rs:{place}"));
     // Every event is there, written or counted, in a few lines.
     let counted: u64 = lines[1..]
         .iter()

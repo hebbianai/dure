@@ -49,14 +49,16 @@ static NOT_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 enum Message {
     Event(Event, SystemTime),
+    /// The generation this backend runs as, known once it is prepared.
+    Generation(Option<Generation>),
     /// Write what is only counted so far, then answer.
     Flush(SyncSender<()>),
 }
 
 /// Starts this process's log in `<backend_root>/logs` and has every panic
 /// leave a line in it. A process has one log; a second call fails.
-pub fn install(backend_root: &Path, generation: &str) -> Result<(), ControlPlaneError> {
-    let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?, generation);
+pub fn install(backend_root: &Path) -> Result<(), ControlPlaneError> {
+    let lines = Lines::new(BoundedLog::open(backend_root, LOG_FILE)?);
     let (sender, receiver) = sync_channel(QUEUE);
     WRITER
         .set(sender)
@@ -77,6 +79,8 @@ pub fn install(backend_root: &Path, generation: &str) -> Result<(), ControlPlane
 /// Records `event`. Returns at once, and does nothing in a process without a
 /// log.
 pub fn record(event: Event) {
+    #[cfg(test)]
+    RECORDED.with_borrow_mut(|recorded| recorded.push(event.clone()));
     let Some(writer) = WRITER.get() else {
         return;
     };
@@ -86,16 +90,42 @@ pub fn record(event: Event) {
     }
 }
 
+/// Names the generation this backend runs as in every later line.
+pub fn runs_as(generation: &str) {
+    if let Some(writer) = WRITER.get() {
+        let _ = writer.try_send(Message::Generation(Generation::of(generation)));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECORDED: std::cell::RefCell<Vec<Event>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What this test's thread recorded since it last asked.
+#[cfg(test)]
+pub(crate) fn take_recorded() -> Vec<Event> {
+    RECORDED.take()
+}
+
 /// Waits until everything recorded so far is written, for at most
 /// [`FLUSH_WAIT`]. For a backend that is ending.
 pub fn flush() {
     let Some(writer) = WRITER.get() else {
         return;
     };
+    let deadline = Instant::now() + FLUSH_WAIT;
     let (done, written) = sync_channel(1);
-    if writer.try_send(Message::Flush(done)).is_ok() {
-        let _ = written.recv_timeout(FLUSH_WAIT);
+    let mut message = Message::Flush(done);
+    // The queue can be full of what is to be written.
+    while let Err(TrySendError::Full(returned)) = writer.try_send(message) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        message = returned;
+        std::thread::sleep(Duration::from_millis(2));
     }
+    let _ = written.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
 fn write_all(receiver: &Receiver<Message>, mut lines: Lines) {
@@ -104,6 +134,7 @@ fn write_all(receiver: &Receiver<Message>, mut lines: Lines) {
         lines.not_written += NOT_TAKEN.swap(0, Ordering::Relaxed);
         match message {
             Ok(Message::Event(event, at)) => lines.take(event, at, Instant::now()),
+            Ok(Message::Generation(generation)) => lines.generation = generation,
             Ok(Message::Flush(done)) => {
                 lines.settle(None);
                 lines.write_lost(SystemTime::now());
@@ -136,10 +167,10 @@ struct Lines {
 }
 
 impl Lines {
-    fn new(log: BoundedLog, generation: &str) -> Self {
+    fn new(log: BoundedLog) -> Self {
         Self {
             log,
-            generation: Generation::of(generation),
+            generation: None,
             windows: VecDeque::new(),
             not_written: 0,
         }
@@ -205,7 +236,8 @@ impl Lines {
     fn write(&mut self, event: &Event, at: SystemTime, repeated: u64) {
         self.write_lost(at);
         if !self.append(event, at, repeated) {
-            self.not_written += 1;
+            // A line with a count stands for that many events.
+            self.not_written += repeated.max(1);
         }
     }
 

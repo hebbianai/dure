@@ -270,6 +270,7 @@ impl ClaudeSdkHostSupervisor {
                 };
                 return Ok(lease);
             }
+            drop_gone_host(&launch_lock, &record, &published)?;
         }
 
         let runtime_token = random_hex::<8>()?;
@@ -454,11 +455,15 @@ impl ClaudeSdkHostSupervisor {
         let address_root = &self.configuration.address_root;
         let own = lease::record_name(&self.configuration.launch_identity);
         // Each host is listed once, and this build's own host never.
-        let mut seen = BTreeSet::from_iter(
-            launch_lock
-                .read(&own, address_root)?
-                .map(|published| published.runtime_directory),
-        );
+        let mut seen = BTreeSet::new();
+        if let Some(published) = launch_lock.read(&own, address_root)? {
+            // How a host of this supervisor ended is for its own watch to say.
+            if self.watches(&published) || published.live()? {
+                seen.insert(published.runtime_directory);
+            } else {
+                drop_gone_host(&launch_lock, &own, &published)?;
+            }
+        }
         let mut predecessors = ClaudeSdkHostPredecessors::default();
         for record in launch_lock.records()? {
             if record == own {
@@ -479,11 +484,18 @@ impl ClaudeSdkHostSupervisor {
             if published.live()? {
                 predecessors.live.push(published.predecessor());
             } else {
-                launch_lock.remove(&record)?;
-                cleanup_runtime_directory(&published.runtime_directory)?;
+                drop_gone_host(&launch_lock, &record, &published)?;
             }
         }
         Ok(predecessors)
+    }
+
+    fn watches(&self, published: &PublishedHost) -> bool {
+        matches!(
+            &self.state,
+            SupervisorState::Running { runtime_directory, .. }
+                if *runtime_directory == published.runtime_directory
+        )
     }
 
     pub fn observe_exit(&mut self) -> Result<bool, ClaudeSdkHostSupervisorError> {
@@ -526,10 +538,10 @@ impl ClaudeSdkHostSupervisor {
                 } else if process_is_live(process)? {
                     return Ok(false);
                 } else {
-                    (HelperEnd::Unknown, None)
+                    (HelperEnd::Unseen, None)
                 };
-                // A helper that was drained leaves with 0.
-                if (end, code) != (HelperEnd::Exited, Some(SystemCode(0))) {
+                // Nobody asks a watched one to end, so any end is news.
+                if end != HelperEnd::Unseen || was_lost(runtime_directory) {
                     backend_log::record(chat_helper_gone(HelperStage::Running, end, code));
                 }
                 runtime_directory.clone()
@@ -604,6 +616,32 @@ impl Drop for ClaudeSdkHostSupervisor {
                 });
         }
     }
+}
+
+/// Drops the lease of a host that is gone, with what it left. One that was
+/// lost leaves a line in the log, since no backend saw it end.
+fn drop_gone_host(
+    launch_lock: &HostLaunchLock,
+    record: &str,
+    published: &PublishedHost,
+) -> Result<(), ClaudeSdkHostSupervisorError> {
+    if was_lost(&published.runtime_directory) {
+        backend_log::record(chat_helper_gone(
+            HelperStage::Running,
+            HelperEnd::Unseen,
+            None,
+        ));
+    }
+    launch_lock.remove(record)?;
+    cleanup_runtime_directory(&published.runtime_directory)
+}
+
+/// Whether a host that is gone ended before it should have, with nobody
+/// watching. One that ends as it should removes its own folder last
+/// (`shared-sdk-host-process.mjs`), and a supervisor that saw one end has
+/// removed it too.
+fn was_lost(runtime_directory: &Path) -> bool {
+    fs::symlink_metadata(runtime_directory).is_ok()
 }
 
 /// How a helper that is gone ended, in the log's terms.
@@ -1236,6 +1274,59 @@ mod tests {
         assert_eq!(predecessors.unreadable, 0);
         assert!(!state_root.path().join(record).exists());
         assert!(!runtime_directory.exists());
+    }
+
+    /// The crash of #2550: the helper went down with its backend, so only the
+    /// next backend can say it. One that ended as it should removed its folder.
+    #[test]
+    fn a_helper_nobody_saw_end_leaves_one_line_and_one_that_ended_well_none() {
+        let gone_process = || {
+            let mut exited = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+            let process = exact_local_process_generation(exited.id()).unwrap();
+            exited.kill().unwrap();
+            exited.wait().unwrap();
+            process
+        };
+        let unseen = || {
+            let lines = backend_log::take_recorded();
+            let found_gone = chat_helper_gone(HelperStage::Running, HelperEnd::Unseen, None);
+            lines
+                .iter()
+                .filter(|line| line.repeats(&found_gone))
+                .count()
+        };
+        for same_build in [true, false] {
+            for lost in [true, false] {
+                for through_a_start in [true, false] {
+                    let state_root = tempfile::tempdir().unwrap();
+                    let runtime_root = tempfile::tempdir().unwrap();
+                    let configuration = failing_configuration(&state_root, &runtime_root);
+                    let record = if same_build {
+                        lease::record_name(&configuration.launch_identity)
+                    } else {
+                        "host-0000000000000000.json".into()
+                    };
+                    publish_host(&configuration, &record, "0000000000000005", gone_process());
+                    let left = configuration.state_root.join("ch.0000000000000005");
+                    if !lost {
+                        fs::remove_dir_all(&left).unwrap();
+                    }
+                    let mut supervisor = ClaudeSdkHostSupervisor::new(configuration);
+                    if through_a_start {
+                        let _ = supervisor.ensure_started();
+                    }
+                    for _ in 0..2 {
+                        assert!(supervisor.predecessors().unwrap().live.is_empty());
+                    }
+                    let case = format!("{same_build} {lost} {through_a_start}");
+                    assert_eq!(unseen(), usize::from(lost), "{case}");
+                    assert!(
+                        !left.exists() && !state_root.path().join(&record).exists(),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 
     /// A lease this build cannot read may still name a live host, so it is

@@ -5,7 +5,8 @@
 //! [`LogField`]s below. No text is among them: not a `String`, a `&str`, a
 //! path or an error. So a call that passes text from anywhere does not
 //! compile, and no prompt, answer, token, path, host or account name reaches
-//! the log.
+//! the log. The trait is sealed, so whoever wants another type has to change
+//! this file, and a review of this file decides what the log can hold.
 //!
 //! To add an event, add it to the catalogue. To add a set of codes, name each
 //! one in `log_codes!`. One of Dure's own IDs needs a type of its own that
@@ -92,22 +93,43 @@ impl From<&Location<'_>> for CodePlace {
     }
 }
 
-/// `path` from its crate's folder on, as in `control-plane/src/lib.rs`. What
-/// stands before it is the folder the program was built in, which can name a
-/// person.
+/// A source file by its place in this repository, in a dependency or in the
+/// standard library. The compiler knows many by their whole path, and the
+/// folder a program was built in can name a person. A file from anywhere else
+/// keeps its name alone.
 fn source_file(path: &str) -> String {
-    let names: Vec<_> = Path::new(path)
+    /// `crates/dure-app/control-plane` is three folders deep in it.
+    const THIS_CRATE: &str = env!("CARGO_MANIFEST_DIR");
+    let path = Path::new(path);
+    let repository = Path::new(THIS_CRATE).ancestors().nth(3);
+    let within = match repository.and_then(|repository| path.strip_prefix(repository).ok()) {
+        Some(within) => within,
+        None => path,
+    };
+    let names: Vec<_> = within
         .components()
         .filter_map(|component| match component {
             Component::Normal(name) => name.to_str(),
             _ => None,
         })
         .collect();
-    let from = match names.iter().rposition(|name| *name == "src") {
-        Some(src) => src.saturating_sub(1),
-        None => names.len().saturating_sub(1),
+    let after = |folders: &[&str], then: usize| {
+        let at = names.windows(folders.len()).position(|at| at == folders)?;
+        names
+            .get(at + folders.len() + then..)
+            .filter(|rest| !rest.is_empty())
     };
-    names[from..].join("/")
+    let known = if within.is_relative() {
+        Some(&names[..])
+    } else if path.starts_with("/rustc") {
+        names.get(2..)
+    } else {
+        // `registry/src/<index>/<crate>` and `git/checkouts/<name>/<commit>`.
+        after(&["registry", "src"], 1).or_else(|| after(&["git", "checkouts"], 2))
+    };
+    known
+        .unwrap_or_else(|| &names[names.len().saturating_sub(1)..])
+        .join("/")
 }
 
 impl sealed::Sealed for CodePlace {}
@@ -200,7 +222,7 @@ impl Event {
     }
 
     /// Whether `other` is the same thing again, whatever it measured.
-    pub(super) fn repeats(&self, other: &Self) -> bool {
+    pub(crate) fn repeats(&self, other: &Self) -> bool {
         let what = |event: &Self| -> Vec<(&'static str, Value)> {
             event
                 .fields
@@ -223,14 +245,16 @@ log_codes! {
 
     /// What is known of how the helper ended.
     HelperEnd {
-        /// It left with the exit code in `code`.
+        /// It left with the exit code in `code`. 0 means that something asked
+        /// it to end.
         Exited => "exited",
         /// The signal in `code` ended it.
         Signaled => "signaled",
         /// It was still there but did not get ready in time.
         NotReady => "not_ready",
-        /// An earlier backend started it, so only its absence is known.
-        Unknown => "unknown",
+        /// No backend saw it end. A later one found it gone, with its folder
+        /// left behind, which one that ends as it should removes.
+        Unseen => "unseen",
     }
 }
 
@@ -242,7 +266,7 @@ log_events! {
     /// below its own code or a power loss. `ran_for` is up to its last sign.
     earlier_backend_lost(ran_for: Duration);
 
-    /// The Claude Chat helper is gone without having been asked to end.
+    /// A Claude Chat helper is gone that should still run.
     chat_helper_gone(stage: HelperStage, end: HelperEnd, code: Option<SystemCode>);
 
     /// This many events were not written: too many at once, or the disk
@@ -255,9 +279,11 @@ mod tests {
     use super::*;
 
     /// Compiles only while none of these is a [`LogField`]: with one, `probe`
-    /// would be there twice, and the call could not choose.
+    /// would be there twice, and the call could not choose. A new type made
+    /// for text would pass, so the seal and a review of this file stay the
+    /// guard against that.
     #[test]
-    fn no_type_that_holds_text_from_outside_is_a_field() {
+    fn the_types_text_usually_comes_in_are_no_fields() {
         trait OnlyOnce<Which> {
             fn probe() {}
         }
@@ -289,24 +315,32 @@ mod tests {
 
     #[test]
     fn a_place_leaves_out_the_folder_the_program_was_built_in() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3);
+        let here = |file: &str| repository.unwrap().join(file).display().to_string();
         for (path, kept) in [
+            // A crate of this workspace, as Cargo names it to the compiler.
             ("control-plane/src/lib.rs", "control-plane/src/lib.rs"),
+            // One outside it, and code generated into this repository.
+            (&here("hmux/crates/a/src/b.rs"), "hmux/crates/a/src/b.rs"),
+            (&here("target/out/gen.rs"), "target/out/gen.rs"),
             (
-                "/Users/someone/src/dure/crates/dure-app/src/a/b.rs",
-                "dure-app/src/a/b.rs",
-            ),
-            (
-                "/home/someone/.cargo/registry/src/index-1/tokio-1.2.3/src/task.rs",
+                "/home/jane/.cargo/registry/src/index-1/tokio-1.2.3/src/task.rs",
                 "tokio-1.2.3/src/task.rs",
             ),
             (
-                "/rustc/abc/library/core/src/option.rs",
-                "core/src/option.rs",
+                "/home/jane/.cargo/git/checkouts/fork-1/abc/src/lib.rs",
+                "src/lib.rs",
             ),
-            ("src/main.rs", "src/main.rs"),
-            ("/home/someone/build.rs", "build.rs"),
+            (
+                "/rustc/abc/library/core/src/option.rs",
+                "library/core/src/option.rs",
+            ),
+            // Anywhere else, such as a build folder of its own.
+            ("/home/jane/src/dure-2/target/out/gen.rs", "gen.rs"),
+            ("/home/jane/src/secret-project/src/lib.rs", "lib.rs"),
+            ("/", ""),
         ] {
-            assert_eq!(source_file(path), kept);
+            assert_eq!(source_file(path), kept, "{path}");
         }
     }
 

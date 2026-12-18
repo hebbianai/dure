@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use crate::{ControlPlaneError, ensure_owner_subdirectory, owner_append_file};
@@ -18,8 +18,6 @@ pub(crate) const LOGS_DIRECTORY: &str = "logs";
 pub(crate) struct BoundedLog {
     path: PathBuf,
     file: Option<File>,
-    /// The file ends in the middle of a line whose write failed.
-    torn: bool,
 }
 
 impl BoundedLog {
@@ -29,7 +27,6 @@ impl BoundedLog {
         Ok(Self {
             path: ensure_owner_subdirectory(backend_root, LOGS_DIRECTORY)?.join(name),
             file: None,
-            torn: false,
         })
     }
 
@@ -69,20 +66,30 @@ impl BoundedLog {
         }
         let file = match self.file.as_mut() {
             Some(file) => file,
-            None => self.file.insert(owner_append_file(&self.path)?),
+            None => self.file.insert(open_at_a_line(&self.path)?),
         };
-        if self.torn {
-            file.write_all(b"\n")?;
-            self.torn = false;
+        let written = file.write_all(line);
+        if written.is_err() {
+            // Opening it again finds what the disk took of the line.
+            self.file = None;
         }
-        let before = file.metadata()?.len();
-        file.write_all(line).map_err(|error| {
-            self.torn = file
-                .metadata()
-                .is_ok_and(|metadata| metadata.len() > before);
-            error.into()
-        })
+        Ok(written?)
     }
+}
+
+/// The log at `path`, ready for a new line. A write that failed, of this
+/// backend or an earlier one, can have left a part of a line at its end.
+fn open_at_a_line(path: &Path) -> Result<File, ControlPlaneError> {
+    let mut file = owner_append_file(path)?;
+    let length = file.metadata()?.len();
+    let mut last = [b'\n'];
+    if length > 0 {
+        file.read_exact_at(&mut last, length - 1)?;
+    }
+    if last != [b'\n'] {
+        file.write_all(b"\n")?;
+    }
+    Ok(file)
 }
 
 fn is_the_file_at(file: &File, path: &Path) -> bool {

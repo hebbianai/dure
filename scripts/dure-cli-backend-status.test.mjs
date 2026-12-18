@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   backendHealthExitCode,
+  collectBackendStatus,
   formatBackendStatus,
 } from "../cli/lib/backend-status.mjs";
 
@@ -848,6 +849,15 @@ describe("Dure backend status CLI", () => {
     expect(formatBackendStatus(report)).toContain(`  log: ${log}\n`);
     // A server's log is on that server, where this command names it.
     expect(formatBackendStatus({ ...report, backendLog: null })).not.toContain("  log:");
+  });
+
+  test("still reports when the Dure home can't be used", async () => {
+    const report = await collectBackendStatus({
+      environment: { DURE_HOME: "relative/home" },
+      execute: () => ({ status: 1, stdout: "", stderr: "" }),
+    });
+    expect(report.status).not.toBe("ready");
+    expect(report.backendLog).toBeNull();
   });
 
   test("renders bounded partial census counts instead of unavailable", () => {

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { backendReleaseNotice } from "./backend-release.mjs";
 import { inspectSelectedControlPlane } from "./backend-status-control-plane.mjs";
-import { localBackendRoot } from "./local-backend.mjs";
+import { appHome } from "./backend-profiles.mjs";
 
 export const BACKEND_STATUS_SCHEMA_VERSION = 1;
 export const BACKEND_STATUS_CAPABILITY = "runtime_status_v1";
@@ -44,10 +44,14 @@ const VALID_RESOURCE_LEVELS = new Set([
 ]);
 const REASON_CODE = /^[a-z0-9]+(?:_[a-z0-9]+)*$/;
 
-/** The backend's own log on this computer: crashes and what it could not do,
- * without any text from a conversation (`backend_log.rs`). */
+/** The backend's own log on this computer (`backend_log.rs`); null without a
+ * usable Dure home, which the control plane's state already reports. */
 function backendLogPath(environment) {
-  return join(localBackendRoot(environment), "logs", "backend.log");
+  try {
+    return join(appHome(environment), "backend", "logs", "backend.log");
+  } catch {
+    return null;
+  }
 }
 
 function elapsedMs(started) {
