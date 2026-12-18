@@ -36,6 +36,8 @@ impl Kept for Vec<BoxAccess> {
     const WHAT: &'static str = "how servers are reached";
     /// The screen tells it in one control message.
     const MAX_FILE_BYTES: u64 = dure_phone_hub::screen_link::wire::MAX_CONTROL_BYTES as u64;
+    /// A server that moved is never reached where it was.
+    const OLDER_IS_GOOD: bool = false;
 
     fn nothing() -> Self {
         Vec::new()

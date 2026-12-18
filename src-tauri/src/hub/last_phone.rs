@@ -35,11 +35,30 @@ impl LastPhone {
     }
 }
 
-/// Whether a phone may come to the hub in this app: one is paired, or may still
-/// redeem a code drawn here. A list that can't be read counts as one with a
-/// phone, so a read error never cuts anybody off.
-pub(super) fn phone_may_come(registry: &DeviceRegistry, codes: &PairingCodes) -> bool {
-    codes.any_open() || registry.load().map_or(true, |devices| !devices.is_empty())
+/// When it is looked at again after the device list could not be read.
+const AGAIN: Duration = Duration::from_secs(60);
+
+/// Whether a phone may come to the hub in this app.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Phones {
+    /// One is paired, or may still redeem a code drawn here.
+    MayCome,
+    /// The device list can't be read now. That never cuts anybody off.
+    Unknown,
+    None,
+}
+
+impl Phones {
+    pub(super) fn of(registry: &DeviceRegistry, codes: &PairingCodes) -> Self {
+        if codes.any_open() {
+            return Self::MayCome;
+        }
+        match registry.load() {
+            Ok(devices) if devices.is_empty() => Self::None,
+            Ok(_) => Self::MayCome,
+            Err(_) => Self::Unknown,
+        }
+    }
 }
 
 /// Look after `wait` whether a phone may still come, and turn the hub in this
@@ -55,15 +74,17 @@ pub(super) fn look_after(app: &tauri::AppHandle, wait: Duration) {
         let looked = task
             .inside(move |route| async move {
                 if route != Route::InApp {
-                    return Ok(());
+                    return Ok(Phones::None);
                 }
                 tauri::async_runtime::spawn_blocking(move || end_without_a_phone(&of))
                     .await
                     .map_err(|error| error.to_string())?
             })
             .await;
-        if let Err(error) = looked {
-            eprintln!("[hub] Could not see whether a phone is left: {error}");
+        match looked {
+            Ok(Phones::Unknown) => look_after(&app, AGAIN),
+            Ok(Phones::MayCome | Phones::None) => {}
+            Err(error) => eprintln!("[hub] Could not see whether a phone is left: {error}"),
         }
     });
 }
@@ -77,26 +98,26 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
         let codes = PairingCodes::default();
-        assert!(!phone_may_come(&registry, &codes), "nothing was ever paired");
+        assert_eq!(Phones::of(&registry, &codes), Phones::None, "nothing was ever paired");
 
         let code = codes.draw("My phone".into()).unwrap();
-        assert!(phone_may_come(&registry, &codes));
+        assert_eq!(Phones::of(&registry, &codes), Phones::MayCome);
         codes.withdraw(&registry, &code.device_id).unwrap();
-        assert!(!phone_may_come(&registry, &codes));
+        assert_eq!(Phones::of(&registry, &codes), Phones::None);
 
         let phone = registry.register("My phone".into()).unwrap();
-        assert!(phone_may_come(&registry, &codes));
+        assert_eq!(Phones::of(&registry, &codes), Phones::MayCome);
         codes.revoke(&registry, &phone.device_id).unwrap();
-        assert!(!phone_may_come(&registry, &codes));
+        assert_eq!(Phones::of(&registry, &codes), Phones::None);
     }
 
     #[test]
-    fn a_list_that_cannot_be_read_counts_as_one_with_a_phone() {
+    fn a_list_that_cannot_be_read_says_nothing() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeviceRegistry::new(root.path());
         registry.register("My phone".into()).unwrap();
         std::fs::write(root.path().join("hub-devices.json"), "{").unwrap();
-        assert!(phone_may_come(&registry, &PairingCodes::default()));
+        assert_eq!(Phones::of(&registry, &PairingCodes::default()), Phones::Unknown);
     }
 
     #[test]

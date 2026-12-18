@@ -417,22 +417,25 @@ impl Hosting {
         // A computer tells a full Host's own hub its choices once and is gone.
         let told_here = self.is_host() || self.screen.link.attached();
         self.alerts.tend(switch, told_here);
-        // No screen tells a full Host's own hub of servers.
-        let servers = match switch {
-            Switch::On if self.is_host() => Switch::Off,
-            switch => switch,
+        // No screen tells a full Host's own hub of servers, and what a copy says
+        // of them is another computer's.
+        let copied = matches!(&self.state, HomeState::Hosted(identity) if identity.copied);
+        let servers = if copied || (switch == Switch::On && self.is_host()) {
+            Switch::Off
+        } else {
+            switch
         };
         self.boxes.tend(servers);
     }
 
     /// Whether anything may be kept for phones.
     fn kept_switch(&self) -> Switch {
-        if matches!(self.state, HomeState::Broken(_)) {
-            Switch::Unknown
-        } else if self.phone_may_come() {
-            Switch::On
-        } else {
-            Switch::Off
+        match &self.state {
+            HomeState::Broken(_) => Switch::Unknown,
+            // Its phones come once the person turns it on here, and go by it.
+            HomeState::Hosted(identity) if identity.copied && paired(identity) => Switch::Unknown,
+            _ if self.phone_may_come() => Switch::On,
+            _ => Switch::Off,
         }
     }
 
@@ -1213,9 +1216,6 @@ impl PhoneHubService {
             }
             hosting.read(&self.home);
         }
-        // Whoever turns it on draws a code next: a computer over SSH, or the app
-        // as a person pairs a phone. An older app registers the phone instead.
-        hosting.wanted_until = Some(Instant::now() + pairing_codes::CODE_LIFETIME);
         let identity = hosted(hosting)?;
         if let Some(recorded) = &identity.owner
             && recorded.is_host() != owner.is_host()
@@ -1238,6 +1238,9 @@ impl PhoneHubService {
             hosting.stop_link().await;
             self.start_link(hosting, identity, endpoint);
         }
+        // Whoever turns it on draws a code next: a computer over SSH, or the app
+        // as a person pairs a phone. An older app registers the phone instead.
+        hosting.wanted_until = Some(Instant::now() + pairing_codes::CODE_LIFETIME);
         hosting.read(&self.home);
         Ok(status(hosting, &self.push))
     }
@@ -1456,7 +1459,17 @@ async fn stop_link(link: &Arc<RelayLink>) {
 }
 
 fn status(hosting: &Hosting, push: &PushService) -> Value {
-    let relay: RelayStatus = hosting.link.status();
+    let mut relay: RelayStatus = hosting.link.status();
+    if !relay.running
+        && let HomeState::Hosted(identity) = &hosting.state
+    {
+        // Off, with no phone, the hub still has its relay: the next phone comes
+        // there, and members of a team do now.
+        relay.endpoint = identity
+            .record
+            .as_ref()
+            .and_then(|record| record.relay_endpoint.clone());
+    }
     let (home, detail, identity) = match &hosting.state {
         HomeState::Absent => ("absent", None, None),
         HomeState::Broken(detail) => ("broken", Some(detail.clone()), None),
@@ -1500,13 +1513,12 @@ fn computer(hosting: &Hosting, identity: &HostedIdentity) -> Value {
     })
 }
 
-/// Whether a phone is paired with this identity. A list that can't be read
-/// may hold one.
+/// Whether a phone is paired with this identity. A list that can't be read may
+/// hold one, and so may one that is gone: a home always has one.
 fn paired(identity: &HostedIdentity) -> bool {
-    identity
-        .registry
-        .load()
-        .map_or(true, |devices| !devices.is_empty())
+    identity.registry.recorded().map_or(true, |list| {
+        list.is_none_or(|list| !list.devices.is_empty())
+    })
 }
 
 /// The relay a full Host's own hub keeps once a phone is paired: its phones

@@ -69,6 +69,7 @@ impl Published for FromScreen {
     /// says where the person put each row.
     fn screen_left(&self) {
         self.kept.screen_left();
+        self.alerts.screen_left();
         self.launch.clear();
         self.key_asks.clear();
     }

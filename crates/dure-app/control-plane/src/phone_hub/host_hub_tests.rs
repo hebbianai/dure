@@ -7,7 +7,7 @@ use crate::phone_hub::notices::{PhoneNotice, PhonePart, Sender};
 use dure_hub_protocol::redemption::KnownAs;
 
 /// A copy of `dure_home`'s hub home, in a Dure home of its own.
-fn copied(dure_home: &Path) -> tempfile::TempDir {
+pub(super) fn copied(dure_home: &Path) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
     let directory = crate::ensure_owner_subdirectory(copy.path(), "phone-hub").unwrap();
     for file in std::fs::read_dir(dure_home.join("phone-hub")).unwrap() {

@@ -314,7 +314,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.backendUnsupported": "正在运行的 Dure 后端不支持手机连接，手机连接已关闭。",
 	"settings.mobile.connection.handoverFailed": "手机仍通过此应用连接。将连接移至 Dure 后端的操作未完成。",
 	"settings.mobile.connection.actionFailed": "操作未成功。",
-	"settings.mobile.connectionOff": "手机连接已关闭。配对手机后会开启，移除最后一部手机后会再次关闭。",
+	"settings.mobile.connectionOff": "手机连接已关闭。配对手机后会开启，解除登记最后一部手机后会再次关闭。",
 	"settings.mobile.pushService.custom": "手机提醒经由位于 {origin} 的自定义服务发送。该服务会收到与这台电脑配对的所有手机的提醒令牌。",
 	"settings.mobile.pushService.unusable": "手机提醒已关闭：无法使用 {file}。修正或删除它，即可使用 Dure 的服务。",
 	"settings.mobile.connection.turnOnHere": "在此开启",

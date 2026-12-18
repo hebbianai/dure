@@ -1648,6 +1648,8 @@ async fn without_a_phone_nothing_is_recorded() {
     assert!(!hub.file().exists());
     assert_eq!(owner.rules(), MANAGED_TURNS);
     owner.tend(Switch::Off, false);
+    assert_eq!(owner.rules(), MANAGED_TURNS, "a screen may just have come");
+    owner.screen_left();
     assert_eq!(owner.rules(), AlertRules::default());
     owner.close(true);
     assert!(!hub.file().exists());
@@ -1665,18 +1667,42 @@ async fn a_record_that_had_to_go_is_not_read_again() {
     let mode = |mode| {
         std::fs::set_permissions(hub.home.path(), std::fs::Permissions::from_mode(mode)).unwrap();
     };
+    let left = || std::fs::read_to_string(hub.file()).unwrap();
     mode(0o500);
     owner.tend(Switch::Off, true);
+    assert_eq!(left(), "", "emptied, for a next host that does not know");
     owner.tend(Switch::On, true);
-    assert!(hub.file().exists());
     mode(0o700);
-    owner.tend(Switch::On, true);
-    assert!(!hub.file().exists());
     assert_eq!(
         hub.raise(&owner, finished("1")).await,
-        Raised::Sent { phones: 1 }
+        Raised::Sent { phones: 1 },
+        "it went by what had to go"
     );
-    assert!(hub.file().exists());
+    assert!(left().contains(&finished("1").event_id), "it records again");
+}
+
+/// One file that can't be deleted keeps none of the others.
+#[tokio::test]
+async fn everything_beside_the_record_goes_with_it() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    let owner = hub.owner();
+    hub.raise(&owner, finished("1")).await;
+    let beside = |name: &str| hub.home.path().join(name);
+    std::fs::create_dir(beside(&format!("{FILE}.unreadable-1"))).unwrap();
+    for name in [
+        "alerts.json.unreadable-3",
+        "alerts.tmp-1-2",
+        "screen-layout.json",
+    ] {
+        std::fs::write(beside(name), "x").unwrap();
+    }
+    owner.tend(Switch::Off, true);
+    assert!(!hub.file().exists());
+    assert!(!beside("alerts.json.unreadable-3").exists());
+    assert!(!beside("alerts.tmp-1-2").exists());
+    assert!(beside("screen-layout.json").exists(), "another's");
+    std::fs::remove_dir(beside(&format!("{FILE}.unreadable-1"))).unwrap();
 }
 
 /// A host that begins with no phone deletes the record without going by it.

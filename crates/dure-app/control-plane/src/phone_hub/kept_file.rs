@@ -11,10 +11,12 @@
 //! # What the file may say
 //!
 //! A change makes the file [`Saved::Stale`] until the disk follows: what it says
-//! is not to be gone by any more. A stale file is never read, only replaced or
-//! deleted, again and again until that works. The next host can't know that a
-//! file is stale, so one that can't be deleted is emptied. Only a file that can
-//! be neither, such as one somebody locked, can be read by it.
+//! is not to be gone by any more. Where something a little older is still good
+//! ([`Kept::OLDER_IS_GOOD`]), the file is [`Saved::Older`] instead while this is
+//! on. A stale file is never read, only replaced or deleted, again and again
+//! until that works. The next host can't know that a file is stale, so one that
+//! can't be deleted is emptied. Only a file that can be neither, such as one
+//! somebody locked, can be read by it.
 //!
 //! # Who waits on the disk
 //!
@@ -39,6 +41,9 @@ pub(super) trait Kept: Clone + PartialEq + Send + 'static {
     const WHAT: &'static str;
     /// The largest file read.
     const MAX_FILE_BYTES: u64;
+    /// Whether what was told before may still be gone by where what was told
+    /// since could not be written. Never once it is off.
+    const OLDER_IS_GOOD: bool;
 
     /// Nothing to keep: there is no file for it.
     fn nothing() -> Self;
@@ -51,8 +56,8 @@ pub(super) trait Kept: Clone + PartialEq + Send + 'static {
     fn write(&self) -> serde_json::Result<Vec<u8>>;
 }
 
-/// Whether this hub may keep anything for its phones: while the person keeps it
-/// on, and a phone is there to use it or may still pair.
+/// Whether this hub may keep anything for its phones: while it is on, and a
+/// phone is there to use it or may still pair.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Switch {
     On,
@@ -69,6 +74,9 @@ enum Saved {
     Unread,
     /// What is in memory. There is no file where that is nothing.
     Current,
+    /// What was told before, which is good until the file says what is in memory
+    /// ([`Kept::OLDER_IS_GOOD`]).
+    Older,
     /// What is not to be gone by any more.
     Stale,
 }
@@ -117,7 +125,7 @@ impl<T: Kept> State<T> {
         self.saved = match (switch, self.saved) {
             (Switch::Off, _) => Saved::Stale,
             // What it says is as good as what is in memory, and is read again.
-            (Switch::Unknown, Saved::Current) => Saved::Unread,
+            (Switch::Unknown, Saved::Current | Saved::Older) => Saved::Unread,
             (_, saved) => saved,
         };
         self.switch = switch;
@@ -218,7 +226,11 @@ impl<T: Kept> KeptFile<T> {
             return;
         }
         state.value = value;
-        state.saved = Saved::Stale;
+        state.saved = if T::OLDER_IS_GOOD && state.saved != Saved::Stale {
+            Saved::Older
+        } else {
+            Saved::Stale
+        };
         state.more = false;
         state.change += 1;
         self.record.wake_writer(&mut state);
@@ -329,7 +341,12 @@ impl<T: Kept> Record<T> {
                 self.delete()?;
                 None
             } else {
-                self.write(&value)?;
+                self.write(&value).inspect_err(|_| {
+                    if saved == Saved::Stale {
+                        // The next host can't know that it is.
+                        let _ = self.delete();
+                    }
+                })?;
                 None
             };
             let mut state = self.state();
@@ -395,10 +412,7 @@ impl<T: Kept> Record<T> {
             .write()
             .map_err(|error| ControlPlaneError::Message(error.to_string()))?;
         file.push(b'\n');
-        private_record::write_bytes(&self.directory.join(T::FILE), &file).inspect_err(|_| {
-            // What it says is stale, and the next host can't know that.
-            let _ = self.delete();
-        })
+        private_record::write_bytes(&self.directory.join(T::FILE), &file)
     }
 
     /// Delete the file, and what a crash left of one being written. One that
@@ -452,7 +466,7 @@ fn read<T: Kept>(path: &Path) -> Result<(T, bool), ControlPlaneError> {
 }
 
 /// Leave nothing in the file at `path`, never through a link.
-fn empty(path: &Path) -> io::Result<()> {
+pub(super) fn empty(path: &Path) -> io::Result<()> {
     let file = fs::OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)

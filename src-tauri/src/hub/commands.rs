@@ -7,6 +7,7 @@
 
 use super::host;
 use super::host_state::HostStateCell;
+use super::last_phone::Phones;
 use super::phones::{
     self, CodeWithdrawal, Granted, HubDeviceRevokeOutcome, PairingOffer, PhoneHost,
 };
@@ -298,7 +299,7 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     // The record says where it goes, and outlives the last phone so that the
     // next pairing goes there too. With no phone nothing is opened (#2485).
     let state = app.state::<HubState>();
-    if !super::last_phone::phone_may_come(&*state.registry(app)?, &state.codes) {
+    if Phones::of(&*state.registry(app)?, &state.codes) == Phones::None {
         return Ok(());
     }
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
@@ -337,15 +338,16 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
 }
 
 /// Stop the hub in this app when no phone may come to it any more
-/// ([`super::last_phone`]).
-pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<(), String> {
+/// ([`super::last_phone`]), and say what was seen.
+pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, String> {
     let state = app.state::<HubState>();
-    let wanted = super::last_phone::phone_may_come(&*state.registry(app)?, &state.codes)
-        || state.last_phone.may_still_speak(std::time::Instant::now());
-    if !wanted && (state.server.status().running || state.relay.status().running) {
+    let phones = Phones::of(&*state.registry(app)?, &state.codes);
+    let runs = state.server.status().running || state.relay.status().running;
+    let speaks = state.last_phone.may_still_speak(std::time::Instant::now());
+    if phones == Phones::None && runs && !speaks {
         stop_in_app(app);
     }
-    Ok(())
+    Ok(phones)
 }
 
 /// What the team space reads of this computer's phone hub (one switch, the
@@ -362,7 +364,8 @@ pub struct HubTeamSpace {
     pub link: bool,
     pub hosted: usize,
     /// Why this computer can't found a workspace now, when the hub says so
-    /// before it is asked: `route` while phones can't reach it (no relay).
+    /// before it is asked: `route` while it has no relay, which the first phone
+    /// that pairs gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosting: Option<&'static str>,
 }
@@ -411,7 +414,7 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
         offered,
         link: on,
         hosted: if on || offered { hosted(on).await } else { 0 },
-        // The hub founds a workspace only where phones reach it.
+        // The hub founds a workspace only once it has a relay for its members.
         hosting: (on && relay.is_none()).then_some("route"),
     }
 }
@@ -592,8 +595,9 @@ impl PhoneHost for InAppHub<'_> {
                 return Err(phones::NO_ADDRESS.to_string());
             }
             status = hub_start(self.app.clone(), advertised.to_string(), 0)?;
-            // For the pairing this begins, which may still fail.
-            super::last_phone::look_after(self.app, CODE_LIFETIME);
+            // For the pairing this begins, in whose turn it runs: this is looked
+            // at once that ended, with a phone, a code or neither.
+            super::last_phone::look_after(self.app, std::time::Duration::ZERO);
         }
         match (status.address, status.port, status.fingerprint) {
             (Some(address), Some(port), Some(_)) => Ok((address, port)),

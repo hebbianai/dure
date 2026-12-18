@@ -195,14 +195,14 @@ fn a_computer_turns_a_hosts_own_hub_on_over_ssh_and_a_phone_pairs_with_it() {
         serde_json::to_value(&laptop).unwrap()
     );
 
-    // Removed by a computer, the phone is out, and the Host holds no place
-    // at the relay for nobody.
+    // Removed by a computer, the phone is out. The Host stays at the relay only
+    // for it to hear so (`last_phone_tests.rs`).
     ask("phone_hub.revoke", json!({ "deviceId": code["deviceId"] })).unwrap();
     assert!(list(&code, &token).is_err());
     let after = status().unwrap();
     assert_eq!(
         (after["relay"]["running"].clone(), after["devices"].clone()),
-        (json!(false), json!(0)),
+        (json!(true), json!(0)),
         "{after}"
     );
 }

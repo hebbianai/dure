@@ -386,7 +386,7 @@ export function MobileConnectivityPage() {
 		<>
 			<PageTitle title={t("settings.mobilePairing.title")} desc={t("settings.mobile.subtitle")}>
 				{body !== "notice" && <PushServiceNote route={host.route} />}
-				{body !== "notice" && loaded && !readError && devices.length === 0 && (
+				{body !== "notice" && loaded && !readError && devices.length === 0 && !offer && (
 					<ConnectionOffNote route={host.route} />
 				)}
 			</PageTitle>

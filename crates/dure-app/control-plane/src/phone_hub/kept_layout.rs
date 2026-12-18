@@ -45,6 +45,8 @@ impl Kept for SidebarLayout {
     /// A kept layout reaches a phone in one catalog frame, so it is never
     /// larger.
     const MAX_FILE_BYTES: u64 = dure_hub_protocol::frame::MAX_CATALOG_BYTES as u64;
+    /// A phone with last week's sidebar is better off than one with none.
+    const OLDER_IS_GOOD: bool = true;
 
     fn nothing() -> Self {
         Self::default()
@@ -117,8 +119,10 @@ impl KeptLayout {
             let seats = Arc::clone(&seats);
             Box::new(move |kept: &SidebarLayout| {
                 let by = seats.by();
-                // What a screen published since is newer.
-                if by.switch == Switch::On && !by.screen {
+                // What is in memory already is newer: a screen's, or what it
+                // left while the home could not be read.
+                let known = seats.layout.get().is_published();
+                if by.switch == Switch::On && !by.screen && !known {
                     seats.layout.set(kept.clone());
                 }
             })
@@ -456,10 +460,38 @@ mod tests {
         kept.screen_left();
         assert_eq!(kept.layout().get(), seated("Ship it", "working").kept());
         kept.follow(Switch::On).unwrap();
+        assert_eq!(kept.layout().get(), seated("Ship it", "working").kept());
         kept.close();
         assert_eq!(
             kept_in(&home.path().join("phone-hub")).layout().get(),
             seated("Ship it", "working").kept()
         );
+    }
+
+    /// A sidebar that can't be written leaves the last one, which a phone is
+    /// better off with than with none, until there is no phone.
+    #[test]
+    fn a_sidebar_that_cannot_be_written_leaves_the_last_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = home();
+        let directory = home.path().join("phone-hub");
+        let mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kept = kept_in(&directory);
+        kept.publish(seated("Fix the build", "working"));
+        kept.flush();
+        mode(0o500);
+        kept.publish(seated("Ship it", "working"));
+        kept.flush();
+        drop(kept);
+        mode(0o700);
+        let next = kept_in(&directory);
+        assert_eq!(
+            next.layout().get(),
+            seated("Fix the build", "working").kept()
+        );
+        next.follow(Switch::Off).unwrap();
+        assert!(!directory.join(FILE).exists());
     }
 }

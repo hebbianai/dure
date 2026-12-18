@@ -1265,13 +1265,15 @@ fn work_sidebar() -> SidebarLayout {
     }
 }
 
-/// The sidebar is the person's, not the identity's: the first phone that pairs
-/// with the new home is sent it, by the next backend too, though the screen
-/// publishes nothing new.
+/// Starting over leaves no phone, so nothing is saved for one. The app attaches
+/// to the new home and tells its sidebar, which the first phone that pairs there
+/// is sent, by the next backend too.
 #[tokio::test]
-async fn starting_over_keeps_the_sidebar_for_the_next_phone() {
+async fn starting_over_saves_the_sidebar_with_the_next_phone() {
     let dure_home = tempfile::tempdir().unwrap();
     let service = broken_with_a_kept_sidebar(dure_home.path(), &work_sidebar()).await;
+    // As the link tells it once the broken home is read.
+    service.kept_layout().await.unwrap().screen_left();
     operation(
         &service,
         START_OVER,
@@ -1280,6 +1282,9 @@ async fn starting_over_keeps_the_sidebar_for_the_next_phone() {
     .await;
     let kept = dure_home.path().join("phone-hub").join(kept_layout::FILE);
     assert!(!kept.exists(), "no phone is left");
+    let layout = service.kept_layout().await.unwrap();
+    assert_eq!(layout.layout().get(), SidebarLayout::default());
+    layout.publish(work_sidebar());
     turn_on(&service, &relay()).await;
     Phone::pair(&service).await;
     service.shutdown().await;

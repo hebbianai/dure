@@ -31,6 +31,10 @@ async fn removing_the_last_phone_ends_the_connection() {
     paced(&service).await;
     let off = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     assert_eq!(off["relay"]["running"], false);
+    assert_eq!(
+        off["relay"]["endpoint"], relay,
+        "a team may still be founded"
+    );
     assert_eq!(off["home"], "hosted", "the computer's identity stays");
     service.shutdown().await;
 
@@ -98,10 +102,24 @@ async fn a_phone_list_that_cannot_be_read_keeps_the_link() {
     let phone = Phone::pair(&service).await;
     let list = dure_home.path().join("phone-hub/hub-devices.json");
     let good = std::fs::read(&list).unwrap();
-    crate::private_record::write_bytes(&list, b"{").unwrap();
+    service.kept_layout().await.unwrap().publish(work_sidebar());
+    service.kept_layout().await.unwrap().flush();
     turned_on_long_ago(&service).await;
+    std::fs::remove_file(&list).unwrap();
+    paced(&service).await;
+    assert!(
+        link_runs(&service).await,
+        "a list that is gone for a moment"
+    );
+    crate::private_record::write_bytes(&list, b"{").unwrap();
     paced(&service).await;
     assert!(link_runs(&service).await);
+    assert!(
+        dure_home
+            .path()
+            .join("phone-hub/screen-layout.json")
+            .exists()
+    );
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
     paced(&service).await;
     assert!(link_runs(&service).await, "also once its home reads broken");
@@ -186,4 +204,45 @@ async fn what_was_saved_for_phones_goes_with_the_last_one() {
     updated.kept_layout().await.unwrap().flush();
     assert_eq!(saved(), [false; 3]);
     updated.shutdown().await;
+}
+
+/// A copied home's phones come once the person turns it on there. Until then
+/// nothing that was saved for them is deleted, but how servers are reached is
+/// the first computer's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copied_home_keeps_what_was_saved_for_its_phones() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    Phone::pair(&service).await;
+    service.kept_layout().await.unwrap().publish(work_sidebar());
+    service.shutdown().await;
+    let copy = host_hub::copied(dure_home.path());
+    let home = copy.path().join("phone-hub");
+    let servers =
+        json!({ "box_access_version": 1, "boxes": [{ "id": "vault", "auth": "password" }] });
+    crate::private_record::write(&home.join("box-access.json"), &servers).unwrap();
+
+    let service = hosting(copy.path()).await;
+    paced(&service).await;
+    service.kept_boxes().await.unwrap().flush();
+    assert!(home.join("screen-layout.json").exists());
+    assert!(!home.join("box-access.json").exists());
+    turn_on(&service, &relay()).await;
+    let kept = service.kept_layout().await.unwrap();
+    kept.flush();
+    assert_eq!(kept.layout().get(), work_sidebar());
+    service.shutdown().await;
+}
+
+/// A request that is refused begins nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_may_not_be_turned_on_waits_for_no_phone() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting_on_relay(dure_home.path(), PushService::new(None)).await;
+    turned_on_long_ago(&service).await;
+    let host = json!({ "schemaVersion": 1, "relayEndpoint": relay(), "host": true });
+    service.dispatch(ENABLE, &host).await.unwrap_err();
+    paced(&service).await;
+    assert!(!link_runs(&service).await);
+    service.shutdown().await;
 }

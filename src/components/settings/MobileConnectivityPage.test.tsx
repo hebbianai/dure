@@ -522,6 +522,15 @@ describe("Settings → Mobile: whether phones can connect", () => {
 		}
 	});
 
+	it("makes way for a pairing code on screen", async () => {
+		hubConnectionOn.mockResolvedValue(false);
+		render(<MobileConnectivityPage />);
+		await screen.findByText(off);
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mobile.install.pairCta") }));
+		await screen.findByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+		expect(screen.queryByText(off)).toBeNull();
+	});
+
 	it("says nothing with a phone paired, or where the answer or the list is missing", async () => {
 		hubConnectionOn.mockResolvedValue(false);
 		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);

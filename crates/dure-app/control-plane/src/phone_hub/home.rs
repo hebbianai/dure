@@ -95,7 +95,8 @@ pub(crate) struct HostLock {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HostRecord {
     pub(crate) hub_autostart_version: u16,
-    /// The relay to register with, while the person keeps it on.
+    /// The relay to register with, from the first pairing on. Its link runs while
+    /// a phone may come.
     pub(crate) relay_endpoint: Option<String>,
     /// The app channel whose identity this is, the one that may later attach
     /// to the hub as its screen; [`HOST_OWNER`] for a full Host's own hub.

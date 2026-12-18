@@ -359,6 +359,11 @@ enum Found {
 }
 
 impl State {
+    fn forget_choices(&mut self) {
+        self.record.rules = AlertRules::default();
+        self.record.muted.clear();
+    }
+
     /// Nothing was sent to the phones that come from now on, and the watch seeds
     /// what it compares with. The person's choices stay.
     fn begin_again(&mut self) {
@@ -442,7 +447,8 @@ impl AlertOwner {
     /// home can't be read nothing changes.
     ///
     /// The person's choices stay in memory while whoever told them is still
-    /// there (`told_here`), and are recorded again with the next phone.
+    /// there (`told_here`, until [`Self::screen_left`]), and are recorded again
+    /// with the next phone.
     pub(super) fn tend(&self, switch: Switch, told_here: bool) {
         let mut state = self.state();
         if state.closed {
@@ -455,23 +461,24 @@ impl AlertOwner {
                 self.recall(&mut state);
             }
             (Switch::On, There::Gone { owed }) => {
-                if owed && let Err(error) = self.delete() {
-                    eprintln!("[phone-hub] Could not delete the phone alerts' record: {error}");
-                    return;
-                }
                 state.there = There::Kept;
-                self.write_choices(&mut state);
+                // Nothing here reads what could not be deleted: it is replaced.
+                if owed && self.delete().is_err() {
+                    state.unwritten = true;
+                    self.write(&mut state);
+                } else {
+                    self.write_choices(&mut state);
+                }
             }
             (Switch::Off, there) => {
                 if !matches!(there, There::Gone { .. }) {
                     state.begin_again();
                 }
-                if !told_here {
-                    state.record.rules = AlertRules::default();
-                    state.record.muted.clear();
-                }
                 if there == (There::Gone { owed: false }) {
                     return;
+                }
+                if !told_here {
+                    state.forget_choices();
                 }
                 let deleted = self.delete();
                 if let (Err(error), false) = (&deleted, there == (There::Gone { owed: true })) {
@@ -504,19 +511,36 @@ impl AlertOwner {
         }
     }
 
-    /// Deletes the record, and those set aside as unreadable.
-    fn delete(&self) -> std::io::Result<()> {
-        let gone = |path: &Path| match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
-        for aside in (1..1000).map(|number| aside(&self.path, number)) {
-            if std::fs::symlink_metadata(&aside).is_err() {
-                break;
-            }
-            gone(&aside)?;
+    /// The screen left. Without a phone nobody goes by what it told.
+    pub(super) fn screen_left(&self) {
+        let mut state = self.state();
+        if matches!(state.there, There::Gone { .. }) {
+            state.forget_choices();
         }
-        gone(&self.path)
+    }
+
+    /// Deletes the record, those set aside as unreadable and what a crash left
+    /// of one being written. What can't be deleted is emptied where that can be
+    /// done: the next host does not know that it had to go.
+    fn delete(&self) -> std::io::Result<()> {
+        let mut deleted = Ok(());
+        let mut gone = |path: &Path| match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                let _ = super::kept_file::empty(path);
+                deleted = Err(error);
+            }
+            _ => {}
+        };
+        gone(&self.path);
+        let beside = self.path.parent().map(std::fs::read_dir);
+        for entry in beside.into_iter().flatten().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("alerts.json.unreadable-") || name.starts_with("alerts.tmp-") {
+                gone(&entry.path());
+            }
+        }
+        deleted
     }
 
     /// Send `alert` to the paired phones that take its kind, once each.
