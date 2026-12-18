@@ -98,7 +98,7 @@ use dure_phone_hub::host::{
     AgentRecovery, ChatAgents, LocalBox, THIS_BOX_ID, UnplacedAgents, this_box_label,
 };
 use dure_phone_hub::layout::LayoutState;
-use dure_phone_hub::own_boxes::{KnownBoxes, PersonsSsh};
+use dure_phone_hub::own_boxes::{KnownBoxes, OwnReach, PersonsSsh};
 use dure_phone_hub::pairing_codes::{self, PairingCodes};
 use dure_phone_hub::push::{PushEvent, PushService};
 use dure_phone_hub::relay_dial::{self, RelayLink, RelayStatus};
@@ -381,6 +381,8 @@ struct Hosting {
     boxes: Arc<KeptBoxes>,
     /// What it signs in to them with, and whom it trusts, while no app is open.
     ssh: PersonsSsh,
+    /// What it has under way with them.
+    reach: Arc<OwnReach>,
     /// The one way an alert leaves this backend.
     alerts: Arc<AlertOwner>,
     /// What the hub's readers read of each agent, in memory only.
@@ -570,9 +572,10 @@ impl Hosting {
     }
 
     /// Stop the relay link and wait for it. The threads that serve phones may
-    /// be waiting for the screen, so their questions are answered first.
+    /// be waiting for the screen or for a server, so that is ended first.
     async fn stop_link(&self) {
         let _held = self.screen.link.hold();
+        let _ended = self.reach.hold();
         stop_link(&self.link).await;
     }
 
@@ -611,6 +614,7 @@ impl Hosting {
                 ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label()),
                 Arc::clone(&self.boxes) as Arc<dyn KnownBoxes>,
                 self.ssh.clone(),
+                Arc::clone(&self.reach),
             )),
             unplaced,
             rows: Some(Arc::clone(&self.rows)),
@@ -1271,6 +1275,7 @@ impl PhoneHubService {
             kept,
             boxes,
             ssh: self.ssh.clone(),
+            reach: Arc::default(),
             alerts,
             rows,
             registrations: Arc::default(),
@@ -1503,6 +1508,7 @@ impl PhoneHubService {
         };
         self.hold_alerting(None);
         hosting.screen.close();
+        hosting.reach.close();
         stop_link(&hosting.link).await;
         hosting.stop_team_link().await;
         hosting.team.close().await;
@@ -1675,11 +1681,11 @@ fn hosted(hosting: &Hosting) -> Result<&HostedIdentity, BackendDispatchError> {
 /// The SSH files this hub reaches remote servers with while no app is open. A
 /// test has none, and no client to read the person's own with.
 fn persons_ssh(dure_home: &Path) -> PersonsSsh {
-    if cfg!(test) {
-        return PersonsSsh::of(dure_home.join("no-ssh"), dure_home.to_path_buf(), dure_home);
+    match user_home().filter(|_| !cfg!(test)) {
+        Some(home) => PersonsSsh::of("ssh", home, dure_home),
+        // Without a home there is no knowing whom the person trusts or refuses.
+        None => PersonsSsh::of(dure_home.join("no-ssh"), dure_home.to_path_buf(), dure_home),
     }
-    let home = user_home().unwrap_or_else(|| dure_home.to_path_buf());
-    PersonsSsh::of("ssh", home, dure_home)
 }
 
 fn user_home() -> Option<PathBuf> {

@@ -32,6 +32,13 @@ impl Person {
         person
     }
 
+    /// Adds `lines` to the person's SSH config.
+    fn configure(&self, lines: &str) {
+        let config = self.path(".ssh/config");
+        let before = fs::read_to_string(&config).unwrap();
+        fs::write(config, format!("{lines}{before}")).unwrap();
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.home.path().join(name)
     }
@@ -162,17 +169,15 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
     let mut told = address(Some("~/keys/secret-project"));
     told.ssh_config_alias = Some("build-alias".into());
     told.known_hosts_name = Some(NAME.into());
-    fs::write(
-        person.path(".ssh/config"),
-        "Host build-alias\n HostName build.test\n Port 2222\n User dev\n",
-    )
-    .unwrap();
+    person.configure("Host build-alias\n HostName build.test\n Port 2222\n User dev\n");
     let mut reasons = vec![person.opens(&told, true).err()];
     told.ssh_config_alias = None;
     reasons.push(person.opens(&told, true).err());
     let host = person.key("host", &ED25519);
     person.trusts(&[&host]);
     reasons.push(person.opens(&told, true).err());
+    let (untrusted, no_file) = (Unreached::Untrusted, Unreached::NoKeyFile);
+    assert_eq!(reasons, [Some(untrusted), Some(untrusted), Some(no_file)]);
     for reason in reasons {
         let reason = reason.unwrap().to_string();
         for private in ["build", "2222", "dev", "secret-project", "known_hosts"] {
@@ -181,26 +186,78 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
     }
 }
 
-/// The two failures a person can do something about have words of their own. They
-/// are told by the transport's codes, so the transport says which those are.
+/// The failures a person can do something about have words of their own. They are
+/// told by the transport's codes, so the transport says which those are.
 #[test]
 fn a_failure_the_person_can_mend_is_named() {
-    let rejected = hmux_ssh_transport::SshTransportError::HostKeyRejected {
-        target: "build.test:2222".into(),
+    use hmux_ssh_transport::SshTransportError as Error;
+    let target = || "build.test:2222".to_string();
+    let detail = || "refused".to_string();
+    let rejected = Error::HostKeyRejected {
+        target: target(),
         fingerprint: String::new(),
         advice: None,
     };
-    let refused = hmux_ssh_transport::SshTransportError::Authentication { user: "dev".into() };
-    let connect = hmux_ssh_transport::SshTransportError::Connect {
-        target: "build.test:2222".into(),
-        detail: "refused".into(),
-    };
-    let why = [rejected, refused, connect].map(|error| Unreached::failed(error.code()));
+    let code = rejected.code();
+    assert_eq!(Unreached::failed(code, false), Unreached::OtherHostKey);
+    // It had shown the trusted key, and the handshake broke off after that.
+    assert_eq!(Unreached::failed(code, true), Unreached::Failed(code));
+    let user = "dev".to_string();
+    let refused = Error::Authentication { user }.code();
+    assert_eq!(Unreached::failed(refused, true), Unreached::LoginRefused);
+    let key = Error::PrivateKey { detail: detail() }.code();
+    assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);
+    let (target, detail) = (target(), detail());
+    let connect = Error::Connect { target, detail }.code();
     let failed = Unreached::Failed("hmux_ssh_unreachable");
-    assert_eq!(
-        why,
-        [Unreached::OtherHostKey, Unreached::LoginRefused, failed]
+    assert_eq!(Unreached::failed(connect, false), failed);
+}
+
+/// A revoked key is not one the person has yet to accept.
+#[test]
+fn a_revoked_host_key_says_so() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    let lines = format!("{NAME} {host}\n@revoked * {host}\n");
+    fs::write(person.path(".ssh/known_hosts"), lines).unwrap();
+    let why = person.opens(&address(Some("~/.ssh/id_ed25519")), true);
+    assert_eq!(why.err(), Some(Unreached::Revoked));
+}
+
+/// `ssh` would stop at a jump host whose key nobody trusts, and so does the hub,
+/// also where the box behind it is trusted.
+#[test]
+fn a_jump_host_without_a_trusted_key_is_not_passed() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.configure(
+        "Host build-alias\n HostName build.test\n Port 2222\n User dev\n ProxyJump gate.test\n",
     );
+    person.trusts(&[&host]);
+    let mut behind = address(Some("~/.ssh/id_ed25519"));
+    behind.ssh_config_alias = Some("build-alias".into());
+    behind.known_hosts_name = Some(NAME.into());
+    assert_eq!(
+        person.opens(&behind, true).err(),
+        Some(Unreached::Untrusted)
+    );
+}
+
+/// The app takes a key path as a person typed it, and so does the hub.
+#[test]
+fn a_key_path_is_read_as_the_app_reads_it() {
+    let person = Person::new();
+    person.key("keys", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    for typed in ["~/keys", "$HOME/keys", "  ~/keys  "] {
+        assert!(person.opens(&address(Some(typed)), true).is_ok(), "{typed}");
+    }
+    fs::write(person.path("keys"), "-----BEGIN PRIVATE KEY-----\nMA==\n").unwrap();
+    let why = person.opens(&address(Some("~/keys")), true).err();
+    assert_eq!(why, Some(Unreached::KeyUnusable));
 }
 
 struct Told(Option<BoxAccess>);
@@ -231,4 +288,34 @@ fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
         login: BoxLogin::Password,
     };
     assert_eq!(why(Some(password)), Unreached::Password.to_string());
+}
+
+/// A box that moved, or whose last phone left, while it was looked up.
+struct MovesMeanwhile(std::sync::atomic::AtomicU16);
+
+impl KnownBoxes for MovesMeanwhile {
+    fn access(&self, box_id: &str) -> Option<BoxAccess> {
+        let mut address = address(Some("~/.ssh/id_ed25519"));
+        let asked = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address.user = format!("dev-{asked}");
+        Some(BoxAccess {
+            id: box_id.to_string(),
+            login: BoxLogin::Key(address),
+        })
+    }
+}
+
+#[test]
+fn a_box_that_moves_while_it_is_looked_up_is_not_dialed() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let boxes = OwnBoxes::new(Arc::new(MovesMeanwhile(0.into())), person.ssh());
+    let build = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    assert_eq!(boxes.config(&build).err(), Some(Unreached::NotTold));
 }

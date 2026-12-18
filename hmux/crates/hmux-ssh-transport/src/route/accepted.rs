@@ -18,7 +18,10 @@ use fs2::FileExt as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
+/// How long taking a key out waits for another process that changes the folder.
+const RETIRE_WAIT: Duration = Duration::from_secs(2);
 /// The largest file read back.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -50,15 +53,38 @@ impl AcceptedKeys {
     /// Takes the lock every change in the folder happens under, and waits for
     /// it. The folder is the app's to make.
     pub fn lock(&self) -> io::Result<AcceptedKeysLock> {
+        let lock = self.lock_file()?;
+        lock.lock_exclusive()?;
+        Ok(self.locked(lock))
+    }
+
+    /// [`Self::lock`], waiting no longer than `limit`: a connection goes on
+    /// without it, also while the process that holds it is stopped.
+    fn lock_within(&self, limit: Duration) -> io::Result<AcceptedKeysLock> {
+        let lock = self.lock_file()?;
+        let until = Instant::now() + limit;
+        loop {
+            match lock.try_lock_exclusive() {
+                Ok(()) => return Ok(self.locked(lock)),
+                Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
+                Err(error) if Instant::now() >= until => return Err(error),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
+
+    fn lock_file(&self) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         owner_only(&mut options);
-        let lock = options.open(self.dir.join(".lock"))?;
-        lock.lock_exclusive()?;
-        Ok(AcceptedKeysLock {
+        options.open(self.dir.join(".lock"))
+    }
+
+    fn locked(&self, lock: File) -> AcceptedKeysLock {
+        AcceptedKeysLock {
             dir: self.dir.clone(),
             _lock: lock,
-        })
+        }
     }
 
     /// Takes the keys accepted in Dure for `known_host` out of the file once the
@@ -72,7 +98,7 @@ impl AcceptedKeys {
         if !superseded_in_dure(known_host).unwrap_or(false) {
             return Ok(false);
         }
-        let locked = self.lock()?;
+        let locked = self.lock_within(RETIRE_WAIT)?;
         // Again under the lock, with the files as they are now.
         match superseded_in_dure(known_host) {
             Ok(true) => locked.retire(&known_host.entry),

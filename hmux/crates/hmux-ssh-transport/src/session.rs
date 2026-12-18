@@ -319,10 +319,16 @@ impl HostKeyPolicy {
     }
 
     /// Asks the host for its keys of these types first
-    /// ([`ask_for_known_types_first`]).
+    /// ([`ask_for_known_types_first`]). Each type counts once, however many keys
+    /// it has ([`Self::tells_saved_machine`]).
     #[must_use]
     pub fn of_types(mut self, known_types: impl IntoIterator<Item = String>) -> Self {
-        self.known_types = known_types.into_iter().collect();
+        self.known_types.clear();
+        for known_type in known_types {
+            if !self.known_types.contains(&known_type) {
+                self.known_types.push(known_type);
+            }
+        }
         self
     }
 
@@ -1304,6 +1310,20 @@ mod tests {
         );
         // An unfamiliar type changes nothing.
         assert_eq!(asked(&["ssh-future"]), openssh_host_key_algorithms());
+    }
+
+    /// Two keys of one type are a pool of machines, also for a caller that names a
+    /// type for each key: nothing tells which of them a Host was saved with.
+    #[test]
+    fn two_keys_of_one_type_never_tell_the_saved_machine() {
+        let pinned = |pins: [&str; 2], types: [&str; 2]| {
+            HostKeyPolicy::pinned(pins.map(str::to_string)).of_types(types.map(str::to_string))
+        };
+        let pool = pinned(["one", "two"], ["ssh-ed25519", "ssh-ed25519"]);
+        assert!(!pool.tells_saved_machine(None, "two", true));
+        assert!(pool.tells_saved_machine(Some("two"), "two", true));
+        let machine = pinned(["one", "two"], ["ssh-ed25519", "ecdsa-sha2-nistp256"]);
+        assert!(machine.tells_saved_machine(None, "two", true));
     }
 
     #[test]

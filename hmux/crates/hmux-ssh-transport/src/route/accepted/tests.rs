@@ -149,6 +149,22 @@ fn one_writer_at_a_time() {
     another.try_lock_exclusive().unwrap();
 }
 
+/// A process that is stopped while it holds the lock holds up no connection, and
+/// the person's key still is the only one.
+#[test]
+fn a_lock_nobody_lets_go_of_is_not_waited_for() {
+    let desk = Desk::new();
+    let line = desk.line(NAME, "accepted");
+    desk.accept(&line);
+    desk.trust(&[(NAME, "theirs")]);
+    let held = desk.keys().lock().unwrap();
+    let refused = desk.keys().retire_superseded(&desk.known_host());
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(desk.pins(), Ok(vec![desk.pin("theirs")]));
+    drop(held);
+    assert!(desk.keys().retire_superseded(&desk.known_host()).unwrap());
+}
+
 /// A name with nothing superseded takes no lock, and makes no folder.
 #[test]
 fn a_connection_that_changes_nothing_leaves_nothing() {

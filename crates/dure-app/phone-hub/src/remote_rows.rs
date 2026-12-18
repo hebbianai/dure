@@ -213,7 +213,10 @@ impl RemoteBoxes for RemoteRows {
         }
         let until = Instant::now() + wait;
         loop {
-            let remembered = &boxes[&host.id];
+            // Forgotten meanwhile: somebody else answers for it now.
+            let Some(remembered) = boxes.get(&host.id) else {
+                return Err(format!("{} did not answer in time", host.name));
+            };
             let answered = remembered.answers > waiting_for;
             let left = until.saturating_duration_since(Instant::now());
             if answered || left.is_zero() {

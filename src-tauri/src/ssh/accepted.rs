@@ -22,7 +22,7 @@
 //! has never seen: never checked, connected to, refused or printed on this
 //! install. So a removed or replaced key is never followed by one an agent
 //! passes. Nor is a fingerprint Dure printed for any name taken. Every
-//! connection keeps the keys it trusts and the ones it refused
+//! connection of the app keeps the keys it trusts and the ones it refused
 //! ([`keep_rejected_key`]), as does every check, before anything prints them.
 //!
 //! One writer at a time, across processes: every change happens under the lock

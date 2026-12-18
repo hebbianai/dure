@@ -24,14 +24,17 @@ use crate::box_access::{BoxAccess, BoxAddress, BoxLogin};
 use crate::catalog::remote_entry_from;
 use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
 use crate::layout::RemoteHost;
+use crate::roundtrip::ROUND_TRIP_DEADLINE;
+use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, CatalogError, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, Untrusted,
     host_key_algorithms_for, list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
 };
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 /// How long resolving a box's route, and reading the keys on the way, may take.
@@ -61,8 +64,13 @@ pub enum Unreached {
     RsaLogin,
     /// No key file to sign in with could be read.
     NoKeyFile,
+    /// The key file can't be used here: it has a passphrase, or is of a kind
+    /// this build's SSH can't read, as an RSA key in some formats.
+    KeyUnusable,
     /// No host key is trusted for it, or for a jump host on the way.
     Untrusted,
+    /// Every host key on file for it is revoked.
+    Revoked,
     /// Its SSH configuration leads nowhere this hub follows.
     Route,
     /// It showed another host key than the trusted one. Nobody signed in.
@@ -75,11 +83,23 @@ pub enum Unreached {
 
 impl Unreached {
     /// What became of a connection that failed with the transport's `code`.
-    fn failed(code: &'static str) -> Self {
+    /// `accepted`: the box had shown a trusted key. The transport calls a
+    /// handshake that breaks off after any key a rejected one.
+    fn failed(code: &'static str, accepted: bool) -> Self {
         match code {
-            "hmux_ssh_host_key_rejected" => Self::OtherHostKey,
+            "hmux_ssh_host_key_rejected" if !accepted => Self::OtherHostKey,
             "hmux_ssh_authentication_refused" => Self::LoginRefused,
+            "hmux_ssh_key_unusable" => Self::KeyUnusable,
             code => Self::Failed(code),
+        }
+    }
+}
+
+impl From<Untrusted> for Unreached {
+    fn from(why: Untrusted) -> Self {
+        match why {
+            Untrusted::Revoked => Self::Revoked,
+            _ => Self::Untrusted,
         }
     }
 }
@@ -93,7 +113,7 @@ impl fmt::Display for Unreached {
             }
             Self::RsaHostKey => {
                 "Only an RSA host key is on file for this server. Open Dure on the computer, or \
-                 add an Ed25519 key to the server"
+                 accept the server's Ed25519 host key there"
             }
             Self::RsaLogin => {
                 "This server is signed in to with an RSA key. Open Dure on the computer, or sign \
@@ -102,6 +122,14 @@ impl fmt::Display for Unreached {
             Self::NoKeyFile => "The computer could not read the SSH key for this server",
             Self::Untrusted => {
                 "The computer trusts no host key for this server yet. Open Dure there and accept it"
+            }
+            Self::Revoked => {
+                "The host key of this server is revoked on the computer. Ask whoever runs the \
+                 server for its new key"
+            }
+            Self::KeyUnusable => {
+                "The computer can't use the SSH key for this server while Dure is closed: it has a \
+                 passphrase, or is of a kind that needs Dure. Open Dure there"
             }
             Self::Route => "The computer's SSH config for this server could not be followed",
             Self::OtherHostKey => {
@@ -169,21 +197,21 @@ impl PersonsSsh {
             .locate_saved_machine(saved, alias, LOOKUP_LIMIT)
             .map_err(|failure| match failure {
                 NotLocated::Route(_) => Unreached::Route,
-                NotLocated::Untrusted { .. } => Unreached::Untrusted,
+                NotLocated::Untrusted { why, .. } => why.into(),
             })?;
         let jump_host = self
             .openssh
             .untrusted_jump_host(&located.destination, LOOKUP_LIMIT)
             .map_err(|_| Unreached::Route)?;
-        if jump_host.is_some() {
-            return Err(Unreached::Untrusted);
+        if let Some((_, why)) = jump_host {
+            return Err(why.into());
         }
         // Where it can't be taken out, the person's own key still is the only
         // one that counts for this connection.
         if let Err(error) = self.accepted.retire_superseded(&located.known_host) {
             eprintln!("[phone-hub] A host key Dure kept was not taken out: {error}");
         }
-        let keys = located.trusted_keys().map_err(|_| Unreached::Untrusted)?;
+        let keys = located.trusted_keys()?;
         if keys
             .iter()
             .all(|key| host_key_algorithms_for(&key.key_type).is_empty())
@@ -191,8 +219,7 @@ impl PersonsSsh {
             return Err(Unreached::RsaHostKey);
         }
         let host_key = HostKeyPolicy::pinned(keys.iter().map(|key| key.fingerprint.clone()))
-            .of_types(keys.iter().map(|key| key.key_type.clone()))
-            .enrolled_with(self.openssh.clone());
+            .of_types(keys.iter().map(|key| key.key_type.clone()));
         let authentication = self.key_file(address, named)?;
         let mut config =
             SshExecConfig::new(endpoint, address.user.clone(), authentication, host_key);
@@ -219,17 +246,22 @@ impl PersonsSsh {
             passphrase: None,
         };
         match key.key_type() {
+            None => Err(Unreached::KeyUnusable),
             Some(key_type) if host_key_algorithms_for(&key_type).is_empty() => {
                 Err(Unreached::RsaLogin)
             }
-            _ => Ok(key),
+            Some(_) => Ok(key),
         }
     }
 
+    /// As the app reads a key path a person typed.
     fn expanded(&self, path: &str) -> PathBuf {
-        match path.strip_prefix("~/") {
+        let path = path.trim();
+        let in_home = path
+            .strip_prefix("~/")
+            .or_else(|| path.strip_prefix("$HOME/"));
+        match in_home {
             Some(rest) => self.home.join(rest),
-            None if path == "~" => self.home.clone(),
             None => Path::new(path).to_path_buf(),
         }
     }
@@ -249,11 +281,17 @@ impl OwnBoxes {
 
     fn config(&self, host: &RemoteHost) -> Result<SshExecConfig, Unreached> {
         let access = self.known.access(&host.id).ok_or(Unreached::NotTold)?;
-        match &access.login {
+        let config = match &access.login {
             BoxLogin::Key(address) => self.ssh.config(address, true),
             BoxLogin::Auto(address) => self.ssh.config(address, false),
             BoxLogin::Password => Err(Unreached::Password),
+        }?;
+        // Looking it up takes a moment, in which the last phone may have left or
+        // the box moved.
+        if self.known.access(&host.id).as_ref() != Some(&access) {
+            return Err(Unreached::NotTold);
         }
+        Ok(config)
     }
 }
 
@@ -262,14 +300,16 @@ impl RemoteBoxes for OwnBoxes {
         let until = Instant::now() + within;
         let left = || until.saturating_duration_since(Instant::now());
         let config = self.config(host).map_err(|why| why.to_string())?;
+        let accepted = config.host_key.accepted().clone();
         let listed = match list_sessions_with_facts_over_ssh(config.clone(), left()) {
             Err(error) if error.is_unsupported_protocol_version() => {
                 list_sessions_over_ssh(config, left())
             }
             listed => listed,
         };
-        let sessions =
-            listed.map_err(|error: CatalogError| Unreached::failed(error.code()).to_string())?;
+        let sessions = listed.map_err(|error: CatalogError| {
+            Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()
+        })?;
         Ok(ListedBox::from(
             sessions
                 .iter()
@@ -285,12 +325,149 @@ impl RemoteBoxes for OwnBoxes {
         } else {
             config
         };
-        let ssh = SshExecDialer::open_halves(config)
-            .map_err(|error| Unreached::failed(error.code()).to_string())?;
+        let accepted = config.host_key.accepted().clone();
+        // No longer than the phone waits for it.
+        let until = Instant::now() + ROUND_TRIP_DEADLINE;
+        let ssh = SshExecDialer::open_halves_before(config, until).map_err(|error| {
+            Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()
+        })?;
         Ok(RemoteGateway {
             reader: Box::new(ssh.reader),
             writer: Box::new(ssh.writer),
             interrupt: ssh.interrupt,
+        })
+    }
+}
+
+/// What the hub has under way with its boxes by itself, to end at once.
+///
+/// Stopping the relay link waits for the threads that serve phones, and those may
+/// be waiting for a box that is asleep, or for a terminal whose link died. A
+/// backend that is replaced has seconds to let go.
+#[derive(Default)]
+pub struct OwnReach(Mutex<Reach>);
+
+#[derive(Default)]
+struct Reach {
+    held: usize,
+    closed: bool,
+    /// Ends one wait or one open terminal each.
+    ends: HashMap<u64, Box<dyn Fn() + Send>>,
+    named: u64,
+}
+
+/// While it lives, nothing is reached ([`OwnReach::hold`]).
+pub struct HeldReach(Arc<OwnReach>);
+
+impl Drop for HeldReach {
+    fn drop(&mut self) {
+        self.0.state().held -= 1;
+    }
+}
+
+/// One entry of [`Reach::ends`], there until this is dropped.
+struct UnderWay {
+    reach: Arc<OwnReach>,
+    name: u64,
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let end = self.reach.state().ends.remove(&self.name);
+        drop(end);
+    }
+}
+
+/// An open terminal's interrupt, which the hub may use too.
+struct SharedInterrupt {
+    gateway: Arc<dyn TransportInterrupt>,
+    _under_way: UnderWay,
+}
+
+impl TransportInterrupt for SharedInterrupt {
+    fn interrupt(&self) {
+        self.gateway.interrupt();
+    }
+}
+
+impl OwnReach {
+    fn state(&self) -> MutexGuard<'_, Reach> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// End everything under way, and refuse anything new until the guard is
+    /// dropped.
+    #[must_use]
+    pub fn hold(self: &Arc<Self>) -> HeldReach {
+        self.state().held += 1;
+        self.end_all();
+        HeldReach(Arc::clone(self))
+    }
+
+    /// [`Self::hold`], for good.
+    pub fn close(&self) {
+        self.state().closed = true;
+        self.end_all();
+    }
+
+    fn end_all(&self) {
+        // Not under the lock: what ends leaves the list itself.
+        let ends = std::mem::take(&mut self.state().ends);
+        for end in ends.values() {
+            end();
+        }
+    }
+
+    /// `end` ends something that is under way until what this answers is
+    /// dropped. None while nothing may be.
+    fn begins(self: &Arc<Self>, end: impl Fn() + Send + 'static) -> Option<UnderWay> {
+        let mut state = self.state();
+        if state.closed || state.held > 0 {
+            return None;
+        }
+        state.named += 1;
+        let name = state.named;
+        state.ends.insert(name, Box::new(end));
+        Some(UnderWay {
+            reach: Arc::clone(self),
+            name,
+        })
+    }
+
+    /// What `work` answers, or None once the hub stops first. It then goes on by
+    /// itself, within its own limits, and its answer is dropped.
+    pub(crate) fn wait_for<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (said, answer) = mpsc::channel();
+        let stops = said.clone();
+        let _under_way = self.begins(move || {
+            let _ = stops.send(None);
+        })?;
+        std::thread::Builder::new()
+            .name("hub-own-box".to_string())
+            .spawn(move || {
+                let _ = said.send(Some(work()));
+            })
+            .ok()?;
+        answer.recv().ok().flatten()
+    }
+
+    /// `gateway`, which the hub ends when it stops. None where it stopped already.
+    pub(crate) fn opened(self: &Arc<Self>, gateway: RemoteGateway) -> Option<RemoteGateway> {
+        let ends = Arc::clone(&gateway.interrupt);
+        let Some(under_way) = self.begins(move || ends.interrupt()) else {
+            gateway.interrupt.interrupt();
+            return None;
+        };
+        Some(RemoteGateway {
+            reader: gateway.reader,
+            writer: gateway.writer,
+            interrupt: Arc::new(SharedInterrupt {
+                gateway: gateway.interrupt,
+                _under_way: under_way,
+            }),
         })
     }
 }

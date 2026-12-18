@@ -98,10 +98,10 @@ hmux-ssh-transport = { path = "../../hmux/crates/hmux-ssh-transport" }
 
 # The device's own SSH keypair is generated here, so this crate needs the key
 # encoder directly rather than through the transport. Same version and same
-# feature set as `hmux/Cargo.toml` declares, so Cargo unifies to one russh
-# build: a second, differently-featured copy of the crate that owns the SSH
-# handshake is the kind of skew that only shows up as a handshake failure on a
-# device.
+# feature set as the transport has with its `rsa` feature, so Cargo unifies to
+# one russh build: a second, differently-featured copy of the crate that owns
+# the SSH handshake is the kind of skew that only shows up as a handshake
+# failure on a device.
 russh = { version = "0.65", default-features = false, features = [
     "flate2",
     "ring",
