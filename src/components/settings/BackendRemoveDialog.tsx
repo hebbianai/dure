@@ -1,0 +1,472 @@
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
+import { ProviderGlyph } from "@/components/agents/ProviderLogo";
+import { DialogActionFooter } from "@/components/common/DialogActionFooter";
+import { KeepWhole } from "@/components/common/KeepWhole";
+import { Button, ConfirmationButton } from "@/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import { DureLoader } from "@/components/ui/dure-loader";
+import { PROVIDERS } from "@/lib/agents/providerCatalog";
+import { listOf, t } from "@/lib/i18n";
+import {
+	type BackendRemoval,
+	type BackendRemovalPlan,
+	type BackendRemovalPlanRead,
+	backendRemovalRefusal,
+	folderInHome,
+	removalFreesBytes,
+} from "@/lib/platform/backendRemoval";
+import { formatBytes } from "@/lib/usage/systemResources";
+import type { Provider } from "@/types";
+
+/** Asks before removing the Dure backend `profileId` from the server called
+ * `name`: what the person loses and keeps, which agents stop, and what stays
+ * there for them to delete. It reads the plan first and changes nothing until
+ * the person confirms it. */
+export function BackendRemoveDialog({
+	name,
+	profileId,
+	version,
+	removal,
+	agentName,
+	onUpdate,
+	onForget,
+	onClose,
+}: {
+	/** The Host the backend is on, or its profile when it serves none. */
+	name: string;
+	profileId: string;
+	/** The release it runs, when known. */
+	version: string | null;
+	removal: BackendRemoval;
+	/** An agent's name in this app, by its session, when this app knows it. */
+	agentName: (sessionId: string) => string | undefined;
+	/** Updates the backend, when this app can. */
+	onUpdate: (() => void) | undefined;
+	onForget: () => void;
+	onClose: () => void;
+}) {
+	const [read, setRead] = useState<BackendRemovalPlanRead | null>(null);
+	const { readPlan } = removal;
+	// Only the latest reading speaks, and none once the dialog has closed.
+	const latest = useRef(0);
+	const look = useCallback(() => {
+		const mine = ++latest.current;
+		setRead(null);
+		void readPlan(profileId).then((answer) => {
+			if (latest.current === mine) setRead(answer);
+		});
+	}, [readPlan, profileId]);
+	useEffect(() => {
+		look();
+		return () => {
+			latest.current += 1;
+		};
+	}, [look]);
+
+	const refusal =
+		read?.kind === "plan" ? backendRemovalRefusal(read.plan) : null;
+	if (read?.kind === "unreachable")
+		return (
+			<RemoveFrame
+				state="unreachable"
+				title={t("settings.backends.remove.unreachable.title", { host: name })}
+				name={name}
+				onClose={onClose}
+			>
+				<DialogDescription>
+					{t("settings.backends.remove.unreachable.text")}
+				</DialogDescription>
+				<Details text={read.message} />
+				<DialogFooter className="sm:justify-between">
+					<Button
+						variant="ghost"
+						className="self-center font-normal text-muted-foreground sm:-ml-3"
+						onClick={onForget}
+					>
+						{t("settings.backends.forget.action")}
+					</Button>
+					<span className="flex gap-2 max-sm:flex-col-reverse">
+						<ConfirmationButton variant="glass" onClick={onClose}>
+							{t("common.cancel")}
+						</ConfirmationButton>
+						<ConfirmationButton onClick={look}>
+							{t("settings.backends.remove.tryAgain")}
+						</ConfirmationButton>
+					</span>
+				</DialogFooter>
+			</RemoveFrame>
+		);
+	if (read !== null && (read.kind === "unread" || refusal !== null)) {
+		const why = refusal ?? "unknown";
+		const updates = why === "update" && onUpdate;
+		return (
+			<RemoveFrame
+				state="refused"
+				title={t("settings.backends.remove.refused.title", { host: name })}
+				name={name}
+				onClose={onClose}
+			>
+				<DialogDescription>
+					{t(`settings.backends.remove.refused.${why}`, {
+						version: version ?? "",
+						team:
+							read.kind === "plan" ? listOf(read.plan.stops.teams ?? []) : "",
+					})}
+				</DialogDescription>
+				<Details
+					text={
+						read.kind === "plan"
+							? (read.plan.refusal?.message ?? "")
+							: read.message
+					}
+				/>
+				{updates || why === "unknown" ? (
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t(
+							updates ? "common.update" : "settings.backends.remove.tryAgain",
+						)}
+						onConfirm={updates || look}
+					/>
+				) : (
+					<DialogFooter>
+						<ConfirmationButton variant="glass" onClick={onClose}>
+							{t("common.close")}
+						</ConfirmationButton>
+					</DialogFooter>
+				)}
+			</RemoveFrame>
+		);
+	}
+	return (
+		<RemoveFrame
+			state={read ? "plan" : "reading"}
+			title={t("settings.backends.remove.title", { host: name })}
+			name={name}
+			onClose={onClose}
+		>
+			{read ? (
+				<PlanAndConfirm
+					name={name}
+					plan={read.plan}
+					agentName={agentName}
+					onClose={onClose}
+					onConfirm={(stopAgents) => {
+						removal.remove(profileId, { stopAgents });
+						onClose();
+					}}
+				/>
+			) : (
+				<>
+					<DialogDescription
+						className="flex items-center gap-2"
+						aria-live="polite"
+					>
+						<DureLoader decorative />
+						{t("settings.backends.remove.looking", { host: name })}
+					</DialogDescription>
+					<DialogActionFooter
+						onCancel={onClose}
+						confirmLabel={t("settings.backends.remove.confirm")}
+						variant="destructive"
+						disabled
+						onConfirm={() => {}}
+					/>
+				</>
+			)}
+		</RemoveFrame>
+	);
+}
+
+function RemoveFrame({
+	state,
+	title,
+	name,
+	onClose,
+	children,
+}: {
+	state: "reading" | "plan" | "refused" | "unreachable";
+	title: string;
+	name: string;
+	onClose: () => void;
+	children: ReactNode;
+}) {
+	return (
+		<Dialog open onOpenChange={(open) => !open && onClose()}>
+			<DialogContent
+				className="sm:max-w-lg"
+				showCloseButton={false}
+				data-backend-remove-dialog={state}
+			>
+				<DialogHeader>
+					<DialogTitle>
+						<KeepWhole text={title} name={name} />
+					</DialogTitle>
+				</DialogHeader>
+				{children}
+			</DialogContent>
+		</Dialog>
+	);
+}
+
+/** The plan in words, and its one confirmation. */
+function PlanAndConfirm({
+	name,
+	plan,
+	agentName,
+	onClose,
+	onConfirm,
+}: {
+	name: string;
+	plan: BackendRemovalPlan;
+	agentName: (sessionId: string) => string | undefined;
+	onClose: () => void;
+	onConfirm: (stopAgents: boolean) => void;
+}) {
+	const [stopsAgents, setStopsAgents] = useState(false);
+	const tickId = useId();
+	const agentsId = useId();
+	const agents = plan.stops.agents ?? [];
+	const schedules = plan.stops.schedules?.length ?? 0;
+	const phones = plan.stops.phones ?? [];
+	const freed = removalFreesBytes(plan);
+	const kept = plan.keeps.data?.path;
+	return (
+		<>
+			{/* One grid, so that every label and text keeps its column. */}
+			<div className="grid gap-x-5 gap-y-1 text-sm sm:grid-cols-[auto_1fr] sm:gap-y-3">
+				<DialogDescription asChild>
+					<dl className="contents">
+						<Part label={t("settings.backends.remove.lose.label")}>
+							<p>{t("settings.backends.remove.lose.text")}</p>
+							{(schedules > 0 || phones.length > 0) && (
+								<p className="text-foreground">
+									{[
+										schedules > 0 &&
+											t(
+												schedules === 1
+													? "settings.backends.remove.lose.schedule"
+													: "settings.backends.remove.lose.schedules",
+												{ count: schedules },
+											),
+										phones.length > 0 &&
+											t("settings.backends.remove.lose.phones", {
+												phones: listOf(phones),
+											}),
+									]
+										.filter(Boolean)
+										.join(" ")}
+								</p>
+							)}
+						</Part>
+						<Part label={t("settings.backends.remove.keep.label")}>
+							<p>
+								<KeepWhole
+									text={t("settings.backends.remove.keep.text", { host: name })}
+									name={name}
+								/>
+							</p>
+						</Part>
+						{freed !== null && freed > 0 && (
+							<Part label={t("settings.backends.remove.frees.label")}>
+								<p>
+									<KeepWhole
+										text={t("settings.backends.remove.frees.text", {
+											size: formatBytes(freed),
+											host: name,
+										})}
+										name={name}
+									/>
+								</p>
+							</Part>
+						)}
+					</dl>
+				</DialogDescription>
+				{kept && (
+					<p className="my-1 sm:col-span-2" data-sign-ins-stay>
+						<KeepWhole
+							text={t("settings.backends.remove.stays", { path: kept })}
+							name={kept}
+							className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em] whitespace-normal wrap-anywhere"
+						/>
+					</p>
+				)}
+				{agents.length > 0 && (
+					<>
+						<p className="font-medium max-sm:mt-2" id={agentsId}>
+							{t("settings.backends.remove.agents.label")}
+						</p>
+						<div
+							className="flex min-w-0 flex-col gap-3"
+							data-running-agents={agents.length}
+						>
+							<ul
+								aria-labelledby={agentsId}
+								className="-mx-1 flex max-h-44 flex-col gap-1.5 overflow-y-auto px-1"
+							>
+								{agents.map((agent) => {
+									const provider =
+										agent.provider in PROVIDERS
+											? (agent.provider as Provider)
+											: undefined;
+									return (
+										<li
+											key={agent.sessionId}
+											className="grid grid-cols-[13px_1fr] gap-x-2"
+										>
+											<span className="flex h-5 items-center">
+												{provider && <ProviderGlyph provider={provider} />}
+											</span>
+											<span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+												<span className="min-w-0 wrap-anywhere">
+													{/* One another computer started has no name here. */}
+													{agentName(agent.sessionId) ??
+														(provider
+															? PROVIDERS[provider].label
+															: agent.provider)}
+												</span>
+												<span className="min-w-0 font-mono text-xs text-muted-foreground wrap-anywhere">
+													{agent.cwd && folderInHome(agent.cwd, kept)}
+												</span>
+												{!agent.stateKnown && (
+													<span className="text-xs text-muted-foreground">
+														{t("settings.backends.remove.agents.maybe")}
+													</span>
+												)}
+											</span>
+										</li>
+									);
+								})}
+							</ul>
+							<label
+								htmlFor={tickId}
+								className="flex items-start gap-2 font-medium"
+							>
+								<input
+									id={tickId}
+									type="checkbox"
+									className="mt-0.5 accent-primary"
+									checked={stopsAgents}
+									onChange={(event) => setStopsAgents(event.target.checked)}
+								/>
+								{t(
+									agents.length === 1
+										? "settings.backends.remove.stopAgent"
+										: "settings.backends.remove.stopAgents",
+									{ count: agents.length },
+								)}
+							</label>
+						</div>
+					</>
+				)}
+			</div>
+			<DialogActionFooter
+				onCancel={onClose}
+				confirmLabel={t("settings.backends.remove.confirm")}
+				variant="destructive"
+				disabled={agents.length > 0 && !stopsAgents}
+				onConfirm={() => onConfirm(agents.length > 0)}
+			/>
+		</>
+	);
+}
+
+function Part({ label, children }: { label: string; children: ReactNode }) {
+	return (
+		<>
+			<dt className="font-medium text-foreground max-sm:not-first:mt-2">
+				{label}
+			</dt>
+			<dd className="flex flex-col gap-1.5">{children}</dd>
+		</>
+	);
+}
+
+/** The CLI's own sentence. */
+function Details({ text }: { text: string }) {
+	if (!text) return null;
+	return (
+		<details className="text-xs text-muted-foreground">
+			<summary className="cursor-pointer">{t("common.details")}</summary>
+			<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
+				{text}
+			</pre>
+		</details>
+	);
+}
+
+/** Asks before this computer forgets a backend. Nothing on the server changes:
+ * one that still runs keeps running. */
+export function BackendForgetDialog({
+	name,
+	gone,
+	onConfirm,
+	onClose,
+}: {
+	name: string;
+	/** Whether the server answered that no backend is there any more. */
+	gone: boolean;
+	onConfirm: () => void;
+	onClose: () => void;
+}) {
+	return (
+		<Dialog open onOpenChange={(open) => !open && onClose()}>
+			<DialogContent
+				className="sm:max-w-md"
+				showCloseButton={false}
+				data-backend-forget-dialog={gone ? "gone" : "running"}
+			>
+				<DialogHeader>
+					<DialogTitle>
+						<KeepWhole
+							text={t("settings.backends.forget.title", { host: name })}
+							name={name}
+						/>
+					</DialogTitle>
+					<DialogDescription asChild>
+						<div className="flex flex-col gap-3">
+							{!gone && (
+								<p className="text-foreground">
+									<KeepWhole
+										text={t("settings.backends.forget.keepsRunning", {
+											host: name,
+										})}
+										name={name}
+									/>
+								</p>
+							)}
+							<p>
+								<KeepWhole
+									text={t("settings.backends.forget.text", { host: name })}
+									name={name}
+								/>
+							</p>
+						</div>
+					</DialogDescription>
+				</DialogHeader>
+				<DialogActionFooter
+					onCancel={onClose}
+					confirmLabel={t("settings.backends.forget.confirm")}
+					onConfirm={() => {
+						onConfirm();
+						onClose();
+					}}
+				/>
+			</DialogContent>
+		</Dialog>
+	);
+}

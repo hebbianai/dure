@@ -69,6 +69,7 @@ export const agents: Record<string, string> = {
 	"agents.row.manages": "{n}개 관리",
 	"agents.row.runsOn": "{location}에서",
 	"agents.row.runsOnUnreachable": "{location}에서 · 연결할 수 없음",
+	"agents.row.runsOnGone": "{location}에서 · 백엔드가 더 이상 없음",
 	"agents.row.managedNeedYou.one": "주의 필요 1개",
 	"agents.row.managedNeedYou.other": "주의 필요 {n}개",
 	"agents.row.managedWorking": "작업 중 {n}개",

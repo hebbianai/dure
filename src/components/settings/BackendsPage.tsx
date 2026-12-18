@@ -9,13 +9,20 @@ import {
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { KeepWhole } from "@/components/common/KeepWhole";
 import { BackendRelays } from "@/components/settings/BackendRelays";
+import {
+	BackendForgetDialog,
+	BackendRemoveDialog,
+} from "@/components/settings/BackendRemoveDialog";
 import { BackendSetupDialog } from "@/components/settings/BackendSetupDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
 	SettingRow,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
-import { useBackendsPageState } from "@/components/settings/useBackendsPageState";
+import {
+	useAgentNameBySession,
+	useBackendsPageState,
+} from "@/components/settings/useBackendsPageState";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { currentLang, t } from "@/lib/i18n";
@@ -34,7 +41,14 @@ import {
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
+import { recheckBackends } from "@/lib/platform/backendCompatibilityStore";
 import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
+import {
+	type BackendRemoval,
+	type BackendRemovalRun,
+	removalLeft,
+	useBackendRemovalStore,
+} from "@/lib/platform/backendRemoval";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
@@ -63,14 +77,27 @@ import type { SshHostConfig } from "@/types";
  * whether its agents may message this computer's agents, and turns that on
  * or off, and which other backend's agents they may message through this
  * computer (#1799). Each also has its own launch features, such as Code
- * Mode (#2263). */
-export function BackendsPage({ onClose }: { onClose: () => void }) {
+ * Mode (#2263). With `removal`, a row also offers to remove its backend, or to
+ * forget it here when it can't be reached or is gone (#2245). */
+export function BackendsPage({
+	onClose,
+	removal,
+}: {
+	onClose: () => void;
+	removal?: BackendRemoval;
+}) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
 	const { read, reload } = useClientLinkConsents();
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;
 	} | null>(null);
+	const [leaving, setLeaving] = useState<{
+		readonly ask: "remove" | "forget";
+		readonly backend: BackendStatus;
+		readonly name: string;
+	} | null>(null);
+	const agentName = useAgentNameBySession();
 	// Add Host asks for the confirmation of the Host it just added, once the
 	// rows say whether that Host has a backend.
 	const asked = useBackendSetupRequestStore((state) => state.hostId);
@@ -116,6 +143,15 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								host={row.host}
 								appVersion={appVersion}
 								onKeyCard={onClose}
+								onLeave={
+									removal &&
+									((ask) =>
+										setLeaving({
+											ask,
+											backend: row.backend,
+											name: row.host?.name ?? row.backend.profileId,
+										}))
+								}
 							>
 								{/* Its agents can't be reached while its profile must
 								    be pinned again, and one that is gone has none:
@@ -149,11 +185,47 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								onSetUp={(profileId) =>
 									setSettingUp({ host: row.host, profileId })
 								}
+								onForget={
+									removal &&
+									((backend) =>
+										setLeaving({ ask: "forget", backend, name: row.host.name }))
+								}
+								backend={backends.find(
+									({ profileId }) =>
+										row.setup.kind === "offer" && profileId === row.setup.profileId,
+								)}
 							/>
 						),
 					)
 				)}
 			</SettingsSection>
+			{removal && leaving?.ask === "remove" && (
+				<BackendRemoveDialog
+					name={leaving.name}
+					profileId={leaving.backend.profileId}
+					version={"version" in leaving.backend ? leaving.backend.version : null}
+					removal={removal}
+					agentName={agentName}
+					onUpdate={
+						offeredBackendAction(leaving.backend) === "update"
+							? () => {
+									void startBackendAction(leaving.backend, "update");
+									setLeaving(null);
+								}
+							: undefined
+					}
+					onForget={() => setLeaving({ ...leaving, ask: "forget" })}
+					onClose={() => setLeaving(null)}
+				/>
+			)}
+			{removal && leaving?.ask === "forget" && (
+				<BackendForgetDialog
+					name={leaving.name}
+					gone={leaving.backend.kind === "gone"}
+					onConfirm={() => removal.forget(leaving.backend.profileId)}
+					onClose={() => setLeaving(null)}
+				/>
+			)}
 			{settingUp && (
 				<BackendSetupDialog
 					host={settingUp.host}
@@ -167,6 +239,56 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 				/>
 			)}
 		</>
+	);
+}
+
+/** Where this window's removal of a backend stands, in the row's words. */
+function removalLine(run: BackendRemovalRun | undefined): RowLine | null {
+	switch (run?.phase) {
+		case "running":
+			return {
+				text: t(`settings.backends.remove.stage.${run.stage ?? "starting"}`),
+				tone: "progress",
+			};
+		case "done":
+			return {
+				text: t("settings.backends.remove.done", { path: run.keptPath }),
+				code: run.keptPath,
+				tone: "done",
+			};
+		case "stopped":
+			return {
+				text: t(`settings.backends.remove.stopped.${removalLeft(run.stage)}`),
+				tone: "failed",
+			};
+		default:
+			return null;
+	}
+}
+
+/** A row's quietest control, at its foot: taking the backend away, or this
+ * computer's memory of it. */
+function LeaveButton({
+	ask,
+	onClick,
+}: {
+	ask: "remove" | "forget";
+	onClick: () => void;
+}) {
+	return (
+		<Button
+			variant="ghost"
+			size="xs"
+			data-leave={ask}
+			className="-ml-[9px] self-start font-normal text-muted-foreground"
+			onClick={onClick}
+		>
+			{t(
+				ask === "remove"
+					? "settings.backends.remove.action"
+					: "settings.backends.forget.action",
+			)}
+		</Button>
 	);
 }
 
@@ -401,6 +523,7 @@ function RowControls({
 	action,
 	running,
 	onAct,
+	instead,
 }: {
 	/** The row's state word; none while its action's own words say it. */
 	status: string | null;
@@ -408,8 +531,10 @@ function RowControls({
 	action: BackendAction | null;
 	running: boolean;
 	onAct: (action: BackendAction) => void;
+	/** Another control in the action's place. */
+	instead?: ReactNode;
 }) {
-	const ui = action ? ACTION_UI[action] : null;
+	const ui = action && !instead ? ACTION_UI[action] : null;
 	return (
 		<span className="flex items-center gap-2.5">
 			{status !== null && (
@@ -440,18 +565,51 @@ function RowControls({
 					{t(running ? ui.busy : ui.label)}
 				</Button>
 			)}
+			{instead}
 		</span>
 	);
 }
 
+/** The one control a row has while its backend is being removed, or once that
+ * stopped halfway. */
+function RemovalControl({
+	run,
+	onGoOn,
+}: {
+	run: BackendRemovalRun;
+	onGoOn: () => void;
+}) {
+	if (run.phase === "done") return null;
+	const running = run.phase === "running";
+	return (
+		<Button
+			size="sm"
+			variant="outline"
+			className="aria-busy:pointer-events-none"
+			aria-busy={running}
+			aria-disabled={running}
+			onClick={() => {
+				if (!running) onGoOn();
+			}}
+		>
+			{running && <DureLoader decorative />}
+			{t(
+				running
+					? "settings.backends.remove.busy"
+					: "settings.backends.remove.goOn",
+			)}
+		</Button>
+	);
+}
+
 /** What a refused run's CLI said, under Details. */
-function RunDetails({ run }: { run: BackendActionRun | undefined }) {
-	if (run?.phase !== "failed" || !run.detail) return null;
+function RunDetails({ detail }: { detail: string | undefined }) {
+	if (!detail) return null;
 	return (
 		<details className="text-xs text-muted-foreground">
 			<summary className="cursor-pointer">{t("common.details")}</summary>
 			<pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-meta">
-				{run.detail}
+				{detail}
 			</pre>
 		</details>
 	);
@@ -463,6 +621,7 @@ function BackendRow({
 	host,
 	appVersion,
 	onKeyCard,
+	onLeave,
 	children,
 }: {
 	/** The Host it is the backend of, or its profile when it serves none. */
@@ -474,6 +633,9 @@ function BackendRow({
 	/** The Host's key waits on its card, with its fingerprint: Settings
 	 * gives way to it. */
 	onKeyCard: () => void;
+	/** Asks before removing the backend, or forgetting it here; none where the
+	 * page can't. */
+	onLeave: ((ask: "remove" | "forget") => void) | undefined;
 	/** What the row says below its status, such as its messages line. */
 	children?: ReactNode;
 }) {
@@ -486,8 +648,15 @@ function BackendRow({
 	// A backend being checked anew has no release to show yet.
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
+	const removal = useBackendRemovalStore(
+		(state) => onLeave && state.runs[backend.profileId],
+	);
 	const step =
-		actionLine(run, remote?.user ?? "") ?? nextStep(backend, appVersion);
+		removalLine(removal) ??
+		actionLine(run, remote?.user ?? "") ??
+		nextStep(backend, appVersion);
+	// Forgetting is all that is left for a backend this computer can't reach.
+	const unreachable = kind === "unreachable" && !removal;
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
 	const warns =
@@ -543,9 +712,23 @@ function BackendRow({
 				}
 			>
 				<RowControls
-					status={t(`settings.backends.status.${kind}`)}
+					// While it is removed, and once that stopped, its line says it.
+					status={removal ? null : t(`settings.backends.status.${kind}`)}
 					warns={warns}
 					action={action}
+					instead={
+						removal ? (
+							<RemovalControl run={removal} onGoOn={() => onLeave?.("remove")} />
+						) : (
+							unreachable &&
+							onLeave && (
+								<Button size="sm" variant="outline" onClick={() => recheckBackends()}>
+									<RefreshCw className="size-3" />
+									{t("settings.backends.remove.tryAgain")}
+								</Button>
+							)
+						)
+					}
 					running={run?.phase === "running"}
 					onAct={(action) => {
 						if (action === "pinAgain") {
@@ -557,8 +740,22 @@ function BackendRow({
 				/>
 			</SettingRow>
 			{step && <StepLine step={step} />}
-			<RunDetails run={run} />
-			{children}
+			<RunDetails
+				detail={
+					removal?.phase === "stopped"
+						? removal.detail
+						: run?.phase === "failed"
+							? run.detail
+							: undefined
+				}
+			/>
+			{!removal && children}
+			{onLeave && !removal && kind !== "checking" && run?.phase !== "running" && (
+				<LeaveButton
+					ask={unreachable || kind === "gone" ? "forget" : "remove"}
+					onClick={() => onLeave(unreachable || kind === "gone" ? "forget" : "remove")}
+				/>
+			)}
 		</div>
 	);
 }
@@ -589,12 +786,20 @@ function hostStatus(
 function HostRow({
 	host,
 	setup,
+	backend,
 	onSetUp,
+	onForget,
 }: {
 	host: SshHostConfig;
 	setup: HostSetup;
+	/** The backend this Host had, which is gone from its server. */
+	backend: BackendStatus | undefined;
 	onSetUp: (profileId: string) => void;
+	onForget: ((backend: BackendStatus) => void) | undefined;
 }) {
+	const removed = useBackendRemovalStore(
+		(state) => state.runs[hostRunKey(host.id)],
+	);
 	const run = shownBackendAction(
 		undefined,
 		useBackendActionStore((state) => state.runs[hostRunKey(host.id)]),
@@ -610,6 +815,7 @@ function HostRow({
 				: undefined;
 	const step =
 		(setup.kind === "offer" ? actionLine(run, host.user) : null) ??
+		(removed?.phase === "done" ? removalLine(removed) : null) ??
 		(note
 			? {
 					text: t(
@@ -648,7 +854,10 @@ function HostRow({
 				/>
 			</SettingRow>
 			{step && <StepLine step={step} />}
-			<RunDetails run={run} />
+			<RunDetails detail={run?.phase === "failed" ? run.detail : undefined} />
+			{onForget && backend?.kind === "gone" && run?.phase !== "running" && (
+				<LeaveButton ask="forget" onClick={() => onForget(backend)} />
+			)}
 		</div>
 	);
 }

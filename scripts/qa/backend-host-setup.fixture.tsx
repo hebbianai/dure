@@ -19,11 +19,20 @@
 // waiting on the key card, one the CLI refused, one linked to no Host), and
 // `pins-card` the corner's key card Pin again… waits on. `?lang=ko` reads it
 // in Korean.
+//
+// Remove backend (#2245), over plans as `dure backend remove <ID> --json`
+// gives them: `remove` has the rows that offer it, one that can't be reached
+// and one that is gone; `remove-agents`, `remove-quiet`, `remove-reading`,
+// `remove-unreachable`, `remove-team`, `remove-app` and `remove-update` answer
+// the dialog that Remove backend… opens on build-box; `remove-stages` has
+// removals under way, stopped halfway and done; `agents-gone` is the Work list
+// with agents on a backend that is gone and on one that can't be reached.
 import { createRoot } from "react-dom/client";
 import { BackendsPage } from "@/components/settings/BackendsPage";
 import { AddSshHostDialog } from "@/components/ssh/SshHostDialogs";
 import { SshKeyAskCorner } from "@/components/ssh/SshKeyAskCorner";
 import { SshPane } from "@/components/ssh/SshPane";
+import { WorkPane } from "@/components/work/WorkPane";
 import { ensureLangLoaded, type Lang, setLang } from "@/lib/i18n";
 import {
 	askBackendSetup,
@@ -32,15 +41,24 @@ import {
 } from "@/lib/platform/backendActions";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
+import {
+	type BackendRemoval,
+	type BackendRemovalPlan,
+	type BackendRemovalPlanRead,
+	type BackendRemovalRun,
+	useBackendRemovalStore,
+} from "@/lib/platform/backendRemoval";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { SshHostConfig } from "@/types";
+import { managedAgentFixture, managedBindingFixture } from "@/test/agentFixtures";
+import type { Agent, SshHostConfig } from "@/types";
 import "@/index.css";
 
 const query = new URLSearchParams(location.search);
 const scene = query.get("scene") ?? "page";
 const pins = scene.startsWith("pins-");
+const removes = scene.startsWith("remove") && scene !== "remove-host";
 const lang = (query.get("lang") ?? "en") as Lang;
 const VERSION = "0.2.131";
 
@@ -188,6 +206,66 @@ const CHECKS: Record<string, unknown> = {
 	},
 };
 
+/** A server's plan, as the CLI reports it, with what `changes` says of it. */
+const plan = (changes: {
+	refusal?: BackendRemovalPlan["refusal"];
+	stops?: Partial<BackendRemovalPlan["stops"]>;
+}): BackendRemovalPlanRead => ({
+	kind: "plan",
+	plan: {
+		refusal: changes.refusal ?? null,
+		stops: { agents: [], schedules: [], phones: [], teams: [], ...changes.stops },
+		removes: {
+			releases: [{ name: `${VERSION}+9f2c41d07ab3e815`, bytes: 279_969_792 }],
+			chatRuntime: { bytes: 304_087_040 },
+		},
+		keeps: { data: { path: "/home/dure/.dure" } },
+	},
+});
+const REMOVAL_AGENTS = [
+	{ sessionId: "s-login", provider: "claude", cwd: "/home/dure/work/shop", stateKnown: true },
+	{ sessionId: "s-search", provider: "codex", cwd: "/home/dure/work/shop/.worktrees/search-index", stateKnown: true },
+	{ sessionId: "s-elsewhere", provider: "codex", cwd: "/home/dure/work/api", stateKnown: false },
+];
+const PLANS: Record<string, BackendRemovalPlanRead> = {
+	"remove-agents": plan({
+		refusal: { code: "backend_remove_agents_running", message: "agents are running there, or may be. Stop them first" },
+		stops: {
+			agents: REMOVAL_AGENTS,
+			schedules: ["nightly-tests", "dependency-check"],
+			phones: ["Mina's iPhone", "Studio iPad"],
+		},
+	}),
+	"remove-quiet": plan({}),
+	"remove-unreachable": {
+		kind: "unreachable",
+		message:
+			"that server can't be reached, so nothing there can be removed. Its backend and agents keep running (ssh: connect to host build.example.test port 22: Operation timed out)",
+	},
+	"remove-team": plan({
+		refusal: { code: "backend_remove_team_hosted", message: "that backend hosts a team, whose members would lose it (Studio North)" },
+		stops: { teams: ["Studio North"] },
+	}),
+	"remove-app": plan({
+		refusal: {
+			code: "backend_remove_app_installed",
+			message:
+				"the Dure app is or was used in that account, and the app would start its backend again. Remove the app there first, and its folder if that is still there (~/.local/share/io.hebbian.ade)",
+		},
+	}),
+	"remove-update": plan({
+		refusal: { code: "backend_remove_update_first", message: "that server runs Dure 0.2.118, which can't say which of its releases are in use. Update it first" },
+	}),
+};
+const REMOVAL: BackendRemoval = {
+	readPlan: () => {
+		const answer = PLANS[scene];
+		return answer ? Promise.resolve(answer) : new Promise(() => {});
+	},
+	remove: () => {},
+	forget: () => {},
+};
+
 const bridge = (window as unknown as {
 	__TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
 }).__TAURI_INTERNALS__;
@@ -212,7 +290,7 @@ bridge.invoke = (cmd, args) => {
 					? []
 					: scene === "shared"
 						? [catalogEntry("build-box", build)]
-						: scene === "gone"
+						: scene === "gone" || removes
 							? [
 								catalogEntry("build-box", build),
 								catalogEntry("gpu-rig", gpu),
@@ -250,6 +328,43 @@ bridge.invoke = (cmd, args) => {
 	}
 	return canned(cmd, args);
 };
+
+/** A lead on this computer with one agent each on a backend that answers, one
+ * that is gone and one that can't be reached. */
+function seedAgentsElsewhere(build: SshHostConfig, gpu: SshHostConfig) {
+	const agent = (id: string, displayName: string, more: Partial<Agent> = {}) =>
+		managedAgentFixture({
+			id,
+			name: id,
+			displayName,
+			projectId: "p-shop",
+			sessionId: `s-${id}`,
+			runtimeBinding: managedBindingFixture({ sessionId: `s-${id}` }),
+			...more,
+		});
+	const on = (id: string, displayName: string, backendProfileId: string) =>
+		agent(id, displayName, {
+			runtimeBinding: undefined,
+			interactionProfile: { schemaVersion: 1, kind: "structured_protocol", backendProfileId },
+			runParent: { agentId: "lead" },
+		} as Partial<Agent>);
+	useStore.setState({
+		projects: [{ id: "p-shop", name: "shop", path: "/Users/dure/shop", isGit: true }],
+		agents: [
+			agent("lead", "Shop release"),
+			on("login", "Fix the login flow", "build-box"),
+			on("search", "Search index", "gpu-rig"),
+			on("docs", "Docs pass", "ci-runner"),
+		],
+	});
+	useBackendCompatibilityStore.setState({
+		backends: [
+			backend("build-box", build, { kind: "gone" }),
+			backend("gpu-rig", gpu, { kind: "unreachable" }),
+			backend("ci-runner", HOSTS[5], { kind: "current", version: VERSION }),
+		],
+	});
+}
 
 function seed() {
 	const [build, gpu, lab, staging, laptop, ci] = HOSTS;
@@ -397,6 +512,51 @@ function seed() {
 			},
 			stopsAtLogout: { [lab.id]: true },
 		});
+	if (removes) {
+		const version = scene === "remove-update" ? "0.2.118" : VERSION;
+		useStore.setState({
+			sshHosts: [build, gpu, ci, lab],
+			agents: REMOVAL_AGENTS.slice(0, 2).map(({ sessionId }, index) =>
+				managedAgentFixture({
+					id: sessionId,
+					name: sessionId,
+					displayName: ["Fix the login flow", "Search index"][index],
+					sessionId,
+					runtimeBinding: managedBindingFixture({ sessionId }),
+				}),
+			),
+		});
+		const stages = scene === "remove-stages";
+		useBackendCompatibilityStore.setState({
+			backends: [
+				backend("build-box", build, {
+					kind: scene === "remove-update" ? "behind" : "current",
+					version,
+				}),
+				backend("gpu-rig", gpu, stages ? { kind: "current", version: VERSION } : { kind: "unreachable" }),
+				backend("ci-runner", ci, { kind: stages ? "current" : "behind", version: stages ? VERSION : "0.2.118" }),
+				...(stages ? [] : [backend("old-vm", OLD_VM, { kind: "gone" as const })]),
+			],
+		});
+		if (stages) {
+			const runs: Record<string, BackendRemovalRun> = {
+				"build-box": { phase: "running", stage: "backend" },
+				"gpu-rig": {
+					phase: "stopped",
+					stage: "files",
+					detail: "that server can't be reached (ssh: connect to host gpu.example.test port 22: Connection reset by peer)",
+				},
+				"ci-runner": {
+					phase: "stopped",
+					stage: "settings",
+					detail: "Dure's integration can't be taken out of /home/dure/.codex/config.toml (line 12 is not valid TOML)",
+				},
+				[hostRunKey(lab.id)]: { phase: "done", keptPath: "/home/dure/.dure" },
+			};
+			useBackendRemovalStore.setState({ runs });
+		}
+	}
+	if (scene === "agents-gone") seedAgentsElsewhere(build, gpu);
 	if (scene.startsWith("confirm-")) askBackendSetup(lab.id);
 	void staging;
 }
@@ -415,7 +575,14 @@ async function render() {
 				className="bg-sidebar text-sidebar-foreground"
 				style={{ width: 300, height: 640, display: "flex" }}
 			>
-				<SshPane />
+				<SshPane onRemoveBackend={() => {}} />
+			</aside>
+		) : scene === "agents-gone" ? (
+			<aside
+				className="bg-sidebar text-sidebar-foreground"
+				style={{ width: 300, height: 420, display: "flex" }}
+			>
+				<WorkPane />
 			</aside>
 		) : scene === "pins-card" ? (
 			// Settings gave way: the card stands in the window's corner.
@@ -428,7 +595,7 @@ async function render() {
 				style={{ width: 720, margin: "24px auto", padding: "0 24px" }}
 				data-fixture-scene={scene}
 			>
-				<BackendsPage onClose={() => {}} />
+				<BackendsPage onClose={() => {}} removal={removes ? REMOVAL : undefined} />
 			</main>
 		),
 	);

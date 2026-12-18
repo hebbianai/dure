@@ -69,6 +69,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.row.manages": "Manages {n}",
 	"agents.row.runsOn": "on {location}",
 	"agents.row.runsOnUnreachable": "on {location} · can't be reached",
+	"agents.row.runsOnGone": "on {location} · no backend there any more",
 	"agents.row.managedNeedYou.one": "1 needs you",
 	"agents.row.managedNeedYou.other": "{n} need you",
 	"agents.row.managedWorking": "{n} working",

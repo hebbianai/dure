@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	BackendForgetDialog,
+	BackendRemoveDialog,
+} from "@/components/settings/BackendRemoveDialog";
+import { t } from "@/lib/i18n";
+import type {
+	BackendRemovalPlan,
+	BackendRemovalPlanRead,
+} from "@/lib/platform/backendRemoval";
+
+afterEach(cleanup);
+
+const PATH = "/home/dure/.dure";
+const agents = [
+	{
+		sessionId: "s-login",
+		provider: "claude",
+		cwd: "/home/dure/work/shop",
+		stateKnown: true,
+	},
+	{
+		sessionId: "s-other",
+		provider: "codex",
+		cwd: "/home/dure/work/api",
+		stateKnown: false,
+	},
+];
+
+const read = (
+	stops: Partial<BackendRemovalPlan["stops"]> = {},
+	code?: string,
+): BackendRemovalPlanRead => ({
+	kind: "plan",
+	plan: {
+		refusal: code ? { code, message: "the CLI's own sentence" } : null,
+		stops: { agents: [], schedules: [], phones: [], teams: [], ...stops },
+		removes: {
+			releases: [{ name: "r", bytes: 1024 * 1024 * 5 }],
+			chatRuntime: null,
+		},
+		keeps: { data: { path: PATH } },
+	},
+});
+
+function open(answers: BackendRemovalPlanRead[], onUpdate?: () => void) {
+	const spies = {
+		remove: vi.fn(),
+		forget: vi.fn(),
+		onForget: vi.fn(),
+		onClose: vi.fn(),
+	};
+	const readPlan = vi.fn(
+		async () =>
+			answers[Math.min(readPlan.mock.calls.length, answers.length) - 1],
+	);
+	render(
+		<BackendRemoveDialog
+			name="build-box"
+			profileId="build"
+			version="0.2.118"
+			removal={{ readPlan, remove: spies.remove, forget: spies.forget }}
+			agentName={(id) => (id === "s-login" ? "Fix the login flow" : undefined)}
+			onUpdate={onUpdate}
+			onForget={spies.onForget}
+			onClose={spies.onClose}
+		/>,
+	);
+	return { ...spies, readPlan };
+}
+const button = (key: string) =>
+	screen.getByRole("button", { name: t(key) }) as HTMLButtonElement;
+const CONFIRM = "settings.backends.remove.confirm";
+
+describe("the dialog that removes a backend", () => {
+	it("says where sign-ins stay, in full, and removes after one confirmation", async () => {
+		const { remove, onClose } = open([read()]);
+		expect(button(CONFIRM).disabled).toBe(true);
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		const stays = document.querySelector("[data-sign-ins-stay]");
+		expect(stays?.textContent).toBe(
+			t("settings.backends.remove.stays", { path: PATH }),
+		);
+		expect(stays?.closest("details")).toBeNull();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		fireEvent.click(button(CONFIRM));
+		expect(remove).toHaveBeenCalledExactlyOnceWith("build", {
+			stopAgents: false,
+		});
+		expect(onClose).toHaveBeenCalledOnce();
+	});
+
+	it("names the running agents, and waits for a tick of its own before it stops them", async () => {
+		const { remove } = open([
+			read({ agents }, "backend_remove_agents_running"),
+		]);
+		const tick = (await screen.findByRole("checkbox", {
+			name: t("settings.backends.remove.stopAgents", { count: 2 }),
+		})) as HTMLInputElement;
+		expect(tick.checked).toBe(false);
+		expect(button(CONFIRM).disabled).toBe(true);
+		const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+		expect(rows[0]).toContain("Fix the login flow");
+		expect(rows[0]).toContain("~/work/shop");
+		// Another computer started it: its provider stands for a name.
+		expect(rows[1]).toContain("Codex");
+		expect(rows[1]).toContain(t("settings.backends.remove.agents.maybe"));
+		fireEvent.click(button(CONFIRM));
+		expect(remove).not.toHaveBeenCalled();
+		fireEvent.click(tick);
+		fireEvent.click(button(CONFIRM));
+		expect(remove).toHaveBeenCalledExactlyOnceWith("build", {
+			stopAgents: true,
+		});
+	});
+
+	it("removes nothing on a server it can't reach: Try again looks once more, and Forget is offered", async () => {
+		const { remove, readPlan, onForget } = open([
+			{ kind: "unreachable", message: "timed out" },
+			read(),
+		]);
+		await screen.findByText(t("settings.backends.remove.unreachable.text"));
+		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		fireEvent.click(button("settings.backends.forget.action"));
+		expect(onForget).toHaveBeenCalledOnce();
+		fireEvent.click(button("settings.backends.remove.tryAgain"));
+		await waitFor(() => expect(button(CONFIRM).disabled).toBe(false));
+		expect(readPlan).toHaveBeenCalledTimes(2);
+		expect(remove).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["backend_remove_team_hosted", "team"],
+		["backend_remove_app_installed", "app"],
+	])("refuses on %s with no button that removes", async (code, why) => {
+		open([read({ teams: ["Studio North"] }, code)]);
+		await screen.findByText(
+			t(`settings.backends.remove.refused.${why}`, { team: "Studio North" }),
+		);
+		expect(screen.queryByRole("button", { name: t(CONFIRM) })).toBeNull();
+		expect(button("common.close").disabled).toBe(false);
+	});
+
+	it("offers the update first where the server needs one", async () => {
+		const onUpdate = vi.fn();
+		open([read({}, "backend_remove_update_first")], onUpdate);
+		await screen.findByText(
+			t("settings.backends.remove.refused.update", { version: "0.2.118" }),
+		);
+		fireEvent.click(button("common.update"));
+		expect(onUpdate).toHaveBeenCalledOnce();
+	});
+});
+
+describe("the dialog that forgets a backend on this computer", () => {
+	it("says that the backend and its agents keep running, unless it is gone", () => {
+		const keeps = t("settings.backends.forget.keepsRunning", {
+			host: "gpu-rig",
+		});
+		const onConfirm = vi.fn();
+		const { rerender } = render(
+			<BackendForgetDialog
+				name="gpu-rig"
+				gone={false}
+				onConfirm={onConfirm}
+				onClose={() => {}}
+			/>,
+		);
+		expect(screen.getByRole("dialog").textContent).toContain(keeps);
+		rerender(
+			<BackendForgetDialog
+				name="gpu-rig"
+				gone
+				onConfirm={onConfirm}
+				onClose={() => {}}
+			/>,
+		);
+		expect(screen.getByRole("dialog").textContent).not.toContain(keeps);
+		fireEvent.click(button("settings.backends.forget.confirm"));
+		expect(onConfirm).toHaveBeenCalledOnce();
+	});
+});

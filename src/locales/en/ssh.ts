@@ -143,6 +143,7 @@ export const sshEnglishTranslations: Record<string, string> = {
 	"ssh.removeHost.failedTitle": "Failed to remove SSH host",
 	"ssh.removeHost.keepsRemoteData": "Remote folders and worktrees are not deleted.",
 	"ssh.removeHost.keepsBackend": "Its backend keeps running there.",
+	"ssh.removeHost.backendFirst": "Remove its backend first…",
 	"ssh.removeHost.profileLeft": "The host was removed, but this computer still has its backend profile ({error}). Remove it with dure profiles remove.",
 	"ssh.ports.menu": "Ports…",
 	"ssh.ports.title": "Ports on {name}",

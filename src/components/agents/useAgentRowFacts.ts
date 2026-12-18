@@ -98,7 +98,8 @@ export function useAgentAccountName(
 
 /** Where `agentId` runs, in words, when that is a remote backend other than
  * the one the agent it is listed under runs on: "on build-box", and that
- * backend can't be reached while its status says so (#1799). A row that runs
+ * backend can't be reached while its status says so (#1799), or that it is
+ * gone from its server (#2245). A row that runs
  * where its manager runs says nothing of it. */
 function useRunsElsewhere(
 	agentId: string,
@@ -117,21 +118,21 @@ function useRunsElsewhere(
 			? runsOn
 			: undefined;
 	});
-	const unreachable = useBackendCompatibilityStore((state) =>
-		state.backends.some(
-			(backend) =>
-				backend.profileId === elsewhere &&
-				// A backend that is gone, and a profile that pins no host key,
-				// reach nothing either.
-				(backend.kind === "unreachable" ||
-					backend.kind === "gone" ||
-					backend.kind === "notPinned"),
-		),
+	const stands = useBackendCompatibilityStore(
+		(state) =>
+			state.backends.find(({ profileId }) => profileId === elsewhere)?.kind,
 	);
 	if (elsewhere === undefined) return undefined;
-	return unreachable
-		? t("agents.row.runsOnUnreachable", { location: elsewhere })
-		: t("agents.row.runsOn", { location: elsewhere });
+	switch (stands) {
+		case "gone":
+			return t("agents.row.runsOnGone", { location: elsewhere });
+		// A profile that pins no host key reaches nothing either.
+		case "unreachable":
+		case "notPinned":
+			return t("agents.row.runsOnUnreachable", { location: elsewhere });
+		default:
+			return t("agents.row.runsOn", { location: elsewhere });
+	}
 }
 
 export function useAgentRowFacts(
