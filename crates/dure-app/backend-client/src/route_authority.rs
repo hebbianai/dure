@@ -30,10 +30,37 @@ pub enum DureBackendPresentationTargetV1 {
         host_id: String,
     },
     Ssh {
+        /// The backend profile's ID.
         #[serde(rename = "hostId")]
         host_id: String,
+        /// The app SSH Host the profile is the backend of, by its link
+        /// (`backend-hosts.json`): which of the registered Hosts at `remote`
+        /// the app shows its runs on.
+        #[serde(default, rename = "appHostId", skip_serializing_if = "Option::is_none")]
+        app_host_id: Option<String>,
         remote: DureBackendSshCoordinatesV1,
     },
+}
+
+impl DureBackendPresentationTargetV1 {
+    /// Whether both name one profile on one computer, whichever registered
+    /// Host the app shows it on.
+    fn same_computer(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local { host_id }, Self::Local { host_id: other }) => host_id == other,
+            (
+                Self::Ssh {
+                    host_id, remote, ..
+                },
+                Self::Ssh {
+                    host_id: other_host_id,
+                    remote: other_remote,
+                    ..
+                },
+            ) => host_id == other_host_id && remote == other_remote,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -52,6 +79,20 @@ pub struct DureBackendRouteAuthorityV1 {
     revision: String,
     backend: DureBackendIdentityV1,
     target: DureBackendPresentationTargetV1,
+}
+
+impl DureBackendRouteAuthorityV1 {
+    /// Whether both name one route: the same profile, reaching the same
+    /// backend the same way. The Host the app shows it on is no part of that,
+    /// so a link written since, or an authority an earlier app saved without
+    /// one, leaves a held route as good as it was.
+    pub fn same_route(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.profile_id == other.profile_id
+            && self.revision == other.revision
+            && self.backend == other.backend
+            && self.target.same_computer(&other.target)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -223,8 +264,12 @@ fn ssh_reference_identity(references: Option<&SshReferences>) -> Value {
     }
 }
 
-/// The computer `profile`'s backend runs on, as the app's windows name it.
-pub fn target_for(profile: &BackendProfile) -> DureBackendPresentationTargetV1 {
+/// The computer `profile`'s backend runs on, as the app's windows name it,
+/// with the app SSH Host it is linked to, if any.
+pub fn target_for(
+    profile: &BackendProfile,
+    app_host_id: Option<&str>,
+) -> DureBackendPresentationTargetV1 {
     match &profile.transport {
         ProfileTransport::Local { .. } => DureBackendPresentationTargetV1::Local {
             host_id: "local".into(),
@@ -233,6 +278,7 @@ pub fn target_for(profile: &BackendProfile) -> DureBackendPresentationTargetV1 {
             host, port, user, ..
         } => DureBackendPresentationTargetV1::Ssh {
             host_id: profile.id.clone(),
+            app_host_id: app_host_id.map(str::to_owned),
             remote: DureBackendSshCoordinatesV1 {
                 host: host.clone(),
                 port: *port,
@@ -261,7 +307,7 @@ pub fn authority_for(selected: &SelectedProfile) -> DureBackendRouteAuthorityV1 
             id: selected.profile.expected.backend_id.clone(),
             generation: selected.profile.expected.generation.clone(),
         },
-        target: target_for(&selected.profile),
+        target: target_for(&selected.profile, selected.app_host_id.as_deref()),
     }
 }
 
@@ -273,7 +319,7 @@ pub fn select(
     let selected = selected_profile(root, config, route.profile_id())?;
     if let DureBackendRouteV1::Exact { authority } = route {
         let observed = authority_for(&selected);
-        if authority != &observed {
+        if !authority.same_route(&observed) {
             return Err(DureBackendTransportError::with_details(
                 "backend_transport_authority_changed",
                 "the selected backend route no longer matches the requested authority",

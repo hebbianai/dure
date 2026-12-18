@@ -4,6 +4,7 @@ import {
 	noticeProfiles,
 	noticeSenderAgentId,
 	noticeServerName,
+	profilesOfBackend,
 	showBackendNotice,
 } from "@/lib/agents/agentNoticeFeed";
 import type {
@@ -17,6 +18,7 @@ import type {
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 type StoreState = ReturnType<typeof useStore.getState>;
 
@@ -94,6 +96,7 @@ function dependencies(serverName: string | null = null) {
 			async (_notice: RelayedAgentNotice): Promise<number | null> => null,
 		),
 		serverName: vi.fn(async () => serverName),
+		profiles: vi.fn(async (profileId: string) => new Set([profileId])),
 		wait: vi.fn(async (_ms: number) => {}),
 	};
 }
@@ -105,11 +108,11 @@ describe("noticeSenderAgentId", () => {
 			{ id: "agent-2", sessionId: "session-2" },
 		]);
 		const from = (agentId: string, key: string) =>
-			noticeSenderAgentId("local", notice({ agentId, key, name: "x" }));
+			noticeSenderAgentId(new Set(["local"]), notice({ agentId, key, name: "x" }));
 		expect(from("agent-1", "session-9")).toBe("agent-1");
 		expect(from("agent-unknown", "session-2")).toBe("agent-2");
 		expect(from("agent-unknown", "session-9")).toBeNull();
-		expect(noticeSenderAgentId("local", notice(null))).toBeNull();
+		expect(noticeSenderAgentId(new Set(["local"]), notice(null))).toBeNull();
 		// Two agents on one session name neither.
 		withAgents([
 			{ id: "agent-1", sessionId: "session-1" },
@@ -124,7 +127,7 @@ describe("noticeSenderAgentId", () => {
 			{ id: "agent-there", sessionId: "session-there", server: SERVER },
 		]);
 		const from = (profileId: string, agentId: string, key: string) =>
-			noticeSenderAgentId(profileId, notice({ agentId, key, name: "x" }));
+			noticeSenderAgentId(new Set([profileId]), notice({ agentId, key, name: "x" }));
 		expect(from(SERVER, "agent-there", "x")).toBe("agent-there");
 		expect(from(SERVER, "x", "session-there")).toBe("agent-there");
 		// A server cannot name this computer's agents, nor this computer the
@@ -132,6 +135,69 @@ describe("noticeSenderAgentId", () => {
 		expect(from(SERVER, "agent-here", "session-here")).toBeNull();
 		expect(from("local", "agent-there", "session-there")).toBeNull();
 		expect(from("ssh-other", "agent-there", "session-there")).toBeNull();
+	});
+
+	it("names an agent through any profile of the server's backend, so its mute holds in both feeds", () => {
+		withAgents([
+			{ id: "agent-1", sessionId: "s-1", server: "build" },
+			{ id: "agent-2", sessionId: "s-2", server: "build-2" },
+			{ id: "agent-vm", sessionId: "s-vm", server: "vm" },
+			{ id: "agent-here", sessionId: "s-here" },
+		]);
+		const from = (agentId: string) =>
+			noticeSenderAgentId(
+				new Set(["build", "build-2"]),
+				notice({ agentId, key: "x", name: "x" }),
+			);
+		expect(from("agent-1")).toBe("agent-1");
+		expect(from("agent-2")).toBe("agent-2");
+		expect(from("agent-vm")).toBeNull();
+		expect(from("agent-here")).toBeNull();
+	});
+});
+
+describe("profilesOfBackend", () => {
+	const dialing = (id: string, host: string, port = 22) =>
+		testDureBackendProfile(id, "ssh", {
+			target: { source: "ssh", hostId: id, remote: { host, port, user: "dev" } },
+		});
+	const list = async () => [
+		testDureBackendProfile("local", "local"),
+		dialing("build", "10.0.0.5"),
+		dialing("build-2", "10.0.0.5"),
+		dialing("vm", "10.0.0.5", 2222),
+		dialing("gpu", "10.0.0.6"),
+	];
+
+	it("is each profile that dials the same server, whatever a Host's entry says now", async () => {
+		// The Host of `gpu` was edited to build's address: its profile still
+		// dials its own server, whose agents build's can't name.
+		useStore.setState({
+			sshHosts: ["build", "gpu"].map((id) => ({
+				id,
+				name: id,
+				host: "10.0.0.5",
+				port: 22,
+				user: "dev",
+				auth: "auto",
+			})),
+		});
+		expect(await profilesOfBackend("build", list)).toEqual(
+			new Set(["build", "build-2"]),
+		);
+		expect(await profilesOfBackend("gpu", list)).toEqual(new Set(["gpu"]));
+		expect(await profilesOfBackend("vm", list)).toEqual(new Set(["vm"]));
+	});
+
+	it("is that profile alone for this computer, an unknown one, or while they can't be read", async () => {
+		expect(await profilesOfBackend("local", list)).toEqual(new Set(["local"]));
+		expect(await profilesOfBackend("gone", list)).toEqual(new Set(["gone"]));
+		const unreadable = async () => {
+			throw new Error("unreadable");
+		};
+		expect(await profilesOfBackend("build", unreadable)).toEqual(
+			new Set(["build"]),
+		);
 	});
 });
 

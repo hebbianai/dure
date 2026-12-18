@@ -414,7 +414,7 @@ export const agents: Record<string, string> = {
 	"agents.hostBackend.replaced": "Outro backend está em execução em {host} agora. Fixe-o novamente em Configurações → Backends e tente de novo.",
 	"agents.hostBackend.outdated": "O backend do Dure em {host} é antigo demais para iniciar este agente. Atualize-o em Configurações → Backends e tente de novo.",
 	"agents.hostBackend.moved": "O backend de {host} foi configurado para o endereço que ele tinha antes. Configure de novo em Configurações → Backends.",
-	"agents.hostBackend.shared": "Outro host tem o endereço de {host}, então este aplicativo não conseguiria mostrar os agentes deste backend. Remova um dos dois hosts para usá-lo.",
+	"agents.hostBackend.shared": "Outro host tem o endereço de {host}, e o backend que está lá não foi configurado para {host}. Configure em Configurações → Backends.",
 	"agents.hostBackend.codeMode.on": "O Code Mode segue a configuração de {host}, que está ativada.",
 	"agents.hostBackend.codeMode.off": "O Code Mode segue a configuração de {host}, que está desativada.",
 	"agents.hostBackend.codeMode.unsupported": "O backend de {host} é antigo demais para o Code Mode, então este agente inicia sem ele. Atualize-o em Configurações → Backends.",

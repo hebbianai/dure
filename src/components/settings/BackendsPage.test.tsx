@@ -61,6 +61,16 @@ vi.mock("@/lib/ipc/dureBackendProfiles", async (importOriginal) => ({
 	listDureBackendProfilesIfAny: catalog.read,
 }));
 
+const messages = vi.hoisted(() => ({
+	read: vi.fn(async (): Promise<unknown> => {
+		throw new Error("no backend here");
+	}),
+}));
+vi.mock("@/lib/ipc/dureClientLinkConsents", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/dureClientLinkConsents")>()),
+	readClientLinkConsents: messages.read,
+}));
+
 const remote = { host: "build.example.test", port: 2222, user: "dure" };
 
 const sshHost = (
@@ -493,9 +503,9 @@ describe("BackendsPage with SSH Hosts", () => {
 			target: {
 				source: "ssh",
 				hostId: "build",
+				appHostId: build.id,
 				remote: { host: address, port: 22, user: "dure" },
 			},
-			hostId: build.id,
 		});
 	const linked: BackendStatus = {
 		profileId: "build",
@@ -664,33 +674,61 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
 	});
 
-	it("says where another Host has the backend's address on the backend's one row, without messages or a Set up", async () => {
+	it("offers Set up on the Host that shares the address of another Host's backend, whose row stays usable", async () => {
 		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
 		await showRead([pinned()], [linked], [build, twin]);
 
-		// build-box has one row, its backend's, with its release line.
+		// Build box has one row, its backend's, as without a second Host there.
 		expect(hostRow("ssh-build")).toBeNull();
 		const backendRow = row("build");
 		expect(backendRow?.textContent).toContain("Build box");
 		expect(backendRow?.textContent).toContain("0.2.117");
-		expect(backendRow?.textContent).toContain(
-			"Build 2 has the same address, so this app can't tell which of the two its agents run on.",
-		);
-		expect(backendRow?.textContent).toContain("Address shared");
-		expect(backendRow?.querySelector("[data-backend-messages]")).toBeNull();
-		expect(within(backendRow!).queryByRole("button", { name: "Turn on…" })).toBeNull();
-		// Without a second Host there, the same row lets its agents message.
-		cleanup();
-		await showRead([pinned()], [linked], [build]);
-		expect(row("build")?.querySelector("[data-backend-messages]")).not.toBeNull();
-		cleanup();
-		await showRead([pinned()], [linked], [build, twin]);
+		expect(backendRow?.textContent).not.toContain("Address shared");
+		expect(backendRow?.querySelector("[data-backend-messages]")).not.toBeNull();
 
-		expect(hostRow("ssh-build-2")?.textContent).toContain(
-			"Build box has the same address",
+		const twinRow = hostRow("ssh-build-2");
+		expect(twinRow?.textContent).toContain("Address shared");
+		expect(twinRow?.textContent).toContain(
+			"Build box has the same address, and the backend there isn't set up for this Host.",
 		);
-		expect(hostRow("ssh-build-2")?.textContent).not.toContain("No backend");
-		expect(screen.queryByRole("button", { name: "Set up…" })).toBeNull();
+		expect(twinRow?.textContent).not.toContain("No backend");
+		expect(within(twinRow!).getByRole("button", { name: "Set up…" })).toBeTruthy();
+	});
+
+	it("turns one backend's messages on from only one of two Hosts it is set up for", async () => {
+		const twin = sshHost("ssh-build-2", "Build 2", { host: build.host });
+		const second = testDureBackendProfile("build-2", "ssh", {
+			target: {
+				source: "ssh",
+				hostId: "build-2",
+				appHostId: twin.id,
+				remote: { host: build.host, port: 22, user: "dure" },
+			},
+		});
+		messages.read.mockResolvedValue({
+			asks: "presence",
+			keyUsable: true,
+			consents: [
+				{ profileId: "build", scope: "any", grantedVia: "presence", grantedAtMs: 1, holds: true },
+			],
+			relays: null,
+		});
+		await showRead(
+			[pinned(), second],
+			["build", "build-2"].map((profileId): BackendStatus => ({
+				...linked,
+				profileId,
+				remote: { host: build.host, port: 22, user: "dure" },
+			})),
+			[build, twin],
+		);
+		const line = (profileId: string) =>
+			row(profileId)?.querySelector("[data-backend-messages]");
+
+		expect(line("build")?.textContent).toContain("Agents there may message any of your agents.");
+		expect(line("build-2")?.textContent).toBe(
+			"Messages from this backend are on for Build box. To turn them on here, turn them off there first.",
+		);
 	});
 
 	it("asks with the room the install needs, then shows the install's stages on the Host's row", async () => {

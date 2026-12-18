@@ -34,7 +34,7 @@ import {
 	useBackendActionStore,
 	useBackendSetupRequestStore,
 } from "@/lib/platform/backendActions";
-import type { HostSetup } from "@/lib/platform/backendHostRows";
+import type { HostSetup, HostSetupNote } from "@/lib/platform/backendHostRows";
 import type { BackendFailedCheck } from "@/lib/platform/backendReleaseWatch";
 import {
 	type BackendStatus,
@@ -45,6 +45,7 @@ import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
 } from "@/lib/platform/publicDocs";
+import { messagesOnThroughOther } from "@/lib/settings/backendRelays";
 import { momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import type { SshHostConfig } from "@/types";
@@ -82,6 +83,18 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 			setSettingUp({ host: row.host, profileId: row.setup.profileId });
 		useBackendSetupRequestStore.setState({ hostId: null });
 	}, [asked, rows, settled]);
+	/** The name of the other Host whose row has this backend's messages on. */
+	const messagesOnFor = ({ profileId }: BackendStatus) => {
+		const other =
+			read.kind === "read"
+				? messagesOnThroughOther(profileId, read.consents, backends)
+				: undefined;
+		const row = rows.find(
+			(candidate) =>
+				candidate.kind === "backend" && candidate.backend.profileId === other,
+		);
+		return row?.host?.name ?? other;
+	};
 	return (
 		<>
 			<PageTitle
@@ -102,17 +115,16 @@ export function BackendsPage({ onClose }: { onClose: () => void }) {
 								backend={row.backend}
 								host={row.host}
 								appVersion={appVersion}
-								sharedWith={row.sharedWith}
 								onKeyCard={onClose}
 							>
-								{/* Its agents can't be shown while another Host has
-								    its address, and can't be reached while its profile
-								    must be pinned again: nothing to let them message. */}
-								{row.sharedWith === undefined && !mustPinAgain(row.backend) && (
+								{/* Its agents can't be reached while its profile must
+								    be pinned again: nothing to let them message. */}
+								{!mustPinAgain(row.backend) && (
 									<>
 										<BackendMessages
 											backend={row.backend}
 											read={read}
+											onFor={messagesOnFor(row.backend)}
 											onChanged={reload}
 										/>
 										<BackendRelays
@@ -174,6 +186,8 @@ interface RowLine {
 	readonly tone?: "progress" | "done" | "waiting" | "failed";
 	/** A command `text` names, set whole in the code face. */
 	readonly code?: string;
+	/** A Host `text` names, kept on one line. */
+	readonly host?: string;
 	/** A command to run next, on its own line to copy, after `text`. */
 	readonly command?: string;
 }
@@ -352,8 +366,10 @@ function StepLine({ step }: { step: RowLine }) {
 		>
 			<KeepWhole
 				text={step.text}
-				name={step.code}
-				className="rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+				name={step.code ?? step.host}
+				className={
+					step.code && "rounded-sm bg-surface-sunken px-1 font-mono text-[0.88em]"
+				}
 			/>
 			{docs && !command && <> {docs}</>}
 		</span>
@@ -437,7 +453,6 @@ function BackendRow({
 	backend,
 	host,
 	appVersion,
-	sharedWith,
 	onKeyCard,
 	children,
 }: {
@@ -447,8 +462,6 @@ function BackendRow({
 	/** The registered Host it is the backend of, if any. */
 	host: SshHostConfig | undefined;
 	appVersion: string | undefined;
-	/** The other Host at its address, when there is one. */
-	sharedWith?: string;
 	/** The Host's key waits on its card, with its fingerprint: Settings
 	 * gives way to it. */
 	onKeyCard: () => void;
@@ -465,10 +478,7 @@ function BackendRow({
 	const version =
 		kind !== "checking" && "version" in backend ? backend.version : null;
 	const step =
-		actionLine(run, remote?.user ?? "") ??
-		(sharedWith === undefined
-			? nextStep(backend, appVersion)
-			: { text: t("settings.backends.host.shared", { twin: sharedWith }) });
+		actionLine(run, remote?.user ?? "") ?? nextStep(backend, appVersion);
 	// The row that warns is the call to action: the backend lacks what this
 	// app needs, or can't be used here until it is pinned again.
 	const warns =
@@ -519,11 +529,7 @@ function BackendRow({
 				}
 			>
 				<RowControls
-					status={t(
-						sharedWith !== undefined && !warns
-							? "settings.backends.status.shared"
-							: `settings.backends.status.${kind}`,
-					)}
+					status={t(`settings.backends.status.${kind}`)}
 					warns={warns}
 					action={action}
 					running={run?.phase === "running"}
@@ -557,13 +563,11 @@ function hostStatus(
 		case "checking":
 			return "settings.backends.status.checking";
 		case "offer":
-			return `settings.backends.status.${setup.note ?? "none"}`;
+			return `settings.backends.status.${setup.note?.reason ?? "none"}`;
 		case "blocked":
 			return setup.reason === "unreadable"
 				? null
-				: setup.reason === "shared"
-					? "settings.backends.status.shared"
-					: "settings.backends.status.none";
+				: "settings.backends.status.none";
 	}
 }
 
@@ -583,9 +587,9 @@ function HostRow({
 	const stopsAtLogout = useBackendActionStore(
 		(state) => state.stopsAtLogout[host.id] === true,
 	);
-	const note =
+	const note: HostSetupNote | Extract<HostSetup, { kind: "blocked" }> | undefined =
 		setup.kind === "blocked"
-			? setup.reason
+			? setup
 			: setup.kind === "offer"
 				? setup.note
 				: undefined;
@@ -593,9 +597,11 @@ function HostRow({
 		(setup.kind === "offer" ? actionLine(run, host.user) : null) ??
 		(note
 			? {
-					text: t(`settings.backends.host.${note}`, {
-						twin: setup.kind === "blocked" && setup.reason === "shared" ? setup.twin : "",
-					}),
+					text: t(
+						`settings.backends.host.${note.reason}`,
+						"twin" in note ? { twin: note.twin } : undefined,
+					),
+					host: "twin" in note ? note.twin : undefined,
 				}
 			: null) ??
 		(setup.kind === "offer" && stopsAtLogout

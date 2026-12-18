@@ -232,6 +232,7 @@ pub fn ssh_selected(endpoint: ProfileEndpoint) -> SelectedProfile {
             identity_file: None,
             ssh_config_alias: None,
         }),
+        app_host_id: None,
         catalog_profile_ids: BTreeSet::from(["remote-build".into()]),
     }
 }

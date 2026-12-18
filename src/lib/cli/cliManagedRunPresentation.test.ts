@@ -109,6 +109,15 @@ describe("managed Run presentation request", () => {
 				permissionMode: "auto_edit",
 			}).permissionMode,
 		).toBe("auto_edit");
+		const remote = {
+			...request,
+			source: "ssh" as const,
+			hostId: "build",
+			appHostId: "ssh-build",
+			remote: { host: "build.example.test", port: 22, user: "dure" },
+			backendProfileId: "build",
+		};
+		expect(parseCliManagedRunPresentationRequest(remote)).toEqual(remote);
 
 		for (const invalid of [
 			{ ...request, unexpected: true },
