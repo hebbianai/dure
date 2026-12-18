@@ -323,7 +323,8 @@ export function formatBackendRemovalPlan({ profileId, destination, refusal, stop
       ...(keeps.data
         ? [
             `${keeps.data.path} (${megabytes(keeps.data.bytes)}): sign-ins and history, with Slack and phone ` +
-              "credentials. Delete it yourself before you give the server to someone else",
+              "credentials and the key phones trust this server by. Delete it yourself before you give the server " +
+              "to someone else",
           ]
         : []),
       "your projects, worktrees and branches, and everything the agents wrote",

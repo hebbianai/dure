@@ -379,7 +379,10 @@ describe("the plan for removing a backend", () => {
     expect(contents(root)).toEqual(before);
     const text = formatBackendRemovalPlan(report);
     expect(text).toContain("nothing was changed, and this release can't carry it out yet");
-    expect(text).toContain("/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials.");
+    expect(text).toContain(
+      "/home/dure/.dure (1 MB): sign-ins and history, with Slack and phone credentials and the key phones trust this " +
+        "server by. Delete it yourself before you give the server to someone else",
+    );
     expect(text).toContain("1 paired phone: Pixel");
     expect(text).toContain("backend profiles build, build-2");
   });
