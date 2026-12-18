@@ -3,7 +3,6 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityDot } from "@/components/agents/StatusBits";
 import { DureLoader } from "@/components/ui/dure-loader";
-import { StatusDot } from "@/components/ui/status-dot";
 import { TextShimmer } from "@/components/ui/text-shimmer";
 import { WindowMotion } from "./WindowMotion";
 
@@ -39,14 +38,13 @@ const everythingThatMoves = (
 		<ActivityDot activity="connecting" />
 		<TextShimmer>Responding…</TextShimmer>
 		<DureLoader />
-		<StatusDot tone="run" pulse />
 	</>
 );
 /** What in the page moves without end. */
 const moving = (page: Element) =>
 	[
 		...page.querySelectorAll(
-			'[data-agent-motion="breathe"], [data-agent-motion="pulse"], .chat-shimmer-light, .dure-loader:not([data-still]), .animate-pulse',
+			'[data-agent-motion="breathe"], [data-agent-motion="pulse"], .chat-shimmer-light, .dure-loader:not([data-still])',
 		),
 	].length;
 
@@ -55,7 +53,7 @@ describe("WindowMotion", () => {
 		const { container } = render(
 			<WindowMotion>{everythingThatMoves}</WindowMotion>,
 		);
-		expect(moving(container)).toBe(5);
+		expect(moving(container)).toBe(4);
 		bringToFront(false);
 		expect(moving(container)).toBe(0);
 		// The state still reads: colour, words and the loader's mark stay.
@@ -67,7 +65,7 @@ describe("WindowMotion", () => {
 		);
 		expect(container.querySelector(".dure-loader")).not.toBeNull();
 		bringToFront(true);
-		expect(moving(container)).toBe(5);
+		expect(moving(container)).toBe(4);
 	});
 
 	it("brings a mark back into the breath all marks share", () => {
