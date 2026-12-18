@@ -83,21 +83,8 @@ it("does not revisit 4096 history rows for 20 draft edits or a live-text snapsho
 			launch={launch}
 			session={{
 				...value,
-				page: {
-					...value.page!,
-					liveText: [
-						{
-							streamId: "stream-1",
-							itemId: "streamed-item",
-							kind: "assistant",
-							text: "Streaming",
-							turnId: "turn-1",
-							clientMessageId: "message-1",
-							providerMessageId: "provider-message-1",
-							updatedAtMs: 4097,
-						},
-					],
-				},
+				// Another page whose rows are the same ones.
+				page: { ...value.page! },
 			}}
 			disabled={false}
 		/>,

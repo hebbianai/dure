@@ -15,6 +15,7 @@ import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionVie
 import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
+import { heldLiveText } from "@/test/chatLiveTextFixture";
 
 const mocks = vi.hoisted(() => ({
 	copyTextToClipboard: vi.fn(async () => true),
@@ -75,7 +76,6 @@ function session(): AgentChatSessionView {
 					},
 				},
 			],
-			liveText: [],
 			pendingRequests: [],
 			activeTurn: null,
 			recovery: null,
@@ -84,6 +84,7 @@ function session(): AgentChatSessionView {
 			finalCursor: { epoch: "timeline-1", sequence: 1 },
 			hasMore: false,
 		},
+		liveText: heldLiveText(),
 		retryConnection: vi.fn(),
 		loadOlder: vi.fn(async () => {}),
 		readProviderHistory: vi.fn(async () => null),
@@ -191,27 +192,22 @@ describe("AgentChatSurface", () => {
 
 	it("measures the list once its new rows are in place, never the rows before them", async () => {
 		const value = session();
-		if (!value.page) throw new Error("expected a timeline page");
-		const { page } = value;
 		const draw = (text: string) => (
 			<AgentChatSurface
 				session={{
 					...value,
-					page: {
-						...page,
-						liveText: [
-							{
-								streamId: "stream-1",
-								itemId: "live-1",
-								kind: "reasoning",
-								text,
-								turnId: null,
-								clientMessageId: null,
-								providerMessageId: "provider-live-1",
-								updatedAtMs: text.length,
-							},
-						],
-					},
+					liveText: heldLiveText([
+						{
+							streamId: "stream-1",
+							itemId: "live-1",
+							kind: "reasoning",
+							text,
+							turnId: null,
+							clientMessageId: null,
+							providerMessageId: "provider-live-1",
+							updatedAtMs: text.length,
+						},
+					]),
 				}}
 			/>
 		);
@@ -1351,22 +1347,19 @@ describe("AgentChatSurface", () => {
 			stringify.mock.calls.filter(([entry]) => entry === input),
 		).toHaveLength(1);
 
-		value.page = {
-			...value.page,
-			liveText: [
-				{
-					streamId: "assistant-live",
-					itemId: "assistant-live-item",
-					kind: "assistant",
-					text: "working",
-					turnId: null,
-					clientMessageId: null,
-					providerMessageId: "provider-message-1",
-					updatedAtMs: 2,
-				},
-			],
-		};
-		view.rerender(<AgentChatSurface session={value} />);
+		const liveText = heldLiveText([
+			{
+				streamId: "assistant-live",
+				itemId: "assistant-live-item",
+				kind: "assistant",
+				text: "working",
+				turnId: null,
+				clientMessageId: null,
+				providerMessageId: "provider-message-1",
+				updatedAtMs: 2,
+			},
+		]);
+		view.rerender(<AgentChatSurface session={{ ...value, liveText }} />);
 		expect(
 			stringify.mock.calls.filter(([entry]) => entry === input),
 		).toHaveLength(1);
