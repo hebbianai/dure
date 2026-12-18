@@ -339,6 +339,130 @@ describe("createBackendReleaseTracker", () => {
 		expect(fake.follow).toHaveBeenCalledTimes(2);
 	});
 
+	const GATEWAY_NOT_FOUND: DureBackendReleaseObservation = {
+		state: "unreachable",
+		gatewayNotFound: true,
+	};
+	const refused = (code: string): BackendActionOutcome => ({
+		kind: "refused",
+		code,
+		message: "",
+	});
+
+	it("says a backend is gone only once the CLI found no Dure there", async () => {
+		const { fake } = runtime({ vm: GATEWAY_NOT_FOUND });
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+
+		const [first] = await check();
+		expect(first?.gone).toBeUndefined();
+		expect(fake.follow).toHaveBeenCalledWith("vm");
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+		const [second] = await check();
+		expect(second).toMatchObject({
+			observation: { state: "unreachable" },
+			gone: true,
+		});
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves a backend unreachable when the CLI could not tell, and asks again with the backoff", async () => {
+		const { fake, advance } = runtime({ vm: GATEWAY_NOT_FOUND });
+		fake.follow.mockResolvedValue(refused("backend_profiles_add_no_backend"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+		const [second] = await check();
+		expect(second?.gone).toBeUndefined();
+		expect(fake.follow).toHaveBeenCalledTimes(1);
+		advance(5 * 60_000);
+		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks the CLI nothing about a server that gave no answer, and stops saying gone once it doesn't", async () => {
+		const answers: Record<string, DureBackendReleaseObservation> = {
+			vm: { state: "unreachable" },
+		};
+		const { fake, advance } = runtime(answers);
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+
+		await check();
+		expect(fake.follow).not.toHaveBeenCalled();
+		answers.vm = GATEWAY_NOT_FOUND;
+		advance(5 * 60_000);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+		expect((await check())[0]?.gone).toBe(true);
+		// The server is off now: whether its backend is gone can't be told.
+		answers.vm = { state: "unreachable" };
+		advance(5 * 60_000);
+		expect((await check())[0]?.gone).toBeUndefined();
+		// Another computer set it up again.
+		answers.vm = { state: "reported", version: "0.2.146" };
+		advance(5 * 60_000);
+		expect((await check())[0]?.gone).toBeUndefined();
+	});
+
+	it("pins a backend again at once when another computer set it up where it was gone", async () => {
+		const answers: Record<string, DureBackendReleaseObservation> = {
+			vm: GATEWAY_NOT_FOUND,
+		};
+		const { fake, advance } = runtime(answers);
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+		answers.vm = { state: "replaced" };
+		fake.follow.mockResolvedValue({ kind: "done", version: null });
+		advance(5 * 60_000);
+		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+
+		// Gone once more: the CLI looks again, and nothing is said before.
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+		answers.vm = GATEWAY_NOT_FOUND;
+		advance(5 * 60_000);
+		expect((await check())[0]?.gone).toBeUndefined();
+		expect(fake.follow).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps saying a backend is gone while the CLI looks again, after an hour or when asked anew", async () => {
+		const { fake, advance } = runtime({ vm: GATEWAY_NOT_FOUND });
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+		for (let minute = 0; minute < 130; minute += 1) {
+			advance(60_000);
+			expect((await check())[0]?.gone).toBe(true);
+		}
+		expect(fake.follow).toHaveBeenCalledTimes(3);
+
+		let settle: (outcome: BackendActionOutcome) => void = () => {};
+		fake.follow.mockReturnValue(
+			new Promise((resolve) => {
+				settle = resolve;
+			}),
+		);
+		expect((await check(true))[0]?.gone).toBe(true);
+		expect(fake.follow).toHaveBeenCalledTimes(4);
+		// Its answer is another now: what the CLI can't tell isn't gone.
+		settle(refused("backend_profiles_add_ssh_failed"));
+		await vi.waitFor(async () =>
+			expect((await check())[0]?.gone).toBeUndefined(),
+		);
+	});
+
 	it("never pins this computer's own backend again by itself", async () => {
 		const { fake } = runtime(
 			{ local: { state: "replaced" } },

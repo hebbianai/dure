@@ -411,6 +411,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.add.startFailed": "Could not start the agent: {error}",
 	"agents.add.remoteLoginRequired": "Sign in as {account} on {host}, then start the existing Agent pane. Its worktree and settings are preserved.",
 	"agents.hostBackend.unreachable": "The Dure backend on {host} can't be reached. Settings → Backends shows its state.",
+	"agents.hostBackend.gone": "{host} has no Dure backend any more. Set it up again in Settings → Backends.",
 	"agents.hostBackend.replaced": "Another backend runs on {host} now. Pin it again in Settings → Backends, then try again.",
 	"agents.hostBackend.outdated": "The Dure backend on {host} is too old to start this agent. Update it in Settings → Backends, then try again.",
 	"agents.hostBackend.moved": "{host}'s backend was set up for the address it had before. Set it up again in Settings → Backends.",

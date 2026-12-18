@@ -698,6 +698,33 @@ describe("BackendsPage with SSH Hosts", () => {
 		expect(screen.getByRole("button", { name: "Set up…" })).toBeTruthy();
 	});
 
+	it("offers Set up, as the profile it has, on a Host whose backend is gone, and no messages", async () => {
+		vi.mocked(checkDureBackendSetup).mockReturnValue(new Promise(() => {}));
+		const stray = testDureBackendProfile("stray", "ssh");
+		await showRead(
+			[pinned(), stray],
+			[
+				{ profileId: "build", remote, kind: "gone" },
+				{ profileId: "stray", remote, kind: "gone" },
+			],
+			[build],
+		);
+
+		expect(hostRow("ssh-build")?.textContent).toBe(
+			"Build boxNo backend there any moreSet up…The server answers, but Dure isn't installed on it. Set it up again to use it here.",
+		);
+		expect(row("build")).toBeNull();
+		// A profile of no Host here says the same, with the steps instead.
+		expect(row("stray")?.textContent).toContain("No backend there any more");
+		expect(row("stray")?.textContent).not.toContain("essages");
+		expect(
+			within(row("stray") as HTMLElement).getAllByRole("button"),
+		).toHaveLength(1);
+
+		fireEvent.click(screen.getByRole("button", { name: "Set up…" }));
+		expect(checkDureBackendSetup).toHaveBeenCalledWith("ssh-build", "build");
+	});
+
 	it("never says a Host has no backend before the catalog is read, or when it can't be", async () => {
 		catalog.read.mockReturnValue(new Promise(() => {}));
 		show([linked], [build, gpu]);

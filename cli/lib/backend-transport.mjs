@@ -34,7 +34,8 @@ const MAX_REMOTE_COMMAND_LENGTH = 4096;
 const MAX_PATH_LENGTH = 1_024;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const MAX_BACKEND_TRANSPORT_LARGE_RESPONSE_BYTES = 2 * 1024 * 1024;
-const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
+/** The command a host's backend is reached through. */
+export const DURE_CONTROL_PLANE_GATEWAY = "~/.local/bin/dure-control-plane";
 export const SSH_GATEWAY_CAPABILITY = "backend.transport.ssh_gateway";
 /** What the gateway on a profile's host exits with when another generation of
  * the backend replaced the one the profile pins (#1932). dure-app-protocol

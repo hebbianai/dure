@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use dure_app_protocol::BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1;
+use serde_json::json;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -32,10 +33,16 @@ pub enum PersistentConnection {
 /// how it ended.
 const ENDED_STATUS_WAIT: Duration = Duration::from_secs(1);
 
+/// What a POSIX login shell exits with when the command it was given isn't
+/// there. ssh passes it on, and its own failures exit 255.
+const COMMAND_NOT_FOUND_EXIT_STATUS: i32 = 127;
+
 /// The error for an SSH child that stopped taking or giving frames, from how
 /// it ended once it says: the route's own refusal, where `materials` still
 /// hold one; the gateway's own status for a replaced backend; or a failed
-/// connection.
+/// connection. One whose login shell found no gateway says so in its details
+/// (`gateway: "notFound"`). That is a hint, not proof that no backend is
+/// there: a dangling link and a missing library end the same way.
 async fn ssh_ended(
     child: &mut Child,
     gateway: bool,
@@ -49,14 +56,16 @@ async fn ssh_ended(
     if let Some(refusal) =
         materials.and_then(|materials| ssh_route::reported_refusal(&materials.route_report()))
     {
-        refusal
-    } else if gateway
-        && status.and_then(|status| status.code()) == Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1)
-    {
-        DureBackendTransportError::backend_replaced()
-    } else {
-        DureBackendTransportError::new("backend_transport_ssh_failed", message)
+        return refusal;
     }
+    let details = match status.and_then(|status| status.code()) {
+        Some(BACKEND_GATEWAY_REPLACED_EXIT_STATUS_V1) if gateway => {
+            return DureBackendTransportError::backend_replaced();
+        }
+        Some(COMMAND_NOT_FOUND_EXIT_STATUS) if gateway => Some(json!({ "gateway": "notFound" })),
+        _ => None,
+    };
+    DureBackendTransportError::with_details("backend_transport_ssh_failed", message, details)
 }
 
 /// Whether `child` has ended.

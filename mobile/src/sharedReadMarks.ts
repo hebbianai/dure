@@ -13,13 +13,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { resultRead } from "@/lib/agents/agentReadMarks";
-import { queueKey } from "./chatQueue";
+import { agentKey } from "./allSessions";
 import {
 	type HomeRow,
 	markedAgentId,
 	readMarkKey,
 	type SentReadMarks,
-	seenResult,
+	seenHere,
 } from "./homeProjection";
 import { createSeenResults, type SeenResultsRecord } from "./seenResults";
 
@@ -50,9 +50,7 @@ export function readMarkTarget(view: HomeRow): ReadMarkTarget | undefined {
 /** A row's card key (`FinishedCard.key`). */
 function cardKey(view: HomeRow): string | undefined {
 	const source = view.row.source;
-	if (source.kind !== "hub") return undefined;
-	const { box_id, workspace_id, session_id } = source.session;
-	return queueKey(source.hubId, box_id, workspace_id, session_id);
+	return source.kind === "hub" ? agentKey(source) : undefined;
 }
 
 /** The mark for the row whose card key (`FinishedCard.key`) is `key`. */
@@ -154,11 +152,19 @@ export interface SharedSeenResults extends SeenResultsRecord {
 }
 
 /** This phone's seen record (`seenResults.ts`), telling each agent's
- * computer what the person saw or dismissed, by the rows home lists now. */
-export function createSharedSeenResults(rows: () => readonly HomeRow[]): SharedSeenResults {
+ * computer what the person saw or dismissed, by the rows home lists now.
+ * `heldAgent` names the agents on a full Host's account (`heldAgentKey`). */
+export function createSharedSeenResults(
+	rows: () => readonly HomeRow[],
+	heldAgent?: (hubId: string, sessionId: string) => string | undefined,
+): SharedSeenResults {
 	const marks = createReadMarkWriter();
-	const record = createSeenResults(localStorage, Date.now, document, (key) =>
-		marks.write(readMarkTargetOf(rows(), key)),
+	const record = createSeenResults(
+		localStorage,
+		Date.now,
+		document,
+		(key) => marks.write(readMarkTargetOf(rows(), key)),
+		heldAgent,
 	);
 	return {
 		...record,
@@ -167,7 +173,7 @@ export function createSharedSeenResults(rows: () => readonly HomeRow[]): SharedS
 			for (const view of rows()) {
 				const key = cardKey(view);
 				const target = readMarkTarget(view);
-				if (key && target && view.activityAt !== undefined && seenResult(seen, key, view.activityAt))
+				if (key && target && view.activityAt !== undefined && seenHere(seen, key, view))
 					marks.write(target);
 			}
 			return marks.sent();

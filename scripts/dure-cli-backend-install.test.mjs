@@ -1385,7 +1385,7 @@ describe("dure backend update", () => {
 
     expect(error.code).toBe("backend_install_downgrade_refused");
     expect(error.message).toBe(
-      "that host runs a newer Dure release: that host has Dure 0.2.90, newer than this computer's 0.2.88",
+      "that host has a newer Dure release, or data from one: that host last ran Dure 0.2.90, newer than this computer's 0.2.88",
     );
     expect(host.calls).toEqual(["facts"]);
     expect(profile().expected.generation).toBe(OLD_GENERATION);

@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::host_resource_budget::{HostResourceBudget, HostResourceSnapshot, QueueReservation};
+use crate::host_resource_budget::{HostResourceBudget, QueueReservation};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum PushError {
@@ -296,8 +296,8 @@ impl<T> BoundedQueue<T> {
         }
     }
 
-    pub(crate) fn host_resource_snapshot(&self) -> Option<HostResourceSnapshot> {
-        self.host_budget.as_ref().map(|budget| budget.snapshot())
+    pub(crate) fn host_budget(&self) -> Option<&HostResourceBudget> {
+        self.host_budget.as_deref()
     }
 
     #[cfg(test)]

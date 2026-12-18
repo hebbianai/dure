@@ -18,6 +18,7 @@ const ipc = vi.hoisted(() => ({
 	mobilePairingNetworks: vi.fn(),
 	mobilePairingQr: vi.fn(),
 	onHubHostState: vi.fn(),
+	hubConnectionOn: vi.fn(),
 }));
 vi.mock("@/lib/ipc", () => ipc);
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
@@ -59,6 +60,7 @@ beforeEach(() => {
 	}));
 	ipc.hubHostState.mockResolvedValue({ route: "in_app", notice: null });
 	ipc.onHubHostState.mockResolvedValue(() => {});
+	ipc.hubConnectionOn.mockResolvedValue(true);
 	ipc.hubPushService.mockResolvedValue({ kind: "official" });
 	ipc.homeDir.mockResolvedValue("/Users/dev");
 	ipc.mobilePairingNetworks.mockResolvedValue([

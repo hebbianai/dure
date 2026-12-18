@@ -369,9 +369,7 @@ where
                     projection.observe_turn_lifecycle(turn_id, state, provider_turn.as_ref());
                 }
             }
-            "item/agentMessage/delta"
-            | "item/reasoning/summaryTextDelta"
-            | "item/reasoning/textDelta" => {
+            method if TEXT_DELTA_METHODS.contains(&method) => {
                 let item_id = field_string(params, "itemId")?;
                 let provider_message_id = provider_message_id(item_id)?;
                 let provider_key = provider_message_id.as_str().to_owned();

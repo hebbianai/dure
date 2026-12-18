@@ -11,9 +11,19 @@ import type { DockviewPanelApi } from "dockview-react";
 export function useDockviewGroupActive(api: DockviewPanelApi): boolean {
   const subscribe = useCallback(
     (notify: () => void) => {
-      if (typeof api.onDidActiveGroupChange !== "function") return () => {};
-      const disposable = api.onDidActiveGroupChange(notify);
-      return () => disposable.dispose();
+      // The group's own event: the panel's `onDidActiveGroupChange` starts from
+      // "not active", so a panel added to the group in focus never reports
+      // losing it.
+      let group = api.group.api.onDidActiveChange(notify);
+      const moved = api.onDidGroupChange(() => {
+        group.dispose();
+        group = api.group.api.onDidActiveChange(notify);
+        notify();
+      });
+      return () => {
+        moved.dispose();
+        group.dispose();
+      };
     },
     [api],
   );

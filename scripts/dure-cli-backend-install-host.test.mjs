@@ -138,9 +138,12 @@ describe("what the host says about itself", () => {
     expect(assessHost(linux({ running: running("0.2.80") }), { packageVersion: VERSION })).toMatchObject({
       runningVersion: "0.2.80",
     });
+    const installed = JSON.stringify({ packageVersion: "0.2.90" });
+    expect(assessHost(linux({ installed }), { packageVersion: VERSION }).refusal.detail).toMatch(/^that host has Dure 0\.2\.90, newer/);
+    // Only the record of what it ran is left there, as after its backend was removed.
     expect(assessHost(linux({ running: running("0.2.90") }), { packageVersion: VERSION }).refusal).toEqual({
       code: "backend_install_downgrade_refused",
-      detail: `that host has Dure 0.2.90, newer than this computer's ${VERSION}; pass --allow-downgrade to install ${VERSION} there anyway`,
+      detail: `that host last ran Dure 0.2.90, newer than this computer's ${VERSION}; pass --allow-downgrade to install ${VERSION} there anyway`,
     });
     // A source build's path names no release.
     expect(assessHost(linux({ running: "/opt/dure/bin/dure-control-plane" }), { packageVersion: VERSION })).toMatchObject({

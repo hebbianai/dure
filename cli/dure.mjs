@@ -99,6 +99,7 @@ import { runPerformanceCommand } from "./lib/performance-report.mjs";
 import { bindBundledDureRuntime } from "./lib/dure-cli-bundled-runtime.mjs";
 import { CommandExit, runEntryPoint } from "./lib/process-exit.mjs";
 import { controllableHmuxBinding, managedInputFenceJson } from "./lib/managed-input-binding.mjs";
+import { CHECKPOINT_HOOK_COMMAND as DURE_HOOK_COMMAND, HOOK_PROVIDERS } from "./lib/checkpoint-hook.mjs";
 import {
   installSkill,
   inspectSkills,
@@ -498,7 +499,7 @@ async function cmdOrchestrationTool(opts) {
 }
 
 async function cmdBackend(opts) {
-  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
+  const setup = { install: "runBackendInstallCommand", check: "runBackendCheckCommand", update: "runBackendUpdateCommand", repin: "runBackendRepinCommand", remove: "runBackendRemoveCommand", prepare: "runBackendPrepareCommand", "team-trial": "runBackendTeamTrialCommand" };
   const subcommand = groupSubcommand(BACKEND_COMMANDS, opts.rest, [...Object.keys(setup), "reconcile", "activate", "status", "health"]);
   if (subcommand === undefined) return;
   const usage = `Usage: ${commandUsage(BACKEND_COMMANDS, subcommand)}`;
@@ -2903,17 +2904,6 @@ async function cmdSchedule(sub, opts) {
 // that command now prints `{}`, so registrations left behind stay quiet; this
 // only removes them. Removal is additive-safe: it drops exactly this command's
 // entries and never touches another tool's hooks.
-
-const DURE_HOOK_COMMAND = "dure checkpoint --hook-json";
-
-/** Every provider hook file the retired installer wrote to. */
-const HOOK_PROVIDERS = [
-  { id: "claude", label: "Claude Code", directory: ".claude", file: "settings.json" },
-  { id: "codex", label: "Codex", directory: ".codex", file: "hooks.json" },
-  // Gemini keeps hooks in its general settings.json beside theme and account
-  // settings, so only the hook entry itself may change.
-  { id: "gemini", label: "Gemini", directory: ".gemini", file: "settings.json" },
-];
 
 /** Claude was always a target. The others only when their settings directory
  * exists, so removal never reports on a tool that is not installed. */

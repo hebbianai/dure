@@ -277,6 +277,24 @@ describe("Windows desktop build gate", () => {
     expect(smoke).toContain('"structured-terminal-v1"');
   });
 
+  // The step skips itself where its test is missing, for builds of commits from
+  // before it, and cargo passes when a filter matches no test. On this commit
+  // neither may happen unseen.
+  test("hands files to a terminal that runs ssh.exe, with a test that is there", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const step = steps.find(
+      ({ name }) => name === "Hand files to a terminal that runs ssh.exe",
+    );
+    const target = "hmux/crates/hmux-runtime/tests/windows_native_runtime";
+    const guarded = `${target}/session_files.rs`;
+
+    expect(step.run).toMatch(/--test windows_native_runtime session_files$/);
+    expect(step.if).toContain(`hashFiles('${guarded}')`);
+    expect(step["timeout-minutes"]).toBe(15);
+    expect(read(`${target}.rs`)).toMatch(/^mod session_files;$/m);
+    expect(read(guarded)).toMatch(/^#\[test\]$/m);
+  });
+
   test("builds and smoke-tests a Windows x64 installer in Actions", () => {
     const workflow = YAML.parse(read(".github/workflows/windows-desktop.yml"));
 
@@ -314,5 +332,23 @@ describe("Windows desktop build gate", () => {
         step.run.includes("-Mode VerifyAndStop"),
       ),
     ).toBe(true);
+  });
+
+  // The step skips itself where its script is missing, for builds of commits
+  // from before it. On this commit, a script that moved would skip it unseen.
+  test("opens a terminal in the installed app between its launch and its uninstall", () => {
+    const { steps } = YAML.parse(read(".github/workflows/windows-desktop.yml")).jobs.build;
+    const names = steps.map((step) => step.name);
+    const step = steps.find(
+      ({ name }) => name === "Open a local terminal and run a command in it",
+    );
+    const script = "scripts/qa/windows-desktop-terminal-smoke.mjs";
+
+    expect(step.run).toContain(script);
+    expect(step.if).toContain(`hashFiles('${script}')`);
+    expect(fs.existsSync(path.join(repositoryRoot, script))).toBe(true);
+    const at = names.indexOf(step.name);
+    expect(names[at - 1]).toBe("Install and cold-launch the packaged app");
+    expect(names[at + 1]).toBe("Stop the smoke app and uninstall it");
   });
 });

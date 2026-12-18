@@ -7,6 +7,7 @@
 
 use super::host;
 use super::host_state::HostStateCell;
+use super::last_phone::Phones;
 use super::phones::{
     self, CodeWithdrawal, Granted, HubDeviceRevokeOutcome, PairingOffer, PhoneHost,
 };
@@ -86,6 +87,8 @@ pub struct HubState {
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
     host_turns: super::host_hub::HostTurns,
+    /// When the hub in this app ends without a phone.
+    last_phone: super::last_phone::LastPhone,
 }
 
 /// Chat-owned agents the sidebar listed, served from their backend profile.
@@ -293,6 +296,13 @@ pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
     let Some(record) = super::autostart::load(&root) else {
         return Ok(());
     };
+    // The record outlives the last phone. With no phone nothing is opened
+    // (#2485); the next pairing turns it on again.
+    if see_phones(app)? == Phones::None {
+        return Ok(());
+    }
+    // An older app pairs a phone without saying so here.
+    a_phone_may_come(app);
     // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
     // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
     let Some(address) = super::autostart::address_to_resume(
@@ -328,6 +338,34 @@ pub(super) fn stop_in_app(app: &tauri::AppHandle) {
     state.relay.join();
 }
 
+/// Stop the hub in this app when no phone may come to it any more
+/// ([`super::last_phone`]), and say what was seen.
+pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, String> {
+    let state = app.state::<HubState>();
+    let phones = see_phones(app)?;
+    let runs = state.server.status().running || state.relay.status().running;
+    let speaks = state.last_phone.may_still_speak(std::time::Instant::now());
+    if phones == Phones::None && runs && !speaks {
+        stop_in_app(app);
+    }
+    Ok(phones)
+}
+
+/// Whether a phone may come to the hub in this app ([`Phones::seen`]).
+fn see_phones(app: &tauri::AppHandle) -> Result<Phones, String> {
+    let state = app.state::<HubState>();
+    let registry = state.registry(app)?;
+    Ok(Phones::seen(&hub_root(app)?, &registry, &state.codes))
+}
+
+/// A phone was paired with the hub in this app, or may be now.
+fn a_phone_may_come(app: &tauri::AppHandle) {
+    match hub_root(app) {
+        Ok(root) => super::last_phone::remember_turned_off(&root, false),
+        Err(error) => eprintln!("[hub] Could not remember that a phone may come: {error}"),
+    }
+}
+
 /// What the team space reads of this computer's phone hub (one switch, the
 /// backend's word): whether it is offered, whether the team organizations'
 /// link may start here, and how many the backend hosts. `None` when the hub
@@ -342,7 +380,8 @@ pub struct HubTeamSpace {
     pub link: bool,
     pub hosted: usize,
     /// Why this computer can't found a workspace now, when the hub says so
-    /// before it is asked: `route` while phones can't reach it (no relay).
+    /// before it is asked: `route` while it has no relay, which the first phone
+    /// that pairs gives it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hosting: Option<&'static str>,
 }
@@ -391,7 +430,7 @@ async fn team_space_of<F: std::future::Future<Output = usize>>(
         offered,
         link: on,
         hosted: if on || offered { hosted(on).await } else { 0 },
-        // The hub founds a workspace only where phones reach it.
+        // The hub founds a workspace only once it has a relay for its members.
         hosting: (on && relay.is_none()).then_some("route"),
     }
 }
@@ -572,6 +611,9 @@ impl PhoneHost for InAppHub<'_> {
                 return Err(phones::NO_ADDRESS.to_string());
             }
             status = hub_start(self.app.clone(), advertised.to_string(), 0)?;
+            // For the pairing this begins, in whose turn it runs: this is looked
+            // at once that ended, with a phone, a code or neither.
+            super::last_phone::look_after(self.app, std::time::Duration::ZERO);
         }
         match (status.address, status.port, status.fingerprint) {
             (Some(address), Some(port), Some(_)) => Ok((address, port)),
@@ -593,6 +635,7 @@ impl PhoneHost for InAppHub<'_> {
             .registry()?
             .register(label)
             .map_err(|error| error.to_string())?;
+        a_phone_may_come(self.app);
         Ok(Granted {
             device_id: device.device_id,
             grant: OfferGrant::Token(device.token),
@@ -609,6 +652,8 @@ impl PhoneHost for InAppHub<'_> {
             .codes
             .draw(label)
             .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, CODE_LIFETIME);
+        a_phone_may_come(self.app);
         Ok(Some(Granted {
             device_id: code.device_id,
             grant: OfferGrant::Secret(code.secret),
@@ -619,10 +664,13 @@ impl PhoneHost for InAppHub<'_> {
     }
 
     async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
-        self.state()
+        let withdrawal = self
+            .state()
             .codes
             .withdraw(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        super::last_phone::look_after(self.app, std::time::Duration::ZERO);
+        Ok(withdrawal)
     }
 
     async fn revoke(&self, device_id: &str) -> Result<bool, String> {
@@ -634,6 +682,12 @@ impl PhoneHost for InAppHub<'_> {
         if revoked {
             self.state().server.disconnect_device(device_id);
             self.state().relay.disconnect_device(device_id);
+            // It comes back within seconds and only then hears that it was
+            // removed (#1413).
+            self.state().last_phone.wait_for_last_words();
+            super::last_phone::look_after(self.app, super::last_phone::LAST_WORDS);
+            // Now, for an app that quits before that.
+            let _ = see_phones(self.app);
         }
         Ok(revoked)
     }
@@ -663,6 +717,11 @@ impl PhoneHost for InAppHub<'_> {
 
     async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
         Ok(push_service()?.in_use())
+    }
+
+    async fn is_on(&self) -> Result<bool, String> {
+        let state = self.state();
+        Ok(state.server.status().running || state.relay.status().running)
     }
 }
 
@@ -1636,6 +1695,16 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
     host::task(&app)?
         .inside(move |route| async move {
             phones::push_service_in_use(&phones::AppHubs(&app), route).await
+        })
+        .await
+}
+
+/// Whether phones can reach this computer now, for Settings → Mobile.
+#[tauri::command]
+pub async fn hub_connection_on(app: tauri::AppHandle) -> Result<bool, String> {
+    host::task(&app)?
+        .inside(move |route| async move {
+            phones::connection_on(&phones::AppHubs(&app), route).await
         })
         .await
 }

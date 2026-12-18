@@ -9,6 +9,7 @@ const {
 	hubHostAct,
 	hubHostState,
 	hubPairingOffer,
+	hubConnectionOn,
 	hubPushService,
 	mobilePairingNetworks,
 	mobilePairingQr,
@@ -36,6 +37,7 @@ const {
 			{ address: "192.168.0.11", interface: "en0", tailnet: false },
 		]),
 		mobilePairingQr: vi.fn(async () => ({ size: 1, modules: [true] })),
+		hubConnectionOn: vi.fn(async (): Promise<boolean> => true),
 		hubPushService: vi.fn(async (): Promise<PushServiceInUse | null> => ({ kind: "official" })),
 		homeDir: vi.fn(async () => "/Users/dev"),
 	}));
@@ -50,6 +52,7 @@ vi.mock("@/lib/ipc", () => ({
 	hubHostAct,
 	hubHostState,
 	hubPairingOffer,
+	hubConnectionOn,
 	hubPushService,
 	mobilePairingNetworks,
 	mobilePairingQr,
@@ -79,6 +82,8 @@ afterEach(() => {
 	hubHostAct.mockReset();
 	hubHostState.mockReset();
 	hubHostState.mockResolvedValue({ route: "in_app", notice: null });
+	hubConnectionOn.mockReset();
+	hubConnectionOn.mockResolvedValue(true);
 	hubPushService.mockReset();
 	hubPushService.mockResolvedValue({ kind: "official" });
 });
@@ -486,6 +491,65 @@ describe("Settings → Mobile once the backend hosts the hub", () => {
 		fireEvent.click(screen.getByRole("button", { name: t("common.viewErrorDetails") }));
 		expect(screen.getByText(/backend_reconcile_cli_unavailable/)).toBeTruthy();
 		expect(screen.getByRole("button", { name: "이 앱의 백엔드 사용" })).toBeTruthy();
+	});
+});
+
+describe("Settings → Mobile: whether phones can connect", () => {
+	const off = t("settings.mobile.connectionOff");
+
+	it("says quietly that the connection is off while no phone is paired", async () => {
+		hubConnectionOn.mockResolvedValue(false);
+		render(<MobileConnectivityPage />);
+		const line = await screen.findByText(off);
+		expect(line.className).toContain("text-muted-foreground");
+		expect(line.querySelector("svg")).toBeNull();
+	});
+
+	it("follows the connection itself, which outlives the last phone by a moment", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			render(<MobileConnectivityPage />);
+			await waitFor(() => expect(hubConnectionOn).toHaveBeenCalled());
+			expect(screen.queryByText(off)).toBeNull();
+			hubConnectionOn.mockResolvedValue(false);
+			await act(() => vi.advanceTimersByTimeAsync(5_000));
+			expect(screen.getByText(off)).toBeTruthy();
+			hubConnectionOn.mockResolvedValue(true);
+			await act(() => vi.advanceTimersByTimeAsync(5_000));
+			expect(screen.queryByText(off)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("makes way for a pairing code on screen", async () => {
+		hubConnectionOn.mockResolvedValue(false);
+		render(<MobileConnectivityPage />);
+		await screen.findByText(off);
+		fireEvent.click(await screen.findByRole("button", { name: t("settings.mobile.install.pairCta") }));
+		await screen.findByRole("img", { name: t("settings.mobile.pair.qrAlt") });
+		expect(screen.queryByText(off)).toBeNull();
+	});
+
+	it("says nothing with a phone paired, or where the answer or the list is missing", async () => {
+		hubConnectionOn.mockResolvedValue(false);
+		hubDevices.mockResolvedValue([{ device_id: "phone-1", label: "내 폰" }]);
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByText("내 폰")).toBeTruthy();
+		expect(hubConnectionOn).not.toHaveBeenCalled();
+		cleanup();
+
+		hubDevices.mockRejectedValue(new Error("unreadable"));
+		render(<MobileConnectivityPage />);
+		expect(await screen.findByText(/unreadable/)).toBeTruthy();
+		expect(hubConnectionOn).not.toHaveBeenCalled();
+		cleanup();
+
+		hubDevices.mockResolvedValue([]);
+		hubConnectionOn.mockRejectedValue(new Error("no answer"));
+		render(<MobileConnectivityPage />);
+		await waitFor(() => expect(hubConnectionOn).toHaveBeenCalled());
+		expect(screen.queryByText(off)).toBeNull();
 	});
 });
 

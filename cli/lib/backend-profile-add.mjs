@@ -15,6 +15,7 @@ import {
   pinnedInstance,
   recordPinnedInstance,
 } from "./backend-instance.mjs";
+import { backendIsGone } from "./backend-gone.mjs";
 import { validPingResult } from "./backend-profile-preflight.mjs";
 import { isDureSshHostIdV1 } from "./contracts/protocol-identity.mjs";
 import {
@@ -498,7 +499,8 @@ export async function withRegisteredSshHost(
  * known_hosts file and credential, for `step`, as `withRegisteredSshHost`
  * opens a registered app host. Neither the app nor the person's known_hosts
  * is read, and of the SSH config only the HostName and Port of the alias the
- * profile may follow. No trust material is written:
+ * profile may follow. `host.request` asks the backend `host.profile` pins,
+ * as `dials.request` does. No trust material is written:
  * `host.pin()` verifies the backend now running there and rewrites only that
  * profile's backend identity, then records on the profile's Host link which
  * instance and release it reached. `host.pinned` is the identity it pins
@@ -529,6 +531,8 @@ export async function withPinnedProfileHost(
   const root = dirname(catalogPath);
   return step({
     run: dials.run,
+    request: dials.request,
+    profile,
     destination: describeSshDestination(profile.transport),
     pinned: {
       backendId: profile.expected.backendId,
@@ -579,13 +583,19 @@ export function addSshBackendProfile(request, dependencies) {
  * own host key and credential, and installs nothing. A backend that reports
  * another ID than the profile pins is refused. Every Dure control plane
  * reports the same one, so a Dure reinstalled there is pinned like an updated
- * one: what the profile trusts is that host key and credential.
+ * one: what the profile trusts is that host key and credential. Where none
+ * answers, it says whether Dure is gone from that host (`backendIsGone`).
  */
 export function repinSshBackendProfile({ ifUpdated = false, ...request }, dependencies) {
   return withPinnedProfileHost(request, dependencies, async (host) => {
     const { profile, update } = await host.pin({
       backendId: host.pinned.backendId,
       ...(ifUpdated ? { admit: (running) => admitUpdate(host.pinned.instance, running) } : {}),
+    }).catch(async (error) => {
+      if (error?.code === "backend_profiles_add_no_backend" && (await backendIsGone(host.run))) {
+        fail("backend_profiles_repin_gone", { cause: error });
+      }
+      throw error;
     });
     return {
       schemaVersion: 1,

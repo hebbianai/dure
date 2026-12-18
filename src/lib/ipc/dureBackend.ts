@@ -231,6 +231,17 @@ export function dureBackendUnreachable(error: unknown): boolean {
 	);
 }
 
+/** The transport got no answer, and the server's login shell said it found no
+ * Dure gateway to run. A hint that no backend is there any more, not proof: a
+ * dangling link or a missing library ends the same way. */
+export function dureBackendGatewayNotFound(error: unknown): boolean {
+	const failure = record(error);
+	return (
+		failure?.code === "backend_transport_ssh_failed" &&
+		record(failure.details)?.gateway === "notFound"
+	);
+}
+
 const NOT_PINNED_CODE = "backend_transport_host_key_not_pinned";
 
 /** The profile pins no host key: Dure stopped trusting every key it pinned,

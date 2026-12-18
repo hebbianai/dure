@@ -102,6 +102,33 @@ describe("backendStatus", () => {
 		).toEqual({ profileId: "vm", remote: REMOTE, kind: "unreachable", jumpHost });
 	});
 
+	it("is gone when Dure isn't installed there any more, whatever its profile lacks or followed", () => {
+		for (const profile of [
+			{},
+			LACKS,
+			{
+				lastAutomaticRepin: {
+					fromRelease: "0.2.110",
+					toRelease: "0.2.117",
+					atMs: 1,
+				},
+			},
+		]) {
+			expect(
+				backendStatus(
+					{
+						...observed(
+							{ state: "unreachable", gatewayNotFound: true },
+							profile,
+						),
+						gone: true,
+					},
+					APP,
+				),
+			).toEqual({ profileId: "vm", remote: REMOTE, kind: "gone" });
+		}
+	});
+
 	it("was replaced when another generation runs there, whatever its profile lacks", () => {
 		for (const profile of [{}, LACKS]) {
 			expect(
@@ -208,6 +235,7 @@ describe("parseBackendStatuses", () => {
 			version: "0.2.94",
 		},
 		{ profileId: "b", remote: null, kind: "unreachable" },
+		{ profileId: "i", remote: REMOTE, kind: "gone" },
 		{ profileId: "e", remote: REMOTE, kind: "replaced" },
 		{ profileId: "f", remote: REMOTE, kind: "notPinned", hostId: "ssh-vm" },
 		{ profileId: "g", remote: REMOTE, kind: "notPinned", hostId: null },
@@ -253,7 +281,13 @@ describe("parseBackendStatuses", () => {
 			{ profileId: "a", remote: REMOTE, kind: "behind", version: null },
 			{ profileId: "a", remote: { ...REMOTE, port: 0 }, kind: "checking" },
 			{ profileId: "", remote: REMOTE, kind: "checking" },
-			{ profileId: "a", remote: REMOTE, kind: "gone" },
+			{ profileId: "a", remote: REMOTE, kind: "lost" },
+			{
+				profileId: "a",
+				remote: REMOTE,
+				kind: "gone",
+				updatedElsewhere: { release: "0.2.141", atMs: 1 },
+			},
 			{ profileId: "a", remote: REMOTE, kind: "notPinned" },
 			{ profileId: "a", remote: REMOTE, kind: "notPinned", hostId: "-x" },
 			{ profileId: "a", remote: REMOTE, kind: "notPinned", hostId: "ssh vm" },
@@ -335,6 +369,7 @@ describe("backendsByAttention", () => {
 			status("gpu", "behind"),
 			status("beta", "outdated"),
 			status("away", "unreachable"),
+			status("wiped", "gone"),
 			status("lab", "replaced"),
 			status("keys", "notPinned"),
 			status("alpha", "outdated"),
@@ -343,7 +378,7 @@ describe("backendsByAttention", () => {
 
 		expect(
 			backendsByAttention(backends).map(({ profileId }) => profileId),
-		).toEqual(["alpha", "beta", "lab", "keys", "away", "gpu", "ci", "zeta", "new"]);
+		).toEqual(["alpha", "beta", "lab", "keys", "wiped", "away", "gpu", "ci", "zeta", "new"]);
 		// The store's own order stays the catalog's.
 		expect(backends[0]?.profileId).toBe("zeta");
 	});

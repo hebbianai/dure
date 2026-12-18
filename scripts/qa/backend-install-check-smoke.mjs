@@ -16,9 +16,8 @@
 // Needs OpenSSH's sshd at /usr/sbin/sshd and ssh-keygen; on Linux, network
 // access to GitHub.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import {
   chmodSync,
   mkdirSync,
@@ -31,6 +30,7 @@ import {
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { startOwnedSshd } from "./lib/owned-sshd.mjs";
 
 const cli = fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url));
 const packageVersion = JSON.parse(
@@ -40,73 +40,6 @@ const root = mkdtempSync(join(tmpdir(), "dure-install-check-qa-"));
 chmodSync(root, 0o700);
 const children = [];
 const servers = [];
-
-function run(command, args) {
-  const result = spawnSync(command, args, { encoding: "utf8" });
-  assert.equal(result.status, 0, `${command} ${args.join(" ")}: ${result.stderr}`);
-  return result.stdout;
-}
-
-async function freePort() {
-  const server = createNetServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return port;
-}
-
-/** Starts an sshd that owns nothing but `root`, and answers once it listens. */
-async function ownedSshd() {
-  const hostKey = join(root, "host_key");
-  const identity = join(root, "home", ".ssh", "id_ed25519");
-  mkdirSync(join(root, "home", ".ssh"), { recursive: true, mode: 0o700 });
-  mkdirSync(join(root, "login-home"), { mode: 0o700 });
-  run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey]);
-  run("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", identity]);
-  const authorized = join(root, "authorized_keys");
-  writeFileSync(authorized, readFileSync(`${identity}.pub`), { mode: 0o600 });
-  const port = await freePort();
-  const config = join(root, "sshd_config");
-  writeFileSync(
-    config,
-    [
-      `HostKey ${hostKey}`,
-      `PidFile ${join(root, "sshd.pid")}`,
-      "ListenAddress 127.0.0.1",
-      `Port ${port}`,
-      `AuthorizedKeysFile ${authorized}`,
-      "StrictModes no",
-      "PasswordAuthentication no",
-      "KbdInteractiveAuthentication no",
-      "UsePAM no",
-      "PrintMotd no",
-      `SetEnv HOME=${join(root, "login-home")}`,
-      "LogLevel VERBOSE",
-      "",
-    ].join("\n"),
-  );
-  const log = [];
-  const child = spawn("/usr/sbin/sshd", ["-D", "-e", "-f", config], {
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  children.push(child);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("sshd did not start")), 10_000);
-    child.stderr.on("data", (chunk) => {
-      log.push(chunk.toString("utf8"));
-      if (log.join("").includes("Server listening")) {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    child.once("exit", (code) => reject(new Error(`sshd exited ${code}: ${log.join("")}`)));
-  });
-  const [keyType, blob] = readFileSync(`${hostKey}.pub`, "utf8").trim().split(" ");
-  const fingerprint = run("ssh-keygen", ["-l", "-E", "sha256", "-f", `${hostKey}.pub`]).split(
-    " ",
-  )[1];
-  return { port, identity, trustedKey: { keyType, blob, fingerprint }, log };
-}
 
 /** A stand-in for the app: it answers what the CLI asks of a Host. */
 async function standInApp(dureHome, host, trustedKey) {
@@ -149,7 +82,8 @@ try {
   const home = join(root, "home");
   const dureHome = join(home, ".dure");
   mkdirSync(dureHome, { recursive: true, mode: 0o700 });
-  const sshd = await ownedSshd();
+  const sshd = await startOwnedSshd(root);
+  children.push(sshd.child);
   const host = {
     id: "ssh-qa-check",
     name: "QA",

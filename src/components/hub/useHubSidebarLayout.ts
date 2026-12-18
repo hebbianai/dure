@@ -36,6 +36,8 @@
  * them keeps to the change-only rule above.
  */
 
+import { agentNameGiven } from "@/lib/agents/agentNameGiven";
+import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { normalizeDiffBadge } from "@/lib/scm/status/diffBadges";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
@@ -106,6 +108,7 @@ export type LayoutSink = (layout: ReturnType<typeof buildSidebarLayout>) => void
 export function useHubSidebarLayout(send: LayoutSink): void {
 	const desktops = useStore((state) => state.desktops);
 	const agents = useStore((state) => state.agents);
+	const continued = useContinuedConversations((state) => state.continued);
 	const accounts = useStore((state) => state.accounts);
 	const projects = useStore((state) => state.projects);
 	const sshHosts = useStore((state) => state.sshHosts);
@@ -232,6 +235,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					detailSource: "activity",
 					approval: pendingApproval(runtimeStates[agent.sessionId]),
 					notificationsMuted: agentNotificationsMuted(agent),
+					titleGiven: agentNameGiven(agent, agents, continued),
 					...recoveryOf(agent),
 					...readOf(agent),
 					hostWait: hostWaitOf(runtimeStates[agent.sessionId]),
@@ -241,7 +245,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 		});
 		// `titleRevision` is not read; it is what makes a newly published live
 		// title re-run this and reach the phone.
-	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf, readOf]);
+	}, [agents, accounts, projects, spaces, branchOf, sessionTitle, conversationIndex, titleRevision, sshHosts, displayStates, activity, sessionActivity, diffBadges, runtimeStates, relations, shells, recoveryOf, readOf, continued]);
 
 	// 브랜치는 space 자체의 값이 아니라 그 space 가 붙어 있는 에이전트의 값이라,
 	// 표를 만들기 직전에 얹는다.
@@ -258,6 +262,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 					...space,
 					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
+					titleGiven: agent && agentNameGiven(agent, agents, continued),
 					...(agent && recoveryOf(agent)),
 					...(agent && readOf(agent)),
 					hostWait: agent && hostWaitOf(runtimeStates[agent.sessionId]),
@@ -266,7 +271,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				agent && agentRelation(relations, shells, agent.id)),
 			};
 		}),
-		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf],
+		[spaces, agents, accounts, branchOf, diffBadges, pinnedPanes, runtimeStates, relations, shells, recoveryOf, readOf, continued],
 	);
 
 	useEffect(() => {
