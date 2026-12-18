@@ -39,6 +39,7 @@ import {
 	type SpacesViewOptions,
 } from "@/lib/spaces/spacesViewOptions";
 import {
+	agentKey,
 	buildUnifiedListing,
 	flattenRows,
 	hubSessionKey,
@@ -48,9 +49,9 @@ import {
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
 import { servesLastAnswer } from "./chat";
-import { queueKey } from "./chatQueue";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
+import { hostListing } from "./hostListing";
 import { facetLabel } from "./homeViewLabels";
 import { t } from "./i18n";
 import { keyAskCards } from "./homeKeyAsk";
@@ -167,7 +168,8 @@ export interface FinishedCard {
 	readonly view: HomeRow;
 	/** The computer that serves the agent's conversation: its answer is read there. */
 	readonly source: Extract<UnifiedSource, { kind: "hub" }>;
-	/** That conversation, as the chat names it: its answer is kept under this. */
+	/** The agent (`agentKey`): what this phone keeps of it, its answer and
+	 * that the person is done with it, is kept under this. */
 	readonly key: string;
 }
 
@@ -236,7 +238,36 @@ function doneWith(
 		const shared = resultRead(known < 0 ? read : { ...read, readThrough: known });
 		if (shared !== undefined) return shared;
 	}
-	return resultRead(read) === true || seenResult(seen, key, view.activityAt ?? 0);
+	return resultRead(read) === true || seenHere(seen, key, view);
+}
+
+/**
+ * Whether this phone's own record says the person is done with `view`'s
+ * result. A dismissed one is known by its turn where its backend counts them:
+ * the turn is the same whoever lists the agent, while a Host's own hub and a
+ * computer may date it differently. By when it ended it is known only to a
+ * row that tells no turn. A result seen on its agent's screen is always dated.
+ */
+export function seenHere(
+	seen: SeenResults,
+	key: string,
+	view: Pick<HomeRow, "activityAt" | "read">,
+): boolean {
+	const endedAt = view.activityAt ?? 0;
+	if (seenResult(seen, key, endedAt)) return true;
+	return view.read
+		? seen.has(dismissedTurnKey(key, view.read))
+		: seenResult(seen, dismissedAtKey(key), endedAt);
+}
+
+/** One turn of the agent `key`, as [`SeenResults`] keeps a dismissed one. */
+export function dismissedTurnKey(key: string, read: NonNullable<HomeRow["read"]>): string {
+	return JSON.stringify([key, read.terminalEpoch, read.turns]);
+}
+
+/** When the agent `key`'s dismissed turn ended, beside that turn. */
+export function dismissedAtKey(key: string): string {
+	return JSON.stringify([key, "dismissed"]);
 }
 
 /** Whether the person is done with the result whose turn ended at `turnAt`:
@@ -380,8 +411,7 @@ export function recentlyFinished(
 			!hasResultSince(view, now - RECENTLY_FINISHED_WINDOW_MS)
 		)
 			continue;
-		const session = source.session;
-		const key = queueKey(source.hubId, session.box_id, session.workspace_id, session.session_id);
+		const key = agentKey(source);
 		if (!doneWith(view, key, seen, sent)) cards.push({ view, source, key });
 	}
 	return cards
@@ -552,14 +582,34 @@ function homeViews(
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
-	// own account's rows, and only it speaks of them.
+	// own account's rows, and while it answers with one only it speaks of it.
+	const hosts = hostListing(model);
 	const presentations = new Map<string, PresentedSession>();
 	const failures = new Map<string, NeedsPersonFailure>();
 	const listings = new Map<string, HubComputer>();
+	// A row on a Host's account keeps the pin and the project the person gave
+	// it in a computer's sidebar, as it keeps its seat there, also while that
+	// computer is off: so it stays in its place whichever hub brings it.
+	const arranged = new Map<string, Pick<PresentedSession, "pinned" | "projectId" | "projectName">>();
+	for (const hub of model.hubs) {
+		if (hub.account) continue;
+		for (const session of hub.sessions) {
+			if (!hosts.holder(hub, session) || !session.presentation) continue;
+			const key = hubSessionKey(hosts, hub, session);
+			const { pinned, projectId, projectName } = session.presentation;
+			if (!arranged.has(key))
+				arranged.set(key, {
+					...(pinned === undefined ? {} : { pinned }),
+					...(projectId === undefined ? {} : { projectId }),
+					...(projectName === undefined ? {} : { projectName }),
+				});
+		}
+	}
 	for (const hub of model.hubs) {
 		if (!hub.reachable) continue;
 		for (const session of hub.sessions) {
-			const key = hubSessionKey(hub, session.session_id);
+			if (hosts.hidden(hub, session)) continue;
+			const key = hubSessionKey(hosts, hub, session);
 			if (!listings.has(key)) listings.set(key, { hubId: hub.hubId, label: hub.hubLabel });
 			if (session.presentation && !presentations.has(key))
 				presentations.set(key, {
@@ -621,6 +671,7 @@ function homeViews(
 						? undefined
 						: source.session.provider_id,
 			...presentation,
+			...arranged.get(row.key),
 			desktopId: row.hostGroup ? hostGroupId(row.hostGroup) : seat?.desktop,
 			desktopName: row.hostGroup ? row.hostGroup.label : seat?.desktop,
 			branch: row.branch,

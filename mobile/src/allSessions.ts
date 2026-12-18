@@ -29,7 +29,9 @@
  */
 
 import type { CensusRow } from "./census";
-import { type HostAccount, type Holder, heldRowKey } from "./hostAccounts";
+import { queueKey } from "./chatQueue";
+import { type HeldAccounts, type HostAccount, type Holder, heldRowKey, type ListedBoxes } from "./hostAccounts";
+import { hostListing, type HostListing } from "./hostListing";
 import type { HubLayout, HubPlacement, HubProbeSession } from "./ipc";
 import type { HubKeyAsk } from "./keyAskWire";
 import type { AgentKind, RunState } from "./sessionRows";
@@ -38,7 +40,8 @@ import type { RemoteSession } from "./sessions";
 
 /** 이 줄이 어느 길로 왔는지, 그리고 여는 데 필요한 것. `holder` is the full
  *  Host's own hub whose account the row is on (`hostAccounts.ts`): the hub
- *  itself, or the one that holds the server an SSH row came from. */
+ *  itself, the one that holds the server an SSH row came from, or the one
+ *  that lists a computer's session too (`hostListing.ts`). */
 export type UnifiedSource =
   | {
       kind: "ssh";
@@ -55,6 +58,10 @@ export type UnifiedSource =
       reachable: boolean;
       session: HubProbeSession;
       holder?: Holder;
+      /** The Host whose account the hub reached the session as, also while
+       *  that Host's hub does not list it: what this phone keeps of the agent
+       *  is kept under it ([`agentKey`]). */
+      account?: Holder;
     };
 
 /**
@@ -69,14 +76,41 @@ function rowKey(source: UnifiedSource): string {
 }
 
 /** The key a hub's session is listed under, as [`rowKey`] keys its row. */
-export function hubSessionKey(hub: HubSessions, sessionId: string): string {
-  const holder = hostOf(hub);
-  return holder ? heldRowKey(holder, sessionId) : sessionId;
+export function hubSessionKey(
+  hosts: HostListing,
+  hub: HubSessions,
+  session: HubProbeSession,
+): string {
+  const holder = hosts.holder(hub, session);
+  return holder ? heldRowKey(holder, session.session_id) : session.session_id;
 }
 
-/** The hub as the holder of its own account, when it is a full Host's. */
-function hostOf(hub: HubSessions): Holder | undefined {
-  return hub.account ? { hubId: hub.hubId, label: hub.hubLabel } : undefined;
+/**
+ * What this phone keeps of a hub's agent is kept under: its conversation, or
+ * for an agent on a full Host's account, that account and the agent, so that
+ * it holds whichever way the agent's row came.
+ */
+export function agentKey(source: Extract<UnifiedSource, { kind: "hub" }>): string {
+  const { box_id, workspace_id, session_id } = source.session;
+  return source.account
+    ? heldRowKey(source.account, session_id)
+    : queueKey(source.hubId, box_id, workspace_id, session_id);
+}
+
+/** [`agentKey`] of the session `sessionId` of the hub `hubId`, when that is on
+ *  a full Host's account: any of that Host's own hub, also before it answered,
+ *  and of a computer one it listed. */
+export function heldAgentKey(
+  input: ListingInput,
+  hubId: string,
+  sessionId: string,
+): string | undefined {
+  const own = input.held?.hubs.get(hubId);
+  if (own) return heldRowKey(own, sessionId);
+  const hub = input.hubs.find((each) => each.hubId === hubId);
+  const session = hub?.sessions.find((each) => each.session_id === sessionId);
+  const account = hub && session && hostListing(input).account(hub, session);
+  return account && heldRowKey(account, sessionId);
 }
 
 /**
@@ -173,12 +207,16 @@ export function mergeLayouts(layouts: Record<string, HubLayout>): HubLayout {
  * First computer wins, in listing order, for the same reason `mergeLayouts`
  * lets the first hub win: the same result on every redraw.
  */
-function laptopTitles(hubs: readonly HubSessions[]): ReadonlyMap<string, string> {
+function laptopTitles(
+  hubs: readonly HubSessions[],
+  hosts: HostListing,
+): ReadonlyMap<string, string> {
   const titles = new Map<string, string>();
-  for (const hub of hubs) {
+  // A Host's own word for its rows comes before a computer's.
+  for (const hub of [...hubs].sort((left, right) => Number(!left.account) - Number(!right.account))) {
     for (const session of hub.sessions) {
       const name = session.session_name?.trim();
-      const key = hubSessionKey(hub, session.session_id);
+      const key = hubSessionKey(hosts, hub, session);
       if (name && name.length > 0 && !titles.has(key)) {
         titles.set(key, name);
       }
@@ -214,7 +252,7 @@ function fromSource(
 }
 
 /** 이 함수가 읽는 만큼의 허브 조회 결과. */
-export interface HubSessions {
+export interface HubSessions extends ListedBoxes {
   readonly hubId: string;
   readonly hubLabel: string;
   readonly reachable: boolean;
@@ -228,29 +266,27 @@ export interface HubSessions {
 }
 
 /** What the listing reads: the census, the paired computers, and which full
- *  Host's own hub holds each server's account (`heldServers`). */
-interface ListingInput {
+ *  Host's own hub holds each source's account (`heldAccounts`). */
+export interface ListingInput {
   readonly census: readonly CensusRow[];
   readonly hubs: readonly HubSessions[];
-  readonly held?: ReadonlyMap<string, Holder>;
+  readonly held?: HeldAccounts;
 }
 
 /**
  * 열 수 있는 경로가 먼저고, 같은 상태면 직접 SSH가 먼저다. A full Host's own hub
  * comes before either: while it answers, its account's rows are its own, and a
- * server that brings the same rows is the way in only while it does not.
+ * server that brings the same rows is the way in only while it does not, and a
+ * computer's row gives way to the one the Host answers with (`hostListing.ts`).
  */
-function preferredSources(input: ListingInput): UnifiedSource[] {
-  const serving = new Set(
-    input.hubs.filter((hub) => hub.account && hub.reachable && hub.sessions.length > 0).map((hub) => hub.hubId),
-  );
+function preferredSources(input: ListingInput, hosts: HostListing): UnifiedSource[] {
   const sources: UnifiedSource[] = [
     ...input.census.flatMap((row): UnifiedSource[] => {
-      const holder = input.held?.get(row.serverId);
+      const holder = input.held?.servers.get(row.serverId);
       // While the Host's hub answers with its sessions, the account's rows are
       // its own, also a session it no longer lists that an older read of the
       // server still has (`HubCoverage::covers`).
-      if (holder && serving.has(holder.hubId)) return [];
+      if (holder && hosts.serving.has(holder.hubId)) return [];
       return [{
         kind: "ssh",
         serverId: row.serverId,
@@ -260,32 +296,38 @@ function preferredSources(input: ListingInput): UnifiedSource[] {
         ...(holder ? { holder } : {}),
       }];
     }),
-    ...input.hubs.flatMap((hub) => {
-      const holder = hostOf(hub);
-      return hub.sessions.map(
-        (session): UnifiedSource => ({
+    ...input.hubs.flatMap((hub) =>
+      hub.sessions.flatMap((session): UnifiedSource[] => {
+        if (hosts.hidden(hub, session)) return [];
+        const holder = hosts.holder(hub, session);
+        const account = hosts.account(hub, session);
+        return [{
           kind: "hub",
           hubId: hub.hubId,
           hubLabel: hub.hubLabel,
           reachable: hub.reachable,
           session,
           ...(holder ? { holder } : {}),
-        }),
-      );
-    }),
+          ...(account ? { account } : {}),
+        }];
+      }),
+    ),
   ];
+  const own = new Set(input.hubs.filter((hub) => hub.account).map((hub) => hub.hubId));
   return sources.sort(
     (left, right) =>
       Number(sourceOpenable(right)) - Number(sourceOpenable(left)) ||
-      sourceRank(left) - sourceRank(right),
+      sourceRank(left, own) - sourceRank(right, own),
   );
 }
 
-/** Between sources that open alike: a full Host's own hub that answers,
- *  then direct SSH, then a hub that doesn't, or a computer's. */
-function sourceRank(source: UnifiedSource): number {
+/** Between sources that open alike: a full Host's own hub that answers, then
+ *  direct SSH, then a computer's, then what a Host's hub that doesn't answer
+ *  listed last. `own` are the Hosts' own hubs. */
+function sourceRank(source: UnifiedSource, own: ReadonlySet<string>): number {
   if (source.kind === "ssh") return 1;
-  return source.holder && source.reachable ? 0 : 2;
+  if (!own.has(source.hubId)) return 2;
+  return source.reachable ? 0 : 3;
 }
 
 /**
@@ -418,7 +460,8 @@ export function buildUnifiedListing(
   input: ListingInput & { readonly layout: HubLayout },
 ): UnifiedListing {
   const { hubs, layout } = input;
-  const titles = laptopTitles(hubs);
+  const accounts = hostListing(input);
+  const titles = laptopTitles(hubs, accounts);
   const known = new Set(layout.desktop_order);
   const byDesktop = new Map<string, UnifiedRow[]>();
   const byHost = new Map<string, { holder: Holder; rows: UnifiedRow[] }>();
@@ -453,7 +496,7 @@ export function buildUnifiedListing(
     hidden += 1;
   };
 
-  for (const source of preferredSources(input)) place(source);
+  for (const source of preferredSources(input, accounts)) place(source);
 
   // 자리는 있는데 지금 어느 목록에도 없는 세션. 세션 수는 노출하지 않고,
   // 사용자가 만든 데스크탑 묶음을 남길 정도의 존재 여부만 기억한다.
@@ -521,10 +564,11 @@ export function flattenRows(input: ListingInput): UnifiedRow[] {
   // 자리가 없으므로 자리 값은 빈 것으로 둔다. 화면은 `project` 가 비면 그 칸을
   // 그리지 않는다 — 여기서 그럴듯한 이름을 지어내면 그건 사용자가 만든 적 없는
   // 묶음 이름이 된다. A row on a Host's account still sits in its Host's group.
-  const titles = laptopTitles(input.hubs);
+  const hosts = hostListing(input);
+  const titles = laptopTitles(input.hubs, hosts);
   const rows: UnifiedRow[] = [];
   const seen = new Set<string>();
-  for (const source of preferredSources(input)) {
+  for (const source of preferredSources(input, hosts)) {
     const key = rowKey(source);
     if (seen.has(key)) continue;
     seen.add(key);

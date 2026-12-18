@@ -512,9 +512,10 @@ const LONGEST_BOX_ID: usize = 2048;
 /// A phone takes the box's sessions, and the chat agents that run on it
 /// ([`crate::agent_chat::HubChatSession::runs_on`]), as that account's. By it
 /// a phone only ever hides this computer's own row while that account's own
-/// hub answers with it: it never adds, renames or moves a row, and it shows
-/// the row whenever it can't tell. The user and keys cross only inside the
-/// paired connection.
+/// hub answers with it: it never adds or renames a row, and it shows the row
+/// whenever it can't tell. The row left keeps the pin and project the person
+/// gave it in this computer's sidebar, as it keeps its seat there. The user
+/// and keys cross only inside the paired connection.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HubBox {
     /// The box as its rows name it ([`HubCatalogEntry::box_id`]).

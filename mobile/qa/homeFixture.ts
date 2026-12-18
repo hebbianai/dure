@@ -1,7 +1,8 @@
 import type { CensusModel } from "../src/censusView";
 import type { HubProbeSession } from "../src/ipc";
 import { queueKey } from "../src/chatQueue";
-import { hostGroupId } from "../src/hostAccounts";
+import { heldRowKey, hostGroupId } from "../src/hostAccounts";
+import { dismissedTurnKey } from "../src/homeProjection";
 import { loadHomeViewOptions } from "../src/homeViewPreferences";
 
 const names = [
@@ -567,19 +568,32 @@ export function asServed(
 /** Which side of a full Host's own hub's scene home shows (#2247): `on` with
  * the computer and the Host answering, `off` with the computer off, `down`
  * with the Host's hub out of reach and this phone's own SSH server bringing
- * that account's rows. */
-export type HostScenario = "on" | "off" | "down";
+ * that account's rows, `computer` with the hub out of reach and no such
+ * server, so the computer's rows stand in. */
+export type HostScenario = "on" | "off" | "down" | "computer";
 
 const HOST_HUB = { hubId: "build", label: "Build box" };
+
+/** The box the computer reaches the Host as. */
+const HOST_BOX = "ssh:build";
+
+/** The Host's chat agent with a result, and the turn it is of. */
+const HOST_RESULT = { sessionId: "host-1", read: { terminalEpoch: "count-1", turns: 3 } };
 
 /** The tab of the Host's own group (`&desktop=host`). */
 export const HOST_TAB = hostGroupId(HOST_HUB);
 
 /** `model`, with a full Host's own hub paired beside its computer: two of the
- * Host's agents the computer's sidebar placed, and two it never saw, which
- * sit in the Host's own group. */
-export function withHost(model: CensusModel, scenario: HostScenario | null): CensusModel {
+ * Host's agents the computer's sidebar placed, and two it never placed, which
+ * sit in the Host's own group. The computer lists them all too. With
+ * `dismissed`, the person dismissed the Host's result by its computer's card. */
+export function withHost(
+	model: CensusModel,
+	scenario: HostScenario | null,
+	dismissed = false,
+): CensusModel {
 	if (!scenario) return model;
+	const result = heldRowKey(HOST_HUB, HOST_RESULT.sessionId);
 	const titles = ["Run the nightly build", "Profile the renderer", "Bisect the flaky test", "Update dependencies"];
 	const hostSessions: HubProbeSession[] = titles.map((title, index) => ({
 		...sessions[index + 20],
@@ -592,19 +606,39 @@ export function withHost(model: CensusModel, scenario: HostScenario | null): Cen
 			agentId: `host-agent-${index}`,
 			displayState: index === 1 ? "waiting" : "working",
 			activityAt: Date.now() - (index + 2) * 240_000,
+			...(index === 1 ? { read: HOST_RESULT.read } : {}),
+		},
+		...(index === 1
+			? { session_class: "chat_owned", workspace_id: "", terminal_epoch: "", conversation: false, agent_chat: true, mark_read: true }
+			: {}),
+	}));
+	// The computer saw each turn end a little before the Host's hub did.
+	const listedByComputer = hostSessions.map((session): HubProbeSession => ({
+		...session,
+		mark_read: false,
+		...(session.agent_chat
+			? { runs_on: HOST_BOX }
+			: { box_id: HOST_BOX, box_label: HOST_HUB.label }),
+		presentation: {
+			...session.presentation,
+			activityAt: (session.presentation?.activityAt ?? 0) - 20_000,
 		},
 	}));
 	const host = {
 		hubId: HOST_HUB.hubId,
 		hubLabel: HOST_HUB.label,
-		reachable: scenario !== "down",
+		reachable: scenario !== "down" && scenario !== "computer",
 		sessions: hostSessions,
 		account: { user: "dev", host_key_fingerprints: ["SHA256:Nq7kRZQ9bBGrV1xTrDHCkQpn0hd0D2YBm2bVyGMyKdM"] },
 	};
 	return {
 		...model,
 		hubs: [
-			...model.hubs.map((hub) => ({ ...hub, reachable: scenario !== "off" && hub.reachable })),
+			...model.hubs.map((hub, index) => ({
+				...hub,
+				reachable: scenario !== "off" && hub.reachable,
+				sessions: index === 0 ? [...hub.sessions, ...listedByComputer] : hub.sessions,
+			})),
 			host,
 		],
 		census:
@@ -616,7 +650,18 @@ export function withHost(model: CensusModel, scenario: HostScenario | null): Cen
 						session: { ...session, presentation: undefined },
 					}))
 				: model.census,
-		held: new Map([["srv-build", HOST_HUB]]),
+		held: {
+			hubs: new Map([[HOST_HUB.hubId, HOST_HUB]]),
+			servers: new Map([["srv-build", HOST_HUB]]),
+			boxes: new Map([[model.hubs[0].hubId, new Map([[HOST_BOX, HOST_HUB]])]]),
+		},
+		finishedAnswers: {
+			...model.finishedAnswers,
+			[result]: "Scrolling redraws each row once now; the long list stays at 60 fps.",
+		},
+		...(dismissed
+			? { seenResults: new Map([[dismissedTurnKey(result, HOST_RESULT.read), Date.now()]]) }
+			: {}),
 		layout: {
 			...model.layout,
 			placements: {

@@ -12,9 +12,18 @@
  *   logs in to that server as the account's user, at one of its host keys
  *   (`sameAccount`, the rule `crates/dure-hub-protocol` keeps too, both held
  *   to `testdata/host-accounts-v1.json`).
+ * - A row a computer lists is that account's when the computer says it reached
+ *   the row's box as the account's user and verified one of its host keys
+ *   there (Rust `HubBox`). What a computer says so only ever hides its own row
+ *   (`hostListing.ts`).
  *
  * Such a row is keyed by the Host's hub and its session (`heldRowKey`), so no
  * other source's row, nor another hub's word about it, is ever taken for it.
+ *
+ * A Host set up again has a new hub, and this phone keeps the old pairing
+ * until the person removes it. Both are one account: the first hub by id
+ * stands for it, so its rows are listed once whichever hub answers, under the
+ * name of the one that does.
  */
 
 /** Rust `HostMachine`: the account a full Host's own hub runs as, as its
@@ -22,6 +31,40 @@
 export interface HostAccount {
   readonly user: string;
   readonly host_key_fingerprints: readonly string[];
+}
+
+/** Rust `HubBox`: a box a computer read rows from, and the account it
+ *  reached the box as. */
+interface HostBox extends HostAccount {
+  readonly box_id: string;
+}
+
+/** What a computer's listing says of its boxes, beside its sessions
+ *  (`HubProbe`). Missing from older computers. */
+export interface ListedBoxes {
+  readonly boxes?: readonly HostBox[];
+}
+
+/**
+ * The boxes a computer names now, with what it last said of the others its
+ * sessions are on (`sessions`). A computer names a box only when it could read
+ * it, and it lists the box's chat agents also when it could not: one failed
+ * read says nothing new about whose box it is.
+ */
+export function rememberedBoxes(
+  now: readonly HostBox[] = [],
+  before: readonly HostBox[] = [],
+  sessions: readonly (RunsOn & { readonly box_id: string })[] = [],
+): readonly HostBox[] {
+  const named = new Set(now.map((box) => box.box_id));
+  const used = new Set(sessions.flatMap((session) => [session.box_id, session.runs_on]));
+  return [...now, ...before.filter((box) => used.has(box.box_id) && !named.has(box.box_id))];
+}
+
+/** Where a computer's chat agent runs: the box's id, when it runs on one
+ *  (Rust `HubChatSession::runs_on`). Its row is on the computer itself. */
+export interface RunsOn {
+  readonly runs_on?: string | null;
 }
 
 /** A paired hub, as far as its account goes (`HubRow`). */
@@ -37,10 +80,29 @@ interface Server {
   readonly host_key_fingerprint: string;
 }
 
+/** What a hub this phone asked listed last (`HubSessions`). */
+interface Listed extends ListedBoxes {
+  readonly hubId: string;
+  readonly reachable?: boolean;
+  /** For a full Host's own hub, the account it runs as. */
+  readonly account?: HostAccount | null;
+}
+
 /** The Host's hub whose account a row is on: its id and its name. */
 export interface Holder {
   readonly hubId: string;
   readonly label: string;
+}
+
+/** The accounts of the Hosts whose own hub this phone is paired with, and what
+ *  each other source reaches as one of them. */
+export interface HeldAccounts {
+  /** By a Host's own hub's id. */
+  readonly hubs: ReadonlyMap<string, Holder>;
+  /** By the id of one of this phone's SSH servers. */
+  readonly servers: ReadonlyMap<string, Holder>;
+  /** By a computer's hub id, then by its box's id. */
+  readonly boxes: ReadonlyMap<string, ReadonlyMap<string, Holder>>;
 }
 
 /** Whether logging in as `user` at a machine whose pinned host key is
@@ -58,26 +120,60 @@ export function sameAccount(
 }
 
 /**
- * The Host's hub that holds each of this phone's SSH servers, by server id:
- * the first by id whose account the server reaches. A server no Host's hub
- * holds is left out.
+ * Which Host's own hub holds each source's account: the first hub by id whose
+ * account it reaches. What no Host's hub holds is left out.
  */
-export function heldServers<H extends Hub>(
+export function heldAccounts<H extends Hub>(
   hubs: readonly H[],
   servers: readonly Server[],
+  listings: readonly Listed[],
   label: (hub: H) => string,
-): ReadonlyMap<string, Holder> {
+): HeldAccounts {
   const hosts = hubs
     .filter((hub): hub is H & { account: HostAccount } => Boolean(hub.account))
     .sort((left, right) => left.id.localeCompare(right.id));
-  const held = new Map<string, Holder>();
-  for (const server of servers) {
-    const host = hosts.find((hub) =>
-      sameAccount(hub.account, server.username, server.host_key_fingerprint),
+  const firstOf = (reached: HostAccount) =>
+    hosts.find((hub) =>
+      reached.host_key_fingerprints.some((key) => sameAccount(hub.account, reached.user, key)),
     );
-    if (host) held.set(server.id, { hubId: host.id, label: label(host) });
+  /** How much a hub's name is worth: it answers, it did before, or neither. */
+  const heard = (hub: H) => {
+    const listing = listings.find((each) => each.hubId === hub.id);
+    return listing ? (listing.reachable ? 2 : 1) : 0;
+  };
+  const names = new Map<string, H>();
+  for (const hub of hosts) {
+    const first = firstOf(hub.account) ?? hub;
+    const named = names.get(first.id);
+    if (!named || heard(hub) > heard(named)) names.set(first.id, hub);
   }
-  return held;
+  const holderOf = (reached: HostAccount): Holder | undefined => {
+    const first = firstOf(reached);
+    return first && { hubId: first.id, label: label(names.get(first.id) ?? first) };
+  };
+  const entries = <T>(from: readonly T[], id: (each: T) => string, reached: (each: T) => HostAccount) =>
+    new Map(
+      from.flatMap((each): [string, Holder][] => {
+        const holder = holderOf(reached(each));
+        return holder ? [[id(each), holder]] : [];
+      }),
+    );
+  return {
+    hubs: entries(hosts, (hub) => hub.id, (hub) => hub.account),
+    servers: entries(
+      servers,
+      (server) => server.id,
+      (server) => ({ user: server.username, host_key_fingerprints: [server.host_key_fingerprint] }),
+    ),
+    boxes: new Map(
+      listings
+        .filter((computer) => !computer.account)
+        .map((computer) => [
+          computer.hubId,
+          entries(computer.boxes ?? [], (box) => box.box_id, (box) => box),
+        ]),
+    ),
+  };
 }
 
 /** The key of a session on a Host's account. It can't be a session id, and

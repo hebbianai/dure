@@ -361,6 +361,32 @@ describe("the final response reader", () => {
 		expect(changed).toHaveBeenCalledTimes(2);
 	});
 
+	/** A full Host's own hub and a computer bring one agent's card by turns
+	 * (#2247): one key, so the answer stays, and each is read on its own. */
+	it("keeps the answer when another computer brings the card, and reads that one from the start", async () => {
+		const read = vi.fn().mockResolvedValueOnce(transcript("All green."));
+		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
+		const first = card("a");
+		const from = (hubId: string, activityAt: number): FinishedCard => {
+			const other = card("a", activityAt);
+			return { ...other, key: first.key, source: { ...other.source, hubId } };
+		};
+		reader.observe([first]);
+		await settle();
+		let answered: (answer: unknown) => void = () => {};
+		read.mockReturnValueOnce(new Promise((resolve) => { answered = resolve; }));
+		reader.observe([from("host-hub", now - 1_000)]);
+		expect(reader.lines()).toEqual({ [first.key]: "All green." });
+		expect(read).toHaveBeenLastCalledWith("host-hub", target("a"), undefined, 0);
+
+		// The first computer again, while the other still answers: where that
+		// one was read to is not where this one goes on from.
+		reader.observe([from("qa-hub", now - 500)]);
+		answered(transcript("All green.", 7));
+		await settle();
+		expect(read).toHaveBeenLastCalledWith("qa-hub", target("a"), undefined, 0);
+	});
+
 	it("shows nothing for a turn without an answer or a refused read", async () => {
 		const read = vi.fn().mockResolvedValueOnce(transcript("Done."));
 		const reader = createFinalResponseReader({ computer: computer(read), changed: () => {} });
@@ -784,6 +810,50 @@ describe("Recently finished in the app", () => {
 		await vi.advanceTimersByTimeAsync(2_100);
 		await settle();
 		expect(card()).not.toBeNull();
+	});
+
+	/** The phone is paired with a full Host and with a computer that lists the
+	 * Host's agents too (#2247): one row and one card, whichever answers, and
+	 * what the person saw by the one is seen by the other. */
+	it("keeps a Host's agent one row and one card as its hub goes away and comes back", async () => {
+		const account = { user: "dev", host_key_fingerprints: ["SHA256:key"] };
+		native.hubList.mockResolvedValue([hub, { ...hub, id: "host-hub", box_label: "Build box", account }]);
+		const chat = (patch: Partial<HubProbeSession>) =>
+			chatSession("done", "waiting", { presentation: { activityAt: finishedAt }, ...patch });
+		let away = false;
+		native.hubOpen.mockImplementation(async (id: string) => {
+			if (id === "qa-hub")
+				return {
+					...probe([chat({ runs_on: "ssh:build" })]),
+					// Away, the computer can't read the box either, so it names none.
+					boxes: away ? undefined : [{ ...account, box_id: "ssh:build" }],
+				};
+			if (away) throw { code: "connect_failed", message: "away" };
+			return { ...probe([chat({})]), id: "host-hub", layout: null };
+		});
+		const asked = () => native.hubAgentChatTimeline.mock.calls.map(([id]) => id);
+		const rows = () => root.querySelectorAll('[data-session-id="done"]').length;
+		dispose = startApp(root);
+		await settle();
+		expect([rows(), root.querySelectorAll(".finished__card").length]).toEqual([1, 1]);
+		expect(asked()).toHaveLength(1);
+
+		away = true;
+		await vi.advanceTimersByTimeAsync(2_100);
+		await settle();
+		// The computer's row stands in, with the answer already read.
+		expect([rows(), root.querySelectorAll(".finished__card").length]).toEqual([1, 1]);
+		expect(card()?.querySelector(".finished__answer")?.textContent).toBe("All 48 checks passed.");
+		root.querySelector<HTMLButtonElement>('[data-finished="done"] .finished__open')!.click();
+		await settle();
+		expect(card()).toBeNull();
+
+		away = false;
+		root.querySelector<HTMLButtonElement>(`button[aria-label="${t("뒤로")}"]`)!.click();
+		await vi.advanceTimersByTimeAsync(4_100);
+		await settle();
+		expect(rows()).toBe(1);
+		expect(card()).toBeNull();
 	});
 
 	it("on a computer that takes marks, a result watched landing stays read and reaches the computer", async () => {

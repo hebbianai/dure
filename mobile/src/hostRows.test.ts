@@ -9,14 +9,16 @@ import { describe, expect, it } from "vitest";
 import {
   allSessionRows,
   buildUnifiedListing,
+  heldAgentKey,
   hubKnowing,
   type HubSessions,
   pasteRoutes,
 } from "./allSessions";
 import type { CensusRow } from "./census";
-import type { Holder } from "./hostAccounts";
-import { homeRows, recentlyFinished } from "./homeProjection";
+import type { HeldAccounts, Holder } from "./hostAccounts";
+import { type FinishedCard, homeRows, needsYou, recentlyFinished } from "./homeProjection";
 import type { HubLayout, HubProbeSession } from "./ipc";
+import { agentOnScreen, createSeenResults } from "./seenResults";
 import type { RemoteSession } from "./sessions";
 
 const HOST: Holder = { hubId: "SHA256:host", label: "Build box" };
@@ -65,7 +67,13 @@ function server(sessionId: string, reachable = true): CensusRow {
   return { serverId: "server-dev", serverLabel: "dev@build", reachable, session: remote(sessionId) };
 }
 
-const held = new Map([["server-dev", HOST]]);
+/** The box this phone's computer calls the Host by. */
+const BOX = "ssh:build-box";
+const held: HeldAccounts = {
+  hubs: new Map([[HOST.hubId, HOST]]),
+  servers: new Map([["server-dev", HOST]]),
+  boxes: new Map([["SHA256:laptop", new Map([[BOX, HOST]])]]),
+};
 const noLayout: HubLayout = { placements: {}, desktop_order: [] };
 
 describe("a full Host's own hub's rows", () => {
@@ -287,5 +295,285 @@ describe("a full Host's own hub's rows", () => {
         screen,
       }),
     ).toEqual([{ via: "hub", hubId: "SHA256:laptop" }]);
+  });
+});
+
+/** A computer's rows for a Host this phone is paired with itself: what the
+ *  computer says of its boxes only ever hides its own row. */
+describe("a computer's rows on a full Host's account", () => {
+  const onBox = (sessionId: string, overrides: Partial<HubProbeSession> = {}) =>
+    session(sessionId, { box_id: BOX, box_label: "build", ...overrides });
+  const layout: HubLayout = {
+    placements: { "s-1": { desktop: "Work", project: "dure", order: 0 } },
+    desktop_order: ["Work"],
+  };
+  const listed = (hubs: HubSessions[], census: CensusRow[] = [], seats = layout) =>
+    homeRows({ census, hubs, held, layout: seats }, Date.now()).rows.map((view) => ({
+      from: view.row.source.kind === "hub" ? view.row.source.hubId : view.row.source.serverId,
+      key: view.row.key,
+      in: view.desktopName,
+      on: view.hostLabel,
+    }));
+
+  /** One row whichever hub brings it: the Host's while its hub answers, the
+   *  computer's in the same place and under the same key while it does not,
+   *  and the Host's again on its first answer. */
+  it("give way to the Host's hub while it answers, and stand in for it in place", () => {
+    const computer = laptop([onBox("s-1")]);
+    const answering = listed([computer, host(true, [session("s-1")])]);
+    const away = listed([computer, host(false, [session("s-1")])]);
+    expect(answering).toHaveLength(1);
+    expect(answering[0]).toMatchObject({ from: HOST.hubId, in: "Work", on: HOST.label });
+    expect(away).toEqual([{ ...answering[0], from: "SHA256:laptop" }]);
+    expect(listed([computer, host(true, [session("s-1")])])).toEqual(answering);
+  });
+
+  /** A Host that never answered in this run listed nothing: the computer's
+   *  row is exactly the one a phone without the Host shows. So is the row of
+   *  a hub whose own list failed, which answers with no session, and one the
+   *  Host's hub does not list. */
+  it("stay as they are whenever the Host's hub does not answer with them", () => {
+    const computer = laptop([onBox("s-1")]);
+    const alone = listed([computer]);
+    expect(alone).toEqual([{ from: "SHA256:laptop", key: "s-1", in: "Work", on: "build" }]);
+    const readFailed = host(true, []);
+    const others = host(true, [session("s-other")]);
+    const chatsAlone = host(true, [session("agent-9", { agent_chat: true })]);
+    for (const answered of [readFailed, others, chatsAlone])
+      expect(listed([computer, answered])).toContainEqual(alone[0]);
+  });
+
+  /** The same session id on another box, on a box this phone can't place, or
+   *  from an older computer that names no box is no row of the Host's. */
+  it("are told by the box, never by the session id alone", () => {
+    for (const box_id of ["ssh:another", "this-laptop"]) {
+      const rows = listed([laptop([session("s-1", { box_id })]), host(true, [session("s-1")])]);
+      expect(rows.map((row) => row.from).sort()).toEqual([HOST.hubId, "SHA256:laptop"]);
+    }
+  });
+
+  /** A chat agent's row is on the computer: where it runs says whose it is. */
+  it("include a chat agent that runs on the Host", () => {
+    const chat = (runs_on?: string) => session("agent-1", { agent_chat: true, runs_on });
+    const own = host(true, [session("agent-1", { agent_chat: true })]);
+    const seats = { placements: { "agent-1": layout.placements["s-1"] }, desktop_order: ["Work"] };
+    expect(listed([laptop([chat(BOX)]), own], [], seats).map((row) => row.from)).toEqual([HOST.hubId]);
+    expect(listed([laptop([chat()]), own], [], seats)).toHaveLength(2);
+  });
+
+  /** Hidden here means hidden on the computer's word alone: a row no computer
+   *  placed is not brought back by the Host, unless the Host lists it too. */
+  it("bring no row home did not list before", () => {
+    const unplaced: HubLayout = { placements: {}, desktop_order: ["Work"] };
+    const computer = laptop([onBox("s-new")]);
+    expect(listed([computer], [], unplaced)).toEqual([]);
+    const away = listed([computer, host(false, [session("s-new")])], [], unplaced);
+    expect(away).toMatchObject([{ from: "SHA256:laptop", in: HOST.label, on: HOST.label }]);
+  });
+
+  /** While the Host's hub answers with a row and states it, only it speaks of
+   *  it; away, the computer does. A hub that lists the session and can't say
+   *  what it does, as just after its backend started, hides no approval the
+   *  computer sees: that row stands in, still as one. */
+  it("take their state from whoever can say it", () => {
+    const computer = laptop([onBox("s-1", { presentation: { displayState: "blocked" } })]);
+    const shown = (reachable: boolean, own: Partial<HubProbeSession> = {}) => {
+      const hubs = [computer, host(reachable, [session("s-1", own)])];
+      const { rows } = homeRows({ census: [], hubs, held, layout }, Date.now());
+      expect(rows).toHaveLength(1);
+      const { source, key } = rows[0].row;
+      return { from: source.kind === "hub" && source.hubId, key, state: rows[0].displayState, needs: needsYou(rows).length };
+    };
+    const working = shown(true, { presentation: { displayState: "working" } });
+    expect(working).toMatchObject({ from: HOST.hubId, state: "working", needs: 0 });
+    const stand = { from: "SHA256:laptop", key: working.key, state: "blocked", needs: 1 };
+    expect(shown(true)).toEqual(stand);
+    expect(shown(false)).toEqual(stand);
+    // An ended session is the Host's own word, whatever the computer still has.
+    expect(shown(true, { lifecycle: "exited", ready: false })).toMatchObject({ from: HOST.hubId });
+  });
+
+  /** Pins, projects and seats are the person's, from a computer's sidebar:
+   *  a row keeps them whichever hub brings it, also with that computer off. */
+  it("keep the pin and the project the computer gave them", () => {
+    const presentation = { displayState: "working", pinned: true, projectId: "p-7", projectName: "Dure" } as const;
+    const computer = laptop([onBox("s-1", { presentation })]);
+    const placed = (hubs: HubSessions[]) => {
+      const { rows } = homeRows({ census: [], hubs, held, layout }, Date.now());
+      return rows.map(({ pinned, projectId, projectName }) => ({ pinned, projectId, projectName }));
+    };
+    const own = session("s-1", { presentation: { displayState: "working", projectId: "other" } });
+    const expected = [{ pinned: true, projectId: "p-7", projectName: "Dure" }];
+    expect(placed([computer, host(true, [own])])).toEqual(expected);
+    expect(placed([computer, host(false, [own])])).toEqual(expected);
+    expect(placed([{ ...computer, reachable: false }, host(true, [own])])).toEqual(expected);
+  });
+
+  /** Two computers list the Host, and one, an older one, doesn't say whose the
+   *  box is. Home lists one session of two computers once, as ever. */
+  it("stay one row with a second computer that names no box", () => {
+    const older: HubSessions = { ...laptop([onBox("s-1")]), hubId: "SHA256:older" };
+    const chats = (hubId: string, runs_on?: string): HubSessions => ({
+      ...laptop([session("agent-1", { agent_chat: true, runs_on })]),
+      hubId,
+    });
+    const seats = { placements: { ...layout.placements, "agent-1": layout.placements["s-1"] }, desktop_order: ["Work"] };
+    for (const reachable of [true, false]) {
+      const own = host(reachable, [session("s-1"), session("agent-1", { agent_chat: true })]);
+      const hubs = [laptop([onBox("s-1")]), older, chats("SHA256:older-2"), own];
+      expect(listed(hubs, [], seats).filter((row) => row.key.includes("s-1"))).toHaveLength(1);
+      const agents = [chats("SHA256:laptop", BOX), chats("SHA256:older"), own];
+      expect(listed(agents, [], seats).filter((row) => row.key.includes("agent-1"))).toHaveLength(1);
+    }
+    // One that says the box is somebody else's, or has the session itself,
+    // has a row of its own.
+    const others = [
+      { ...older, boxes: [{ box_id: BOX, user: "root", host_key_fingerprints: ["SHA256:key"] }] },
+      { ...older, sessions: [session("s-1")] },
+    ];
+    for (const other of others)
+      expect(listed([laptop([onBox("s-1")]), other, host(false, [session("s-1")])])).toHaveLength(2);
+  });
+
+  /** The phone's own server lists the session too, and no Host's hub has
+   *  answered in this run: one row still, directly over SSH as ever. */
+  it("are the row this phone's own server lists", () => {
+    const rows = listed([laptop([onBox("s-1")])], [server("s-1")]);
+    expect(rows.map((row) => row.from)).toEqual(["server-dev"]);
+  });
+
+  /** The Host's own title first, then the computer's. */
+  it("are named by the Host, else by the computer", () => {
+    const named = (own: string | null) =>
+      buildUnifiedListing({
+        census: [],
+        hubs: [laptop([onBox("s-1", { session_name: "Laptop's" })]), host(true, [session("s-1", { session_name: own })])],
+        held,
+        layout,
+      }).groups[0].rows[0].title;
+    expect(named("Host's")).toBe("Host's");
+    expect(named(null)).toBe("Laptop's");
+  });
+
+  /** With neither opening, what the computer says now comes before what the
+   *  Host's hub said last. */
+  it("come before the Host's last word while its hub is away", () => {
+    const ended = laptop([onBox("s-1", { lifecycle: "exited", ready: false })]);
+    expect(listed([host(false, [session("s-1")]), ended]).map((row) => row.from)).toEqual(["SHA256:laptop"]);
+  });
+
+  /** A Host set up again: the old pairing is still on the phone, and each
+   *  session is one row, from the hub that answers. */
+  it("are one row when the account is paired twice", () => {
+    const again: HubSessions = { ...host(true, [session("s-1")]), hubId: "SHA256:host-again" };
+    const twice: HeldAccounts = { ...held, hubs: new Map([...held.hubs, ["SHA256:host-again", HOST]]) };
+    const { rows } = homeRows(
+      { census: [], hubs: [laptop([onBox("s-1")]), host(false, [session("s-1")]), again], held: twice, layout },
+      Date.now(),
+    );
+    expect(rows.map((view) => view.row.source.kind === "hub" && view.row.source.hubId)).toEqual([
+      "SHA256:host-again",
+    ]);
+  });
+});
+
+/** Has a result keeps one card per agent, whichever hub its row came from. */
+describe("a result on a full Host's account", () => {
+  const now = Date.now();
+  const layout: HubLayout = {
+    placements: { "agent-1": { desktop: "Work", project: "dure", order: 0 } },
+    desktop_order: ["Work"],
+  };
+  const chat = (activityAt: number, turns: number, overrides: Partial<HubProbeSession> = {}) =>
+    session("agent-1", {
+      agent_chat: true,
+      presentation: {
+        displayState: "waiting",
+        kind: "agent",
+        activityAt,
+        read: { terminalEpoch: "count-1", turns },
+      },
+      ...overrides,
+    });
+  /** The computer saw turn 3 end 20 s before the Host's hub did. */
+  const cards = (reachable: boolean, seen?: ReadonlyMap<string, number>, turns = 3) =>
+    recentlyFinished(
+      homeRows(
+        {
+          census: [],
+          hubs: [
+            laptop([chat(now - 80_000, turns, { runs_on: BOX })]),
+            host(reachable, [chat(now - 60_000, turns, { mark_read: true })]),
+          ],
+          held,
+          layout,
+        },
+        now,
+      ).rows,
+      now,
+      seen,
+    );
+
+  /** What the phone remembers once the person dismissed `card`. */
+  const dismissing = (card: FinishedCard) => {
+    const storage = new Map<string, string>();
+    const record = createSeenResults(
+      { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value) },
+      () => now,
+    );
+    record.dismiss(card);
+    record.dispose();
+    return record.current();
+  };
+
+  it("has one key on both, so an answer already read stays", () => {
+    const [own] = cards(true);
+    const [stand] = cards(false);
+    expect([own.source.hubId, stand.source.hubId]).toEqual([HOST.hubId, "SHA256:laptop"]);
+    expect(stand.key).toBe(own.key);
+  });
+
+  it("stays dismissed when the other one dates the same turn later, until the next turn", () => {
+    const seen = dismissing(cards(false)[0]);
+    expect(cards(false, seen)).toEqual([]);
+    expect(cards(true, seen)).toEqual([]);
+    // Turn 4 is a new result, also where the clocks say it ended before the
+    // dismissed one did: it was dismissed at the Host's hub, 20 s ahead.
+    expect(cards(true, seen, 4)).toHaveLength(1);
+    const ahead = dismissing(cards(true)[0]);
+    expect(cards(false, ahead)).toEqual([]);
+    expect(cards(false, ahead, 4)).toHaveLength(1);
+  });
+
+  /** A computer that counts no turns goes by when the dismissed one ended. */
+  it("stays dismissed on a computer that tells no turn", () => {
+    const seen = dismissing(cards(true)[0]);
+    const older = session("agent-1", {
+      agent_chat: true,
+      runs_on: BOX,
+      presentation: { displayState: "waiting", kind: "agent", activityAt: now - 80_000 },
+    });
+    const { rows } = homeRows({ census: [], hubs: [laptop([older])], held, layout }, now);
+    expect(recentlyFinished(rows, now)).toHaveLength(1);
+    expect(recentlyFinished(rows, now, seen)).toEqual([]);
+  });
+
+  /** The agent's screen, opened from either hub, is that one agent's: a
+   *  result that lands while the person watches is seen on both. */
+  it("is seen on its agent's screen, whichever hub that came from", () => {
+    const model = {
+      census: [],
+      hubs: [laptop([chat(now - 80_000, 3, { runs_on: BOX })]), host(true, [chat(now - 60_000, 3)])],
+      held,
+    };
+    for (const id of ["SHA256:laptop", HOST.hubId]) {
+      const screen = {
+        kind: "agent-chat",
+        source: { kind: "hub", id, boxId: "this-laptop" },
+        session: { session_id: "agent-1", workspace_id: "" },
+      };
+      const key = agentOnScreen(screen, (hubId, sessionId) => heldAgentKey(model, hubId, sessionId));
+      expect(key).toBe(cards(true)[0].key);
+    }
   });
 });

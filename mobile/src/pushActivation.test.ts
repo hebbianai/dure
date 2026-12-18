@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
 import type { NeedsYouCard } from "./homeProjection";
 import { activatedApproval, activatedRow, saidTheWhole } from "./pushActivation";
 
@@ -24,23 +24,26 @@ function row(sessionId: string, source: Partial<Extract<UnifiedSource, { kind: "
 	} as UnifiedRow;
 }
 
+/** Computers alone: no Host's own hub is paired. */
+const listing: ListingInput = { census: [], hubs: [] };
+
 describe("activatedRow", () => {
 	it("finds the row the alert's agent key names", () => {
 		const rows = [row("managed_a"), row("agent-chat")];
-		expect(activatedRow(rows, { hub: "hub-1", sessionId: "agent-chat" })).toBe(rows[1]);
+		expect(activatedRow(rows, { hub: "hub-1", sessionId: "agent-chat" }, listing)).toBe(rows[1]);
 	});
 
 	it("finds nothing the phone cannot open: unlisted, ended or on an unreachable computer", () => {
 		const rows = [row("ended", { ready: false }), row("away", { reachable: false })];
 		for (const sessionId of ["missing", "ended", "away"]) {
-			expect(activatedRow(rows, { hub: "hub-1", sessionId })).toBeUndefined();
+			expect(activatedRow(rows, { hub: "hub-1", sessionId }, listing)).toBeUndefined();
 		}
 	});
 
 	it("opens the agent on the computer the alert came from, not one with the same key elsewhere", () => {
 		const rows = [row("managed_a"), row("managed_a", { hubId: "hub-2", hubLabel: "Desktop" })];
-		expect(activatedRow(rows, { hub: "hub-2", sessionId: "managed_a" })).toBe(rows[1]);
-		expect(activatedRow(rows, { hub: "hub-3", sessionId: "managed_a" })).toBeUndefined();
+		expect(activatedRow(rows, { hub: "hub-2", sessionId: "managed_a" }, listing)).toBe(rows[1]);
+		expect(activatedRow(rows, { hub: "hub-3", sessionId: "managed_a" }, listing)).toBeUndefined();
 	});
 });
 
@@ -62,21 +65,21 @@ describe("activatedApproval", () => {
 
 	it("finds the card waiting on the very approval the alert named", () => {
 		const cards = [card("managed_b", "attention-3"), card("managed_a", "attention-3")];
-		expect(activatedApproval(cards, press("attention-3"))).toBe(cards[1]);
+		expect(activatedApproval(cards, press("attention-3"), listing)).toBe(cards[1]);
 	});
 
 	it("finds nothing for a tap, a replaced approval, a restarted process or an answer not offered", () => {
 		const cards = [card("managed_a", "attention-3", ["approve"])];
-		expect(activatedApproval(cards, { hub: "hub-1", sessionId: "managed_a" })).toBeUndefined();
-		expect(activatedApproval(cards, press("attention-4"))).toBeUndefined();
-		expect(activatedApproval(cards, press("attention-3", "approve", "8"))).toBeUndefined();
-		expect(activatedApproval(cards, press("attention-3", "deny"))).toBeUndefined();
+		expect(activatedApproval(cards, { hub: "hub-1", sessionId: "managed_a" }, listing)).toBeUndefined();
+		expect(activatedApproval(cards, press("attention-4"), listing)).toBeUndefined();
+		expect(activatedApproval(cards, press("attention-3", "approve", "8"), listing)).toBeUndefined();
+		expect(activatedApproval(cards, press("attention-3", "deny"), listing)).toBeUndefined();
 	});
 
 	it("answers only the card from the computer the alert came from", () => {
 		const cards = [card("managed_a", "attention-3"), card("managed_a", "attention-3", ["approve", "deny"], "hub-2")];
-		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-2"))).toBe(cards[1]);
-		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-3"))).toBeUndefined();
+		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-2"), listing)).toBe(cards[1]);
+		expect(activatedApproval(cards, press("attention-3", "approve", "7", "hub-3"), listing)).toBeUndefined();
 	});
 });
 
@@ -103,5 +106,56 @@ describe("saidTheWhole", () => {
 		expect(saidTheWhole(said("Bash: npm test"), { ...whole, summary: "npm test\nnpm publish" })).toBe(false);
 		expect(saidTheWhole(said("Write: /tmp/a"), { toolName: "Write", summary: "/tmp/a", choices })).toBe(false);
 		expect(saidTheWhole(said("Bash: undefined"), { toolName: "Bash", choices, whole: true })).toBe(false);
+	});
+});
+
+/** An agent on a full Host's account is one row, while the Host's own hub and
+ * a computer both alert for it (#2247). */
+describe("an alert about an agent on a full Host's account", () => {
+	const HOST = { hubId: "host-hub", label: "Build box" };
+	const session = {
+		session_id: "managed_a",
+		box_id: "ssh:build",
+		lifecycle: "ready",
+	} as Extract<UnifiedSource, { kind: "hub" }>["session"];
+	const onHost: ListingInput = {
+		census: [],
+		hubs: [{ hubId: "hub-1", hubLabel: "Laptop", reachable: true, sessions: [session] }],
+		held: {
+			hubs: new Map([["host-hub", HOST]]),
+			servers: new Map(),
+			boxes: new Map([["hub-1", new Map([["ssh:build", HOST]])]]),
+		},
+	};
+	const fromHub = (hubId: string) => row("managed_a", { hubId, account: HOST });
+
+	it("opens the one row home lists, whichever hub alerted", () => {
+		for (const shown of ["host-hub", "hub-1"]) {
+			const rows = [fromHub(shown)];
+			for (const hub of ["host-hub", "hub-1"])
+				expect(activatedRow(rows, { hub, sessionId: "managed_a" }, onHost)).toBe(rows[0]);
+			// Another computer with a session of that id says nothing of this one.
+			expect(activatedRow(rows, { hub: "hub-9", sessionId: "managed_a" }, onHost)).toBeUndefined();
+		}
+		const elsewhere = [row("managed_a", { hubId: "hub-2" })];
+		expect(activatedRow(elsewhere, { hub: "hub-1", sessionId: "managed_a" }, onHost)).toBeUndefined();
+	});
+
+	it("answers that row's card, still only the very approval it named", () => {
+		const view = fromHub("host-hub");
+		(view.source.session as { terminal_epoch: string }).terminal_epoch = "7";
+		const cards = [
+			{
+				view: { row: view },
+				approval: { attentionId: "attention-3", request: { toolName: "Bash", choices: ["approve"] } },
+			},
+		] as unknown as NeedsYouCard[];
+		const press = (attentionId: string) => ({
+			hub: "hub-1",
+			sessionId: "managed_a",
+			answer: { choice: "approve" as const, attentionId, terminalEpoch: "7", shown: "Bash: ls" },
+		});
+		expect(activatedApproval(cards, press("attention-3"), onHost)).toBe(cards[0]);
+		expect(activatedApproval(cards, press("attention-4"), onHost)).toBeUndefined();
 	});
 });

@@ -19,8 +19,7 @@ import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
   type UnifiedSource,
-  allSessionRows,
-  flattenRows,
+  allSessionRows, flattenRows, heldAgentKey,
   hubKnowing,
   mergeLayouts,
   notificationsMutedFor,
@@ -42,7 +41,7 @@ import {
   type ServerRow,
   ipc,
 } from "./ipc";
-import { heldServers } from "./hostAccounts";
+import { heldAccounts } from "./hostAccounts";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
@@ -915,7 +914,7 @@ export function startApp(root: HTMLElement): () => void {
     return {
       census: state.reports ? mergeSessions(state.reports, state.serverListings) : [],
       hubs: Object.values(state.hubSessions),
-      held: heldServers(state.hubs, state.servers, hubTitle),
+      held: heldAccounts(state.hubs, state.servers, Object.values(state.hubSessions), hubTitle),
       layout: mergeLayouts(state.hubLayouts),
     };
   }
@@ -929,7 +928,7 @@ export function startApp(root: HTMLElement): () => void {
    */
   let homeRests: ReadonlyMap<string, RestSighting> = new Map();
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
-  const seenResults = createSharedSeenResults(() => homeRows({ ...homeListing(), rests: homeRests }, Date.now()).rows);
+  const seenResults = createSharedSeenResults(() => homeRows({ ...homeListing(), rests: homeRests }, Date.now()).rows, (hubId, sessionId) => heldAgentKey(homeListing(), hubId, sessionId));
 
   /**
    * State without the redraw — for the one caller that must not redraw.
@@ -1070,7 +1069,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** 방금 받은 세션 목록을 "세션" 화면이 쓸 수 있게 둔다. */
   function rememberSessions(hub: HubRow, probe: HubProbe): Record<string, HubSessions> {
-    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
+    return { ...state.hubSessions, [hub.id]: hubListing(hub, probe, state.hubSessions[hub.id]) };
   }
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
@@ -2672,11 +2671,11 @@ export function startApp(root: HTMLElement): () => void {
     const screen = state.screen;
     if (disposed || (screen.kind === "terminal" && screen.source.kind === "hub"
       && screen.source.id === activation.hub && screen.session.session_id === activation.sessionId)) return;
-    let row = activatedRow(listedRows(), activation);
+    let row = activatedRow(listedRows(), activation, homeListing());
     if (!row) {
       await readHubs();
       if (disposed || state.screen !== screen) return;
-      row = activatedRow(listedRows(), activation);
+      row = activatedRow(listedRows(), activation, homeListing());
     }
     if (row) actionsOpenSession(row.source);
     else setState({ banner: t("notifications.push.open.unavailable") });
@@ -2692,12 +2691,12 @@ export function startApp(root: HTMLElement): () => void {
   async function answerActivatedApproval(activation: PushActivation): Promise<void> {
     const answer = activation.answer;
     if (disposed || !answer) return;
-    let card = activatedApproval(projectedHome().needsYou, activation);
+    let card = activatedApproval(projectedHome().needsYou, activation, homeListing());
     if (!card) {
       const screen = state.screen;
       await readHubs();
       if (disposed || state.screen !== screen) return;
-      card = activatedApproval(projectedHome().needsYou, activation);
+      card = activatedApproval(projectedHome().needsYou, activation, homeListing());
     }
     if (!card?.approval) setState({ banner: t("notifications.push.answer.gone") });
     else if (answer.choice === "approve" && !saidTheWhole(answer, card.approval.request))
