@@ -50,25 +50,26 @@ fn attach(session: &LocalSession) -> TerminalSurfaceAttachment {
     .unwrap()
 }
 
-/// Waits until every client that attached has written its last record. A
-/// confirmed detach reaches the client just before the Host counts its
-/// connection worker out, and that record is written after it.
-fn wait_for_attached_clients_to_leave(diagnostics: &Path) {
+/// Waits until the Host counts no connection worker. A confirmed detach reaches
+/// the client just before the Host counts its worker out, and a client's last
+/// record is written after that.
+fn wait_for_connection_workers_to_leave(diagnostics: &Path) {
     let deadline = Instant::now() + WAIT;
     loop {
-        let events = fs::read_to_string(diagnostics)
+        let newest = fs::read_to_string(diagnostics)
             .unwrap_or_default()
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter_map(|record| record["event"].as_str().map(str::to_owned))
-            .collect::<Vec<_>>();
-        let count = |event: &str| events.iter().filter(|name| *name == event).count();
-        if count("attach_ready") > 0 && count("attach_ready") == count("attach_detached") {
+            .rfind(|record| record.get("connectionWorkers").is_some());
+        if newest
+            .as_ref()
+            .is_some_and(|record| record["connectionWorkers"] == 0)
+        {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "an attached client did not leave: {events:?}"
+            "a connection worker did not leave: {newest:?}"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -163,7 +164,7 @@ fn assert_listener_recovers(fault_environment: &str, failure_code: &str) {
         assert_eq!(wait_for_file(&first), "FIRST_OK");
         surface.detach_confirmed(WAIT).unwrap();
         let diagnostics = discovery.join(".diagnostics/runtime-v1/runtime.jsonl");
-        wait_for_attached_clients_to_leave(&diagnostics);
+        wait_for_connection_workers_to_leave(&diagnostics);
 
         let accept_fault = fault_environment == "HMUX_RUNTIME_TEST_ACCEPT_FAILURE";
         let failures = if accept_fault { 3 } else { 1 };
