@@ -136,7 +136,7 @@ async function remoteArgv(hmuxCommand, session, backend, followsAlias) {
       "--connect-timeout-ms",
       String(profile.transport.connectTimeoutMs),
       ...(profile.auth.kind === "identity_file"
-        ? ["--identity-file", references.identityFile]
+        ? ["--identity-file", references.identityPath]
         : ["--ssh-agent"]),
       "--known-hosts-file",
       references.knownHostsFile,

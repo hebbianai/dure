@@ -2,14 +2,17 @@ import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { resolveBackendSshReferencesFromEnvironment } from "../cli/lib/backend-ssh-references.mjs";
 import {
@@ -128,7 +131,7 @@ it.each(["knownHostsFile", "identityFile"])(
   },
 );
 
-it("keeps selected bytes available to the SSH child and removes snapshots after exit", async () => {
+it("gives the SSH child its material and removes the folder after exit", async () => {
   const setup = fixture();
   const response = await request(setup, (input) =>
     resolveBackendSshReferencesFromEnvironment(input, {
@@ -221,7 +224,7 @@ it("disposes material when the SSH executable cannot spawn", async () => {
   expect(existsSync(pinned.identityFile)).toBe(false);
 });
 
-it("keeps each lease independent and immune to later source replacement", () => {
+it("keeps each lease independent of the others and of its sources", () => {
   const setup = fixture();
   const selected = resolveBackendSshReferencesFromEnvironment(
     {
@@ -237,14 +240,16 @@ it("keeps each lease independent and immune to later source replacement", () => 
     for (const path of Object.values(setup.paths))
       writeFileSync(path, "replaced");
     expect(first.knownHostsFile).not.toBe(second.knownHostsFile);
-    for (const [name, original] of Object.entries(setup.paths)) {
-      expect(readFileSync(first[name], "utf8")).toBe(`fixture-only-${name}`);
-      expect(readFileSync(second[name], "utf8")).toBe(`fixture-only-${name}`);
-      expect(readFileSync(original, "utf8")).toBe("replaced");
+    const key = realpathSync(setup.paths.identityFile);
+    for (const pinned of [first, second]) {
+      expect(readFileSync(pinned.knownHostsFile, "utf8")).toBe("fixture-only-knownHostsFile");
+      expect(readlinkSync(pinned.identityFile)).toBe(key);
+      expect(pinned.identityPath).toBe(key);
     }
     first.dispose();
     first.dispose();
     expect(existsSync(second.identityFile)).toBe(true);
+    expect(readFileSync(key, "utf8")).toBe("replaced");
     expect(() => selected.pin()).toThrow(
       expect.objectContaining({
         code: "backend_transport_reference_unavailable",
@@ -256,7 +261,7 @@ it("keeps each lease independent and immune to later source replacement", () => 
   }
 });
 
-it("the real SSH child reads pinned bytes after both original paths are replaced", async () => {
+it("the real SSH child reads the pinned host keys after their file is replaced", async () => {
   const setup = fixture();
   const result = await request(
     setup,
@@ -266,8 +271,7 @@ it("the real SSH child reads pinned bytes after both original paths are replaced
       }),
     {
       sshExchange: (argv, input, options) => {
-        for (const path of Object.values(setup.paths))
-          writeFileSync(path, "replaced");
+        writeFileSync(setup.paths.knownHostsFile, "replaced");
         return exchangeSshBackendRequest(argv, input, options);
       },
     },
@@ -277,4 +281,76 @@ it("the real SSH child reads pinned bytes after both original paths are replaced
   expect(
     Object.values(material).every((value) => !existsSync(value.path)),
   ).toBe(true);
+});
+
+// A program that holds one connection's folder, says where it is and waits.
+// `own` gives it a handler of its own, as a command that cancels work has.
+function holder(setup, { own = false, ending = "setInterval(() => {}, 1000);" } = {}) {
+  const script = join(setup.root, "holder.mjs");
+  const resolver = new URL("../cli/lib/backend-ssh-references.mjs", import.meta.url).href;
+  writeFileSync(
+    script,
+    `import { resolveBackendSshReferencesFromEnvironment } from ${JSON.stringify(resolver)};
+const pinned = resolveBackendSshReferencesFromEnvironment(
+  ${JSON.stringify({ auth: setup.profile.auth, trust: setup.profile.trust, profileId: setup.profile.id })},
+  { DURE_HOME: ${JSON.stringify(setup.root)} },
+).pin();
+${own ? `process.on("SIGINT", () => { pinned.dispose(); process.exit(7); });` : ""}
+process.stdout.write(pinned.identityFile + "\\n", () => { ${ending} });
+`,
+  );
+  const child = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] });
+  const ended = new Promise((resolve) => {
+    child.once("close", (code, signal) => resolve({ code, signal }));
+  });
+  const said = new Promise((resolve) => {
+    let text = "";
+    child.stdout.on("data", (chunk) => {
+      text += chunk;
+      if (text.includes("\n")) resolve(text.trim());
+    });
+  });
+  return { child, ended, said };
+}
+
+it.each(["SIGHUP", "SIGINT", "SIGTERM"])("removes the folder when %s ends the command", async (signal) => {
+  const { child, ended, said } = holder(fixture());
+  const link = await said;
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  child.kill(signal);
+  // Still ended by the signal, as a command without a folder is.
+  expect(await ended).toEqual({ code: null, signal });
+  expect(existsSync(dirname(link))).toBe(false);
+});
+
+it("removes the folder when the command exits at once", async () => {
+  const { ended, said } = holder(fixture(), { ending: "process.exit(3);" });
+  const link = await said;
+  expect(await ended).toEqual({ code: 3, signal: null });
+  expect(existsSync(dirname(link))).toBe(false);
+});
+
+it("leaves a signal to a command that handles it", async () => {
+  const { child, ended, said } = holder(fixture(), { own: true });
+  const link = await said;
+  child.kill("SIGINT");
+  expect(await ended).toEqual({ code: 7, signal: null });
+  expect(existsSync(dirname(link))).toBe(false);
+});
+
+it("stops listening once no folder is held", () => {
+  const setup = fixture();
+  const selected = resolveBackendSshReferencesFromEnvironment(
+    { auth: setup.profile.auth, trust: setup.profile.trust, profileId: setup.profile.id },
+    { DURE_HOME: setup.root },
+  );
+  const listeners = () => ["exit", "SIGHUP", "SIGINT", "SIGTERM"].map((name) => process.listenerCount(name));
+  const before = listeners();
+  const first = selected.pin();
+  const second = selected.pin();
+  expect(listeners()).toEqual(before.map((count) => count + 1));
+  first.dispose();
+  expect(listeners()).toEqual(before.map((count) => count + 1));
+  second.dispose();
+  expect(listeners()).toEqual(before);
 });

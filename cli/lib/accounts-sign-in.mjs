@@ -224,14 +224,6 @@ export function terminalCodeReader({ input = process.stdin, output = process.std
   };
 }
 
-// Each way a person or a program ends the command while it waits.
-const ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
-
-export function processInterrupt(handler) {
-  for (const signal of ENDING_SIGNALS) process.once(signal, handler);
-  return () => { for (const signal of ENDING_SIGNALS) process.off(signal, handler); };
-}
-
 /** Follows a sign-in on the backend until it finishes, showing the person
  * each new thing to do and sending the code they type. Returns the finished
  * sign-in, or null once interrupted. Ending any other way before the sign-in

@@ -1,15 +1,16 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -103,6 +104,8 @@ if (args.includes("remote-managed-attach")) {
     };
   }
   writeFileSync(${JSON.stringify(join(root, "attach-material.json"))}, JSON.stringify(material));
+  // An attachment that is still open when its terminal closes.
+  if (process.env.ATTACH_STAYS) setTimeout(() => {}, 1_500);
 }
 if (args.includes("capabilities")) {
   process.stdout.write(JSON.stringify({
@@ -120,16 +123,20 @@ if (args.includes("session") && args.includes("show")) {
   return { executable, log };
 }
 
-function run(root, hmux, args, environment = {}) {
+function environment(root, hmux, extra = {}) {
+  return {
+    ...process.env,
+    DURE_APP_CHANNEL: "stable",
+    DURE_HOME: root,
+    DURE_HMUX_BIN: hmux,
+    ...extra,
+  };
+}
+
+function run(root, hmux, args, extra = {}) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     encoding: "utf8",
-    env: {
-      ...process.env,
-      DURE_APP_CHANNEL: "stable",
-      DURE_HOME: root,
-      DURE_HMUX_BIN: hmux,
-      ...environment,
-    },
+    env: environment(root, hmux, extra),
   });
 }
 
@@ -356,15 +363,15 @@ describe("dure attach", () => {
       }),
     ]);
     const material = JSON.parse(readFileSync(join(root, "attach-material.json"), "utf8"));
-    for (const [flag, original] of [
-      ["--identity-file", remote.identityFile],
-      ["--known-hosts-file", remote.knownHostsFile],
-    ]) {
-      expect(material[flag].matched).toBe(true);
-      expect(material[flag].path).not.toBe(original);
-      expect(existsSync(material[flag].path)).toBe(false);
-      expect(existsSync(original)).toBe(true);
-    }
+    expect(material["--known-hosts-file"].matched).toBe(true);
+    expect(material["--known-hosts-file"].path).not.toBe(remote.knownHostsFile);
+    expect(existsSync(material["--known-hosts-file"].path)).toBe(false);
+    expect(existsSync(remote.knownHostsFile)).toBe(true);
+    // Hmux opens the key file itself, at its own path.
+    expect(material["--identity-file"]).toEqual({
+      path: realpathSync(remote.identityFile),
+      matched: true,
+    });
     expect(JSON.stringify(calls)).not.toContain("fixture private key");
   });
 
@@ -439,6 +446,36 @@ describe("dure attach", () => {
     expect(result.stderr).toContain("backend_transport_ssh_route_unsupported");
     expect(remote.lookedUp()).toEqual([]);
   });
+
+  it("removes its temporary SSH files when the terminal closes", async () => {
+    const root = fixtureRoot();
+    const hmux = installHmux(root);
+    const remote = installRemoteBackend(root);
+    const child = spawn(
+      process.execPath,
+      [cliPath, "attach", "session-1", "--workspace", "workspace-1", "--backend", "remote"],
+      {
+        env: environment(root, hmux.executable, {
+          ATTACH_STAYS: "1",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        }),
+        stdio: "ignore",
+      },
+    );
+    const ended = new Promise((resolve) => {
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
+    const written = join(root, "attach-material.json");
+    await expect.poll(() => existsSync(written) && readFileSync(written, "utf8"), {
+      timeout: 15_000,
+    }).toBeTruthy();
+    const pins = JSON.parse(readFileSync(written, "utf8"))["--known-hosts-file"].path;
+    expect(existsSync(pins)).toBe(true);
+    child.kill("SIGHUP");
+    expect(await ended).toEqual({ code: null, signal: "SIGHUP" });
+    expect(existsSync(dirname(pins))).toBe(false);
+    expect(readFileSync(remote.identityFile, "utf8")).toBe("fixture private key");
+  }, 20_000);
 
   it("uses the same fenced SSH relay with an agent-backed profile", () => {
     const root = fixtureRoot();

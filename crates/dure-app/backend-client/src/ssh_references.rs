@@ -3,7 +3,10 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
+use dure_private_files::LeftFolders;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
@@ -20,6 +23,33 @@ pub const CATALOG_FILE: &str = "backend-ssh-references.json";
 const MAX_REFERENCES: usize = 64;
 const MAX_MATERIAL_BYTES: u64 = 1024 * 1024;
 const PINNED_MATERIAL_PARENT: &str = "/tmp";
+const PINNED_MATERIAL_PREFIX: &str = "dure-ssh-material-";
+const KNOWN_HOSTS_NAME: &str = "known_hosts";
+const IDENTITY_NAME: &str = "identity";
+
+/// The folders [`pin_with_hook`] and the CLI's `pinBackendSshMaterial` make,
+/// where their process ended before it removed them. `ssh` reads what is in
+/// one before it logs in, so none is needed a day later, also where its
+/// connection still runs.
+const LEFT_MATERIAL: LeftFolders<'static> = LeftFolders {
+    prefix: PINNED_MATERIAL_PREFIX,
+    files: &[
+        KNOWN_HOSTS_NAME,
+        IDENTITY_NAME,
+        ssh_route::ROUTE_REPORT_FILE,
+        // The CLI's names for the first two.
+        "knownHostsFile",
+        "identityFile",
+    ],
+    unchanged_for: Duration::from_secs(24 * 60 * 60),
+};
+
+/// Removes the temporary SSH folders that a Dure process which ended left
+/// more than a day ago, and returns how many. For a program's start.
+#[must_use]
+pub fn remove_left_ssh_folders() -> usize {
+    LEFT_MATERIAL.remove_from(Path::new(PINNED_MATERIAL_PARENT))
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,8 +80,24 @@ pub struct Compatibility {
     pub identity_file: Option<PathBuf>,
 }
 
+/// The folders this process's connections hold, for
+/// [`remove_held_ssh_folders`].
+static HELD: Mutex<Vec<Weak<TempDir>>> = Mutex::new(Vec::new());
+
+/// Removes the temporary SSH folders this process's connections still hold,
+/// which each does until its first answer: for a program that ends without
+/// dropping them, as the desktop app does.
+pub fn remove_held_ssh_folders() {
+    let held = std::mem::take(&mut *HELD.lock().unwrap_or_else(PoisonError::into_inner));
+    for folder in held.iter().filter_map(Weak::upgrade) {
+        let _ = std::fs::remove_dir_all(folder.path());
+    }
+}
+
+/// What one `ssh` is started with, under plain names in a folder of its own:
+/// a copy of the pinned host keys, and a link to the profile's key file.
 pub struct PinnedSshReferences {
-    owner: TempDir,
+    owner: Arc<TempDir>,
     known_hosts_file: PathBuf,
     identity_file: Option<PathBuf>,
 }
@@ -277,18 +323,48 @@ fn write_snapshot(
     Ok(path)
 }
 
+/// The path of the key file `identity` was selected as, with every link on the
+/// way resolved once, after a check that it is still exactly that file. A
+/// profile's path that is itself a link is refused, as when it was selected.
+fn checked_identity(
+    identity: &FileIdentity,
+    after_open: &impl Fn(&Path),
+) -> Result<PathBuf, DureBackendTransportError> {
+    let path = std::fs::symlink_metadata(&identity.path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .and_then(|_| std::fs::canonicalize(&identity.path).ok())
+        .filter(|path| valid_path(path))
+        .ok_or_else(unavailable)?;
+    let resolved = FileIdentity {
+        path: path.clone(),
+        ..identity.clone()
+    };
+    read_exact_material(&resolved, &|_: &Path| after_open(&identity.path))?;
+    Ok(path)
+}
+
+/// A link to the key file at `path`. `ssh` follows it and checks the file's
+/// own mode, and the link's plain name keeps white space and the characters
+/// `ssh` expands (`%`, `$`) out of its options.
+fn link_identity(root: &Path, path: &Path) -> Result<PathBuf, DureBackendTransportError> {
+    let link = root.join(IDENTITY_NAME);
+    std::os::unix::fs::symlink(path, &link).map_err(|_| unavailable())?;
+    Ok(link)
+}
+
 pub(crate) fn pin_with_hook(
     references: &SshReferences,
     after_open: impl Fn(&Path),
 ) -> Result<PinnedSshReferences, DureBackendTransportError> {
     let known_hosts_source = read_exact_material(&references.known_hosts_file, &after_open)?;
-    let identity_source = references
+    let identity = references
         .identity_file
         .as_ref()
-        .map(|identity| read_exact_material(identity, &after_open))
+        .map(|identity| checked_identity(identity, &after_open))
         .transpose()?;
     let owner = tempfile::Builder::new()
-        .prefix("dure-ssh-material-")
+        .prefix(PINNED_MATERIAL_PREFIX)
         .tempdir_in(PINNED_MATERIAL_PARENT)
         .map_err(|_| unavailable())?;
     std::fs::set_permissions(owner.path(), std::fs::Permissions::from_mode(0o700))
@@ -297,11 +373,16 @@ pub(crate) fn pin_with_hook(
     if !owner_only_directory(&owner_metadata) {
         return Err(unavailable());
     }
-    let known_hosts_file = write_snapshot(owner.path(), "known_hosts", &known_hosts_source)?;
-    let identity_file = identity_source
-        .as_deref()
-        .map(|source| write_snapshot(owner.path(), "identity", source))
+    let known_hosts_file = write_snapshot(owner.path(), KNOWN_HOSTS_NAME, &known_hosts_source)?;
+    let identity_file = identity
+        .map(|identity| link_identity(owner.path(), &identity))
         .transpose()?;
+    let owner = Arc::new(owner);
+    {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|folder| folder.strong_count() > 0);
+        held.push(Arc::downgrade(&owner));
+    }
     Ok(PinnedSshReferences {
         owner,
         known_hosts_file,

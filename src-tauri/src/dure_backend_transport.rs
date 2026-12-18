@@ -36,6 +36,20 @@ use tauri::State;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
+/// Removes the temporary SSH folders earlier runs left, off the main thread,
+/// and says how many there were.
+pub(crate) fn remove_left_ssh_folders_in_background() {
+    let spawned = std::thread::Builder::new()
+        .name("ssh-folders".into())
+        .spawn(|| match remove_left_ssh_folders() {
+            0 => {}
+            count => eprintln!("[backend] removed {count} temporary SSH folders earlier runs left"),
+        });
+    if let Err(error) = spawned {
+        eprintln!("[backend] could not look for temporary SSH folders: {error}");
+    }
+}
+
 const SUBSCRIBE_CAPABILITY: &str = "agent_conversation.subscribe.v7";
 
 const MAX_QUEUE_COUNT: usize = 32;

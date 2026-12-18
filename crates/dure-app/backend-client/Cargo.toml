@@ -17,6 +17,8 @@ test-support = []
 
 [dependencies]
 dure-app-protocol = { path = "../protocol" }
+# Removing the temporary folders a process that ended left.
+dure-private-files = { path = "../private-files" }
 getrandom = "0.4"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

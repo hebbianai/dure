@@ -19,6 +19,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -365,20 +366,57 @@ impl Lab {
             route_command: route_command.map(Path::to_path_buf),
             ..RuntimeConfig::default()
         };
-        let selected = selected_profile(root, &config, Some(id)).map_err(|error| error.code)?;
+        self.on_connection_with(root, id, &config, work)
+    }
+
+    /// [`Self::on_connection`], dialled as `config` says.
+    fn on_connection_with<T>(
+        &self,
+        root: &Path,
+        id: &str,
+        config: &RuntimeConfig,
+        work: impl AsyncFnOnce(&mut PersistentConnection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let selected = selected_profile(root, config, Some(id)).map_err(|error| error.code)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         runtime.block_on(async {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-            let mut connection = PersistentConnection::connect(&selected, &config, deadline)
+            let mut connection = PersistentConnection::connect(&selected, config, deadline)
                 .await
                 .map_err(|error| error.code)?;
             let result = work(&mut connection).await;
             connection.close().await;
             result
         })
+    }
+
+    /// A profile saved at `machine`'s own address, pinned to `pinned_key`.
+    fn direct_home(&self, id: &str, machine: &Machine, pinned_key: &str) -> PathBuf {
+        self.dure_home(&[Saved {
+            id,
+            host: "127.0.0.1",
+            port: machine.port,
+            pinned_key,
+            alias: None,
+        }])
+    }
+
+    /// `ssh` behind `script`, which runs first.
+    fn ssh_after(&self, script: &str) -> RuntimeConfig {
+        let command = self.path("ssh-after");
+        let _ = std::fs::remove_file(&command);
+        write_private(
+            &command,
+            &format!("#!/bin/sh\n{script}\nexec ssh \"$@\"\n"),
+            0o700,
+        );
+        RuntimeConfig {
+            ssh_command: command,
+            ..RuntimeConfig::default()
+        }
     }
 
     /// One request over profile `id`, and what came back.
@@ -544,6 +582,173 @@ fn an_hmux_at_an_odd_path_is_run_as_written() {
         Ok(BACKEND_ANSWER)
     );
     assert_eq!(lab.lookups(), ["moved"]);
+}
+
+/// A key file keeps its own path, whatever is in it: `ssh` is given a link
+/// with a plain name.
+#[test]
+fn a_key_at_an_odd_path_logs_in() {
+    let lab = Lab::start();
+    let root = lab.direct_home("odd-key", &lab.machine, &lab.machine.host_key);
+    let odd = root.join("my keys %h 100%");
+    std::fs::create_dir(&odd).unwrap();
+    let key = odd.join("it's \"mine\" ${HOME}");
+    std::fs::rename(root.join("odd-key.key"), &key).unwrap();
+    let catalog = root.join("backend-ssh-references.json");
+    let mut references: Value = serde_json::from_slice(&std::fs::read(&catalog).unwrap()).unwrap();
+    for entry in references["references"].as_array_mut().unwrap() {
+        if entry["kind"] == "identity_file" {
+            entry["path"] = json!(key);
+        }
+    }
+    std::fs::write(&catalog, references.to_string()).unwrap();
+    assert_eq!(
+        lab.exchange(&root, "odd-key").as_deref(),
+        Ok(BACKEND_ANSWER)
+    );
+}
+
+/// An encrypted key asks for nothing: the agent that holds it signs.
+#[test]
+fn an_encrypted_key_logs_in_through_the_agent_that_holds_it() {
+    let lab = Lab::start();
+    let root = lab.direct_home("encrypted", &lab.machine, &lab.machine.host_key);
+    let key = root.join("encrypted.key");
+    let socket = lab.path("agent");
+    let mut agent = Command::new("ssh-agent")
+        .args(["-D", "-a"])
+        .arg(&socket)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    while !socket.exists() {
+        assert!(agent.try_wait().unwrap().is_none(), "ssh-agent ended");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let added = Command::new("ssh-add")
+        .arg("-q")
+        .arg(&key)
+        .env("SSH_AUTH_SOCK", &socket)
+        .status();
+    let encrypted = Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", "", "-N", "secret", "-f"])
+        .arg(&key)
+        .status();
+    let agent_of_the_person =
+        lab.ssh_after(&format!("export SSH_AUTH_SOCK='{}'", socket.display()));
+    let through = lab.on_connection_with(&root, "encrypted", &agent_of_the_person, request);
+    let without = lab.on_connection_with(
+        &root,
+        "encrypted",
+        &lab.ssh_after("unset SSH_AUTH_SOCK"),
+        request,
+    );
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    assert!(added.unwrap().success() && encrypted.unwrap().success());
+    assert_eq!(through.as_deref(), Ok(BACKEND_ANSWER));
+    assert_eq!(without, Err("backend_transport_ssh_failed".to_string()));
+}
+
+/// The key file is replaced after it was checked and before `ssh` reads it.
+/// `ssh` then offers the new key, and still only to the pinned machine.
+#[test]
+fn the_pinned_host_key_decides_also_for_a_key_replaced_at_the_last_moment() {
+    let lab = Lab::start();
+    let next = lab.path("next_key");
+    keygen(&next);
+    let next_public = std::fs::read_to_string(next.with_extension("pub")).unwrap();
+    let mut authorized = std::fs::read_to_string(lab.path("authorized_keys")).unwrap();
+    authorized.push_str(&next_public);
+    std::fs::write(lab.path("authorized_keys"), authorized).unwrap();
+    for (id, machine, expected) in [
+        ("pinned", &lab.machine, Ok(BACKEND_ANSWER)),
+        (
+            "stranger",
+            &lab.other_machine,
+            Err("backend_transport_ssh_failed"),
+        ),
+    ] {
+        let root = lab.direct_home(id, machine, &lab.machine.host_key);
+        let replaced = lab.ssh_after(&format!(
+            "cp '{}' '{id_next}' && chmod 600 '{id_next}' && mv '{id_next}' '{}'",
+            next.display(),
+            root.join(format!("{id}.key")).display(),
+            id_next = root.join("next").display(),
+        ));
+        let answer = lab.on_connection_with(&root, id, &replaced, request);
+        assert_eq!(
+            answer.as_deref().map_err(String::as_str),
+            expected,
+            "{id}; sshd log: {}",
+            machine.logins()
+        );
+    }
+    assert!(lab.machine.logins().contains("Accepted publickey"));
+    assert_eq!(lab.other_machine.logins(), "", "nothing logs in there");
+}
+
+/// The desktop app ends without dropping its connections: it removes their
+/// folders first, and a connection that is up needs nothing in its folder.
+#[test]
+fn a_program_that_ends_can_remove_the_folders_its_connections_hold() {
+    let ended = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "held_folders_are_removed", "--ignored"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ended.stdout);
+    assert!(
+        ended.status.success() && said.contains("1 passed"),
+        "{said}"
+    );
+}
+
+#[test]
+#[ignore = "acts on every connection of its process, so the test above runs it in its own"]
+fn held_folders_are_removed() {
+    let lab = Lab::start();
+    let root = lab.direct_home("held", &lab.machine, &lab.machine.host_key);
+    let arguments = lab.path("arguments");
+    // Written whole before `ssh` starts.
+    let config = lab.ssh_after(&format!(
+        "printf '%s\\n' \"$@\" > '{0}.next' && mv '{0}.next' '{0}'",
+        arguments.display()
+    ));
+    let key_link = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !arguments.exists() {
+            assert!(std::time::Instant::now() < deadline, "ssh never started");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let written = std::fs::read_to_string(&arguments).unwrap();
+        std::fs::remove_file(&arguments).unwrap();
+        let link = written
+            .lines()
+            .find_map(|line| line.strip_prefix("IdentityFile="))
+            .map(PathBuf::from)
+            .unwrap();
+        assert!(link.is_symlink(), "{}", link.display());
+        link
+    };
+    let answered = lab.on_connection_with(&root, "held", &config, async |connection| {
+        request(connection).await?;
+        let link = key_link();
+        dure_backend_client::remove_held_ssh_folders();
+        assert!(!link.parent().unwrap().exists());
+        request(connection).await
+    });
+    assert_eq!(answered.as_deref(), Ok(BACKEND_ANSWER));
+
+    // One that still waits for the server, as when an app quits offline.
+    lab.machine.freeze();
+    let dialling = lab.on_connection_with(&root, "held", &config, async |_| {
+        let link = key_link();
+        dure_backend_client::remove_held_ssh_folders();
+        assert!(!link.parent().unwrap().exists());
+        Ok(())
+    });
+    assert_eq!(dialling, Ok(()));
+    assert!(root.join("held.key").is_file(), "the key itself stays");
 }
 
 #[test]

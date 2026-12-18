@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   openSync,
   readSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -16,6 +18,7 @@ import { TextDecoder } from "node:util";
 import { pinsAKey } from "./backend-ssh-options.mjs";
 import { ROUTE_REPORT_FILE } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
+import { processInterrupt } from "./process-interrupt.mjs";
 
 const MAX_PATH_BYTES = 1024;
 const MAX_MATERIAL_BYTES = 1024 * 1024;
@@ -191,8 +194,58 @@ export function selectPinnedKnownHosts(path, notPinned) {
   return Object.freeze({ path, snapshot, digest });
 }
 
-/** A connection owns its snapshots until its child has terminated. */
-export function pinBackendSshMaterial(selected) {
+// The folders this process's connections hold, removed however it ends.
+const held = new Set();
+let stopListening;
+
+function removeHeld() {
+  for (const root of held) {
+    try {
+      rmSync(root, { recursive: true, force: true });
+    } catch {}
+  }
+  held.clear();
+}
+
+function hold(root) {
+  if (held.size === 0) {
+    process.on("exit", removeHeld);
+    stopListening = processInterrupt((signal) => {
+      // A command that listens too ends in its own way, through its `finally`.
+      if (process.listenerCount(signal) > 0) return;
+      removeHeld();
+      stopListening();
+      process.kill(process.pid, signal);
+    });
+  }
+  held.add(root);
+}
+
+function release(root) {
+  if (!held.delete(root) || held.size > 0) return;
+  process.off("exit", removeHeld);
+  stopListening();
+}
+
+/** The path of the key file `material` was selected as, with every link on
+ * the way resolved once, after a check that it is still exactly that file. A
+ * path that is itself a link is refused, as when it was selected. */
+function checkedIdentity(material) {
+  if (lstatSync(material.path).isSymbolicLink()) unavailable();
+  const path = realpathSync(material.path);
+  assertMaterialPath(path);
+  readOwnerOnlyRegular(path, MAX_MATERIAL_BYTES, material).source.fill(0);
+  return path;
+}
+
+/**
+ * What one `ssh` is started with, under plain names in a folder of its own: a
+ * copy of the pinned host keys, and a link to the profile's key file
+ * (`identityFile`), which `ssh` follows. `identityPath` is the key file itself,
+ * for a program that opens it without following links. A connection owns its
+ * folder until its child has terminated.
+ */
+export function pinBackendSshMaterial({ identityFile, ...copied }) {
   const sources = [];
   let root;
   let disposed = false;
@@ -203,10 +256,11 @@ export function pinBackendSshMaterial(selected) {
     } catch {
       unavailable();
     }
+    release(root);
     disposed = true;
   };
   try {
-    for (const [name, material] of Object.entries(selected)) {
+    for (const [name, material] of Object.entries(copied)) {
       const { source } = readOwnerOnlyRegular(
         material.path,
         MAX_MATERIAL_BYTES,
@@ -214,9 +268,11 @@ export function pinBackendSshMaterial(selected) {
       );
       sources.push([name, source]);
     }
+    const identityPath = identityFile && checkedIdentity(identityFile);
     // Like the Rust adapter, use a fixed parent so SSH option paths have no
     // environment-controlled whitespace or option expansion characters.
     root = mkdtempSync("/tmp/dure-ssh-material-");
+    hold(root);
     chmodSync(root, 0o700);
     const metadata = lstatSync(root, { bigint: true });
     if (
@@ -231,6 +287,11 @@ export function pinBackendSshMaterial(selected) {
       writeFileSync(path, source, { mode: 0o600, flag: "wx" });
       chmodSync(path, 0o600);
       paths[name] = path;
+    }
+    if (identityPath) {
+      paths.identityFile = join(root, "identityFile");
+      symlinkSync(identityPath, paths.identityFile);
+      paths.identityPath = identityPath;
     }
     // Where the route command of a profile that follows an SSH config alias
     // reports a refusal: in this call's own folder, gone with it.
