@@ -1,13 +1,13 @@
-import { createHash } from "node:crypto";
 import { BackendProfileError, loadBackendProfiles } from "./backend-profiles.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
-import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
-import { comparePackageVersions } from "./package-version.mjs";
 import {
-  dureCacheFile,
-  readOwnerCacheJson,
-  writeOwnerCacheJson,
-} from "./owner-cache-file.mjs";
+  backendReleaseCurrency,
+  backendReleaseSentence,
+  isBackendRelease,
+  rememberBackendRelease,
+  rememberedBackendRelease,
+} from "./backend-release-record.mjs";
+import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 
 // Whether a backend runs an older Dure release than this client. A backend
 // updates independently of the machines that use it, and one that missed a
@@ -19,63 +19,14 @@ const BACKEND_RELEASE_OPERATION = "backend.release";
 export const BACKEND_UPDATE_GUIDE =
   "https://docs.dureai.dev/en/cli-and-automation#update-a-backend";
 
-const CACHE_NAMESPACE = "backend-release";
-const CACHE_SCHEMA = "dure-backend-release-cache/v1";
-const MAX_CACHE_BYTES = 4 * 1024;
-const RELEASE_VERSION = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const UNKNOWN = Object.freeze({ state: "unknown" });
-
-/** Whether `value` is a release as a backend reports it: `major.minor.patch`. */
-export function isBackendRelease(value) {
-  return typeof value === "string" && RELEASE_VERSION.test(value);
-}
-
-function cacheFile(profileId, environment) {
-  const digest = createHash("sha256").update(profileId).digest("hex");
-  return dureCacheFile(environment, CACHE_NAMESPACE, digest);
-}
-
-/** A backend's generation changes whenever it is replaced, so what one
- * generation said about its release stays true for that generation. */
-function cachedObservation(profile, environment) {
-  const entry = readOwnerCacheJson(cacheFile(profile.id, environment), MAX_CACHE_BYTES);
-  if (
-    entry?.schema !== CACHE_SCHEMA ||
-    entry.profileId !== profile.id ||
-    entry.generation !== profile.expected.generation
-  ) {
-    return null;
-  }
-  if (entry.state === "unreported") return { state: "unreported" };
-  return entry.state === "reported" && RELEASE_VERSION.test(entry.version ?? "")
-    ? { state: "reported", version: entry.version }
-    : null;
-}
-
-function rememberObservation(profile, observation, environment) {
-  try {
-    writeOwnerCacheJson(
-      cacheFile(profile.id, environment),
-      {
-        schema: CACHE_SCHEMA,
-        profileId: profile.id,
-        generation: profile.expected.generation,
-        ...observation,
-      },
-      MAX_CACHE_BYTES,
-    );
-  } catch {
-    // The cache only saves the next request.
-  }
-}
 
 function releaseFromResponse(result) {
   return result !== null &&
     typeof result === "object" &&
     Object.keys(result).length === 2 &&
     result.schemaVersion === 1 &&
-    typeof result.version === "string" &&
-    RELEASE_VERSION.test(result.version)
+    isBackendRelease(result.version)
     ? result.version
     : null;
 }
@@ -112,7 +63,7 @@ export async function observeBackendRelease({
   if (typeof profile?.id !== "string" || typeof profile.expected?.generation !== "string") {
     return UNKNOWN;
   }
-  const cached = cachedObservation(profile, environment);
+  const cached = rememberedBackendRelease(profile, environment);
   if (cached) return cached;
   let observation;
   try {
@@ -130,41 +81,15 @@ export async function observeBackendRelease({
     if (!predatesReleaseReport(error)) return UNKNOWN;
     observation = { state: "unreported" };
   }
-  if (remember) rememberObservation(profile, observation, environment);
+  if (remember) rememberBackendRelease(profile, observation, environment);
   return observation;
-}
-
-/** `older` when the backend runs an older release than `clientVersion`; a
- * backend that does not report its release predates every client that asks. */
-export function backendReleaseCurrency(observation, clientVersion) {
-  const client = RELEASE_VERSION.test(clientVersion ?? "") ? clientVersion : null;
-  if (client === null) return { state: "unknown", version: null, clientVersion: null };
-  if (observation?.state === "unreported") {
-    return { state: "older", version: null, clientVersion: client };
-  }
-  if (observation?.state !== "reported") {
-    return { state: "unknown", version: null, clientVersion: client };
-  }
-  const order = comparePackageVersions(observation.version, client);
-  return {
-    state: order === null ? "unknown" : order < 0 ? "older" : "current",
-    version: observation.version,
-    clientVersion: client,
-  };
-}
-
-function olderRelease(profileId, currency) {
-  const release = currency.version === null
-    ? "a Dure release older than this client's (it does not report its version)"
-    : `Dure ${currency.version}`;
-  return `Backend ${profileId} runs ${release}; this client is ${currency.clientVersion}.`;
 }
 
 /** One line naming both releases and where the update steps are; null unless
  * the backend is older than this client. */
 export function backendReleaseNotice(profileId, currency) {
   return currency?.state === "older"
-    ? `${olderRelease(profileId, currency)} Update it: ${BACKEND_UPDATE_GUIDE}`
+    ? `${backendReleaseSentence(profileId, currency)}. Update it: ${BACKEND_UPDATE_GUIDE}`
     : null;
 }
 
@@ -218,7 +143,7 @@ export async function backendReleaseDependency({
     return {
       profileId: profile.id,
       ...currency,
-      summary: currency.state === "older" ? olderRelease(profile.id, currency) : null,
+      summary: currency.state === "older" ? `${backendReleaseSentence(profile.id, currency)}.` : null,
     };
   }));
   const older = details.some((detail) => detail.state === "older");

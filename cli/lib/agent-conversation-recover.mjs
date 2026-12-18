@@ -1,3 +1,4 @@
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sameAgentRuntimeFence } from "./contracts/agent-runtime.mjs";
@@ -17,11 +18,11 @@ const REFUSAL_GUIDANCE = {
     "The backend could not relaunch this Agent's provider now, for example because its account needs to sign in again. Check the account in Dure's account settings, then run Recover again.",
 };
 
-function withRecoverGuidance(error) {
+function withRecoverGuidance(error, profile) {
   if (["backend_transport_capability_missing", "backend_transport_profile_capability_missing"].includes(error.code) &&
       [AGENT_CONVERSATION_RECOVER, AGENT_CONVERSATION_RECOVER_PROVIDER_EXIT].includes(error.capability)) {
-    return { ...error, message: "This backend cannot relaunch a Chat Agent whose provider ended. Update Dure on the " +
-      "backend's host, then run Recover again. Nothing was restarted." };
+    return { ...error, message: "This backend cannot relaunch a Chat Agent whose provider ended. " +
+      `${backendUpdateAdvice(profile)}. Then run Recover again. Nothing was restarted.` };
   }
   const guidance = REFUSAL_GUIDANCE[error.remoteCode];
   return guidance ? { ...error, message: guidance } : error;
@@ -47,7 +48,7 @@ export async function recoverAgentConversation({
       { ...backend.transportOptions, deadlineMs },
     );
   } catch (error) {
-    return { ok: false, error: withRecoverGuidance(backendRequestFailure(error, backend.profile)) };
+    return { ok: false, error: withRecoverGuidance(backendRequestFailure(error, backend.profile), backend.profile) };
   }
   const binding = response?.result?.binding;
   if (!record(binding) || binding.agentId !== expectedBinding.agentId ||

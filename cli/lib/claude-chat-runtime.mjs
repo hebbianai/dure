@@ -4,7 +4,7 @@ import {
   resolveBundledClaudeStructuredRuntime,
   resolveBundledClaudeStructuredRuntimePayload,
 } from "./claude-structured-runtime.mjs";
-import { appHome } from "./local-backend.mjs";
+import { appHome } from "./backend-profiles.mjs";
 
 // Claude chat Runs need the pinned `claude` executable under
 // <DURE_HOME>/runtimes/claude-code. The backend's Claude host downloads it on

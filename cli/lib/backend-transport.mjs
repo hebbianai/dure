@@ -7,6 +7,7 @@ import {
 import { PROFILE_SSH_OPTIONS } from "./backend-ssh-options.mjs";
 import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
+import { backendUpdateStep } from "./backend-release-record.mjs";
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
 import {
   BackendTransportError,
@@ -64,6 +65,14 @@ function failBackendReplaced(profile) {
         ? { nextStep: `Run \`dure backend repin ${profile.id}\` to pin the backend running there now` }
         : undefined,
   });
+}
+
+/** The backend `profile` reaches lacks something the request needs, which an
+ * older release explains: the refusal names its release and the command that
+ * updates it (#1995). */
+function failBackendLacks(profile, code, details) {
+  const nextStep = backendUpdateStep(profile);
+  fail(code, { details: { ...details, ...(nextStep === null ? {} : { nextStep }) } });
 }
 
 /** Whether a failed exchange is the gateway saying the backend was replaced.
@@ -171,9 +180,7 @@ function normalizeRequiredCapabilities(profile, requiredCapabilities) {
   const declared = new Set(profile.expected?.capabilities);
   for (const capability of normalized) {
     if (!declared.has(capability)) {
-      fail("backend_transport_profile_capability_missing", {
-        details: { capability },
-      });
+      failBackendLacks(profile, "backend_transport_profile_capability_missing", { capability });
     }
   }
   return normalized;
@@ -329,9 +336,7 @@ function validateBackendHandshake(
     ...requiredCapabilities,
   ]) {
     if (!capabilitySet.has(capability)) {
-      fail("backend_transport_capability_missing", {
-        details: { capability },
-      });
+      failBackendLacks(profile, "backend_transport_capability_missing", { capability });
     }
   }
   if (
@@ -429,17 +434,19 @@ export function parseBackendTransportResponse(
     const backgroundWork = normalizeBackgroundWork(
       response.error.details?.backgroundWork,
     );
-    fail("backend_transport_remote_error", {
-      details: {
-        code: response.error.code,
-        ...(disposition ? { disposition } : {}),
-        ...(validToken(response.error.details?.reasonCode)
-          ? { reasonCode: response.error.details.reasonCode }
-          : {}),
-        ...integrationRefusalDetails(response.error.details),
-        ...(backgroundWork ? { backgroundWork } : {}),
-      },
-    });
+    const details = {
+      code: response.error.code,
+      ...(disposition ? { disposition } : {}),
+      ...(validToken(response.error.details?.reasonCode)
+        ? { reasonCode: response.error.details.reasonCode }
+        : {}),
+      ...integrationRefusalDetails(response.error.details),
+      ...(backgroundWork ? { backgroundWork } : {}),
+    };
+    if (details.code === "backend_operation_unsupported") {
+      failBackendLacks(profile, "backend_transport_remote_error", details);
+    }
+    fail("backend_transport_remote_error", { details });
   }
   if (response.error !== undefined || response.result === undefined) {
     fail("backend_transport_malformed_response");
@@ -579,8 +586,8 @@ export function buildBackendSshArgv(
     );
   } else if (profile.transport.endpoint.kind === "unix_socket") {
     if (!profile.expected.capabilities.includes(SSH_GATEWAY_CAPABILITY)) {
-      fail("backend_transport_profile_capability_missing", {
-        details: { capability: SSH_GATEWAY_CAPABILITY },
+      failBackendLacks(profile, "backend_transport_profile_capability_missing", {
+        capability: SSH_GATEWAY_CAPABILITY,
       });
     }
     argv.push(

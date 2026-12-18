@@ -2,6 +2,7 @@ import {
   backendTransportErrorReport,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
@@ -311,7 +312,7 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
           output(`  unknown ${row.label}: it may have been removed; check with dure storage`);
         }
         output(removalSummary(results));
-        errorOutput(errorText(report, "remove worktrees"));
+        errorOutput(errorText(report, "remove worktrees", profile));
       }
       return results.length === 0 && refused ? 2 : 1;
     }
@@ -327,13 +328,13 @@ async function removeWorktrees(rows, request, { json, output, errorOutput, profi
   return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
 }
 
-function errorText(report, action) {
+function errorText(report, action, profile) {
   const { code, remoteCode, message, capability } = report.error;
   if (
     code === "backend_transport_capability_missing" ||
     code === "backend_transport_profile_capability_missing"
   ) {
-    return `This backend cannot report storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
+    return `This backend cannot report storage (${capability ?? STORAGE_CAPABILITY}). ${backendUpdateAdvice(profile)}.`;
   }
   if ((remoteCode ?? code) === "storage_busy") {
     return "Another storage scan is running on this backend; try again shortly.";
@@ -416,7 +417,7 @@ export async function runStorageCommand(
   } catch (error) {
     const report = backendTransportErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
-    else errorOutput(errorText(report, "measure storage"));
+    else errorOutput(errorText(report, "measure storage", backend?.profile));
     return 2;
   }
 }

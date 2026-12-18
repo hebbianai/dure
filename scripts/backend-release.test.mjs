@@ -6,11 +6,11 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BACKEND_UPDATE_GUIDE,
-  backendReleaseCurrency,
   backendReleaseDependency,
   backendReleaseNotice,
   observeBackendRelease,
 } from "../cli/lib/backend-release.mjs";
+import { backendReleaseCurrency } from "../cli/lib/backend-release-record.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { withBackendRelease } from "../cli/lib/session-query-collector.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";

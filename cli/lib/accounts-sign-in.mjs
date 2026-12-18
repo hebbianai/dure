@@ -10,6 +10,7 @@
 // that ends before the sign-in does cancels it, since nothing would register
 // what it signs in; the backend cancels one no command reads any more.
 import { createInterface } from "node:readline";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported, backendRequestFailure } from "./backend-request-failure.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { accountRows, readRegisteredAccounts, SIGN_IN_CAPABILITY, SIGN_IN_PROVIDERS, wordList }
@@ -108,7 +109,8 @@ class SignInResponseError extends Error {
 }
 
 /** What a sign-in failure or a refused request means for the person, by code. */
-export function signInGuidance(failure, { providerId, directory, signInId }, backendId) {
+export function signInGuidance(failure, { providerId, directory, signInId }, profile) {
+  const backendId = profile?.id;
   const code = failure.remoteCode ?? failure.code;
   const name = directory?.slice(providerId.length + 1);
   const again = `dure accounts add ${providerId}${name ? ` --name ${name}` : ""} --backend ${backendId}`;
@@ -119,8 +121,8 @@ export function signInGuidance(failure, { providerId, directory, signInId }, bac
     case "backend_transport_capability_missing":
     case "backend_transport_profile_capability_missing":
       if (capability !== SIGN_IN_CAPABILITY) return undefined;
-      return `Backend ${backendId} predates dure accounts add. Update Dure on that host, or sign in ` +
-        `there and register the folder with dure accounts register (see dure accounts help).`;
+      return `Backend ${backendId} predates dure accounts add. ${backendUpdateAdvice(profile)}. Or sign in ` +
+        `on that host and register the folder with dure accounts register (see dure accounts help).`;
     case "provider_sign_in_unsupported":
       return `Backend ${backendId} can't sign ${providerId} in. dure accounts add signs in ` +
         `${wordList(SIGN_IN_PROVIDERS, "and")}; register another login signed in there with dure accounts register.`;
@@ -300,7 +302,7 @@ async function followSignIn(first, target, context, { codeSent = false } = {}) {
             const failure = error instanceof SignInResponseError ? error.failure
               : backendRequestFailure(error, context.backend.profile);
             output(`Couldn't send the code to ${target.providerId}: ` +
-              `${signInGuidance(failure, target, backendId) ?? failure.message}`);
+              `${signInGuidance(failure, target, context.backend.profile) ?? failure.message}`);
           }
         } else if (next.code) output("A code is one word without spaces: paste the whole code the page shows.");
         continue;

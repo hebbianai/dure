@@ -1,4 +1,5 @@
-import { backendReleaseCurrency, observeBackendRelease } from "./backend-release.mjs";
+import { observeBackendRelease } from "./backend-release.mjs";
+import { backendReleaseCurrency } from "./backend-release-record.mjs";
 import { recordedManagedLocalProfile } from "./local-backend.mjs";
 import { readRecoveryWaits } from "./recovery-waits.mjs";
 import { asksBackendForAgents, readBackendProjection } from "./session-backend-projection.mjs";

@@ -10,7 +10,8 @@
 import { readBackendHostLinks } from "./backend-host-links.mjs";
 import { changeBackendHostLinks } from "./backend-profile-files.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { isBackendRelease, observeBackendRelease } from "./backend-release.mjs";
+import { observeBackendRelease } from "./backend-release.mjs";
+import { isBackendRelease } from "./backend-release-record.mjs";
 import { comparePackageVersions } from "./package-version.mjs";
 
 // As `backend_scope.rs` writes and accepts it.

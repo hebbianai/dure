@@ -2,6 +2,7 @@ import {
   BackendProfileError,
   backendProfilesErrorReport,
 } from "./backend-profiles.mjs";
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { BackendTransportError, backendTransportErrorReport } from "./backend-transport.mjs";
 import {
   LocalBackendError,
@@ -41,7 +42,7 @@ export function backendCapabilityUnsupported(backend, capability, what) {
   if (backend?.profile?.expected?.capabilities?.includes(capability) === true) return null;
   return {
     code: "backend_capability_unsupported",
-    message: `The selected backend can't ${what}. Update Dure on that host.`,
+    message: `The selected backend can't ${what}. ${backendUpdateAdvice(backend?.profile)}.`,
     details: { capability },
   };
 }

@@ -1,6 +1,7 @@
 // `dure accounts remove`: removes an account whose login stays in its own
 // folder on the backend's host. The backend asks the provider to sign it out
 // there, deletes the folder with its login, and forgets it.
+import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { backendCapabilityUnsupported } from "./backend-request-failure.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { SIGN_IN_CAPABILITY, wordList } from "./recovery-accounts.mjs";
@@ -42,13 +43,14 @@ export async function removeAccount({ providerId, accountId, json }, { backend, 
 }
 
 /** What a refused removal means for the person, by code. */
-export function removeGuidance(failure, { providerId, accountId }, backendId) {
+export function removeGuidance(failure, { providerId, accountId }, profile) {
+  const backendId = profile?.id;
   const reason = failure.reasonCode ?? failure.remoteCode ?? failure.code;
   // A backend that signs providers in but predates removal answers that it
   // has no such operation.
   if ([reason, failure.code].some((code) =>
     ["backend_capability_unsupported", "backend_operation_unsupported"].includes(code))) {
-    return `Backend ${backendId} predates dure accounts remove. Update Dure on that host.`;
+    return `Backend ${backendId} predates dure accounts remove. ${backendUpdateAdvice(profile)}.`;
   }
   if (reason === "provider_account_sign_in_running") {
     return `A sign-in still runs in ${providerId} account ${accountId} on backend ${backendId}. ` +
