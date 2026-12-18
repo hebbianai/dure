@@ -4673,7 +4673,7 @@ fn execution_result(
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        // A client that has gone reads no answer; this one is for the record.
+        // Nobody reads the answer to a client that has gone.
         RequestExecutionOutcome::ResponseDeadlineExceeded | RequestExecutionOutcome::ClientGone => {
             Err(BackendDispatchError::retry_same(
                 "backend_request_deadline_exceeded",

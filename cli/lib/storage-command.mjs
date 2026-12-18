@@ -345,12 +345,14 @@ function outcomeLine(row, outcome) {
   }
 }
 
-function removalSummary(results) {
+/** What was removed, and the worktrees that were never checked for it. */
+function removalReport(results, inspected, profile) {
   const removed = results.filter((result) => result.outcome.outcome === "removed");
-  return (
+  return [
     `Removed ${removed.length} worktree${removed.length === 1 ? "" : "s"}, freed ` +
-    formatBytes(sum(removed.map((result) => result.outcome.freedBytes)))
-  );
+      formatBytes(sum(removed.map((result) => result.outcome.freedBytes))),
+    ...uncheckedLines(inspected, profile.id),
+  ].join("\n");
 }
 
 function resultRecord({ projectId, checkout, outcome }) {
@@ -396,7 +398,7 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
         if (!refused) {
           output(`  unknown ${row.label}: it may have been removed; check with dure storage`);
         }
-        output(removalSummary(results));
+        output(removalReport(results, inspected, profile));
         errorOutput(errorText(report, "remove worktrees"));
       }
       return results.length === 0 && refused ? 2 : 1;
@@ -408,7 +410,7 @@ async function removeWorktrees(rows, request, { json, inspected, output, errorOu
   output(
     json
       ? JSON.stringify({ schemaVersion: 1, results: results.map(resultRecord), ...uncheckedRecord(inspected) })
-      : [removalSummary(results), ...uncheckedLines(inspected, profile.id)].join("\n"),
+      : removalReport(results, inspected, profile),
   );
   return results.some((result) => result.outcome.outcome === "failed") ? 1 : 0;
 }
@@ -442,7 +444,7 @@ function errorText(report, action) {
     code === "backend_transport_capability_missing" ||
     code === "backend_transport_profile_capability_missing"
   ) {
-    return `This backend cannot report storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
+    return `This backend is too old for this dure storage (${capability ?? STORAGE_CAPABILITY}). Update Dure on the backend host, then run dure backend activate there.`;
   }
   if ((remoteCode ?? code) === "storage_busy") {
     return "Another storage scan is running on this backend; try again shortly.";
@@ -538,7 +540,11 @@ export async function runStorageCommand(
   } catch (error) {
     const report = backendTransportErrorReport(error, backend?.profile);
     if (parsed.json) output(JSON.stringify(report));
-    else if (!parsed.project && DEADLINE_CODES.has(report.error.remoteCode ?? report.error.code)) {
+    else if (
+      // The backend was found, so the measurement is what took the time.
+      backend && !backend.error && !parsed.project &&
+      DEADLINE_CODES.has(report.error.remoteCode ?? report.error.code)
+    ) {
       errorOutput("Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.");
     } else errorOutput(errorText(report, "measure storage"));
     return 2;

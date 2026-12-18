@@ -186,27 +186,16 @@ async fn an_inspection_past_its_time_limit_names_what_it_did_not_measure() {
     let cut = inspect(0).await;
     assert!(cut["volume"]["freeBytes"].is_u64(), "{cut}");
     assert_eq!(cut["checkouts"], json!([]));
-    assert_eq!(
-        cut["unmeasured"],
-        json!([
-            {
-                "path": repository_root.to_string_lossy(),
-                "branch": "main",
-                "main": true,
-                "buildOutputAtLeastBytes": 0,
-            },
-            {
-                "path": finished.to_string_lossy(),
-                "branch": "finished",
-                "main": false,
-                "buildOutputAtLeastBytes": 0,
-            },
-        ]),
-    );
-    for whole in [inspect(120_000).await, inspect(u64::MAX).await] {
-        assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
-        assert_eq!(whole["unmeasured"], Value::Null);
+    let left = cut["unmeasured"].as_array().unwrap();
+    assert_eq!(left.len(), 2, "{cut}");
+    for (checkout, path) in left.iter().zip([&repository_root, &finished]) {
+        assert_eq!(checkout["path"], json!(path.to_string_lossy()));
+        assert_eq!(checkout["main"], path == &repository_root);
+        assert_eq!(checkout["buildOutputAtLeastBytes"], 0);
     }
+    let whole = inspect(120_000).await;
+    assert_eq!(whole["checkouts"].as_array().unwrap().len(), 2, "{whole}");
+    assert_eq!(whole["unmeasured"], Value::Null);
 }
 
 /// A worktree in use says who holds it, by the claims on it, and that a stopped

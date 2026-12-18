@@ -356,6 +356,14 @@ describe("dure storage reclaim", () => {
         ...unchecked,
       ].join("\n"),
     );
+    const failing = backend(cutOff());
+    failing.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "storage.reclaim") throw new BackendTransportError("backend_transport_timeout");
+      return { result: cutOff() };
+    });
+    const failed = await run(["reclaim", "--yes"], failing);
+    expect(failed.status).toBe(1);
+    expect(failed.text.split("\n").slice(-4)).toEqual(unchecked);
     const left = [
       { projectId: "app", path: "/work/app/.worktrees/large", branch: "large" },
       { projectId: "app", path: "/work/app/.worktrees/waiting", branch: "waiting" },
@@ -535,6 +543,14 @@ describe("dure storage refusals", () => {
       );
       expect((await run(["--project", "app"], fake)).errors).toMatch(/^Could not measure storage: /u);
     }
+    // A backend that never answered has measured nothing.
+    const silent = backend();
+    silent.resolveBackend = vi.fn(async () => ({
+      profile: silent.profile,
+      error: new BackendTransportError("backend_transport_timeout"),
+    }));
+    expect((await run([], silent)).errors).toMatch(/^Could not measure storage: /u);
+    expect(silent.requestBackend).not.toHaveBeenCalled();
   });
 
   it("tells an older backend to update and activate", async () => {
@@ -547,7 +563,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend cannot report storage (storage.v1). Update Dure on the backend host, then run dure backend activate there.",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on the backend host, then run dure backend activate there.",
     );
   });
 

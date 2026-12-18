@@ -5,7 +5,7 @@
 //! same owner the desktop's Settings → Storage calls. Nothing is measured until
 //! asked; one inspection walks at a time, at background priority, and stops
 //! when its request is dropped: at the response deadline, or once its client
-//! has gone. A client that names a time limit gets what was measured by then,
+//! has closed the connection. A client that names a time limit gets what was measured by then,
 //! with the checkouts left over (#2372). A removal re-checks every worktree, keeps one
 //! that holds another checkout or a registered project, and runs plain
 //! `git worktree remove`, so branches and commits are kept. A worktree in use

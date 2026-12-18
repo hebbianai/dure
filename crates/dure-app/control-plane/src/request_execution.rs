@@ -11,8 +11,9 @@ use crate::{agent_conversation_api, client_link, client_outbox, storage_api};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ResponseDeadlineAction {
     CancelOperation,
-    /// As `CancelOperation`, and also once the client that asked has gone:
-    /// for long reading whose answer nobody else takes.
+    /// As `CancelOperation`, and also once the client that asked has closed its
+    /// connection: for long reading whose answer nobody else takes. A remote
+    /// client's connection is its gateway's, which stays until it is answered.
     CancelWithClient,
     FinishJournaledOperation,
 }
