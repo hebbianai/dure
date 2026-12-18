@@ -1,6 +1,5 @@
 //! One app-wide recovery authority; the channel-pinned CLI owns lifecycle writes.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::sync::{mpsc, watch};
@@ -12,8 +11,8 @@ use crate::dure_cli_install::{BackendReconcileError, ReconciledBackendAuthority}
 const STABLE_RESET_AFTER: Duration = Duration::from_secs(30);
 const RECOVERY_JOIN_TIMEOUT: Duration = Duration::from_secs(45);
 const RETRY_DELAYS: [u64; 6] = [1, 2, 4, 8, 16, 30];
-/// How long after an update's first start the older releases are removed: the
-/// panes come back first, and the replaced backend has ended by then.
+/// How long after the app's start the releases nothing uses are removed: the
+/// panes come back first, and a backend an update replaced has ended by then.
 const RELEASE_CLEANUP_DELAY: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,31 +250,28 @@ impl DureBackendCoordinator {
         tauri::async_runtime::spawn(run(
             self.handle.clone(),
             receiver,
-            resource_dir,
-            instance,
+            move |expected| reconcile(expected, resource_dir.clone(), instance),
             on_ready,
+            clean_up_releases(&instance.channel().name),
         ));
         Ok(())
     }
 }
 
-/// `installed` is set when an attempt put a new release in place, which a later
-/// attempt of the same start no longer does.
 async fn reconcile(
     expected: Option<BackendProfile>,
     resource_dir: std::path::PathBuf,
     instance: &'static crate::app_instance::AppInstance,
-    installed: Arc<AtomicBool>,
 ) -> Result<ReconciledBackendAuthority, BackendReconcileError> {
     tauri::async_runtime::spawn_blocking(move || {
         let channel = &instance.channel().name;
         if expected.is_none() {
-            let new = crate::dure_cli_install::prepare_startup_channel(channel, &resource_dir)
-                .map_err(|message| BackendReconcileError {
+            crate::dure_cli_install::prepare_startup_channel(channel, &resource_dir).map_err(
+                |message| BackendReconcileError {
                     code: "backend_reconcile_cli_bootstrap_failed",
                     message,
-                })?;
-            installed.fetch_or(new, Ordering::Relaxed);
+                },
+            )?;
         }
         let reconciled = crate::dure_cli_install::reconcile_backend_from_current_channel(
             channel,
@@ -343,9 +339,15 @@ async fn prepare_and_publish_startup<F, Fut>(
     handle.publish(Phase::Ready(startup.managed_authority, 0));
 }
 
-/// Removes what earlier updates left, beside everything else the app does. A
-/// failure is logged, and the next update tries again.
-async fn remove_older_releases(channel: &'static str) {
+/// Removes the installed releases nothing uses, as each update leaves one. It
+/// runs after every start, so that what one start could not read or finish,
+/// the next one does. A failure is only logged.
+async fn clean_up_releases(channel: &'static str) {
+    // A development channel's install has hooks the cleanup does not read, and
+    // on Windows it cannot tell what is in use.
+    if !cfg!(unix) || channel != "stable" {
+        return;
+    }
     tokio::time::sleep(RELEASE_CLEANUP_DELAY).await;
     let said = tauri::async_runtime::spawn_blocking(move || {
         crate::dure_cli_install::remove_unused_releases(channel)
@@ -353,30 +355,23 @@ async fn remove_older_releases(channel: &'static str) {
     .await
     .unwrap_or_else(|error| Err(format!("the Dure release cleanup task failed: {error}")))
     .unwrap_or_else(|error| error);
-    eprintln!("dure: older releases: {said}");
+    eprintln!("dure: installed releases: {said}");
 }
 
-async fn run(
+/// `after_start` runs once, beside the recoveries, when the start worked.
+async fn run<F, Fut>(
     handle: ManagedBackendCoordinatorHandle,
     mut receiver: mpsc::Receiver<RecoveryTicket>,
-    resource_dir: std::path::PathBuf,
-    instance: &'static crate::app_instance::AppInstance,
-    on_ready: impl FnOnce() + Send + 'static,
-) {
+    mut attempt: F,
+    on_ready: impl FnOnce(),
+    after_start: impl std::future::Future<Output = ()> + Send + 'static,
+) where
+    F: FnMut(Option<BackendProfile>) -> Fut,
+    Fut: std::future::Future<Output = Result<ReconciledBackendAuthority, BackendReconcileError>>,
+{
     let mut failures = 0;
-    let installed = Arc::new(AtomicBool::new(false));
-    let attempt = |expected| {
-        reconcile(
-            expected,
-            resource_dir.clone(),
-            instance,
-            installed.clone(),
-        )
-    };
-    prepare_and_publish_startup(&handle, &mut failures, attempt, on_ready).await;
-    if installed.load(Ordering::Relaxed) {
-        tauri::async_runtime::spawn(remove_older_releases(&instance.channel().name));
-    }
+    prepare_and_publish_startup(&handle, &mut failures, &mut attempt, on_ready).await;
+    tokio::spawn(after_start);
     let mut ready_since = Instant::now();
     while let Some(ticket) = receiver.recv().await {
         failures = if ready_since.elapsed() >= STABLE_RESET_AFTER {
@@ -386,7 +381,7 @@ async fn run(
         };
         tokio::time::sleep(retry_delay(failures)).await;
         let recovered =
-            reconcile_until(&handle, Some(ticket.authority), &mut failures, attempt).await;
+            reconcile_until(&handle, Some(ticket.authority), &mut failures, &mut attempt).await;
         handle.publish(Phase::Ready(recovered.managed_authority, ticket.incident));
         ready_since = Instant::now();
     }
@@ -486,6 +481,47 @@ mod tests {
         );
         assert!(handle.wait_for_startup().await.is_ok());
         assert_eq!(publications.load(Ordering::SeqCst), 1);
+    }
+
+    /// The cleanup of old releases waits for a start that worked, and the
+    /// app's requests do not wait for the cleanup.
+    #[tokio::test]
+    async fn what_follows_the_start_waits_for_it_and_holds_nothing_up() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let (handle, receiver) = coordinator_channel(Phase::Starting);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let (counted, seen) = (attempts.clone(), attempts.clone());
+        tokio::spawn(run(
+            handle.clone(),
+            receiver,
+            move |_| {
+                let failed = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if failed {
+                        return Err(BackendReconcileError {
+                            code: "backend_reconcile_failed",
+                            message: "the first attempt fails".into(),
+                        });
+                    }
+                    Ok(ReconciledBackendAuthority {
+                        managed_authority: None,
+                    })
+                }
+            },
+            || {},
+            async move {
+                tell.send(seen.load(Ordering::SeqCst)).unwrap();
+                std::future::pending::<()>().await;
+            },
+        ));
+
+        let begun = tokio::time::timeout(Duration::from_secs(5), told.recv())
+            .await
+            .expect("nothing followed the start");
+        assert_eq!(begun, Some(2), "it began after the attempt that worked");
+        assert!(handle.wait_for_startup().await.is_ok());
     }
 
     /// What waits for a usable backend hears of every start and recovery, and

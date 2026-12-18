@@ -2,8 +2,8 @@
 // nothing uses. `dure install` writes them (cli/lib/dure-cli-promotion.mjs):
 // each is a folder under `<install root>/versions/`, `current` links to the
 // one the commands run, and a lock guards every change. This module is the
-// one owner of taking a release out again, under that lock;
-// cli/lib/release-uses.mjs knows what still uses one.
+// one owner of taking a release out again; cli/lib/release-uses.mjs knows what
+// still uses one.
 //
 // Nothing is removed while any use cannot be read. In order:
 // 1. An unused release is checked to be exactly what Dure installed there.
@@ -13,7 +13,10 @@
 // 4. Every use is read a last time, for what started in between. A release in
 //    use after all goes back, and so does every one when that cannot be read.
 // 5. The rest are deleted.
-// So a removal that stops halfway never leaves a broken release in `versions/`.
+// The lock is held from the second step to the fourth, which is short: an
+// install, and the app's start, wait for it only seconds. Checking and deleting
+// gigabytes happens outside it.
+// A removal that stops halfway never leaves a broken release in `versions/`.
 // What is left outside it is named, and the next cleanup asks again before it
 // deletes it.
 
@@ -201,20 +204,32 @@ function leftovers({ installRoot }) {
 
 const unused = ({ uses }) => uses.length === 0;
 
-/** `unused` releases split into the ones that are exactly what Dure installed
- * and the ones that are not, which stay. */
-function checkUnchanged(releases) {
-  const intact = new Set();
-  const changed = [];
-  for (const { id, folder } of releases) {
+/** What a use that could not be read leaves unknown; any other error goes on. */
+function whatIsUnknown(error) {
+  if (error instanceof ReleaseUseUnknownError) return error.what;
+  throw error;
+}
+
+/** The unused releases that are exactly what Dure installed, the ones that are
+ * not, which stay, and what could not be read when nothing can be said. It
+ * reads every byte of them. */
+function checkUnused(store, options) {
+  const found = { intact: new Set(), changed: [], unknown: null };
+  let releases;
+  try {
+    releases = survey(store, options).releases;
+  } catch (error) {
+    return { ...found, unknown: whatIsUnknown(error) };
+  }
+  for (const { id, folder } of releases.filter(unused)) {
     try {
       ownedVersionMetadata(folder);
-      intact.add(id);
+      found.intact.add(id);
     } catch {
-      changed.push(id);
+      found.changed.push(id);
     }
   }
-  return { intact, changed };
+  return found;
 }
 
 /** The installer's own lock. Without it, as on a full disk, nothing changes. */
@@ -249,35 +264,41 @@ function takeOut({ installRoot }, releases) {
 }
 
 /**
- * Settle `holdings`, releases that are out of `versions/`, by one more read of
+ * Judge `holdings`, releases that are out of `versions/`, by one more read of
  * what uses them. Nothing can start from them there, so its answer is final:
  * a process that started before the move shows the release's id in its old
- * path or its new one, as both hold it. Each is then deleted, or stays:
- * `recover` gets one that is in use, or whose use is `unknown`, and returns
- * what it became in the report.
+ * path or its new one, as both hold it. The `unused` ones can be deleted.
+ * `recover` gets each one that is in use, or whose use is `unknown`, and
+ * returns what it became in the report.
  */
-function settle(store, holdings, { removeTree, recover, ...options }) {
-  const outcome = { removed: [], kept: [], misplaced: [], unfinished: [], unknown: null };
+function judge(store, holdings, recover, options) {
+  const outcome = { unused: [], kept: [], misplaced: [], unfinished: [], unknown: null };
   if (holdings.length === 0) return outcome;
   let uses = new Map();
   try {
     uses = readReleaseUses(store, holdings, options);
   } catch (error) {
-    if (!(error instanceof ReleaseUseUnknownError)) throw error;
-    outcome.unknown = error.what;
+    outcome.unknown = whatIsUnknown(error);
   }
   for (const holding of holdings) {
     const found = { ...holding, uses: uses.get(holding.id) ?? [] };
-    if (outcome.unknown !== null || !unused(found)) {
-      for (const [list, entry] of Object.entries(recover(found, outcome.unknown))) outcome[list].push(entry);
-      continue;
-    }
-    const bytes = treeBytes(holding.folder);
-    const reason = removeTree(holding.folder);
-    if (reason === null) outcome.removed.push({ id: holding.id, version: holding.version, bytes });
-    else outcome.unfinished.push({ id: holding.id, path: holding.folder, reason });
+    const became = outcome.unknown === null && unused(found) ? { unused: holding } : recover(found, outcome.unknown);
+    for (const [list, entry] of Object.entries(became)) outcome[list].push(entry);
   }
   return outcome;
+}
+
+/** Delete `holdings`, and say which went and which did not. */
+function deleteAll(holdings, removeTree) {
+  const removed = [];
+  const unfinished = [];
+  for (const { id, version, folder } of holdings) {
+    const bytes = treeBytes(folder);
+    const reason = removeTree(folder);
+    if (reason === null) removed.push({ id, version, bytes });
+    else unfinished.push({ id, path: folder, reason });
+  }
+  return { removed, unfinished };
 }
 
 /** Put a release that was just taken out, and is whole, back in its place. */
@@ -311,6 +332,45 @@ const report = (store, details) => ({
   ...details,
 });
 
+/** Take the releases nothing uses out of `versions/`, of the ones `checked`
+ * found intact, with the installer's lock held. Returns the report so far and
+ * what is to be deleted: the ones `taken`, and the ones of an `earlier`
+ * cleanup. */
+function takeOutUnused(store, checked, options) {
+  const earlier = judge(store, leftovers(store), leave, options);
+  const { misplaced, unfinished } = earlier;
+  const without = (unknown) => ({
+    report: report(store, { misplaced, unfinished, unknown }),
+    earlier: earlier.unused,
+    taken: [],
+  });
+  if (checked.unknown !== null) return without(checked.unknown);
+  let now;
+  try {
+    // The check took a while, so a release may have come into use since.
+    now = survey(store, options);
+  } catch (error) {
+    return without(whatIsUnknown(error));
+  }
+  const { taken, failed } = takeOut(
+    store,
+    now.releases.filter((release) => unused(release) && checked.intact.has(release.id)),
+  );
+  const judged = judge(store, taken, (release) => putBack(store, release), options);
+  return {
+    report: report(store, {
+      kept: [...now.releases.filter((release) => !unused(release)), ...judged.kept],
+      changed: checked.changed,
+      unrecognized: now.unrecognized,
+      misplaced: [...misplaced, ...judged.misplaced],
+      unfinished: [...unfinished, ...failed],
+      unknown: judged.unknown,
+    }),
+    earlier: earlier.unused,
+    taken: judged.unused,
+  };
+}
+
 /**
  * Remove the releases nothing uses. The report names the `removed` ones with
  * their size, the `kept` ones with their uses, the unused ones that are
@@ -320,46 +380,22 @@ const report = (store, details) => ({
  * what and nothing is removed.
  */
 export function removeUnusedReleases(store, { deleteTree: removeTree = deleteTree, ...options } = {}) {
+  const checked = checkUnused(store, options);
   const lock = lockStore(store);
+  let outcome;
   try {
-    // What an earlier cleanup left counts as its removal, not as this one's.
-    const { misplaced, unfinished } = settle(store, leftovers(store), {
-      removeTree,
-      recover: leave,
-      ...options,
-    });
-    let now;
-    let checked = { intact: new Set(), changed: [] };
-    try {
-      now = survey(store, options);
-      checked = checkUnchanged(now.releases.filter(unused));
-      // The check reads every byte, so a release may have come into use since.
-      if (checked.intact.size > 0) now = survey(store, options);
-    } catch (error) {
-      if (!(error instanceof ReleaseUseUnknownError)) throw error;
-      return report(store, { misplaced, unfinished, unknown: error.what });
-    }
-    const { taken, failed } = takeOut(
-      store,
-      now.releases.filter((release) => unused(release) && checked.intact.has(release.id)),
-    );
-    const settled = settle(store, taken, {
-      removeTree,
-      recover: (release) => putBack(store, release),
-      ...options,
-    });
-    return report(store, {
-      removed: settled.removed,
-      kept: [...now.releases.filter((release) => !unused(release)), ...settled.kept],
-      changed: checked.changed,
-      unrecognized: now.unrecognized,
-      misplaced: [...misplaced, ...settled.misplaced],
-      unfinished: [...unfinished, ...failed, ...settled.unfinished],
-      unknown: settled.unknown,
-    });
+    outcome = takeOutUnused(store, checked, options);
   } finally {
     releaseDureCliMutationLock(lock);
   }
+  // What an earlier cleanup left counts as its removal, not as this one's.
+  const left = deleteAll(outcome.earlier, removeTree);
+  const { removed, unfinished } = deleteAll(outcome.taken, removeTree);
+  return {
+    ...outcome.report,
+    removed,
+    unfinished: [...outcome.report.unfinished, ...left.unfinished, ...unfinished],
+  };
 }
 
 /** Every installed release with its size and uses, changing nothing. */

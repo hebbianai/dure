@@ -461,6 +461,26 @@ describe("removing an installed release", () => {
     expect(left).toEqual([[fixture.current], [fixture.current]]);
   });
 
+  it("holds the installer's lock to look and move, and not to check or delete gigabytes", () => {
+    const fixture = account();
+    const locked = () => existsSync(join(fixture.installRoot, ".mutation-lock"));
+    const held = [];
+    const machineUse = () => {
+      held.push(["read", locked()]);
+      return NOTHING;
+    };
+    const deleteTree = (path) => {
+      held.push(["delete", locked()]);
+      rmSync(path, { recursive: true });
+      return null;
+    };
+
+    removeUnusedReleases(fixture.store, { machineUse, deleteTree });
+
+    // The files are checked between the first read and the second.
+    expect(held).toEqual([["read", false], ["read", true], ["read", true], ["delete", false], ["delete", false]]);
+  });
+
   it("leaves a folder that is no release, a link and a changed release, and names them", () => {
     const fixture = account();
     const versions = join(fixture.installRoot, "versions");

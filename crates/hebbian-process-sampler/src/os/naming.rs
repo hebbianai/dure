@@ -46,6 +46,12 @@ mod imp {
     use std::ffi::c_void;
     use std::io;
     use std::os::unix::ffi::OsStringExt as _;
+    use std::time::Duration;
+
+    /// How often, and how far apart, a process that is starting a program is
+    /// read: a second in all, where it takes a few milliseconds.
+    const STARTING_READS: u32 = 200;
+    const STARTING_PAUSE: Duration = Duration::from_millis(5);
 
     /// What the kernel shows of one process: its program where it is now, its
     /// working folder, and one block that holds the path it was started by,
@@ -53,9 +59,16 @@ mod imp {
     pub(super) fn shown(pid: u32) -> io::Result<Vec<Vec<u8>>> {
         let mut shown = Vec::with_capacity(3);
         shown.extend(program(pid)?);
-        shown.extend(crate::os::process_cwd(pid).map(|path| path.into_os_string().into_vec()));
+        shown.extend(working_folder(pid)?);
         shown.extend(arguments(pid)?);
         Ok(shown)
+    }
+
+    fn working_folder(pid: u32) -> io::Result<Option<Vec<u8>>> {
+        match crate::os::read_process_cwd(pid) {
+            Ok(folder) => Ok(folder.map(|path| path.into_os_string().into_vec())),
+            Err(error) => hidden(pid, "the working folder", error),
+        }
     }
 
     fn program(pid: u32) -> io::Result<Option<Vec<u8>>> {
@@ -75,8 +88,25 @@ mod imp {
         Ok(Some(path))
     }
 
-    /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.
+    /// The block of one process. The kernel answers `EIO` while it starts a
+    /// program, so that one is read again until the new program shows.
     fn arguments(pid: u32) -> io::Result<Option<Vec<u8>>> {
+        for _ in 0..STARTING_READS {
+            match argument_block(pid) {
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => {
+                    std::thread::sleep(STARTING_PAUSE);
+                }
+                Err(error) => return hidden(pid, "the arguments", error),
+                Ok(block) => return Ok(Some(block)),
+            }
+        }
+        Err(io::Error::other(format!(
+            "cannot read the arguments of process {pid}: it is still starting a program"
+        )))
+    }
+
+    /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.
+    fn argument_block(pid: u32) -> io::Result<Vec<u8>> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
         let mut bytes = vec![0_u8; argument_limit()?];
         let mut size = bytes.len();
@@ -93,10 +123,10 @@ mod imp {
             )
         };
         if read != 0 {
-            return hidden(pid, "the arguments", io::Error::last_os_error());
+            return Err(io::Error::last_os_error());
         }
         bytes.truncate(size);
-        Ok(Some(bytes))
+        Ok(bytes)
     }
 
     fn argument_limit() -> io::Result<usize> {
@@ -371,6 +401,29 @@ mod tests {
             naming(&[&release]).get(&release),
             Some(&vec![running.0.id()])
         );
+    }
+
+    /// macOS does not show a process while it starts a program. On a busy
+    /// machine some process always does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_is_starting_a_program_is_read_once_it_started() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        Command::new("/usr/bin/true").status().unwrap();
+                    }
+                });
+            }
+            let read = (0..40).map(|_| processes_naming(&[name("starting")]));
+            let failed = read.filter_map(Result::err).collect::<Vec<_>>();
+            done.store(true, Ordering::Relaxed);
+            assert!(failed.is_empty(), "{failed:?}");
+        });
     }
 
     #[test]

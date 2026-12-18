@@ -78,12 +78,6 @@ struct DureCliInstallFailureReceipt {
     error: CliFailure,
 }
 
-/// What the bundled bootstrap prints: it has no status when it installed.
-#[derive(Deserialize)]
-struct BootstrapReceipt {
-    status: Option<String>,
-}
-
 /// The `error` of a CLI failure receipt.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,28 +153,26 @@ pub(crate) async fn install_dure_cli(app: tauri::AppHandle) -> Result<(), String
         let channel = &instance.channel().name;
         let home = dirs::home_dir()
             .ok_or_else(|| "resolve home for Dure CLI install failed".to_string())?;
-        install_for_channel(channel, &home, &resource_dir).map(drop)
+        install_for_channel(channel, &home, &resource_dir)
     })
     .await
     .map_err(|error| format!("Dure CLI install task failed: {error}"))?
 }
 
-/// Puts the release this app carries in place, and says whether that installed
-/// one, as the first start after an update does.
-pub(crate) fn prepare_startup_channel(channel: &str, resource_dir: &Path) -> Result<bool, String> {
+pub(crate) fn prepare_startup_channel(channel: &str, resource_dir: &Path) -> Result<(), String> {
     if channel != "stable" {
-        return Ok(false);
+        return Ok(());
     }
     let home =
         dirs::home_dir().ok_or_else(|| "resolve home for Dure CLI bootstrap failed".to_string())?;
     install_for_channel(channel, &home, resource_dir)
 }
 
-fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Result<bool, String> {
+fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Result<(), String> {
     // Manual retries use the same verified bundle as startup, even when the
     // installed CLI is missing or predates the current metadata schema.
     let Some(bundle) = commands::startup_bundle(channel, resource_dir) else {
-        return install_channel_cli(channel, home).map(|()| false);
+        return install_channel_cli(channel, home);
     };
     let node = bundle.join("bin/node");
     validate_executable_file(&node, "bundled Dure Node runtime")?;
@@ -196,7 +188,7 @@ fn install_for_channel(channel: &str, home: &Path, resource_dir: &Path) -> Resul
         return Err(format!("Dure CLI bootstrap exited with {}", output.status));
     }
     read_cli_identity(&required_channel_cli(channel, home)?)?;
-    Ok(bootstrap_installed(&output.stdout))
+    Ok(())
 }
 
 fn install_channel_cli(channel: &str, home: &Path) -> Result<(), String> {
@@ -464,14 +456,6 @@ fn install_failure_message(stdout: &[u8]) -> Option<String> {
     Some(receipt.error.message.trim().to_string())
 }
 
-/// Whether the bundled bootstrap installed the release it carries: its receipt
-/// says `current` when that one was in place already. Only a cleanup follows
-/// from it, so one that can't be read says no and fails nothing.
-fn bootstrap_installed(stdout: &[u8]) -> bool {
-    serde_json::from_slice::<BootstrapReceipt>(stdout)
-        .is_ok_and(|receipt| receipt.status.as_deref() != Some("current"))
-}
-
 fn channel_install_root(channel: &str, home: &Path) -> PathBuf {
     let root = home.join(".local").join("share").join("hebbian-ide-cli");
     if channel == "stable" {
@@ -592,19 +576,6 @@ mod tests {
             .filter_map(|(key, value)| Some((key.to_str()?, value.to_str()?)))
             .filter(|(key, _)| matches!(*key, "DURE_HOME" | "DURE_ORCHESTRATION_HOME"))
             .collect()
-    }
-
-    #[test]
-    fn only_a_bootstrap_that_installed_a_release_says_so() {
-        assert!(bootstrap_installed(
-            br#"{"schemaVersion":1,"buildId":"0.2.3+a","retainedAppBackups":[]}"#
-        ));
-        for other in [
-            &br#"{"schemaVersion":1,"status":"current","buildId":"0.2.3+a"}"#[..],
-            b"",
-        ] {
-            assert!(!bootstrap_installed(other));
-        }
     }
 
     #[test]

@@ -118,15 +118,20 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_processes_that_name_a_release_are_answered_by_release() {
         let roots = tempfile::tempdir().unwrap();
         let [own, recorded] = ["own", "recorded"].map(|name| roots.path().join(name));
         let named = format!("0.2.1+{}", std::process::id());
-        let mut running = std::process::Command::new("sleep")
-            .arg("60")
-            .env("ZZ_PATH", format!("/install/versions/{named}/commands"))
+        // By an argument, as macOS hides the environment of its own programs.
+        let mut running = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "read _",
+                &format!("/install/versions/{named}/commands"),
+            ])
+            .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
 
