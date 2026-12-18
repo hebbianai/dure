@@ -24,13 +24,10 @@ const TONE_CLASSES = {
  * (tailwind-merge resolves the conflict), as do per-site color softenings. */
 export function StatusDot({
   tone,
-  pulse,
   className,
   title,
 }: {
   tone: "run" | "warn" | "error" | "done" | "blocked" | "idle" | "muted";
-  /** Transient states (connecting, pending) pulse; settled states stay steady. */
-  pulse?: boolean;
   className?: string;
   title?: string;
 }) {
@@ -41,7 +38,6 @@ export function StatusDot({
         className={cn(
           "size-1.5 shrink-0 rounded-full",
           TONE_CLASSES[tone],
-          pulse && "animate-pulse",
           className,
         )}
       />
