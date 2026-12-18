@@ -65,8 +65,23 @@ pub enum Unreached {
     Untrusted,
     /// Its SSH configuration leads nowhere this hub follows.
     Route,
+    /// It showed another host key than the trusted one. Nobody signed in.
+    OtherHostKey,
+    /// It refused the key the hub signs in with.
+    LoginRefused,
     /// It could not be reached or did not answer, with the transport's code.
     Failed(&'static str),
+}
+
+impl Unreached {
+    /// What became of a connection that failed with the transport's `code`.
+    fn failed(code: &'static str) -> Self {
+        match code {
+            "hmux_ssh_host_key_rejected" => Self::OtherHostKey,
+            "hmux_ssh_authentication_refused" => Self::LoginRefused,
+            code => Self::Failed(code),
+        }
+    }
 }
 
 impl fmt::Display for Unreached {
@@ -89,6 +104,11 @@ impl fmt::Display for Unreached {
                 "The computer trusts no host key for this server yet. Open Dure there and accept it"
             }
             Self::Route => "The computer's SSH config for this server could not be followed",
+            Self::OtherHostKey => {
+                "This server showed another host key than the one the computer trusts. Open Dure \
+                 there to check it"
+            }
+            Self::LoginRefused => "This server refused the computer's SSH key",
             Self::Failed(code) => {
                 return write!(
                     formatter,
@@ -249,7 +269,7 @@ impl RemoteBoxes for OwnBoxes {
             listed => listed,
         };
         let sessions =
-            listed.map_err(|error: CatalogError| Unreached::Failed(error.code()).to_string())?;
+            listed.map_err(|error: CatalogError| Unreached::failed(error.code()).to_string())?;
         Ok(ListedBox::from(
             sessions
                 .iter()
@@ -266,7 +286,7 @@ impl RemoteBoxes for OwnBoxes {
             config
         };
         let ssh = SshExecDialer::open_halves(config)
-            .map_err(|error| Unreached::Failed(error.code()).to_string())?;
+            .map_err(|error| Unreached::failed(error.code()).to_string())?;
         Ok(RemoteGateway {
             reader: Box::new(ssh.reader),
             writer: Box::new(ssh.writer),

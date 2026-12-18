@@ -181,6 +181,28 @@ fn a_reason_names_nothing_of_how_a_box_is_reached() {
     }
 }
 
+/// The two failures a person can do something about have words of their own. They
+/// are told by the transport's codes, so the transport says which those are.
+#[test]
+fn a_failure_the_person_can_mend_is_named() {
+    let rejected = hmux_ssh_transport::SshTransportError::HostKeyRejected {
+        target: "build.test:2222".into(),
+        fingerprint: String::new(),
+        advice: None,
+    };
+    let refused = hmux_ssh_transport::SshTransportError::Authentication { user: "dev".into() };
+    let connect = hmux_ssh_transport::SshTransportError::Connect {
+        target: "build.test:2222".into(),
+        detail: "refused".into(),
+    };
+    let why = [rejected, refused, connect].map(|error| Unreached::failed(error.code()));
+    let failed = Unreached::Failed("hmux_ssh_unreachable");
+    assert_eq!(
+        why,
+        [Unreached::OtherHostKey, Unreached::LoginRefused, failed]
+    );
+}
+
 struct Told(Option<BoxAccess>);
 
 impl KnownBoxes for Told {
