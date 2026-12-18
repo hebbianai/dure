@@ -84,6 +84,9 @@ pub(super) trait PhoneHost: Send + Sync {
     fn push_service_in_use(
         &self,
     ) -> impl Future<Output = Result<Option<ServiceInUse>, String>> + Send;
+    /// Whether phones can reach it now: it ends a moment after its last phone,
+    /// and pairing one turns it on (#2485).
+    fn is_on(&self) -> impl Future<Output = Result<bool, String>> + Send;
 }
 
 /// What a hub lets one phone in with.
@@ -321,6 +324,11 @@ pub(super) async fn push_service_in_use(
     route: Route,
 ) -> Result<Option<ServiceInUse>, String> {
     on_route!(hubs, route, |host| PhoneHost::push_service_in_use(host).await)
+}
+
+/// Whether the phone connection is on, for Settings.
+pub(super) async fn connection_on(hubs: &impl Hubs, route: Route) -> Result<bool, String> {
+    on_route!(hubs, route, |host| PhoneHost::is_on(host).await)
 }
 
 /// Send one agent's alert to the phones, but those that have it from the Host
@@ -661,6 +669,10 @@ impl<R: PhoneHubRequests> PhoneHost for BackendHub<R> {
             .await
             .map(|status| status.push_service)
             .map_err(|error| error.to_string())
+    }
+
+    async fn is_on(&self) -> Result<bool, String> {
+        self.relay().await.map(|relay| relay.running)
     }
 }
 

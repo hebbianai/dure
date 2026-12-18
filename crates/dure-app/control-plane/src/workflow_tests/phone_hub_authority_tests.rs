@@ -1,7 +1,7 @@
 //! The backend's phone hub goes with the mutation authority, not with the
 //! backend's process (#1750).
 use super::*;
-use crate::phone_hub::test_support::{relay, turn_on, wait_registered};
+use crate::phone_hub::test_support::{Phone, relay, turn_on, wait_registered};
 use std::time::Duration;
 
 /// Whether `state`'s backend hosts the phone hub now.
@@ -35,6 +35,7 @@ async fn a_replaced_backend_still_holding_the_hub_lock_lets_the_current_one_host
     })
     .await;
     let registered = turn_on(&replaced.phone_hub, &relay()).await;
+    Phone::pair(&replaced.phone_hub).await;
 
     // The replacement's descriptor becomes the canonical one, while the
     // backend it replaced goes on running.

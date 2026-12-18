@@ -317,6 +317,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.connection.backendUnsupported": "Phone connection is off because the running Dure backend does not support it.",
 	"settings.mobile.connection.handoverFailed": "Phones still connect through this app. Moving the connection to the Dure backend didn’t finish.",
 	"settings.mobile.connection.actionFailed": "That didn’t work.",
+	"settings.mobile.connectionOff": "Phone connection is off. It turns on when you pair a phone, and off again when you remove the last one.",
 	"settings.mobile.pushService.custom": "Phone alerts go through a custom service at {origin}. It receives the alert tokens of every phone paired with this computer.",
 	"settings.mobile.pushService.unusable": "Phone alerts are off: {file} can’t be used. Fix it or remove it to use Dure’s service.",
 	"settings.mobile.connection.turnOnHere": "Turn on here",
