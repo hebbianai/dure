@@ -11,9 +11,9 @@ use super::accepted::{DureKeys, Said};
 use super::known_hosts;
 use super::SshOptions;
 use hmux_ssh_transport::{
-    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, OpenSsh,
-    Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess, SavedAlias, SavedHost,
-    ShownKey, SshEndpoint, SshTransportError, Untrusted,
+    ask_for_known_types_first, filed_in, Destination, HostKey, KnownHost, LearnedRoute, Located,
+    NotLocated, OpenSsh, Presentation, ProxyRoute, RejectedKey, RouteChange, RouteProcess,
+    SavedAlias, SavedHost, ShownKey, SshEndpoint, SshTransportError, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
@@ -69,15 +69,6 @@ pub(crate) struct Local {
     pub(crate) dure_keys: Option<DureKeys>,
 }
 
-/// Where a Host goes now.
-pub(super) struct Located {
-    pub(super) destination: Destination,
-    pub(super) known_host: KnownHost,
-    /// The keys that tell the machine the Host was saved with, where its alias
-    /// leads to another address of that.
-    pub(super) same_machine: Option<Vec<String>>,
-}
-
 impl Local {
     pub(crate) fn of_user() -> Self {
         Self::with(OpenSsh::of_user(), DureKeys::of_user())
@@ -92,10 +83,8 @@ impl Local {
         Self { openssh, dure_keys }
     }
 
-    /// Where a Host goes, and where OpenSSH trusts its key. An alias that
-    /// leads to another machine than the Host was saved with is refused until
-    /// the person has seen that: agents run on the saved one, and login files
-    /// are copied to the one that is reached.
+    /// Where a Host goes, and where OpenSSH trusts its key
+    /// ([`OpenSsh::locate_saved_machine`]), or the refusal as the app words it.
     pub(super) fn locate(
         &self,
         saved: SavedHost<'_>,
@@ -111,49 +100,14 @@ impl Local {
         ssh_config_alias: Option<&str>,
         limit: Duration,
     ) -> Result<Located, String> {
-        let (destination, known_host) = self
-            .openssh
-            .locate(saved, ssh_config_alias, limit.min(CONNECT_TIMEOUT))
-            .map_err(|error| error.to_string())?;
-        let mut same_machine = None;
-        if let Some(alias) = ssh_config_alias.filter(|_| !destination.is_where_saved(saved)) {
-            let keys = self.keys_of_saved_machine(saved, alias, &destination, &known_host)?;
-            if keys.is_empty() {
-                return Err(destination.moved(alias, saved).to_string());
-            }
-            same_machine = Some(keys);
-        }
-        Ok(Located {
-            destination,
-            known_host,
-            same_machine,
-        })
-    }
-
-    /// The keys trusted for `now` that tell the machine the Host was saved
-    /// with: the one it presented there, or, before it did, those filed under
-    /// the name it was saved with, in the known_hosts files it was saved with.
-    /// What the configuration says is not enough, also not a `HostKeyAlias`.
-    /// Fails for a machine whose key is not trusted at all, with the way to
-    /// enrol it.
-    fn keys_of_saved_machine(
-        &self,
-        saved: SavedHost<'_>,
-        alias: &str,
-        destination: &Destination,
-        now: &KnownHost,
-    ) -> Result<Vec<String>, String> {
-        let mut keys = known_hosts::fingerprints(now)?;
-        let saved_keys = match saved.place(alias).presented() {
-            Some(key) => vec![key],
-            None if destination.reads_saved_known_hosts(saved) => {
-                known_hosts::keys_of_one_machine(&saved.name(), now)
-            }
-            // Keys in other files say nothing about the saved machine.
-            None => Vec::new(),
-        };
-        keys.retain(|key| saved_keys.contains(key));
-        Ok(keys)
+        self.openssh
+            .locate_saved_machine(saved, ssh_config_alias, limit.min(CONNECT_TIMEOUT))
+            .map_err(|failure| match failure {
+                NotLocated::Route(error) => error.to_string(),
+                NotLocated::Untrusted { known_host, why } => {
+                    known_hosts::refusal(&known_host, false, &why)
+                }
+            })
     }
 
     /// The first jump host on the way to `destination` that `ssh` would not
@@ -176,10 +130,9 @@ impl Local {
             return Err(format!("{refusal}{}", self.jump_host_note(&jump_host)));
         }
         self.retire_superseded(&located.known_host);
-        let pins = match &located.same_machine {
-            Some(keys) => keys.clone(),
-            None => known_hosts::fingerprints(&located.known_host)?,
-        };
+        let pins = located
+            .pins()
+            .map_err(|why| known_hosts::refusal(&located.known_host, false, &why))?;
         // Once trusted for the name, a key that goes from there is never
         // replaced by a fingerprint from the command line.
         self.remember(&located.known_host.entry, Said::Trusted(&pins));

@@ -41,6 +41,7 @@
 
 mod digest;
 mod known_host;
+mod located;
 mod presented;
 mod process;
 #[cfg(unix)]
@@ -64,6 +65,7 @@ use std::time::{Duration, Instant};
 pub use digest::RouteDigest;
 pub(crate) use known_host::name_of;
 pub use known_host::{ConnectCommand, KnownHost, OnFile, OtherHostKey};
+pub use located::{Located, NotLocated};
 pub use presented::{LearnedRoute, Place, Presentation, tell_learned_routes_to};
 
 #[cfg(unix)]
@@ -76,8 +78,7 @@ pub use resolve::{JumpHost, PrintedConfig};
 #[cfg(unix)]
 pub use stdio::{Joined, Joint, Stopper};
 pub use trusted::{
-    HostKey, Untrusted, forget_known_host_lookups, keys_of_one_machine, trusted_fingerprints,
-    trusted_keys, types_of,
+    HostKey, Untrusted, forget_known_host_lookups, trusted_fingerprints, trusted_keys, types_of,
 };
 pub use trusted::{filed_in, superseded_in_dure};
 #[cfg(not(unix))]

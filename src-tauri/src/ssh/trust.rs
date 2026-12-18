@@ -28,12 +28,12 @@ use super::known_hosts;
 use super::refusal::{rejected, HostRefusal};
 use super::route::{
     asked_key_types, known_algorithm, open_stream, open_stream_for_type, saved_alias, saved_host,
-    Local, Located,
+    Local,
 };
 use super::SESSION_TIMEOUT_MS;
 use hmux_ssh_transport::{
-    superseded_in_dure, trusted_keys, HostKey, KnownHost, RejectedKey, RouteProcess, SavedHost,
-    ShownKey, SshEndpoint, Untrusted,
+    superseded_in_dure, trusted_keys, HostKey, KnownHost, Located, RejectedKey, RouteProcess,
+    SavedHost, ShownKey, SshEndpoint, Untrusted,
 };
 use serde::{Deserialize, Serialize};
 use ssh2::Session;
