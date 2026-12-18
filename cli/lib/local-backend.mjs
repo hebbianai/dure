@@ -16,7 +16,6 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import {
   basename,
   dirname,
@@ -31,9 +30,9 @@ import {
   BACKEND_PROFILES_SCHEMA_VERSION,
   MAX_BACKEND_PROFILES_READ_BYTES,
   BackendProfileError,
+  appHome,
   loadBackendProfiles,
   parseBackendProfiles,
-  resolveBackendProfilesPath,
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
@@ -136,15 +135,6 @@ function managedLocalSocketPath(root, socketPath, generation) {
 
 function fail(code, options) {
   throw new LocalBackendError(code, options);
-}
-
-export function appHome(environment = process.env) {
-  return dirname(
-    resolveBackendProfilesPath({
-      environment,
-      homeDirectory: environment.HOME || homedir(),
-    }),
-  );
 }
 
 /** The local hub's durable root: <DURE_HOME>/backend. */

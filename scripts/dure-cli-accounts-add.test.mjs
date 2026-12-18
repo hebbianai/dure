@@ -314,8 +314,8 @@ test("a backend that predates add says to update it or register a login signed i
   };
   assert.equal(await runAccountsCommand(["add", "codex", "--name", "work", "--backend", "vm"], f.options), false);
   assert.deepEqual(f.requests, []);
-  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, or sign in " +
-    "there and register the folder with dure accounts register (see dure accounts help)."]);
+  assert.deepEqual(f.errors, ["Backend vm predates dure accounts add. Update Dure on that host, then run " +
+    "`dure backend activate` there. Or sign in on that host and register the folder with dure accounts register (see dure accounts help)."]);
 
   // A backend its profile says signs in, but that no longer does.
   const live = fixture(backend({ start: [new BackendTransportError("backend_transport_capability_missing",

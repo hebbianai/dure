@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { backendTransportErrorReport, performBackendProfileRequest } from "./backend-transport.mjs";
+import { backendRequestErrorReport } from "./backend-request-failure.mjs";
+import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runEnvironmentDoctor } from "./environment-recipe-doctor.mjs";
 
 const ENVIRONMENT_HELP = `dure environment — provision worktree compute from a repository recipe (Beta)
@@ -103,7 +104,7 @@ export async function runEnvironmentCommand(args, {
     output(JSON.stringify({ ...(await invoke(command.body)), ...retry }));
     return true;
   } catch (error) {
-    output(JSON.stringify({ ...backendTransportErrorReport(error), ...retry }));
+    output(JSON.stringify({ ...backendRequestErrorReport(error), ...retry }));
     return false;
   }
 }

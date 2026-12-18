@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
+import { backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
 import { sendTrackedChatInput } from "./chat-input-tracking.mjs";
@@ -66,8 +67,9 @@ async function namedAgent(target, scope, environment, retry) {
   const { run, agent, error } = resolved;
   if (error?.code === "run_not_found" || CAPABILITY_MISSING.has(error?.code)) {
     if (isDureDomainIdV1(target)) return null;
-    throw new SendFailure("dure_send_target_not_found",
-      `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
+    throw new SendFailure("dure_send_target_not_found", isBackendRequestError(error)
+      ? `${backendRequestFailure(error).message}. Nothing was sent.`
+      : `${error.message ?? `The backend cannot find ${target} (${error.code}).`} Nothing was sent.`);
   }
   if (error?.code === "run_selector_ambiguous") throw ambiguousSendTarget(error);
   if (error) throw unreadable(target, error);
