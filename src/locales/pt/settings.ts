@@ -135,7 +135,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.hostKey": "Não foi possível chegar ao servidor por {jumpHost}: a chave de host não corresponde à que este computador considera confiável. Pergunte a quem o administra se a chave foi trocada.",
 	"settings.backends.next.jumpHost.signIn": "Não foi possível chegar ao servidor por {jumpHost}: ele recusou o login. Confira o usuário e a chave que sua configuração de SSH usa para ele.",
 	"settings.backends.next.jumpHost.other": "Não foi possível chegar ao servidor por {jumpHost}. O aplicativo verifica de novo em alguns minutos.",
-	"settings.backends.next.jumpHost.unclear": "Não foi possível chegar ao servidor pelos hosts de salto da sua configuração de SSH. O Dure não consegue saber qual deles interrompeu a conexão. O aplicativo verifica de novo em alguns minutos.",
+	"settings.backends.next.jumpHost.unclear": "Não foi possível chegar ao servidor pelos hosts de salto da sua configuração de SSH. O Dure não consegue saber se um deles ou o próprio servidor interrompeu a conexão. O aplicativo verifica de novo em alguns minutos.",
 	"settings.backends.next.replaced": "Um backend novo roda no host dele agora, por exemplo depois de uma atualização feita de outro computador. Fixe-o de novo para usá-lo aqui.",
 	"settings.backends.next.notPinned": "O Dure não confia mais em nenhuma chave deste servidor, então este backend não se conecta. Aceite a chave do servidor no host dele e depois fixe o backend de novo.",
 	"settings.backends.updatedElsewhere": "Atualizado em outro lugar para {version} · {when}",

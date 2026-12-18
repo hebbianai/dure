@@ -962,9 +962,9 @@ another account, is refused with `backend_transport_ssh_route_refused`, and an
 Hmux too old to follow routes with `backend_transport_ssh_route_unsupported`.
 A route that stops on the way fails with `backend_transport_ssh_route_failed`
 and names the jump host it didn't get past, as the SSH config writes it, and
-why (`details.jumpHost`, with a `failure` of `refused`, `timedOut`, `notFound`,
-`hostKey`, `signIn` or `other`). Where nothing proves which one it was, it says
-so and names none.
+why (`error.jumpHost` in `--json`, with a `failure` of `refused`, `timedOut`,
+`notFound`, `hostKey`, `signIn` or `other`). Where nothing proves whether a jump
+host or the server stopped it, it says so and names none.
 A profile added before this follows nothing until `profiles add` runs again
 with the same ID and `--host`. A failed connection names the saved
 `user@host:port`, the alias it follows and how ssh exited. `dure attach` takes

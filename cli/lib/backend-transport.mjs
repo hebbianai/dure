@@ -877,6 +877,7 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)
         ? { disposition: typed.details.disposition }

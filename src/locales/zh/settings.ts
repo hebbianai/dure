@@ -135,7 +135,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.hostKey": "无法通过跳板机 {jumpHost} 连接到服务器：它的主机密钥与这台计算机信任的不一致。请向管理员确认密钥是否已更换。",
 	"settings.backends.next.jumpHost.signIn": "无法通过跳板机 {jumpHost} 连接到服务器：它拒绝了登录。请检查 SSH 配置中用于它的用户和密钥。",
 	"settings.backends.next.jumpHost.other": "无法通过跳板机 {jumpHost} 连接到服务器。应用几分钟后会再次检查。",
-	"settings.backends.next.jumpHost.unclear": "无法通过 SSH 配置中的跳板机连接到服务器。Dure 无法判断连接是在哪一台中断的。应用几分钟后会再次检查。",
+	"settings.backends.next.jumpHost.unclear": "无法通过 SSH 配置中的跳板机连接到服务器。Dure 无法判断连接是在某台跳板机还是在服务器处中断的。应用几分钟后会再次检查。",
 	"settings.backends.next.replaced": "它的主机上现在运行着新的后端，例如在另一台计算机上更新之后。要在这里使用，请重新固定。",
 	"settings.backends.next.notPinned": "Dure 不再信任这台服务器的密钥，因此不会连接这个后端。请在它的主机上接受服务器的密钥，然后重新固定后端。",
 	"settings.backends.updatedElsewhere": "已在别处更新到 {version} · {when}",

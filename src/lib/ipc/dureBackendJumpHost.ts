@@ -1,6 +1,6 @@
-// The jump host that stopped a backend profile's route (#2458), as the route
-// command reports it (`hmux ssh-route-stdio`) and the transport passes it on
-// in an error's details. A transport or an Hmux that predates it names none,
+// Where a backend profile's route through jump hosts stopped (#2458), as the
+// route command reports it (`hmux ssh-route-stdio`) and the transport passes it on
+// in an error's details. A transport or an Hmux that predates it says nothing,
 // and the backend then reads only as out of reach.
 
 import { asRecord } from "@/lib/payloadGuards";
@@ -17,7 +17,8 @@ const JUMP_HOST_FAILURES = [
 	"other",
 ] as const;
 
-/** `unclear`: one of them stopped it, and nothing proves which. */
+/** `unclear`: it stopped on the way, and nothing proves whether at a jump host
+ * or at the server. */
 export type FailedJumpHost =
 	| {
 			/** As the person's SSH config writes it. */
@@ -48,8 +49,8 @@ export function parseFailedJumpHost(value: unknown): FailedJumpHost | undefined 
 	};
 }
 
-/** The route's code where no jump host could be named. */
-const UNCLEAR_ROUTE_CODE = "hmux_ssh_jump_host_unclear";
+/** The route's code where no machine could be named. */
+const UNCLEAR_ROUTE_CODE = "hmux_ssh_route_unclear";
 
 /** The jump host a transport error's `details` tell of, if any. */
 export function failedJumpHostIn(

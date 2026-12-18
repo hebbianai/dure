@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 
 const HMUX: &str = env!("CARGO_BIN_EXE_hmux");
 const CONNECT_TIMEOUT_MS: u64 = 10_000;
-/// For a hop that never answers. Every other hop has answered well before.
-const SILENT_TIMEOUT_MS: u64 = 3_000;
+/// For a hop that never answers: long enough for a slow machine to resolve the
+/// route and log in to the hop before it, and still wait for this one fairly.
+const SILENT_TIMEOUT_MS: u64 = 6_000;
 
 fn shared() -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -328,11 +329,11 @@ fn a_hop_on_a_shared_connection_is_not_blamed_for_the_next_one() {
     );
     let (_, report) = lab.run("shared-then-closed", "127.0.0.1");
     let report = report.expect("a refusal is reported");
-    assert_eq!(report["code"], "hmux_ssh_jump_host_unclear");
+    assert_eq!(report["code"], "hmux_ssh_route_unclear");
     assert!(report.get("jumpHost").is_none(), "{report}");
     let message = report["message"].as_str().unwrap();
     assert!(
-        message.contains("ProxyJump shared,closed") && message.contains("which one can't be told"),
+        message.contains("ProxyJump shared,closed") && message.contains("it can't be told"),
         "{message}"
     );
     drop(shared);
@@ -356,6 +357,17 @@ fn a_hop_behind_another_rides_on_the_connection_the_person_has_open() {
         assert_eq!(lab.await_logins(opened + count + 1), opened + count + 1);
     }
     drop(shared);
+}
+
+/// A jump host reached by a `ProxyCommand` of its own, which goes through a
+/// machine that refuses: the jump host was never reached.
+#[test]
+fn a_hop_behind_its_own_command_is_not_blamed_for_what_is_in_front_of_it() {
+    let lab = RouteLab::start();
+    let (_, report) = lab.run("behind-command", "127.0.0.1");
+    let report = report.expect("a refusal is reported");
+    assert_eq!(report["code"], "hmux_ssh_route_unclear");
+    assert!(report.get("jumpHost").is_none(), "{report}");
 }
 
 #[test]

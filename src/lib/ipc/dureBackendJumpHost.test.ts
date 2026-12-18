@@ -38,7 +38,7 @@ describe("failedJumpHostIn", () => {
 		expect(
 			failedJumpHostIn({ routeCode: "hmux_ssh_jump_host_failed", jumpHost }),
 		).toEqual(jumpHost);
-		const unclear = failedJumpHostIn({ routeCode: "hmux_ssh_jump_host_unclear" });
+		const unclear = failedJumpHostIn({ routeCode: "hmux_ssh_route_unclear" });
 		expect(unclear).toEqual({ failure: "unclear" });
 		// Another window gets it the same way.
 		expect(parseFailedJumpHost(unclear)).toEqual(unclear);

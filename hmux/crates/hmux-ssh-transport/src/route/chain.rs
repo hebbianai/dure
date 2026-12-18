@@ -9,8 +9,9 @@
 //! profile, ahead of whatever route the person's configuration gives that hop,
 //! as `-J` is. Only `-J` gives OpenSSH's `%j` and `%C` tokens the hop before, so
 //! what they make of a hop's options is resolved with it and kept in the
-//! profile too. An `IdentityFile` or a `CertificateFile` with one of them is the
-//! exception: `ssh -G` does not say what it becomes.
+//! profile too. What `ssh -G` does not resolve is the exception: an
+//! `IdentityFile`, a `CertificateFile` or a `KnownHostsCommand` with one of
+//! them, and a `Match exec` whose command tests one.
 //!
 //! A hop can take a route of its own: where `b` is the only hop listed and the
 //! configuration sends `b` through `a`, the chain is `a,b` too. Only the first
@@ -223,6 +224,8 @@ mod tests {
     #[test]
     fn reaches_each_hop_through_the_one_before_it() {
         let profile = Profile::write(&OpenSsh::new("ssh", "/nonexistent/config")).unwrap();
+        let parsed = JumpHost::list("first,ssh://ops@second:2200").unwrap();
+        assert_eq!(parsed[1].destination, "ssh://ops@second:2200");
         let mut hops = JumpHost::list("first,ops@second,[fd00::1]:2200").unwrap();
         hops[1].tied_options = vec!["ControlPath \"/cm-5b9a\"".into()];
         let endpoint = SshEndpoint {

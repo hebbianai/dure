@@ -46,9 +46,9 @@ pub enum SshTransportError {
     JumpHostUntrusted { name: String, reason: String },
     /// The route started, and did not get past one of its jump hosts.
     JumpHostFailed(FailedJumpHost),
-    /// The route to `target` did not get past one of its jump hosts, and
-    /// nothing proves which.
-    JumpHostUnclear { target: String },
+    /// The route to `target` stopped on the way, and nothing proves whether at
+    /// one of its jump hosts or at the server itself.
+    RouteUnclear { target: String },
     /// The host presented a key that was not pinned. Reported with the host
     /// and the fingerprint it actually offered, because the legitimate reason
     /// to see this — a rebuilt box — is only actionable if you can see what to
@@ -114,8 +114,9 @@ pub enum JumpHostFailure {
     Other,
 }
 
-/// What is said where a route stopped at a jump host and nothing proves which.
-pub(crate) const UNCLEAR: &str = "it stopped at one of the jump hosts, and which one can't be told";
+/// What is said where a route stopped and nothing proves at which machine.
+pub(crate) const UNCLEAR: &str =
+    "it stopped on the way, and it can't be told at which jump host, or whether at the server";
 
 impl fmt::Display for FailedJumpHost {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -221,7 +222,7 @@ impl fmt::Display for SshTransportError {
             }
             Self::JumpHostUntrusted { reason, .. } => formatter.write_str(reason),
             Self::JumpHostFailed(jump_host) => jump_host.fmt(formatter),
-            Self::JumpHostUnclear { target } => {
+            Self::RouteUnclear { target } => {
                 write!(formatter, "could not reach {target} over SSH: {UNCLEAR}")
             }
             Self::HostKeyRejected {
@@ -326,7 +327,7 @@ impl SshTransportError {
             Self::AliasRerouted { .. } => "hmux_ssh_alias_rerouted",
             Self::JumpHostUntrusted { .. } => "hmux_ssh_jump_host_untrusted",
             Self::JumpHostFailed(_) => "hmux_ssh_jump_host_failed",
-            Self::JumpHostUnclear { .. } => "hmux_ssh_jump_host_unclear",
+            Self::RouteUnclear { .. } => "hmux_ssh_route_unclear",
             Self::HostKeyRejected { .. } => "hmux_ssh_host_key_rejected",
             Self::PrivateKey { .. } => "hmux_ssh_key_unusable",
             Self::Agent { .. } => "hmux_ssh_agent_unavailable",

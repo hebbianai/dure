@@ -284,7 +284,7 @@ describe("BackendsPage", () => {
 			"Couldn't reach the server through ops@bastion-2. The app asks again",
 		);
 		expect(row("unclear")?.textContent).toContain(
-			"Dure can't tell which one stopped the connection.",
+			"Dure can't tell whether one of them or the server itself stopped the connection.",
 		);
 	});
 

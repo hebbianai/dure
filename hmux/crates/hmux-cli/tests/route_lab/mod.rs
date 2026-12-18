@@ -192,6 +192,17 @@ impl RouteLab {
                 &format!("ProxyJump jump\n{share}"),
             ),
             endpoint("nested-shared", "127.0.0.1", "ProxyJump shared-inner"),
+            hop_at(
+                "commanded-hop",
+                self.lab.port,
+                "jump-trust",
+                "client_key",
+                &format!(
+                    "ProxyCommand ssh -F \"{}\" -W %h:%p closed",
+                    self.home.join(".ssh/config").display()
+                ),
+            ),
+            endpoint("behind-command", "127.0.0.1", "ProxyJump commanded-hop"),
             endpoint("listed-shared", "127.0.0.1", "ProxyJump jump,shared-inner"),
             endpoint("shared-then-silent", "127.0.0.1", "ProxyJump shared,silent"),
             endpoint("shared-then-closed", "127.0.0.1", "ProxyJump shared,closed"),

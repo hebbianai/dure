@@ -135,7 +135,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.hostKey": "점프 호스트 {jumpHost}에서 막혀 서버에 연결하지 못했습니다. 호스트 키가 이 컴퓨터가 신뢰하는 키와 다릅니다. 서버 관리자에게 키를 바꿨는지 확인하세요.",
 	"settings.backends.next.jumpHost.signIn": "점프 호스트 {jumpHost}에서 막혀 서버에 연결하지 못했습니다. 로그인이 거부됐습니다. SSH 설정에서 이 호스트에 쓰는 사용자와 키를 확인하세요.",
 	"settings.backends.next.jumpHost.other": "점프 호스트 {jumpHost}에서 막혀 서버에 연결하지 못했습니다. 몇 분 뒤 다시 확인합니다.",
-	"settings.backends.next.jumpHost.unclear": "SSH 설정의 점프 호스트를 거쳐 서버에 연결하지 못했습니다. 어느 점프 호스트에서 막혔는지 알 수 없고, 몇 분 뒤 다시 확인합니다.",
+	"settings.backends.next.jumpHost.unclear": "SSH 설정의 점프 호스트를 거쳐 서버에 연결하지 못했습니다. 점프 호스트와 서버 중 어디에서 막혔는지 알 수 없고, 몇 분 뒤 다시 확인합니다.",
 	"settings.backends.next.replaced": "이제 그 호스트에서 새 백엔드가 실행 중입니다. 다른 컴퓨터에서 업데이트한 경우가 그렇습니다. 여기서 쓰려면 다시 고정하세요.",
 	"settings.backends.next.notPinned": "Dure가 이 서버의 키를 더 이상 신뢰하지 않아 이 백엔드에 연결하지 않습니다. 호스트에서 서버의 키를 수락한 뒤 백엔드를 다시 고정하세요.",
 	"settings.backends.updatedElsewhere": "다른 곳에서 {version} 버전으로 업데이트됨 · {when}",

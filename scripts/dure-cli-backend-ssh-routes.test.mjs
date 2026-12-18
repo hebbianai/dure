@@ -23,7 +23,10 @@ import {
   routeProxyCommand,
   routeRefusalCode,
 } from "../cli/lib/backend-ssh-route-command.mjs";
-import { performBackendProfileRequest } from "../cli/lib/backend-transport.mjs";
+import {
+  backendTransportErrorReport,
+  performBackendProfileRequest,
+} from "../cli/lib/backend-transport.mjs";
 import { sshBackendProfile } from "./lib/dure-cli-ssh-fixture.mjs";
 
 // The cases the app's reader (crates/dure-app/backend-client ssh_route.rs) is
@@ -153,16 +156,18 @@ describe("the route command a profile that follows an alias runs", () => {
 
   it("reads the shared reported jump hosts as the app does", () => {
     for (const { name, jumpHost, read } of routeCommands.reportedJumpHosts) {
-      const report = join(createRoot(), "route-report.json");
+      const path = join(createRoot(), "route-report.json");
       const message = "the jump host did not answer";
       writeFileSync(
-        report,
+        path,
         JSON.stringify({ schemaVersion: 1, code: "hmux_ssh_jump_host_failed", message, jumpHost }),
         { mode: 0o600 },
       );
-      const refusal = readRouteRefusal(report);
+      const refusal = readRouteRefusal(path);
       expect(refusal.details.jumpHost ?? null, name).toEqual(read);
       expect(refusal.message, name).toContain(message);
+      const report = backendTransportErrorReport(refusal);
+      expect(report.error.jumpHost ?? null, name).toEqual(read);
     }
   });
 

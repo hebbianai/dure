@@ -135,7 +135,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.hostKey": "踏み台ホスト {jumpHost} を経由してサーバーに接続できませんでした。ホストキーが、このコンピューターが信頼しているものと一致しません。キーを変更したかどうか、管理者に確認してください。",
 	"settings.backends.next.jumpHost.signIn": "踏み台ホスト {jumpHost} を経由してサーバーに接続できませんでした。ログインが拒否されました。SSH 設定でこのホストに使うユーザーとキーを確認してください。",
 	"settings.backends.next.jumpHost.other": "踏み台ホスト {jumpHost} を経由してサーバーに接続できませんでした。数分後にもう一度確認します。",
-	"settings.backends.next.jumpHost.unclear": "SSH 設定の踏み台ホストを経由してサーバーに接続できませんでした。どの踏み台ホストで止まったかは特定できません。数分後にもう一度確認します。",
+	"settings.backends.next.jumpHost.unclear": "SSH 設定の踏み台ホストを経由してサーバーに接続できませんでした。踏み台ホストとサーバーのどちらで止まったかは特定できません。数分後にもう一度確認します。",
 	"settings.backends.next.replaced": "ホストでは新しいバックエンドが動いています。たとえば別のコンピューターから更新した場合です。ここで使うには固定し直してください。",
 	"settings.backends.next.notPinned": "Dure はこのサーバーの鍵をもう信頼していないため、このバックエンドには接続しません。ホストでサーバーの鍵を受け入れてから、バックエンドを固定し直してください。",
 	"settings.backends.updatedElsewhere": "別の場所で {version} に更新 · {when}",

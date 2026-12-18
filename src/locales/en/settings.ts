@@ -138,7 +138,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.next.jumpHost.hostKey": "Couldn't reach the server through {jumpHost}: its host key doesn't match the one this computer trusts. Ask whoever runs it whether the key was changed.",
 	"settings.backends.next.jumpHost.signIn": "Couldn't reach the server through {jumpHost}: it refused the sign-in. Check the user and key your SSH config uses for it.",
 	"settings.backends.next.jumpHost.other": "Couldn't reach the server through {jumpHost}. The app asks again in a few minutes.",
-	"settings.backends.next.jumpHost.unclear": "Couldn't reach the server through the jump hosts in your SSH config. Dure can't tell which one stopped the connection. The app asks again in a few minutes.",
+	"settings.backends.next.jumpHost.unclear": "Couldn't reach the server through the jump hosts in your SSH config. Dure can't tell whether one of them or the server itself stopped the connection. The app asks again in a few minutes.",
 	"settings.backends.next.replaced": "A new backend runs on its host now, for example after an update from another computer. Pin it again to use it here.",
 	"settings.backends.next.notPinned": "Dure no longer trusts a key for this server, so this backend won't connect. Accept the server's key on its Host, then pin the backend again.",
 	"settings.backends.updatedElsewhere": "Updated elsewhere to {version} · {when}",

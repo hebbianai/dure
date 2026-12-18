@@ -31,7 +31,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -369,6 +369,7 @@ struct Running {
     /// Where each jump host's `ssh` logs, first to last; none for a
     /// `ProxyCommand`.
     hops: Vec<HopLog>,
+    started: SystemTime,
 }
 
 /// A started proxy, until it is ended.
@@ -410,17 +411,18 @@ impl RouteProcess {
     /// what stopped it at the server. The hops' logs go with the proxy, so
     /// this is asked while it is kept.
     pub(crate) fn never_reached(&self, target: String, waiting: bool) -> SshTransportError {
-        if self.0.hops.is_empty() {
-            return nothing_came(target, waiting);
+        let stopped = self.stopped(waiting);
+        match (stopped.why(), stopped) {
+            (_, Stopped::JumpHost(jump_host)) => SshTransportError::JumpHostFailed(jump_host),
+            (_, Stopped::Unclear) => SshTransportError::RouteUnclear { target },
+            (Some(detail), _) => SshTransportError::Connect { target, detail },
+            (None, _) => nothing_came(target, waiting),
         }
-        match hop_log::stopped(&self.0.hops, waiting) {
-            Stopped::JumpHost(jump_host) => SshTransportError::JumpHostFailed(jump_host),
-            Stopped::Unclear => SshTransportError::JumpHostUnclear { target },
-            stopped @ Stopped::Server(_) => SshTransportError::Connect {
-                target,
-                detail: stopped.to_string(),
-            },
-        }
+    }
+
+    /// Where the route stopped. One without jump hosts has none to stop at.
+    fn stopped(&self, waiting: bool) -> Stopped {
+        hop_log::stopped(&self.0.hops, waiting.then_some(self.0.started))
     }
 
     /// `failure`, with the jump host the route did not get past, or what a
@@ -434,18 +436,16 @@ impl RouteProcess {
         let why = if self.0.hops.is_empty() {
             self.last_words()
         } else {
-            let waiting = !self.0.stderr_reader.is_finished();
-            hop_log::stopped(&self.0.hops, waiting).to_string()
+            self.stopped(!self.0.stderr_reader.is_finished()).why()
         };
-        if why.is_empty() {
-            failure.to_string()
-        } else {
-            format!("{failure} ({}: {why})", self.0.description)
+        match why {
+            Some(why) => format!("{failure} ({}: {why})", self.0.description),
+            None => failure.to_string(),
         }
     }
 
     /// The last three lines the proxy wrote to its standard error.
-    fn last_words(&self) -> String {
+    fn last_words(&self) -> Option<String> {
         let stderr = self.0.stderr.lock().unwrap_or_else(PoisonError::into_inner);
         let said = String::from_utf8_lossy(&stderr);
         let lines: Vec<&str> = said
@@ -453,16 +453,21 @@ impl RouteProcess {
             .map(str::trim)
             .filter(|line| !line.is_empty())
             .collect();
-        lines[lines.len().saturating_sub(3)..].join(" ")
+        (!lines.is_empty()).then(|| lines[lines.len().saturating_sub(3)..].join(" "))
     }
 }
 
 /// The error of a route that brought nothing from the server at `target` by
 /// the time it was `waiting` for, or ended first.
 pub(super) fn nothing_came(target: String, waiting: bool) -> SshTransportError {
+    let detail = if waiting {
+        "the server did not answer in time"
+    } else {
+        "the route closed before the server answered"
+    };
     SshTransportError::Connect {
         target,
-        detail: Stopped::at_the_server(waiting).to_string(),
+        detail: detail.to_string(),
     }
 }
 
@@ -515,6 +520,7 @@ fn spawn(
         .stdin(Stdio::from(OwnedFd::from(theirs.try_clone()?)))
         .stdout(Stdio::from(OwnedFd::from(theirs)))
         .stderr(Stdio::piped());
+    let started = SystemTime::now();
     let mut child = command.spawn()?;
     // The command holds the proxy's end of the pair; it must close here, or
     // the stream would never see the proxy go away.
@@ -541,6 +547,7 @@ fn spawn(
             stderr_reader,
             description,
             hops,
+            started,
         })),
     })
 }

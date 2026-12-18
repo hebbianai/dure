@@ -135,7 +135,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.next.jumpHost.hostKey": "Impossible de joindre le serveur via {jumpHost} : sa clé d'hôte ne correspond pas à celle que cet ordinateur approuve. Demandez à la personne qui le gère si la clé a été changée.",
 	"settings.backends.next.jumpHost.signIn": "Impossible de joindre le serveur via {jumpHost} : il a refusé la connexion de l'utilisateur. Vérifiez l'utilisateur et la clé que votre configuration SSH emploie pour lui.",
 	"settings.backends.next.jumpHost.other": "Impossible de joindre le serveur via {jumpHost}. L'application vérifie à nouveau dans quelques minutes.",
-	"settings.backends.next.jumpHost.unclear": "Impossible de joindre le serveur via les hôtes de rebond de votre configuration SSH. Dure ne peut pas déterminer lequel a arrêté la connexion. L'application vérifie à nouveau dans quelques minutes.",
+	"settings.backends.next.jumpHost.unclear": "Impossible de joindre le serveur via les hôtes de rebond de votre configuration SSH. Dure ne peut pas déterminer si l'un d'eux ou le serveur lui-même a arrêté la connexion. L'application vérifie à nouveau dans quelques minutes.",
 	"settings.backends.next.replaced": "Un nouveau backend tourne maintenant sur son hôte, par exemple après une mise à jour depuis un autre ordinateur. Épinglez-le de nouveau pour l'utiliser ici.",
 	"settings.backends.next.notPinned": "Dure ne fait plus confiance à aucune clé de ce serveur, donc ce backend ne se connecte pas. Acceptez la clé du serveur sur son hôte, puis épinglez de nouveau le backend.",
 	"settings.backends.updatedElsewhere": "Mis à jour ailleurs vers {version} · {when}",

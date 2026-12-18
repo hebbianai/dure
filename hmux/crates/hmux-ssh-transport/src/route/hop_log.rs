@@ -2,14 +2,23 @@
 //!
 //! Every hop of a chain is an `ssh` of its own with a log of its own
 //! (`chain`), so what one of them says is never taken for another's. OpenSSH
-//! logs in to them in order and each carries the next one's connection, so the
-//! chain stopped at the first hop it did not get past. Why is in that hop's
-//! own log, or, where nothing reached it, in the log of the hop before it.
+//! logs in to them in order, and each carries the next one's connection.
 //!
-//! A jump host is named only where a log proves that it was the one: naming
-//! another machine is worse than naming none. A hop that rides on a connection
-//! the person has open already (`ControlPath`) logs neither a dial nor a
-//! login, so some chains stop where no log tells ([`Stopped::Unclear`]).
+//! A jump host is named only on evidence that it was the one, since naming
+//! another machine is worse than naming none:
+//!
+//! - its own `ssh` says that it failed there, or ended with nothing in front of
+//!   it;
+//! - the hop before it says that its server could not connect to it;
+//! - nothing came from it, the way to it was open, and it was given a fair
+//!   time.
+//!
+//! Anything else is [`Stopped::Unclear`]. Such are a hop whose own
+//! `ProxyCommand` never got there, a server that refuses to carry a connection
+//! (old ones say so for a name they can't find, too), and a connection the
+//! person has open already (`ControlPath`), which does not tell a hop that
+//! rides on it why the next one was not reached. A hop's server that freezes
+//! right after the login is the one case left: the next hop did not answer.
 //!
 //! The logs are OpenSSH's, in its fixed English words. They hold accounts and
 //! addresses, and text a server sent, so nothing of them leaves this module:
@@ -17,14 +26,19 @@
 //! failure.
 
 use crate::error::{FailedJumpHost, JumpHostFailure, UNCLEAR};
-use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// How much of a log is read: its start, where a hop dials and logs in. That
 /// is a few kilobytes.
 const MAX_LOG_BYTES: u64 = 256 * 1024;
+
+/// How long a hop must have been waited for before it is said not to answer.
+/// The hops share the route's time, so the last one can be left with too
+/// little of it by slow ones before it.
+const FAIR_WAIT: Duration = Duration::from_secs(2);
 
 /// One hop, and where its `ssh` logs.
 #[derive(Debug)]
@@ -40,126 +54,167 @@ pub(super) struct HopLog {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Stopped {
     JumpHost(FailedJumpHost),
-    /// Past every jump host: the last one did not get through to the server.
+    /// Past every jump host: the last one's server could not connect to the
+    /// server.
     Server(JumpHostFailure),
-    /// At one of the jump hosts, and no log proves which.
+    /// Past every jump host, and nothing says more.
+    PastEveryHop,
+    /// On the way, at a jump host or at the server, and nothing proves which.
     Unclear,
 }
 
 impl Stopped {
-    /// A route with nothing in its way that brought nothing from the server by
-    /// the time it was `waiting` for, or ended first.
-    pub(super) fn at_the_server(waiting: bool) -> Self {
-        Self::Server(unexplained(waiting))
-    }
-}
-
-impl fmt::Display for Stopped {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Why, in words, where something says so.
+    pub(super) fn why(&self) -> Option<String> {
         match self {
-            Self::JumpHost(jump_host) => jump_host.fmt(formatter),
-            Self::Unclear => formatter.write_str(UNCLEAR),
-            Self::Server(failure) => formatter.write_str(match failure {
-                JumpHostFailure::Refused => "the connection was refused",
-                JumpHostFailure::TimedOut => "the server did not answer in time",
-                JumpHostFailure::NotFound => "the last jump host finds no address for it",
-                _ => "the route closed before the server answered",
-            }),
+            Self::JumpHost(jump_host) => Some(jump_host.to_string()),
+            Self::Server(failure) => Some(
+                match failure {
+                    JumpHostFailure::Refused => "the connection was refused",
+                    JumpHostFailure::TimedOut => "the server did not answer in time",
+                    JumpHostFailure::NotFound => "the last jump host finds no address for it",
+                    _ => "the last jump host could not connect to it",
+                }
+                .to_string(),
+            ),
+            Self::PastEveryHop => None,
+            Self::Unclear => Some(UNCLEAR.to_string()),
         }
     }
 }
 
-/// Where the chain of `hops` stopped. `waiting` where it is still running: the
-/// hop it is at has not answered yet, rather than given up.
-pub(super) fn stopped(hops: &[HopLog], waiting: bool) -> Stopped {
-    let proofs: Vec<Proof> = hops.iter().map(Proof::read).collect();
-    let at = |at: usize, failure: JumpHostFailure| {
-        hops.get(at).map_or(Stopped::Server(failure), |hop| {
+/// Where the chain of `hops` stopped. `waiting_since` is when it was started,
+/// where it is still running: it is at a hop that has not answered yet.
+pub(super) fn stopped(hops: &[HopLog], waiting_since: Option<SystemTime>) -> Stopped {
+    let read: Vec<Hop> = hops.iter().map(Hop::read).collect();
+    let at = |index: usize, failure: JumpHostFailure| {
+        hops.get(index).map_or(Stopped::Server(failure), |hop| {
             Stopped::JumpHost(FailedJumpHost {
                 name: hop.name.clone(),
                 failure,
             })
         })
     };
-    for (index, proof) in proofs.iter().enumerate() {
-        let later = &proofs[index + 1..];
-        match *proof {
-            Proof::Failed(failure) => return at(index, failure),
-            Proof::CouldNotCarry(failure) => return at(index + 1, failure),
-            Proof::Tried => {
-                // A later hop that gave up waiting was waiting for this one.
-                let gave_up = later.contains(&Proof::Failed(JumpHostFailure::TimedOut));
-                return at(index, unexplained(waiting || gave_up));
-            }
-            Proof::None if !later.iter().any(Proof::heard_a_server) => return Stopped::Unclear,
-            Proof::GotPast | Proof::None => {}
+    for (index, hop) in read.iter().enumerate() {
+        let later = &read[index + 1..];
+        match hop.said {
+            Some(Said::Failed(failure)) => return at(index, failure),
+            Some(Said::CouldNotConnect(failure)) => return at(index + 1, failure),
+            Some(Said::NotCarried) => return Stopped::Unclear,
+            Some(Said::GaveUp) | None => {}
         }
+        // A hop that rides on an open connection says nothing of itself, but
+        // carried a later one whose server spoke.
+        if hop.got_past || (hop.way == Way::Unsaid && later.iter().any(|hop| hop.heard)) {
+            continue;
+        }
+        // Whether this hop was really being reached. Each later one is, through
+        // the hop before it. The first one's own `ProxyCommand` may not be past
+        // what is in front of it.
+        let its_turn = hop.heard
+            || match hop.way {
+                Way::Direct => true,
+                Way::Through => index > 0,
+                Way::Unsaid => false,
+            };
+        let silent = match waiting_since {
+            Some(started) => waited_fairly(hops, index, started),
+            // It ended because this hop or a later one gave up waiting for it.
+            None => read[index..]
+                .iter()
+                .any(|hop| hop.said == Some(Said::GaveUp)),
+        };
+        return if its_turn && silent {
+            at(index, JumpHostFailure::TimedOut)
+        } else if waiting_since.is_none() && hop.way == Way::Direct {
+            // Nothing is in front of it, so it ended there.
+            at(index, JumpHostFailure::Other)
+        } else {
+            Stopped::Unclear
+        };
     }
-    Stopped::at_the_server(waiting)
+    Stopped::PastEveryHop
 }
 
-/// Why nothing came through where no log says why: it was waited for, or the
-/// connection ended.
-fn unexplained(waiting: bool) -> JumpHostFailure {
-    if waiting {
-        JumpHostFailure::TimedOut
-    } else {
-        JumpHostFailure::Other
-    }
+/// Whether the hop at `index` of a chain started at `started` was waited for
+/// long enough to say that it does not answer. Its turn came when the hop
+/// before it logged in, the last thing that one logs while it carries.
+fn waited_fairly(hops: &[HopLog], index: usize, started: SystemTime) -> bool {
+    let its_turn = index
+        .checked_sub(1)
+        .and_then(|before| std::fs::metadata(&hops[before].path).ok()?.modified().ok())
+        .unwrap_or(started);
+    SystemTime::now()
+        .duration_since(its_turn)
+        .is_ok_and(|waited| waited >= FAIR_WAIT)
 }
 
-/// What one hop's log proves.
+/// What one hop's log tells.
+#[derive(Debug)]
+struct Hop {
+    way: Way,
+    /// Its server spoke.
+    heard: bool,
+    /// It logged in, or the connection it shares reached the next one.
+    got_past: bool,
+    said: Option<Said>,
+}
+
+/// How a hop goes to its server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Proof {
+enum Way {
+    /// It dials it itself.
+    Direct,
+    /// Through the hop before it, or a `ProxyCommand` of its own.
+    Through,
+    /// It rides on an open connection, or did not get as far as saying.
+    Unsaid,
+}
+
+/// What a hop says went wrong.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Said {
     /// It failed itself.
     Failed(JumpHostFailure),
-    /// It logged in, and could not connect on to the next one.
-    CouldNotCarry(JumpHostFailure),
-    /// It logged in, or the connection it shares reached the next one.
-    GotPast,
-    /// It dialled, or started the hop before it, and nothing after that.
-    Tried,
-    /// Nothing about where the chain is.
-    None,
+    /// Its server could not connect to the next one.
+    CouldNotConnect(JumpHostFailure),
+    /// The next one's connection was not carried: its server does not allow it,
+    /// or the connection it shares does not say why.
+    NotCarried,
+    /// It stopped waiting, after the time the person's configuration gives.
+    GaveUp,
 }
 
-impl Proof {
+impl Hop {
     fn read(hop: &HopLog) -> Self {
         let log = read_log(&hop.path);
         let lines = || log.lines().map(str::trim).filter(|line| !line.is_empty());
         let says = |starts: &[&str]| {
             lines().any(|line| starts.iter().any(|start| line.starts_with(start)))
         };
-        if let Some(proof) = lines().find_map(failed) {
-            proof
-        } else if says(&[
-            "Authenticated to ",
-            "debug1: mux_client_request_stdio_fwd: master session id: ",
-        ]) {
-            Self::GotPast
+        let way = if says(&["debug1: Executing proxy command: "]) {
+            Way::Through
         } else if says(&[
             "debug1: Connecting to ",
-            "debug1: Executing proxy command: ",
             // It looked for a connection to share, and found none.
             "debug1: Control socket ",
             "Control socket ",
         ]) || (!hop.may_share && lines().next().is_some())
         {
-            Self::Tried
+            Way::Direct
         } else {
-            Self::None
+            Way::Unsaid
+        };
+        let got_past = says(&[
+            "Authenticated to ",
+            "debug1: mux_client_request_stdio_fwd: master session id: ",
+        ]);
+        Self {
+            way,
+            heard: got_past || says(&["debug1: Remote protocol version "]),
+            got_past,
+            said: lines().find_map(went_wrong),
         }
-    }
-
-    /// Whether the hop talked to its own server, so every hop before it
-    /// carried it there.
-    fn heard_a_server(&self) -> bool {
-        matches!(
-            self,
-            Self::GotPast
-                | Self::CouldNotCarry(_)
-                | Self::Failed(JumpHostFailure::HostKey | JumpHostFailure::SignIn)
-        )
     }
 }
 
@@ -172,17 +227,24 @@ fn read_log(path: &Path) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// What `line` of a hop's log proves about a failure, if anything.
-fn failed(line: &str) -> Option<Proof> {
+/// What `line` of a hop's log says went wrong, if anything.
+fn went_wrong(line: &str) -> Option<Said> {
     if let Some((_, why)) = line
         .strip_prefix("channel ")
         .and_then(|line| line.split_once(": open failed: "))
     {
-        return Some(match why.strip_prefix("connect failed: ") {
-            Some(why) => Proof::CouldNotCarry(reason(why)),
-            // Its server forbids forwarding, or has no room for it.
-            None => Proof::Failed(JumpHostFailure::Other),
+        // Only this one says that the next one could not be connected to. Some
+        // servers give it no reason.
+        return Some(match why.strip_prefix("connect failed") {
+            Some(why) => Said::CouldNotConnect(reason(why)),
+            None => Said::NotCarried,
         });
+    }
+    if line.starts_with("Stdio forwarding request failed") {
+        return Some(Said::NotCarried);
+    }
+    if line.starts_with("Connection ") && line.contains(" timed out") {
+        return Some(Said::GaveUp);
     }
     let failure = if line == "Host key verification failed." {
         JumpHostFailure::HostKey
@@ -190,30 +252,27 @@ fn failed(line: &str) -> Option<Proof> {
         || line.ends_with(": Too many authentication failures")
     {
         JumpHostFailure::SignIn
-    } else if line.starts_with("Timeout, server ")
-        || (line.starts_with("Connection ") && line.contains(" timed out"))
-    {
+    } else if line.starts_with("Timeout, server ") {
         JumpHostFailure::TimedOut
     } else if let Some(why) = line.strip_prefix("ssh: ") {
         // `ssh: connect to host …` and `ssh: Could not resolve hostname …`.
         reason(why)
-    } else if lost_its_server(line) {
+    } else if ended_by_its_server(line) {
         JumpHostFailure::Other
     } else {
         return None;
     };
-    Some(Proof::Failed(failure))
+    Some(Said::Failed(failure))
 }
 
 /// Whether `line` says that the hop's server ended the connection. Over
 /// another hop `ssh` knows no address for it, and the hop before it may have
 /// ended instead.
-fn lost_its_server(line: &str) -> bool {
-    let closed = ["Connection closed by ", "Connection reset by "]
+fn ended_by_its_server(line: &str) -> bool {
+    ["Connection closed by ", "Connection reset by "]
         .iter()
-        .any(|start| line.starts_with(start));
-    (closed && !line.contains(" by UNKNOWN port "))
-        || (line.starts_with("Connection to ") && line.ends_with(" closed by remote host."))
+        .any(|start| line.starts_with(start))
+        && !line.contains(" by UNKNOWN port ")
 }
 
 /// The kind of failure the system's words for one name.
@@ -245,35 +304,69 @@ mod tests {
         "debug1: OpenSSH_10.3p1\ndebug1: Connecting to 10.0.0.5 [10.0.0.5] port 22.\n";
     const THROUGH: &str = "debug1: OpenSSH_10.3p1\n\
                            debug1: Executing proxy command: exec 'ssh' -F /p -W '[10.0.0.6]:22' a\n";
+    const SPOKE: &str =
+        "debug1: Remote protocol version 2.0, remote software version OpenSSH_10.3\n";
     const LOGGED_IN: &str = "Authenticated to 10.0.0.5 ([10.0.0.5]:22) using \"publickey\".\n";
-    const LOGGED_IN_THROUGH: &str = "Authenticated to 10.0.0.6 (via proxy) using \"publickey\".\n";
-    /// What a hop says once the one before it is gone.
+    /// What a hop says once the one before it is gone, or its own server ended
+    /// the connection without a word.
     const LEFT_ALONE: &str = "kex_exchange_identification: Connection closed by remote host\r\n\
                               Connection closed by UNKNOWN port 65535\r\n";
     const KEY_CHANGED: &str = "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n\
                                Host key for b has changed and you have requested strict checking.\r\n\
                                Host key verification failed.\r\n";
     const DENIED: &str = "dev@10.0.0.6: Permission denied (publickey).\r\n";
+    const GAVE_UP: &str = "Connection timed out during banner exchange\r\n";
 
-    /// Where a chain of hops named `a`, `b`, … stopped, by what each logged.
-    /// `a` has a connection to share where `may_share`.
-    fn stopped_at(logs: &[&str], waiting: bool, may_share: bool) -> Stopped {
-        let directory = tempfile::tempdir().unwrap();
-        let hops: Vec<HopLog> = logs
-            .iter()
-            .zip(["a", "b", "c"])
-            .enumerate()
-            .map(|(at, (log, name))| {
-                let path = directory.path().join(name);
-                std::fs::write(&path, log).unwrap();
-                HopLog {
-                    name: name.into(),
-                    path,
-                    may_share: at > 0 || may_share,
-                }
-            })
-            .collect();
-        stopped(&hops, waiting)
+    /// A chain of hops named `a`, `b`, … that logged `logs`.
+    struct Chain {
+        hops: Vec<HopLog>,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Chain {
+        fn new(logs: &[&str]) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let hops = logs
+                .iter()
+                .zip(["a", "b", "c"])
+                .enumerate()
+                .map(|(index, (log, name))| {
+                    let path = folder.path().join(name);
+                    std::fs::write(&path, log).unwrap();
+                    HopLog {
+                        name: name.into(),
+                        path,
+                        may_share: index > 0,
+                    }
+                })
+                .collect();
+            Self {
+                hops,
+                _folder: folder,
+            }
+        }
+
+        /// `a` has a connection it can share.
+        fn sharing(logs: &[&str]) -> Self {
+            let mut chain = Self::new(logs);
+            chain.hops[0].may_share = true;
+            chain
+        }
+
+        fn ended(&self) -> Stopped {
+            stopped(&self.hops, None)
+        }
+
+        /// Where it is while it still runs, started `waited` ago. Each hop
+        /// logged that long ago too, so every one was given the time.
+        fn after(&self, waited: Duration) -> Stopped {
+            let started = SystemTime::now() - waited;
+            for hop in &self.hops {
+                let log = File::options().write(true).open(&hop.path).unwrap();
+                log.set_modified(started).unwrap();
+            }
+            stopped(&self.hops, Some(started))
+        }
     }
 
     fn at(name: &str, failure: JumpHostFailure) -> Stopped {
@@ -284,8 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn names_the_hop_that_failed_first_and_why() {
-        let dials = |said: &str| format!("{DIALS}{said}");
+    fn names_the_first_hop_by_what_it_says() {
         let left_alone = format!("{THROUGH}{LEFT_ALONE}");
         for (said, failure) in [
             (
@@ -316,22 +408,27 @@ mod tests {
                  Connection reset by 10.0.0.5 port 22\r\n",
                 Other,
             ),
-            // It ended, and nothing says why.
+            (GAVE_UP, TimedOut),
+            // It ended without a reason, with nothing in front of it.
             ("", Other),
         ] {
+            let first = format!("{DIALS}{said}");
             assert_eq!(
-                stopped_at(&[&dials(said), &left_alone], false, false),
+                Chain::new(&[&first, &left_alone]).ended(),
                 at("a", failure),
                 "{said}"
             );
         }
+        // The last hop's ConnectTimeout ran out on the silent one before it.
+        let gave_up = format!("{THROUGH}{GAVE_UP}");
+        assert_eq!(Chain::new(&[DIALS, &gave_up]).ended(), at("a", TimedOut));
     }
 
     /// The second hop is dialled from the first one's server, which says how
     /// that went; what happens on the connection the second one logs itself.
     #[test]
-    fn names_a_later_hop_once_the_ones_before_it_carried_the_way_there() {
-        let logged_in = |said: &str| format!("{DIALS}{LOGGED_IN}{said}");
+    fn names_a_later_hop_on_what_it_or_the_one_before_it_says() {
+        let past = |said: &str| format!("{DIALS}{SPOKE}{LOGGED_IN}{said}");
         let left_alone = format!("{THROUGH}{LEFT_ALONE}");
         for (why, stopped) in [
             ("connect failed: Connection refused", at("b", Refused)),
@@ -340,124 +437,132 @@ mod tests {
                 "connect failed: Temporary failure in name resolution",
                 at("b", NotFound),
             ),
-            // The first one's server is what stands in the way.
-            ("administratively prohibited: open failed", at("a", Other)),
-            ("resource shortage", at("a", Other)),
+            // Some servers give no reason.
+            ("connect failed: ", at("b", Other)),
+            // The first one's server may forbid it, and old ones answer the
+            // same for a name they can't find.
+            ("administratively prohibited: open failed", Stopped::Unclear),
         ] {
-            let first = logged_in(&format!(
+            let first = past(&format!(
                 "channel 0: open failed: {why}\r\nstdio forwarding failed\r\n"
             ));
-            assert_eq!(stopped_at(&[&first, &left_alone], false, false), stopped);
+            assert_eq!(Chain::new(&[&first, &left_alone]).ended(), stopped, "{why}");
         }
-        let ended = logged_in("Killed by signal 1.\r\n");
+        let ended = past("Killed by signal 1.\r\n");
         for (said, stopped) in [
             (KEY_CHANGED, at("b", HostKey)),
             (DENIED, at("b", SignIn)),
-            (LEFT_ALONE, at("b", Other)),
+            (GAVE_UP, at("b", TimedOut)),
+            // The second one's server ended it, or the first one lost its own,
+            // which OpenSSH does not log.
+            (LEFT_ALONE, Stopped::Unclear),
         ] {
             let second = format!("{THROUGH}{said}");
-            assert_eq!(stopped_at(&[&ended, &second], false, false), stopped);
+            assert_eq!(Chain::new(&[&ended, &second]).ended(), stopped, "{said}");
         }
-        // The first one lost its server after the login.
-        for (lost, failure) in [
-            ("Connection to 10.0.0.5 closed by remote host.\r\n", Other),
-            ("Timeout, server 10.0.0.5 not responding.\r\n", TimedOut),
-        ] {
-            assert_eq!(
-                stopped_at(&[&logged_in(lost), &left_alone], false, false),
-                at("a", failure)
-            );
-        }
+        let froze = past("Timeout, server 10.0.0.5 not responding.\r\n");
+        assert_eq!(
+            Chain::new(&[&froze, &left_alone]).ended(),
+            at("a", TimedOut)
+        );
     }
 
     #[test]
-    fn a_hop_that_says_nothing_while_it_is_waited_for_did_not_answer_in_time() {
-        let logged_in = format!("{DIALS}{LOGGED_IN}");
+    fn a_hop_does_not_answer_only_after_a_fair_wait_for_it() {
+        let past = format!("{DIALS}{SPOKE}{LOGGED_IN}");
+        for (chain, name) in [
+            (Chain::new(&[DIALS, THROUGH]), "a"),
+            (Chain::new(&[&past, THROUGH]), "b"),
+            // Some releases log nothing while they look a name up.
+            (Chain::new(&["debug1: OpenSSH_9.6p1\n", THROUGH]), "a"),
+        ] {
+            assert_eq!(chain.after(FAIR_WAIT), at(name, TimedOut));
+            assert_eq!(chain.after(FAIR_WAIT / 2), Stopped::Unclear);
+        }
+        // The first hop took nearly all of the time there was.
+        let slow_first = Chain::new(&[&past, THROUGH]);
+        let started = SystemTime::now() - FAIR_WAIT * 2;
+        assert_eq!(stopped(&slow_first.hops, Some(started)), Stopped::Unclear);
+    }
+
+    /// What its own `ProxyCommand` goes through is not a jump host Dure knows.
+    #[test]
+    fn a_first_hop_behind_a_command_is_named_only_once_its_server_spoke() {
+        let never_there = format!("{THROUGH}{LEFT_ALONE}");
+        let gave_up = format!("{THROUGH}{GAVE_UP}");
+        for first in [&never_there, &gave_up] {
+            assert_eq!(Chain::new(&[first, &never_there]).ended(), Stopped::Unclear);
+        }
         assert_eq!(
-            stopped_at(&[DIALS, THROUGH], true, false),
-            at("a", TimedOut)
+            Chain::new(&[THROUGH, THROUGH]).after(FAIR_WAIT),
+            Stopped::Unclear
         );
+        let refused = format!("{THROUGH}{SPOKE}{DENIED}");
         assert_eq!(
-            stopped_at(&[&logged_in, THROUGH], true, false),
-            at("b", TimedOut)
-        );
-        // The person's own ConnectTimeout: the last hop gives up first, and
-        // ends the silent one before it.
-        let gave_up = format!("{THROUGH}Connection timed out during banner exchange\r\n");
-        assert_eq!(
-            stopped_at(&[DIALS, &gave_up], false, false),
-            at("a", TimedOut)
-        );
-        assert_eq!(
-            stopped_at(&[&logged_in, &gave_up], false, false),
-            at("b", TimedOut)
-        );
-        // Some releases log nothing while they look a name up.
-        let looking_up = "debug1: OpenSSH_9.6p1\n";
-        assert_eq!(
-            stopped_at(&[looking_up, THROUGH], true, false),
-            at("a", TimedOut)
+            Chain::new(&[&refused, &never_there]).ended(),
+            at("a", SignIn)
         );
     }
 
     #[test]
     fn a_hop_on_a_shared_connection_is_named_only_where_a_log_proves_it() {
         let shares = "debug1: OpenSSH_9.6p1\ndebug1: Reading configuration data /p\n";
-        let left_alone = format!("{THROUGH}{LEFT_ALONE}");
         let reached =
             format!("{shares}debug1: mux_client_request_stdio_fwd: master session id: 4\n");
         assert_eq!(
-            stopped_at(&[&reached, THROUGH], true, true),
+            Chain::sharing(&[&reached, THROUGH]).after(FAIR_WAIT),
             at("b", TimedOut)
         );
-        for said in [KEY_CHANGED, DENIED] {
-            let second = format!("{THROUGH}{said}");
-            let Stopped::JumpHost(jump_host) = stopped_at(&[shares, &second], false, true) else {
-                panic!("the second hop talked to its server");
-            };
-            assert_eq!(jump_host.name, "b");
+        for (said, failure) in [(KEY_CHANGED, HostKey), (DENIED, SignIn)] {
+            let second = format!("{THROUGH}{SPOKE}{said}");
+            assert_eq!(Chain::sharing(&[shares, &second]).ended(), at("b", failure));
         }
         // It found no connection to share.
         for alone in [
             "debug1: Control socket \"/cm\" does not exist\n",
             "Control socket connect(/cm): Connection refused\r\n",
         ] {
+            let first = format!("{shares}{alone}");
             assert_eq!(
-                stopped_at(&[&format!("{shares}{alone}"), THROUGH], true, true),
+                Chain::sharing(&[&first, THROUGH]).after(FAIR_WAIT),
                 at("a", TimedOut)
             );
         }
-        // The first hop's server may forbid forwarding, or the second one
-        // refuse it; or either may be the one that is waited for.
+        // It may wait for its own name, or for the next one.
+        assert_eq!(
+            Chain::sharing(&[shares, THROUGH]).after(FAIR_WAIT),
+            Stopped::Unclear
+        );
+        // Its server may forbid it, or the next one refuse it, be it a jump
+        // host or the server itself.
         let refused =
             format!("{shares}Stdio forwarding request failed: Session open refused by peer\r\n");
-        for (first, second, waiting) in [
-            (refused.as_str(), left_alone.as_str(), false),
-            (shares, THROUGH, true),
-            // Their `ssh` never started.
-            ("", "", false),
-        ] {
-            assert_eq!(
-                stopped_at(&[first, second], waiting, true),
-                Stopped::Unclear,
-                "{first}"
-            );
+        let left_alone = format!("{THROUGH}{LEFT_ALONE}");
+        for logs in [vec![refused.as_str(), &left_alone], vec![&refused]] {
+            assert_eq!(Chain::sharing(&logs).ended(), Stopped::Unclear);
         }
+        // No `ssh` started.
+        assert_eq!(Chain::sharing(&["", ""]).ended(), Stopped::Unclear);
     }
 
     #[test]
     fn a_server_past_every_hop_is_not_a_jump_host_that_failed() {
-        let first = format!("{DIALS}{LOGGED_IN}");
-        let last = format!("{THROUGH}{LOGGED_IN_THROUGH}");
+        let first = format!("{DIALS}{SPOKE}{LOGGED_IN}");
+        let last = format!("{THROUGH}{SPOKE}{LOGGED_IN}");
         let refused = format!(
             "{last}channel 0: open failed: connect failed: Connection refused\r\n\
              stdio forwarding failed\r\n"
         );
-        for (last, waiting, failure) in [(&refused, false, Refused), (&last, true, TimedOut)] {
-            assert_eq!(
-                stopped_at(&[&first, last], waiting, false),
-                Stopped::Server(failure)
-            );
+        let chain = Chain::new(&[&first, &refused]);
+        assert_eq!(chain.ended(), Stopped::Server(Refused));
+        assert_eq!(
+            chain.ended().why().as_deref(),
+            Some("the connection was refused")
+        );
+        let chain = Chain::new(&[&first, &last]);
+        for stopped in [chain.ended(), chain.after(FAIR_WAIT)] {
+            assert_eq!(stopped, Stopped::PastEveryHop);
+            assert_eq!(stopped.why(), None);
         }
     }
 }

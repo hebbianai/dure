@@ -206,7 +206,7 @@
     "hmux_ssh_alias_rerouted": "backend_transport_ssh_route_refused",
     "hmux_ssh_jump_host_untrusted": "backend_transport_jump_host_untrusted",
     "hmux_ssh_jump_host_failed": "backend_transport_ssh_route_failed",
-    "hmux_ssh_jump_host_unclear": "backend_transport_ssh_route_failed",
+    "hmux_ssh_route_unclear": "backend_transport_ssh_route_failed",
     "hmux_ssh_route_unavailable": "backend_transport_ssh_route_unresolved",
     "hmux_ssh_host_trust_unavailable": "backend_transport_ssh_route_unresolved",
     "hmux_ssh_unreachable": "backend_transport_ssh_route_failed",
