@@ -1,8 +1,17 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps, createContext, useContext } from "react";
 import { cn } from "@/lib/utils";
 
-/** Text with light moving through it while `active`: the one live line of a
- * pane whose agent is at work (SOUL §5). Still with reduced motion.
+/** Whether light moves in the shimmering texts inside. A pane sets it while it
+ * is in focus. Outside a pane, such as in a large window or the Work view, a
+ * person looks at one conversation and it moves.
+ *
+ * The compositor draws every frame of every moving light, up to 120 a second:
+ * eight at once took the window server and the GPU 11% more each (#1599). */
+export const ShimmerMoves = createContext(true);
+
+/** The live line of a pane whose agent is at work (SOUL §5): muted text while
+ * `active`, with light moving through it where a person looks. Still with
+ * reduced motion.
  *
  * The light is a brighter copy of the text seen through a moving window
  * (`.chat-shimmer` in index.css). Styles draw the copy from an attribute, so
@@ -16,10 +25,11 @@ export function TextShimmer({
 	active?: boolean;
 	children: string;
 }) {
+	const moves = useContext(ShimmerMoves);
 	return (
 		<span className={cn(active && "chat-shimmer", className)} {...props}>
 			{children}
-			{active && (
+			{active && moves && (
 				<span aria-hidden="true" className="chat-shimmer-light">
 					<span data-text={children} />
 				</span>

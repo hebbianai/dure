@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { TextShimmer } from "@/components/ui/text-shimmer";
+import { ShimmerMoves, TextShimmer } from "@/components/ui/text-shimmer";
 
 const css = readFileSync("src/index.css", "utf8");
 
@@ -55,6 +55,18 @@ describe("TextShimmer", () => {
 		// The same element, so the sweep goes on instead of starting over.
 		expect(container.querySelector(".chat-shimmer-light")).toBe(light);
 		expect(light?.firstElementChild?.getAttribute("data-text")).toBe("Read b.ts");
+	});
+
+	it("stays a live line without light where nobody looks", () => {
+		const line = (moves: boolean) => (
+			<ShimmerMoves value={moves}>
+				<TextShimmer>Working</TextShimmer>
+			</ShimmerMoves>
+		);
+		const { container, rerender } = render(line(false));
+		expect(container.innerHTML).toBe('<span class="chat-shimmer">Working</span>');
+		rerender(line(true));
+		expect(container.querySelector(".chat-shimmer-light")).not.toBeNull();
 	});
 
 	it("leaves plain text behind when the work ends", () => {
