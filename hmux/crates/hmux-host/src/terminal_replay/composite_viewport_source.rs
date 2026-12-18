@@ -1,10 +1,7 @@
-use std::collections::HashMap;
-use std::hash::Hash;
 use std::sync::{Arc, Mutex};
 
 use terminal_state_protocol::{
-    CellStyle, Grapheme, Hyperlink, RowTermination, TerminalCell, TerminalColorOverrides,
-    TerminalRow, TerminalTables, UnderlineKind,
+    RowTermination, TerminalCell, TerminalColorOverrides, TerminalRow, TerminalTables,
 };
 
 use super::TerminalReplayError;
@@ -12,6 +9,7 @@ use super::cold_history::{
     COLD_ROW_ID_MASK, ColdHistoryAnchor, ColdHistoryProjectionSource, HistoryBoundary,
     LogicalCellAnchor,
 };
+use super::frame_tables::FrameTables;
 use super::viewport_source::{
     BoundedViewportRows, TerminalViewportAnchor, TerminalViewportMetrics, ViewportAnchorError,
     ViewportProjectionGeometry, ViewportProjectionWork, ViewportSource,
@@ -430,7 +428,7 @@ fn merge_viewport_rows(
     hot: BoundedViewportRows,
     geometry: &ViewportProjectionGeometry,
 ) -> Result<BoundedViewportRows, ViewportAnchorError> {
-    let mut tables = FrameTableMerger::new();
+    let mut tables = FrameTableMerger::default();
     let cold_count = cold.rows.len();
     let mut rows = tables.rows(&cold.rows, &cold.tables)?;
     rows.extend(tables.rows(&hot.rows, &hot.tables)?);
@@ -475,7 +473,7 @@ fn merge_viewport_rows(
                 .saturating_add(hot.work.cells_visited),
         },
         rows,
-        tables: tables.finish(),
+        tables: tables.tables.finish(),
     })
 }
 
@@ -535,27 +533,13 @@ fn validate_row_adjacency(
     Ok(())
 }
 
+/// Moves rows built on their own tables onto the tables of one frame.
+#[derive(Default)]
 struct FrameTableMerger {
-    graphemes: Vec<Grapheme>,
-    grapheme_indices: HashMap<Grapheme, u32>,
-    styles: Vec<CellStyle>,
-    style_indices: HashMap<CellStyle, u32>,
-    hyperlinks: Vec<Hyperlink>,
-    hyperlink_indices: HashMap<Hyperlink, u32>,
+    tables: FrameTables,
 }
 
 impl FrameTableMerger {
-    fn new() -> Self {
-        Self {
-            graphemes: Vec::new(),
-            grapheme_indices: HashMap::new(),
-            styles: Vec::new(),
-            style_indices: HashMap::new(),
-            hyperlinks: Vec::new(),
-            hyperlink_indices: HashMap::new(),
-        }
-    }
-
     fn rows(
         &mut self,
         rows: &[TerminalRow],
@@ -583,63 +567,23 @@ impl FrameTableMerger {
             .graphemes
             .get(cell.grapheme_index as usize)
             .ok_or_else(invalid_projection)?;
-        let grapheme_index =
-            table_index(&mut self.graphemes, &mut self.grapheme_indices, grapheme)?;
+        let grapheme_index = self.tables.grapheme(grapheme);
         let mut style = *source
             .styles
             .get(cell.style_index as usize)
             .ok_or_else(invalid_projection)?;
-        style.hyperlink_index = if style.hyperlink_index == 0 {
-            0
-        } else {
+        if style.hyperlink_index != 0 {
             let hyperlink = source
                 .hyperlinks
                 .get(style.hyperlink_index as usize - 1)
                 .ok_or_else(invalid_projection)?;
-            table_index(&mut self.hyperlinks, &mut self.hyperlink_indices, hyperlink)?
-                .checked_add(1)
-                .ok_or_else(invalid_projection)?
-        };
-        let style_index = table_index(&mut self.styles, &mut self.style_indices, &style)?;
+            style.hyperlink_index = self.tables.hyperlink(hyperlink);
+        }
         Ok(TerminalCell {
             grapheme_index,
-            style_index,
+            style_index: self.tables.style(&style),
         })
     }
-
-    fn finish(mut self) -> TerminalTables {
-        if self.graphemes.is_empty() {
-            self.graphemes.push(Grapheme {
-                text: String::new(),
-                display_width: 0,
-            });
-        }
-        if self.styles.is_empty() {
-            self.styles.push(CellStyle {
-                underline: UnderlineKind::None as i32,
-                ..CellStyle::default()
-            });
-        }
-        TerminalTables {
-            graphemes: self.graphemes,
-            styles: self.styles,
-            hyperlinks: self.hyperlinks,
-        }
-    }
-}
-
-fn table_index<T: Clone + Eq + Hash>(
-    values: &mut Vec<T>,
-    indices: &mut HashMap<T, u32>,
-    value: &T,
-) -> Result<u32, ViewportAnchorError> {
-    if let Some(index) = indices.get(value) {
-        return Ok(*index);
-    }
-    let index = u32::try_from(values.len()).map_err(|_| invalid_projection())?;
-    values.push(value.clone());
-    indices.insert(value.clone(), index);
-    Ok(index)
 }
 
 fn invalid_projection() -> ViewportAnchorError {

@@ -6,8 +6,8 @@ use hmux_runtime_contract::{
     TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION,
 };
 use terminal_state_protocol::{
-    ENVELOPE_HEADER_BYTES, ENVELOPE_MAGIC, MAX_PAYLOAD_BYTES, MAX_VIEWPORT_FRAME_PARTS,
-    ProtocolError, TerminalStateRecord, ViewportFrameBatch, encode_record_for_minor,
+    CellStyle, ENVELOPE_HEADER_BYTES, ENVELOPE_MAGIC, MAX_PAYLOAD_BYTES, MAX_VIEWPORT_FRAME_PARTS,
+    ProtocolError, TerminalStateRecord, UnderlineKind, ViewportFrameBatch, encode_record_for_minor,
     encode_viewport_frame_parts, terminal_state_record,
 };
 
@@ -145,7 +145,67 @@ fn encode_structured_record_at(
         base_protocol_minor
     };
     record.schema_minor = u32::from(record_protocol_minor);
-    match encode_record_for_minor(record_protocol_minor, record_id_start, &record) {
+    loop {
+        let encoded = encode_complete_record(
+            record_id_start,
+            &record,
+            record_protocol_minor,
+            viewport_multipart,
+        );
+        let too_large = matches!(
+            encoded,
+            Err(
+                StructuredRecordEncodingError::ViewportMultipartRequired { .. }
+                    | StructuredRecordEncodingError::Protocol(ProtocolError::FrameTooLarge { .. })
+            )
+        );
+        if !too_large || !leave_out_detail(&mut record) {
+            return encoded;
+        }
+    }
+}
+
+/// Makes a viewport frame that is too large to send smaller: first without
+/// its links, then without its colors and styles. The text always stays. A
+/// person is better served by a plain screen than by none. Returns false when
+/// there is nothing left to leave out.
+fn leave_out_detail(record: &mut TerminalStateRecord) -> bool {
+    let Some(terminal_state_record::Body::ViewportFrame(frame)) = record.body.as_mut() else {
+        return false;
+    };
+    let Some(tables) = frame.tables.as_mut() else {
+        return false;
+    };
+    if !tables.hyperlinks.is_empty() {
+        tables.hyperlinks.clear();
+        for style in &mut tables.styles {
+            style.hyperlink_index = 0;
+        }
+        return true;
+    }
+    if tables.styles.len() > 1 {
+        tables.styles = vec![CellStyle {
+            underline: UnderlineKind::None as i32,
+            ..CellStyle::default()
+        }];
+        for cell in frame.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            cell.style_index = 0;
+        }
+        if let Some(cursor) = frame.cursor.as_mut() {
+            cursor.style_index = 0;
+        }
+        return true;
+    }
+    false
+}
+
+fn encode_complete_record(
+    record_id_start: u64,
+    record: &TerminalStateRecord,
+    record_protocol_minor: u8,
+    viewport_multipart: bool,
+) -> Result<Vec<Vec<u8>>, StructuredRecordEncodingError> {
+    match encode_record_for_minor(record_protocol_minor, record_id_start, record) {
         Ok(encoded) => Ok(vec![encoded]),
         Err(error @ ProtocolError::FrameTooLarge { actual, maximum }) => {
             let batch_discriminator = match record.body.as_ref() {

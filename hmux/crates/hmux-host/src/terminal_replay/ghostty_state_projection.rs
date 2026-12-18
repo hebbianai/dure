@@ -1,10 +1,10 @@
 use super::TerminalReplayError;
 use super::cold_history::{LogicalCellAnchor, cold_row_id};
+use super::frame_tables::{FrameTables, default_style};
 use super::viewport_source::{BoundedViewportRows, ViewportProjectionWork};
-use std::collections::HashMap;
 use terminal_core_ghostty::{
-    Core, NativeHistoryProjection, Presentation, ProjectedColor, ProjectedColorOverrides,
-    ProjectedRow, ProjectedStyle,
+    Core, NativeHistoryProjection, Presentation, ProjectedCell, ProjectedColor,
+    ProjectedColorOverrides, ProjectedRow, ProjectedStyle, ProjectedTables,
 };
 use terminal_state_protocol::{
     BufferId, BufferState, CellStyle, ColorKind, CursorShape, CursorState, Grapheme, HistoryAnchor,
@@ -78,13 +78,14 @@ pub(super) fn viewport_metadata(
 
 pub(super) fn structured_viewport_rows(
     rows: &[ProjectedRow],
+    source: &ProjectedTables,
     has_more_before: bool,
     has_more_after: bool,
     cursor: Option<(u16, u16)>,
     logical_anchor: LogicalCellAnchor,
     color_overrides: ProjectedColorOverrides,
 ) -> Result<BoundedViewportRows, TerminalReplayError> {
-    let mut tables = TableBuilder::new();
+    let mut tables = TableBuilder::new(source);
     let visited_rows = rows.len();
     let rows = tables.anchored_rows(rows, logical_anchor)?;
     let cells_visited = rows.iter().map(|row| row.cells.len()).sum();
@@ -126,12 +127,16 @@ pub(super) fn terminal_color_overrides(
 pub(super) fn native_history_viewport_rows(
     projection: NativeHistoryProjection,
 ) -> Result<BoundedViewportRows, TerminalReplayError> {
-    let mut tables = TableBuilder::new();
+    let mut tables = TableBuilder::new(&projection.tables);
     let mut rows = Vec::with_capacity(projection.rows.len());
     for native in projection.rows {
         let mut row = native.row;
         if !row.wraps {
-            while row.cells.last().is_some_and(is_default_blank) {
+            while row
+                .cells
+                .last()
+                .is_some_and(|cell| is_default_blank(&projection.tables, cell))
+            {
                 row.cells.pop();
             }
         }
@@ -174,12 +179,14 @@ pub(super) fn native_history_viewport_rows(
     })
 }
 
-fn is_default_blank(cell: &terminal_core_ghostty::ProjectedCell) -> bool {
-    is_canonical_blank_grapheme(cell, cell.width) && is_default_style(&cell.style)
+fn is_default_blank(tables: &ProjectedTables, cell: &ProjectedCell) -> bool {
+    is_canonical_blank_grapheme(tables.text(cell), cell.width)
+        && *tables.style(cell) == ProjectedStyle::default()
+        && tables.link(cell).is_empty()
 }
 
-fn is_canonical_blank_grapheme(cell: &terminal_core_ghostty::ProjectedCell, width: u8) -> bool {
-    (cell.text.is_empty() || cell.text == " ") && width == 1
+fn is_canonical_blank_grapheme(text: &str, width: u8) -> bool {
+    (text.is_empty() || text == " ") && width == 1
 }
 
 /// Ghostty can leave an incomplete wide pair in a live grid: shrinking the
@@ -188,10 +195,7 @@ fn is_canonical_blank_grapheme(cell: &terminal_core_ghostty::ProjectedCell, widt
 /// shim repairs that case in engine state after each shrink; projecting the
 /// same narrow repair Ghostty's own snapshot decoder applies keeps every row
 /// column-aligned, with a logical span inside the grid, whatever the source.
-pub(super) fn projected_cell_width(
-    cells: &[terminal_core_ghostty::ProjectedCell],
-    index: usize,
-) -> u8 {
+pub(super) fn projected_cell_width(cells: &[ProjectedCell], index: usize) -> u8 {
     match cells[index].width {
         2 if cells.get(index + 1).is_some_and(|tail| tail.width == 0) => 2,
         0 if index > 0 && cells[index - 1].width == 2 => 0,
@@ -200,52 +204,34 @@ pub(super) fn projected_cell_width(
     }
 }
 
-fn is_default_style(style: &ProjectedStyle) -> bool {
-    style.foreground == ProjectedColor::Default
-        && style.background == ProjectedColor::Default
-        && style.underline_color == ProjectedColor::Default
-        && style.flags == 0
-        && style.underline == 0
-        && style.hyperlink.is_empty()
+/// No table has this many entries.
+const UNSET: u32 = u32::MAX;
+
+/// Builds a frame's rows from projected ones. The projection's tables are
+/// mapped to the frame's by index, so a text or style is looked up once
+/// however many cells show it.
+struct TableBuilder<'a> {
+    source: &'a ProjectedTables,
+    tables: FrameTables,
+    /// The frame's grapheme for each projected text, by display width.
+    graphemes: Vec<[u32; 3]>,
+    styles: Vec<u32>,
 }
 
-struct TableBuilder {
-    graphemes: Vec<Grapheme>,
-    grapheme_indices: HashMap<(String, u8), u32>,
-    styles: Vec<CellStyle>,
-    style_indices: HashMap<ProjectedStyle, u32>,
-    hyperlinks: Vec<Hyperlink>,
-    hyperlink_indices: HashMap<String, u32>,
-    #[cfg(test)]
-    grapheme_hash_lookups: usize,
-    #[cfg(test)]
-    style_hash_lookups: usize,
-}
-
-impl TableBuilder {
-    fn new() -> Self {
-        let default_style = ProjectedStyle {
-            foreground: ProjectedColor::Default,
-            background: ProjectedColor::Default,
-            underline_color: ProjectedColor::Default,
-            flags: 0,
-            underline: 0,
-            hyperlink: String::new(),
-        };
+impl<'a> TableBuilder<'a> {
+    fn new(source: &'a ProjectedTables) -> Self {
+        let mut tables = FrameTables::default();
+        // Entry 0 is the blank cell, which most of a screen is.
+        tables.grapheme(&Grapheme {
+            text: " ".to_string(),
+            display_width: 1,
+        });
+        tables.style(&default_style());
         Self {
-            graphemes: vec![Grapheme {
-                text: " ".to_string(),
-                display_width: 1,
-            }],
-            grapheme_indices: HashMap::from([((" ".to_string(), 1), 0)]),
-            styles: vec![cell_style(&default_style, 0)],
-            style_indices: HashMap::from([(default_style, 0)]),
-            hyperlinks: Vec::new(),
-            hyperlink_indices: HashMap::new(),
-            #[cfg(test)]
-            grapheme_hash_lookups: 0,
-            #[cfg(test)]
-            style_hash_lookups: 0,
+            source,
+            tables,
+            graphemes: vec![[UNSET; 3]; source.text_count()],
+            styles: vec![UNSET; source.style_count()],
         }
     }
 
@@ -287,39 +273,11 @@ impl TableBuilder {
     ) -> Result<(Vec<TerminalCell>, u32), TerminalReplayError> {
         let mut cells = Vec::with_capacity(row.cells.len());
         let mut span = 0_u32;
-        let mut previous_style: Option<(&ProjectedStyle, u32)> = None;
         for (column, cell) in row.cells.iter().enumerate() {
             let width = projected_cell_width(&row.cells, column);
-            let grapheme_index = if is_canonical_blank_grapheme(cell, width) {
-                0
-            } else {
-                let text = cell.text.clone();
-                let key = (text.clone(), width);
-                #[cfg(test)]
-                {
-                    self.grapheme_hash_lookups += 1;
-                }
-                if let Some(index) = self.grapheme_indices.get(&key) {
-                    *index
-                } else {
-                    let index = u32::try_from(self.graphemes.len())
-                        .map_err(|_| engine_error("allocate grapheme table", -100))?;
-                    self.graphemes.push(Grapheme {
-                        text,
-                        display_width: u32::from(width),
-                    });
-                    self.grapheme_indices.insert(key, index);
-                    index
-                }
-            };
-            let style_index = match previous_style {
-                Some((style, index)) if style == &cell.style => index,
-                _ => self.style(&cell.style)?,
-            };
-            previous_style = Some((&cell.style, style_index));
             cells.push(TerminalCell {
-                grapheme_index,
-                style_index,
+                grapheme_index: self.grapheme(cell, width),
+                style_index: self.style(cell),
             });
             span = span
                 .checked_add(u32::from(width))
@@ -328,45 +286,44 @@ impl TableBuilder {
         Ok((cells, span))
     }
 
-    fn style(&mut self, style: &ProjectedStyle) -> Result<u32, TerminalReplayError> {
-        if is_default_style(style) {
-            return Ok(0);
+    fn grapheme(&mut self, cell: &ProjectedCell, width: u8) -> u32 {
+        let text = self.source.text(cell);
+        if is_canonical_blank_grapheme(text, width) {
+            return 0;
         }
-        #[cfg(test)]
-        {
-            self.style_hash_lookups += 1;
-        }
-        if let Some(index) = self.style_indices.get(style) {
-            return Ok(*index);
-        }
-        let hyperlink_index = if style.hyperlink.is_empty() {
-            0
-        } else if let Some(index) = self.hyperlink_indices.get(&style.hyperlink) {
-            *index
-        } else {
-            let index = u32::try_from(self.hyperlinks.len() + 1)
-                .map_err(|_| engine_error("allocate hyperlink table", -100))?;
-            self.hyperlinks.push(Hyperlink {
-                uri: style.hyperlink.clone(),
-                params: String::new(),
+        let known = &mut self.graphemes[cell.text_index()][usize::from(width.min(2))];
+        if *known == UNSET {
+            *known = self.tables.grapheme(&Grapheme {
+                text: text.to_string(),
+                display_width: u32::from(width),
             });
-            self.hyperlink_indices
-                .insert(style.hyperlink.clone(), index);
-            index
+        }
+        *known
+    }
+
+    fn style(&mut self, cell: &ProjectedCell) -> u32 {
+        let known = self.styles[cell.style_index()];
+        if known != UNSET {
+            return known;
+        }
+        let address = self.source.link(cell);
+        let hyperlink_index = if address.is_empty() {
+            0
+        } else {
+            self.tables.hyperlink(&Hyperlink {
+                uri: address.to_string(),
+                params: String::new(),
+            })
         };
-        let index = u32::try_from(self.styles.len())
-            .map_err(|_| engine_error("allocate style table", -100))?;
-        self.styles.push(cell_style(style, hyperlink_index));
-        self.style_indices.insert(style.clone(), index);
-        Ok(index)
+        let index = self
+            .tables
+            .style(&cell_style(self.source.style(cell), hyperlink_index));
+        self.styles[cell.style_index()] = index;
+        index
     }
 
     fn finish(self) -> TerminalTables {
-        TerminalTables {
-            graphemes: self.graphemes,
-            styles: self.styles,
-            hyperlinks: self.hyperlinks,
-        }
+        self.tables.finish()
     }
 }
 
@@ -426,9 +383,9 @@ fn terminal_color(color: &ProjectedColor) -> Option<TerminalColor> {
             kind: ColorKind::Palette as i32,
             value: u32::from(*value),
         }),
-        ProjectedColor::Rgb(value) => Some(TerminalColor {
+        ProjectedColor::Rgb(red, green, blue) => Some(TerminalColor {
             kind: ColorKind::Rgb as i32,
-            value: *value,
+            value: u32::from_be_bytes([0, *red, *green, *blue]),
         }),
     }
 }
@@ -476,44 +433,52 @@ fn engine_error(operation: &'static str, code: i32) -> TerminalReplayError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terminal_core_ghostty::{ProjectedCell, ProjectedRow};
+    use terminal_core_ghostty::ProjectedTablesBuilder;
 
-    fn row(text: &str, wraps: bool, continues: bool) -> ProjectedRow {
+    const FIRST_LINE: LogicalCellAnchor = LogicalCellAnchor {
+        logical_line_id: 1,
+        logical_cell_offset: 0,
+    };
+
+    fn row(cells: Vec<ProjectedCell>) -> ProjectedRow {
         ProjectedRow {
-            wraps,
-            continues,
-            cells: vec![ProjectedCell {
-                text: text.to_string(),
-                width: 1,
-                style: ProjectedStyle {
-                    foreground: ProjectedColor::Default,
-                    background: ProjectedColor::Default,
-                    underline_color: ProjectedColor::Default,
-                    flags: 0,
-                    underline: 0,
-                    hyperlink: String::new(),
-                },
-            }],
+            wraps: false,
+            continues: false,
+            cells,
+        }
+    }
+
+    fn project(
+        source: &ProjectedTables,
+        rows: &[ProjectedRow],
+    ) -> (Vec<TerminalRow>, TerminalTables) {
+        let mut tables = TableBuilder::new(source);
+        let rows = tables.anchored_rows(rows, FIRST_LINE).unwrap();
+        (rows, tables.finish())
+    }
+
+    fn emphasized() -> ProjectedStyle {
+        ProjectedStyle {
+            foreground: ProjectedColor::Palette(4),
+            flags: 1,
+            ..ProjectedStyle::default()
         }
     }
 
     #[test]
     fn projects_live_wrap_flags_by_the_following_row_boundary() {
+        let mut source = ProjectedTablesBuilder::default();
+        let mut row = |text: &str, wraps, continues| ProjectedRow {
+            wraps,
+            continues,
+            cells: vec![source.cell(text, 1, ProjectedStyle::default(), "")],
+        };
         let rows = vec![
             row("a", true, false),
             row("b", true, true),
             row("c", false, false),
         ];
-        let mut tables = TableBuilder::new();
-        let projected = tables
-            .anchored_rows(
-                &rows,
-                LogicalCellAnchor {
-                    logical_line_id: 10,
-                    logical_cell_offset: 0,
-                },
-            )
-            .unwrap();
+        let (projected, _) = project(&source.finish(), &rows);
 
         assert_eq!(projected[0].termination, RowTermination::SoftWrap as i32);
         assert_eq!(projected[1].termination, RowTermination::HardBreak as i32);
@@ -523,36 +488,20 @@ mod tests {
 
     #[test]
     fn incomplete_wide_pairs_project_as_narrow_cells_within_the_grid() {
-        let cell = |text: &str, width: u8| ProjectedCell {
-            width,
-            ..row(text, false, false).cells.remove(0)
-        };
+        let mut source = ProjectedTablesBuilder::default();
         // An orphan tail, a head followed by a narrow cell, one intact pair,
         // a second tail after that pair, and a head truncated at the edge.
-        let rows = vec![ProjectedRow {
-            wraps: false,
-            continues: false,
-            cells: vec![
-                cell("", 0),
-                cell("A", 2),
-                cell("B", 1),
-                cell("C", 2),
-                cell("", 0),
-                cell("", 0),
-                cell("D", 2),
-            ],
-        }];
-        let mut tables = TableBuilder::new();
-
-        let projected = tables
-            .anchored_rows(
-                &rows,
-                LogicalCellAnchor {
-                    logical_line_id: 1,
-                    logical_cell_offset: 0,
-                },
-            )
-            .unwrap();
+        let cells = [
+            ("", 0),
+            ("A", 2),
+            ("B", 1),
+            ("C", 2),
+            ("", 0),
+            ("", 0),
+            ("D", 2),
+        ]
+        .map(|(text, width)| source.cell(text, width, ProjectedStyle::default(), ""));
+        let (projected, tables) = project(&source.finish(), &[row(cells.to_vec())]);
 
         let widths = projected[0]
             .cells
@@ -578,46 +527,37 @@ mod tests {
     }
 
     #[test]
-    fn canonical_default_cells_skip_table_hash_lookups() {
+    fn one_text_shown_in_two_widths_has_an_entry_for_each() {
+        let mut source = ProjectedTablesBuilder::default();
+        let cells = [("C", 2), ("", 0), ("C", 2)]
+            .map(|(text, width)| source.cell(text, width, ProjectedStyle::default(), ""));
+        let (projected, tables) = project(&source.finish(), &[row(cells.to_vec())]);
+
+        let shown = |index: usize| {
+            let cell = &projected[0].cells[index];
+            &tables.graphemes[cell.grapheme_index as usize]
+        };
+        assert_eq!((shown(0).text.as_str(), shown(0).display_width), ("C", 2));
+        assert_eq!((shown(2).text.as_str(), shown(2).display_width), ("C", 1));
+    }
+
+    #[test]
+    fn blank_default_cells_are_entry_zero_and_add_none() {
         const ROWS: usize = 80;
         const COLUMNS: usize = 160;
 
-        let default_style = ProjectedStyle {
-            foreground: ProjectedColor::Default,
-            background: ProjectedColor::Default,
-            underline_color: ProjectedColor::Default,
-            flags: 0,
-            underline: 0,
-            hyperlink: String::new(),
-        };
+        let mut source = ProjectedTablesBuilder::default();
         let rows = (0..ROWS)
-            .map(|_| ProjectedRow {
-                wraps: false,
-                continues: false,
-                cells: (0..COLUMNS)
-                    .map(|column| ProjectedCell {
-                        text: if column % 2 == 0 {
-                            String::new()
-                        } else {
-                            " ".to_string()
-                        },
-                        width: 1,
-                        style: default_style.clone(),
+            .map(|_| {
+                row((0..COLUMNS)
+                    .map(|column| {
+                        let text = if column % 2 == 0 { "" } else { " " };
+                        source.cell(text, 1, ProjectedStyle::default(), "")
                     })
-                    .collect(),
+                    .collect())
             })
             .collect::<Vec<_>>();
-        let mut tables = TableBuilder::new();
-
-        let projected = tables
-            .anchored_rows(
-                &rows,
-                LogicalCellAnchor {
-                    logical_line_id: 1,
-                    logical_cell_offset: 0,
-                },
-            )
-            .unwrap();
+        let (projected, tables) = project(&source.finish(), &rows);
 
         assert_eq!(projected.len(), ROWS);
         assert!(projected.iter().all(|row| row.cells.len() == COLUMNS));
@@ -629,49 +569,22 @@ mod tests {
         );
         assert_eq!(tables.graphemes.len(), 1);
         assert_eq!(tables.styles.len(), 1);
-        assert_eq!(
-            (tables.grapheme_hash_lookups, tables.style_hash_lookups),
-            (0, 0)
-        );
     }
 
     #[test]
-    fn adjacent_non_default_style_runs_hash_once_per_row() {
+    fn cells_of_one_style_share_its_entry() {
         const ROWS: usize = 80;
         const COLUMNS: usize = 160;
 
-        let emphasized_style = ProjectedStyle {
-            foreground: ProjectedColor::Palette(4),
-            background: ProjectedColor::Default,
-            underline_color: ProjectedColor::Default,
-            flags: 1,
-            underline: 0,
-            hyperlink: String::new(),
-        };
+        let mut source = ProjectedTablesBuilder::default();
         let rows = (0..ROWS)
-            .map(|_| ProjectedRow {
-                wraps: false,
-                continues: false,
-                cells: (0..COLUMNS)
-                    .map(|_| ProjectedCell {
-                        text: " ".to_string(),
-                        width: 1,
-                        style: emphasized_style.clone(),
-                    })
-                    .collect(),
+            .map(|_| {
+                row((0..COLUMNS)
+                    .map(|_| source.cell(" ", 1, emphasized(), ""))
+                    .collect())
             })
             .collect::<Vec<_>>();
-        let mut tables = TableBuilder::new();
-
-        let projected = tables
-            .anchored_rows(
-                &rows,
-                LogicalCellAnchor {
-                    logical_line_id: 1,
-                    logical_cell_offset: 0,
-                },
-            )
-            .unwrap();
+        let (projected, tables) = project(&source.finish(), &rows);
 
         assert_eq!(projected.len(), ROWS);
         assert!(projected.iter().all(|row| row.cells.len() == COLUMNS));
@@ -683,79 +596,40 @@ mod tests {
         );
         assert_eq!(tables.graphemes.len(), 1);
         assert_eq!(tables.styles.len(), 2);
-        assert_eq!(tables.style_hash_lookups, ROWS);
     }
 
     #[test]
     fn adjacent_style_reuse_preserves_run_boundaries_and_hyperlinks() {
-        let default_style = ProjectedStyle {
-            foreground: ProjectedColor::Default,
-            background: ProjectedColor::Default,
-            underline_color: ProjectedColor::Default,
-            flags: 0,
-            underline: 0,
-            hyperlink: String::new(),
-        };
-        let emphasized_style = ProjectedStyle {
-            foreground: ProjectedColor::Palette(4),
-            flags: 1,
-            ..default_style.clone()
-        };
-        let first_link_style = ProjectedStyle {
-            hyperlink: "https://example.invalid/first".to_string(),
-            ..emphasized_style.clone()
-        };
-        let second_link_style = ProjectedStyle {
-            hyperlink: "https://example.invalid/second".to_string(),
-            ..emphasized_style.clone()
-        };
-        let cells = |styles: Vec<ProjectedStyle>| {
-            styles
-                .into_iter()
-                .map(|style| ProjectedCell {
-                    text: " ".to_string(),
-                    width: 1,
-                    style,
-                })
-                .collect()
-        };
-        let rows = vec![
-            ProjectedRow {
-                wraps: false,
-                continues: false,
-                cells: cells(vec![
-                    default_style.clone(),
-                    default_style.clone(),
-                    emphasized_style.clone(),
-                    emphasized_style.clone(),
-                    first_link_style.clone(),
-                    first_link_style.clone(),
-                    emphasized_style.clone(),
-                    default_style.clone(),
-                ]),
-            },
-            ProjectedRow {
-                wraps: false,
-                continues: false,
-                cells: cells(vec![
-                    first_link_style.clone(),
-                    first_link_style,
-                    second_link_style.clone(),
-                    second_link_style,
-                ]),
-            },
-        ];
-        let mut tables = TableBuilder::new();
+        const FIRST: &str = "https://example.invalid/first";
+        const SECOND: &str = "https://example.invalid/second";
 
-        let projected = tables
-            .anchored_rows(
-                &rows,
-                LogicalCellAnchor {
-                    logical_line_id: 1,
-                    logical_cell_offset: 0,
-                },
-            )
-            .unwrap();
+        let mut source = ProjectedTablesBuilder::default();
+        let mut cells = |styles: &[(ProjectedStyle, &str)]| {
+            row(styles
+                .iter()
+                .map(|(style, link)| source.cell(" ", 1, *style, link))
+                .collect())
+        };
+        let plain = (ProjectedStyle::default(), "");
+        let rows = vec![
+            cells(&[
+                plain,
+                plain,
+                (emphasized(), ""),
+                (emphasized(), ""),
+                (emphasized(), FIRST),
+                (emphasized(), FIRST),
+                (emphasized(), ""),
+                plain,
+            ]),
+            cells(&[
+                (emphasized(), FIRST),
+                (emphasized(), FIRST),
+                (emphasized(), SECOND),
+                (emphasized(), SECOND),
+            ]),
+        ];
+        let (projected, tables) = project(&source.finish(), &rows);
 
         assert_eq!(
             projected
@@ -778,11 +652,28 @@ mod tests {
                 .iter()
                 .map(|link| link.uri.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "https://example.invalid/first",
-                "https://example.invalid/second"
-            ]
+            vec![FIRST, SECOND]
         );
-        assert_eq!(tables.style_hash_lookups, 5);
+    }
+
+    #[test]
+    fn an_rgb_color_keeps_its_value() {
+        let mut source = ProjectedTablesBuilder::default();
+        let cell = source.cell(
+            "x",
+            1,
+            ProjectedStyle {
+                foreground: ProjectedColor::Rgb(0x0c, 0x22, 0x38),
+                ..ProjectedStyle::default()
+            },
+            "",
+        );
+        let (_, tables) = project(&source.finish(), &[row(vec![cell])]);
+
+        let shown = tables.styles[1].foreground.unwrap();
+        assert_eq!(
+            (shown.kind, shown.value),
+            (ColorKind::Rgb as i32, 0x0c_22_38)
+        );
     }
 }

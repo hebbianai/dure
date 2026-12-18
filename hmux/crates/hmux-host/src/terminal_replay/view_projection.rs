@@ -170,6 +170,12 @@ impl ViewProjection {
         })
     }
 
+    /// Gives up a scroll that is too long to show in one step, so the viewport
+    /// stays where it is. Returns whether there was one.
+    pub fn discard_pending_scroll(&mut self) -> bool {
+        std::mem::take(&mut self.pending_scroll_rows) != 0
+    }
+
     /// Copy only attachment-owned scalar state for an actor-free projection.
     /// Native/source anchors are generation-local and are rebound from the
     /// stable logical anchor by `CapturedViewportSource`.
@@ -1386,6 +1392,9 @@ fn build_viewport_frame(
 }
 
 #[cfg(test)]
+mod large_views;
+
+#[cfg(test)]
 mod tests {
     use terminal_state_protocol::{
         ColorKind, EnvelopeMetadata, PointerInputIntent, PointerKind, RecordKind, ScrollRows,
@@ -1487,7 +1496,7 @@ mod tests {
         replay.apply_viewport_intent(projection, &input).unwrap();
     }
 
-    fn scroll(
+    pub(super) fn scroll(
         replay: &mut TerminalReplay,
         projection: &mut ViewProjection,
         record_id: u64,

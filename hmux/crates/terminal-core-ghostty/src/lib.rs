@@ -4,8 +4,15 @@ mod exact_pin_build;
 #[cfg(feature = "supply-stage")]
 pub mod supply;
 
+#[cfg(any(test, feature = "external-proof"))]
+mod projected_cells;
+
 #[cfg(feature = "external-proof")]
 mod external {
+    use crate::projected_cells::{
+        ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
+        ProjectedTablesBuilder,
+    };
     use std::error::Error;
     use std::ffi::c_void;
     use std::fmt;
@@ -421,37 +428,6 @@ mod external {
         fn hmux_ghostty_screen_anchor_free(anchor: *mut c_void);
     }
 
-    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-    pub enum ProjectedColor {
-        Default,
-        Palette(u8),
-        Rgb(u32),
-    }
-
-    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-    pub struct ProjectedStyle {
-        pub foreground: ProjectedColor,
-        pub background: ProjectedColor,
-        pub underline_color: ProjectedColor,
-        pub flags: u16,
-        pub underline: i32,
-        pub hyperlink: String,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ProjectedCell {
-        pub text: String,
-        pub width: u8,
-        pub style: ProjectedStyle,
-    }
-
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ProjectedRow {
-        pub wraps: bool,
-        pub continues: bool,
-        pub cells: Vec<ProjectedCell>,
-    }
-
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct Projection {
         pub columns: u16,
@@ -483,6 +459,7 @@ mod external {
         pub cursor_rgb: u32,
         pub palette_rgb: Vec<u32>,
         pub projected_rows: Vec<ProjectedRow>,
+        pub projected_tables: ProjectedTables,
     }
 
     /// Cell-free presentation metadata for one canonical terminal generation.
@@ -534,6 +511,7 @@ mod external {
     pub struct AnchoredProjection {
         pub columns: u16,
         pub rows: Vec<ProjectedRow>,
+        pub tables: ProjectedTables,
         pub accounted_bytes: usize,
         pub visited_rows: usize,
         pub has_more_before: bool,
@@ -571,6 +549,7 @@ mod external {
 
     struct ProjectionBuilder {
         rows: Vec<ProjectedRow>,
+        tables: ProjectedTablesBuilder,
         archive_anchors: Vec<NativeHistoryAnchor>,
         maximum_bytes: usize,
         accounted_bytes: usize,
@@ -584,6 +563,7 @@ mod external {
         fn default() -> Self {
             Self {
                 rows: Vec::new(),
+                tables: ProjectedTablesBuilder::default(),
                 archive_anchors: Vec::new(),
                 maximum_bytes: usize::MAX,
                 accounted_bytes: 0,
@@ -778,10 +758,22 @@ mod external {
             builder.invalid = true;
             return -1;
         };
+        let table_bytes = builder.tables.table_bytes();
+        let projected = builder.tables.cell(
+            text,
+            cell.width,
+            ProjectedStyle {
+                foreground,
+                background,
+                underline_color,
+                flags: style.flags,
+                underline: style.underline,
+            },
+            hyperlink,
+        );
         let cell_bytes = usize::from(builder.preallocated_columns == 0)
             .saturating_mul(std::mem::size_of::<ProjectedCell>())
-            .saturating_add(cell.grapheme_len)
-            .saturating_add(cell.hyperlink_len);
+            .saturating_add(builder.tables.table_bytes() - table_bytes);
         if !builder.account(cell_bytes) {
             builder.invalid = true;
             return -1;
@@ -791,18 +783,7 @@ mod external {
             builder.invalid = true;
             return -1;
         }
-        projected_row.cells.push(ProjectedCell {
-            text: text.to_owned(),
-            width: cell.width,
-            style: ProjectedStyle {
-                foreground,
-                background,
-                underline_color,
-                flags: style.flags,
-                underline: style.underline,
-                hyperlink: hyperlink.to_owned(),
-            },
-        });
+        projected_row.cells.push(projected);
         0
     }
 
@@ -810,7 +791,10 @@ mod external {
         match kind {
             0 => Some(ProjectedColor::Default),
             1 if value <= u32::from(u8::MAX) => Some(ProjectedColor::Palette(value as u8)),
-            2 if value <= 0x00ff_ffff => Some(ProjectedColor::Rgb(value)),
+            2 if value <= 0x00ff_ffff => {
+                let [_, red, green, blue] = value.to_be_bytes();
+                Some(ProjectedColor::Rgb(red, green, blue))
+            }
             _ => None,
         }
     }
@@ -954,6 +938,7 @@ mod external {
     pub struct NativeHistoryProjection {
         pub columns: u16,
         pub rows: Vec<NativeHistoryProjectedRow>,
+        pub tables: ProjectedTables,
         pub work: NativeHistoryProjectionWork,
         pub has_more_before: bool,
         pub has_more_after: bool,
@@ -1157,6 +1142,7 @@ mod external {
             Ok(NativeHistoryProjection {
                 columns,
                 rows,
+                tables: builder.tables.finish(),
                 work,
                 has_more_before: has_more_before != 0,
                 has_more_after: has_more_after != 0,
@@ -1308,6 +1294,7 @@ mod external {
             Ok(AnchoredProjection {
                 columns,
                 rows: builder.rows,
+                tables: builder.tables.finish(),
                 accounted_bytes: builder.accounted_bytes,
                 visited_rows,
                 has_more_before: has_more_before != 0,
@@ -1717,6 +1704,7 @@ mod external {
                 cursor_rgb: rgb_value(header.cursor),
                 palette_rgb: header.palette.into_iter().map(rgb_value).collect(),
                 projected_rows: builder.rows,
+                projected_tables: builder.tables.finish(),
             })
         }
 
@@ -1973,3 +1961,8 @@ mod external {
 
 #[cfg(feature = "external-proof")]
 pub use external::*;
+#[cfg(feature = "external-proof")]
+pub use projected_cells::{
+    ProjectedCell, ProjectedColor, ProjectedRow, ProjectedStyle, ProjectedTables,
+    ProjectedTablesBuilder,
+};

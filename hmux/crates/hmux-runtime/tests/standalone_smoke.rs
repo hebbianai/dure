@@ -2152,6 +2152,113 @@ fn terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope() {
     fixture.terminate_and_verify();
 }
 
+/// A wide terminal with more history than the Host copies at once, and a last
+/// screen of colors and long links. Nothing a person does there may cost them
+/// the view.
+#[cfg(feature = "terminal-state-stream")]
+#[test]
+fn a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls() {
+    const COLUMNS: usize = 800;
+    const ROWS: usize = 120;
+
+    let state = tempfile::tempdir().unwrap();
+    let output = state.path().join("output");
+    let mut written = format!("{}\r\n", "h".repeat(COLUMNS - 10)).repeat(6_500);
+    for cell in 0..COLUMNS * (ROWS - 1) {
+        // The first 4,000 cells link to 4,000 addresses, 8 MB in total.
+        if cell < 4_000 {
+            written += &format!(
+                "\x1b]8;;https://example.invalid/{cell}/{}\x1b\\",
+                "a".repeat(1_950)
+            );
+        } else if cell == 4_000 {
+            written += "\x1b]8;;\x1b\\";
+        }
+        written += &format!("\x1b[38;2;{};{};7mc", cell & 255, cell >> 8);
+    }
+    written += "\x1b[0m\r\nWIDE_VIEW_READY";
+    fs::write(&output, written).unwrap();
+    let mut fixture = IdleRetirementFixture::create(
+        &state,
+        "standalone-wide-view",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!(
+                "stty -echo; printf SURFACE_READY; IFS= read -r line; cat '{}'; sleep 60",
+                output.display()
+            ),
+        ],
+    );
+    wait_for_replay_snapshot(&fixture.session, b"SURFACE_READY");
+    let attach = || {
+        let connection = fixture
+            .session
+            .connect_with_options(TerminalSurfaceAttachment::connection_options(
+                TerminalSurfaceAccess::Writer,
+                None,
+            ))
+            .expect("the Host shows the view");
+        TerminalSurfaceAttachment::from_connection(connection).unwrap()
+    };
+    let cells_of = |surface: &TerminalSurfaceAttachment, character: char| {
+        surface.current_frame().text().matches(character).count()
+    };
+
+    let mut surface = attach();
+    surface
+        .send_resize_confirmed(COLUMNS as u32, ROWS as u32, Duration::from_secs(10))
+        .unwrap();
+    surface
+        .send_text_confirmed("go\n".into(), Duration::from_secs(3))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !surface.current_frame().text().contains("WIDE_VIEW_READY") {
+        assert!(Instant::now() < deadline, "the last screen never arrived");
+        surface.read_event().expect("the view stays open");
+    }
+    assert_eq!(cells_of(&surface, 'c'), COLUMNS * (ROWS - 1));
+    let links = &surface
+        .current_frame()
+        .viewport()
+        .tables
+        .as_ref()
+        .unwrap()
+        .hyperlinks;
+    assert!(
+        !links.is_empty() && links.len() < 4_000,
+        "{} links",
+        links.len()
+    );
+
+    // Up past the rows the Host keeps at hand, then down further than it can
+    // copy at once: the view stays where it was.
+    for _ in 0..3 {
+        surface
+            .scroll_rows_confirmed(2_000, Duration::from_secs(10))
+            .unwrap();
+    }
+    let before = surface.current_frame().clone();
+    surface
+        .scroll_rows_confirmed(-2_048, Duration::from_secs(10))
+        .expect("a scroll that is too long doesn't end the view");
+    let place = |frame: &TerminalSurfaceFrame| frame.viewport().rows[0].logical_line_id;
+    assert_eq!(place(surface.current_frame()), place(&before));
+    surface
+        .scroll_rows_confirmed(-500, Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(place(surface.current_frame()), place(&before) + 500);
+    surface
+        .follow_tail_confirmed(Duration::from_secs(10))
+        .unwrap();
+    surface.detach().unwrap();
+
+    let surface = attach();
+    assert_eq!(cells_of(&surface, 'c'), COLUMNS * (ROWS - 1));
+    surface.detach().unwrap();
+    fixture.terminate_and_verify();
+}
+
 #[cfg(feature = "terminal-state-stream")]
 #[test]
 fn old_terminal_surface_gets_typed_oversize_failure_without_losing_the_provider() {

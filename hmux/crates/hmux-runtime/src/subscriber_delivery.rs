@@ -1290,6 +1290,92 @@ mod tests {
 
     #[cfg(feature = "terminal-state-stream")]
     #[test]
+    fn a_view_too_large_to_send_loses_links_then_colors_and_never_its_text() {
+        use std::sync::atomic::AtomicU64;
+        use terminal_state_protocol::{
+            CellStyle, ColorKind, Grapheme, Hyperlink, TerminalColor, TerminalStateRecord,
+            TerminalTables, ViewportFrame, ViewportFrameAssembler, ViewportFrameAssembly,
+            decode_record, terminal_state_record,
+        };
+
+        /// `text` KiB of graphemes, and a cell with color, link and a text of its own.
+        fn sent(text: usize, links: usize, styles: u32, multipart: bool) -> ViewportFrame {
+            let mut frame = viewport_frame(1, "large-view");
+            frame.rows[0].cells[0].style_index = 1;
+            frame.rows[0].cells[0].grapheme_index = 1;
+            let TerminalTables {
+                graphemes,
+                styles: frame_styles,
+                hyperlinks,
+            } = frame.tables.as_mut().unwrap();
+            graphemes.extend((0..text).map(|n| Grapheme {
+                text: format!("{n:04}{}", "x".repeat(1020)),
+                display_width: 1,
+            }));
+            hyperlinks.extend((0..links).map(|n| Hyperlink {
+                uri: format!("https://example.invalid/{n:04}/{}", "a".repeat(1000)),
+                params: String::new(),
+            }));
+            let plain = frame_styles[0];
+            frame_styles.extend((1..=styles).map(|n| CellStyle {
+                foreground: Some(TerminalColor {
+                    kind: ColorKind::Rgb as i32,
+                    value: n,
+                }),
+                hyperlink_index: u32::from(links > 0),
+                ..plain
+            }));
+            let records = crate::terminal_surface::encode_structured_record(
+                &AtomicU64::new(1),
+                TerminalStateRecord {
+                    schema_minor: 5,
+                    terminal_epoch: "terminal-large-view".into(),
+                    through_output_seq: 1,
+                    state_revision: 1,
+                    body: Some(terminal_state_record::Body::ViewportFrame(Box::new(frame))),
+                },
+                5,
+                multipart,
+            )
+            .expect("a view with text that fits is sent");
+            let mut assembler = ViewportFrameAssembler::default();
+            for record in &records {
+                let complete = match assembler.push_downstream(decode_record(record).unwrap()) {
+                    ViewportFrameAssembly::Complete(record)
+                    | ViewportFrameAssembly::Downstream(record) => record,
+                    _ => continue,
+                };
+                let Some(terminal_state_record::Body::ViewportFrame(frame)) = complete.record.body
+                else {
+                    panic!("the view is one viewport frame");
+                };
+                return *frame;
+            }
+            panic!("the view's parts never completed");
+        }
+
+        let detail = |frame: &ViewportFrame| {
+            let tables = frame.tables.as_ref().unwrap();
+            let cell = frame.rows[0].cells[0];
+            let style = tables.styles[cell.style_index as usize];
+            assert!(
+                tables.graphemes[cell.grapheme_index as usize]
+                    .text
+                    .starts_with("0000x")
+            );
+            (style.foreground.is_some(), style.hyperlink_index == 1)
+        };
+        // (its color is there, its link is there)
+        assert_eq!(detail(&sent(3_000, 500, 1, true)), (true, true));
+        assert_eq!(detail(&sent(3_900, 500, 1, true)), (true, false));
+        assert_eq!(detail(&sent(3_990, 500, 60_000, true)), (false, false));
+        // An older client that takes one part only gets the same choice.
+        assert_eq!(detail(&sent(900, 500, 1, false)), (true, false));
+        assert_eq!(detail(&sent(1_000, 500, 60_000, false)), (false, false));
+    }
+
+    #[cfg(feature = "terminal-state-stream")]
+    #[test]
     fn viewport_delivery_preserves_nonreplaceable_terminal_records() {
         let delivery = viewport_delivery();
         let receipt = StructuredStateBatch::new(vec![vec![9, 8, 7]]).unwrap();
