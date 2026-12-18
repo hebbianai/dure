@@ -595,7 +595,7 @@ impl SubscriberDelivery {
         match self.queue.host_budget() {
             Some(resources) => self
                 .diagnostics
-                .record_with_resources(event, fields, resources),
+                .record_with_resources(event, || fields, resources),
             None => self.diagnostics.record(event, fields),
         };
     }

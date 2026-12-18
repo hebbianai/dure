@@ -230,13 +230,13 @@ impl RuntimeDiagnosticFields {
         mode: &'static str,
         output_sequence: u64,
         controller_generation: u64,
-        subscriber_count: usize,
+        subscriber_count: Option<usize>,
     ) -> Self {
         Self {
             attach_mode: Some(mode),
             output_sequence: Some(output_sequence.to_string()),
             controller_generation: Some(controller_generation.to_string()),
-            subscriber_count: Some(subscriber_count),
+            subscriber_count,
             ..Self::default()
         }
     }
@@ -248,10 +248,10 @@ impl RuntimeDiagnosticFields {
         }
     }
 
-    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: usize) -> Self {
+    pub(crate) fn attach_detached(mode: &'static str, subscriber_count: Option<usize>) -> Self {
         Self {
             attach_mode: Some(mode),
-            subscriber_count: Some(subscriber_count),
+            subscriber_count,
             ..Self::default()
         }
     }
@@ -423,16 +423,17 @@ impl RuntimeDiagnostics {
         self.write(event, || fields)
     }
 
-    /// Records `event` with a reading of `resources`, taken in this record's
-    /// turn to write: a reading taken before its turn could land on top of a
-    /// newer one.
+    /// Records `event` with a reading of `resources`. The reading and `fields`
+    /// are taken in this record's turn to write: counts read before their turn
+    /// could land on top of newer ones. `fields` must not record or wait for a
+    /// lock whose holder records.
     pub(crate) fn record_with_resources(
         &self,
         event: RuntimeDiagnosticEvent,
-        fields: RuntimeDiagnosticFields,
+        fields: impl FnOnce() -> RuntimeDiagnosticFields,
         resources: &HostResourceBudget,
     ) -> bool {
-        self.write(event, || fields.with_resources(resources.snapshot()))
+        self.write(event, || fields().with_resources(resources.snapshot()))
     }
 
     fn write(
@@ -635,6 +636,7 @@ mod tests {
     use super::*;
     use crate::host_resource_budget::HostResourceLimits;
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     fn context() -> RuntimeDiagnosticContext {
@@ -821,9 +823,9 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_resource_records_are_written_in_the_order_they_were_read() {
+    fn concurrent_records_are_written_in_the_order_their_counts_were_read() {
         const WRITERS: usize = 8;
-        const REJECTIONS: usize = 200;
+        const RECORDS: usize = 200;
         let root = tempfile::tempdir().unwrap();
         let diagnostics =
             RuntimeDiagnostics::open_with_limits(root.path(), context(), u64::MAX, 1).unwrap();
@@ -834,15 +836,20 @@ mod tests {
             max_queued_bytes: 1,
         });
         let _pending = resources.try_acquire_pending().unwrap();
+        let subscribers = AtomicUsize::new(0);
 
         std::thread::scope(|scope| {
             for _ in 0..WRITERS {
                 scope.spawn(|| {
-                    for _ in 0..REJECTIONS {
-                        let rejection = resources.try_acquire_pending().err().unwrap();
+                    for _ in 0..RECORDS {
+                        assert!(resources.try_acquire_pending().is_err());
+                        subscribers.fetch_add(1, Ordering::Relaxed);
                         assert!(diagnostics.record_with_resources(
-                            RuntimeDiagnosticEvent::ConnectionRejected,
-                            RuntimeDiagnosticFields::attach_failed(rejection.diagnostic_code()),
+                            RuntimeDiagnosticEvent::AttachDetached,
+                            || RuntimeDiagnosticFields::attach_detached(
+                                "observer",
+                                Some(subscribers.load(Ordering::Relaxed)),
+                            ),
                             &resources,
                         ));
                     }
@@ -850,21 +857,19 @@ mod tests {
             }
         });
 
-        // This counter only grows, so a line below its predecessor was read
+        let raw = fs::read_to_string(runtime_file(root.path())).unwrap();
+        // Both counts only grow, so a line below its predecessor was read
         // before that predecessor and written after it.
-        let readings = fs::read_to_string(runtime_file(root.path()))
-            .unwrap()
-            .lines()
-            .map(|line| {
-                serde_json::from_str::<serde_json::Value>(line).unwrap()
-                    ["rejectedPendingConnections"]
-                    .as_u64()
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(readings.len(), WRITERS * REJECTIONS);
-        assert!(readings.is_sorted());
-        assert_eq!(readings.last(), Some(&((WRITERS * REJECTIONS) as u64)));
+        for count in ["rejectedPendingConnections", "subscriberCount"] {
+            let readings = raw
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .map(|record| record[count].as_u64().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(readings.len(), WRITERS * RECORDS);
+            assert!(readings.is_sorted(), "{count} went back");
+            assert_eq!(readings.last(), Some(&((WRITERS * RECORDS) as u64)));
+        }
     }
 
     #[test]

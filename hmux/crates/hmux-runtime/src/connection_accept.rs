@@ -59,7 +59,7 @@ pub(crate) fn accept_loop(
                     let resources = Arc::clone(&connection_state.resources);
                     diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionAccepted,
-                        RuntimeDiagnosticFields::transport("accepted"),
+                        || RuntimeDiagnosticFields::transport("accepted"),
                         &resources,
                     );
                     let served =
@@ -68,7 +68,7 @@ pub(crate) fn accept_loop(
                         worker.stop_serving();
                         diagnostics.record_with_resources(
                             RuntimeDiagnosticEvent::AttachFailed,
-                            RuntimeDiagnosticFields::attach_failed("transport_error"),
+                            || RuntimeDiagnosticFields::attach_failed("transport_error"),
                             &resources,
                         );
                         runtime_log(&format!("client connection failed: {error}"));
@@ -78,7 +78,7 @@ pub(crate) fn accept_loop(
                     // guards. It must not unwind the owner of the listener.
                     state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ConnectionRejected,
-                        RuntimeDiagnosticFields::attach_failed("connection_worker_unavailable"),
+                        || RuntimeDiagnosticFields::attach_failed("connection_worker_unavailable"),
                         &state.resources,
                     );
                     runtime_log(&format!("client worker could not start: {error}"));
@@ -93,7 +93,7 @@ pub(crate) fn accept_loop(
                 if retry_delay.is_zero() {
                     state.diagnostics.record_with_resources(
                         RuntimeDiagnosticEvent::ListenerDegraded,
-                        RuntimeDiagnosticFields::listener_accept_failed(&error),
+                        || RuntimeDiagnosticFields::listener_accept_failed(&error),
                         &state.resources,
                     );
                     runtime_log(&format!("listener accept failed; retaining Host: {error}"));
