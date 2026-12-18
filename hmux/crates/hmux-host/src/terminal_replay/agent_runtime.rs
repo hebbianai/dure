@@ -272,8 +272,7 @@ pub struct AttentionResponse {
     pub arrived_at: Instant,
 }
 
-/// The key input that reached the PTY since the current attention was raised,
-/// or, behind a prompt that began at a provider limit, since that prompt.
+/// The key input that reached the PTY since an attention was raised.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct KeysSinceRaised {
     pressed: u32,
@@ -286,17 +285,9 @@ impl KeysSinceRaised {
         self.pressed > 0
     }
 
-    /// Nothing but Escape was pressed, if anything.
-    fn only_escape(self) -> bool {
-        self.pressed == self.escapes
-    }
-
-    /// These keys and the `later` ones.
-    pub(super) fn and(self, later: Self) -> Self {
-        Self {
-            pressed: self.pressed.saturating_add(later.pressed),
-            escapes: self.escapes.saturating_add(later.escapes),
-        }
+    /// Nothing but Escape was pressed, and once.
+    fn one_escape(self) -> bool {
+        self.pressed == 1 && self.escapes == 1
     }
 }
 
@@ -895,9 +886,7 @@ impl TerminalReplay {
             self.interrupt_requested = true;
             self.queued_turn_interrupted();
         }
-        if self.counts_keys() {
-            self.keys_since_raised.escapes = self.keys_since_raised.escapes.saturating_add(1);
-        }
+        self.count_key(|keys| keys.escapes = keys.escapes.saturating_add(1));
         let now = Instant::now();
         self.person_answered_dialog(now);
         self.republish_presentation(now)
@@ -911,19 +900,22 @@ impl TerminalReplay {
     /// reached the line after it (`brief_submit`).
     pub fn record_controller_key_input(&mut self) {
         self.forget_brief_submit();
-        if self.counts_keys() {
-            self.keys_since_raised.pressed = self.keys_since_raised.pressed.saturating_add(1);
-        }
+        self.count_key(|keys| keys.pressed = keys.pressed.saturating_add(1));
     }
 
-    /// Whether a key pressed now may answer something: an attention is raised,
-    /// or the agent may still stand at the limit its turn began at
+    /// Counts a key toward what it may answer: the attention raised now, and
+    /// the limit the agent may still stand at behind a prompt
     /// (`dropped_prompt`).
-    fn counts_keys(&self) -> bool {
-        self.limit_behind_prompt.is_some()
-            || self
-                .agent_runtime_state()
-                .is_some_and(|state| state.attention_id.is_some())
+    fn count_key(&mut self, count: impl Fn(&mut KeysSinceRaised)) {
+        if self
+            .agent_runtime_state()
+            .is_some_and(|state| state.attention_id.is_some())
+        {
+            count(&mut self.keys_since_raised);
+        }
+        if let Some(behind) = self.limit_behind_prompt.as_mut() {
+            count(&mut behind.keys);
+        }
     }
 
     /// Whether `response` may be written now: the attention it names is still
@@ -1016,26 +1008,28 @@ impl TerminalReplay {
     /// and nobody has answered that yet. Input pending at the prompt, an
     /// Escape that may have interrupted a turn, or key input since it was
     /// raised (a person may be answering it in the terminal) keeps the
-    /// session. Never idle: semantic idle age and hibernation stay
-    /// quiescence-only.
+    /// session, except an Escape that only cancelled a limit's wait. Never
+    /// idle: semantic idle age and hibernation stay quiescence-only.
     pub(crate) fn is_stop_boundary(&self) -> bool {
         self.is_semantically_quiescent()
             || (!self.has_pending_controller_input()
                 && !self.interrupt_requested
                 && self.agent_runtime_state().is_some_and(|state| {
-                    (state.is_settled_turn_failure() && self.leaves_failure_unanswered())
-                        || (state.is_settled_startup_gate() && !self.keys_since_raised.any())
+                    (state.is_settled_turn_failure() || state.is_settled_startup_gate())
+                        && (!self.keys_since_raised.any() || self.escape_cancelled_limit_wait())
                 }))
     }
 
-    /// Whether nobody is answering the failed turn in the terminal. A failed
-    /// turn asks nothing an Escape could answer: there is no turn to
-    /// interrupt, and at a limit it only cancels Claude Code's own wait for
-    /// the reset. So Escape counts only where it opened a dialog, such as
-    /// Claude Code's rewind, and any other key always does.
-    fn leaves_failure_unanswered(&self) -> bool {
-        !self.keys_since_raised.any()
-            || (self.keys_since_raised.only_escape() && !self.terminal_dialog_open())
+    /// Whether all that was pressed at the provider's limit is one Escape,
+    /// which answers nothing there: it cancels the wait for the reset that
+    /// Claude Code shows, and the program rests. A second one may have opened
+    /// Claude Code's rewind, a dialog its program status does not report.
+    fn escape_cancelled_limit_wait(&self) -> bool {
+        self.keys_since_raised.one_escape()
+            && self.program_rests()
+            && self
+                .agent_runtime_state()
+                .is_some_and(AgentRuntimeStateProjection::is_settled_at_provider_limit)
     }
 
     /// The provider's foreground stopped on its login: its turn settled on a

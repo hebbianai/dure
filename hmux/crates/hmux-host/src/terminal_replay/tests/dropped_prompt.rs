@@ -1,12 +1,12 @@
 //! A prompt Claude Code drops while its login is at a limit (`dropped_prompt`).
 //! Events and program states come in the order Claude Code 2.1.351 gives them.
 use super::*;
-use crate::local_protocol::{AgentStateReportCausality, AgentTurnFailure};
+use crate::local_protocol::{AgentStartupGate, AgentStateReportCausality, AgentTurnFailure};
 
 /// The reporter gives up before this, so no report of the turn follows.
 const REPORTED: Duration = Duration::from_secs(3);
-/// The Host polls at least this often.
-const TICK: Duration = Duration::from_millis(500);
+/// The Host looks once in this time.
+const TICK: Duration = Duration::from_millis(750);
 
 struct Session {
     replay: TerminalReplay,
@@ -83,8 +83,8 @@ impl Session {
         self
     }
 
-    /// Claude Code takes `turn` up and drops it: it sends no request and runs
-    /// no hook, and shows the error it stopped on again.
+    /// Claude Code takes `turn` up and drops it: it sends no request, runs no
+    /// further hook, and shows the error it stopped on again.
     fn drops(&mut self, turn: &str) -> &mut Self {
         self.begins(turn).program("error")
     }
@@ -209,16 +209,46 @@ fn a_prompt_after_another_failure_is_never_taken_back() {
     session.drops("prompt").waits(REPORTED * 2).assert_works();
 }
 
-/// A prompt submitted meanwhile has yet to be answered by the provider.
+/// A prompt submitted meanwhile has yet to be taken up by the provider, also
+/// once the person types on.
 #[test]
 fn a_submitted_prompt_is_waited_for() {
+    for types_on in [false, true] {
+        let mut session = Session::stopped_at(AgentTurnFailure::RateLimit);
+        session.drops("cron");
+        session
+            .replay
+            .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
+            .unwrap();
+        if types_on {
+            session.replay.record_controller_input();
+        }
+        session.waits(REPORTED * 2).assert_works();
+    }
+}
+
+/// The person signs in while the dropped prompt still reads as a turn. Their
+/// keys count at the limit that stands again, though the sign-in's own
+/// confirmation was raised in between: they may have lifted it.
+#[test]
+fn keys_pressed_over_a_dropped_prompt_outlive_a_wait_the_host_raised() {
     let mut session = Session::stopped_at(AgentTurnFailure::RateLimit);
+    let stop = session.state();
     session.drops("cron");
+    session.replay.record_controller_key_input();
     session
         .replay
         .record_controller_submit(SubmitWrite::OrdinaryText, ProgramStatusRead::Settled)
         .unwrap();
-    session.waits(REPORTED * 2).assert_works();
+    let mut signed_in = state_report(
+        AgentRuntimeActivity::Waiting,
+        AgentRuntimeAttention::None,
+        false,
+    );
+    signed_in.resolved_startup_gate = Some(AgentStartupGate::Login);
+    session.report("cron", signed_in);
+    session.waits(REPORTED + TICK).assert_back_at(&stop);
+    assert!(!session.replay.is_stop_boundary());
 }
 
 /// The agent left: what it stood at went with it.

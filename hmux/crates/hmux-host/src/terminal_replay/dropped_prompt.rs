@@ -16,8 +16,8 @@
 //! prompt's begin still the last the provider reported of it.
 //!
 //! It is the same stop, which the provider never left: it keeps its attention
-//! identity, so nobody is told of the limit again and a recovery that waits
-//! for it goes on, and the keys pressed at it since it was raised.
+//! identity, so nobody is told of the limit again, and the keys pressed since
+//! it was raised, also while the prompt read as a turn.
 use std::time::Instant;
 
 use super::agent_runtime::KeysSinceRaised;
@@ -33,8 +33,8 @@ use super::{
 pub(super) struct LimitBehindPrompt {
     /// The agent as it stood at the limit.
     stop: AgentRuntimeStateProjection,
-    /// The keys pressed at the limit before the prompt.
-    keys: KeysSinceRaised,
+    /// The keys pressed since the limit was raised.
+    pub(super) keys: KeysSinceRaised,
     /// Since when the program shows its error, if it does, and how many times
     /// it had been busy by then.
     error_shown: Option<(u64, Instant)>,
@@ -83,7 +83,10 @@ impl TerminalReplay {
             return Ok(None);
         };
         let shows_error = self.program_state() == Some(ProgramStatusState::Error)
-            && !self.pending_controller_input.is_submitted();
+            && self
+                .pending_controller_input
+                .unacknowledged_submit()
+                .is_none();
         let busy_reports = self.program_status.busy_reports();
         behind.error_shown = shows_error.then(|| {
             behind
@@ -114,7 +117,6 @@ impl TerminalReplay {
         self.working_deadline = None;
         // No turn ran for an Escape to interrupt.
         self.interrupt_requested = false;
-        let keys = keys.and(self.keys_since_raised);
         let published = self.publish_agent_runtime_state(now);
         self.keys_since_raised = keys;
         Ok(published)
