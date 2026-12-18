@@ -335,8 +335,10 @@ describe("a new agent in an SSH project", () => {
 	});
 
 	it("says the Host has no backend any more only as its row does, and only for a backend that gave no answer", async () => {
-		const failWith = (code: string) =>
-			mocks.run.mockRejectedValue(Object.assign(new Error("words"), { code }));
+		const failWith = (code: string, details?: Record<string, unknown>) =>
+			mocks.run.mockRejectedValue(
+				Object.assign(new Error("words"), { code, details }),
+			);
 		const said = () =>
 			runCanonicalAddAgentPresenting(policy, pane).then(
 				() => "",
@@ -348,9 +350,13 @@ describe("a new agent in an SSH project", () => {
 			host: host.name,
 		});
 
-		failWith("backend_transport_ssh_failed");
+		failWith("backend_transport_ssh_failed", { gateway: "notFound" });
 		page.backends = [{ profileId, kind: "gone" }];
 		expect(await said()).toBe(gone);
+		// The server is off now, whatever the row still says.
+		failWith("backend_transport_ssh_failed");
+		expect(await said()).toBe(unreachable);
+		failWith("backend_transport_ssh_failed", { gateway: "notFound" });
 		page.backends = [
 			{ profileId, kind: "unreachable" },
 			{ profileId: "another", kind: "gone" },

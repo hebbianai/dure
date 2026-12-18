@@ -206,7 +206,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.setup.failed.running": "다른 창에서 이미 그곳에 백엔드를 설정하는 중입니다.",
 	"settings.backends.setup.failed.connection": "호스트 연결에 실패했습니다. 켜져 있는지 확인한 뒤 다시 시도하세요.",
 	"settings.backends.setup.failed.release": "지금은 이 릴리스를 내려받아 확인할 수 없습니다. 나중에 다시 시도하세요.",
-	"settings.backends.setup.failed.newer": "호스트에서 이미 더 새 Dure 릴리스가 실행 중입니다. 이 앱을 업데이트한 뒤 다시 시도하세요.",
+	"settings.backends.setup.failed.newer": "호스트에 더 새로운 Dure 릴리스나 그 데이터가 있습니다. 이 앱을 업데이트한 뒤 다시 시도하세요.",
 	"settings.backends.setup.failed.hostKey": "이 앱은 아직 이 호스트의 키를 신뢰하지 않습니다. 한 번 연결해서 키를 수락한 뒤 설정하세요.",
 	"settings.backends.setup.failed.password": "이 호스트는 이 앱만 가진 비밀번호로 로그인합니다. 키 파일이나 SSH 에이전트로 바꾼 뒤 다시 시도하세요.",
 	"settings.backends.setup.failed.keyFile": "이 호스트가 쓰는 키 파일이 없거나 다른 계정이 읽을 수 있습니다.",

@@ -73,10 +73,18 @@ export type BackendHostRow =
 			readonly setup: HostSetup;
 	  };
 
+/** What a backend reads as from its install until it is pinned. */
+const UNANSWERED: ReadonlySet<BackendStatus["kind"]> = new Set([
+	"checking",
+	"unreachable",
+	"replaced",
+]);
+
 /** The rows, in the order a person deals with them: backends by what they
  * need (`backendsByAttention`), then the Hosts without one by name. A Host
  * whose backend is gone stands among the first with Set up, as the profile it
- * has, which a set-up there pins again.
+ * has, which a set-up there pins again; it keeps that row while the set-up
+ * runs (`settingUp`), until its backend answers.
  * `takenProfileIds` are the profile IDs this computer has besides the
  * catalog's, its own backend's among them. */
 export function backendHostRows(
@@ -84,6 +92,7 @@ export function backendHostRows(
 	catalog: BackendCatalog,
 	hosts: readonly SshHostConfig[],
 	takenProfileIds: readonly string[],
+	settingUp: (hostId: string) => boolean = () => false,
 ): BackendHostRow[] {
 	const profiles = catalog.kind === "read" ? catalog.profiles : [];
 	const backendOf = (host: SshHostConfig) =>
@@ -112,7 +121,10 @@ export function backendHostRows(
 			const linked = profile && sshHostOfProfile(profile, profiles, hosts);
 			const host =
 				linked && backendOf(linked).kind === "one" ? linked : undefined;
-			return backend.kind === "gone" && host && host.auth !== "password"
+			const offersSetup =
+				backend.kind === "gone" ||
+				(UNANSWERED.has(backend.kind) && host && settingUp(host.id));
+			return offersSetup && host && host.auth !== "password"
 				? row(host, {
 						kind: "offer",
 						profileId: backend.profileId,

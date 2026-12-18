@@ -50,10 +50,11 @@ const read = (...profiles: DureBackendProfileSummary[]): BackendCatalog => ({
 
 function status(
 	profileId: string,
-	kind: "current" | "outdated" | "gone" = "current",
+	kind: "current" | "outdated" | "gone" | "replaced" | "unreachable" = "current",
 ): BackendStatus {
 	const base = { profileId, remote: null };
-	if (kind === "gone") return { ...base, kind };
+	if (kind === "gone" || kind === "replaced" || kind === "unreachable")
+		return { ...base, kind };
 	return kind === "current"
 		? { ...base, kind, version: "0.2.131" }
 		: { ...base, kind, reason: "features", version: "0.2.90" };
@@ -172,6 +173,24 @@ describe("the rows of Settings → Backends", () => {
 			["stray", undefined],
 			[GPU.id, { kind: "offer", profileId: "gpu" }],
 		]);
+	});
+
+	it("keeps the Host's row while it is set up again, until its backend answers", () => {
+		const rowOf = (
+			kind: Parameters<typeof status>[1],
+			settingUp: boolean,
+		) =>
+			backendHostRows(
+				[status("build", kind)],
+				read(profile("build", "build.example.test", BUILD.id)),
+				[BUILD],
+				[],
+				(hostId) => settingUp && hostId === BUILD.id,
+			).map(({ kind: shown }) => shown);
+		for (const kind of ["gone", "unreachable", "replaced"] as const)
+			expect(rowOf(kind, true)).toEqual(["host"]);
+		expect(rowOf("current", true)).toEqual(["backend"]);
+		expect(rowOf("replaced", false)).toEqual(["backend"]);
 	});
 
 	it("offers Set up on a Host whose address another Host's backend has, and leaves that backend's row as it is", () => {

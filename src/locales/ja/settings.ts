@@ -206,7 +206,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.setup.failed.running": "別のウィンドウですでにバックエンドを設定しています。",
 	"settings.backends.setup.failed.connection": "ホストへの接続に失敗しました。電源が入っているか確かめてから、もう一度試してください。",
 	"settings.backends.setup.failed.release": "今はこのリリースをダウンロードして確認できません。あとでもう一度試してください。",
-	"settings.backends.setup.failed.newer": "ホストではすでに新しい Dure リリースが動いています。このアプリを更新してから、もう一度試してください。",
+	"settings.backends.setup.failed.newer": "ホストには、より新しい Dure リリースか、そのデータがあります。このアプリを更新してから、もう一度試してください。",
 	"settings.backends.setup.failed.hostKey": "このアプリはまだこのホストの鍵を信頼していません。一度接続して鍵を受け入れてから設定してください。",
 	"settings.backends.setup.failed.password": "このホストは、このアプリだけが持つパスワードでサインインします。鍵ファイルか SSH エージェントに切り替えてから、もう一度試してください。",
 	"settings.backends.setup.failed.keyFile": "このホストが使う鍵ファイルがないか、ほかのアカウントから読めます。",

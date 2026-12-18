@@ -409,6 +409,60 @@ describe("createBackendReleaseTracker", () => {
 		expect((await check())[0]?.gone).toBeUndefined();
 	});
 
+	it("pins a backend again at once when another computer set it up where it was gone", async () => {
+		const answers: Record<string, DureBackendReleaseObservation> = {
+			vm: GATEWAY_NOT_FOUND,
+		};
+		const { fake, advance } = runtime(answers);
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+		answers.vm = { state: "replaced" };
+		fake.follow.mockResolvedValue({ kind: "done", version: null });
+		advance(5 * 60_000);
+		await check();
+		expect(fake.follow).toHaveBeenCalledTimes(2);
+
+		// Gone once more: the CLI looks again, and nothing is said before.
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+		answers.vm = GATEWAY_NOT_FOUND;
+		advance(5 * 60_000);
+		expect((await check())[0]?.gone).toBeUndefined();
+		expect(fake.follow).toHaveBeenCalledTimes(3);
+	});
+
+	it("keeps saying a backend is gone while the CLI looks again, after an hour or when asked anew", async () => {
+		const { fake, advance } = runtime({ vm: GATEWAY_NOT_FOUND });
+		fake.follow.mockResolvedValue(refused("backend_profiles_repin_gone"));
+		const read = vi.fn();
+		const check = createBackendReleaseTracker(fake, read);
+		await check();
+		await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+		for (let minute = 0; minute < 130; minute += 1) {
+			advance(60_000);
+			expect((await check())[0]?.gone).toBe(true);
+		}
+		expect(fake.follow).toHaveBeenCalledTimes(3);
+
+		let settle: (outcome: BackendActionOutcome) => void = () => {};
+		fake.follow.mockReturnValue(
+			new Promise((resolve) => {
+				settle = resolve;
+			}),
+		);
+		expect((await check(true))[0]?.gone).toBe(true);
+		expect(fake.follow).toHaveBeenCalledTimes(4);
+		// Its answer is another now: what the CLI can't tell isn't gone.
+		settle(refused("backend_profiles_add_ssh_failed"));
+		await vi.waitFor(async () =>
+			expect((await check())[0]?.gone).toBeUndefined(),
+		);
+	});
+
 	it("never pins this computer's own backend again by itself", async () => {
 		const { fake } = runtime(
 			{ local: { state: "replaced" } },

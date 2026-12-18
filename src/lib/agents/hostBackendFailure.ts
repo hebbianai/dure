@@ -1,6 +1,7 @@
 import { t } from "@/lib/i18n";
 import {
 	type DureBackendReachFailure,
+	dureBackendGatewayNotFound,
 	dureBackendReachFailure,
 } from "@/lib/ipc/dureBackend";
 import { asRecord } from "@/lib/payloadGuards";
@@ -65,8 +66,11 @@ export async function onHostBackend<T>(
 	} catch (error) {
 		const failure = host && dureBackendReachFailure(error);
 		if (!failure) throw error;
+		// This request, too, found no Dure there: the server may be off now.
 		const reason =
-			failure === "unreachable" && saidGone(profileId) ? "gone" : failure;
+			dureBackendGatewayNotFound(error) && saidGone(profileId)
+				? "gone"
+				: failure;
 		recheckBackends();
 		throw new HostBackendUnavailableError(host, reason, error);
 	}

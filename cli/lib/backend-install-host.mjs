@@ -207,7 +207,8 @@ export function assessHost(
     const anyway = downgradeFlag ? `; pass ${downgradeFlag} to install ${packageVersion} there anyway` : "";
     return refusal(
       "backend_install_downgrade_refused",
-      `that host has Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
+      // A removed backend leaves its data, and the record of what it ran.
+      `that host ${installed === null ? "last ran" : "has"} Dure ${newest}, newer than this computer's ${packageVersion}${anyway}`,
     );
   }
   const freeKiB = /^\d{1,15}$/.test(facts.freeKiB ?? "") ? Number(facts.freeKiB) : null;

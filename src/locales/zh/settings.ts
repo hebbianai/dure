@@ -206,7 +206,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.setup.failed.running": "另一个窗口已在那里设置后端。",
 	"settings.backends.setup.failed.connection": "连接主机失败。请确认它已开机，然后再试。",
 	"settings.backends.setup.failed.release": "现在无法下载并校验这个版本。请稍后再试。",
-	"settings.backends.setup.failed.newer": "主机已在运行更新的 Dure 版本。请先更新此应用，然后再试。",
+	"settings.backends.setup.failed.newer": "主机上有更新的 Dure 版本或其数据。请先更新此应用，然后再试。",
 	"settings.backends.setup.failed.hostKey": "此应用还不信任这台主机的密钥。请先连接一次并接受它的密钥，然后再设置。",
 	"settings.backends.setup.failed.password": "这台主机用只有此应用保存的密码登录。请改用密钥文件或 SSH 代理，然后再试。",
 	"settings.backends.setup.failed.keyFile": "这台主机使用的密钥文件不存在，或其他账户可以读取它。",

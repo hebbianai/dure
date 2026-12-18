@@ -209,7 +209,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.setup.failed.running": "A backend is already being set up there from another window.",
 	"settings.backends.setup.failed.connection": "The connection to the host failed. Check that it's on, then try again.",
 	"settings.backends.setup.failed.release": "This release can't be downloaded and verified right now. Try again later.",
-	"settings.backends.setup.failed.newer": "The host already runs a newer Dure release. Update this app, then try again.",
+	"settings.backends.setup.failed.newer": "The host has a newer Dure release, or data from one. Update this app, then try again.",
 	"settings.backends.setup.failed.hostKey": "This app doesn't trust a key for this host yet. Connect to it once and accept its key, then set it up.",
 	"settings.backends.setup.failed.password": "This Host signs in with a password, which only this app holds. Use a key file or the SSH agent for it, then try again.",
 	"settings.backends.setup.failed.keyFile": "The key file this Host uses is missing, or other accounts can read it.",

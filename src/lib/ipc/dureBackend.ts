@@ -221,10 +221,10 @@ export function dureBackendUnreachable(error: unknown): boolean {
  * Dure gateway to run. A hint that no backend is there any more, not proof: a
  * dangling link or a missing library ends the same way. */
 export function dureBackendGatewayNotFound(error: unknown): boolean {
+	const failure = record(error);
 	return (
-		error instanceof DureBackendRequestError &&
-		error.code === "backend_transport_ssh_failed" &&
-		error.details?.gateway === "notFound"
+		failure?.code === "backend_transport_ssh_failed" &&
+		record(failure.details)?.gateway === "notFound"
 	);
 }
 

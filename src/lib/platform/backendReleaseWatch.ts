@@ -98,10 +98,25 @@ interface Observed {
 	readonly retryAt: number;
 }
 
+/** What an observation has the CLI look into: a backend another generation
+ * replaced, or a server that answered without a Dure gateway to run. */
+type Followed = "replaced" | "gatewayNotFound";
+
+const followedFor = (
+	observation: DureBackendReleaseObservation,
+): Followed | undefined =>
+	observation.state === "replaced"
+		? "replaced"
+		: observation.state === "unreachable" && observation.gatewayNotFound
+			? "gatewayNotFound"
+			: undefined;
+
 /** A refusal that stands for the generation `revision` covers, until
- * `until`. */
+ * `until`, and only for what was looked into: one about a backend that is
+ * gone says nothing of one set up there since. */
 interface Standing {
 	readonly revision: string;
+	readonly about: Followed;
 	readonly until: number;
 	readonly failedCheck?: BackendFailedCheck;
 	readonly gone?: true;
@@ -145,10 +160,6 @@ function failedCheckOf(
 const answered = ({ state }: DureBackendReleaseObservation) =>
 	state === "reported" || state === "unreported";
 
-/** Whether the server answered without a Dure gateway to run. */
-const gatewayNotFound = (observation: DureBackendReleaseObservation) =>
-	observation.state === "unreachable" && observation.gatewayNotFound === true;
-
 /** Every configured backend, in catalog order, with what it answered. With
  * `anew`, each is asked whatever it answered before. */
 export type BackendReleaseCheck = (
@@ -168,18 +179,26 @@ export function createBackendReleaseTracker(
 	const following = new Set<string>();
 	let pass: Promise<readonly ObservedBackend[]> | undefined;
 
-	/** The refusal that stands for `profileId` pinning `revision`, if any. */
-	function standingFor(profileId: string, revision: string) {
+	/** The CLI's last refusal about `about` for `profileId` pinning
+	 * `revision`, if any. */
+	function lastRefusal(profileId: string, revision: string, about: Followed) {
 		const refusal = standing.get(profileId);
-		return refusal?.revision === revision && refusal.until > runtime.now()
+		return refusal?.revision === revision && refusal.about === about
 			? refusal
 			: undefined;
 	}
 
+	/** That refusal while it stands. */
+	function standingFor(profileId: string, revision: string, about: Followed) {
+		const refusal = lastRefusal(profileId, revision, about);
+		return refusal && refusal.until > runtime.now() ? refusal : undefined;
+	}
+
 	/** Pins `profileId` again by itself, beside the passes, unless it is
-	 * already being pinned or a refusal stands for `revision`. */
-	function follow(profileId: string, revision: string) {
-		if (following.has(profileId) || standingFor(profileId, revision)) return;
+	 * already being pinned or a refusal about `about` stands for `revision`. */
+	function follow(profileId: string, revision: string, about: Followed) {
+		if (following.has(profileId) || standingFor(profileId, revision, about))
+			return;
 		following.add(profileId);
 		void runtime.follow(profileId).then((outcome) => {
 			following.delete(profileId);
@@ -187,9 +206,12 @@ export function createBackendReleaseTracker(
 				outcome.kind === "refused"
 					? STANDING_REFUSALS.get(outcome.code)
 					: undefined;
-			if (outcome.kind === "refused" && check !== undefined)
+			if (outcome.kind !== "refused" || check === undefined)
+				standing.delete(profileId);
+			else
 				standing.set(profileId, {
 					revision,
+					about,
 					until: runtime.now() + STANDING_REFUSAL_MS,
 					...(check === "gone"
 						? { gone: true }
@@ -221,10 +243,16 @@ export function createBackendReleaseTracker(
 		const current =
 			previous?.revision === authority.revision ? previous : undefined;
 		const answer = (observation: DureBackendReleaseObservation) => {
-			const refusal = standingFor(profile.id, authority.revision);
+			const { id } = profile;
+			const { revision } = authority;
+			const about = followedFor(observation);
 			const failedCheck =
-				observation.state === "replaced" ? refusal?.failedCheck : undefined;
-			const gone = gatewayNotFound(observation) && refusal?.gone;
+				about === "replaced"
+					? standingFor(id, revision, about)?.failedCheck
+					: undefined;
+			// Said until the CLI answers again, also while it is asked anew.
+			const gone =
+				about === "gatewayNotFound" && lastRefusal(id, revision, about)?.gone;
 			return {
 				profile,
 				remote,
@@ -239,11 +267,16 @@ export function createBackendReleaseTracker(
 		const observation = await runtime.observe(authority);
 		// Only an SSH profile is pinned again; this computer's own backend is
 		// never another computer's to update.
+		const about = followedFor(observation);
+		// Whatever else the server says since, its backend isn't known to be
+		// gone: the CLI looks again should it say so once more.
 		if (
-			(observation.state === "replaced" || gatewayNotFound(observation)) &&
-			profile.kind === "ssh"
+			standing.get(profile.id)?.about === "gatewayNotFound" &&
+			about !== "gatewayNotFound"
 		)
-			follow(profile.id, authority.revision);
+			standing.delete(profile.id);
+		if (about && profile.kind === "ssh")
+			follow(profile.id, authority.revision, about);
 		const failures = answered(observation) ? 0 : (current?.failures ?? 0) + 1;
 		observed.set(profile.id, {
 			revision: authority.revision,
@@ -285,6 +318,9 @@ export function createBackendReleaseTracker(
 		return begin(async () => {
 			await underWay;
 			observed.clear();
+			// Whether a backend is gone is asked anew too.
+			for (const [profileId, refusal] of standing)
+				if (refusal.gone) standing.set(profileId, { ...refusal, until: 0 });
 			return check();
 		});
 	};

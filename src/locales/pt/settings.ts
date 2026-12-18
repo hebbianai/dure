@@ -206,7 +206,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.setup.failed.running": "Um backend já está sendo configurado lá em outra janela.",
 	"settings.backends.setup.failed.connection": "A conexão com o host falhou. Verifique se ele está ligado e tente de novo.",
 	"settings.backends.setup.failed.release": "Não é possível baixar e verificar esta versão agora. Tente mais tarde.",
-	"settings.backends.setup.failed.newer": "O host já roda uma versão mais nova do Dure. Atualize este aplicativo e tente de novo.",
+	"settings.backends.setup.failed.newer": "O host tem uma versão mais nova do Dure, ou dados de uma. Atualize este aplicativo e tente de novo.",
 	"settings.backends.setup.failed.hostKey": "Este aplicativo ainda não confia em nenhuma chave deste host. Conecte-se uma vez, aceite a chave e depois configure.",
 	"settings.backends.setup.failed.password": "Este host entra com uma senha que só este aplicativo guarda. Use um arquivo de chave ou o agente SSH e tente de novo.",
 	"settings.backends.setup.failed.keyFile": "O arquivo de chave que este host usa não existe, ou outras contas podem lê-lo.",

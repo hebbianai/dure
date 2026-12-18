@@ -567,13 +567,13 @@ function BackendRow({
  * why there is none to set up; a Set up under way or refused says so below
  * it. */
 /** The key of a Host row's state word; none where its line says it all:
- * while it is set up (the button and the stage say so), and when the
- * catalog can't be read (no one can tell whether it has a backend). */
+ * while it is set up and once it is (the button, the stage and the result say
+ * so), and when the catalog can't be read (no one can tell whether it has a backend). */
 function hostStatus(
 	setup: HostSetup,
 	run: BackendActionRun | undefined,
 ): string | null {
-	if (run?.phase === "running") return null;
+	if (run?.phase === "running" || run?.phase === "done") return null;
 	switch (setup.kind) {
 		case "checking":
 			return "settings.backends.status.checking";
