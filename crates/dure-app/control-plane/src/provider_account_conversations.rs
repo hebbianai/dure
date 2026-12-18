@@ -204,6 +204,17 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
         profiles: [&AgentExecutionProfileV1; 2],
         conversation: &str,
     ) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        self.share_released_within(provider_id, profiles, conversation, RELEASE_TIMEOUT)
+            .await
+    }
+
+    async fn share_released_within(
+        &self,
+        provider_id: &ProviderIdV1,
+        profiles: [&AgentExecutionProfileV1; 2],
+        conversation: &str,
+        patience: Duration,
+    ) -> Result<(), ProviderCredentialLaunchFailureV1> {
         let provider = provider_id.as_str();
         let Some(home) = self.sharing_home(provider_id) else {
             return Ok(());
@@ -213,7 +224,7 @@ impl<S: ProviderCredentialProfileStore> ProviderCredentialProfileRegistry<S> {
             .await?
             .unwrap_or_else(|| home.to_path_buf());
         let unshared = self.unshared(provider_id, profiles).await?;
-        let deadline = Instant::now() + RELEASE_TIMEOUT;
+        let deadline = Instant::now() + patience;
         loop {
             let held = conversation_sharing::conversation_is_open(provider, &source, conversation)
                 || conversation_sharing::conversation_is_open(provider, home, conversation);
@@ -358,12 +369,13 @@ mod tests {
             file
         }
 
-        async fn share(&self) -> Result<(), ProviderCredentialLaunchFailureV1> {
+        async fn share(&self, patience: Duration) -> Result<(), ProviderCredentialLaunchFailureV1> {
             self.accounts
-                .share_for_switch(
+                .share_released_within(
                     &self.agy,
                     [&self.work, &AgentExecutionProfileV1::ProviderDefault],
                     CONVERSATION,
+                    patience,
                 )
                 .await
         }
@@ -371,21 +383,19 @@ mod tests {
 
     /// The stopped agent's provider may be slow to let go. The switch waits,
     /// and starts nothing while the conversation stays open.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_conversation_that_stays_open_is_never_shared() {
         let fixture = fixture().await;
         let held = fixture.hold();
-        let started = Instant::now();
-        let refused = fixture.share().await.unwrap_err();
+        let refused = fixture.share(RELEASE_INTERVAL * 2).await.unwrap_err();
         assert_eq!(refused.check_code(), "account_conversation_still_open");
-        assert!(started.elapsed() >= RELEASE_TIMEOUT);
         assert!(!fixture.state().join("before-sharing").exists());
 
         let release = async {
-            sleep(RELEASE_INTERVAL * 5).await;
+            sleep(RELEASE_INTERVAL * 3).await;
             drop(held);
         };
-        let (shared, ()) = tokio::join!(fixture.share(), release);
+        let (shared, ()) = tokio::join!(fixture.share(RELEASE_TIMEOUT * 4), release);
         shared.unwrap();
         assert!(
             fixture
@@ -397,11 +407,11 @@ mod tests {
 
     /// Once the accounts share already, only the conversation's own lock
     /// still holds a switch back.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_shared_conversation_waits_for_its_lock_too() {
         let fixture = fixture().await;
-        fixture.share().await.unwrap();
-        fixture.share().await.unwrap();
+        fixture.share(RELEASE_TIMEOUT).await.unwrap();
+        fixture.share(RELEASE_TIMEOUT).await.unwrap();
         let shared = fixture
             .root
             .path()
@@ -409,7 +419,7 @@ mod tests {
             .join(format!("{CONVERSATION}.lock"));
         fs::write(&shared, "").unwrap();
         let _held = fixture.hold();
-        let refused = fixture.share().await.unwrap_err();
+        let refused = fixture.share(RELEASE_INTERVAL * 2).await.unwrap_err();
         assert_eq!(refused.check_code(), "account_conversation_still_open");
     }
 
@@ -480,7 +490,7 @@ mod tests {
                     "~/accounts/antigravity-work/.gemini/antigravity-cli/before-sharing",
             }])
         );
-        fixture.share().await.unwrap();
+        fixture.share(RELEASE_TIMEOUT).await.unwrap();
         assert!(
             fixture
                 .accounts

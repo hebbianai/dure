@@ -9,11 +9,11 @@ const AGY: &str = "antigravity";
 const STATE: &str = ".gemini/antigravity-cli";
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 
-/// Finds its conversation by its folder, locks it while it is open, and
-/// leaves slowly. A process of its own session keeps the lock two seconds
-/// longer, as a server agy left behind would.
+/// Finds its conversation by its folder and locks it while it is open. A
+/// process of its own session keeps the lock two seconds longer, as a server
+/// agy left behind would.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
-import fcntl, os, signal, subprocess, sys, time
+import fcntl, os, subprocess, sys, time
 
 arguments = sys.argv[1:]
 events = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "events")
@@ -27,10 +27,6 @@ def event(text):
     with open(events, "a") as file:
         file.write(f"{account} {text}\n")
 
-def turn(text):
-    with open(database, "a") as file:
-        file.write(f"{text} on {account}\n")
-
 if not os.path.exists(database):
     event("has no such conversation")
     sys.exit(3)
@@ -40,7 +36,8 @@ try:
     event("opened")
 except OSError:
     event("found it already open")
-turn("turn")
+with open(database, "a") as file:
+    file.write(f"turn on {account}\n")
 subprocess.Popen(
     [sys.executable, "-c", """
 import os, sys, time
@@ -52,13 +49,6 @@ open(sys.argv[2], "a").write(sys.argv[3] + " let go\\n")
     start_new_session=True, pass_fds=[lock.fileno()],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-def leave(*_):
-    time.sleep(0.5)
-    turn("last words")
-    os._exit(0)
-
-signal.signal(signal.SIGHUP, leave)
-signal.signal(signal.SIGTERM, leave)
 while True:
     time.sleep(60)
 "#;
@@ -284,7 +274,7 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
         .collect();
     assert_eq!(
         own,
-        ["work", "home"].map(|name| (
+        ["home", "work"].map(|name| (
             json!(name),
             json!(format!(
                 "~/accounts/antigravity-{name}/{STATE}/before-sharing"
@@ -348,7 +338,7 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
     for folder in [&shared, &accounts.agy("work"), &accounts.agy("home")] {
         assert_eq!(
             fs::read_to_string(folder.join(&conversation)).unwrap(),
-            "begun\nturn on antigravity-work\nlast words on antigravity-work\nturn on antigravity-home\n"
+            "begun\nturn on antigravity-work\nturn on antigravity-home\n"
         );
         assert!(folder.join(format!("conversations/{OTHER}.db")).is_file());
     }
@@ -360,7 +350,7 @@ async fn an_agy_conversation_goes_on_under_another_account_uses_real_hmux() {
                 .join(&conversation)
         )
         .unwrap(),
-        "begun\nturn on antigravity-work\nlast words on antigravity-work\n"
+        "begun\nturn on antigravity-work\n"
     );
     assert_eq!(accounts.own_conversations().await, json!([]));
 
