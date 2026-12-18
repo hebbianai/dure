@@ -54,7 +54,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.failed.process": "Processus",
 	"settings.backends.previous.failed.owner": "Propriétaire",
 	"settings.backends.previous.failed.executable": "Fichier du programme",
-	"settings.backends.previous.failed.start": "Identité de démarrage",
+	"settings.backends.previous.failed.start": "Heure de démarrage",
 	"settings.backends.previous.failed.lock": "Fichier de verrou",
 	"settings.backends.previous.recorded": "Enregistré",
 	"settings.backends.previous.found": "Trouvé",

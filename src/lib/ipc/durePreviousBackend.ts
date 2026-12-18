@@ -23,7 +23,7 @@ const ENDS = [
 	"failed",
 ] as const;
 
-type PreviousBackendCheckName = (typeof CHECKS)[number];
+export type PreviousBackendCheckName = (typeof CHECKS)[number];
 /** Where the end a person asked for stands, or how it went. */
 export type PreviousBackendEnd = (typeof ENDS)[number];
 

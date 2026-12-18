@@ -74,12 +74,17 @@ pub(crate) struct Tracked {
 impl Tracked {
     fn enter(&mut self, phase: Phase) {
         if matches!(phase, Phase::Ready(..)) {
-            // Nothing is in its way, and a later recovery follows it.
-            self.shown = ShownPreviousBackend::default();
-            self.activate_next = false;
-            self.readied += 1;
+            self.clear();
         }
         self.phase = phase;
+    }
+
+    /// This app's backend is ready: nothing is in its way, whatever was seen
+    /// before that, and a later recovery follows it.
+    fn clear(&mut self) {
+        self.shown = ShownPreviousBackend::default();
+        self.activate_next = false;
+        self.readied += 1;
     }
 
     /// The number of the attempt that starts now, and whether it has to
@@ -112,7 +117,7 @@ impl Tracked {
     fn ended(&mut self, next: Option<End>, found: Option<OlderBackend>) -> bool {
         if matches!(self.phase, Phase::Ready(..)) {
             // An attempt under way made it ready before that.
-            self.shown = ShownPreviousBackend::default();
+            self.clear();
             return false;
         }
         let activates = self.shown.ended(next, found);
@@ -180,7 +185,7 @@ impl ManagedBackendCoordinatorHandle {
     #[cfg(test)]
     fn activate_now(&self) -> u64 {
         let last = self.update(|tracked| {
-            tracked.activate_next();
+            assert!(tracked.ended(Some(End::Starting), None));
             tracked.attempts
         });
         self.0.retry.notify_one();
@@ -282,7 +287,18 @@ impl ManagedBackendCoordinatorHandle {
         .await
     }
 
+    /// What windows show now.
+    pub(crate) fn shown(&self) -> ShownPreviousBackend {
+        self.locked().shown.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn tracked(&self) -> MutexGuard<'_, Tracked> {
+        self.locked()
+    }
+
+    /// To read it; `update` changes it.
+    fn locked(&self) -> MutexGuard<'_, Tracked> {
         self.0
             .tracked
             .lock()
@@ -292,7 +308,7 @@ impl ManagedBackendCoordinatorHandle {
     /// The only way the state changes. Whoever waits or shows it hears of
     /// changes in the order they were made.
     pub(crate) fn update<T>(&self, change: impl FnOnce(&mut Tracked) -> T) -> T {
-        let mut tracked = self.tracked();
+        let mut tracked = self.locked();
         let (phase, shown) = (tracked.phase.clone(), tracked.shown.clone());
         let result = change(&mut tracked);
         if tracked.phase != phase {
@@ -372,7 +388,7 @@ impl ManagedBackendCoordinatorHandle {
         read: impl FnOnce() -> Result<Option<OlderBackend>, String> + Send + 'static,
     ) {
         let readied = {
-            let tracked = self.tracked();
+            let tracked = self.locked();
             if tracked.shown.is_being_ended() {
                 return;
             }

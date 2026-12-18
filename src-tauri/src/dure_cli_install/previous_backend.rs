@@ -241,7 +241,7 @@ fn after_end(
 pub(crate) fn dure_previous_backend(
     coordinator: tauri::State<'_, DureBackendCoordinator>,
 ) -> ToldPreviousBackend {
-    (&coordinator.handle().tracked().shown).into()
+    (&coordinator.handle().shown()).into()
 }
 
 /// Looks at the older backend again; the answer comes as a change.

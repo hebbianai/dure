@@ -54,7 +54,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.failed.process": "프로세스",
 	"settings.backends.previous.failed.owner": "소유자",
 	"settings.backends.previous.failed.executable": "프로그램 파일",
-	"settings.backends.previous.failed.start": "시작 식별 정보",
+	"settings.backends.previous.failed.start": "시작 시간",
 	"settings.backends.previous.failed.lock": "잠금 파일",
 	"settings.backends.previous.recorded": "기록",
 	"settings.backends.previous.found": "현재",

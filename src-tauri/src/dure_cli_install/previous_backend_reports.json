@@ -1,0 +1,151 @@
+{
+  "none": {
+    "schemaVersion": 1,
+    "state": "none",
+    "checks": [],
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.previous"
+  },
+  "hung": {
+    "schemaVersion": 1,
+    "state": "hung",
+    "generation": "local-v1-91a38cfcc42ea5a861abf1e01a4aeceb",
+    "release": "0.2.140",
+    "processId": 39113,
+    "startedAtMs": 1797613684487,
+    "executable": "/Users/someone/.dure/versions/0.2.140/bin/dure-control-plane",
+    "checks": [
+      {
+        "check": "process",
+        "ok": true,
+        "recorded": "39113"
+      },
+      {
+        "check": "owner",
+        "ok": true,
+        "recorded": "501",
+        "found": "501"
+      },
+      {
+        "check": "executable",
+        "ok": true,
+        "recorded": "16777231:2246314720",
+        "found": "16777231:2246314720"
+      },
+      {
+        "check": "start",
+        "ok": true,
+        "recorded": "1797613685652",
+        "found": "1797613684487"
+      },
+      {
+        "check": "lock",
+        "ok": true
+      }
+    ],
+    "process": "macos-proc-unique-v3:112880706:1797613684:487887",
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.previous"
+  },
+  "changed": {
+    "outcome": "refused",
+    "reason": "changed",
+    "schemaVersion": 1,
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.end_previous"
+  },
+  "unverified": {
+    "schemaVersion": 1,
+    "state": "unverified",
+    "generation": "local-v1-91a38cfcc42ea5a861abf1e01a4aeceb",
+    "release": "0.2.140",
+    "processId": 39113,
+    "executable": "/Users/someone/.dure/versions/0.2.140/bin/dure-control-plane",
+    "checks": [
+      {
+        "check": "process",
+        "ok": true,
+        "recorded": "39113"
+      },
+      {
+        "check": "owner",
+        "ok": true,
+        "recorded": "501",
+        "found": "501"
+      },
+      {
+        "check": "executable",
+        "ok": true,
+        "recorded": "16777231:2246314720",
+        "found": "16777231:2246314720"
+      },
+      {
+        "check": "start",
+        "ok": false,
+        "recorded": "1000",
+        "found": "1797613684487"
+      },
+      {
+        "check": "lock",
+        "ok": true
+      }
+    ],
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.previous"
+  },
+  "refused": {
+    "outcome": "refused",
+    "reason": "unverified",
+    "schemaVersion": 1,
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.end_previous"
+  },
+  "answers": {
+    "schemaVersion": 1,
+    "state": "answers",
+    "generation": "local-v1-91a38cfcc42ea5a861abf1e01a4aeceb",
+    "release": "0.2.140",
+    "processId": 39113,
+    "startedAtMs": 1797613684487,
+    "executable": "/Users/someone/.dure/versions/0.2.140/bin/dure-control-plane",
+    "checks": [
+      {
+        "check": "process",
+        "ok": true,
+        "recorded": "39113"
+      },
+      {
+        "check": "owner",
+        "ok": true,
+        "recorded": "501",
+        "found": "501"
+      },
+      {
+        "check": "executable",
+        "ok": true,
+        "recorded": "16777231:2246314720",
+        "found": "16777231:2246314720"
+      },
+      {
+        "check": "start",
+        "ok": true,
+        "recorded": "1797613685652",
+        "found": "1797613684487"
+      },
+      {
+        "check": "lock",
+        "ok": true
+      }
+    ],
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.previous"
+  },
+  "ended": {
+    "outcome": "ended",
+    "release": "0.2.140",
+    "signal": "SIGKILL",
+    "schemaVersion": 1,
+    "apiVersion": "dure.backend-previous/v1",
+    "kind": "dure.backend.end_previous"
+  }
+}

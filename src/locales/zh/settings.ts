@@ -54,7 +54,7 @@ export const settings: Record<string, string> = {
 	"settings.backends.previous.failed.process": "进程",
 	"settings.backends.previous.failed.owner": "所有者",
 	"settings.backends.previous.failed.executable": "程序文件",
-	"settings.backends.previous.failed.start": "启动标识",
+	"settings.backends.previous.failed.start": "启动时间",
 	"settings.backends.previous.failed.lock": "锁文件",
 	"settings.backends.previous.recorded": "记录",
 	"settings.backends.previous.found": "当前",

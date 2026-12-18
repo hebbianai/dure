@@ -130,7 +130,9 @@ describe("this computer's row", () => {
 		show({
 			state: "unverified",
 			process: null,
-			checks: [{ check: "start", ok: false, recorded: "1000", found: null }],
+			checks: [
+				{ check: "start", ok: false, recorded: "1797613684487", found: null },
+			],
 		});
 		expect(
 			screen.getByText(
@@ -141,9 +143,10 @@ describe("this computer's row", () => {
 		fireEvent.click(button("Details") as HTMLElement);
 		expect(checkPreviousBackend).toHaveBeenCalledOnce();
 		expect(screen.getByText("Looking again…")).toBeTruthy();
-		const compared = screen.getByText("Start identity").parentElement;
-		expect(compared?.textContent).toBe(
-			"Start identityRecorded1000Foundnothing",
+		// The moment it started, to the millisecond, as a person reads one.
+		const compared = screen.getByText("Start time").parentElement;
+		expect(compared?.textContent).toMatch(
+			/^Start timeRecorded.*2026.*:\d\d\.487.*Foundnothing$/,
 		);
 		await act(async () => looked());
 		await waitFor(() =>

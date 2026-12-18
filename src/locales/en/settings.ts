@@ -57,7 +57,7 @@ export const settingsEnglishTranslations = {
 	"settings.backends.previous.failed.process": "Process",
 	"settings.backends.previous.failed.owner": "Owner",
 	"settings.backends.previous.failed.executable": "Program file",
-	"settings.backends.previous.failed.start": "Start identity",
+	"settings.backends.previous.failed.start": "Start time",
 	"settings.backends.previous.failed.lock": "Lock file",
 	"settings.backends.previous.recorded": "Recorded",
 	"settings.backends.previous.found": "Found",

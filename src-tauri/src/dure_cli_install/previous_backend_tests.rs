@@ -5,17 +5,18 @@ use crate::dure_backend_coordinator::{
 use std::path::Path;
 use std::sync::{mpsc, Mutex};
 
-const TOKEN: &str = "macos-proc-unique-v3:42:1765670400:12";
+const TOKEN: &str = "macos-proc-unique-v3:112880706:1797613684:487887";
+
+/// What the real CLI printed for a backend paused on a Mac, in each state, with
+/// its home folder renamed.
+fn real_report(name: &str) -> Vec<u8> {
+    let reports: serde_json::Value =
+        serde_json::from_str(include_str!("previous_backend_reports.json")).unwrap();
+    reports[name].to_string().into_bytes()
+}
 
 fn hung() -> OlderBackend {
-    older_backend(
-        format!(
-            r#"{{"schemaVersion":1,"apiVersion":"dure.backend-previous/v1","kind":"dure.backend.previous","state":"hung","generation":"local-v1-old","release":"0.2.140","processId":4242,"startedAtMs":1765670400000,"executable":"/opt/dure/bin/dure-control-plane","checks":[{{"check":"process","ok":true}},{{"check":"lock","ok":true}}],"process":"{TOKEN}"}}"#
-        )
-        .as_bytes(),
-    )
-    .unwrap()
-    .unwrap()
+    older_backend(&real_report("hung")).unwrap().unwrap()
 }
 
 fn shown(backend: Option<OlderBackend>, end: Option<End>) -> ShownPreviousBackend {
@@ -44,18 +45,31 @@ fn an_older_backend_is_read_as_the_cli_reports_it() {
     let found = hung();
     assert_eq!(found.state, OlderBackendState::Hung);
     assert_eq!(found.process.as_deref(), Some(TOKEN));
-    assert_eq!(found.checks.len(), 2);
+    assert_eq!(found.release.as_deref(), Some("0.2.140"));
+    assert!(found.process_id.is_some() && found.started_at_ms.is_some());
+    assert_eq!(found.checks.len(), 5);
+    assert!(found.checks.iter().all(|check| check.ok));
 
-    let none = r#"{"schemaVersion":1,"apiVersion":"dure.backend-previous/v1","kind":"dure.backend.previous","state":"none","checks":[]}"#;
-    assert_eq!(older_backend(none.as_bytes()), Ok(None));
+    assert_eq!(older_backend(&real_report("none")), Ok(None));
+    let answers = older_backend(&real_report("answers")).unwrap().unwrap();
+    assert_eq!(answers.state, OlderBackendState::Answers);
+    assert!(answers.process.is_none());
     // A failed check names what was recorded and what is there, and no process.
-    let unverified = older_backend(
-        br#"{"schemaVersion":1,"apiVersion":"dure.backend-previous/v1","kind":"dure.backend.previous","state":"unverified","checks":[{"check":"start","ok":false,"recorded":"1000","found":"5000"}]}"#,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(unverified.checks[0].check, CheckName::Start);
-    assert!(unverified.process.is_none() && unverified.release.is_none());
+    let unverified = older_backend(&real_report("unverified")).unwrap().unwrap();
+    assert_eq!(unverified.state, OlderBackendState::Unverified);
+    assert!(unverified.process.is_none());
+    let failed: Vec<_> = unverified.checks.iter().filter(|check| !check.ok).collect();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].check, CheckName::Start);
+    assert_eq!(failed[0].recorded.as_deref(), Some("1000"));
+    for (name, next) in [
+        ("ended", Some(End::Starting)),
+        ("changed", Some(End::Changed)),
+        ("refused", None),
+    ] {
+        let report: EndReport = report(&real_report(name), "dure.backend.end_previous").unwrap();
+        assert_eq!(report.next(), next, "{name}");
+    }
 
     for unreadable in [
         &b"not json"[..],

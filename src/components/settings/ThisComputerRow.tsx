@@ -15,13 +15,14 @@ import {
 	checkPreviousBackend,
 	endPreviousBackend,
 	type PreviousBackend,
+	type PreviousBackendCheckName,
 } from "@/lib/ipc/durePreviousBackend";
 import {
 	previousBackendInTheWay,
 	previousBackendView,
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
-import { momentLabel } from "@/lib/ui/moment";
+import { formatMoment, momentLabel } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 
 const text = (key: string, values?: Record<string, string>) =>
@@ -179,20 +180,40 @@ function BackendFacts({ backend }: { backend: PreviousBackend }) {
 	);
 }
 
+/** What a check compared. Its start is a moment, told apart to the
+ * millisecond; everything else is as the system names it. */
+function compared(check: PreviousBackendCheckName, value: string | null) {
+	if (value === null) return text("nothing");
+	if (check !== "start" || !/^\d{1,15}$/.test(value)) return value;
+	return formatMoment(
+		"exact",
+		{
+			year: "numeric",
+			month: "short",
+			day: "numeric",
+			hour: "numeric",
+			minute: "2-digit",
+			second: "2-digit",
+			fractionalSecondDigits: 3,
+		},
+		Number(value),
+	);
+}
+
 /** Each check that failed, with what Dure recorded and what is there now. */
 function FailedChecks({ backend }: { backend: PreviousBackend }) {
 	return backend.checks.map(
-		({ check, ok, ...compared }) =>
+		({ check, ok, ...values }) =>
 			!ok && (
 				<div key={check} className="flex flex-col gap-1 text-xs">
 					<span className="font-medium text-foreground">
 						{text(`failed.${check}`)}
 					</span>
-					{(compared.recorded || compared.found) && (
+					{(values.recorded || values.found) && (
 						<Facts
 							facts={(["recorded", "found"] as const).map((side) => [
 								text(side),
-								compared[side] ?? text("nothing"),
+								compared(check, values[side]),
 							])}
 						/>
 					)}
