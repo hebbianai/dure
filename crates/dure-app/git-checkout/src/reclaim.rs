@@ -11,14 +11,14 @@
 //! can be created again.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dure_app_protocol::OperationIdV1;
 use serde::Serialize;
 
 use super::authority::{ReclaimMembership, reclaim_membership};
 use super::background::{in_background, lower_current_thread};
-use super::disk_usage::{Measure, NOT_CANCELLED, Usage, measure};
+use super::disk_usage::{Measure, Usage, measure};
 use super::git_process::{GIT_TIMEOUT, capture_git_output, checkout_is_clean_for_plain_remove};
 use super::{
     GitCheckoutInstanceError, GitCheckoutInstanceV1, GitCheckoutRegistrationV1,
@@ -169,17 +169,17 @@ impl Occupants {
 }
 
 /// `inspect` applied to every item a few at a time on threads at background
-/// priority, results in item order; once `cancel` is set no further item
-/// starts. Each check runs Git and size walks read
-/// every file, so a project with hundreds of checkouts is never inspected all
-/// at once.
+/// priority, one result per item in item order; `None` for an item not started
+/// once `stopped` said so. Each check runs Git and size walks read every file, so
+/// a project with hundreds of checkouts is never inspected all at once.
 pub(super) fn in_parallel<T: Sync, R: Send>(
     items: &[T],
-    cancel: &AtomicBool,
-    inspect: impl Fn(&T) -> Option<R> + Sync,
-) -> Vec<R> {
+    stopped: &(impl Fn() -> bool + Sync),
+    inspect: impl Fn(&T) -> R + Sync,
+) -> Vec<Option<R>> {
     let next = AtomicUsize::new(0);
-    let mut found: Vec<(usize, R)> = std::thread::scope(|scope| {
+    let mut results: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    let found: Vec<(usize, R)> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..SCAN_WORKERS.min(items.len()))
             .map(|_| {
                 scope.spawn(|| {
@@ -190,12 +190,10 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
                         let Some(item) = items.get(index) else {
                             break found;
                         };
-                        if cancel.load(Ordering::Relaxed) {
+                        if stopped() {
                             break found;
                         }
-                        if let Some(result) = inspect(item) {
-                            found.push((index, result));
-                        }
+                        found.push((index, inspect(item)));
                     }
                 })
             })
@@ -205,8 +203,10 @@ pub(super) fn in_parallel<T: Sync, R: Send>(
             .flat_map(|worker| worker.join().unwrap_or_default())
             .collect()
     });
-    found.sort_by_key(|(index, _)| *index);
-    found.into_iter().map(|(_, result)| result).collect()
+    for (index, result) in found {
+        results[index] = Some(result);
+    }
+    results
 }
 
 fn listed_worktrees(repository: &Path) -> Result<Vec<ListedWorktree>, GitCheckoutInstanceError> {
@@ -263,15 +263,19 @@ pub fn scan_reclaimable_checkouts(
     // The main worktree is never a candidate.
     Ok(GitCheckoutReclaimScan {
         repository_path: path_string(&root, "repository checkout root")?,
-        checkouts: in_parallel(&worktrees.linked, &NOT_CANCELLED, |worktree| {
+        checkouts: in_parallel(&worktrees.linked, &|| false, |worktree| {
             let mut candidate = classify(&root, worktree, &occupants)?;
             if candidate.hold.is_none() {
                 let checkout = Path::new(&candidate.instance.canonical_path);
-                let usage = measure(checkout, Measure::Everything, &NOT_CANCELLED)?;
+                let usage = measure(checkout, Measure::Everything, || false).ok()?;
                 settle_removable(&mut candidate, &usage);
             }
             Some(candidate)
-        }),
+        })
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect(),
     })
 }
 
@@ -432,8 +436,8 @@ fn reclaim(
     };
     let checkout = PathBuf::from(&instance.canonical_path);
     let mut measured = candidate;
-    let usage = in_background(|| measure(&checkout, Measure::Everything, &NOT_CANCELLED))
-        .ok_or_else(changed)?;
+    let usage = in_background(|| measure(&checkout, Measure::Everything, || false))
+        .map_err(|_| changed())?;
     settle_removable(&mut measured, &usage);
     // Anything nested since the first look keeps it too.
     if repository_worktrees(&root)?

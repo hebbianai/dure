@@ -1,12 +1,11 @@
 //! What a checkout occupies on disk, measured in one walk.
 //!
-//! A walk can be cancelled between folders, and callers run it at background
+//! A walk can be stopped between folders, and callers run it at background
 //! priority (`background.rs`), so measuring never competes with builds.
 
 #[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Generated build output is a directory with this name: Cargo's and Maven's
 /// `target`. The rule matches the repository's disk reclaimer
@@ -27,8 +26,6 @@ const SKIPPED_DIRECTORIES: [&str; 6] = [
     ".dure-reclaim",
 ];
 
-/// A walk that is never cancelled.
-pub(super) static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
 /// Git's own entry: a repository or a worktree starts where one lies.
 const GIT_ENTRY: &str = ".git";
 
@@ -52,6 +49,14 @@ pub(super) struct Usage {
     /// repository or worktree, which removing the root would delete with it.
     /// Read only when everything is.
     pub(super) holds_repository: bool,
+}
+
+/// A walk stopped before its end. It is no [`Usage`], so nothing takes a part
+/// for the whole.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct StoppedWalk {
+    /// Build output read until then: there is at least this much.
+    pub(super) build_output_bytes: u64,
 }
 
 /// Where a folder stands under the build output rule.
@@ -80,21 +85,27 @@ impl Place {
     }
 }
 
-/// Measures `root`, or `None` once `cancel` is set. Symbolic links are
-/// counted, never followed. A file with several hard links counts once, and
+/// Measures `root`, or as much of it as was read once `stopped` says so, asked
+/// before each folder. Symbolic links are counted, never followed. A file with several hard links counts once, and
 /// only when every link lies in the measured part (Cargo links each built
 /// binary into `deps/`); one also linked from outside, such as a package
 /// store's shared copy, stays on disk and is left out. An entry that cannot
 /// be read counts as nothing, so a total never overstates what removal frees.
-pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option<Usage> {
+pub(super) fn measure(
+    root: &Path,
+    what: Measure,
+    stopped: impl Fn() -> bool,
+) -> Result<Usage, StoppedWalk> {
     let mut total = AllocatedBytes::default();
     let mut build_output = AllocatedBytes::default();
     let mut build_outputs = Vec::new();
     let mut holds_repository = false;
     let mut pending = vec![(root.to_path_buf(), Place::Searching(MAX_BUILD_OUTPUT_DEPTH))];
     while let Some((directory, place)) = pending.pop() {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
+        if stopped() {
+            return Err(StoppedWalk {
+                build_output_bytes: build_output.total(),
+            });
         }
         let Ok(entries) = std::fs::read_dir(&directory) else {
             continue;
@@ -129,7 +140,7 @@ pub(super) fn measure(root: &Path, what: Measure, cancel: &AtomicBool) -> Option
         }
     }
     build_outputs.sort();
-    Some(Usage {
+    Ok(Usage {
         total_bytes: total.total(),
         build_output_bytes: build_output.total(),
         build_outputs,
@@ -198,6 +209,7 @@ impl AllocatedBytes {
 mod tests {
     use super::*;
     use serde::Deserialize;
+    use std::cell::Cell;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
 
@@ -220,11 +232,13 @@ mod tests {
 
     /// Bytes removing `root` frees, ignored build output included.
     fn disk_usage(root: &Path) -> u64 {
-        measure(root, Measure::Everything, &NOT_CANCELLED).map_or(0, |usage| usage.total_bytes)
+        measure(root, Measure::Everything, || false)
+            .unwrap()
+            .total_bytes
     }
 
     fn found(root: &Path, what: Measure) -> Vec<String> {
-        measure(root, what, &NOT_CANCELLED)
+        measure(root, what, || false)
             .unwrap()
             .build_outputs
             .into_iter()
@@ -293,8 +307,8 @@ mod tests {
         fs::write(root.join("target/debug/out"), vec![1_u8; 32 * 1024]).unwrap();
         fs::write(root.join("crates/a/target/out"), vec![1_u8; 32 * 1024]).unwrap();
         fs::write(root.join("src/lib.rs"), vec![1_u8; 512 * 1024]).unwrap();
-        let everything = measure(root, Measure::Everything, &NOT_CANCELLED).unwrap();
-        let build_only = measure(root, Measure::BuildOutput, &NOT_CANCELLED).unwrap();
+        let everything = measure(root, Measure::Everything, || false).unwrap();
+        let build_only = measure(root, Measure::BuildOutput, || false).unwrap();
         assert_eq!(everything.total_bytes, disk_usage(root));
         assert_eq!(build_only.total_bytes, 0, "nothing else was read");
         assert_eq!(everything.build_output_bytes, build_only.build_output_bytes);
@@ -318,12 +332,12 @@ mod tests {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
         fs::write(root.join(".git"), "gitdir: elsewhere\n").unwrap();
-        let read = || measure(root, Measure::Everything, &NOT_CANCELLED).unwrap();
+        let read = || measure(root, Measure::Everything, || false).unwrap();
         assert!(!read().holds_repository);
         fs::create_dir_all(root.join(".worktrees/clone/.git")).unwrap();
         assert!(read().holds_repository, "an ignored clone");
         assert!(
-            !measure(root, Measure::BuildOutput, &NOT_CANCELLED)
+            !measure(root, Measure::BuildOutput, || false)
                 .unwrap()
                 .holds_repository,
             "only a whole walk looks"
@@ -331,13 +345,30 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_walk_stops() {
+    fn a_stopped_walk_says_how_much_build_output_it_had_read() {
         let temporary = tempfile::tempdir().unwrap();
-        fs::create_dir_all(temporary.path().join("target")).unwrap();
-        let cancel = AtomicBool::new(true);
+        let root = temporary.path();
+        fs::create_dir_all(root.join("target/debug")).unwrap();
+        fs::write(root.join("target/first"), vec![1_u8; 32 * 1024]).unwrap();
+        fs::write(root.join("target/debug/second"), vec![1_u8; 64 * 1024]).unwrap();
+        let stopped_after = |folders: usize| {
+            let read = Cell::new(0);
+            measure(root, Measure::Everything, || {
+                read.replace(read.get() + 1) == folders
+            })
+        };
         assert_eq!(
-            measure(temporary.path(), Measure::Everything, &cancel),
-            None
+            stopped_after(0),
+            Err(StoppedWalk {
+                build_output_bytes: 0
+            })
+        );
+        // The root and `target` were read, `target/debug` was not.
+        let part = stopped_after(2).unwrap_err().build_output_bytes;
+        let whole = stopped_after(3).unwrap().build_output_bytes;
+        assert!(
+            part >= 32 * 1024 && part + 64 * 1024 <= whole,
+            "{part} of {whole}"
         );
     }
 }

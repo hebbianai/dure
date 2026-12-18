@@ -46,8 +46,9 @@ pub use reclaim::{
     GitCheckoutReclaimScan, reclaim_checkout, scan_reclaimable_checkouts,
 };
 pub use storage::{
-    GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry, GitCheckoutVolume,
-    checkout_volume, git_repository_identity, inspect_checkout_storage,
+    GitCheckoutListing, GitCheckoutReclaimReason, GitCheckoutStorage, GitCheckoutStorageEntry,
+    GitCheckoutUnmeasured, GitCheckoutVolume, checkout_volume, git_repository_identity,
+    inspect_checkout_storage, list_checkouts,
 };
 
 mod authority;
