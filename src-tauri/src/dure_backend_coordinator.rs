@@ -339,14 +339,18 @@ async fn prepare_and_publish_startup<F, Fut>(
     handle.publish(Phase::Ready(startup.managed_authority, 0));
 }
 
+/// A development channel's install has hooks the cleanup does not read, and on
+/// Windows it cannot tell what is in use.
+fn cleans_up_releases(channel: &str) -> bool {
+    cfg!(unix) && channel == "stable"
+}
+
 /// Removes the installed releases nothing uses, as each update leaves one. It
 /// runs after every start, so that what one start could not read or finish,
 /// the next one does. The CLI notes what it removed in the backend's logs; the
 /// rest is only printed.
 async fn clean_up_releases(channel: &'static str) {
-    // A development channel's install has hooks the cleanup does not read, and
-    // on Windows it cannot tell what is in use.
-    if !cfg!(unix) || channel != "stable" {
+    if !cleans_up_releases(channel) {
         return;
     }
     tokio::time::sleep(RELEASE_CLEANUP_DELAY).await;
@@ -525,15 +529,10 @@ mod tests {
         assert!(handle.wait_for_startup().await.is_ok());
     }
 
-    /// Another channel's app returns at once; the stable one waits its time.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn only_the_stable_app_removes_releases() {
-        let briefly = Duration::from_millis(200);
-        for (channel, waits) in [("dev-qa", false), ("stable", true)] {
-            let cleaned = tokio::time::timeout(briefly, clean_up_releases(channel)).await;
-            assert_eq!(cleaned.is_err(), waits, "{channel}");
-        }
+    #[test]
+    fn only_the_stable_app_removes_releases() {
+        assert!(!cleans_up_releases("dev-qa"));
+        assert_eq!(cleans_up_releases("stable"), cfg!(unix));
     }
 
     /// What waits for a usable backend hears of every start and recovery, and

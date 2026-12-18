@@ -67,6 +67,9 @@ pub fn release_use(input: impl Read) -> Result<ReleaseUse, String> {
 }
 
 fn read(request: Request, catalog: &LocalSessionCatalog) -> Result<ReleaseUse, String> {
+    // Before the sessions: a process that starts one and ends is then seen in
+    // one of the two.
+    let processes = processes_naming(&request.releases).map_err(|error| error.to_string())?;
     let mut sessions = needed_builds(catalog)?;
     let known: BTreeSet<PathBuf> = catalog
         .discovery_paths()
@@ -81,7 +84,7 @@ fn read(request: Request, catalog: &LocalSessionCatalog) -> Result<ReleaseUse, S
     }
     Ok(ReleaseUse {
         schema_version: 1,
-        processes: processes_naming(&request.releases).map_err(|error| error.to_string())?,
+        processes,
         sessions,
     })
 }

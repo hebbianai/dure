@@ -32,6 +32,7 @@ const cleanUp = (store, options) => removeUnusedReleases(store, { letStartsFinis
 
 const roots = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -495,6 +496,47 @@ describe("removing an installed release", () => {
     ]);
   });
 
+  it("gives what is starting a second", () => {
+    const fixture = account();
+    const waited = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+
+    removeUnusedReleases(fixture.store, nobody);
+
+    expect(waited.mock.calls.map(([, , , ms]) => ms)).toEqual([1_000]);
+  });
+
+  it("waits before it judges what an earlier cleanup left, as that one may have been cut right after the move", () => {
+    const fixture = account();
+    const left = join(fixture.installRoot, `.remove.${fixture.old}.0badc0de`);
+    renameSync(fixture.path(fixture.old, ""), left);
+    let waited = false;
+    const machineUse = () => ({ processes: waited ? { [fixture.old]: [7] } : { [fixture.older]: [8] }, sessions: {} });
+    const letStartsFinish = () => {
+      waited = true;
+    };
+
+    const report = cleanUp(fixture.store, { machineUse, letStartsFinish });
+
+    expect(report.misplaced).toEqual([{ id: fixture.old, path: left, reason: null }]);
+    expect(existsSync(join(left, "bin", "node"))).toBe(true);
+  });
+
+  it("sees a use that passes from a process to a record as it looks", () => {
+    const fixture = account();
+    let reads = 0;
+    // The process has written the settings by the time it is not there any more.
+    const machineUse = () => {
+      reads += 1;
+      if (reads === 3) fixture.write(".claude.json", JSON.stringify({ command: fixture.path(fixture.old) }));
+      return NOTHING;
+    };
+
+    const report = cleanUp(fixture.store, { machineUse });
+
+    expect(usesOf(report, fixture.old)).toEqual(["provider_settings"]);
+    expect(ids(report.removed)).toEqual([fixture.older]);
+  });
+
   it("waits for what is starting only when it moved a release", () => {
     const fixture = account();
     const letStartsFinish = vi.fn();
@@ -522,9 +564,12 @@ describe("removing an installed release", () => {
       return undefined;
     };
     const once = vi.fn().mockImplementationOnce(checkFiles);
+    const left = join(fixture.installRoot, ".remove.0.1.9+0123456789abcdef.0badc0de");
+    mkdirSync(left);
 
     const report = cleanUp(fixture.store, { ...nobody, checkFiles: once });
 
+    expect(existsSync(left)).toBe(true);
     expect(report).toMatchObject({ removed: [], unknown: expect.stringMatching(/another release was installed meanwhile/) });
     expect(fixture.versions()).toHaveLength(4);
   });

@@ -13,9 +13,9 @@
 // 4. Every use is read a last time, for what started in between. A release in
 //    use after all goes back, and so does every one when that cannot be read.
 // 5. The rest are deleted.
-// The lock is held from the second step to the fourth: an install, and the
-// app's start, wait for it only seconds. Checking and deleting gigabytes
-// happens outside it.
+// The lock is held from the second step to the fourth, normally a few seconds,
+// as an install and the app's start wait for it. Checking and deleting
+// gigabytes happens outside it.
 // A removal that stops halfway never leaves a broken release in `versions/`.
 // What is left outside it is named, and the next cleanup asks again before it
 // deletes it.
@@ -208,7 +208,8 @@ function deleteTree(directory) {
   }
 }
 
-/** The releases earlier cleanups took out of `versions/` and did not delete. */
+/** The releases earlier cleanups took out of `versions/` and did not delete.
+ * One that was cut right after its move may have left a whole release here. */
 function leftovers({ installRoot }) {
   return readdirSync(installRoot)
     .map((entry) => ({ id: HOLDING.exec(entry)?.[1], folder: join(installRoot, entry) }))
@@ -216,7 +217,7 @@ function leftovers({ installRoot }) {
     .map((entry) => ({ ...entry, stat: entry.id && lstatSync(entry.folder, { throwIfNoEntry: false }) }))
     .filter(({ stat }) => stat && isOwnFolder(stat))
     // One cut halfway may have lost its metadata; its id starts with its version.
-    .map(({ id, folder }) => ({ id, version: id.split("+", 1)[0], folder }));
+    .map(({ id, folder }) => ({ id, version: id.split("+", 1)[0], folder, leftover: true }));
 }
 
 const unused = ({ uses }) => uses.length === 0;
@@ -307,18 +308,18 @@ function judge(store, holdings, recover, options) {
 
 /** Delete `holdings`, telling `note` of each one that is gone, so that a
  * cleanup that is cut has noted what it did. Says which went and which did
- * not. */
+ * not. What an earlier cleanup left counts as its removal, not as this one's. */
 function deleteAll(holdings, removeTree, note) {
   const removed = [];
   const unfinished = [];
-  for (const { id, version, folder, bytes = treeBytes(folder) } of holdings) {
+  for (const { id, version, folder, leftover, bytes = treeBytes(folder) } of holdings) {
     const reason = removeTree(folder);
-    if (reason === null) {
-      removed.push({ id, version, bytes });
-      note({ id, version, bytes });
-    } else {
+    if (reason !== null) {
       unfinished.push({ id, path: folder, reason });
+      continue;
     }
+    note({ id, version, bytes, leftover });
+    if (!leftover) removed.push({ id, version, bytes });
   }
   return { removed, unfinished };
 }
@@ -356,44 +357,46 @@ const report = (store, details) => ({
 
 /** Take the releases nothing uses out of `versions/`, of the ones `checked`
  * found intact, with the installer's lock held. Returns the report so far and
- * what is to be deleted: the ones `taken`, and the ones of an `earlier`
- * cleanup. */
+ * the `unused` releases that can be deleted, the ones an earlier cleanup left
+ * among them. */
 function takeOutUnused(store, checked, letStartsFinish, options) {
-  const earlier = judge(store, leftovers(store), leave, options);
-  const { misplaced, unfinished } = earlier;
-  const without = (unknown) => ({
-    report: report(store, { misplaced, unfinished, unknown }),
-    earlier: earlier.unused,
-    taken: [],
-  });
-  if (checked.unknown !== null) return without(checked.unknown);
+  const nothing = (details) => ({ report: report(store, details), unused: [] });
   if (currentRelease(store.installRoot) !== store.release) {
-    return without("another release was installed meanwhile, and removes the older ones itself");
+    return nothing({ unknown: "another release was installed meanwhile, and removes the older ones itself" });
   }
+  const earlier = leftovers(store);
+  const nothingKnown = (unknown) =>
+    nothing({ unknown, unfinished: earlier.map((holding) => leave(holding, unknown).unfinished) });
+  if (checked.unknown !== null) return nothingKnown(checked.unknown);
   let now;
   try {
     // The check took a while, so a release may have come into use since.
     now = survey(store, options);
   } catch (error) {
-    return without(whatIsUnknown(error));
+    return nothingKnown(whatIsUnknown(error));
   }
   const { taken, failed } = takeOut(
     store,
     now.releases.filter((release) => unused(release) && checked.intact.has(release.id)),
   );
-  if (taken.length > 0) letStartsFinish();
-  const judged = judge(store, taken, (release) => putBack(store, release), options);
+  const holdings = [...earlier, ...taken.map((release) => ({ ...release, bytes: checked.intact.get(release.id) }))];
+  if (holdings.length > 0) letStartsFinish();
+  const judged = judge(
+    store,
+    holdings,
+    (release, unknown) => (release.leftover ? leave(release, unknown) : putBack(store, release)),
+    options,
+  );
   return {
     report: report(store, {
       kept: [...now.releases.filter((release) => !unused(release)), ...judged.kept],
       changed: checked.changed,
       unrecognized: now.unrecognized,
-      misplaced: [...misplaced, ...judged.misplaced],
-      unfinished: [...unfinished, ...failed],
+      misplaced: judged.misplaced,
+      unfinished: [...judged.unfinished, ...failed],
       unknown: judged.unknown,
     }),
-    earlier: earlier.unused,
-    taken: judged.unused.map((release) => ({ ...release, bytes: checked.intact.get(release.id) })),
+    unused: judged.unused,
   };
 }
 
@@ -426,14 +429,8 @@ export function removeUnusedReleases(
   } finally {
     releaseDureCliMutationLock(lock);
   }
-  // What an earlier cleanup left counts as its removal, not as this one's.
-  const left = deleteAll(outcome.earlier, removeTree, (release) => note({ ...release, leftover: true }));
-  const { removed, unfinished } = deleteAll(outcome.taken, removeTree, note);
-  return {
-    ...outcome.report,
-    removed,
-    unfinished: [...outcome.report.unfinished, ...left.unfinished, ...unfinished],
-  };
+  const { removed, unfinished } = deleteAll(outcome.unused, removeTree, note);
+  return { ...outcome.report, removed, unfinished: [...outcome.report.unfinished, ...unfinished] };
 }
 
 /** Every installed release with its size and uses, changing nothing. */

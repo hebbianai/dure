@@ -245,6 +245,9 @@ function carriedBuilds({ version, folder }, builds) {
  * Why each of `releases` (`{ id, version, folder }`) is in use: a map from its id to
  * `{ use, by }` entries, empty for one nothing names. `by` lists the paths,
  * process ids or Hmux build ids that name it. Reads only.
+ *
+ * The processes come before what they write: one that leaves a record and ends
+ * is then seen in one of the two.
  */
 export function readReleaseUses(store, releases, { machineUse = readMachineUse } = {}) {
   const uses = new Map(releases.map(({ id }) => [id, new Map()]));
@@ -252,11 +255,6 @@ export function readReleaseUses(store, releases, { machineUse = readMachineUse }
     const found = uses.get(id);
     found.set(use, [...(found.get(use) ?? []), by]);
   };
-  for (const source of SOURCES) {
-    for (const { use, by, text } of source(store)) {
-      for (const { id } of releases) if (text.includes(id)) add(id, use, by);
-    }
-  }
   const roots = store.dureHomes
     .map((dureHome) => jsonAt(backendRecord(dureHome))?.hmuxDiscoveryRoot)
     .filter((root) => typeof root === "string");
@@ -265,6 +263,11 @@ export function readReleaseUses(store, releases, { machineUse = readMachineUse }
     releases.map(({ id }) => id),
     [...new Set(roots)],
   );
+  for (const source of SOURCES) {
+    for (const { use, by, text } of source(store)) {
+      for (const { id } of releases) if (text.includes(id)) add(id, use, by);
+    }
+  }
   for (const { id } of releases) for (const pid of processes[id] ?? []) add(id, "process", pid);
   for (const release of releases) {
     for (const build of carriedBuilds(release, Object.keys(sessions))) add(release.id, "session", build);

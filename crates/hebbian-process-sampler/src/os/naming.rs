@@ -1,7 +1,7 @@
 //! Which processes name something: in the program they run, their working
 //! folder, their arguments or their environment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 /// For each of `names`, the live processes of this machine that name it, as a
@@ -16,16 +16,53 @@ use std::io;
 /// of the system's own programs. On macOS nothing else is taken as hidden.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn processes_naming(names: &[String]) -> io::Result<BTreeMap<String, Vec<u32>>> {
+    naming_among(names, super::listing::pids, imp::read)
+}
+
+/// What one process showed. One that has `ended` by then may have started
+/// another since the list was taken.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct Read {
+    shown: Vec<Vec<u8>>,
+    ended: bool,
+}
+
+/// How often the processes are listed while some end before they are read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const LISTS: u32 = 100;
+
+/// Reads each process of `list` once, and lists again for the ones that came
+/// since, until none ended before it was read: every process that was there at
+/// the last list was then read, or started by one that was.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn naming_among(
+    names: &[String],
+    mut list: impl FnMut() -> io::Result<Vec<u32>>,
+    mut read: impl FnMut(u32) -> io::Result<Read>,
+) -> io::Result<BTreeMap<String, Vec<u32>>> {
     let mut naming = BTreeMap::<String, Vec<u32>>::new();
-    for pid in super::listing::pids()? {
-        let shown = imp::shown(pid)?;
-        for name in names {
-            if shown.iter().any(|bytes| contains(bytes, name.as_bytes())) {
-                naming.entry(name.clone()).or_default().push(pid);
+    let mut met = BTreeSet::new();
+    for _ in 0..LISTS {
+        let mut some_ended = false;
+        for pid in list()? {
+            if !met.insert(pid) {
+                continue;
+            }
+            let Read { shown, ended } = read(pid)?;
+            some_ended |= ended;
+            for name in names {
+                if shown.iter().any(|bytes| contains(bytes, name.as_bytes())) {
+                    naming.entry(name.clone()).or_default().push(pid);
+                }
             }
         }
+        if !some_ended {
+            return Ok(naming);
+        }
     }
-    Ok(naming)
+    Err(io::Error::other(
+        "processes end faster than they can be read",
+    ))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -43,6 +80,7 @@ fn contains(bytes: &[u8], name: &[u8]) -> bool {
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::Read;
     use std::ffi::c_void;
     use std::io;
     use std::os::unix::ffi::OsStringExt as _;
@@ -60,27 +98,31 @@ mod imp {
     ///
     /// Whatever it does not show of a live process of this user leaves the
     /// answer unknown, for whatever reason it gives.
-    pub(super) fn shown(pid: u32) -> io::Result<Vec<Vec<u8>>> {
-        // The kernel's own entry is no process.
-        if pid == 0 {
-            return Ok(Vec::new());
-        }
-        let mut read = read(pid);
-        for _ in 1..READS {
-            if read.is_ok() {
-                break;
-            }
-            std::thread::sleep(PAUSE);
-            read = self::read(pid);
-        }
-        read.map_err(|error| {
+    pub(super) fn read(pid: u32) -> io::Result<Read> {
+        until_shown(|| read_once(pid)).map_err(|error| {
             io::Error::new(error.kind(), format!("cannot read process {pid}: {error}"))
         })
     }
 
-    fn read(pid: u32) -> io::Result<Vec<Vec<u8>>> {
+    /// `read`, again while it fails. Its last failure is the answer.
+    pub(super) fn until_shown<T>(mut read: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let mut answer = read();
+        for _ in 1..READS {
+            if answer.is_ok() {
+                break;
+            }
+            std::thread::sleep(PAUSE);
+            answer = read();
+        }
+        answer
+    }
+
+    fn read_once(pid: u32) -> io::Result<Read> {
         let mut shown = Vec::with_capacity(3);
-        match whose(pid)? {
+        // The kernel's own entry is no process.
+        let whose = if pid == 0 { None } else { whose(pid)? };
+        let ended = whose.is_none() && pid != 0;
+        match whose {
             None => {}
             // The kernel hides another user's arguments and folder for as long
             // as it runs. Its program it shows.
@@ -95,7 +137,7 @@ mod imp {
                 );
             }
         }
-        Ok(shown)
+        Ok(Read { shown, ended })
     }
 
     enum Whose {
@@ -158,6 +200,10 @@ mod imp {
             return Err(io::Error::last_os_error());
         }
         bytes.truncate(size);
+        // The argument count, then the path the program was started by.
+        if bytes.get(4).is_none_or(|first| *first == 0) {
+            return Err(io::Error::other("its arguments are empty"));
+        }
         Ok(bytes)
     }
 
@@ -185,6 +231,7 @@ mod imp {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use super::Read;
     use std::fs::{self, File};
     use std::io::{self, Read as _};
     use std::os::unix::ffi::OsStringExt as _;
@@ -193,21 +240,23 @@ mod imp {
     const MAX_SHOWN_BYTES: u64 = 16 * 1024 * 1024;
 
     /// What the kernel shows of one process: its program and working folder,
-    /// its arguments and its environment.
-    pub(super) fn shown(pid: u32) -> io::Result<Vec<Vec<u8>>> {
+    /// its environment and, last, its arguments, which are empty once it ended.
+    pub(super) fn read(pid: u32) -> io::Result<Read> {
         let mut shown = Vec::with_capacity(4);
         for link in ["exe", "cwd"] {
             let target = fs::read_link(format!("/proc/{pid}/{link}"));
             shown.extend(readable(pid, link, target)?.map(|path| path.into_os_string().into_vec()));
         }
-        for file in ["cmdline", "environ"] {
-            let contents = read(&format!("/proc/{pid}/{file}"));
-            shown.extend(readable(pid, file, contents)?);
+        let mut ended = false;
+        for file in ["environ", "cmdline"] {
+            let contents = readable(pid, file, read_file(&format!("/proc/{pid}/{file}")))?;
+            ended = contents.as_ref().is_none_or(Vec::is_empty);
+            shown.extend(contents);
         }
-        Ok(shown)
+        Ok(Read { shown, ended })
     }
 
-    fn read(path: &str) -> io::Result<Vec<u8>> {
+    fn read_file(path: &str) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
         File::open(path)?
             .take(MAX_SHOWN_BYTES + 1)
@@ -464,15 +513,15 @@ mod tests {
                 while !starting.is_finished() {
                     for pid in super::super::listing::pids().unwrap() {
                         if !before.contains(&pid) {
-                            first.entry(pid).or_insert_with(|| imp::shown(pid));
+                            first.entry(pid).or_insert_with(|| imp::read(pid));
                         }
                     }
                 }
                 starting.join().unwrap()
             });
-            if let Some(shown) = first.remove(&running.0.id()) {
+            if let Some(read) = first.remove(&running.0.id()) {
                 read_early += 1;
-                let shown = shown.unwrap();
+                let shown = read.unwrap().shown;
                 assert!(
                     shown
                         .iter()
@@ -488,8 +537,71 @@ mod tests {
     #[test]
     fn what_the_kernel_hides_and_a_process_that_exited_are_no_errors() {
         // The first process's program and environment are hidden from every
-        // user but its own.
-        assert!(imp::shown(1).is_ok());
-        assert!(imp::shown(i32::MAX as u32).unwrap().is_empty());
+        // user but its own. macOS shows its program.
+        let first = imp::read(1).unwrap();
+        assert!(!first.ended);
+        #[cfg(target_os = "macos")]
+        assert_eq!(first.shown, [b"/sbin/launchd"]);
+        let gone = imp::read(i32::MAX as u32).unwrap();
+        assert!(gone.ended && gone.shown.is_empty());
+    }
+
+    /// Nothing may be removed then, for whatever reason the kernel gives.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_never_shows_itself_leaves_the_answer_unknown() {
+        for errno in [libc::EINVAL, libc::EIO, libc::EPERM, libc::ESRCH] {
+            let refused = || Err::<Read, _>(io::Error::from_raw_os_error(errno));
+            assert!(imp::until_shown(refused).is_err(), "{errno}");
+        }
+        let mut reads = 0;
+        let shown_late = || {
+            reads += 1;
+            if reads < 3 {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            Ok(reads)
+        };
+        assert_eq!(imp::until_shown(shown_late).unwrap(), 3);
+        let answer = naming_among(
+            &[name("any")],
+            || Ok(vec![7]),
+            |_| Err(io::Error::other("no")),
+        );
+        assert!(answer.is_err());
+    }
+
+    #[test]
+    fn a_process_started_by_one_that_ended_before_it_was_read_is_read_too() {
+        let release = name("passed-on");
+        let mut lists = vec![vec![7, 9], vec![8, 9], vec![7]].into_iter();
+        let read = |pid| {
+            let shown = match pid {
+                8 => vec![format!("/versions/{release}/bin/node").into_bytes()],
+                _ => Vec::new(),
+            };
+            Ok(Read {
+                shown,
+                ended: pid == 7,
+            })
+        };
+
+        let naming = naming_among(&[release.clone()], || Ok(lists.next().unwrap()), read).unwrap();
+
+        assert_eq!(naming.get(&release), Some(&vec![8]));
+        assert_eq!(lists.len(), 1, "nobody ended unread in the second list");
+        // With one ending unread in every list, no answer is final.
+        let mut pid = 0;
+        let always_new = || {
+            pid += 1;
+            Ok(vec![pid])
+        };
+        let ends = |_| {
+            Ok(Read {
+                shown: Vec::new(),
+                ended: true,
+            })
+        };
+        assert!(naming_among(&[release], always_new, ends).is_err());
     }
 }
