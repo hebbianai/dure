@@ -64,9 +64,12 @@ pub struct SessionPlacement {
 pub struct RemoteHost {
     pub id: String,
     pub name: String,
-    /// None wherever the screen is not: a hub the backend hosts is told each
-    /// box by its id and name only, and asks the screen to reach it
+    /// None wherever the screen is not: the layout a hub the backend hosts is
+    /// told names each box by its id and name only, and the hub asks the
+    /// screen to reach it
     /// ([`Attachment::publish_layout`](crate::screen_link::screen::Attachment::publish_layout)).
+    /// What such a hub may know of it is beside the layout
+    /// ([`BoxAccess`](crate::box_access::BoxAccess)).
     /// Without a screen it can still name the box as out of reach
     /// ([`SidebarLayout::kept`]).
     #[serde(flatten)]
@@ -181,8 +184,8 @@ impl SidebarLayout {
     /// that holds without a screen ([`kept_presentation`]), each remote box
     /// by its id and name, and each chat agent by its ids, so a phone hears
     /// that a box or an agent only the screen reaches is out of reach rather
-    /// than seeing it vanish. How to reach a box is the screen's, so it goes
-    /// with it.
+    /// than seeing it vanish. How to reach a box is never part of it: phones'
+    /// catalogs are made of this.
     #[must_use]
     pub fn kept(&self) -> Self {
         Self {
