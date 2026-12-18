@@ -4,7 +4,7 @@
 import { agentDisplayName } from "./client-registry.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 
-export const PERSON_AGREEMENT_REQUIRED = "person_agreement_required";
+const PERSON_AGREEMENT_REQUIRED = "person_agreement_required";
 
 /** The refusal of `flag` inside an Agent, or null for a person, also one in a
  * Dure terminal pane: a Session no Agent is bound to. `decision` is what the
