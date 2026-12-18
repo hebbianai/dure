@@ -584,12 +584,24 @@ where
                 kind: existing_kind,
                 text: existing_text,
             }) => {
-                if kind == AgentTimelineTextKindV1::Assistant
-                    && (existing_kind != kind || existing_text != snapshot_text)
-                {
+                if kind == AgentTimelineTextKindV1::Assistant && existing_kind != kind {
                     return Err(history_conflict(
-                        "completed assistant text differs from the Codex thread snapshot",
+                        "completed assistant text changed its kind in the Codex thread snapshot",
                     ));
+                }
+                // The timeline cannot rewrite a finished answer, and refusing
+                // the snapshot would refuse every later launch of the
+                // conversation (#2467). The answer stays as it was shown.
+                if kind == AgentTimelineTextKindV1::Assistant && existing_text != snapshot_text {
+                    eprintln!(
+                        "dure-control-plane: Codex thread {} keeps stored answer {} \
+                         ({} bytes), which differs from its snapshot of item {item_id:?} \
+                         ({} bytes)",
+                        self.thread_id,
+                        provider_message_id.as_str(),
+                        existing_text.len(),
+                        snapshot_text.len(),
+                    );
                 }
                 projection.text.insert(
                     provider_key,
