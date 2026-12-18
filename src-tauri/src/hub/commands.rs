@@ -1378,6 +1378,21 @@ pub fn hub_publish_alert_rules(
         });
 }
 
+/// The person's alert choices, for the phone hub of the Host the backend
+/// profile `profile_id` reaches (#2247). One without a hub of its own is told
+/// nothing. A failure is the screen's to try again.
+#[tauri::command]
+pub async fn hub_tell_host_alert_choices(
+    app: tauri::AppHandle,
+    profile_id: String,
+    choices: super::host_hub::AlertChoices,
+) -> Result<(), String> {
+    super::host_hub::HostHub::on(&app, &profile_id)
+        .follow(&choices)
+        .await
+        .map_err(|error| error.wire_code().to_owned())
+}
+
 /// 화면이 띄운 결과를 기다리는 왕복에 돌려준다.
 ///
 /// 모르는 `request_id` 는 거짓을 돌려준다. 마감을 넘긴 왕복이 정상적으로 그렇게

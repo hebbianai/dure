@@ -151,6 +151,7 @@ pub(crate) const FULL_WINDOW_COMMANDS: &[&str] = &[
     "hub_set_sidebar_layout",
     "hub_publish_launch_offer",
     "hub_publish_alert_rules",
+    "hub_tell_host_alert_choices",
     "hub_start_agent_result",
     "hub_session_account_result",
     "hub_agent_setting_result",
