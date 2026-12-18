@@ -47,6 +47,7 @@ import {
 } from "./allSessions";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
+import { servesLastAnswer } from "./chat";
 import { queueKey } from "./chatQueue";
 import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
@@ -170,8 +171,15 @@ export interface FinishedCard {
 	readonly key: string;
 }
 
-/** The most finished agents home shows. More would push the list away. */
+/** The most result cards home shows. More would push the list away. */
 export const RECENTLY_FINISHED_LIMIT = 3;
+
+/**
+ * The most finished agents home considers for those cards. Only a read says
+ * whether an agent's turn left an answer, and one that left none gives its
+ * place to the next (`finalResponses.ts`); this bounds how far that goes.
+ */
+export const FINISHED_CANDIDATE_LIMIT = 9;
 
 /**
  * The phone's has-a-result window: a result from the last 24 hours, measured
@@ -342,15 +350,16 @@ function reportsToAgent(view: HomeRow): boolean {
 }
 
 /**
- * The results for the person from the last day, newest first.
+ * The results for the person from the last day, newest first: the agents
+ * whose answers can fill home's cards (`FINISHED_CANDIDATE_LIMIT`).
  *
  * Read across every group and filter, as Needs you is: a result in another
  * Space is still the result the person came for (`hasResultSince`). An
  * agent's result that another agent reads (`reportsToAgent`), or that the
  * person is done with (`doneWith`), has no card: read anywhere, by its
  * backend's read mark, or seen here. An agent with no answer yet shows none
- * either. Only agents whose conversation the computer serves
- * (`conversation`) are listed: the answer is read from there.
+ * either. Only agents whose last answer the computer serves
+ * (`servesLastAnswer`) are listed: the card shows it.
  */
 export function recentlyFinished(
 	rows: readonly HomeRow[],
@@ -365,7 +374,7 @@ export function recentlyFinished(
 			source.kind !== "hub" ||
 			!source.reachable ||
 			!source.session.ready ||
-			source.session.conversation !== true ||
+			!servesLastAnswer(source.session) ||
 			view.activityAt === undefined ||
 			reportsToAgent(view) ||
 			!hasResultSince(view, now - RECENTLY_FINISHED_WINDOW_MS)
@@ -377,7 +386,7 @@ export function recentlyFinished(
 	}
 	return cards
 		.sort(newestFirst((card) => card.view.activityAt))
-		.slice(0, RECENTLY_FINISHED_LIMIT);
+		.slice(0, FINISHED_CANDIDATE_LIMIT);
 }
 
 /**

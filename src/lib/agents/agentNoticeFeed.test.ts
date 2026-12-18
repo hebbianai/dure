@@ -614,9 +614,14 @@ describe("installAgentNoticeFeed", () => {
 			},
 		);
 		const seen: [string, DureAgentNoticeV1][] = [];
-		const stop = installAgentNoticeFeed(subscribe, async (profileId, next) => {
-			seen.push([profileId, next]);
-		});
+		const servers = { opened: vi.fn(), withdraw: vi.fn() };
+		const stop = installAgentNoticeFeed(
+			servers,
+			subscribe,
+			async (profileId, next) => {
+				seen.push([profileId, next]);
+			},
+		);
 		await vi.waitFor(() => expect(deliver.size).toBe(2));
 		expect([...deliver.keys()].sort()).toEqual(["local", SERVER]);
 		deliver.get("local")?.(notice(null));
@@ -626,6 +631,11 @@ describe("installAgentNoticeFeed", () => {
 			["local", notice(null)],
 			[SERVER, { ...notice(null), id: "n.8" }],
 		]);
+		// A server's own phone hub is told of its connection, never this
+		// computer's.
+		expect(servers.opened.mock.calls).toEqual([[SERVER]]);
+		expect(servers.withdraw).not.toHaveBeenCalled();
 		stop();
+		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
 	});
 });

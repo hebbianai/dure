@@ -2411,6 +2411,7 @@ pub fn run() {
             hub::commands::hub_remote_git_status,
             hub::commands::hub_publish_launch_offer,
             hub::commands::hub_publish_alert_rules,
+            hub::commands::hub_tell_host_alert_choices,
             hub::commands::hub_start_agent_result,
             hub::commands::hub_session_account_result,
             hub::commands::hub_agent_setting_result,

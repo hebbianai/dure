@@ -413,6 +413,18 @@ fn login_refused_before_admission(code: &str) -> bool {
     .any(|error| error.code() == code)
 }
 
+/// Whether an attempt may switch the conversation's account or continue it
+/// now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MayStartV1 {
+    Yes,
+    /// The failure is no longer current, or the policy no longer covers the
+    /// attempt: a person, a new turn or another failure took over.
+    Superseded,
+    /// The failure's own terminal runs a turn, whose end decides.
+    AfterTheTurn,
+}
+
 /// `after_failed_target` means an earlier target of this attempt failed to
 /// start after it stopped the source, so the native Host failure that started
 /// the attempt is already consumed and only the policy is checked again.
@@ -420,31 +432,35 @@ async fn may_start(
     state: &ServiceState,
     record: &AgentRecoveryAttemptV1,
     after_failed_target: bool,
-) -> Result<bool, &'static str> {
+) -> Result<MayStartV1, &'static str> {
     if !policy_allows(state, record).await? {
-        return Ok(false);
+        return Ok(MayStartV1::Superseded);
     }
     let record = match record {
-        AgentRecoveryAttemptV1::Native(_) if after_failed_target => return Ok(true),
+        AgentRecoveryAttemptV1::Native(_) if after_failed_target => return Ok(MayStartV1::Yes),
         AgentRecoveryAttemptV1::Native(record) => {
-            // A person who resumed the conversation, or a new turn, wins:
-            // the Host must still show the exact failure that was recorded.
             // A Host that timed out decides nothing: the attempt stays
             // unfinished and the next wake asks again. Any other answer that
             // is not this Host generation means the failure is not current.
             let Some((selection, _, inspection)) = stable_native(state, &record.agent_id).await?
             else {
-                return Ok(false);
+                return Ok(MayStartV1::Superseded);
             };
             let inspection = match inspection {
                 Ok(inspection) => inspection,
                 Err(HmuxSessionInspectionFailure::DescriptorTimeout) => {
                     return Err("agent_recovery_host_unavailable");
                 }
-                Err(_) => return Ok(false),
+                Err(_) => return Ok(MayStartV1::Superseded),
             };
-            return Ok(selection.revision == record.source_selection_revision
-                && shows_failure(&inspection, &record.provider_id, &record.native_failure));
+            if selection.revision != record.source_selection_revision {
+                return Ok(MayStartV1::Superseded);
+            }
+            return Ok(native_may_start(
+                &inspection,
+                &record.provider_id,
+                &record.native_failure,
+            ));
         }
         AgentRecoveryAttemptV1::Conversation(record) => record,
     };
@@ -459,7 +475,7 @@ async fn may_start(
         })
         .await
         .map_err(|_| "agent_recovery_store_failed")?;
-    Ok(matches!(read, AgentTimelineReadV1::Page { page }
+    let current = matches!(read, AgentTimelineReadV1::Page { page }
         if page.binding.interaction_session_id == record.source.interaction_session_id
             && page.binding.agent_id == record.source.agent_id
             && page.binding.provider_id == record.source.provider_id
@@ -468,7 +484,40 @@ async fn may_start(
             && page.binding.provider_conversation_ref == record.source.provider_conversation_ref
             && page.latest_failure.as_ref() == Some(&record.failure)
             && page.active_turn.is_none() && page.pending_requests.is_empty()
-            && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision))
+            && page.goal.as_ref().map(|goal| goal.revision) == record.goal_revision);
+    Ok(if current {
+        MayStartV1::Yes
+    } else {
+        MayStartV1::Superseded
+    })
+}
+
+/// What a native terminal's Host says of the failure an attempt recorded.
+/// The exact failure still shown lets the attempt go on. A turn running in
+/// the same terminal decides nothing yet: Claude Code at a limit takes each
+/// cron prompt up and drops it, which reads as a turn until its Host shows
+/// the same stop again (#2466). So the turn's end decides: that stop lets the
+/// attempt go on, while a finished turn or another failure supersedes it, as
+/// does anything shown in another terminal.
+fn native_may_start(
+    inspection: &HmuxSessionInspection,
+    provider_id: &ProviderIdV1,
+    failure: &AgentNativeTurnFailureV1,
+) -> MayStartV1 {
+    if shows_failure(inspection, provider_id, failure) {
+        MayStartV1::Yes
+    } else if inspection.terminal_epoch == failure.terminal_epoch && inspection.is_agent_working() {
+        MayStartV1::AfterTheTurn
+    } else {
+        MayStartV1::Superseded
+    }
+}
+
+/// The reset a same-account continuation waits for, while it is still ahead.
+fn reset_ahead(record: &AgentRecoveryAttemptV1, observed_at_ms: i64) -> Option<i64> {
+    record
+        .resume_at_ms()
+        .filter(|resume_at_ms| record.target().is_none() && observed_at_ms < *resume_at_ms)
 }
 
 /// Whether this failure still owns automatic continuation, and until when it
@@ -596,24 +645,33 @@ async fn advance_locked(
             Some(AgentRuntimeTransitionStateV1::Superseded) => {
                 return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
             }
-            None if !may_start(state, &record, after_failed_target).await? => {
-                return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
-            }
-            // A same-account continuation after a reset has no target to check.
-            None if record.resume_at_ms().is_some() => {}
-            // With every login set aside before any apply, the store may
-            // have turned the switch into a wait for the reported reset.
-            None => {
-                record = check_target(state, record).await?;
-                if record.stopped().is_some() {
-                    continue;
+            None => match may_start(state, &record, after_failed_target).await? {
+                MayStartV1::Superseded => {
+                    return stop(state, &record, AgentRecoveryStopV1::Superseded).await;
                 }
-            }
+                // Nothing switches or types under a running turn: the attempt
+                // keeps what it holds until the turn ends.
+                MayStartV1::AfterTheTurn => {
+                    return Ok(reset_ahead(&record, observed_at_ms)
+                        .map_or(AgentRecoveryHoldV1::Owned, AgentRecoveryHoldV1::WaitsUntil));
+                }
+                // A same-account continuation after a reset has no target to
+                // check.
+                MayStartV1::Yes if record.resume_at_ms().is_some() => {}
+                // With every login set aside before any apply, the store may
+                // have turned the switch into a wait for the reported reset.
+                MayStartV1::Yes => {
+                    record = check_target(state, record).await?;
+                    if record.stopped().is_some() {
+                        continue;
+                    }
+                }
+            },
             _ => {}
         }
-        if let (None, Some(resume_at_ms)) = (record.target(), record.resume_at_ms()) {
+        if let (None, Some(_)) = (record.target(), record.resume_at_ms()) {
             // The same runtime continues; only the provider's reset is awaited.
-            if observed_at_ms < resume_at_ms {
+            if let Some(resume_at_ms) = reset_ahead(&record, observed_at_ms) {
                 return Ok(AgentRecoveryHoldV1::WaitsUntil(resume_at_ms));
             }
             break operation_id;
@@ -1247,17 +1305,40 @@ mod tests {
     /// as episode `attention`.
     fn settled(attention: &str, turn_failure: Option<&str>) -> HmuxSessionInspection {
         let mut state = serde_json::json!({
-            "terminal_epoch": "terminal-1",
-            "revision": "3",
-            "observed_through_output_seq": "9",
-            "lifecycle": "running",
             "activity": "waiting",
             "attention": "error",
             "attention_id": attention,
-            "turn_completed_count": "1",
         });
         if let Some(reason) = turn_failure {
             state["turn_failure"] = reason.into();
+        }
+        observed("terminal-1", state)
+    }
+
+    /// A Host of `terminal_epoch` whose agent is at work, or at rest.
+    fn running_turn(terminal_epoch: &str, working: bool) -> HmuxSessionInspection {
+        observed(
+            terminal_epoch,
+            serde_json::json!({
+                "activity": if working { "working" } else { "waiting" },
+                "attention": "none",
+                "attention_id": null,
+            }),
+        )
+    }
+
+    /// A Host of `terminal_epoch` whose agent stands at `agent`'s activity
+    /// and attention.
+    fn observed(terminal_epoch: &str, agent: serde_json::Value) -> HmuxSessionInspection {
+        let mut state = serde_json::json!({
+            "terminal_epoch": terminal_epoch,
+            "revision": "3",
+            "observed_through_output_seq": "9",
+            "lifecycle": "running",
+            "turn_completed_count": "1",
+        });
+        for (field, value) in agent.as_object().unwrap() {
+            state[field] = value.clone();
         }
         serde_json::from_value(serde_json::json!({
             "schema_version": 1,
@@ -1270,7 +1351,7 @@ mod tests {
             "runner_instance": "instance-1",
             "channel_epoch": "1",
             "host_instance_id": "host-1",
-            "terminal_epoch": "terminal-1",
+            "terminal_epoch": terminal_epoch,
             "output_seq": "9",
             "health": "healthy",
             "capabilities": [hmux_session_protocol::AGENT_STATE_REPORT_TURN_FAILURE_CAPABILITY],
@@ -1330,5 +1411,36 @@ mod tests {
         // The record names no group: its stored shape is the typed limit's.
         let stored = serde_json::to_value(&limit).unwrap();
         assert!(stored.get("limitGroup").is_none(), "{stored}");
+    }
+
+    /// A turn in the failure's own terminal, such as a cron prompt Claude
+    /// Code takes up at its limit and drops (#2466), decides nothing: the
+    /// turn's end does. The same stop again lets the attempt go on; a turn
+    /// that finished, another failure or another terminal supersedes it.
+    #[test]
+    fn a_turn_in_the_failures_terminal_leaves_the_attempt_to_the_turns_end() {
+        let codex = ProviderIdV1::new("codex").unwrap();
+        let limit = recorded(AgentTurnFailureReasonV1::UsageLimit);
+        let may_start = |host: HmuxSessionInspection| native_may_start(&host, &codex, &limit);
+        assert_eq!(
+            may_start(running_turn("terminal-1", true)),
+            MayStartV1::AfterTheTurn
+        );
+        assert_eq!(
+            may_start(settled("attention-3", Some("usage_limit"))),
+            MayStartV1::Yes
+        );
+        assert_eq!(
+            may_start(running_turn("terminal-1", false)),
+            MayStartV1::Superseded
+        );
+        assert_eq!(
+            may_start(settled("attention-4", Some("usage_limit"))),
+            MayStartV1::Superseded
+        );
+        assert_eq!(
+            may_start(running_turn("terminal-2", true)),
+            MayStartV1::Superseded
+        );
     }
 }

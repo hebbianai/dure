@@ -561,13 +561,13 @@ mod tests {
             &format!("vm.example ssh-ed25519 {taken}\n"),
         );
         assert!(
-            hmux_ssh_transport::HostKeyPolicy::from_known_hosts_entry("vm.example", &copy).is_ok()
+            hmux_ssh_transport::HostKeyPolicy::from_known_hosts_file("vm.example", 22, &copy).is_ok()
         );
 
         take_out(root.path(), &set(&[&taken_fingerprint])).unwrap();
 
         let Err(refused) =
-            hmux_ssh_transport::HostKeyPolicy::from_known_hosts_entry("vm.example", &copy)
+            hmux_ssh_transport::HostKeyPolicy::from_known_hosts_file("vm.example", 22, &copy)
         else {
             panic!("a copy without the key trusts no server");
         };

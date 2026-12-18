@@ -1109,7 +1109,7 @@ export function startApp(root: HTMLElement): () => void {
   const readHubs = sessionCensus.hubs;
   /** The last answers of home's recently finished agents, read from their computers. */
   const finalResponses = createFinalResponseReader({
-    transcript: ipc.hubConversationTranscript,
+    computer: ipc,
     // The answers live in the reader; a landed one redraws the list in place.
     changed: () => publishHome({}, true, homeVisible()),
   });

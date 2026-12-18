@@ -1,4 +1,3 @@
-import { profileKnownHostsName } from "./backend-ssh-options.mjs";
 import {
   readRouteRefusal,
   requireRouteCommand,
@@ -6,19 +5,13 @@ import {
 } from "./backend-ssh-route-command.mjs";
 import { BackendTransportError } from "./backend-transport-error.mjs";
 import { hmuxCommand as defaultHmuxCommand } from "./hmux-command.mjs";
-import {
-  MAX_SSH_CONFIG_ANSWER_BYTES,
-  isSshHostWord,
-  sshConfigAddressOf,
-  sshConfigLookupArgv,
-} from "./ssh-config-address.mjs";
+import { isSshHostWord } from "./ssh-config-address.mjs";
 
 // One ssh run over an SSH backend profile: its route, the run itself, and
 // how a failed one is described. Every command that reaches a profile's host
 // runs through `exchangeOverSshProfile`.
 
-/** Where an SSH profile's connections go when it follows no alias: the
- * address it was saved with. */
+/** The address and account an SSH profile was saved with. */
 export function savedSshDestination({ transport: { host, port, user } }) {
   return { host, port, user };
 }
@@ -30,49 +23,6 @@ export function isSshDestination(destination) {
     destination.port >= 1 &&
     destination.port <= 65_535
   );
-}
-
-/**
- * Where `dure attach` connects for an SSH profile: a profile that follows an
- * SSH config alias (`references.route`) dials the HostName and Port that
- * `ssh -G` gives that alias now, run by `sshExchange` like every other ssh,
- * within the profile's connect timeout and the request's own deadline. It
- * still logs in as its saved user with only its own pinned keys, looked up
- * under the saved name. Every other dial takes the alias's whole route from
- * Hmux instead (`exchangeOverSshProfile`); attach follows in #2232's next
- * slice.
- */
-export async function resolveSshDestination(
-  profile,
-  references,
-  { deadlineMs = Infinity, signal, sshCommand = "ssh", sshExchange },
-) {
-  const saved = savedSshDestination(profile);
-  const alias = references?.route?.sshConfigAlias;
-  if (alias === undefined) return saved;
-  const answer = isSshHostWord(alias)
-    ? await sshExchange(sshConfigLookupArgv(sshCommand, alias), Buffer.alloc(0), {
-        deadlineMs: Math.min(profile.transport.connectTimeoutMs, deadlineMs),
-        maxResponseBytes: MAX_SSH_CONFIG_ANSWER_BYTES,
-        signal,
-      })
-    : undefined;
-  // As any request whose time ran out, or that was stopped.
-  if (answer?.kind === "timeout") throw new BackendTransportError("backend_transport_timeout");
-  if (answer?.kind === "aborted") throw new BackendTransportError("backend_transport_aborted");
-  const address =
-    answer?.kind === "success" ? sshConfigAddressOf(answer.stdout.toString("utf8")) : null;
-  if (address === null) {
-    throw new BackendTransportError("backend_transport_ssh_route_unresolved", {
-      details: { context: `\`ssh -G ${alias}\` named no host and port` },
-    });
-  }
-  return {
-    ...address,
-    user: saved.user,
-    alias,
-    hostKeyAlias: profileKnownHostsName(saved.host, saved.port),
-  };
 }
 
 /** `user@host:port`, and the alias it was found through. */
