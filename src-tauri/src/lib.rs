@@ -2279,7 +2279,11 @@ pub fn run() {
             #[cfg(debug_assertions)]
             qa::configure_activation_policy(app.handle())?;
             let app_handle = app.handle().clone();
-            app.state::<dure_backend_coordinator::DureBackendCoordinator>()
+            let backend_coordinator = app.state::<dure_backend_coordinator::DureBackendCoordinator>();
+            backend_coordinator
+                .handle()
+                .tell_each_change(dure_cli_install::previous_backend::tell_windows(app.handle()));
+            backend_coordinator
                 .start(app.path().resource_dir()?, app_instance, move || {
                     if !notification_click_qa {
                         server::start(app_handle, cli_request_broker, app_instance);
@@ -2459,6 +2463,10 @@ pub fn run() {
             dure_cli_install::backend_actions::dure_backend_repin,
             dure_cli_install::backend_actions::dure_backend_pin_again,
             dure_cli_install::backend_actions::dure_backend_repin_if_updated,
+            dure_backend_coordinator::dure_backend_start_current,
+            dure_cli_install::previous_backend::dure_previous_backend,
+            dure_cli_install::previous_backend::dure_previous_backend_check,
+            dure_cli_install::previous_backend::dure_previous_backend_end,
             dure_cli_install::backend_actions::dure_backend_profile_remove,
             run_shell,
             provision_worktree,

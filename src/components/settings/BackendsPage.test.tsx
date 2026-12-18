@@ -24,9 +24,14 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
+import { previousBackendFixture } from "@/test/previousBackendFixture";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/platform/externalOpen", () => ({
@@ -523,6 +528,23 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		return view;
 	}
+
+	it("leaves what this computer's backend holds out of every row while an older one is in its way", async () => {
+		const unreadable =
+			"This app can't read what this computer's backend holds now. It tries again by itself.";
+		const { container } = await showRead([pinned()], [linked], [build]);
+		expect(container.textContent).toContain(unreadable);
+		act(() =>
+			usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
+		);
+		expect(container.textContent).not.toContain(unreadable);
+		expect(container.textContent).toContain("so 0.2.144 can't take over");
+		expect(row("build")?.textContent).toContain("Up to date");
+		act(() =>
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+		);
+		expect(container.textContent).toContain(unreadable);
+	});
 
 	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
 		await showRead([pinned()], [linked], [laptop, gpu, build]);

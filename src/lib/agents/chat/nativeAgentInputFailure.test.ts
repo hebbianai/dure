@@ -160,16 +160,44 @@ describe("a send the backend failed", () => {
 		}
 	});
 
-	it("names an older backend's release and the command that starts the current one", () => {
-		expect(presentNativeAgentInputFailure(STARTUP_FAILED, OLDER)).toEqual({
-			message: t("agents.nativeChat.error.backendOlder", {
-				version: "0.2.99",
-				app: "0.2.116",
-				command: "dure backend activate",
-			}),
+	it("names an older backend's release and how the current one starts", () => {
+		const older = t("agents.nativeChat.error.backendOlder", {
+			version: "0.2.99",
+			app: "0.2.116",
+		});
+		const olderRelease = t("agents.nativeChat.error.backendOlderRelease");
+		const command = t("agents.nativeChat.error.backendOlderCommand", {
+			command: "dure backend activate",
+		});
+		const notice = {
 			detail: "backend_reconcile_cli_bootstrap_failed",
 			atMs: AT,
 			retry: true,
+		};
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, { older: OLDER })).toEqual({
+			...notice,
+			message: `${older} ${command}`,
+		});
+		// A full window starts it itself.
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, { older: OLDER }, true)).toEqual(
+			{
+				...notice,
+				message: older,
+				startCurrent: "0.2.116",
+			},
+		);
+		// Which release this computer's backend should run isn't known here, or
+		// it is another computer's: nothing to start.
+		expect(
+			presentNativeAgentInputFailure(
+				failed("backend_transport_capability_missing"),
+				undefined,
+				true,
+			),
+		).toEqual({
+			...notice,
+			detail: "backend_transport_capability_missing",
+			message: `${olderRelease} ${command}`,
 		});
 		// A backend that predates the operation is older, whether or not its
 		// release is known here.
@@ -177,20 +205,31 @@ describe("a send the backend failed", () => {
 			presentNativeAgentInputFailure(
 				failed("backend_transport_capability_missing", "Carried sentence."),
 			).message,
-		).toBe(
-			t("agents.nativeChat.error.backendOlderRelease", {
-				command: "dure backend activate",
-			}),
-		);
+		).toBe(`${olderRelease} ${command}`);
 		expect(
 			presentNativeAgentInputFailure(
 				failed("backend_transport_capability_missing"),
-				{ ...OLDER, version: null },
+				{ older: { ...OLDER, version: null } },
 			).message,
-		).toBe(
-			t("agents.nativeChat.error.backendOlderRelease", {
-				command: "dure backend activate",
-			}),
+		).toBe(`${olderRelease} ${command}`);
+	});
+
+	it("says that a current backend runs now, wherever it was started", () => {
+		const current = { current: "0.2.116" };
+		expect(
+			presentNativeAgentInputFailure(
+				failed("backend_transport_capability_missing"),
+				current,
+			),
+		).toEqual({
+			message: t("agents.nativeChat.error.currentStarted", { app: "0.2.116" }),
+			atMs: AT,
+			retry: true,
+			over: true,
+		});
+		// What its release can't explain stays as it was.
+		expect(presentNativeAgentInputFailure(STARTUP_FAILED, current).message).toBe(
+			t("agents.nativeChat.error.backendUnreachable"),
 		);
 	});
 
