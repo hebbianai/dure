@@ -56,7 +56,7 @@ function countedRows(rows: AgentTimelineRowV1[]) {
 	};
 }
 
-it("does not revisit 4096 history rows for 20 draft edits or a live-text snapshot", () => {
+it("does not revisit 4096 history rows for 20 draft edits or another page with the same rows", () => {
 	const history = countedRows(
 		Array.from({ length: 4096 }, (_, index) =>
 			row(index + 1, {
