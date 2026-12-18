@@ -8,7 +8,7 @@ use crate::host::remote_box_tests::{
     rows_of, sessions_reaching,
 };
 use crate::host::{
-    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway,
+    ChatAgents, LOCAL_PROFILE, ListedBox, ListedChats, RemoteBoxes as _, RemoteGateway, StillAsked,
 };
 use crate::layout::RemoteHost;
 use crate::layout::{ChatAgent, LayoutState, SidebarLayout};
@@ -296,7 +296,10 @@ fn a_box_the_screen_cannot_open_or_without_a_screen_is_refused_with_the_reason()
     let layout = sessions(&hub).layout;
     let refusal = |host_id: &str| {
         let host = layout.remote_host(host_id).unwrap();
-        boxes.gateway(&host, true).err().expect("refused")
+        boxes
+            .gateway(&host, true, &StillAsked::always())
+            .err()
+            .expect("refused")
     };
     assert_eq!(refusal(REMOTE_BOX), NO_SCREEN);
     let (desktop, _reached) = desktop();
@@ -756,7 +759,12 @@ impl crate::host::RemoteBoxes for OwnWay {
         rows_of(REMOTE_BOX).map(ListedBox::from)
     }
 
-    fn gateway(&self, host: &RemoteHost, _writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        _writable: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         Err(format!("the hub's own way to {}", host.id))
     }
 }
@@ -794,7 +802,10 @@ fn the_hub_reaches_a_box_itself_only_without_a_screen() {
     *way.port.lock().unwrap() = Some(2222);
     assert!(listed().is_ok());
     assert_eq!(asked(), [at(Some(2222))]);
-    let own = boxes.gateway(&host, false).err().unwrap();
+    let own = boxes
+        .gateway(&host, false, &StillAsked::always())
+        .err()
+        .unwrap();
     assert_eq!(own, format!("the hub's own way to {REMOTE_BOX}"));
 
     let (desktop, _reached) = desktop();
@@ -826,7 +837,12 @@ impl crate::host::RemoteBoxes for Asleep {
         Err("it woke".into())
     }
 
-    fn gateway(&self, host: &RemoteHost, _writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        _writable: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         if self.opens.load(std::sync::atomic::Ordering::Relaxed) {
             let (ours, _theirs) = std::os::unix::net::UnixStream::pair().unwrap();
             let open = RemoteGateway::over(ours, ()).unwrap();
@@ -870,7 +886,7 @@ fn stopping_the_hub_waits_for_no_box() {
     was_asked.recv().unwrap();
     let dialing = {
         let (boxes, host) = (Arc::clone(&boxes), host("b"));
-        std::thread::spawn(move || boxes.gateway(&host, true).err())
+        std::thread::spawn(move || boxes.gateway(&host, true, &StillAsked::always()).err())
     };
     was_asked.recv_timeout(Duration::from_millis(200)).ok();
     let held = reach.hold();
@@ -885,14 +901,19 @@ fn stopping_the_hub_waits_for_no_box() {
     asleep
         .opens
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let open = boxes.gateway(&host("c"), true).unwrap();
+    let open = boxes
+        .gateway(&host("c"), true, &StillAsked::always())
+        .unwrap();
     assert!(was_asked.try_recv().is_err(), "it goes on");
     reach.close();
     was_asked
         .recv_timeout(Duration::from_secs(5))
         .expect("interrupted");
     drop(open);
-    assert_eq!(boxes.gateway(&host("c"), true).err(), stopping);
+    assert_eq!(
+        boxes.gateway(&host("c"), true, &StillAsked::always()).err(),
+        stopping
+    );
 }
 
 /// What a box said before the app came is not shown once the app is gone again.

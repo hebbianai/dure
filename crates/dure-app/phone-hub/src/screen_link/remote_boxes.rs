@@ -127,7 +127,12 @@ impl RemoteBoxes for ScreenBoxes {
         }
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        _asked: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         let (answer, stream) = self
             .link
             .ask(
@@ -177,7 +182,7 @@ impl HubBoxes {
         ssh: PersonsSsh,
         reach: Arc<OwnReach>,
     ) -> Self {
-        let own = OwnBoxes::new(Arc::clone(&known), ssh);
+        let own = OwnBoxes::new(Arc::clone(&known), ssh, Arc::clone(&reach));
         Self::reaching(screen, known, Arc::new(own), reach)
     }
 
@@ -232,13 +237,18 @@ impl RemoteBoxes for HubBoxes {
         self.screen.paste(host, target, image, picture, until)
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         if self.screen.link.attached() {
-            return self.screen.gateway(host, writable);
+            return self.screen.gateway(host, writable, asked);
         }
-        let (own, host) = (Arc::clone(&self.own), self.told(host));
+        let (own, host, asked) = (Arc::clone(&self.own), self.told(host), asked.clone());
         self.reach
-            .wait_for(move || own.gateway(&host, writable))
+            .wait_for(move || own.gateway(&host, writable, &asked))
             .unwrap_or_else(|| Err(STOPPING.to_string()))
             .and_then(|gateway| {
                 let opened = self.reach.opened(gateway);

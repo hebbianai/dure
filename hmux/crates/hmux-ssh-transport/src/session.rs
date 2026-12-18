@@ -168,6 +168,22 @@ pub(crate) enum CredentialIdentity {
 }
 
 impl SshAuthentication {
+    /// Whether it is a private key that a passphrase locks, and none is given.
+    #[must_use]
+    pub fn needs_passphrase(&self) -> bool {
+        let Self::PrivateKey {
+            openssh_pem,
+            passphrase: None,
+        } = self
+        else {
+            return false;
+        };
+        // How PEM says it, in the two forms that are not OpenSSH's own.
+        openssh_pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            || openssh_pem.contains("Proc-Type: 4,ENCRYPTED")
+            || PrivateKey::from_openssh(openssh_pem).is_ok_and(|key| key.is_encrypted())
+    }
+
     /// The type of the key it signs with, as known_hosts writes one, such as
     /// `ssh-ed25519`. `None` for another method, and for a key this client can't
     /// read. One without RSA still names an RSA key.
@@ -452,6 +468,44 @@ fn same_known_hosts_file(left: &std::fs::Metadata, right: &std::fs::Metadata) ->
         && left.created().ok() == right.created().ok()
 }
 
+/// Whether a connection is still wanted. It is asked right before one signs in and
+/// right before a command starts, so that what was asked for and given up meanwhile
+/// does neither.
+#[derive(Clone)]
+pub struct StillWanted(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl StillWanted {
+    #[must_use]
+    pub fn new(wanted: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(wanted))
+    }
+
+    #[must_use]
+    pub fn says_so(&self) -> bool {
+        (self.0)()
+    }
+
+    pub(crate) fn or_refuse(&self) -> Result<(), SshTransportError> {
+        if self.says_so() {
+            Ok(())
+        } else {
+            Err(SshTransportError::NotWanted)
+        }
+    }
+}
+
+impl Default for StillWanted {
+    fn default() -> Self {
+        Self::new(|| true)
+    }
+}
+
+impl fmt::Debug for StillWanted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("StillWanted(..)")
+    }
+}
+
 /// Everything needed to reach a gateway.
 #[derive(Clone, Debug)]
 pub struct SshExecConfig {
@@ -470,6 +524,8 @@ pub struct SshExecConfig {
     /// `SO_SNDTIMEO` is not: the wait happens before a frame is admitted, so
     /// expiry cannot leave a partial frame on the wire.
     pub write_admission_timeout: Option<Duration>,
+    /// Always, unless whoever asks for the connection may give it up.
+    pub still_wanted: StillWanted,
 }
 
 /// The gateway command: a first-class Hmux client on the session's machine,
@@ -502,6 +558,7 @@ impl SshExecConfig {
             command: DEFAULT_GATEWAY_COMMAND.to_string(),
             connect_timeout: Duration::from_secs(20),
             write_admission_timeout: None,
+            still_wanted: StillWanted::default(),
         }
     }
 
@@ -591,6 +648,10 @@ pub(crate) async fn open_exec(
     // ONLCR would rewrite \n inside a frame payload, ^C would be interpreted
     // rather than delivered, and the 8-bit-clean byte stream the frame codec
     // requires would be gone. An exec channel without a PTY is a raw pipe.
+    config
+        .still_wanted
+        .or_refuse()
+        .map_err(OpenExecError::Exec)?;
     let (channel, events) = start_exec(channel, config)
         .await
         .map_err(OpenExecError::Exec)?;
@@ -668,6 +729,7 @@ pub(crate) async fn connect_authenticated(
         }
     };
 
+    config.still_wanted.or_refuse()?;
     authenticate(&mut session, config, &destination.user, &target).await?;
     Ok(session)
 }

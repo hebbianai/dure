@@ -36,7 +36,12 @@ impl RemoteBoxes for OneRemoteBox {
         })
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         assert!(writable, "the phone asked for a writable attach");
         let stream = (host.id == REMOTE_BOX)
             .then(|| self.gateway.lock().unwrap().take())
@@ -55,7 +60,12 @@ impl RemoteBoxes for RowsOnly {
         rows_of(&host.id).map(ListedBox::from)
     }
 
-    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
         Err("no gateway here".to_string())
     }
 }
@@ -286,4 +296,101 @@ fn a_remote_attach_ends_when_the_phones_connection_closes_on_a_quiet_box() {
         box_end.read(&mut [0_u8; 1]).expect("the gateway is told"),
         0
     );
+}
+
+/// Two phones on one hub, each with a terminal open on [`REMOTE_BOX`]. Removing one
+/// ends its terminal on the box at once, though the box is quiet and that phone
+/// still has its end open. The other phone's goes on.
+#[test]
+fn a_removed_phones_terminal_ends_at_once_and_no_other() {
+    struct EachOnce(Mutex<Vec<UnixStream>>);
+    impl RemoteBoxes for EachOnce {
+        fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+            rows_of(&host.id).map(ListedBox::from)
+        }
+
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            _: &crate::host::StillAsked,
+        ) -> Result<RemoteGateway, String> {
+            let stream = self.0.lock().unwrap().pop().ok_or("no more")?;
+            Ok(RemoteGateway::over(stream, ()).unwrap())
+        }
+    }
+    let (first, mut of_first) = UnixStream::pair().unwrap();
+    let (second, mut of_second) = UnixStream::pair().unwrap();
+    for end in [&of_first, &of_second] {
+        end.set_read_timeout(Some(PATIENCE)).unwrap();
+    }
+    let boxes = EachOnce(Mutex::new(vec![second, first]));
+    let (hub, mut removed) = attach(sessions_reaching(Arc::new(boxes)), Arc::default());
+    let typed = frame(b"before");
+    removed.write_all(&typed).unwrap();
+    assert_eq!(read_exactly(&mut of_first, typed.len()), typed);
+    let other = hub.registry().register("another phone".into()).unwrap();
+    let attach = HubRequest::Attach {
+        writable: true,
+        box_id: REMOTE_BOX.into(),
+    };
+    let mut stays = hub.ask_as(&other.token, attach);
+    stays.write_all(&typed).unwrap();
+    assert_eq!(read_exactly(&mut of_second, typed.len()), typed);
+
+    hub.remove_phone_now();
+    assert_eq!(of_first.read(&mut [0_u8; 1]).expect("it is told"), 0);
+    let _ = removed.write_all(&frame(b"after"));
+    assert_ended(&mut removed);
+    let more = frame(b"the other goes on");
+    stays.write_all(&more).unwrap();
+    assert_eq!(read_exactly(&mut of_second, more.len()), more);
+}
+
+/// A phone removed while its terminal is being opened: whoever opens it hears that
+/// nobody may have it any more, and what still came of it ends at once.
+#[test]
+fn a_terminal_that_opens_after_its_phone_was_removed_is_closed() {
+    struct Slow {
+        opened: Mutex<Option<UnixStream>>,
+        began: std::sync::mpsc::Sender<()>,
+        goes_on: Mutex<std::sync::mpsc::Receiver<()>>,
+        wanted: std::sync::mpsc::Sender<bool>,
+    }
+    impl RemoteBoxes for Slow {
+        fn catalog(&self, host: &RemoteHost, _: Duration) -> Result<ListedBox, String> {
+            rows_of(&host.id).map(ListedBox::from)
+        }
+
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            asked: &crate::host::StillAsked,
+        ) -> Result<RemoteGateway, String> {
+            assert!(asked.says_so());
+            self.began.send(()).unwrap();
+            self.goes_on.lock().unwrap().recv().unwrap();
+            self.wanted.send(asked.says_so()).unwrap();
+            let stream = self.opened.lock().unwrap().take().unwrap();
+            Ok(RemoteGateway::over(stream, ()).unwrap())
+        }
+    }
+    let (hub_end, mut box_end) = UnixStream::pair().unwrap();
+    box_end.set_read_timeout(Some(PATIENCE)).unwrap();
+    let (began, has_begun) = std::sync::mpsc::channel();
+    let (go_on, goes_on) = std::sync::mpsc::channel();
+    let (wanted, was_wanted) = std::sync::mpsc::channel();
+    let slow = Slow {
+        opened: Mutex::new(Some(hub_end)),
+        began,
+        goes_on: Mutex::new(goes_on),
+        wanted,
+    };
+    let (hub, _phone) = attach(sessions_reaching(Arc::new(slow)), Arc::default());
+    has_begun.recv_timeout(PATIENCE).unwrap();
+    hub.remove_phone_now();
+    go_on.send(()).unwrap();
+    assert!(!was_wanted.recv_timeout(PATIENCE).unwrap());
+    assert_eq!(box_end.read(&mut [0_u8; 1]).expect("it is closed"), 0);
 }

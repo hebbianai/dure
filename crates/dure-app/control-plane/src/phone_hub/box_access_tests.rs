@@ -408,13 +408,17 @@ async fn a_server_is_the_hubs_own_to_reach_once_the_app_is_gone() {
         assert!(!said.contains(private), "{private}: {said}");
     }
 
-    let kept = service.kept_boxes().await.unwrap();
-    use dure_phone_hub::own_boxes::KnownBoxes as _;
-    assert!(kept.access("gate").is_some());
+    let known = {
+        let hosting = service.hosting.lock().await;
+        hosting.as_ref().expect("hosting").boxes_of_phones()
+    };
+    assert!(known.access("gate").is_some());
+    // Also while a code is live, which keeps the file for the phone that may come.
+    draw(&service).await;
     device(&service, REVOKE, &json!(phone.field("deviceId"))).await;
-    assert!(
-        kept.access("gate").is_none(),
-        "no phone, nothing to dial with"
-    );
+    assert!(file(dure_home.path()).exists());
+    assert!(known.access("gate").is_none(), "nobody to dial for");
+    Phone::pair(&service).await;
+    assert!(known.access("gate").is_some());
     service.shutdown().await;
 }

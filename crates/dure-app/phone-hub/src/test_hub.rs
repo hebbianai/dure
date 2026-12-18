@@ -114,6 +114,12 @@ impl TestHub {
         assert!(self.registry.revoke(&self.phone.device_id).unwrap());
     }
 
+    /// The same, with its connections cut as the hub's host does it.
+    pub fn remove_phone_now(&self) {
+        self.remove_phone();
+        self.server.disconnect_device(self.phone_id());
+    }
+
     /// Rename the device list aside, as the backend does to the app's copy
     /// when it takes the hub (`phone_hub::home::adopt`), while this hub runs.
     pub fn move_device_list_away(&self) {
@@ -136,8 +142,13 @@ impl TestHub {
     /// Greet the hub with `request` as the paired phone; the stream is left
     /// just past the acknowledgement.
     pub fn ask(&self, request: HubRequest) -> PhoneStream {
+        self.ask_as(self.token(), request)
+    }
+
+    /// The same as the phone that holds `token`.
+    pub fn ask_as(&self, token: &str, request: HubRequest) -> PhoneStream {
         let mut tls = self.connect();
-        tls.write_all(&hello::encode_phone_hello_for(self.token(), request).unwrap())
+        tls.write_all(&hello::encode_phone_hello_for(token, request).unwrap())
             .unwrap();
         tls.flush().unwrap();
         hello::read_ack(&mut tls).unwrap();

@@ -13,7 +13,7 @@ use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
 use dure_phone_hub::host::{
-    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway,
+    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway, StillAsked,
 };
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::remote_rows::RemoteRows;
@@ -24,6 +24,7 @@ use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
 use hmux_ssh_transport::session_paste::{stage_session_file_over_ssh, StageSessionFileRequest};
 use hmux_ssh_transport::{
     CatalogError, SshExecDialer, SshTransportError, SshTransportHalves,
+    StillWanted,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -70,8 +71,15 @@ impl RemoteBoxes for ThisDesktop {
         })
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
-        let config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        let mut config = crate::remote_hmux::hub_remote_gateway_config(host, writable)?;
+        let asked = asked.clone();
+        config.still_wanted = StillWanted::new(move || asked.says_so());
         opened(SshExecDialer::open_halves(config))
     }
 

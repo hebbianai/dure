@@ -22,14 +22,15 @@
 
 use crate::box_access::{BoxAccess, BoxAddress, BoxLogin};
 use crate::catalog::remote_entry_from;
-use crate::host::{ListedBox, RemoteBoxes, RemoteGateway};
+use crate::host::{ListedBox, RemoteBoxes, RemoteGateway, StillAsked};
 use crate::layout::RemoteHost;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
     AcceptedKeys, CatalogError, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
-    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, Untrusted,
-    host_key_algorithms_for, list_sessions_over_ssh, list_sessions_with_facts_over_ssh,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted, Untrusted,
+    end_connections, host_key_algorithms_for, list_sessions_over_ssh,
+    list_sessions_with_facts_over_ssh,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -64,8 +65,10 @@ pub enum Unreached {
     RsaLogin,
     /// No key file to sign in with could be read.
     NoKeyFile,
-    /// The key file can't be used here: it has a passphrase, or is of a kind
-    /// this build's SSH can't read, as an RSA key in some formats.
+    /// The key file has a passphrase, which Dure can't use, open or closed.
+    KeyLocked,
+    /// This build's SSH can't read the key file, as an RSA key in some formats.
+    /// The app's can.
     KeyUnusable,
     /// No host key is trusted for it, or for a jump host on the way.
     Untrusted,
@@ -77,7 +80,10 @@ pub enum Unreached {
     OtherHostKey,
     /// It refused the key the hub signs in with.
     LoginRefused,
-    /// It could not be reached or did not answer, with the transport's code.
+    /// No connection could be made to it. That is also what macOS answers where
+    /// the person has not let Dure use the local network.
+    Unreachable,
+    /// It did not answer as it should, with the transport's code.
     Failed(&'static str),
 }
 
@@ -90,6 +96,7 @@ impl Unreached {
             "hmux_ssh_host_key_rejected" if !accepted => Self::OtherHostKey,
             "hmux_ssh_authentication_refused" => Self::LoginRefused,
             "hmux_ssh_key_unusable" => Self::KeyUnusable,
+            "hmux_ssh_unreachable" => Self::Unreachable,
             code => Self::Failed(code),
         }
     }
@@ -127,9 +134,17 @@ impl fmt::Display for Unreached {
                 "The host key of this server is revoked on the computer. Ask whoever runs the \
                  server for its new key"
             }
+            Self::KeyLocked => "The SSH key for this server has a passphrase, which Dure can't use",
             Self::KeyUnusable => {
-                "The computer can't use the SSH key for this server while Dure is closed: it has a \
-                 passphrase, or is of a kind that needs Dure. Open Dure there"
+                "The computer can't use the SSH key for this server while Dure is closed. Open \
+                 Dure there"
+            }
+            Self::Unreachable if cfg!(target_os = "macos") => {
+                "The computer could not reach this server. It may be off or on another network, or \
+                 Dure may not use the local network: see Privacy & Security on the Mac"
+            }
+            Self::Unreachable => {
+                "The computer could not reach this server. It may be off or on another network"
             }
             Self::Route => "The computer's SSH config for this server could not be followed",
             Self::OtherHostKey => {
@@ -245,6 +260,9 @@ impl PersonsSsh {
             openssh_pem,
             passphrase: None,
         };
+        if key.needs_passphrase() {
+            return Err(Unreached::KeyLocked);
+        }
         match key.key_type() {
             None => Err(Unreached::KeyUnusable),
             Some(key_type) if host_key_algorithms_for(&key_type).is_empty() => {
@@ -271,26 +289,35 @@ impl PersonsSsh {
 pub struct OwnBoxes {
     known: Arc<dyn KnownBoxes>,
     ssh: PersonsSsh,
+    reach: Arc<OwnReach>,
 }
 
 impl OwnBoxes {
     #[must_use]
-    pub fn new(known: Arc<dyn KnownBoxes>, ssh: PersonsSsh) -> Self {
-        Self { known, ssh }
+    pub fn new(known: Arc<dyn KnownBoxes>, ssh: PersonsSsh, reach: Arc<OwnReach>) -> Self {
+        Self { known, ssh, reach }
     }
 
-    fn config(&self, host: &RemoteHost) -> Result<SshExecConfig, Unreached> {
+    /// How to open `host`, for as long as `asked` says that somebody may have it.
+    /// That is asked again right before the login, with whether the box still is
+    /// where it was and the hub still reaches any.
+    fn config(&self, host: &RemoteHost, asked: &StillAsked) -> Result<SshExecConfig, Unreached> {
+        let reaching = self.reach.goes_on();
         let access = self.known.access(&host.id).ok_or(Unreached::NotTold)?;
-        let config = match &access.login {
+        let mut config = match &access.login {
             BoxLogin::Key(address) => self.ssh.config(address, true),
             BoxLogin::Auto(address) => self.ssh.config(address, false),
             BoxLogin::Password => Err(Unreached::Password),
         }?;
+        let (known, id, asked) = (Arc::clone(&self.known), host.id.clone(), asked.clone());
+        let still =
+            move || asked.says_so() && reaching() && known.access(&id).as_ref() == Some(&access);
         // Looking it up takes a moment, in which the last phone may have left or
         // the box moved.
-        if self.known.access(&host.id).as_ref() != Some(&access) {
+        if !still() {
             return Err(Unreached::NotTold);
         }
+        config.still_wanted = StillWanted::new(still);
         Ok(config)
     }
 }
@@ -299,7 +326,9 @@ impl RemoteBoxes for OwnBoxes {
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
         let until = Instant::now() + within;
         let left = || until.saturating_duration_since(Instant::now());
-        let config = self.config(host).map_err(|why| why.to_string())?;
+        let config = self
+            .config(host, &StillAsked::always())
+            .map_err(|why| why.to_string())?;
         let accepted = config.host_key.accepted().clone();
         let listed = match list_sessions_with_facts_over_ssh(config.clone(), left()) {
             Err(error) if error.is_unsupported_protocol_version() => {
@@ -318,8 +347,13 @@ impl RemoteBoxes for OwnBoxes {
         ))
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
-        let config = self.config(host).map_err(|why| why.to_string())?;
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        let config = self.config(host, asked).map_err(|why| why.to_string())?;
         let config = if writable {
             config.with_controller_gateway()
         } else {
@@ -351,6 +385,8 @@ pub struct OwnReach(Mutex<Reach>);
 struct Reach {
     held: usize,
     closed: bool,
+    /// Counts the times everything was ended.
+    times: u64,
     /// Ends one wait or one open terminal each.
     ends: HashMap<u64, Box<dyn Fn() + Send>>,
     named: u64,
@@ -410,11 +446,33 @@ impl OwnReach {
         self.end_all();
     }
 
+    /// End everything under way now, as the last phone leaves: no login of the
+    /// person's stays open on a server for nobody. What is asked for afterwards is
+    /// reached again.
+    pub fn leave(&self) {
+        self.end_all();
+    }
+
     fn end_all(&self) {
         // Not under the lock: what ends leaves the list itself.
-        let ends = std::mem::take(&mut self.state().ends);
+        let ends = {
+            let mut state = self.state();
+            state.times += 1;
+            std::mem::take(&mut state.ends)
+        };
         for end in ends.values() {
             end();
+        }
+        end_connections();
+    }
+
+    /// Whether the hub still reaches what it begins to reach now: until everything
+    /// is ended.
+    fn goes_on(self: &Arc<Self>) -> impl Fn() -> bool + Send + Sync + 'static {
+        let (reach, times) = (Arc::clone(self), self.state().times);
+        move || {
+            let state = reach.state();
+            !state.closed && state.held == 0 && state.times == times
         }
     }
 

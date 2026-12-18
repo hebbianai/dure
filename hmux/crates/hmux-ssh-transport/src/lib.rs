@@ -83,7 +83,7 @@ pub use catalog::{
 };
 pub use catalog::{conversation, session_paste, session_resolution};
 pub use channel::{ChannelEvent, ExecChannelReader, ExecChannelWriter};
-pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves};
+pub use dialer::{SSH_HANDSHAKE, SshExecDialer, SshTransportHalves, end_connections};
 pub use error::{ForwardRefusal, SshTransportError};
 pub use exec::{SshExecOutput, execute_bounded_over_ssh, execute_bounded_with_input_over_ssh};
 pub use forward::{ForwardDial, ForwardFailure, ForwardTarget, LocalForward};
@@ -106,8 +106,8 @@ pub use route::{
 pub use route::{Joined, Joint, Stopper, end_routes};
 pub use session::{
     AcceptedKey, DEFAULT_GATEWAY_COMMAND, HostKeyPolicy, SshAuthentication, SshEndpoint,
-    SshExecConfig, ask_for_known_types_first, host_key_algorithms_for, host_key_type_rank,
-    openssh_host_key_algorithms,
+    SshExecConfig, StillWanted, ask_for_known_types_first, host_key_algorithms_for,
+    host_key_type_rank, openssh_host_key_algorithms,
 };
 pub use standalone_create::{RetainedRemoteStandaloneCreation, create_standalone_durably_over_ssh};
 pub use transport::{SshFrameReader, SshFrameWriter, SshInterrupt};

@@ -335,7 +335,12 @@ impl crate::host::RemoteBoxes for PastedBox {
         crate::host::remote_box_tests::rows_of(&host.id).map(Into::into)
     }
 
-    fn gateway(&self, _: &RemoteHost, _: bool) -> Result<crate::host::RemoteGateway, String> {
+    fn gateway(
+        &self,
+        _: &RemoteHost,
+        _: bool,
+        _: &crate::host::StillAsked,
+    ) -> Result<crate::host::RemoteGateway, String> {
         Err("not opened here".into())
     }
 

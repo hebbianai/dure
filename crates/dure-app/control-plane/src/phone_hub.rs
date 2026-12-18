@@ -111,7 +111,7 @@ use dure_phone_hub::session_file::{LocalPastes, PasteBudget};
 use dure_phone_hub::watched_rows::{self, WatchedRows};
 pub(crate) use home::HostLock;
 use home::{Adoption, HomeOwner, HomeState, HostedIdentity, HubHome};
-use kept_boxes::KeptBoxes;
+use kept_boxes::{BoxesOfPhones, KeptBoxes};
 use kept_file::Switch;
 use kept_layout::KeptLayout;
 pub(crate) use live_states::LiveStates;
@@ -440,7 +440,12 @@ impl Hosting {
             HomeState::Hosted(identity) => identity.registry.recorded(),
         };
         if let Ok(Some(list)) = list {
+            let had_one = !self.no_phone;
             self.no_phone = list.devices.is_empty();
+            if had_one && self.no_phone {
+                // The person just turned it off, also where a code is still live.
+                self.reach.leave();
+            }
         }
         // Nothing is written into a home that can't be read.
         if matches!(self.state, HomeState::Broken(_)) || home.notes_no_phone() == self.no_phone {
@@ -595,6 +600,16 @@ impl Hosting {
         .await;
     }
 
+    /// The remote servers this hub reaches itself, for the phones it has.
+    fn boxes_of_phones(&self) -> Arc<dyn KnownBoxes> {
+        let phones = match &self.state {
+            HomeState::Hosted(identity) => Some(Arc::clone(&identity.registry)),
+            HomeState::Absent | HomeState::Broken(_) => None,
+        };
+        let boxes = Arc::clone(&self.boxes);
+        Arc::new(BoxesOfPhones { boxes, phones })
+    }
+
     /// This box's sessions as a phone lists them, counted by `local`, with
     /// what `recovery` does for its agents.
     fn local_sessions(
@@ -612,7 +627,7 @@ impl Hosting {
             local,
             remotes: Arc::new(HubBoxes::new(
                 ScreenBoxes::new(Arc::clone(&self.screen.link)).on(this_box_label()),
-                Arc::clone(&self.boxes) as Arc<dyn KnownBoxes>,
+                self.boxes_of_phones(),
                 self.ssh.clone(),
                 Arc::clone(&self.reach),
             )),

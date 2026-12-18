@@ -77,6 +77,9 @@ pub enum SshTransportError {
     /// The Host's SSH server would not open a connection to `to` for a
     /// forward, while the SSH connection itself stayed up.
     ForwardRefused { to: String, refusal: ForwardRefusal },
+    /// Whoever asked for the connection gave it up before it signed in, or before
+    /// its command started ([`crate::StillWanted`]).
+    NotWanted,
 }
 
 /// Why a Host's SSH server would not connect a forward.
@@ -95,6 +98,7 @@ pub enum ForwardRefusal {
 impl fmt::Display for SshTransportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NotWanted => formatter.write_str("nobody asks for the SSH connection any more"),
             Self::Runtime(source) => {
                 write!(
                     formatter,
@@ -241,6 +245,7 @@ impl SshTransportError {
             Self::Authentication { .. } => "hmux_ssh_authentication_refused",
             Self::Exec { .. } => "hmux_ssh_exec_refused",
             Self::Timeout { .. } => "hmux_ssh_timed_out",
+            Self::NotWanted => "hmux_ssh_not_wanted",
             Self::OutputLimit { .. } => "hmux_ssh_output_too_large",
             Self::PortsUnlisted { .. } => "hmux_ssh_ports_unlisted",
             Self::ForwardRefused { refusal, .. } => match refusal {

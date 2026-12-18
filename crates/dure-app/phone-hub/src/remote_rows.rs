@@ -234,8 +234,13 @@ impl RemoteBoxes for RemoteRows {
         }
     }
 
-    fn gateway(&self, host: &RemoteHost, writable: bool) -> Result<RemoteGateway, String> {
-        self.boxes.gateway(host, writable)
+    fn gateway(
+        &self,
+        host: &RemoteHost,
+        writable: bool,
+        asked: &crate::host::StillAsked,
+    ) -> Result<RemoteGateway, String> {
+        self.boxes.gateway(host, writable, asked)
     }
 }
 

@@ -113,6 +113,8 @@ impl GatewayProcess {
 /// 다시 읽어야 한다 — 게이트웨이는 없을 수 있고 답 받을 곳도 없을 수 있는데,
 /// 그 둘은 서로 무관하다. 한 묶음으로 두면 그 사실이 타입에 적힌다.
 pub(super) struct ServedHub<'a> {
+    /// The connection it is served over. None: nobody can be removed from it.
+    pub connection: Option<&'a ConnectionRegistration>,
     pub source: &'a dyn CatalogSource,
     pub gateway: Option<&'a GatewayProcess>,
     /// 세션의 변경 목록을 읽어 줄 수 있는 쪽. 답과 무관하게 없을 수 있다.
@@ -267,6 +269,7 @@ impl HubServices {
     /// What one connection reaches, borrowed for as long as it is served.
     pub(super) fn served(&self) -> ServedHub<'_> {
         ServedHub {
+            connection: None,
             source: self.source.as_ref(),
             gateway: self.gateway.as_ref(),
             statuses: self.statuses.as_deref(),
@@ -563,6 +566,8 @@ struct LiveConnection {
     let_go: bool,
     /// It is a member's watch, which has no end of its own.
     watch: bool,
+    /// Ends what it has open elsewhere, as a terminal on a server.
+    end: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// One connection in the registry, for as long as this is held.
@@ -594,14 +599,26 @@ impl ConnectionRegistration {
 
     /// Whether the hub is ending it: it made room, or its device was removed.
     pub(super) fn is_ending(&self) -> bool {
-        let entries = self
-            .registry
-            .entries
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        entries
-            .iter()
-            .any(|entry| entry.id == self.id && entry.let_go)
+        self.registry.is_ending(self.id)
+    }
+
+    /// Whether whoever is on it still may have what it asked for: no longer once the
+    /// hub ends the connection, or it has ended.
+    pub(super) fn still_asked(&self) -> super::host::StillAsked {
+        let (registry, id) = (Arc::clone(&self.registry), self.id);
+        super::host::StillAsked::new(move || registry.serves(id))
+    }
+
+    /// `end` ends what the connection has open elsewhere, once the hub ends the
+    /// connection: at once where it already does.
+    pub(super) fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
+        let end: Arc<dyn Fn() + Send + Sync> = Arc::new(end);
+        let ours = Arc::clone(&end);
+        self.registry
+            .change(self.id, move |entry| entry.end = Some(ours));
+        if self.is_ending() {
+            end();
+        }
     }
 
     /// The caller proved to be a paired phone. Give it a place of the phones' for as
@@ -714,6 +731,7 @@ impl LiveConnections {
             holder: None,
             let_go: false,
             watch: false,
+            end: None,
         });
         self.changed.notify_all();
         Some(ConnectionRegistration {
@@ -915,18 +933,47 @@ impl LiveConnections {
         self.changed.notify_all();
     }
 
-    /// A phone's connections. The phones' ids are no member device's.
+    /// A phone's connections, with what they have open elsewhere. The phones' ids
+    /// are no member device's.
     pub(super) fn close_device(&self, device_id: &str) {
         let phone = Holder::phone(device_id);
+        let ends: Vec<_> = {
+            let mut entries = self
+                .entries
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let of_phone = |entry: &&mut LiveConnection| entry.holder.as_ref() == Some(&phone);
+            entries
+                .iter_mut()
+                .filter(of_phone)
+                .filter_map(|entry| {
+                    // First, so that nothing it still says is passed on.
+                    entry.let_go = true;
+                    let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+                    entry.end.take()
+                })
+                .collect()
+        };
+        for end in ends {
+            end();
+        }
+    }
+
+    /// Whether the connection is there and the hub is not ending it.
+    fn serves(&self, id: usize) -> bool {
         let entries = self
             .entries
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        for entry in entries.iter() {
-            if entry.holder.as_ref() == Some(&phone) {
-                let _ = entry.handle.shutdown(std::net::Shutdown::Both);
-            }
-        }
+        entries.iter().any(|entry| entry.id == id && !entry.let_go)
+    }
+
+    fn is_ending(&self, id: usize) -> bool {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        entries.iter().any(|entry| entry.id == id && entry.let_go)
     }
 }
 
@@ -967,6 +1014,7 @@ pub trait CatalogSource: Send + Sync + 'static {
         &self,
         _host: &super::layout::RemoteHost,
         _writable: bool,
+        _asked: &super::host::StillAsked,
     ) -> Result<RemoteGateway, String> {
         Err("this hub reaches no remote box".to_string())
     }
@@ -1225,8 +1273,9 @@ impl CatalogSource for LocalSessions {
         &self,
         host: &super::layout::RemoteHost,
         writable: bool,
+        asked: &super::host::StillAsked,
     ) -> Result<RemoteGateway, String> {
-        self.remotes.gateway(host, writable)
+        self.remotes.gateway(host, writable, asked)
     }
 
     fn remote_paste(
@@ -1501,6 +1550,10 @@ pub(super) fn serve_one(
     hub: ServedHub<'_>,
     connection: &ConnectionRegistration,
 ) {
+    let hub = ServedHub {
+        connection: Some(connection),
+        ..hub
+    };
     // BSD 계열(macOS 포함)에서 `accept` 는 리스너의 O_NONBLOCK 를 물려준다.
     // 리눅스는 물려주지 않는다. 되돌리지 않으면 첫 `read` 가 `WouldBlock` 으로
     // 즉시 실패하고, 폰 쪽에서는 "붙자마자 끊긴다" 로만 보인다 — 그리고 그
@@ -1669,7 +1722,12 @@ mod tests {
             unreachable!("the layout names no remote box")
         }
 
-        fn gateway(&self, _: &RemoteHost, _: bool) -> Result<RemoteGateway, String> {
+        fn gateway(
+            &self,
+            _: &RemoteHost,
+            _: bool,
+            _: &crate::host::StillAsked,
+        ) -> Result<RemoteGateway, String> {
             unreachable!("no phone attaches")
         }
     }
@@ -2474,6 +2532,34 @@ mod tests {
         assert!(!gone[2..].contains(&true), "{gone:?}");
         // One that was let go proves nothing any more.
         assert!(!strangers[0].1.prove_phone("device-2"));
+    }
+
+    /// What a phone asked for is wanted while its connection is there: not once its
+    /// phone is removed, nor by work that outlives the connection.
+    #[test]
+    fn what_was_asked_is_wanted_as_long_as_its_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let registration = connections
+                .register(&accepted, std::time::Duration::from_secs(60))
+                .unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let (of_removed, of_left) = (removed.still_asked(), left.still_asked());
+        assert!(of_removed.says_so() && of_left.says_so());
+
+        connections.close_device("device-1");
+        assert!(!of_removed.says_so());
+        // It never counts again, also once its thread has gone.
+        drop(removed);
+        assert!(!of_removed.says_so() && of_left.says_so());
+        drop(left);
+        assert!(!of_left.says_so());
     }
 
     /// The connections of a team link, without the link.

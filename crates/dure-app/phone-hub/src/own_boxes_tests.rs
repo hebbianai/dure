@@ -209,8 +209,7 @@ fn a_failure_the_person_can_mend_is_named() {
     assert_eq!(Unreached::failed(key, true), Unreached::KeyUnusable);
     let (target, detail) = (target(), detail());
     let connect = Error::Connect { target, detail }.code();
-    let failed = Unreached::Failed("hmux_ssh_unreachable");
-    assert_eq!(Unreached::failed(connect, false), failed);
+    assert_eq!(Unreached::failed(connect, false), Unreached::Unreachable);
 }
 
 /// A revoked key is not one the person has yet to accept.
@@ -260,6 +259,30 @@ fn a_key_path_is_read_as_the_app_reads_it() {
     assert_eq!(why, Some(Unreached::KeyUnusable));
 }
 
+/// Dure uses no passphrase, open or closed, so a locked key is told apart from one
+/// the app can use.
+#[test]
+fn a_key_with_a_passphrase_says_so() {
+    let person = Person::new();
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    for (name, form) in [
+        ("own", &[][..]),
+        ("pem", &["-m", "PEM"]),
+        ("pkcs8", &["-m", "PKCS8"]),
+    ] {
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ecdsa", "-N", "a passphrase", "-C", "", "-f"])
+            .arg(person.path(name))
+            .args(form)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let why = person.opens(&address(Some(&format!("~/{name}"))), true);
+        assert_eq!(why.err(), Some(Unreached::KeyLocked), "{name}");
+    }
+}
+
 struct Told(Option<BoxAccess>);
 
 impl KnownBoxes for Told {
@@ -277,9 +300,15 @@ fn a_box_nothing_is_known_of_or_with_a_password_is_never_dialed() {
     };
     let person = Person::new();
     let why = |access| {
-        let boxes = OwnBoxes::new(Arc::new(Told(access)), person.ssh());
+        let boxes = OwnBoxes::new(Arc::new(Told(access)), person.ssh(), Arc::default());
         let listed = boxes.catalog(&host, Duration::from_secs(5)).err().unwrap();
-        assert_eq!(boxes.gateway(&host, true).err().unwrap(), listed);
+        assert_eq!(
+            boxes
+                .gateway(&host, true, &StillAsked::always())
+                .err()
+                .unwrap(),
+            listed
+        );
         listed
     };
     assert_eq!(why(None), Unreached::NotTold.to_string());
@@ -311,11 +340,57 @@ fn a_box_that_moves_while_it_is_looked_up_is_not_dialed() {
     person.key(".ssh/id_ed25519", &ED25519);
     let host = person.key("host", &ED25519);
     person.trusts(&[&host]);
-    let boxes = OwnBoxes::new(Arc::new(MovesMeanwhile(0.into())), person.ssh());
+    let boxes = OwnBoxes::new(
+        Arc::new(MovesMeanwhile(0.into())),
+        person.ssh(),
+        Arc::default(),
+    );
     let build = RemoteHost {
         id: "build".into(),
         name: "Build box".into(),
         ssh: None,
     };
-    assert_eq!(boxes.config(&build).err(), Some(Unreached::NotTold));
+    assert_eq!(
+        boxes.config(&build, &StillAsked::always()).err(),
+        Some(Unreached::NotTold)
+    );
+}
+
+/// What is asked right before a login: a phone that was removed, or a hub that
+/// ended everything meanwhile, opens nothing.
+#[test]
+fn a_login_is_for_somebody_who_still_may_have_it() {
+    let person = Person::new();
+    person.key(".ssh/id_ed25519", &ED25519);
+    let host = person.key("host", &ED25519);
+    person.trusts(&[&host]);
+    let build = RemoteHost {
+        id: "build".into(),
+        name: "Build box".into(),
+        ssh: None,
+    };
+    let told = Told(Some(BoxAccess {
+        id: "build".into(),
+        login: BoxLogin::Key(address(Some("~/.ssh/id_ed25519"))),
+    }));
+    let reach = Arc::<OwnReach>::default();
+    let boxes = OwnBoxes::new(Arc::new(told), person.ssh(), Arc::clone(&reach));
+    let there = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let paired = Arc::clone(&there);
+    let asked = StillAsked::new(move || paired.load(std::sync::atomic::Ordering::SeqCst));
+    let wanted = |asked: &StillAsked| boxes.config(&build, asked).map(|it| it.still_wanted);
+
+    let first = wanted(&asked).unwrap();
+    assert!(first.says_so());
+    reach.leave();
+    assert!(!first.says_so(), "the last phone left");
+    let next = wanted(&asked).unwrap();
+    assert!(next.says_so(), "another phone asks");
+    there.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!next.says_so(), "it was removed");
+    assert!(wanted(&asked).is_err());
+    let held = reach.hold();
+    assert!(wanted(&StillAsked::always()).is_err(), "the hub stops");
+    drop(held);
+    assert!(wanted(&StillAsked::always()).is_ok());
 }

@@ -22,6 +22,7 @@ use hmux_client::transport::AttachedTransport;
 use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -309,11 +310,16 @@ impl ConnectionSlot {
         let attempt = state.attempts;
         state.connecting = true;
         drop(state);
+        let ends = registry().ends.load(Ordering::SeqCst);
         let result = SharedConnection::connect(config, deadline);
         let mut state = self.lock();
         state.connecting = false;
         self.changed.notify_all();
         match result {
+            // Every connection was ended while this one was made.
+            Ok(_) if registry().ends.load(Ordering::SeqCst) != ends => {
+                Err(SshTransportError::NotWanted)
+            }
             Ok(connection) => {
                 let connection = Arc::new(connection);
                 state.connection = Some(Arc::clone(&connection));
@@ -321,8 +327,11 @@ impl ConnectionSlot {
                 Ok(Connected::Fresh(connection))
             }
             Err(error) => {
-                state.last_failure = (!matches!(error, SshTransportError::Timeout { .. }))
-                    .then(|| (attempt, error.to_string()));
+                let says_of_the_box = !matches!(
+                    error,
+                    SshTransportError::Timeout { .. } | SshTransportError::NotWanted
+                );
+                state.last_failure = says_of_the_box.then(|| (attempt, error.to_string()));
                 Err(error)
             }
         }
@@ -349,6 +358,8 @@ impl ConnectionSlot {
 #[derive(Default)]
 struct ConnectionRegistry {
     slots: Mutex<HashMap<ConnectionKey, Arc<ConnectionSlot>>>,
+    /// Counts [`end_connections`], so that a connection made meanwhile ends too.
+    ends: AtomicU64,
 }
 
 impl ConnectionRegistry {
@@ -358,6 +369,25 @@ impl ConnectionRegistry {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Arc::clone(slots.entry(key.clone()).or_default())
+    }
+}
+
+/// Ends every shared connection this process holds now, with what runs over it, and
+/// any that is being made. One that is asked for afterwards is made anew.
+pub fn end_connections() {
+    let registry = registry();
+    registry.ends.fetch_add(1, Ordering::SeqCst);
+    let slots: Vec<_> = registry
+        .slots
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    for slot in slots {
+        // Its thread ends with the last sender of requests.
+        let connection = slot.lock().connection.take();
+        drop(connection);
     }
 }
 
@@ -564,9 +594,35 @@ async fn serve_channels(
     let mut next_channel = 0u64;
     let mut accepting = true;
     loop {
+        if accepting && session.is_closed() {
+            accepting = false;
+        }
+        if !accepting {
+            // Nothing new will be admitted: release anyone still queued, wake
+            // the channels the box left behind, and leave once the last one
+            // has ended. A closed inbox is how the slot learns this
+            // connection is done.
+            inbox.close();
+            while let Ok(request) = inbox.try_recv() {
+                request.kind.refuse(OpenFailure::connection_gone(
+                    "the shared SSH connection is closed",
+                ));
+            }
+            for channel in live.values() {
+                channel.interrupt();
+            }
+            if live.is_empty() {
+                break;
+            }
+        }
         tokio::select! {
             request = inbox.recv(), if accepting => {
-                let Some(request) = request else { break };
+                let Some(request) = request else {
+                    // Nobody holds the connection any more ([`end_connections`]):
+                    // what runs over it is woken below.
+                    accepting = false;
+                    continue;
+                };
                 if session.is_closed() {
                     request
                         .kind
@@ -611,27 +667,6 @@ async fn serve_channels(
                 ChannelEvent::ConnectionGone => accepting = false,
             },
             () = tokio::time::sleep(CONNECTION_IDLE_GRACE), if accepting && live.is_empty() => {
-                break;
-            }
-        }
-        if accepting && session.is_closed() {
-            accepting = false;
-        }
-        if !accepting {
-            // Nothing new will be admitted: release anyone still queued, wake
-            // the channels the box left behind, and leave once the last one
-            // has ended. A closed inbox is how the slot learns this
-            // connection is done.
-            inbox.close();
-            while let Ok(request) = inbox.try_recv() {
-                request.kind.refuse(OpenFailure::connection_gone(
-                    "the shared SSH connection is closed",
-                ));
-            }
-            for channel in live.values() {
-                channel.interrupt();
-            }
-            if live.is_empty() {
                 break;
             }
         }
