@@ -112,6 +112,14 @@ impl Copy {
     }
 }
 
+/// The copies an interrupted change left: those to make again from the
+/// account's own files, by conversation, and the others.
+#[derive(Default)]
+struct Marked {
+    outdated: BTreeMap<OsString, Vec<Copy>>,
+    current: Vec<Copy>,
+}
+
 /// What one change did so far: the state its own folders had, and every copy
 /// that has or will get its name in the shared folders, an interrupted
 /// change's included.
@@ -348,7 +356,7 @@ impl Account {
         self.require_kept_places()?;
         self.require_exchange()?;
         self.require_closed(moving)?;
-        let (outdated, _) = self.outdated(self.marked()?, moving)?;
+        let outdated = self.outdated(self.marked()?, moving)?.outdated;
         let mut bytes = 0;
         for name in self.own_records()? {
             let own = self.state.join(name);
@@ -481,39 +489,35 @@ impl Account {
         Ok(own)
     }
 
-    /// Of an interrupted change's copies, those to make again, by
-    /// conversation, and the others. Only some files of a conversation got
-    /// their names, or the agent went on in its own folders since: its files
-    /// are then the later ones, as long as nobody touched the copies. What is
-    /// linked already needs nothing: the agent wrote there through the link.
+    /// Sorts an interrupted change's copies. Those of a conversation are made
+    /// again when only some of them got their names, or when the agent went on
+    /// in its own folders since: its files are then the later ones, as long as
+    /// nobody touched the copies. What is linked already needs nothing: the
+    /// agent wrote there through the link.
     /// `moving` is the conversation the switch's source still has open.
-    fn outdated(
-        &self,
-        marked: Vec<Copy>,
-        moving: Option<&str>,
-    ) -> Result<(BTreeMap<OsString, Vec<Copy>>, Vec<Copy>), String> {
+    fn outdated(&self, marked: Vec<Copy>, moving: Option<&str>) -> Result<Marked, String> {
         let own = self.own_records()?;
-        let (mut outdated, mut current) = (BTreeMap::new(), Vec::new());
+        let mut found = Marked::default();
         for (conversation, copies) in by_conversation(marked) {
             let (open, linked): (Vec<_>, Vec<_>) = copies
                 .into_iter()
                 .partition(|copy| own.contains(&copy.folder));
-            current.extend(linked);
+            found.current.extend(linked);
             let differs = |copy: &Copy| !same_content(&copy.own, &copy.shared).unwrap_or(false);
             if open.iter().any(differs) && self.is_untouched(&conversation, &open, &own, moving)? {
-                outdated.insert(conversation, open);
+                found.outdated.insert(conversation, open);
             } else {
-                current.extend(open);
+                found.current.extend(open);
             }
         }
-        Ok((outdated, current))
+        Ok(found)
     }
 
     fn drop_outdated(&self, change: &mut Change) -> Result<(), String> {
-        let (outdated, current) = self.outdated(std::mem::take(&mut change.published), None)?;
-        change.published = current;
+        let marked = self.outdated(std::mem::take(&mut change.published), None)?;
+        change.published = marked.current;
         let own = self.own_records()?;
-        for (conversation, copies) in outdated {
+        for (conversation, copies) in marked.outdated {
             self.take_conversation_back(&conversation, &copies, &own)?;
         }
         Ok(())
