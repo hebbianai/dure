@@ -452,11 +452,11 @@ async fn reply_here(
 async fn catalog_of(app: &tauri::AppHandle, hub: &str) -> Option<HubProbe> {
     let generation = crate::device_reset::current_generation();
     let entry = crate::hub_target(app, hub).ok()?;
-    let probe = tauri::async_runtime::spawn_blocking(move || crate::connect_to(&entry))
+    let mut probe = tauri::async_runtime::spawn_blocking(move || crate::connect_to(&entry))
         .await
         .ok()?
         .ok()?;
-    crate::remember_push_registration(app, &probe, generation);
+    crate::remember_catalog(app, &mut probe, generation);
     Some(probe)
 }
 
@@ -681,7 +681,8 @@ pub async fn sync_push_notifications(
             message,
         };
         let generation = crate::device_reset::current_generation();
-        let hubs = crate::hub_store::load(&crate::hub_store_path(&app)?)?.hubs;
+        let store = crate::hub_store_path(&app)?;
+        let hubs = crate::hub_store::load(&store)?.hubs;
         let subscription = match registered_preference(preference, &hubs) {
             Some(preference) => {
                 let (token, environment) = crate::push_ios::register(&app).await.map_err(error)?;
@@ -722,12 +723,15 @@ pub async fn sync_push_notifications(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs());
             let challenges = app.state::<crate::push_sync::PushChallenges>();
-            Ok::<_, CommandError>(crate::push_sync::synchronize(
-                &hubs,
-                alerts,
-                &challenges,
-                now,
-            ))
+            let outcomes = crate::push_sync::synchronize(&hubs, alerts, &challenges, now);
+            crate::held_hosts::tell_all(
+                &store,
+                || crate::device_reset::mutation_guard(generation),
+                subscription.is_some(),
+                &outcomes,
+                crate::push_sync::dial,
+            );
+            Ok::<_, CommandError>(outcomes)
         })
         .await
         .map_err(|_| error("Push synchronization was interrupted".into()))??;
@@ -763,6 +767,9 @@ mod tests {
             push_registration: None,
             account: None,
             device_id: None,
+            boxes: Vec::new(),
+            held_hosts: false,
+            told_hosts: Vec::new(),
         }]
     }
 

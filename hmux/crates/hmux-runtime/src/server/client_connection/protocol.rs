@@ -14,7 +14,7 @@ use hmux_host::session_host::SessionHost;
 use hmux_host::terminal_replay::ReplayResult;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::Duration;
 
 use super::transport::SharedFrameWriter;
 
@@ -220,13 +220,13 @@ pub(crate) fn write_error(
     send_body(codec, writer, 1, error_body(code, message, retry))
 }
 
-pub(crate) fn write_error_before(
+pub(crate) fn write_error_within(
     codec: &FrameCodec,
     writer: &SharedFrameWriter,
     code: ErrorCode,
     message: &str,
     retry: RetryPosture,
-    deadline: Option<Instant>,
+    wait: Duration,
 ) -> Result<()> {
     let encoded = codec.encode(&WireFrame {
         protocol_version: PROTOCOL_V1,
@@ -236,7 +236,7 @@ pub(crate) fn write_error_before(
     let mut writer = writer
         .lock()
         .map_err(|_| "hmux runtime lock was poisoned")?;
-    writer.write_frame_before(&encoded, deadline)?;
+    writer.write_frame_within(&encoded, wait)?;
     Ok(())
 }
 

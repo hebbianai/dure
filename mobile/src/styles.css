@@ -57,10 +57,12 @@
   --status-warn: #f59e0b;
   --status-blocked: var(--warn-ink);
   --status-error: #ef4444;
-  /* The status mark's tuning, the desktop's dark values; the dot is a step
-     larger at arm's length. */
+  /* The status mark's tuning, as strong as the desktop's in dark; the dot is a
+     step larger at arm's length, so its ring needs less growth. */
   --agent-status-dot-size: 8px;
-  --agent-status-breath: 0.14;
+  --agent-status-breath: 0.28;
+  /* Under the desktop's 0.7, which is loud on a screen full of working rows. */
+  --agent-status-breath-contrast: 0.5;
   --agent-status-breath-scale: 2;
   --agent-status-rest: 55%;
 

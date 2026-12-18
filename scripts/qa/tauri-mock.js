@@ -124,6 +124,9 @@
         return args.shown + 1;
       case "durable_write_newest":
         return args.shown;
+      // The page is the whole window here: what moves in front moves here.
+      case "plugin:window|is_focused":
+        return document.hasFocus();
       case "home_dir":
         return "/Users/dure";
       case "control_plane_census":

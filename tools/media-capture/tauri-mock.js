@@ -1503,6 +1503,9 @@
         return args.shown + 1;
       case "durable_write_newest":
         return args.shown;
+      // A recording shows a window in front, where a working agent breathes.
+      case "plugin:window|is_focused":
+        return true;
       case "plugin:window|is_fullscreen":
         return Boolean(config.windowChrome?.fullscreen);
       case "plugin:dialog|message":
