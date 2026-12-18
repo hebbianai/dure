@@ -13,15 +13,15 @@ export interface PendingQuestionPresentation {
 export interface PendingPermissionFile {
   path: string;
   change: "add" | "update" | "delete";
-  /** Where the file is, when a link leads out of the workspace to it. */
+  /** Where the file really is, when a link leads out of the working folder. */
   target?: string;
   movedTo?: string;
-  /** One of its paths was too long to show whole. */
-  shortened?: true;
+  /** The same of `movedTo`. */
+  movedToTarget?: string;
 }
 
-/** What a request says of the files it changes; all empty when the provider
- * did not name them. `more` counts those that are not listed. */
+/** What a request says of the files it changes; all empty when nobody can tell
+ * them. `more` counts those that are not listed. */
 export interface PendingPermissionFiles {
   outside: PendingPermissionFile[];
   inside: PendingPermissionFile[];
@@ -35,8 +35,8 @@ export interface PendingPermissionPresentation {
   blockedPath?: string;
   decisionReason?: string;
   files?: PendingPermissionFiles;
-  /** These texts and the request's `input` say everything that Allow allows.
-   * A backend that predates this never says it. */
+  /** These texts, the files and the request's `input` say everything that
+   * Allow allows. A backend that predates this never says it. */
   whole?: true;
   /** Allow holds until the turn ends. Without it, Allow is for this once. */
   allowScope?: "turn";
@@ -46,6 +46,7 @@ export type PendingQuestionSelections = Record<number, ReadonlySet<number>>;
 export type PendingQuestionOtherAnswers = Record<number, string>;
 
 export function parsePendingPermissionPresentation(payload: unknown): PendingPermissionPresentation;
+export function permissionFilesText(files: PendingPermissionFiles): string;
 export function isPendingPlanApproval(payload: unknown): boolean;
 export function parsePendingQuestions(payload: unknown): PendingQuestionPresentation[] | undefined;
 export function buildPendingQuestionAnswers(

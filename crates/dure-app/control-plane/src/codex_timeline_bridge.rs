@@ -102,9 +102,8 @@ pub(crate) struct CodexTimelineBridge<S> {
     binding: AgentInteractionBindingV1,
     client: JsonRpcSocketClient,
     thread_id: String,
-    /// The workspace and what else a turn may write to without leaving it, for
-    /// what an approval's card says of the files it changes.
-    writable_folders: Vec<PathBuf>,
+    /// The folder the thread works in.
+    workspace: PathBuf,
     /// The provider home whose rollout of the thread the backend pages older
     /// history from (`agent_conversation_history`), where a history window
     /// places its start.
@@ -130,7 +129,7 @@ where
         binding: AgentInteractionBindingV1,
         client: JsonRpcSocketClient,
         thread_id: String,
-        writable_folders: Vec<PathBuf>,
+        workspace: PathBuf,
         provider_home: Option<PathBuf>,
         settings: ProviderTurnSettings,
         service: Arc<AgentConversationService<S>>,
@@ -145,7 +144,7 @@ where
             binding,
             client,
             thread_id,
-            writable_folders,
+            workspace,
             provider_home,
             settings,
             service,
@@ -668,7 +667,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
-            Vec::new(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -777,7 +776,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
-            Vec::new(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(&service),
@@ -954,7 +953,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
-            Vec::new(),
+            PathBuf::new(),
             provider_home,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),
@@ -1933,7 +1932,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
-            Vec::new(),
+            PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::AutoEdit, None, None),
             service,

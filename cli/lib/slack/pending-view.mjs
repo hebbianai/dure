@@ -1,4 +1,4 @@
-import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions } from "../contracts/agent-pending-presentation.mjs";
+import { buildPendingQuestionAnswers, isPendingPlanApproval, parsePendingPermissionPresentation, parsePendingQuestions, permissionFilesText } from "../contracts/agent-pending-presentation.mjs";
 
 const plain = (text, limit) => ({ type: "plain_text", text: limit ? Array.from(text).slice(0, limit).join("") : text });
 const sections = (text, expand = false) => {
@@ -21,33 +21,18 @@ const NOT_DRAWN = new RegExp(String.raw`(${EMOJI}(?:\u200d${EMOJI})*|[0-9#*]\ufe
 /** Writes a character that Slack would not draw as its code. */
 const drawn = (text) => text.replace(NOT_DRAWN, (found, emoji) => emoji ?? `\\u{${found.codePointAt(0).toString(16)}}`);
 
-/** The files outside the workspace: they are why it asks. The input names the others. */
-function filesText(files) {
-  if (!files) return undefined;
-  const { outside, inside, moreOutside, moreInside } = files;
-  if (outside.length + inside.length + moreOutside + moreInside === 0) return "The provider did not say which files this changes.";
-  if (outside.length + moreOutside === 0) return undefined;
-  return ["Files outside the working folder:", ...outside.map(({ path, target, movedTo }) =>
-    [path, target && `  actual location: ${target}`, movedTo && `  new location: ${movedTo}`].filter(Boolean).join("\n")),
-  moreOutside > 0 ? `and ${moreOutside} more` : undefined].filter(Boolean).join("\n");
-}
-
-/** Whether the text names every file outside the workspace, whole. */
-const namesFilesOutside = (files) => !files || (files.moreOutside === 0 && files.outside.every((file) => !file.shortened) &&
-  files.outside.length + files.inside.length > 0);
-
 function permissionText({ permission, toolName, input, plan }) {
   // The only title that Claude may give a plan is its tool's name.
   const title = plan ? "Plan ready for review" : permission.title ?? "Permission requested";
   return drawn([title, plan || title === toolName ? undefined : toolName,
     plan ? "Approve the plan to let the agent start working." : undefined,
-    permission.description, filesText(permission.files), permission.blockedPath, permission.decisionReason,
+    permission.description, permission.files && permissionFilesText(permission.files), permission.blockedPath, permission.decisionReason,
     input === undefined ? undefined : JSON.stringify(input, null, 2)].filter(Boolean).join("\n\n"));
 }
 
 /** Whether the message shows everything that Allow would allow. */
 export function canAllow(presentation) {
-  return presentation.permission?.whole === true && namesFilesOutside(presentation.permission.files) && Array.from(permissionText(presentation)).length <= MAX_REQUEST_CHARACTERS;
+  return presentation.permission?.whole === true && Array.from(permissionText(presentation)).length <= MAX_REQUEST_CHARACTERS;
 }
 
 function allowLabel({ permission, plan }) {

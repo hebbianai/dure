@@ -271,7 +271,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.files.move": "이동",
 	"agents.chat.files.newLocation": "옮길 위치:",
 	"agents.chat.files.outside": "작업 폴더 밖의 파일",
-	"agents.chat.files.unknown": "어떤 파일을 바꾸는지 프로바이더가 알려 주지 않았습니다.",
+	"agents.chat.files.unknown": "어떤 파일을 바꾸는지 Dure가 확인하지 못했습니다.",
 	"agents.chat.files.update": "변경",
 	"agents.chat.permissionRequired": "권한 승인이 필요합니다",
 	"agents.chat.plan": "계획",

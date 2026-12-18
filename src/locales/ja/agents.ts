@@ -272,7 +272,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.files.move": "移動",
 	"agents.chat.files.newLocation": "移動先:",
 	"agents.chat.files.outside": "作業フォルダーの外のファイル",
-	"agents.chat.files.unknown": "どのファイルを変更するか、プロバイダーから通知されませんでした。",
+	"agents.chat.files.unknown": "どのファイルを変更するか、Dureは確認できませんでした。",
 	"agents.chat.files.update": "変更",
 	"agents.chat.permissionRequired": "権限が必要です",
 	"agents.chat.plan": "計画",

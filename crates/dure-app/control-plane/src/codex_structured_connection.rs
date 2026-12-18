@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
@@ -54,29 +54,6 @@ fn thread_config(agent_id: &AgentIdV1, orchestration_home: Option<&Path>) -> ser
         );
     }
     serde_json::Value::Object(config)
-}
-
-/// The folders a turn may write to without leaving its workspace: `cwd`, and
-/// those the person's Codex configuration adds. Auto-edit sends a sandbox of
-/// its own with each turn, which has none of these.
-fn writable_folders(
-    cwd: &Path,
-    thread: &serde_json::Value,
-    settings: &ProviderTurnSettings,
-) -> Vec<PathBuf> {
-    let configured = thread
-        .pointer("/sandbox/writableRoots")
-        .and_then(serde_json::Value::as_array)
-        .filter(|_| !settings.sends_its_own_sandbox());
-    std::iter::once(cwd.to_path_buf())
-        .chain(
-            configured
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_str)
-                .map(PathBuf::from),
-        )
-        .collect()
 }
 
 /// A launch that failed at `step`, with what the app-server or its connection
@@ -183,7 +160,6 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         {
             return Err(conflict());
         }
-        let writable_folders = writable_folders(cwd, &response, settings);
         let thread_id = response
             .pointer("/thread/id")
             .and_then(serde_json::Value::as_str)
@@ -207,7 +183,7 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 binding.clone(),
                 client,
                 thread_id,
-                writable_folders,
+                cwd.to_path_buf(),
                 provider_home,
                 settings.clone(),
                 Arc::clone(&conversation_service),
@@ -448,7 +424,7 @@ mod tests {
             binding.clone(),
             client,
             "thread-history".into(),
-            Vec::new(),
+            std::path::PathBuf::new(),
             None,
             ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None),
             Arc::clone(service),

@@ -19,12 +19,15 @@ const ANSWER_MS = 20_000;
 
 /** A Responses API that answers the next model request with `next`, and any other with a closing message. */
 async function standInModel() {
-  const state = { next: undefined };
+  const state = { next: undefined, told: "" };
   const server = http.createServer((request, response) => {
     let body = "";
     request.on("data", (part) => { body += part; });
     request.on("end", () => {
-      const scripted = !JSON.parse(body || "{}").tools;
+      const asked = JSON.parse(body || "{}");
+      const scripted = !asked.tools;
+      const last = asked.input?.at(-1);
+      if (/_output$/u.test(last?.type ?? "")) state.told = typeof last.output === "string" ? last.output : JSON.stringify(last.output);
       const item = state.next?.(scripted) ?? { type: "message", role: "assistant", content: [{ type: "output_text", text: "Done." }] };
       state.next = undefined;
       response.writeHead(200, { "content-type": "text/event-stream" });
@@ -41,7 +44,7 @@ async function standInModel() {
 }
 
 /** The app-server in a home of its own: no one's settings or sign-in reach it. */
-async function appServer(executable, home, port) {
+async function appServer(executable, home, port, answerMs) {
   const codexHome = path.join(home, ".codex");
   for (const folder of [codexHome, path.join(home, "tmp")]) fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(codexHome, "config.toml"), [
@@ -55,7 +58,9 @@ async function appServer(executable, home, port) {
   });
   const pending = new Map();
   const waiting = new Set();
+  // Each question with the paths that Codex reported before it for the same edit.
   const state = { asked: [], decision: "decline" };
+  const edits = new Map();
   let sequence = 0;
   let gone;
   const exited = new Promise((resolve) => {
@@ -69,9 +74,13 @@ async function appServer(executable, home, port) {
     let message;
     try { message = JSON.parse(line); } catch { return; }
     if (message.method && message.id !== undefined) {
-      state.asked.push(message.method);
+      state.asked.push({ method: message.method, paths: edits.get(message.params?.itemId) ?? [] });
       child.stdin.write(`${JSON.stringify({ id: message.id, result: { decision: state.decision } })}\n`);
-    } else if (message.method) notes.push(message);
+    } else if (message.method) {
+      const item = message.method === "item/started" && message.params.item;
+      if (item?.type === "fileChange") edits.set(item.id, item.changes.map((change) => change.path));
+      notes.push(message);
+    }
     else pending.set(message.id, message);
     for (const one of waiting) one();
   });
@@ -83,7 +92,7 @@ async function appServer(executable, home, port) {
       waiting.delete(look);
       if (found === undefined) reject(new Error(`${what}: ${gone}`)); else resolve(found);
     };
-    const timer = setTimeout(() => { waiting.delete(look); reject(new Error(`${what}: no answer`)); }, ANSWER_MS);
+    const timer = setTimeout(() => { waiting.delete(look); reject(new Error(`${what}: no answer`)); }, answerMs);
     waiting.add(look);
     look();
   });
@@ -93,22 +102,28 @@ async function appServer(executable, home, port) {
     child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
     return until(() => pending.get(id), method);
   };
-  await call("initialize", { clientInfo: { name: "dure-check", title: "Dure", version: "1" }, capabilities: { experimentalApi: true } });
+  const close = async () => {
+    child.stdin.end();
+    const late = [["SIGTERM", 3_000], ["SIGKILL", 6_000]].map(([signal, ms]) => setTimeout(() => child.kill(signal), ms));
+    await exited;
+    for (const timer of late) clearTimeout(timer);
+  };
+  try {
+    await call("initialize", { clientInfo: { name: "dure-check", title: "Dure", version: "1" }, capabilities: { experimentalApi: true } });
+  } catch (error) {
+    await close();
+    throw error;
+  }
   child.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
   return {
     state, call,
     turnEnded: (turnId) => until(() => notes.find(({ method, params }) => method === "turn/completed" && params.turn.id === turnId), "turn/completed"),
-    async close() {
-      child.stdin.end();
-      const late = setTimeout(() => child.kill(), 3_000);
-      await exited;
-      clearTimeout(late);
-    },
+    close,
   };
 }
 
-/** A patch of one file outside the workspace, with what is in the file before it and after it. */
-const OUTSIDE = {
+/** A patch of one file, with what is in the file before it and after it. */
+const CHANGES = {
   add: { after: "new\n", patch: (file) => `*** Add File: ${file}\n+new` },
   change: { before: "old\n", after: "new\n", patch: (file) => `*** Update File: ${file}\n@@\n-old\n+new` },
   delete: { before: "old\n", patch: (file) => `*** Delete File: ${file}` },
@@ -117,18 +132,21 @@ const OUTSIDE = {
 const prompt = (text) => [{ type: "text", text, text_elements: [] }];
 const refusal = (reply) => reply.error?.message ?? (reply.result ? undefined : "it answered neither a result nor an error");
 
-/** Whether the terminal launch's arguments parse. Codex checks them before it runs the command after them. */
+const disposable = (home) => ({ PATH: process.env.PATH, HOME: home, CODEX_HOME: path.join(home, ".codex") });
+
+/** What Codex says when the terminal launch's arguments don't parse. With those it takes, it goes on to the command after them. */
 async function terminalRefusal(executable, home, args) {
-  const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: path.join(home, ".codex") };
-  const { stderr } = await promisify(execFile)(executable, [...args, "login", "status"], { env, timeout: ANSWER_MS }).catch((error) => error);
-  return /^error: (.+)$/mu.exec(stderr ?? "")?.[1];
+  const run = promisify(execFile)(executable, [...args, "login", "status"], { env: disposable(home), timeout: ANSWER_MS });
+  const { stdout, stderr } = await run.catch((error) => error);
+  const said = `${stdout ?? ""}${stderr ?? ""}`.trim();
+  return said.includes("Not logged in") ? undefined : said.split("\n").find((line) => /error/iu.test(line)) ?? `it answered: ${said.slice(0, 200)}`;
 }
 
 /**
  * Everything `executable` does otherwise than Dure counts on, as one sentence each; none is the pass. `root` is a new
  * folder of the caller's, outside the temporary folders, which Codex lets auto-edit write to.
  */
-export async function codexPermissionProblems(executable, root, { modes } = JSON.parse(fs.readFileSync(SETTINGS, "utf8"))) {
+export async function codexPermissionProblems(executable, root, { modes } = JSON.parse(fs.readFileSync(SETTINGS, "utf8")), answerMs = ANSWER_MS) {
   const problems = [];
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
@@ -137,7 +155,7 @@ export async function codexPermissionProblems(executable, root, { modes } = JSON
   const model = await standInModel();
   let server;
   try {
-    server = await appServer(executable, home, model.port);
+    server = await appServer(executable, home, model.port, answerMs);
     for (const [mode, sent] of Object.entries(modes)) {
       const started = await server.call("thread/start", { cwd: workspace, ...sent.thread });
       if (refusal(started)) problems.push(`${mode}: a Chat doesn't start: ${refusal(started)}`);
@@ -148,24 +166,35 @@ export async function codexPermissionProblems(executable, root, { modes } = JSON
       const terminal = await terminalRefusal(executable, home, sent.terminal);
       if (terminal) problems.push(`${mode}: a terminal agent doesn't start: ${terminal}`);
       if (mode !== "auto_edit" || refusal(started) || refusal(turn)) continue;
-      for (const [change, { before, after, patch }] of Object.entries(OUTSIDE)) for (const decision of ["decline", "accept"]) {
-        const file = path.join(outside, `${change}-${decision}.txt`);
-        if (before !== undefined) fs.writeFileSync(file, before);
+      const edit = async (file, patch, decision) => {
         const text = `*** Begin Patch\n${patch(file)}\n*** End Patch\n`;
         server.state.asked.length = 0;
         server.state.decision = decision;
         // Codex gives its newest models one tool that runs a script, and others the patch tool itself.
         model.state.next = (scripted) => ({
-          type: "custom_tool_call", call_id: `call-${change}-${decision}`,
-          ...(scripted
-            ? { name: "exec", namespace: "functions", input: `await tools.apply_patch(${JSON.stringify(text)});` }
-            : { name: "apply_patch", input: text }),
+          type: "custom_tool_call", call_id: `call-${path.basename(file)}`,
+          ...(scripted ? { name: "exec", input: `await tools.apply_patch(${JSON.stringify(text)});` } : { name: "apply_patch", input: text }),
         });
         const patched = await server.call("turn/start", { threadId: thread.thread.id, input: prompt("patch"), ...sent.turn });
         await server.turnEnded(patched.result.turn.id);
-        if (!server.state.asked.includes("item/fileChange/requestApproval")) problems.push(`${mode}: to ${change} a file outside the workspace didn't ask first`);
-        const found = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
-        if (found !== (decision === "accept" ? after : before)) problems.push(`${mode}: to ${change} a file outside the workspace left the wrong file after "${decision}"`);
+        return {
+          asked: server.state.asked.filter(({ method }) => method === "item/fileChange/requestApproval"),
+          found: fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined,
+          told: `Codex told the model: ${model.state.told.trim().slice(0, 300)}`,
+        };
+      };
+      const inside = await edit(path.join(workspace, "inside.txt"), CHANGES.add.patch, "decline");
+      if (inside.asked.length > 0) problems.push(`${mode}: a patch inside the workspace asks first`);
+      else if (inside.found !== CHANGES.add.after) problems.push(`${mode}: a patch inside the workspace didn't write its file; ${inside.told}`);
+      for (const [change, { before, after, patch }] of Object.entries(CHANGES)) for (const decision of ["decline", "accept"]) {
+        const file = path.join(outside, `${change}-${decision}.txt`);
+        if (before !== undefined) fs.writeFileSync(file, before);
+        const { asked, found, told } = await edit(file, patch, decision);
+        const what = `${mode}: to ${change} a file outside the workspace`;
+        if (asked.length === 0) problems.push(`${what} didn't ask first`);
+        // Dure's card takes the path from the edit that Codex reports before its question.
+        else if (!asked.every(({ paths }) => paths.includes(file))) problems.push(`${what} asked before Codex had named the file`);
+        if (found !== (decision === "accept" ? after : before)) problems.push(`${what} left the wrong file after "${decision}"; ${told}`);
       }
     }
   } catch (error) {
@@ -179,11 +208,11 @@ export async function codexPermissionProblems(executable, root, { modes } = JSON
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const executable = process.argv[2] ?? "codex";
-  const { stdout } = await promisify(execFile)(executable, ["--version"]);
   const parent = path.join(repository, "output/playwright");
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, "codex-permission-settings-"));
   try {
+    const { stdout } = await promisify(execFile)(executable, ["--version"], { env: disposable(root) });
     const problems = await codexPermissionProblems(executable, root);
     if (problems.length > 0) {
       console.error(`${stdout.trim()} no longer does what Dure counts on:\n${problems.map((one) => `- ${one}`).join("\n")}`);

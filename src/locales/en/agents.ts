@@ -271,7 +271,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.files.move": "Move",
 	"agents.chat.files.newLocation": "New location:",
 	"agents.chat.files.outside": "Files outside the working folder",
-	"agents.chat.files.unknown": "The provider didn't say which files this changes.",
+	"agents.chat.files.unknown": "Dure couldn't tell which files this changes.",
 	"agents.chat.files.update": "Change",
 	"agents.chat.permissionRequired": "Permission required",
 	"agents.chat.plan": "Plan",

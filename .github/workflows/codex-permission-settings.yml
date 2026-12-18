@@ -29,9 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.125.0 is the first release whose app-server opens the socket that
-        # a Chat connects to.
-        version: ["${{ inputs.version || 'latest' }}", "0.125.0"]
+        # 0.128.0 is the first release whose app-server a Chat can connect to.
+        version: ["${{ inputs.version || 'latest' }}", "0.128.0"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,6 +45,10 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/codex" "@openai/codex@$VERSION"
           echo "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
+      # Ubuntu's AppArmor keeps a program of its own choice from setting up a
+      # sandbox. Without it Codex still asks, but can't delete a file afterwards.
+      - name: Let Codex set up its sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Ask it for every permission mode
         run: node scripts/qa/codex-permission-settings.mjs
 
@@ -62,9 +65,9 @@ jobs:
       issues: write
     uses: ./.github/workflows/report-failed-night.yml
     with:
-      title: Codex no longer takes a permission mode as Dure sends it
+      title: The daily check of Codex's permission modes failed
       body: >-
         The [daily check](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        of the newest Codex, and of the oldest one a Chat can connect to, failed. Its log names the permission mode
-        and the value. What Dure sends is in crates/dure-app/testdata/codex-permission-settings-v1.json;
+        of the newest Codex, and of the oldest one a Chat can connect to, failed. If Codex refused something, its log
+        names the permission mode and the value. What Dure sends is in crates/dure-app/testdata/codex-permission-settings-v1.json;
         `pnpm test:codex-permission-settings` asks the Codex on your PATH.

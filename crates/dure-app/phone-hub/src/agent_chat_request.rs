@@ -36,7 +36,6 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
     let shown = summary.as_deref().map(|text| printable(text, true));
     let whole = passed_on
         && says_all
-        && !may_change_files_outside(payload)
         && shown.is_some()
         && shown == summary
         && named == tool_name
@@ -48,21 +47,6 @@ pub(super) fn permission_for_phone(provider_id: &str, payload: &Value) -> AgentC
         whole,
         allow_scope: said(payload, "allowScope"),
     }
-}
-
-/// Whether the request changes a file outside the agent's workspace, or one
-/// that nobody could place. A phone's card cannot say so, so the person
-/// allows it on the computer, whose card does (#2569).
-fn may_change_files_outside(payload: &Value) -> bool {
-    let field = |name: &str| payload.get("presentation").and_then(|said| said.get(name));
-    let Some(files) = field("files").and_then(Value::as_array) else {
-        return false;
-    };
-    files.is_empty()
-        || field("moreFilesOutside").is_some()
-        || files
-            .iter()
-            .any(|file| file.get("outsideWorkspace") == Some(&Value::Bool(true)))
 }
 
 /// Whether the computer takes a phone's Allow for this request, read as it
@@ -290,36 +274,6 @@ mod tests {
         );
         assert!(!whole);
         assert!(text.is_some_and(|text| text.len() <= MAX_SUMMARY_BYTES && text.ends_with('…')));
-    }
-
-    #[test]
-    fn a_phone_allows_no_change_of_a_file_outside_the_workspace() {
-        let request = |mut presentation: Value| {
-            presentation["whole"] = json!(true);
-            json!({
-                "presentation": presentation,
-                "input": { "changes": [{ "path": "/qa/a", "kind": { "type": "add" }, "diff": "1" }] },
-            })
-        };
-        let inside = json!({ "path": "/qa/a", "change": "add" });
-        let outside = json!({ "path": "/b", "change": "add", "outsideWorkspace": true });
-        for (files, whole) in [
-            (json!({ "files": [inside] }), true),
-            (json!({ "files": [inside], "moreFilesInside": 3 }), true),
-            (json!({ "files": [outside, inside] }), false),
-            (json!({ "files": [inside], "moreFilesOutside": 1 }), false),
-            // Codex did not say which files.
-            (json!({ "files": [] }), false),
-        ] {
-            let payload = request(files.clone());
-            assert_eq!(asked("codex", payload.clone()).1, whole, "{files}");
-            let once = AllowShown {
-                scope: ALLOW_ONCE.to_string(),
-                partial: false,
-                rule: None,
-            };
-            assert_eq!(takes_phone_allow("codex", &payload, Some(&once)), whole);
-        }
     }
 
     /// A phone shows no text with a control character, so it crosses as a

@@ -272,7 +272,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.files.move": "移动",
 	"agents.chat.files.newLocation": "新位置：",
 	"agents.chat.files.outside": "工作文件夹外的文件",
-	"agents.chat.files.unknown": "提供方未说明此操作会更改哪些文件。",
+	"agents.chat.files.unknown": "Dure 无法确定此操作会更改哪些文件。",
 	"agents.chat.files.update": "更改",
 	"agents.chat.permissionRequired": "需要权限",
 	"agents.chat.plan": "计划",

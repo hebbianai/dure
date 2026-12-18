@@ -16,8 +16,8 @@ function changeLabel(file: PermissionFile): string {
 	}
 }
 
-/** A path, whole and in its own order, whatever its letters. Where it needs
- * more than a line, it breaks after a folder. */
+/** A path, whole. It breaks after a folder where it needs more than a line,
+ * and its folders keep their order whatever letters they are written in. */
 function FilePath({ path }: { path: string }) {
 	const folders = path.split("/");
 	return (
@@ -26,17 +26,23 @@ function FilePath({ path }: { path: string }) {
 			data-selectable
 			className="min-w-0 whitespace-pre-wrap font-mono text-[11px] text-foreground [overflow-wrap:anywhere]"
 		>
-			{folders.map((name, index) =>
-				index < folders.length - 1 ? (
-					<Fragment key={`${index}:${name}`}>
-						{name}/{name && <wbr />}
-					</Fragment>
-				) : (
-					name
-				),
-			)}
+			{folders.map((name, index) => (
+				<Fragment key={`${index}:${name}`}>
+					<bdi>{name}</bdi>
+					{index < folders.length - 1 && "/"}
+					{index > 0 && index < folders.length - 1 && <wbr />}
+				</Fragment>
+			))}
 		</code>
 	);
+}
+
+function Place({ label, path }: { label: string; path?: string }) {
+	return path ? (
+		<span className="text-muted-foreground">
+			{label} <FilePath path={path} />
+		</span>
+	) : null;
 }
 
 function FileRows({
@@ -56,18 +62,18 @@ function FileRows({
 					<span className="text-muted-foreground">{changeLabel(file)}</span>
 					<span className="flex min-w-0 flex-col">
 						<FilePath path={file.path} />
-						{file.target && (
-							<span className="text-muted-foreground">
-								{t("agents.chat.files.actualLocation")}{" "}
-								<FilePath path={file.target} />
-							</span>
-						)}
-						{file.movedTo && (
-							<span className="text-muted-foreground">
-								{t("agents.chat.files.newLocation")}{" "}
-								<FilePath path={file.movedTo} />
-							</span>
-						)}
+						<Place
+							label={t("agents.chat.files.actualLocation")}
+							path={file.target}
+						/>
+						<Place
+							label={t("agents.chat.files.newLocation")}
+							path={file.movedTo}
+						/>
+						<Place
+							label={t("agents.chat.files.actualLocation")}
+							path={file.movedToTarget}
+						/>
 					</span>
 				</li>
 			))}

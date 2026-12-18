@@ -271,7 +271,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.files.move": "Mover",
 	"agents.chat.files.newLocation": "Novo local:",
 	"agents.chat.files.outside": "Arquivos fora da pasta de trabalho",
-	"agents.chat.files.unknown": "O provedor não informou quais arquivos são alterados.",
+	"agents.chat.files.unknown": "O Dure não conseguiu determinar quais arquivos são alterados.",
 	"agents.chat.files.update": "Alterar",
 	"agents.chat.permissionRequired": "Permissão necessária",
 	"agents.chat.plan": "Plano",

@@ -139,7 +139,9 @@ fn asked(method: &str, params: &Value) -> Option<Map<String, Value>> {
 /// The pending request's payload. `file_changes` are those of the running tool
 /// a file approval is about, and `files` what its card says of the files
 /// (`files_presentation`). `presentation.whole` says that the presentation
-/// and the input are everything Allow allows.
+/// and the input are everything Allow allows. A change outside the workspace
+/// has `wholeWithFiles` instead, for a reader that shows the files: what reads
+/// only `whole`, as a phone does, would not say that it goes outside.
 pub(super) fn pending_payload(
     method: &str,
     id: &Value,
@@ -148,16 +150,21 @@ pub(super) fn pending_payload(
     files: Option<Value>,
 ) -> Value {
     let mut payload = normalized_pending_payload(method, id, params);
+    if let Some(changes) = file_changes {
+        payload["input"] = changes.clone();
+    }
+    let says_everything = says_everything(method, params, payload.get("input"));
+    let whole = match &files {
+        Some(files) if !stays_inside(files) => names_all_outside(files).then_some("wholeWithFiles"),
+        _ => Some("whole"),
+    };
+    if let Some(whole) = whole.filter(|_| says_everything) {
+        payload["presentation"][whole] = json!(true);
+    }
     if let (Some(Value::Object(mut files)), Some(presentation)) =
         (files, payload["presentation"].as_object_mut())
     {
         presentation.append(&mut files);
-    }
-    if let Some(changes) = file_changes {
-        payload["input"] = changes.clone();
-    }
-    if says_everything(method, params, payload.get("input")) {
-        payload["presentation"]["whole"] = json!(true);
     }
     payload
 }
@@ -331,6 +338,45 @@ mod tests {
                     .is_some(),
                 whole,
                 "{method} {params}"
+            );
+        }
+    }
+
+    /// Only a reader that shows the files may offer Allow for a change outside
+    /// the workspace, and only when the list names each of them whole.
+    #[test]
+    fn a_change_outside_the_workspace_is_whole_only_with_its_files() {
+        let changes = json!({ "changes": [{ "path": "/qa/a", "diff": "1" }] });
+        let inside = json!({ "path": "/qa/a", "change": "add" });
+        let outside = json!({ "path": "/b", "change": "add", "outsideWorkspace": true });
+        let mut shortened = outside.clone();
+        shortened["shortened"] = json!(true);
+        for (files, whole) in [
+            (
+                json!({ "files": [inside], "moreFilesInside": 2 }),
+                [true, false],
+            ),
+            (json!({ "files": [outside, inside] }), [false, true]),
+            (json!({ "files": [shortened] }), [false, false]),
+            (
+                json!({ "files": [outside], "moreFilesOutside": 1 }),
+                [false, false],
+            ),
+            (json!({ "files": [] }), [false, false]),
+        ] {
+            let shown = pending_payload(
+                FILE_APPROVAL,
+                &json!(1),
+                &json!({}),
+                Some(&changes),
+                Some(files.clone()),
+            );
+            let presentation = &shown["presentation"];
+            assert_eq!(presentation["files"], files["files"]);
+            assert_eq!(
+                ["whole", "wholeWithFiles"].map(|flag| presentation.get(flag).is_some()),
+                whole,
+                "{files}"
             );
         }
     }

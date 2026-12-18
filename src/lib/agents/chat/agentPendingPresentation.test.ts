@@ -43,6 +43,12 @@ describe("agent pending-request presentation", () => {
 		const none = { outside: [], inside: [], moreOutside: 0, moreInside: 0 };
 		expect(files({})).toBeUndefined();
 		expect(files({ files: [] })).toEqual(none);
+		// A backend that predates the list: nobody can tell the files.
+		const old = parsePendingPermissionPresentation({
+			presentation: { whole: true },
+			providerRequest: { method: "item/fileChange/requestApproval" },
+		});
+		expect(old).toEqual({ files: none });
 		expect(
 			files({
 				files: [
@@ -51,19 +57,28 @@ describe("agent pending-request presentation", () => {
 						target: "/etc/a",
 						change: "add",
 						outsideWorkspace: true,
-						shortened: true,
 					},
-					{ path: "/w/b", change: "rewrite", movedTo: "/w/c" },
+					{
+						path: "/w/b",
+						change: "rewrite",
+						movedTo: "/w/c",
+						movedToTarget: "/w/d",
+					},
 					{ path: " " },
 				],
 				moreFilesOutside: 2,
 				moreFilesInside: "7",
 			}),
 		).toEqual({
-			outside: [
-				{ path: "/w/link", target: "/etc/a", change: "add", shortened: true },
+			outside: [{ path: "/w/link", target: "/etc/a", change: "add" }],
+			inside: [
+				{
+					path: "/w/b",
+					change: "update",
+					movedTo: "/w/c",
+					movedToTarget: "/w/d",
+				},
 			],
-			inside: [{ path: "/w/b", change: "update", movedTo: "/w/c" }],
 			// One without a path is one nobody could place.
 			moreOutside: 3,
 			moreInside: 0,
@@ -78,6 +93,7 @@ describe("agent pending-request presentation", () => {
 			allowScope: "turn",
 		});
 		expect(parse({ whole: "yes", allowScope: "session" })).toEqual({});
+		expect(parse({ files: [], wholeWithFiles: true }).whole).toBe(true);
 		expect(parse({})).toEqual({});
 	});
 

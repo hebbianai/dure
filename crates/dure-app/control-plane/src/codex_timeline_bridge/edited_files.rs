@@ -2,6 +2,8 @@
 //! (#2569). Codex's question carries neither a path nor a reason; the edit it
 //! is about, which Codex reports just before it, has the paths.
 
+use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use dure_provider_hooks::native_approval::draws_as_nothing;
@@ -48,16 +50,14 @@ pub(super) fn edited_files(changes: &Value) -> Vec<EditedFile> {
 }
 
 /// What a card says of an edit's files, as fields of its `presentation`:
-/// `files`, those outside `folders` first, and how many more there are of
-/// each. `folders` are the workspace and what else the turn may write to. A
-/// file whose place cannot be told counts as outside.
-pub(super) fn files_presentation(files: &[EditedFile], folders: &[PathBuf]) -> Value {
-    let workspace = folders.first().map_or(Path::new("/"), PathBuf::as_path);
-    let real_folders: Vec<_> = folders
-        .iter()
-        .filter_map(|folder| folder.canonicalize().ok())
-        .collect();
-    let is_inside = |place: &Path| real_folders.iter().any(|folder| place.starts_with(folder));
+/// `files`, those outside `workspace` first, and how many more there are of
+/// each. A file whose place cannot be told counts as outside.
+pub(super) fn files_presentation(files: &[EditedFile], workspace: &Path) -> Value {
+    let real_workspace = workspace.canonicalize().ok();
+    let is_outside = |place: &Option<Place>| match (place, &real_workspace) {
+        (Some(place), Some(workspace)) => !place.path.starts_with(workspace),
+        _ => true,
+    };
     let (mut outside, mut inside) = (Vec::new(), Vec::new());
     let mut unnamed = 0;
     for file in files {
@@ -65,14 +65,6 @@ pub(super) fn files_presentation(files: &[EditedFile], folders: &[PathBuf]) -> V
             unnamed += 1;
             continue;
         };
-        let mut shown = serde_json::Map::new();
-        let mut shortened = false;
-        let mut show = |field: &str, path: &str| {
-            let (text, cut) = shown_path(path);
-            shortened |= cut;
-            shown.insert(field.into(), json!(text));
-        };
-        show("path", path);
         let (name, moved_to) = match change {
             FileChange::Add => ("add", None),
             FileChange::Update { moved_to } => ("update", moved_to.as_deref()),
@@ -80,27 +72,32 @@ pub(super) fn files_presentation(files: &[EditedFile], folders: &[PathBuf]) -> V
         };
         // Deleting a link deletes the link; any other change goes through it.
         let place = real_place(&workspace.join(path), *change != FileChange::Delete);
-        let mut is_outside = !place.as_deref().is_some_and(is_inside);
-        // A link that leads out of the workspace: the path alone looks inside.
-        if is_outside
-            && let Some(place) = &place
-            && folders
-                .iter()
-                .any(|folder| Path::new(path).starts_with(folder))
-        {
-            show("target", &place.to_string_lossy());
-        }
+        let new_place = moved_to.map(|path| real_place(&workspace.join(path), true));
+        let leaves = is_outside(&place) || new_place.as_ref().is_some_and(is_outside);
+        let mut shown = serde_json::Map::from_iter([("change".to_owned(), json!(name))]);
+        let mut shortened = false;
+        let mut show = |field: &str, path: &str| {
+            let (text, cut) = shown_path(path);
+            shortened |= cut;
+            shown.insert(field.into(), json!(text));
+        };
+        show("path", path);
         if let Some(moved_to) = moved_to {
             show("movedTo", moved_to);
-            is_outside |= !real_place(&workspace.join(moved_to), true)
-                .as_deref()
-                .is_some_and(is_inside);
         }
-        shown.insert("change".into(), json!(name));
+        // Where a link leads: the path alone does not say it.
+        for (field, place) in [
+            ("target", place.as_ref()),
+            ("movedToTarget", new_place.as_ref().and_then(Option::as_ref)),
+        ] {
+            if let Some(place) = place.filter(|place| leaves && place.through_link) {
+                show(field, &place.path.to_string_lossy());
+            }
+        }
         if shortened {
             shown.insert("shortened".into(), json!(true));
         }
-        if is_outside {
+        if leaves {
             shown.insert("outsideWorkspace".into(), json!(true));
             outside.push(Value::Object(shown));
         } else {
@@ -125,52 +122,110 @@ pub(super) fn files_presentation(files: &[EditedFile], folders: &[PathBuf]) -> V
     presentation
 }
 
-/// Where `path` really is: the links on the way to it are followed, also one
-/// whose target is not there yet, and, with `follow_last`, the path itself.
-/// `None` when that cannot be told.
-fn real_place(path: &Path, follow_last: bool) -> Option<PathBuf> {
-    let mut existing = without_dots(path);
-    let mut missing = Vec::new();
-    if !follow_last {
-        missing.push(existing.file_name()?.to_owned());
-        existing.pop();
-    }
-    let mut links = 0;
-    loop {
-        if let Ok(real) = existing.canonicalize() {
-            return Some(
-                missing
-                    .iter()
-                    .rev()
-                    .fold(real, |place, name| place.join(name)),
-            );
-        }
-        if let Ok(target) = existing.read_link() {
-            links += 1;
-            if links > MAX_LINKS {
-                return None;
-            }
-            existing = without_dots(&existing.parent()?.join(target));
-            continue;
-        }
-        missing.push(existing.file_name()?.to_owned());
-        existing.pop();
-    }
+/// Whether `presentation` places every file in the workspace.
+pub(super) fn stays_inside(presentation: &Value) -> bool {
+    presentation.get("moreFilesOutside").is_none()
+        && presentation
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| {
+                !files.is_empty()
+                    && files
+                        .iter()
+                        .all(|file| file.get("outsideWorkspace").is_none())
+            })
 }
 
-/// `path` without `.` and `..`, read as Codex reads a patch's paths.
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
+/// Whether `presentation` names every file outside the workspace, whole.
+pub(super) fn names_all_outside(presentation: &Value) -> bool {
+    presentation.get("moreFilesOutside").is_none()
+        && presentation
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| {
+                !files.is_empty()
+                    && files.iter().all(|file| {
+                        file.get("outsideWorkspace").is_none() || file.get("shortened").is_none()
+                    })
+            })
+}
+
+/// Where a path really is.
+struct Place {
+    path: PathBuf,
+    through_link: bool,
+}
+
+/// Where `path` really is: each link on the way is followed as the system
+/// follows it, also one whose target is not there yet, and, with
+/// `follow_last`, the path itself. `None` when that cannot be told.
+fn real_place(path: &Path, follow_last: bool) -> Option<Place> {
+    let mut real = PathBuf::new();
+    let mut links = 0;
+    // What is left to walk, the next part last.
+    let mut left: Vec<OsString> = Vec::new();
+    let walk = |left: &mut Vec<OsString>, path: &Path| {
+        left.extend(
+            path.components()
+                .rev()
+                .map(|part| part.as_os_str().to_owned()),
+        );
+    };
+    walk(&mut left, path);
+    while let Some(part) = left.pop() {
+        match Path::new(&part).components().next()? {
+            Component::CurDir => continue,
             Component::ParentDir => {
-                plain.pop();
+                real.pop();
+                continue;
             }
-            part => plain.push(part),
+            Component::Prefix(_) | Component::RootDir => {
+                real.push(&part);
+                continue;
+            }
+            Component::Normal(_) => {}
+        }
+        let next = real.join(&part);
+        match next.symlink_metadata() {
+            Ok(found) if found.is_symlink() && (follow_last || !left.is_empty()) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return None;
+                }
+                // An absolute target starts over from the root.
+                walk(&mut left, &next.read_link().ok()?);
+            }
+            Ok(_) => real = next,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // From here on nothing is there, so nothing leads elsewhere.
+                // The folder that is there has one spelling, whatever case
+                // the path has.
+                let mut place = real.canonicalize().ok()?;
+                place.push(&part);
+                while let Some(part) = left.pop() {
+                    match Path::new(&part).components().next()? {
+                        Component::CurDir => {}
+                        Component::Normal(name) => place.push(name),
+                        _ => return None,
+                    }
+                }
+                return Some(Place {
+                    path: place,
+                    through_link: links > 0,
+                });
+            }
+            Err(_) => return None,
         }
     }
-    plain
+    let place = if follow_last {
+        real.canonicalize().ok()?
+    } else {
+        real.parent()?.canonicalize().ok()?.join(real.file_name()?)
+    };
+    Some(Place {
+        path: place,
+        through_link: links > 0,
+    })
 }
 
 /// `path` as a card shows it, and whether it had to be shortened. A character
@@ -210,32 +265,47 @@ fn shown_path(path: &str) -> (String, bool) {
 mod tests {
     use super::*;
 
-    fn presented(changes: Value, folders: &[PathBuf]) -> Value {
-        files_presentation(&edited_files(&changes), folders)
+    fn presented(changes: Value, workspace: &Path) -> Value {
+        files_presentation(&edited_files(&changes), workspace)
     }
 
     fn added(path: impl AsRef<Path>) -> Value {
         json!({ "path": path.as_ref(), "kind": { "type": "add" }, "diff": "+1" })
     }
 
-    #[test]
-    fn names_what_happens_to_each_file_and_lists_those_outside_first() {
+    fn moved(path: impl AsRef<Path>, to: impl AsRef<Path>) -> Value {
+        json!({
+            "path": path.as_ref(),
+            "kind": { "type": "update", "move_path": to.as_ref() },
+            "diff": "",
+        })
+    }
+
+    /// A workspace and a folder beside it whose name starts the same.
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let (workspace, outside) = (root.join("workspace"), root.join("workspace-notes"));
+        let real = root.path().canonicalize().unwrap();
+        let (workspace, outside) = (real.join("workspace"), real.join("workspace-notes"));
         for folder in [&workspace, &outside] {
             std::fs::create_dir(folder).unwrap();
         }
+        (root, workspace, outside)
+    }
+
+    #[test]
+    fn names_what_happens_to_each_file_and_lists_those_outside_first() {
+        let (_root, workspace, outside) = folders();
+        let shown = presented(
+            json!([
+                added(workspace.join("new/a.txt")),
+                { "path": workspace.join("b.txt"), "kind": { "type": "update", "move_path": null }, "diff": "" },
+                { "path": outside.join("c.txt"), "kind": { "type": "delete" }, "diff": "" },
+                moved(workspace.join("d.txt"), outside.join("d.txt")),
+            ]),
+            &workspace,
+        );
         assert_eq!(
-            presented(
-                json!([
-                    added(workspace.join("new/a.txt")),
-                    { "path": workspace.join("b.txt"), "kind": { "type": "update", "move_path": null }, "diff": "" },
-                    { "path": outside.join("c.txt"), "kind": { "type": "delete" }, "diff": "" },
-                    { "path": workspace.join("d.txt"), "kind": { "type": "update", "move_path": outside.join("d.txt") }, "diff": "" },
-                ]),
-                std::slice::from_ref(&workspace)
-            ),
+            shown,
             json!({ "files": [
                 { "path": outside.join("c.txt"), "change": "delete", "outsideWorkspace": true },
                 {
@@ -246,33 +316,36 @@ mod tests {
                 { "path": workspace.join("b.txt"), "change": "update" },
             ]})
         );
-        // A folder that the turn may write to besides the workspace.
-        assert_eq!(
-            presented(
-                json!([added(outside.join("e.txt"))]),
-                &[workspace, outside.clone()]
-            ),
-            json!({ "files": [{ "path": outside.join("e.txt"), "change": "add" }] })
-        );
+        assert!(!stays_inside(&shown) && names_all_outside(&shown));
     }
 
     #[cfg(unix)]
     #[test]
-    fn follows_links_out_of_the_workspace() {
+    fn follows_links_out_of_the_workspace_and_says_where_they_lead() {
         use std::os::unix::fs::symlink;
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path().canonicalize().unwrap();
-        let (workspace, outside) = (root.join("workspace"), root.join("outside"));
-        for folder in [&workspace, &outside] {
-            std::fs::create_dir(folder).unwrap();
+        let (_root, workspace, outside) = folders();
+        std::fs::create_dir_all(workspace.join("deep/er")).unwrap();
+        std::fs::create_dir(outside.join("dir")).unwrap();
+        for (target, link) in [
+            (outside.to_str().unwrap(), "link"),
+            ("../workspace-notes/not-there-yet", "dangling"),
+            ("round", "round"),
+            // What `..` leaves depends on where the link before it led.
+            (outside.join("dir").to_str().unwrap(), "to-dir"),
+            ("to-dir/../new.txt", "beside-dir"),
+            ("../../../workspace-notes/b.txt", "deep/er/up"),
+            ("deep/er", "down"),
+            ("to-dir/not-there/../../x.txt", "unknown"),
+        ] {
+            symlink(target, workspace.join(link)).unwrap();
         }
-        symlink(&outside, workspace.join("link")).unwrap();
-        symlink("../outside/not-there-yet", workspace.join("dangling")).unwrap();
-        symlink("round", workspace.join("round")).unwrap();
         for (path, target) in [
             ("link/a.txt", Some(outside.join("a.txt"))),
             ("dangling", Some(outside.join("not-there-yet"))),
+            ("beside-dir", Some(outside.join("new.txt"))),
+            ("down/up", Some(outside.join("b.txt"))),
             ("round", None),
+            ("unknown", None),
         ] {
             let path = workspace.join(path);
             let mut file = json!({ "path": path, "change": "add", "outsideWorkspace": true });
@@ -280,65 +353,82 @@ mod tests {
                 file["target"] = json!(target);
             }
             assert_eq!(
-                presented(json!([added(&path)]), std::slice::from_ref(&workspace)),
+                presented(json!([added(&path)]), &workspace),
                 json!({ "files": [file] })
             );
         }
+        // A link outside, and a move through a link, say it too.
+        symlink(outside.join("dir"), outside.join("other")).unwrap();
+        let shown = presented(
+            json!([
+                added(outside.join("other/a.txt")),
+                moved(workspace.join("in.txt"), workspace.join("link/moved.txt")),
+            ]),
+            &workspace,
+        );
+        assert_eq!(
+            shown["files"][0]["target"],
+            json!(outside.join("dir/a.txt"))
+        );
+        assert_eq!(shown["files"][1].get("target"), None);
+        assert_eq!(
+            shown["files"][1]["movedToTarget"],
+            json!(outside.join("moved.txt"))
+        );
         // Deleting the link leaves what it leads to.
         let link = workspace.join("link");
         assert_eq!(
             presented(
                 json!([{ "path": link, "kind": { "type": "delete" }, "diff": "" }]),
-                std::slice::from_ref(&workspace)
+                &workspace
             ),
             json!({ "files": [{ "path": link, "change": "delete" }] })
         );
-        // The workspace itself may be named through a link.
-        let named = root.join("named");
+        // The workspace itself may be named through a link, and so may a file
+        // that stays in it.
+        let named = outside.join("named");
         symlink(&workspace, &named).unwrap();
+        let shown = presented(json!([added(named.join("down/a.txt"))]), &named);
         assert_eq!(
-            presented(
-                json!([added(named.join("a.txt"))]),
-                std::slice::from_ref(&named)
-            ),
-            json!({ "files": [{ "path": named.join("a.txt"), "change": "add" }] })
+            shown,
+            json!({ "files": [{ "path": named.join("down/a.txt"), "change": "add" }] })
         );
+        assert!(stays_inside(&shown));
     }
 
     #[test]
     fn a_file_whose_place_cannot_be_told_is_outside() {
         let gone = tempfile::tempdir().unwrap().path().to_path_buf();
         assert_eq!(
-            presented(
-                json!([added(gone.join("a.txt"))]),
-                std::slice::from_ref(&gone)
-            )["files"][0]["outsideWorkspace"],
+            presented(json!([added(gone.join("a.txt"))]), &gone)["files"][0]["outsideWorkspace"],
             true
         );
-        let workspace = tempfile::tempdir().unwrap();
-        let workspace = [workspace.path().to_path_buf()];
+        let (_root, workspace, _outside) = folders();
         assert_eq!(
             presented(json!([added("../a.txt")]), &workspace)["files"][0]["outsideWorkspace"],
             true
         );
-        // One that Codex does not name is counted, and as outside.
+        // A file is no folder, so nobody can say where this would be.
+        std::fs::write(workspace.join("file"), "").unwrap();
         assert_eq!(
-            presented(json!([{ "diff": "" }, { "path": "" }]), &workspace),
-            json!({ "files": [], "moreFilesOutside": 2 })
+            presented(json!([added(workspace.join("file/a.txt"))]), &workspace)["files"][0]["outsideWorkspace"],
+            true
         );
+        // One that Codex does not name is counted, and as outside.
+        let shown = presented(json!([{ "diff": "" }, { "path": "" }]), &workspace);
+        assert_eq!(shown, json!({ "files": [], "moreFilesOutside": 2 }));
+        assert!(!stays_inside(&shown) && !names_all_outside(&shown));
+        let none = presented(json!([]), &workspace);
+        assert!(!stays_inside(&none) && !names_all_outside(&none));
     }
 
     #[test]
     fn counts_what_it_does_not_list() {
-        let workspace = tempfile::tempdir().unwrap();
-        let workspace = workspace.path().canonicalize().unwrap();
+        let (_root, workspace, _outside) = folders();
         let files = |inside: usize, outside: usize| {
             let names = (0..inside).map(|name| workspace.join(name.to_string()));
             let others = (0..outside).map(|name| Path::new("/elsewhere").join(name.to_string()));
-            presented(
-                names.chain(others).map(added).collect(),
-                std::slice::from_ref(&workspace),
-            )
+            presented(names.chain(others).map(added).collect(), &workspace)
         };
         let shown = files(30, 5);
         assert_eq!(shown["files"].as_array().unwrap().len(), MAX_LISTED_FILES);

@@ -1,5 +1,8 @@
 use super::*;
 
+/// How long a question waits for the places of the files it is about.
+const PLACE_FILES_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl<S> CodexTimelineBridge<S>
 where
     S: AgentTimelineStore + 'static,
@@ -116,15 +119,16 @@ where
         };
         let files = match files {
             Some(files) => {
-                let folders = self.writable_folders.clone();
-                // It reads where links lead.
+                let workspace = self.workspace.clone();
+                // It reads where links lead, which a disk that does not answer
+                // must not keep from asking.
                 let presentation =
-                    tokio::task::spawn_blocking(move || files_presentation(&files, &folders));
-                Some(
-                    presentation
-                        .await
-                        .unwrap_or_else(|_| json!({ "files": [] })),
-                )
+                    tokio::task::spawn_blocking(move || files_presentation(&files, &workspace));
+                let presentation = timeout(PLACE_FILES_TIMEOUT, presentation).await;
+                Some(match presentation {
+                    Ok(Ok(presentation)) => presentation,
+                    _ => json!({ "files": [] }),
+                })
             }
             None => None,
         };

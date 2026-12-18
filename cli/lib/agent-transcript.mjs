@@ -1,4 +1,4 @@
-import { presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
+import { permissionFilesText, presentPendingAnswer } from "./contracts/agent-pending-presentation.mjs";
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
@@ -165,7 +165,7 @@ function transcriptEntry(row, epoch) {
       const presentation = presentPendingAnswer(request, body.answer);
       const files = presentation.permission?.files;
       const text = [presentation.decision, presentation.permission?.title, presentation.permission?.description,
-        files && [...files.outside, ...files.inside].map(({ path }) => path).join("\n"),
+        files && permissionFilesText(files),
         ...presentation.questions.map(({ question, answer }) => `${question}\n${answer ?? "[hidden]"}`),
       ].filter(Boolean).join("\n\n");
       return { ...base, kind: "pending_answer", text };
