@@ -1,50 +1,53 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TextShimmer } from "@/components/ui/text-shimmer";
-import { shimmerPosition } from "@/lib/ui/textShimmer";
 
-const reducedMotion = (matches: boolean) =>
-	vi.stubGlobal("matchMedia", () => ({ matches }));
-const position = (element: Element) =>
-	(element as HTMLElement).style.backgroundPosition;
+const css = readFileSync("src/index.css", "utf8");
 
-beforeEach(() => {
-	vi.useFakeTimers();
-	reducedMotion(false);
-});
+/** Every property the named keyframes move. */
+function animatedProperties(name: string): string[] {
+	const body = css.match(
+		new RegExp(`@keyframes ${name} \\{((?:[^{}]|\\{[^{}]*\\})*)\\}`),
+	)?.[1];
+	if (body === undefined) throw new Error(`no @keyframes ${name}`);
+	return [
+		...new Set(
+			[...body.matchAll(/([a-z-]+)\s*:/g)].map(([, property]) => property ?? ""),
+		),
+	];
+}
+
 afterEach(() => {
 	cleanup();
-	vi.unstubAllGlobals();
-	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
 describe("TextShimmer", () => {
-	it("moves the light in 24 steps of 100 ms and starts over", () => {
-		expect(shimmerPosition(0)).toBe("130% 0");
-		expect(shimmerPosition(99)).toBe("130% 0");
-		expect(shimmerPosition(1_200)).toBe("50% 0");
-		expect(Number.parseFloat(shimmerPosition(2_399))).toBeCloseTo(-23.33);
-		expect(shimmerPosition(2_400)).toBe("130% 0");
+	it("says its text once, to a reader and to assistive technology", () => {
+		render(
+			<TextShimmer role="status" className="truncate">
+				Working
+			</TextShimmer>,
+		);
+		const line = screen.getByRole("status");
+		expect(line.textContent).toBe("Working");
+		expect(line.className).toBe("chat-shimmer truncate");
 
-		const { getByText } = render(<TextShimmer>Working</TextShimmer>);
-		act(() => vi.advanceTimersByTime(1_200));
-		expect(position(getByText("Working"))).toBe("50% 0px");
+		// The light is a copy that only draws the text.
+		const light = line.querySelector(".chat-shimmer-light");
+		expect(light?.getAttribute("aria-hidden")).toBe("true");
+		expect(light?.firstElementChild?.getAttribute("data-text")).toBe("Working");
 	});
 
-	it("needs one timer for any number of texts, and none once they are gone", () => {
-		const { rerender, unmount } = render(
-			<>
-				<TextShimmer>One</TextShimmer>
-				<TextShimmer>Two</TextShimmer>
-			</>,
-		);
-		expect(vi.getTimerCount()).toBe(1);
-		rerender(<TextShimmer>One</TextShimmer>);
-		expect(vi.getTimerCount()).toBe(1);
-		unmount();
-		expect(vi.getTimerCount()).toBe(0);
+	it("keeps the light on the text it shows when the text changes", () => {
+		const { container, rerender } = render(<TextShimmer>Read a.ts</TextShimmer>);
+		const light = container.querySelector(".chat-shimmer-light");
+		rerender(<TextShimmer>Read b.ts</TextShimmer>);
+		// The same element, so the sweep goes on instead of starting over.
+		expect(container.querySelector(".chat-shimmer-light")).toBe(light);
+		expect(light?.firstElementChild?.getAttribute("data-text")).toBe("Read b.ts");
 	});
 
 	it("leaves plain text behind when the work ends", () => {
@@ -53,37 +56,21 @@ describe("TextShimmer", () => {
 				Ran 3 commands
 			</TextShimmer>
 		);
-		const { getByText, rerender } = render(text(true));
-		act(() => vi.advanceTimersByTime(500));
+		const { container, rerender } = render(text(true));
 		rerender(text(false));
-		const element = getByText("Ran 3 commands");
-		expect(element.className).toBe("truncate");
-		expect(position(element)).toBe("");
-		expect(vi.getTimerCount()).toBe(0);
+		expect(container.innerHTML).toBe(
+			'<span class="truncate">Ran 3 commands</span>',
+		);
 	});
 
-	it("rests where nobody sees it: a hidden Space, a hidden window, reduced motion", () => {
-		const { getByText } = render(
-			<>
-				<div role="tabpanel" aria-hidden="true">
-					<TextShimmer>Elsewhere</TextShimmer>
-				</div>
-				<TextShimmer>Here</TextShimmer>
-			</>,
-		);
-		act(() => vi.advanceTimersByTime(600));
-		expect(position(getByText("Elsewhere"))).toBe("");
-		expect(position(getByText("Here"))).toBe("90% 0px");
+	// An animation of anything else needs the main thread, and then wakes every
+	// status dot of the window each time it moves (#1599).
+	it("moves by transform alone, without a timer", () => {
+		expect(animatedProperties("chat-shimmer-window")).toEqual(["transform"]);
+		expect(animatedProperties("chat-shimmer-copy")).toEqual(["transform"]);
 
-		const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-		act(() => vi.advanceTimersByTime(600));
-		expect(position(getByText("Here"))).toBe("90% 0px");
-		hidden.mockRestore();
-		reducedMotion(true);
-		act(() => vi.advanceTimersByTime(600));
-		expect(position(getByText("Here"))).toBe("90% 0px");
-		reducedMotion(false);
-		act(() => vi.advanceTimersByTime(600));
-		expect(position(getByText("Here"))).toBe("130% 0px");
+		vi.useFakeTimers();
+		render(<TextShimmer>Working</TextShimmer>);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });
