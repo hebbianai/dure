@@ -58,7 +58,9 @@ async fn publish(service: &PhoneHubService, screen: &Attachment, sidebar: Sideba
 
 async fn device(service: &PhoneHubService, operation_name: &str, device_id: &Value) -> Value {
     let body = json!({ "schemaVersion": 1, "deviceId": device_id });
-    operation(service, operation_name, body).await
+    let answer = operation(service, operation_name, body).await;
+    service.kept_boxes().await.unwrap().flush();
+    answer
 }
 
 async fn draw(service: &PhoneHubService) -> Value {
@@ -231,6 +233,24 @@ async fn a_broken_home_is_left_without_how_servers_are_reached() {
     }
 }
 
+/// Turning the hub off is kept also where its home broke since it was last
+/// read: once that is put right, the hub is still off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_turned_off_as_its_home_broke_stays_off() {
+    let dure_home = tempfile::tempdir().unwrap();
+    let service = hosting(dure_home.path()).await;
+    turn_on(&service, &relay()).await;
+    let key = dure_home.path().join("phone-hub/hub-certificate-key.der");
+    let away = dure_home.path().join("key");
+    std::fs::rename(&key, &away).unwrap();
+    off(&service).await.unwrap();
+    std::fs::rename(&away, &key).unwrap();
+    let status = operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    assert_eq!(status["home"], "hosted");
+    assert_eq!(status["relay"]["running"], false);
+    service.shutdown().await;
+}
+
 /// It is there for a phone alone. It goes with the last one, from memory too,
 /// while the sidebar and the hub itself stay, and nothing the app publishes
 /// after that is kept.
@@ -288,6 +308,7 @@ async fn it_goes_with_the_last_code_nobody_redeemed() {
         .expect("hosting")
         .codes = forgotten;
     service.follow(&Weak::new(), true, false).await.unwrap();
+    service.kept_boxes().await.unwrap().flush();
     assert!(!file(dure_home.path()).exists());
     service.shutdown().await;
 }
@@ -308,11 +329,13 @@ async fn the_last_phone_goes_though_the_file_stays() {
     std::fs::remove_dir(&stuck).unwrap();
     std::fs::write(&stuck, "gate.invalid").unwrap();
     operation(&service, STATUS, json!({ "schemaVersion": 1 })).await;
+    service.kept_boxes().await.unwrap().flush();
     assert!(!stuck.exists(), "a later request deletes it");
     service.shutdown().await;
 
     std::fs::write(&stuck, "gate.invalid").unwrap();
     let next = hosting(dure_home.path()).await;
+    next.kept_boxes().await.unwrap().flush();
     assert!(!stuck.exists(), "the next start deletes it");
     next.shutdown().await;
 }
@@ -339,7 +362,9 @@ async fn a_full_hosts_own_hub_keeps_none() {
     });
     crate::private_record::write(&file(dure_home.path()), &good).unwrap();
     let next = hosting(dure_home.path()).await;
-    assert!(next.kept_boxes().await.unwrap().boxes().is_empty());
+    let boxes = next.kept_boxes().await.unwrap();
+    boxes.flush();
+    assert!(boxes.boxes().is_empty());
     assert!(!file(dure_home.path()).exists());
     next.shutdown().await;
 }

@@ -9,21 +9,28 @@
 //! - each sidebar the screen publishes replaces it whole, in memory at once
 //!   and in the file right after, so a box that is gone or that moved is not
 //!   reached by what was told before;
-//! - once it is off ([`Switch::Off`]) memory is clear, the file is deleted, and
-//!   nothing is kept until it is on again. A file that could not be deleted is
-//!   never read: it is deleted first, however late;
+//! - once it is off ([`Switch::Off`]) memory is clear at once, the file is
+//!   deleted right after, and nothing is kept until it is on again;
 //! - starting over deletes the file before the broken home is set aside, where
 //!   nothing would.
+//!
+//! # What the file may say
+//!
+//! A change makes the file [`Saved::Stale`] until the disk follows: what it says
+//! is not to be gone by any more. A stale file is never read, only replaced or
+//! deleted, again and again until that works. The next host can't know that a
+//! file is stale, so one that can't be deleted is emptied. Only a file that can
+//! be neither, such as one somebody locked, can be read by it.
 //!
 //! A backend from before this file knows nothing of it. One that hosts in
 //! between leaves it as it was, until the screen publishes to this one again.
 //!
 //! # Who waits on the disk
 //!
-//! What publishes never does: the screen link calls it under its own lock. A
-//! thread of its own writes the file. It and whoever deletes the file hold one
-//! lock over each change, so no write that is under way brings back what was
-//! deleted.
+//! Neither what publishes, which the screen link calls under its own lock, nor
+//! the hub as phones come and go. They say what should be, and a thread of its
+//! own makes the disk follow. Only turning the hub off and starting over wait,
+//! since they answer for what is on the disk.
 
 use crate::{ControlPlaneError, private_record};
 use dure_phone_hub::box_access::BoxAccess;
@@ -61,9 +68,20 @@ struct ReadFile {
 pub(super) enum Switch {
     On,
     Off,
-    /// The home can't be read, so neither is known. Nothing is taken, and the
-    /// file stays as it is until the home can be read again.
+    /// The home can't be read, so neither is known. Nothing is taken, and a
+    /// file that is not stale waits until the home can be read again.
     Unknown,
+}
+
+/// What the file says, as far as this hub knows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Saved {
+    /// What the last host kept. It is read once this is on.
+    Unread,
+    /// What is in memory. There is no file where that is nothing.
+    Current,
+    /// What is not to be gone by any more.
+    Stale,
 }
 
 pub(super) struct KeptBoxes {
@@ -73,31 +91,55 @@ pub(super) struct KeptBoxes {
 
 struct Record {
     directory: PathBuf,
-    /// Held over every change of the file. Taken before `state`.
+    /// Held by whoever makes the disk follow `state`, and taken before it.
     disk: Mutex<()>,
+    /// Never held while anything waits on the disk.
     state: Mutex<State>,
-    /// The writer has something to do.
     wake: Condvar,
 }
 
 struct State {
     switch: Switch,
-    /// Whether the disk is as `switch` wants it: read once it is on, and
-    /// deleted once it is off.
-    settled: bool,
+    /// Nothing unless it is on.
     boxes: Vec<BoxAccess>,
-    /// Whether the screen told `boxes` since it is on.
-    told: bool,
-    /// Whether the file says what `boxes` does.
-    written: bool,
-    /// Whether the file says what must not be gone by any more, and could not
-    /// be deleted. Nothing reads it until it is.
-    owed: bool,
-    /// `boxes` waits for the writer.
-    pending: bool,
+    saved: Saved,
+    /// Whether the file says more than this version could read of it, so that
+    /// the next sidebar replaces it even where it tells the same.
+    more: bool,
+    /// Counts what was said, so whoever worked on the disk sees that something
+    /// else was said meanwhile.
+    change: u64,
+    /// The writer has something to do.
+    awake: bool,
     closed: bool,
     /// Whether a failure was said since the last thing that worked.
     said: bool,
+}
+
+impl State {
+    fn turn(&mut self, switch: Switch) {
+        if self.switch == switch {
+            return;
+        }
+        self.saved = match (switch, self.saved) {
+            (Switch::Off, _) => Saved::Stale,
+            // What it says is as good as what is in memory, and is read again.
+            (Switch::Unknown, Saved::Current) => Saved::Unread,
+            (_, saved) => saved,
+        };
+        self.switch = switch;
+        self.boxes.clear();
+        self.more = false;
+        self.change += 1;
+    }
+
+    /// Whether the disk is not as it should be.
+    fn owes_the_disk(&self) -> bool {
+        !matches!(
+            (self.switch, self.saved),
+            (_, Saved::Current) | (Switch::Unknown, Saved::Unread)
+        )
+    }
 }
 
 impl KeptBoxes {
@@ -109,12 +151,11 @@ impl KeptBoxes {
             disk: Mutex::default(),
             state: Mutex::new(State {
                 switch: Switch::Unknown,
-                settled: true,
                 boxes: Vec::new(),
-                told: false,
-                written: false,
-                owed: false,
-                pending: false,
+                saved: Saved::Unread,
+                more: false,
+                change: 0,
+                awake: false,
                 closed: false,
                 said: false,
             }),
@@ -124,10 +165,10 @@ impl KeptBoxes {
             .name("phone-hub-kept-boxes".to_string())
             .spawn({
                 let record = Arc::clone(&record);
-                move || record.write_as_told()
+                move || record.run()
             })
             .inspect_err(|error| {
-                eprintln!("[phone-hub] Could not start writing how servers are reached: {error}");
+                eprintln!("[phone-hub] Could not start keeping how servers are reached: {error}");
             })
             .ok();
         Self {
@@ -136,17 +177,23 @@ impl KeptBoxes {
         }
     }
 
-    /// It is `switch` from now on. Off fails while the file can't be deleted,
-    /// and tries again each time it is said.
-    pub(super) fn follow(&self, switch: Switch) -> Result<(), ControlPlaneError> {
-        self.record.follow(switch)
+    /// It is `switch` now. Memory follows at once and the disk right after.
+    /// Saying the same again tries again what did not work.
+    pub(super) fn tend(&self, switch: Switch) {
+        let mut state = self.record.state();
+        if state.closed {
+            return;
+        }
+        state.turn(switch);
+        if state.owes_the_disk() {
+            self.record.wake_writer(&mut state);
+        }
     }
 
-    /// [`Self::follow`], for a caller that has nobody to tell of a failure.
-    pub(super) fn follow_or_say(&self, switch: Switch) {
-        if let Err(error) = self.follow(switch) {
-            self.record.say("delete", &error);
-        }
+    /// [`Self::tend`], once the disk followed too, or why it could not.
+    pub(super) fn follow(&self, switch: Switch) -> Result<(), ControlPlaneError> {
+        self.record.state().turn(switch);
+        self.record.settle()
     }
 
     /// Off, before the broken home is set aside. Its folder is opened to its
@@ -161,8 +208,11 @@ impl KeptBoxes {
             }
             left => return left,
         };
-        let directory = &self.record.directory;
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o700)).map_err(|_| refused)?;
+        if !self.record.has_home()? {
+            return Err(refused);
+        }
+        let opened = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(&self.record.directory, opened).map_err(|_| refused)?;
         self.follow(Switch::Off)
     }
 
@@ -170,21 +220,27 @@ impl KeptBoxes {
     /// `boxes`: they are all there is from now on.
     pub(super) fn publish(&self, boxes: Vec<BoxAccess>) {
         let mut state = self.record.state();
-        let known = state.boxes == boxes && (state.written || state.pending);
+        let known = state.boxes == boxes && state.saved == Saved::Current && !state.more;
         if state.switch != Switch::On || state.closed || known {
             return;
         }
         state.boxes = boxes;
-        state.told = true;
-        state.written = false;
-        state.pending = true;
-        self.record.wake.notify_one();
+        state.saved = Saved::Stale;
+        state.more = false;
+        state.change += 1;
+        self.record.wake_writer(&mut state);
     }
 
-    /// Write what is pending and stop. Before the host lock goes.
+    /// Make the disk follow a last time and stop. Before the host lock goes:
+    /// nothing here touches the disk after that.
     pub(super) fn close(&self) {
-        self.record.state().closed = true;
-        self.record.wake.notify_one();
+        {
+            let mut state = self.record.state();
+            if std::mem::replace(&mut state.closed, true) {
+                return;
+            }
+            self.record.wake_writer(&mut state);
+        }
         let writer = self
             .writer
             .lock()
@@ -193,8 +249,8 @@ impl KeptBoxes {
         if let Some(writer) = writer {
             let _ = writer.join();
         }
-        // What no thread wrote.
-        self.record.write_pending();
+        // What no thread did, and once more what did not work.
+        self.record.settle_or_say();
     }
 
     #[cfg(test)]
@@ -202,10 +258,10 @@ impl KeptBoxes {
         self.record.state().boxes.clone()
     }
 
-    /// Until the file is as it was last told.
+    /// Until the disk followed what was said so far, where it can.
     #[cfg(test)]
     pub(super) fn flush(&self) {
-        self.record.write_pending();
+        let _ = self.record.settle();
     }
 }
 
@@ -220,133 +276,82 @@ impl Record {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn disk(&self) -> MutexGuard<'_, ()> {
-        self.disk.lock().unwrap_or_else(PoisonError::into_inner)
+    fn wake_writer(&self, state: &mut State) {
+        state.awake = true;
+        self.wake.notify_one();
     }
 
-    /// Say `error` once, until something works again.
-    fn say(&self, what: &str, error: &ControlPlaneError) {
-        if !std::mem::replace(&mut self.state().said, true) {
-            eprintln!("[phone-hub] Could not {what} how servers are reached: {error}");
-        }
-    }
-
-    fn follow(&self, switch: Switch) -> Result<(), ControlPlaneError> {
-        {
-            let state = self.state();
-            if state.switch == switch && state.settled {
-                return Ok(());
-            }
-        }
-        let _disk = self.disk();
-        {
-            let mut state = self.state();
-            if state.switch != switch || switch != Switch::On {
-                state.boxes.clear();
-                state.told = false;
-                state.written = false;
-                state.pending = false;
-            }
-            state.switch = switch;
-            state.settled = false;
-        }
-        match switch {
-            Switch::Unknown => {}
-            Switch::Off => self.delete()?,
-            Switch::On => self.load(),
-        }
-        let mut state = self.state();
-        state.settled |= switch != Switch::On;
-        state.said &= !state.settled;
-        Ok(())
-    }
-
-    /// Take what the host before this one kept, unless the screen told it since.
-    /// A file that could not be read for now is read the next time; one that is
-    /// not good is replaced by what the screen tells next.
-    fn load(&self) {
-        // Let go of before deleting, which takes it.
-        let owed = self.state().owed;
-        if owed && let Err(error) = self.delete() {
-            self.say("delete", &error);
-            return;
-        }
-        // What a crash left of a file being written says where a server was.
-        let swept = self.sweep();
-        let kept = read(&self.directory.join(FILE));
-        let mut state = self.state();
-        let mut said = swept.err();
-        match kept {
-            Ok((boxes, whole)) => {
-                state.settled = said.is_none();
-                if !state.told {
-                    state.boxes = boxes;
-                    state.written = whole;
-                }
-            }
-            Err(error) => {
-                state.settled = said.is_none() && !matches!(error, ControlPlaneError::Io(_));
-                said = Some(error);
-            }
-        }
-        drop(state);
-        if let Some(error) = said {
-            self.say("read", &error);
-        }
-    }
-
-    /// The writer: each change the screen told, until this closes.
-    fn write_as_told(&self) {
+    /// The writer, until this closes.
+    fn run(&self) {
         loop {
             {
                 let mut state = self.state();
-                while !state.pending && !state.closed {
+                while !state.awake {
                     state = self
                         .wake
                         .wait(state)
                         .unwrap_or_else(PoisonError::into_inner);
                 }
-                if !state.pending {
+                if state.closed {
                     return;
                 }
+                state.awake = false;
             }
-            self.write_pending();
+            self.settle_or_say();
         }
     }
 
-    fn write_pending(&self) {
-        let _disk = self.disk();
-        let boxes = {
+    /// [`Self::settle`], saying a failure once until something works again.
+    fn settle_or_say(&self) {
+        if let Err(error) = self.settle() {
+            self.say(&error);
+        }
+    }
+
+    fn say(&self, error: &ControlPlaneError) {
+        let said = std::mem::replace(&mut self.state().said, true);
+        if !said {
+            eprintln!("[phone-hub] Could not keep how servers are reached as it is now: {error}");
+        }
+    }
+
+    /// Make the disk follow what was said, also what is said meanwhile.
+    fn settle(&self) -> Result<(), ControlPlaneError> {
+        let _disk = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let (switch, saved, boxes, change) = {
+                let state = self.state();
+                if !state.owes_the_disk() {
+                    return Ok(());
+                }
+                let boxes = state.boxes.clone();
+                (state.switch, state.saved, boxes, state.change)
+            };
+            let read = if switch == Switch::On && saved == Saved::Unread {
+                Some(self.load()?)
+            } else if boxes.is_empty() {
+                self.delete()?;
+                None
+            } else {
+                self.write(&boxes)?;
+                None
+            };
             let mut state = self.state();
-            if !std::mem::take(&mut state.pending) {
-                return;
+            if state.change != change {
+                continue;
             }
-            state.boxes.clone()
-        };
-        let kept = if boxes.is_empty() {
-            self.delete()
-        } else {
-            write(&self.directory.join(FILE), &boxes)
-        };
-        match kept {
-            Ok(()) => {
-                let mut state = self.state();
-                state.written = !state.pending;
-                state.owed = false;
-                state.said = false;
-            }
-            Err(error) => {
-                self.say("keep", &error);
-                // The file says what was true before. The next host must not go
-                // by that, so it finds none. The next sidebar tries again.
-                let _ = self.delete();
+            state.saved = Saved::Current;
+            state.said = false;
+            if let Some((boxes, whole)) = read {
+                state.boxes = boxes;
+                state.more = !whole;
             }
         }
     }
 
     /// Whether there is a folder here for this hub to keep anything in. A file,
-    /// a link to another hub's home and another user's folder hold nothing of
-    /// this one's.
+    /// a link to another hub's home and another user's folder are not this
+    /// hub's to read or to change.
     fn has_home(&self) -> Result<bool, ControlPlaneError> {
         match fs::symlink_metadata(&self.directory) {
             // SAFETY: geteuid has no preconditions.
@@ -356,40 +361,79 @@ impl Record {
         }
     }
 
+    fn require_home(&self) -> Result<(), ControlPlaneError> {
+        if self.has_home()? {
+            return Ok(());
+        }
+        Err(ControlPlaneError::Invalid(
+            "the phone hub's home is not a folder of its own",
+        ))
+    }
+
+    /// What the last host kept, and whether that is all the file says. One that
+    /// is not good counts as nothing, and the next sidebar replaces it. Fails
+    /// for one that can't be read for now.
+    fn load(&self) -> Result<(Vec<BoxAccess>, bool), ControlPlaneError> {
+        self.require_home()?;
+        // What a crash left of a file being written says where a server was.
+        if let Err(error) = self.sweep() {
+            self.say(&error);
+        }
+        match read(&self.directory.join(FILE)) {
+            // A link is none of this hub's, as a file others can read is.
+            Err(ControlPlaneError::Io(error)) if error.raw_os_error() != Some(libc::ELOOP) => {
+                Err(error.into())
+            }
+            Err(error) => {
+                self.say(&error);
+                Ok((Vec::new(), false))
+            }
+            read => read,
+        }
+    }
+
+    fn write(&self, boxes: &[BoxAccess]) -> Result<(), ControlPlaneError> {
+        self.require_home()?;
+        let file = KeptFile {
+            box_access_version: VERSION,
+            boxes,
+        };
+        private_record::write(&self.directory.join(FILE), &file).inspect_err(|_| {
+            // What it says is stale, and the next host can't know that.
+            let _ = self.delete();
+        })
+    }
+
     /// Delete the file, and what a crash left of one being written. One that
-    /// can't be deleted is owed, and emptied where that can be done: the next
-    /// host does not know that it is owed.
+    /// can't be deleted is emptied where that can be done.
     fn delete(&self) -> Result<(), ControlPlaneError> {
         if !self.has_home()? {
-            self.state().owed = false;
             return Ok(());
         }
         let file = self.directory.join(FILE);
         let deleted = match fs::remove_file(&file) {
-            Ok(()) => fs::File::open(&self.directory).and_then(|home| home.sync_all()),
+            Ok(()) => {
+                // It is gone for everybody now, whether or not this works.
+                let _ = fs::File::open(&self.directory).and_then(|home| home.sync_all());
+                Ok(())
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => {
                 let _ = empty(&file);
                 Err(error)
             }
         };
-        self.state().owed = deleted.is_err();
         let swept = self.sweep();
         deleted?;
         swept
     }
 
     fn sweep(&self) -> Result<(), ControlPlaneError> {
-        if !self.has_home()? {
-            return Ok(());
-        }
         let mut swept = Ok(());
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(TEMPORARY_PREFIX)
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with(TEMPORARY_PREFIX)
                 && let Err(error) = fs::remove_file(entry.path())
             {
                 swept = Err(error.into());
@@ -411,13 +455,13 @@ fn read(path: &Path) -> Result<(Vec<BoxAccess>, bool), ControlPlaneError> {
     if file.box_access_version != VERSION {
         return Err(ControlPlaneError::Invalid("the record has another version"));
     }
-    let said = file.boxes.len();
+    let told = file.boxes.len();
     let boxes: Vec<BoxAccess> = file
         .boxes
         .into_iter()
         .filter_map(|one| serde_json::from_value(one).ok())
         .collect();
-    let whole = boxes.len() == said;
+    let whole = boxes.len() == told;
     Ok((boxes, whole))
 }
 
@@ -429,16 +473,6 @@ fn empty(path: &Path) -> io::Result<()> {
         .open(path)?;
     file.set_len(0)?;
     file.sync_all()
-}
-
-fn write(path: &Path, boxes: &[BoxAccess]) -> Result<(), ControlPlaneError> {
-    private_record::write(
-        path,
-        &KeptFile {
-            box_access_version: VERSION,
-            boxes,
-        },
-    )
 }
 
 #[cfg(test)]

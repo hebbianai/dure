@@ -229,6 +229,35 @@ fn another_hubs_file_is_not_deleted_through_a_link() {
     assert!(home.file().exists());
 }
 
+/// Nor is it read or written through one, also where the home becomes a link
+/// while this hub is on.
+#[test]
+fn another_hubs_file_is_not_changed_through_a_link() {
+    let (mine, theirs) = (Home::new(), Home::new());
+    theirs.on().publish(vec![key("gate", "theirs.example")]);
+    let boxes = mine.on();
+    fs::remove_dir(mine.directory()).unwrap();
+    symlink(theirs.directory(), mine.directory()).unwrap();
+
+    boxes.publish(vec![key("gate", "mine.example")]);
+    boxes.flush();
+    assert!(
+        theirs.text().contains("theirs.example"),
+        "{}",
+        theirs.text()
+    );
+    drop(boxes);
+    let next = KeptBoxes::new(&mine.directory());
+    assert!(next.follow(Switch::On).is_err());
+    assert!(next.boxes().is_empty());
+    let _ = next.leave_home();
+    assert!(
+        theirs.text().contains("theirs.example"),
+        "{}",
+        theirs.text()
+    );
+}
+
 /// What is said of a file that can't be read carries nothing it holds.
 #[test]
 fn an_error_says_nothing_the_file_holds() {
@@ -243,26 +272,28 @@ fn an_error_says_nothing_the_file_holds() {
     assert!(!said.contains("gate"), "{said}");
 }
 
-/// Publishing waits for nobody: the screen link calls it under its own lock,
-/// and a slow disk would hold every phone's question.
+/// Neither publishing nor the hub's own pace waits for the disk: the screen
+/// link calls the one under its own lock, and a slow disk would hold every
+/// phone's question. Memory follows at once all the same.
 #[test]
-fn publishing_does_not_wait_on_the_disk() {
+fn nothing_but_the_writer_waits_on_the_disk() {
     let home = Home::new();
     let boxes = home.on();
-    let disk = boxes.record.disk();
+    let disk = boxes.record.disk.lock().unwrap();
     let (told, hears) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {
             boxes.publish(vec![key("gate", "gate.example")]);
-            told.send(()).unwrap();
+            let published = boxes.boxes();
+            boxes.tend(Switch::Off);
+            told.send((published, boxes.boxes())).unwrap();
         });
         let heard = hears.recv_timeout(std::time::Duration::from_secs(10));
         drop(disk);
-        heard.expect("it waited for the disk");
+        let (published, off) = heard.expect("it waited for the disk");
+        assert_eq!(published, [key("gate", "gate.example")]);
+        assert!(off.is_empty());
     });
-    assert_eq!(boxes.boxes(), [key("gate", "gate.example")]);
-    boxes.flush();
-    assert!(home.text().contains("gate.example"));
 }
 
 /// What waits to be written when it is turned off is never written.
@@ -270,21 +301,20 @@ fn publishing_does_not_wait_on_the_disk() {
 fn a_late_write_brings_nothing_back() {
     let home = Home::new();
     let boxes = home.on();
-    let disk = boxes.record.disk();
     boxes.publish(vec![key("gate", "gate.example")]);
-    std::thread::scope(|scope| {
-        let off = scope.spawn(|| boxes.follow(Switch::Off));
-        // Both the writer and the switch wait for the disk now, or will.
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        drop(disk);
-        off.join().unwrap().unwrap();
-    });
+    boxes.flush();
+    let disk = boxes.record.disk.lock().unwrap();
+    boxes.publish(vec![key("gate", "late.example")]);
+    boxes.tend(Switch::Off);
+    boxes.publish(vec![key("gate", "later.example")]);
+    drop(disk);
     boxes.flush();
     assert!(boxes.boxes().is_empty());
     assert!(!home.file().exists());
 }
 
-/// What was told last before the host stops is what the next one reads.
+/// What was told last before the host stops is what the next one reads, and
+/// nothing is written after that.
 #[test]
 fn closing_writes_what_is_pending() {
     let home = Home::new();
@@ -293,9 +323,34 @@ fn closing_writes_what_is_pending() {
         boxes.publish(vec![key("gate", &format!("round-{round}.example"))]);
     }
     boxes.close();
-    assert_eq!(home.on().boxes(), [key("gate", "round-49.example")]);
     boxes.publish(vec![key("gate", "late.example")]);
-    assert!(!home.text().contains("late"), "{}", home.text());
+    boxes.tend(Switch::Off);
+    drop(boxes);
+    assert_eq!(home.on().boxes(), [key("gate", "round-49.example")]);
+}
+
+/// A writer thread that could not start does nothing: closing does it all.
+#[test]
+fn closing_does_what_no_writer_did() {
+    let home = Home::new();
+    let mut boxes = home.on();
+    // As if it never began: this one has ended.
+    boxes.record.state().closed = true;
+    boxes.record.state().awake = true;
+    boxes.record.wake.notify_one();
+    boxes
+        .writer
+        .get_mut()
+        .unwrap()
+        .take()
+        .unwrap()
+        .join()
+        .unwrap();
+    boxes.record.state().closed = false;
+
+    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.close();
+    assert_eq!(home.on().boxes(), [key("gate", "gate.example")]);
 }
 
 /// Run `run` while neither the file nor its folder can be written, so the file
@@ -319,9 +374,9 @@ fn a_file_that_had_to_go_is_never_read_again() {
     boxes.flush();
     held(&home, || {
         assert!(boxes.follow(Switch::Off).is_err());
-        boxes.follow(Switch::On).unwrap();
+        assert!(boxes.follow(Switch::On).is_err());
         assert!(boxes.boxes().is_empty(), "it was read");
-        boxes.follow(Switch::On).unwrap();
+        assert!(boxes.follow(Switch::On).is_err());
         assert!(boxes.boxes().is_empty(), "it was read the next time");
     });
     assert!(home.text().contains("gate.example"), "it stayed until now");
@@ -400,4 +455,155 @@ fn a_home_is_left_whatever_became_of_it() {
     fs::write(home.directory(), "").unwrap();
     KeptBoxes::new(&home.directory()).leave_home().unwrap();
     assert!(home.directory().is_file());
+}
+
+/// A change the disk had not followed when the home broke is not undone by
+/// what the file said before it.
+#[test]
+fn a_home_that_breaks_before_a_change_is_written_brings_nothing_back() {
+    for restarts in [false, true] {
+        let home = Home::new();
+        let mut boxes = home.on();
+        boxes.publish(vec![key("gate", "old.example")]);
+        boxes.flush();
+        let disk = boxes.record.disk.lock().unwrap();
+        boxes.publish(vec![key("gate", "new.example")]);
+        boxes.tend(Switch::Unknown);
+        drop(disk);
+        if restarts {
+            boxes.close();
+            boxes = home.on();
+        } else {
+            boxes.follow(Switch::On).unwrap();
+        }
+        assert!(boxes.boxes().is_empty(), "restarts: {restarts}");
+    }
+}
+
+/// What could not be written is written as soon as it can be: at the hub's own
+/// pace, and at the latest when this host stops.
+#[test]
+fn a_failed_write_is_tried_again() {
+    let mode = |home: &Home, mode| {
+        fs::set_permissions(home.directory(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for stops in [false, true] {
+        let home = Home::new();
+        let boxes = home.on();
+        boxes.publish(vec![key("gate", "old.example")]);
+        boxes.flush();
+        mode(&home, 0o500);
+        boxes.publish(vec![key("gate", "new.example")]);
+        boxes.flush();
+        assert!(!home.text().contains("old.example"), "{}", home.text());
+        mode(&home, 0o700);
+        if stops {
+            drop(boxes);
+        } else {
+            boxes.tend(Switch::On);
+            boxes.flush();
+        }
+        assert!(home.text().contains("new.example"), "{}", home.text());
+    }
+}
+
+/// A file that had to go while nothing could be learned of the home is not
+/// read once it can be.
+#[test]
+fn a_home_out_of_reach_keeps_nothing_that_had_to_go() {
+    let home = Home::new();
+    let boxes = home.on();
+    boxes.publish(vec![key("gate", "gate.example")]);
+    boxes.flush();
+    let mode = |mode| {
+        fs::set_permissions(home.root.path(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    let off = boxes.follow(Switch::Off);
+    boxes.tend(Switch::Unknown);
+    mode(0o700);
+    assert!(off.is_err());
+    boxes.follow(Switch::On).unwrap();
+    assert!(boxes.boxes().is_empty());
+    assert!(!home.file().exists());
+}
+
+/// Whatever is said, in whatever order, and whether or not the disk follows:
+/// memory holds what was told last since it is on, or nothing, and never
+/// anything older. The walk is the same each time.
+#[test]
+fn nothing_old_ever_comes_back() {
+    let home = Home::new();
+    let mode = |path: &Path, mode| {
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    };
+    let hold = |held: bool| {
+        mode(&home.file(), if held { 0o400 } else { 0o600 });
+        mode(&home.directory(), if held { 0o500 } else { 0o700 });
+    };
+    let mut boxes = home.on();
+    let (mut on, mut held) = (true, false);
+    // What may be held: the last told, until it is turned off.
+    let mut last: Vec<BoxAccess> = Vec::new();
+    let mut walk = 0x2485_u32;
+    for step in 0..1_500_u32 {
+        walk = walk.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let what = (walk >> 24) % 10;
+        match what {
+            0..=2 => {
+                let told = vec![key("gate", &format!("step-{step}.example"))];
+                if on {
+                    last.clone_from(&told);
+                }
+                boxes.publish(told);
+            }
+            3 => {
+                if on {
+                    last.clear();
+                }
+                boxes.publish(Vec::new());
+            }
+            4 => {
+                boxes.tend(Switch::Off);
+                last.clear();
+                on = false;
+            }
+            5 => {
+                boxes.tend(Switch::Unknown);
+                on = false;
+            }
+            6 | 7 => {
+                boxes.tend(Switch::On);
+                on = true;
+            }
+            8 => {
+                held = !held;
+                // Not while the writer is at it: it is the disk that fails.
+                let _disk = boxes.record.disk.lock().unwrap();
+                hold(held);
+            }
+            _ => {
+                // The next host. One that can't change the file either way is
+                // the known limit.
+                hold(false);
+                held = false;
+                boxes.close();
+                boxes = KeptBoxes::new(&home.directory());
+                on = false;
+            }
+        }
+        if walk & 0x100 == 0 {
+            boxes.flush();
+        }
+        let now = boxes.boxes();
+        assert!(
+            now.is_empty() || (on && now == last),
+            "step {step} ({what}): {now:?} is not the last told"
+        );
+        if on && !held {
+            boxes.flush();
+            let (kept, _) = read(&home.file()).unwrap();
+            assert_eq!(kept, boxes.boxes(), "step {step} ({what})");
+        }
+    }
 }

@@ -356,7 +356,6 @@ struct Hosting {
     /// The organizations whose stores failed to judge a member's hello, for
     /// as long as this hosting lasts.
     team_faults: Arc<dure_phone_hub::team_gate::TeamFaults>,
-    lock: HostLock,
     state: HomeState,
     /// The identities Start over set aside in this home.
     retired: Vec<String>,
@@ -383,6 +382,9 @@ struct Hosting {
     wanted_until: Option<Instant>,
     /// The service this hub answers for.
     backend: Weak<ServiceState>,
+    /// Last, so that it goes last: whatever above still writes to the home does
+    /// so before another process may host it.
+    lock: HostLock,
 }
 
 impl Hosting {
@@ -400,7 +402,7 @@ impl Hosting {
     /// code. Phones come and go without the hub being asked, so this is looked
     /// at again after every request and at the backend's own pace.
     fn tend_boxes(&self) {
-        self.boxes.follow_or_say(self.boxes_switch());
+        self.boxes.tend(self.boxes_switch());
     }
 
     fn boxes_switch(&self) -> Switch {
@@ -744,9 +746,12 @@ impl PhoneHubService {
                 if hosting.is_host() {
                     return Err(BackendDispatchError::from(NO_SWITCH));
                 }
-                // As it is now: one put right since it was last read is off
-                // only once its record says so.
-                hosting.read(&self.home);
+                // One put right since it was last read is off only once its
+                // record says so. One that was good is gone by as it was: it
+                // may have broken since, and its record still has to.
+                if matches!(hosting.state, HomeState::Broken(_)) {
+                    hosting.read(&self.home);
+                }
                 hosting.stop_link().await;
                 // Without a record there is no relay to forget. A copy has
                 // none, and only turning the hub on may make it a home.
@@ -1348,12 +1353,10 @@ impl PhoneHubService {
         let own_home = matches!(&hosting.state, HomeState::Hosted(identity) if !identity.copied);
         let alerts = Arc::clone(&hosting.alerts);
         let _ = tokio::task::spawn_blocking(move || alerts.close(own_home)).await;
-        let (kept, boxes) = (Arc::clone(&hosting.kept), Arc::clone(&hosting.boxes));
-        let _ = tokio::task::spawn_blocking(move || {
-            kept.close();
-            boxes.close();
-        })
-        .await;
+        let kept = Arc::clone(&hosting.kept);
+        let _ = tokio::task::spawn_blocking(move || kept.close()).await;
+        let boxes = Arc::clone(&hosting.boxes);
+        let _ = tokio::task::spawn_blocking(move || boxes.close()).await;
         self.switch
             .keep_stopped(&hosting.lock, &mut hosting.unsaved);
         drop(hosting.lock);
