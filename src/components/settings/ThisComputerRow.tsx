@@ -63,8 +63,12 @@ export function ThisComputerRow() {
 						)}
 						<span
 							aria-live="polite"
-							className={cn(view.line === "end.failed" && "text-destructive")}
+							className={cn(
+								view.underWay && "flex items-center gap-2",
+								view.line === "end.failed" && "text-destructive",
+							)}
 						>
+							{view.underWay && <DureLoader decorative />}
 							{text(view.line, {
 								older,
 								app,
@@ -88,23 +92,14 @@ export function ThisComputerRow() {
 							{t("common.details")}
 						</Button>
 					)}
-					{view.underWay ? (
+					{view.endable && (
 						<Button
 							size="sm"
 							variant="outline"
-							className="pointer-events-none"
-							aria-busy
-							aria-disabled
+							onClick={() => setConfirming(view.endable)}
 						>
-							<DureLoader decorative />
-							{text(view.line === "end.starting" ? "starting" : "busy")}
+							{text("action")}
 						</Button>
-					) : (
-						view.endable && (
-							<Button size="sm" onClick={() => setConfirming(view.endable)}>
-								{text("action")}
-							</Button>
-						)
 					)}
 				</span>
 			</SettingRow>

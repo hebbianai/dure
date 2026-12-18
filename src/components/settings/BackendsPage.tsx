@@ -4,6 +4,7 @@ import { LINGERING_FIX_COMMAND } from "../../../cli/lib/host-lingering.mjs";
 import { BackendLaunchFeatures } from "@/components/settings/BackendLaunchFeatures";
 import {
 	BackendMessages,
+	type ClientLinkConsentsRead,
 	useClientLinkConsents,
 } from "@/components/settings/BackendMessages";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
@@ -42,6 +43,7 @@ import {
 	MINIMUM_BACKEND_RELEASE,
 } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import {
 	type PublicDocsSection,
 	publicDocsSectionUrl,
@@ -68,7 +70,17 @@ import type { SshHostConfig } from "@/types";
  * app's own from taking over (#1995). */
 export function BackendsPage({ onClose }: { onClose: () => void }) {
 	const { rows, backends, settled, appVersion } = useBackendsPageState();
-	const { read, reload } = useClientLinkConsents();
+	const consents = useClientLinkConsents();
+	const { reload } = consents;
+	// While an older backend is in this computer's way, nothing here can read
+	// what its own backend holds. Its row says why; the others don't repeat it.
+	const inTheWay = usePreviousBackendStore(
+		({ shown }) => shown.backend !== null,
+	);
+	const read: ClientLinkConsentsRead =
+		inTheWay && consents.read.kind === "unreadable"
+			? { kind: "reading" }
+			: consents.read;
 	const [settingUp, setSettingUp] = useState<{
 		readonly host: SshHostConfig;
 		readonly profileId: string;

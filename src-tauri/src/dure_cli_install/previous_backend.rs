@@ -222,43 +222,67 @@ impl PreviousBackend {
         }
     }
 
-    /// Ends the older backend's process `process`, unless an end is under way.
-    /// `end` runs the CLI and says each stage.
+    /// Ends the older backend's process, unless an end is under way. `end` runs
+    /// the CLI, says each stage, and answers what `after_end` does.
     async fn end(
         &self,
         backend: ManagedBackendCoordinatorHandle,
-        end: impl FnOnce(&dyn Fn(End)) -> Result<EndReport, String> + Send + 'static,
+        end: impl FnOnce(&dyn Fn(End)) -> (Option<End>, Option<OlderBackend>) + Send + 'static,
     ) {
         if !self.update(Tracked::asked_to_end) {
             return;
         }
         let telling = self.clone();
-        let report = tauri::async_runtime::spawn_blocking(move || {
+        let (next, found) = tauri::async_runtime::spawn_blocking(move || {
             end(&|stage| telling.update(|tracked| tracked.shown.end = Some(stage)))
         })
         .await
-        .unwrap_or_else(|error| Err(error.to_string()));
-        let next = match &report {
-            Ok(report) => report.next(),
-            Err(error) => {
-                eprintln!("[previous-backend] ending it failed: {error}");
-                Some(End::Failed)
-            }
-        };
-        if !next.is_some_and(End::runs) {
-            self.update(|tracked| tracked.shown.end = next);
-            self.look(None).await;
-            return;
-        }
-        // The activation finishes the replacement, at once rather than after
-        // its usual pause.
+        .unwrap_or_else(|error| {
+            eprintln!("[previous-backend] ending it failed: {error}");
+            (Some(End::Failed), None)
+        });
         self.update(|tracked| {
             tracked.shown.end = next;
-            tracked.last_attempt = backend.retry_now();
+            if found.is_some() {
+                tracked.shown.backend = found;
+            }
+            if next.is_some_and(End::runs) {
+                // The activation finishes the replacement, at once rather
+                // than after its usual pause.
+                tracked.last_attempt = backend.retry_now();
+            }
         });
         // One already under way may have made the backend ready before that.
         if backend.is_ready() {
             self.backend_ready();
+        }
+    }
+}
+
+/// What to say after an end, and, unless it is under way still, what is in
+/// the way now: both are told at once, so a process that took the place of
+/// the one that was shown is never taken for it.
+fn after_end(
+    report: Result<EndReport, String>,
+    look: impl FnOnce() -> Result<Option<OlderBackend>, String>,
+) -> (Option<End>, Option<OlderBackend>) {
+    let next = match report {
+        Ok(report) => report.next(),
+        Err(error) => {
+            eprintln!("[previous-backend] ending it failed: {error}");
+            Some(End::Failed)
+        }
+    };
+    if next.is_some_and(End::runs) {
+        return (next, None);
+    }
+    match look() {
+        // It is gone after all.
+        Ok(None) => (Some(End::Starting), None),
+        Ok(found) => (next, found),
+        Err(error) => {
+            eprintln!("[previous-backend] could not be read: {error}");
+            (next, None)
         }
     }
 }
@@ -295,10 +319,9 @@ pub(crate) async fn dure_previous_backend_end(
     tauri::async_runtime::spawn(async move {
         previous
             .end(backend, move |on_stage| {
-                run_end(
-                    &command(&["end-previous", "--process", &process])?,
-                    on_stage,
-                )
+                let report = command(&["end-previous", "--process", &process])
+                    .and_then(|command| run_end(&command, on_stage));
+                after_end(report, read_older_backend)
             })
             .await;
     });

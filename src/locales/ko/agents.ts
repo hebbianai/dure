@@ -119,6 +119,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.startCurrent": "{app} 시작",
 	"agents.nativeChat.error.startingCurrent": "{app} 시작하는 중…",
 	"agents.nativeChat.error.startCurrentFailed": "{app} 백엔드를 시작하지 못했습니다.",
+	"agents.nativeChat.error.currentStarted": "이제 Dure {app} 백엔드가 실행 중입니다. 메시지를 다시 보내세요.",
 	"agents.nativeChat.error.showBackends": "백엔드 보기",
 	"agents.nativeChat.reason.request": "위 요청에 답하면 계속됩니다.",
 	"agents.nativeChat.approval.title": "{tool} 사용을 허용할까요?",

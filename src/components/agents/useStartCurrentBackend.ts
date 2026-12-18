@@ -9,48 +9,65 @@ import {
 	usePreviousBackendStore,
 } from "@/lib/platform/previousBackend";
 
-/** Starting this app's own backend, release `app`, in place of the older one
- * this computer runs (#1995), as a person asks for it where a send failed on
- * that one. */
-export function useStartCurrentBackend(
-	app: string | undefined,
-	onStarted: () => void,
-) {
-	const [state, setState] = useState<{
-		readonly starting: boolean;
-		/** Why the last try could not take over, as the CLI says it. */
-		readonly refusal?: string;
-	}>({ starting: false });
+type Start =
+	| { readonly phase: "idle" }
+	| { readonly phase: "starting" | "started"; readonly app: string }
+	| {
+			readonly phase: "refused";
+			readonly app: string;
+			/** Why it could not take over, as the CLI says it. */
+			readonly refusal: string;
+	  };
+
+/** Starting this app's own backend in place of the older one this computer
+ * runs (#1995), as a person asks for it where a send failed on that one.
+ * `offered` is the release that can be started; once one is, it stays the one
+ * spoken of, whatever is read of the backend meanwhile. */
+export function useStartCurrentBackend(offered: string | undefined) {
+	const [state, setState] = useState<Start>({ phase: "idle" });
 	// An older backend that hung in its way: Settings says what to do.
 	const inTheWay = usePreviousBackendStore(({ shown }) =>
 		previousBackendRuns(shown),
 	);
+	const app = state.phase === "idle" ? offered : state.app;
 	const start = async () => {
-		setState({ starting: true });
+		if (!app || state.phase === "starting") return;
+		setState({ phase: "starting", app });
 		try {
 			await startCurrentBackend();
-			setState({ starting: false });
-			onStarted();
+			setState({ phase: "started", app });
 		} catch (error) {
-			setState({ starting: false, refusal: errorMessage(error) });
+			setState({ phase: "refused", app, refusal: errorMessage(error) });
 		}
 		recheckBackends();
 	};
-	const failure: ActionErrorPresentation | undefined =
-		app && state.refusal !== undefined
+	const notice: ActionErrorPresentation | undefined =
+		state.phase === "started"
 			? {
-					message: t("agents.nativeChat.error.startCurrentFailed", { app }),
-					cause: inTheWay
-						? `${t("settings.backends.previous.heading")}.`
-						: state.refusal,
+					message: t("agents.nativeChat.error.currentStarted", {
+						app: state.app,
+					}),
 				}
-			: undefined;
+			: state.phase === "refused"
+				? {
+						message: t("agents.nativeChat.error.startCurrentFailed", {
+							app: state.app,
+						}),
+						cause: inTheWay
+							? `${t("settings.backends.previous.heading")}.`
+							: state.refusal,
+					}
+				: undefined;
 	return {
-		starting: state.starting,
-		failure,
+		/** The release still to start; undefined where none is, or it runs. */
+		app: state.phase === "started" ? undefined : app,
+		starting: state.phase === "starting",
+		started: state.phase === "started",
+		/** What the start came to, in place of the failure it followed. */
+		notice,
 		inTheWay,
 		start: () => void start(),
-		/** Another send is under way: what the last try said is over. */
-		reset: () => setState({ starting: false }),
+		/** Another send is under way: what the last start said is over. */
+		reset: () => setState({ phase: "idle" }),
 	};
 }

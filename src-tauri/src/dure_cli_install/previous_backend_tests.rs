@@ -126,6 +126,69 @@ fn an_end_says_each_stage_and_how_it_went() {
     assert!(ran("", 2).1.is_err());
 }
 
+fn reported(outcome: EndOutcome, reason: Option<&str>) -> Result<EndReport, String> {
+    Ok(EndReport {
+        outcome,
+        reason: reason.map(Into::into),
+    })
+}
+
+/// How an end went is said together with what is there now.
+#[tokio::test]
+async fn an_end_that_found_another_process_says_so_and_shows_that_one() {
+    let other = OlderBackend {
+        process_id: Some(7),
+        process: Some("macos-proc-unique-v3:7:1765670400:1".into()),
+        ..hung()
+    };
+    let (tell, told) = mpsc::channel();
+    let previous = PreviousBackend::default();
+    previous.update(|tracked| tracked.found(Some(hung()), Some(1)));
+    assert!(previous
+        .0
+        .tell
+        .set(Box::new(move |shown: &ShownPreviousBackend| {
+            tell.send(shown.clone()).unwrap()
+        }))
+        .is_ok());
+    let there = other.clone();
+    previous
+        .end(
+            ManagedBackendCoordinatorHandle::starting_for_test(),
+            move |_: &dyn Fn(End)| {
+                after_end(reported(EndOutcome::Refused, Some("changed")), || {
+                    Ok(Some(there))
+                })
+            },
+        )
+        .await;
+    assert_eq!(
+        told.try_iter().collect::<Vec<_>>(),
+        [
+            shown(Some(hung()), Some(End::Asking)),
+            shown(Some(other), Some(End::Changed)),
+        ]
+    );
+}
+
+#[test]
+fn one_that_ended_after_all_leaves_the_new_one_to_start() {
+    for report in [
+        reported(EndOutcome::StillRunning, None),
+        reported(EndOutcome::Refused, Some("unverified")),
+        Err("the CLI gave no report".into()),
+    ] {
+        assert_eq!(after_end(report, || Ok(None)), (Some(End::Starting), None));
+    }
+    // What can't be read again changes nothing about how it went.
+    assert_eq!(
+        after_end(reported(EndOutcome::StillRunning, None), || Err(
+            "it broke".into()
+        )),
+        (Some(End::StillRunning), None)
+    );
+}
+
 #[test]
 fn only_a_process_token_reaches_the_cli() {
     assert!(valid_process(TOKEN));
@@ -207,10 +270,7 @@ async fn every_window_hears_each_stage_and_the_activation_starts_at_once() {
     let ended = |on_stage: &dyn Fn(End)| {
         on_stage(End::Asking);
         on_stage(End::Ending);
-        Ok(EndReport {
-            outcome: EndOutcome::Ended,
-            reason: None,
-        })
+        after_end(reported(EndOutcome::Ended, None), || panic!("it is gone"))
     };
     previous.end(backend.clone(), ended).await;
     assert_eq!(
@@ -244,12 +304,7 @@ async fn a_backend_that_became_ready_meanwhile_leaves_nothing_shown() {
     previous
         .end(
             ManagedBackendCoordinatorHandle::disabled(),
-            |_: &dyn Fn(End)| {
-                Ok(EndReport {
-                    outcome: EndOutcome::Refused,
-                    reason: Some("none".into()),
-                })
-            },
+            |_: &dyn Fn(End)| after_end(reported(EndOutcome::Refused, Some("none")), || Ok(None)),
         )
         .await;
     assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());

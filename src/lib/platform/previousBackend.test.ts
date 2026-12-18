@@ -84,6 +84,11 @@ describe("what this computer's row shows", () => {
 				endable: TOKEN,
 				details: true,
 			});
+		// Of another process that can't be confirmed, only that is said.
+		for (const end of ["changed", "backendStarting", "failed"] as const)
+			expect(
+				previousBackendView(shown({ state: "unverified", process: null }, end)),
+			).toMatchObject({ line: "state.unverified", endable: null });
 		expect(previousBackendView(shown({}, "stillRunning"))).toMatchObject({
 			endable: null,
 			details: true,

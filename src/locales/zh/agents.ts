@@ -119,6 +119,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.startCurrent": "启动 {app}",
 	"agents.nativeChat.error.startingCurrent": "正在启动 {app}…",
 	"agents.nativeChat.error.startCurrentFailed": "Dure 未能启动 {app}。",
+	"agents.nativeChat.error.currentStarted": "Dure {app} 现在已运行。请重新发送消息。",
 	"agents.nativeChat.error.showBackends": "查看后端",
 	"agents.nativeChat.reason.request": "回答上面的请求后即可继续。",
 	"agents.nativeChat.approval.title": "允许 {tool}？",

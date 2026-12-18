@@ -705,6 +705,10 @@ describe("Pro conversation view", () => {
 				within(alert).getByRole("button", {
 					name: t("agents.nativeChat.error.startCurrent", { app: "0.2.116" }),
 				});
+			// Until the new one runs, sending it again would fail the same way.
+			const retry = () =>
+				within(alert).queryByRole("button", { name: t("common.retry") });
+			expect(retry()).toBeNull();
 
 			// It can't take over: that is said here, in the CLI's words.
 			fireEvent.click(start());
@@ -714,16 +718,25 @@ describe("Pro conversation view", () => {
 			expect(alert.textContent).toContain(
 				"an older Dure backend is still running",
 			);
+			expect(retry()).toBeNull();
 
 			fireEvent.click(start());
 			await within(alert).findByRole("button", {
 				name: t("agents.nativeChat.error.startingCurrent", { app: "0.2.116" }),
 			});
+			expect(retry()).toBeNull();
 			await act(async () => started());
-			// The draft waits, ready to send.
-			await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+			// It says so, whatever the window still knows of the older one.
+			const running = t("agents.nativeChat.error.currentStarted", {
+				app: "0.2.116",
+			});
+			await within(alert).findByText(running);
+			act(() => useBackendCompatibilityStore.setState({ localBackend: null }));
+			expect(alert.textContent).toContain(running);
 			expect(composer().value).toBe("Are you there?");
-			expect(send().disabled).toBe(false);
+			fireEvent.click(retry() as HTMLElement);
+			await screen.findByText(t("agents.nativeChat.reason.pending"));
+			expect(screen.queryByRole("alert")).toBeNull();
 		});
 
 		it("keeps a refusal until the next send, whatever the backend answers", async () => {

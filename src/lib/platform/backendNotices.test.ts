@@ -150,7 +150,7 @@ describe("backendNotices", () => {
 			]);
 			expect(notices[0]).toMatchObject({
 				label: "Older backend running",
-				tone: "critical",
+				tone: "warning",
 				action: { settingsPage: "backends" },
 			});
 		}

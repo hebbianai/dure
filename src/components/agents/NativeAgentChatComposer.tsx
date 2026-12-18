@@ -222,10 +222,7 @@ export function NativeAgentChatComposer({
 		sendError && !sendErrorOver
 			? presentNativeAgentInputFailure(sendError, backend.older, isFullWindow())
 			: undefined;
-	const current = useStartCurrentBackend(
-		error?.startCurrent,
-		() => setSendError(undefined),
-	);
+	const current = useStartCurrentBackend(error?.startCurrent);
 	const sendable =
 		composer.kind === "ready" &&
 		!chatDraft.moving &&
@@ -437,38 +434,31 @@ export function NativeAgentChatComposer({
 					{error && (
 						<ChatAlert
 							className="mb-2 items-center"
+							tone={current.started ? "neutral" : "destructive"}
 							role="alert"
 							action={
-								error.retry && (
-									<span className="flex flex-wrap justify-end gap-1.5">
-										{error.startCurrent && (
-											<StartCurrentBackend
-												app={error.startCurrent}
-												starting={current.starting}
-												inTheWay={current.inTheWay}
-												onStart={current.start}
-											/>
-										)}
-										<Button
-											type="button"
-											size="xs"
-											variant="outline"
-											disabled={!sendable || current.starting}
-											onClick={() => void submit()}
-										>
-											{t("common.retry")}
-										</Button>
-									</span>
-								)
+								error.retry &&
+								(current.app ? (
+									<StartCurrentBackend
+										app={current.app}
+										starting={current.starting}
+										inTheWay={current.inTheWay}
+										onStart={current.start}
+									/>
+								) : (
+									<Button
+										type="button"
+										size="xs"
+										variant="outline"
+										disabled={!sendable}
+										onClick={() => void submit()}
+									>
+										{t("common.retry")}
+									</Button>
+								))
 							}
 						>
-							<ActionErrorText
-								presentation={
-									current.failure
-										? { ...current.failure, atMs: error.atMs }
-										: error
-								}
-							/>
+							<ActionErrorText presentation={current.notice ?? error} />
 						</ChatAlert>
 					)}
 				</>

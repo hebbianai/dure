@@ -103,8 +103,7 @@ describe("this computer's row", () => {
 		] as const) {
 			show({}, end);
 			expect(screen.getByText(line)).toBeTruthy();
-			expect(button("End it…")).toBeNull();
-			expect(button("Details")).toBeNull();
+			expect(screen.queryAllByRole("button")).toHaveLength(0);
 		}
 	});
 
@@ -167,14 +166,16 @@ describe("this computer's row", () => {
 	it("keeps Details where nothing is offered", () => {
 		render(<ThisComputerRow />);
 		show({ state: "unreachable", process: null });
-		expect(screen.getByText(/can't reach its socket/)).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Dure can't connect to it, so it can't tell whether it hung, and doesn't offer to end it. If it stays, restarting this computer ends it.",
+			),
+		).toBeTruthy();
 		expect(button("End it…")).toBeNull();
 		expect(button("Details")).not.toBeNull();
 		show({}, "stillRunning");
 		expect(
-			screen.getByText(
-				/still holds its lock, so 0\.2\.144 can't take over yet/,
-			),
+			screen.getByText(/hasn't ended yet, so 0\.2\.144 can't take over/),
 		).toBeTruthy();
 		expect(button("End it…")).toBeNull();
 		expect(button("Details")).not.toBeNull();

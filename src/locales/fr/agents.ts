@@ -119,6 +119,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.startCurrent": "Démarrer {app}",
 	"agents.nativeChat.error.startingCurrent": "Démarrage de {app}…",
 	"agents.nativeChat.error.startCurrentFailed": "Dure n’a pas pu démarrer {app}.",
+	"agents.nativeChat.error.currentStarted": "Dure {app} fonctionne maintenant. Renvoyez le message.",
 	"agents.nativeChat.error.showBackends": "Afficher les backends",
 	"agents.nativeChat.reason.request": "Répondez à la demande ci-dessus pour continuer.",
 	"agents.nativeChat.approval.title": "Autoriser {tool} ?",

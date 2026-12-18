@@ -52,6 +52,14 @@ type PreviousBackendLine =
 	| `end.${PreviousBackendEnd}`
 	| `state.${PreviousBackend["state"]}`;
 
+/** Said of one that can still be ended. Of anything else in the way, what it
+ * is says more than that nothing was ended. */
+const ENDED_NOTHING: ReadonlySet<PreviousBackendEnd> = new Set([
+	"changed",
+	"backendStarting",
+	"failed",
+]);
+
 export interface PreviousBackendView {
 	/** What the row says: how the end goes, else what stands in the way. */
 	readonly line: PreviousBackendLine;
@@ -73,8 +81,10 @@ export function previousBackendView({
 	if (!backend) return null;
 	const underWay = end !== null && UNDER_WAY.has(end);
 	const gone = end !== null && GONE.has(end);
+	const saysEnd =
+		end !== null && (backend.state === "hung" || !ENDED_NOTHING.has(end));
 	return {
-		line: end ? `end.${end}` : `state.${backend.state}`,
+		line: saysEnd ? `end.${end}` : `state.${backend.state}`,
 		failedCheck: backend.checks.find(({ ok }) => !ok)?.check ?? null,
 		underWay,
 		// One that was told to stop and still runs takes no second try: only

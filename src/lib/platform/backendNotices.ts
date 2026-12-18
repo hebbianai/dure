@@ -102,7 +102,7 @@ function previousBackendNotice(
 		id: "previous-backend",
 		label: t("workspace.previousBackend.label"),
 		detail: [t("workspace.previousBackend.detail")],
-		tone: "critical",
+		tone: "warning",
 		action: {
 			settingsPage: "backends",
 			hint: t("workspace.backendRelease.action"),

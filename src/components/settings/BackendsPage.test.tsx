@@ -24,6 +24,10 @@ import {
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
+import {
+	NO_PREVIOUS_BACKEND,
+	usePreviousBackendStore,
+} from "@/lib/platform/previousBackend";
 import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 import { BackendsPage } from "./BackendsPage";
@@ -523,6 +527,37 @@ describe("BackendsPage with SSH Hosts", () => {
 		await act(async () => {});
 		return view;
 	}
+
+	it("leaves what this computer's backend holds out of every row while an older one is in its way", async () => {
+		const unreadable =
+			"This app can't read what this computer's backend holds now. It tries again by itself.";
+		const { container } = await showRead([pinned()], [linked], [build]);
+		expect(container.textContent).toContain(unreadable);
+		act(() =>
+			usePreviousBackendStore.setState({
+				shown: {
+					appVersion: "0.2.117",
+					backend: {
+						state: "hung",
+						release: "0.2.110",
+						processId: 4242,
+						startedAtMs: null,
+						executable: null,
+						checks: [],
+						process: null,
+					},
+					end: null,
+				},
+			}),
+		);
+		expect(container.textContent).not.toContain(unreadable);
+		expect(container.textContent).toContain("so 0.2.117 can't take over");
+		expect(row("build")?.textContent).toContain("Up to date");
+		act(() =>
+			usePreviousBackendStore.setState({ shown: NO_PREVIOUS_BACKEND }),
+		);
+		expect(container.textContent).toContain(unreadable);
+	});
 
 	it("names each backend after its Host, then lists the Hosts without one on a quiet line", async () => {
 		await showRead([pinned()], [linked], [laptop, gpu, build]);

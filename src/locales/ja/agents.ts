@@ -119,6 +119,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.startCurrent": "{app} を起動",
 	"agents.nativeChat.error.startingCurrent": "{app} を起動しています…",
 	"agents.nativeChat.error.startCurrentFailed": "{app} を起動できませんでした。",
+	"agents.nativeChat.error.currentStarted": "Dure {app} が起動しました。メッセージをもう一度送信してください。",
 	"agents.nativeChat.error.showBackends": "バックエンドを表示",
 	"agents.nativeChat.reason.request": "上のリクエストに答えると続行します。",
 	"agents.nativeChat.approval.title": "{tool} を許可しますか？",
