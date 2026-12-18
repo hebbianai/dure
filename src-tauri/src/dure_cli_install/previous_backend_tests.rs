@@ -321,7 +321,7 @@ fn how_an_end_went_is_said_while_the_same_process_is_in_the_way() {
     for end in [End::StillRunning, End::Changed, End::Failed] {
         let mut tracked = Tracked {
             shown: shown(Some(hung()), Some(end)),
-            last_attempt: 0,
+            ..Tracked::default()
         };
         tracked.found(Some(hung()), Some(1));
         assert_eq!(tracked.shown.end, Some(end));
