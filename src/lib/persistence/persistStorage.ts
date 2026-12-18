@@ -642,7 +642,7 @@ export function createReferenceAwareLocalStorage<
 					answers.set(reader, { name, serialized, answer });
 					return answer;
 				},
-				{ failureScope, failureDomain: "read" },
+				{ failureScope, failureDomain: "read", turn: "glance" },
 			),
 		transact: async (name, mutation) => {
 			return coordinator.run(

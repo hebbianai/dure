@@ -7,6 +7,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import { durableWriteNumberKey } from "@/lib/persistence/durableWriteNumbers";
 import { createReferenceAwareLocalStorage } from "@/lib/persistence/persistStorage";
+import { subscribeDurableStoreChanged } from "@/lib/workspace/window/durableStoreBroadcast";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -38,6 +39,39 @@ it("numbers the saves of every store that names no coordinator of its own", asyn
 		store: "a-store",
 		shown: 1,
 	});
+});
+
+it("lets a frequent look wait for the save another window's notice tells of", async () => {
+	vi.stubGlobal("__TAURI_INTERNALS__", {});
+	vi.stubGlobal("navigator", {
+		locks: {
+			request: (_name: string, _options: unknown, turn: () => unknown) => turn(),
+		},
+	});
+	invoke.mockReset().mockImplementation(async (_command: string, { shown }: { shown: number }) => shown);
+	const store = createReferenceAwareLocalStorage<{ kept: boolean }>();
+	const kept = (current: { state: { kept: boolean } } | null) => current?.state.kept;
+	let notice: (payload: unknown) => void = () => {};
+	const stop = subscribeDurableStoreChanged("a-store", () => {}, {
+		emitChanged: async () => {},
+		listenChanged: async (listener) => {
+			notice = listener;
+			return () => {};
+		},
+		currentWindowLabel: () => "here",
+	}, true);
+	await Promise.resolve();
+	await store.query("a-store", kept);
+	// Its first look after it began to listen; then none without a notice.
+	expect(invoke).toHaveBeenCalledOnce();
+	await store.query("a-store", kept);
+	notice({ source: "here", store: "a-store" });
+	await store.query("a-store", kept);
+	expect(invoke).toHaveBeenCalledOnce();
+	notice({ source: "elsewhere", store: "a-store" });
+	await store.query("a-store", kept);
+	expect(invoke).toHaveBeenCalledTimes(2);
+	stop();
 });
 
 // The Windows app lists its commands apart from the other desktops. A command

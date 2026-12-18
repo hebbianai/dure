@@ -14,8 +14,9 @@ export interface DurableWriteNumberAuthority {
 	unseen(store: string): Promise<number>;
 }
 
-/** What a turn does with the stored text. */
-export type DurableTurn = "write" | "read";
+/** What a turn does with the stored text. A `glance` is a read so frequent that
+ * it asks the app only after another window's save was heard of. */
+export type DurableTurn = "write" | "read" | "glance";
 
 interface DurableWriteNumbersOptions {
 	/** `undefined` outside the app, where one page is all there is. */
@@ -74,14 +75,23 @@ export class DurableWriteNumbers {
 	 * window's own last one, which it sees at once, or one it has given up. */
 	private readonly settled = new Map<string, number>();
 	private readonly unanswered = new Set<string>();
+	/** Stores another window has saved since this one last looked. */
+	private readonly heard = new Set<string>();
 
 	constructor(private readonly options: DurableWriteNumbersOptions) {}
+
+	/** Another window said it has saved `store`. */
+	hear(store: string): void {
+		this.heard.add(store);
+	}
 
 	/** Waits for the newest write of `store`. Resolves with what a writing turn
 	 * calls once it has written, or failed to. */
 	async open(store: string, turn: DurableTurn): Promise<() => void> {
 		const authority = this.options.authority();
 		if (!authority) return () => {};
+		if (turn === "glance" && !this.heard.has(store)) return () => {};
+		this.heard.delete(store);
 		const waitMs = this.options.waitMs ?? WAIT_MS;
 		const deadline = performance.now() + waitMs;
 		const shown = this.shown(store);

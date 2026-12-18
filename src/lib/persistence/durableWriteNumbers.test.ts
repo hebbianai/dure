@@ -72,6 +72,9 @@ class SharedStorage {
 
 type State = { stats: { changes: number } };
 
+const changesOf = (current: { state: State } | null) =>
+	current?.state.stats.changes ?? 0;
+
 function windows(
 	count: number,
 	{ numbered = true, waitMs = NEVER_MS }: { numbered?: boolean; waitMs?: number } = {},
@@ -81,16 +84,14 @@ function windows(
 	const shared = new SharedStorage(4);
 	const open = () => {
 		const storage = shared.open();
-		const coordinator = new DurableWriteCoordinator(
-			lock,
-			numbered
-				? new DurableWriteNumbers({
-						authority: () => app,
-						storage: () => storage,
-						waitMs,
-					})
-				: undefined,
-		);
+		const numbers = numbered
+			? new DurableWriteNumbers({
+					authority: () => app,
+					storage: () => storage,
+					waitMs,
+				})
+			: undefined;
+		const coordinator = new DurableWriteCoordinator(lock, numbers);
 		const store = createReferenceAwareLocalStorage<State>({
 			coordinator,
 			storage,
@@ -106,6 +107,8 @@ function windows(
 						result: changes,
 					};
 				}),
+			numbers,
+			glance: () => store.query(STORE, changesOf),
 			changes: () =>
 				store.read(STORE, (current) => current?.state.stats.changes ?? 0),
 			number: () => storage.getItem(durableWriteNumberKey(STORE)),
@@ -149,6 +152,21 @@ describe("durable write numbers", () => {
 		await a?.change();
 		expect(await b?.changes()).toBe(2);
 		expect(app.writes.get(STORE)).toBe(2);
+	});
+
+	it("asks the app for a frequent look only once another window has saved", async () => {
+		const { app, windows: [a, b] } = windows(2);
+		const newest = vi.spyOn(app, "newest");
+		for (let look = 0; look < 5; look += 1) expect(await b?.glance()).toBe(0);
+		await a?.change();
+		// Not heard of yet, so this look can miss it: the notice brings another.
+		expect(await b?.glance()).toBe(0);
+		expect(newest).not.toHaveBeenCalled();
+
+		b?.numbers?.hear(STORE);
+		for (let look = 0; look < 5; look += 1) expect(await b?.glance()).toBe(1);
+		expect(newest).toHaveBeenCalledOnce();
+		expect(app.writes.get(STORE)).toBe(1);
 	});
 
 	it("does not make the next turn wait for one that failed or stored nothing", async () => {
