@@ -6,8 +6,11 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { testBackendProfile } from "./backend-profile-preflight.mjs";
-import { backendReleaseNotice, observeBackendRelease } from "./backend-release.mjs";
-import { backendReleaseCurrency } from "./backend-release-record.mjs";
+import {
+  backendReleaseCurrency,
+  backendReleaseNotice,
+  observeBackendRelease,
+} from "./backend-release.mjs";
 import { resolveBackendSshReferencesFromEnvironment } from "./backend-ssh-references.mjs";
 import { BackendTransportError } from "./backend-transport.mjs";
 import { cliPackageVersion } from "./runtime-diagnostics.mjs";

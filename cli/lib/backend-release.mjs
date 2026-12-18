@@ -9,6 +9,8 @@ import {
 } from "./backend-release-record.mjs";
 import { BackendTransportError, performBackendProfileRequest } from "./backend-transport.mjs";
 
+export { backendReleaseCurrency, isBackendRelease };
+
 // Whether a backend runs an older Dure release than this client. A backend
 // updates independently of the machines that use it, and one that missed a
 // release keeps that release's bugs whatever version the client runs (#1133).
