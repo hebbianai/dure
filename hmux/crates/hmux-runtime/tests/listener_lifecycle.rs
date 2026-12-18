@@ -21,11 +21,14 @@ use hmux_client::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
+/// Waits for a file its writer has filled. The writers here create it first
+/// and then write everything at once, so it can be empty in between.
 fn wait_for_file(path: &Path) -> String {
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Ok(text) = fs::read_to_string(path) {
-            return text;
+        match fs::read_to_string(path) {
+            Ok(text) if !text.is_empty() => return text,
+            _ => {}
         }
         assert!(
             Instant::now() < deadline,
