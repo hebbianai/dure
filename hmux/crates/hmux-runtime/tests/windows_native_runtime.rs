@@ -2,6 +2,8 @@
 
 #[path = "windows_native_runtime/managed_stop_transport.rs"]
 mod managed_stop_transport;
+#[path = "windows_native_runtime/session_files.rs"]
+mod session_files;
 
 use hmux_client::recovery_journal::managed_create_ledger::{
     ManagedCreateLedgerState, ManagedStartingGeneration, ManagedStartingProviderContainment,
@@ -505,6 +507,10 @@ fn managed_windows_native_runtime_is_idempotent_attachable_and_stoppable() {
         background_work: false,
         scheduled_only: false,
         startup_gate: None,
+        approval_request: None,
+        question_request: None,
+        turn_failure: None,
+        resolved_startup_gate: None,
     };
     assert!(matches!(
         reporter
@@ -811,6 +817,10 @@ impl WindowsAgentPromptFixture {
                     background_work: false,
                     scheduled_only: false,
                     startup_gate: None,
+                    approval_request: None,
+                    question_request: None,
+                    turn_failure: None,
+                    resolved_startup_gate: None,
                 },
             )
             .unwrap();
